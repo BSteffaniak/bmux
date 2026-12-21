@@ -31,6 +31,44 @@ pub struct LoadedImage {
     pub height: u32,
 }
 
+/// A script's `fetch()` / `XMLHttpRequest` request, as `new Request(input, init)` resolved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchRequest {
+    /// The method (upper-cased for the standard methods).
+    pub method: String,
+    /// The URL, resolved against the document.
+    pub url: String,
+    /// Header pairs in the order the script gave them.
+    pub headers: Vec<(String, String)>,
+    /// The body, when there is one.
+    pub body: Option<Vec<u8>>,
+    /// `mode`: `cors`, `no-cors`, `same-origin` or `navigate`.
+    pub mode: String,
+    /// `credentials`: `omit`, `same-origin` or `include`.
+    pub credentials: String,
+    /// `integrity` metadata.
+    pub integrity: String,
+}
+
+/// What a script's `fetch()` / `XMLHttpRequest` receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchResponse {
+    /// `Response.type` (`basic`, `cors`, `opaque`, ...).
+    pub response_type: String,
+    /// `Response.url` (empty for opaque responses).
+    pub url: String,
+    /// `Response.redirected`.
+    pub redirected: bool,
+    /// `Response.status`.
+    pub status: u16,
+    /// `Response.statusText`.
+    pub status_text: String,
+    /// The headers scripts may see, in `Headers` iteration order.
+    pub headers: Vec<(String, String)>,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
 /// Text metrics in CSS pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextMetrics {
@@ -261,12 +299,39 @@ pub trait WebHost {
 
     // ---- network and storage ----
 
-    /// Fetch `url` (already resolved) under the page's network policy.
+    /// Load the script at `url` (already resolved) under the page's network policy.
     ///
     /// # Errors
     ///
     /// * The policy denies it or the resource cannot be loaded.
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
+    /// Run a script's `fetch()` / `XMLHttpRequest` request (Fetch Standard semantics: the
+    /// request header guard, CORS, CSP `connect-src`, mixed content and the page policy).
+    ///
+    /// The default answers `GET` and `HEAD` through [`Self::fetch`] as a same-origin
+    /// response; hosts with a fetch implementation override it.
+    ///
+    /// # Errors
+    ///
+    /// * A network error, which scripts see as `TypeError: Failed to fetch`.
+    fn fetch_request(&self, request: &FetchRequest) -> Result<FetchResponse, String> {
+        if !matches!(request.method.as_str(), "GET" | "HEAD") {
+            return Err(format!("{} requests are not supported", request.method));
+        }
+        let body = self.fetch(&request.url)?;
+        Ok(FetchResponse {
+            response_type: "basic".to_string(),
+            url: request.url.clone(),
+            redirected: false,
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: vec![(
+                "content-type".to_string(),
+                crate::content_type(&request.url).to_string(),
+            )],
+            body,
+        })
+    }
     /// A `localStorage` value.
     fn storage_get(&self, key: &str) -> Option<String>;
     /// Set a `localStorage` value; `false` when it exceeds the quota.

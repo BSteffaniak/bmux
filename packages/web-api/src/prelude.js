@@ -3076,10 +3076,14 @@
     clone() { return new Request(this); }
   }
   Object.assign(Request.prototype, BodyMethods);
-  function fetchNow(url) {
-    // [status, contentType, body, finalUrl]; throws when the policy denies it
-    const r = H.fetch(String(url));
-    return [Number(r[0]), r[1], r[2], r[3]];
+  function hostFetch(method, url, headers, body, mode, credentials, integrity) {
+    // Throws a TypeError for network errors (policy, CORS, CSP, transport).
+    const pairs = [];
+    if (headers) for (const [k, v] of headers) pairs.push(k, v);
+    const r = H.fetchRequest(method, String(url), pairs, body === null || body === undefined ? null : String(body), mode || "cors", credentials || "same-origin", integrity || "");
+    const responseHeaders = [];
+    for (let i = 6; i + 1 < r.length; i += 2) responseHeaders.push([r[i], r[i + 1]]);
+    return { type: r[0], url: r[1], redirected: r[2] === "1", status: Number(r[3]), statusText: r[4], body: r[5], headers: responseHeaders };
   }
   function abortReason(signal) {
     return signal && signal.reason !== undefined ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
@@ -3097,18 +3101,20 @@
         signal.removeEventListener("abort", onAbort);
         if (settled) return;
         settled = true;
-        if (request.method !== "GET" && request.method !== "HEAD") {
-          reject(new TypeError("Failed to fetch: only GET and HEAD requests are supported"));
-          return;
-        }
         let r;
         try {
-          r = fetchNow(request.url);
+          r = hostFetch(request.method, request.url, request.headers, request._body, request.mode, request.credentials, request.integrity);
         } catch (e) {
           reject(new TypeError("Failed to fetch: " + (e && e.message ? e.message : String(e))));
           return;
         }
-        resolve(new Response(request.method === "HEAD" ? null : r[2], { status: r[0], headers: { "content-type": r[1] }, url: r[3], _type: "basic" }));
+        const nullBody = request.method === "HEAD" || r.status === 101 || r.status === 204 || r.status === 205 || r.status === 304 || r.type === "opaque" || r.type === "opaqueredirect";
+        const response = new Response(null, { status: 200, headers: r.headers, url: r.url, _type: r.type });
+        response._body = nullBody ? null : r.body;
+        response.status = r.status;
+        response.statusText = r.statusText;
+        response.redirected = r.redirected;
+        resolve(response);
       }, 0);
     });
   };
@@ -3129,7 +3135,7 @@
       this._async = async !== false;
       this._headers = {};
       this._send++;
-      this.status = 0; this.statusText = ""; this.responseText = ""; this.response = ""; this.responseURL = "";
+      this.status = 0; this.statusText = ""; this.responseText = ""; this.response = ""; this.responseURL = ""; this._responseHeaders = null;
       this._state(1);
     }
     _state(n) { this.readyState = n; fire(this, new Event("readystatechange")); }
@@ -3140,8 +3146,16 @@
       this._headers[name] = this._headers[name] === undefined ? String(v) : this._headers[name] + ", " + v;
     }
     overrideMimeType(m) { this._mime = String(m); }
-    getAllResponseHeaders() { return this._type && this.readyState >= 2 ? "content-type: " + this._type + "\r\n" : ""; }
-    getResponseHeader(n) { return this.readyState >= 2 && String(n).toLowerCase() === "content-type" ? this._type || null : null; }
+    getAllResponseHeaders() {
+      if (this.readyState < 2 || !this._responseHeaders) return "";
+      return this._responseHeaders.map(([k, v]) => k + ": " + v + "\r\n").join("");
+    }
+    getResponseHeader(n) {
+      if (this.readyState < 2 || !this._responseHeaders) return null;
+      const name = String(n).toLowerCase();
+      const found = this._responseHeaders.find(([k]) => k === name);
+      return found ? found[1] : null;
+    }
     abort() {
       this._send++;
       if (this.readyState === 1 && this._sending || this.readyState === 2 || this.readyState === 3) {
@@ -3163,13 +3177,18 @@
         this._sending = false;
         let ok = true;
         try {
-          if (this._method !== "GET" && this._method !== "HEAD") throw new TypeError("only GET and HEAD requests are supported");
-          const r = fetchNow(this._url);
-          this.status = r[0]; this.statusText = r[0] === 200 ? "OK" : ""; this._type = this._mime || r[1];
-          this.responseURL = r[3];
+          const payload = this._method === "GET" || this._method === "HEAD" ? null : bodyText(body);
+          const headers = Object.keys(this._headers).map((k) => [k, this._headers[k]]);
+          if (payload !== null && this._headers["content-type"] === undefined && bodyType(body)) headers.push(["content-type", bodyType(body)]);
+          const r = hostFetch(this._method, this._url, headers, payload, "cors", this.withCredentials ? "include" : "same-origin", "");
+          this.status = r.status; this.statusText = r.statusText;
+          this._responseHeaders = r.headers;
+          const contentType = r.headers.find(([k]) => k === "content-type");
+          this._type = this._mime || (contentType ? contentType[1] : null);
+          this.responseURL = r.url;
           this._state(2);
           this._state(3);
-          const text = this._method === "HEAD" ? "" : r[2];
+          const text = this._method === "HEAD" ? "" : r.body;
           this.responseText = this.responseType === "" || this.responseType === "text" ? text : "";
           if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
           else if (this.responseType === "arraybuffer") this.response = new TextEncoder().encode(text).buffer;

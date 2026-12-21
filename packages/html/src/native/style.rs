@@ -194,10 +194,16 @@ struct Imports<'a> {
 
 impl ImportResolver for Imports<'_> {
     fn resolve(&mut self, url: &str) -> Option<String> {
-        let resolved = url::Url::parse(&self.base)
+        let resolved = bmux_web_fetch::Url::parse(&self.base)
             .and_then(|base| base.join(url))
-            .map_or_else(|_| self.assets.resolve_href(url), |url| url.to_string());
-        let bytes = self.assets.fetch(&resolved).ok()?;
+            .map_or_else(
+                |_| self.assets.resolve_href(url),
+                bmux_web_fetch::Url::into_string,
+            );
+        let bytes = self
+            .assets
+            .fetch_for(&resolved, bmux_web_fetch::Destination::Style)
+            .ok()?;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
@@ -465,7 +471,9 @@ impl Styles {
                         .linked
                         .entry(url.clone())
                         .or_insert_with(|| {
-                            let bytes = assets.fetch(&url).ok()?;
+                            let bytes = assets
+                                .fetch_for(&url, bmux_web_fetch::Destination::Style)
+                                .ok()?;
                             let text = String::from_utf8_lossy(&bytes);
                             let mut imports = Imports {
                                 assets,

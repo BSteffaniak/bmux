@@ -327,7 +327,10 @@ impl SimulatorPage {
                 && !self.images.contains_key(&id)
                 && let Some(src) = node.attr("src")
             {
-                let result = self.assets.fetch(src).map_err(|error| error.message);
+                let result = self
+                    .assets
+                    .fetch_for(src, bmux_web_fetch::Destination::Image)
+                    .map_err(|error| error.message);
                 self.images.insert(id, result);
             }
         }

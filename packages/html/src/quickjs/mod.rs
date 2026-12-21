@@ -448,7 +448,34 @@ impl WebHost for PageHost {
     }
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.assets.fetch(url).map_err(|error| error.message)
+        self.assets
+            .fetch_for(url, bmux_web_fetch::Destination::Script)
+            .map_err(|error| error.message)
+    }
+
+    fn fetch_request(
+        &self,
+        request: &bmux_web_api::FetchRequest,
+    ) -> Result<bmux_web_api::FetchResponse, String> {
+        let script = crate::assets::script_request(
+            &request.method,
+            &request.url,
+            request.headers.clone(),
+            request.body.clone(),
+            &request.mode,
+            &request.credentials,
+            &request.integrity,
+        );
+        let response = self.assets.fetch_script(&script)?;
+        Ok(bmux_web_api::FetchResponse {
+            response_type: response.response_type.to_string(),
+            url: response.url,
+            redirected: response.redirected,
+            status: response.status,
+            status_text: response.status_text,
+            headers: response.headers,
+            body: response.body,
+        })
     }
 
     fn storage_get(&self, key: &str) -> Option<String> {
@@ -507,7 +534,10 @@ impl WebHost for PageHost {
                 height: image.size.height,
             });
         }
-        let bytes = self.assets.fetch(url).map_err(|error| error.message)?;
+        let bytes = self
+            .assets
+            .fetch_for(url, bmux_web_fetch::Destination::Image)
+            .map_err(|error| error.message)?;
         let image = decode_image(&bytes).ok_or("the image cannot be decoded")?;
         let size = image.size;
         let handle = self.images.borrow_mut().insert(url, image);
@@ -874,7 +904,11 @@ impl QuickJs {
                 match page.attribute(node, "src") {
                     Some(src) => {
                         let url = self.host.assets.resolve_href(&src);
-                        match self.host.assets.fetch(&url) {
+                        match self
+                            .host
+                            .assets
+                            .fetch_for(&url, bmux_web_fetch::Destination::Script)
+                        {
                             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                             // The document script pass reports the failure.
                             Err(_) => continue,

@@ -780,15 +780,41 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     ));
 
     // ---- network (policy-gated by the host) ----
-    native!("fetch", |s, rt, a| {
-        let url = s.resolve(&a.string(0)?);
-        match s.host.fetch(&url) {
-            Ok(bytes) => Ok(vec![
-                "200".to_string(),
-                content_type(&url).to_string(),
-                String::from_utf8_lossy(&bytes).into_owned(),
-                url,
-            ]),
+    // fetchRequest(method, url, [name, value, ...], body | null, mode, credentials,
+    // integrity) -> [type, url, redirected, status, statusText, body, name, value, ...]
+    native!("fetchRequest", |s, rt, a| {
+        let url = s.resolve(&a.string(1)?);
+        let pairs = a.strings(2)?;
+        let request = crate::FetchRequest {
+            method: a.string(0)?,
+            url,
+            headers: pairs
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[name, value]| (name.clone(), value.clone()))
+                .collect(),
+            body: a.opt_string(3)?.map(String::into_bytes),
+            mode: a.string(4)?,
+            credentials: a.string(5)?,
+            integrity: a.string(6)?,
+        };
+        match s.host.fetch_request(&request) {
+            Ok(response) => {
+                let mut out = vec![
+                    response.response_type,
+                    response.url,
+                    if response.redirected { "1" } else { "0" }.to_string(),
+                    response.status.to_string(),
+                    response.status_text,
+                    String::from_utf8_lossy(&response.body).into_owned(),
+                ];
+                for (name, value) in response.headers {
+                    out.push(name);
+                    out.push(value);
+                }
+                Ok(out)
+            }
             Err(message) => Err(rt.throw_type_error(&message)),
         }
     });

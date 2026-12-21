@@ -15,7 +15,7 @@ version    = { workspace = true }
 [dependencies]
 bmux_cell_geometry = { workspace = true }
 bmux_html_models   = { workspace = true }
-url                = { workspace = true, features = ["std"] }
+bmux_web_fetch     = { workspace = true }
 
 # svg-raster
 bmux_fonts  = { workspace = true, optional = true }
@@ -46,6 +46,7 @@ fail-on-warnings = [
     "bmux_canvas?/fail-on-warnings",
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_html_models/fail-on-warnings",
+    "bmux_web_fetch/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
     "bmux_svg?/fail-on-warnings",

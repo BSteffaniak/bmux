@@ -1,12 +1,26 @@
-//! Asset requests: URL resolution against the document base, the page's
-//! network policy, `data:` URLs, and the host's resolver.
+//! Asset requests through `bmux_web_fetch`: URL resolution against the document base, the
+//! Fetch Standard (policy, CSP, mixed content, CORS for scripts, MIME sniffing, `data:`
+//! URLs), and the host's resolver or transport.
 //!
-//! The engine never opens connections or reads files. Every permitted request
-//! is answered by the host's [`AssetResolver`].
+//! The engine never opens connections or reads files itself:
+//!
+//! * Page assets under the document's directory (the host's `bmux-page:` scheme, other
+//!   custom schemes, and `file:` documents' siblings) are answered by the host's
+//!   [`AssetResolver`] through `bmux_web_fetch`'s scheme hooks.
+//! * `http(s)` requests the page policy permits go to the host's transport
+//!   ([`NetworkHooks::transport`]) or, without one, to the [`AssetResolver`] as before.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
-use url::Url;
+use bmux_web_fetch::csp::CspList;
+use bmux_web_fetch::headers::HeaderList;
+use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
+use bmux_web_fetch::{
+    BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, FileData,
+    HttpRequest, HttpResponse, MimeType, NetworkError, NetworkErrorKind, ReferrerPolicy, Request,
+    ResourcePolicy, Response, StaticHost, Url,
+};
 
 use crate::models::{ErrorKind, HtmlError, PagePolicy};
 
@@ -18,15 +32,15 @@ pub const DEFAULT_BASE: &str = "bmux-page://page/";
 pub struct AssetRequest {
     /// The absolute URL.
     pub url: String,
-    /// The path relative to the document base, when the URL lies under it.
+    /// The path relative to the document's directory, when the URL lies under it.
     /// Hosts that store page assets by relative path use this.
     pub relative_path: Option<String>,
     /// Whether this is a network request permitted by the page's policy
-    /// (rather than an asset under the document base).
+    /// (rather than an asset under the document's directory).
     pub network: bool,
 }
 
-/// Supplies the bytes of page assets (images, stylesheets, fonts).
+/// Supplies the bytes of page assets (images, stylesheets, fonts, scripts).
 pub trait AssetResolver: Send + Sync {
     /// The bytes of `request`, or `None` when the asset does not exist.
     fn resolve(&self, request: &AssetRequest) -> Option<Vec<u8>>;
@@ -51,12 +65,292 @@ where
     }
 }
 
-/// Resolves references for one document under its policy.
+/// How a host connects documents to the network, beyond its [`AssetResolver`].
+///
+/// Every field is optional: without a transport, `http(s)` requests the policy permits are
+/// answered by the resolver (whose responses carry no headers, so they are treated as
+/// CORS-permitted, as the resolver is the host's own loader).
+#[derive(Clone, Default)]
+pub struct NetworkHooks {
+    /// Performs `http(s)` exchanges (for example `bmux_web_fetch`'s `SwitchyTransport`
+    /// wrapped in `Blocking`, or a host's own client). Fetch adds cookies, caching,
+    /// redirects, CORS and the policy checks around it.
+    pub transport: Option<Arc<dyn BlockingTransport>>,
+    /// The embedder's side of fetch: the clock, `blob:` URLs, other `file:` URLs, other
+    /// custom schemes and CSP violation reports. Page assets under the document's
+    /// directory are still answered by the resolver first.
+    pub host: Option<Arc<dyn FetchHost>>,
+    /// The fetch configuration (cookie store, HTTP cache, `User-Agent`, ORB, resource
+    /// blocking). Its resource policy's network access, file access and body limit are
+    /// replaced by the page policy's.
+    pub config: Option<FetchConfig>,
+}
+
+impl std::fmt::Debug for NetworkHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkHooks")
+            .field("transport", &self.transport.is_some())
+            .field("host", &self.host.is_some())
+            .field("config", &self.config.is_some())
+            .finish()
+    }
+}
+
+/// What a document's response said about it (the headers fetch honours: CSP and
+/// `Referrer-Policy`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentResponse {
+    /// The response's header fields.
+    pub headers: Vec<(String, String)>,
+}
+
+/// The document's directory: the base URL up to its last `/`, without query or fragment.
+fn directory(base: &Url) -> String {
+    let text = base.without_fragment();
+    let text = text.split('?').next().unwrap_or(text);
+    text.rfind('/')
+        .map_or_else(|| text.to_string(), |at| text[..=at].to_string())
+}
+
+/// The asset request for `url`: under the document's directory, with its relative path.
+fn local_request(directory: &str, url: &Url) -> Option<AssetRequest> {
+    let rest = url.as_str().strip_prefix(directory)?;
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    Some(AssetRequest {
+        url: url.as_str().to_string(),
+        relative_path: Some(percent_decode(path)),
+        network: false,
+    })
+}
+
+/// The MIME type a local asset is served with, from its extension (as browsers do for
+/// `file:`).
+fn extension_type(url: &Url) -> Option<&'static str> {
+    let path = url.path().to_ascii_lowercase();
+    let extension = path.rsplit_once('.')?.1;
+    Some(match extension {
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" | "cjs" => "text/javascript",
+        "json" | "map" => "application/json",
+        "svg" | "svgz" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "xml" => "application/xml",
+        "wasm" => "application/wasm",
+        _ => return None,
+    })
+}
+
+fn local_response(url: &Url, bytes: Vec<u8>) -> Response {
+    let mut response = Response::new(200);
+    response.status_message = b"OK".to_vec();
+    if let Some(mime) = extension_type(url) {
+        response.header_list.append("Content-Type", mime);
+    }
+    response.body = Some(bmux_web_fetch::Body::Bytes(bytes));
+    response
+}
+
+/// Whether fetch hands `url` to a scheme hook (rather than doing it itself).
+fn is_local_scheme(url: &Url) -> bool {
+    !matches!(url.scheme(), "http" | "https" | "data" | "blob" | "about")
+}
+
+/// The fetch host for one document: page assets from the resolver, the rest from the
+/// host's own [`FetchHost`].
+struct PageHost {
+    directory: String,
+    resolver: Arc<dyn AssetResolver>,
+    inner: Option<Arc<dyn FetchHost>>,
+}
+
+impl PageHost {
+    fn local(&self, url: &Url) -> Option<Vec<u8>> {
+        self.resolver.resolve(&local_request(&self.directory, url)?)
+    }
+}
+
+impl FetchHost for PageHost {
+    fn now(&self) -> SystemTime {
+        self.inner
+            .as_ref()
+            .map_or_else(|| StaticHost::default().now(), |inner| inner.now())
+    }
+
+    fn blob(&self, url: &Url) -> Option<BlobEntry> {
+        self.inner.as_ref()?.blob(url)
+    }
+
+    fn read_file(&self, url: &Url) -> Result<FileData, String> {
+        if let Some(bytes) = self.local(url) {
+            return Ok(FileData {
+                bytes,
+                mime_type: extension_type(url).and_then(MimeType::parse),
+            });
+        }
+        if url.as_str().starts_with(&self.directory) {
+            return Err(format!("no asset for {url}"));
+        }
+        // Outside the document's directory only a host that reads files may answer.
+        self.inner.as_ref().map_or_else(
+            || {
+                Err(format!(
+                    "{url} is outside the document's directory; the page policy does not permit it"
+                ))
+            },
+            |inner| inner.read_file(url),
+        )
+    }
+
+    fn custom_scheme(&self, request: &Request) -> Option<Response> {
+        let url = request.current_url();
+        if let Some(bytes) = self.local(url) {
+            return Some(local_response(url, bytes));
+        }
+        self.inner.as_ref()?.custom_scheme(request)
+    }
+
+    fn report_violation(&self, violation: &bmux_web_fetch::csp::Violation) {
+        if let Some(inner) = &self.inner {
+            inner.report_violation(violation);
+        }
+    }
+}
+
+/// The transport when the host supplies none: the resolver answers permitted `http(s)`
+/// `GET` requests, as `bmux_html` did before fetch.
+struct ResolverTransport {
+    directory: String,
+    resolver: Arc<dyn AssetResolver>,
+}
+
+impl BlockingTransport for ResolverTransport {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        let origin = request.headers.get("origin");
+        let mut headers = HeaderList::new();
+        // The resolver's bytes carry no headers; as the host's own loader they are treated
+        // as permitted for CORS.
+        if let Some(origin) = origin {
+            headers.append("Access-Control-Allow-Origin", origin);
+            headers.append("Access-Control-Allow-Credentials", "true");
+        } else {
+            headers.append("Access-Control-Allow-Origin", "*");
+        }
+        if request.method == "OPTIONS" {
+            if let Some(method) = request.headers.get("access-control-request-method") {
+                headers.append("Access-Control-Allow-Methods", method);
+            }
+            if let Some(names) = request.headers.get("access-control-request-headers") {
+                headers.append("Access-Control-Allow-Headers", names);
+            }
+            return Ok(HttpResponse::new(204, headers, Vec::new()));
+        }
+        if !matches!(request.method.as_str(), "GET" | "HEAD") {
+            return Err(NetworkError::new(
+                NetworkErrorKind::Transport,
+                format!(
+                    "{} {}: the host's asset resolver answers only GET requests",
+                    request.method, request.url
+                ),
+            ));
+        }
+        let asset = local_request(&self.directory, &request.url).unwrap_or_else(|| AssetRequest {
+            url: request.url.as_str().to_string(),
+            relative_path: None,
+            network: true,
+        });
+        let bytes = self.resolver.resolve(&asset).ok_or_else(|| {
+            NetworkError::new(
+                NetworkErrorKind::Transport,
+                format!("no asset for {}", request.url),
+            )
+        })?;
+        if let Some(mime) = extension_type(&request.url) {
+            headers.append("Content-Type", mime);
+        }
+        let mut response = HttpResponse::new(200, headers, bytes);
+        response.status_message = b"OK".to_vec();
+        Ok(response)
+    }
+}
+
+/// The transport fetch uses for one document.
+#[derive(Clone)]
+struct SharedTransport(Arc<dyn BlockingTransport>);
+
+impl BlockingTransport for SharedTransport {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        self.0.send_blocking(request)
+    }
+}
+
+/// What a script's `fetch()` / XHR receives (see [`AssetLoader::fetch_script`]).
+pub use bmux_web_fetch::page::ScriptResponse;
+
+/// Resolves and fetches references for one document under its policy.
 #[derive(Clone)]
 pub struct AssetLoader {
     base: Url,
+    directory: String,
     policy: PagePolicy,
     resolver: Arc<dyn AssetResolver>,
+    fetchers: Arc<Mutex<Fetchers>>,
+}
+
+/// One document's fetchers: page assets on the host's own schemes (`file:`, `bmux-page:`),
+/// whose origins are opaque so every such fetch would count as cross-origin, skip opaque
+/// response blocking; everything else gets the configured fetch.
+struct Fetchers {
+    network: PageFetcher<SharedTransport>,
+    local: PageFetcher<SharedTransport>,
+}
+
+impl Fetchers {
+    fn for_url(&self, url: &str, base: &Url) -> &PageFetcher<SharedTransport> {
+        let local = Url::parse_with_base(url, Some(base)).is_ok_and(|url| is_local_scheme(&url));
+        if local { &self.local } else { &self.network }
+    }
+
+    const fn clients_mut(&mut self) -> [&mut FetchClient; 2] {
+        [self.network.client_mut(), self.local.client_mut()]
+    }
+}
+
+/// The page policy's network rule as a fetch request filter: assets under the document's
+/// directory are page assets, not network requests, so they pass whatever the network
+/// policy says; other `http(s)` requests need a permitted host.
+struct PagePolicyFilter {
+    directory: String,
+    network: crate::models::NetworkPolicy,
+}
+
+impl bmux_web_fetch::policy::RequestFilter for PagePolicyFilter {
+    fn decide(&self, request: &Request) -> bmux_web_fetch::policy::PolicyDecision {
+        use bmux_web_fetch::policy::PolicyDecision;
+        let url = request.current_url();
+        if !matches!(url.scheme(), "http" | "https") || url.as_str().starts_with(&self.directory) {
+            return PolicyDecision::Allow;
+        }
+        if self.network.permits_host(url.hostname()) {
+            PolicyDecision::Allow
+        } else {
+            PolicyDecision::Block(format!(
+                "the page policy does not permit requesting {}",
+                url.hostname()
+            ))
+        }
+    }
 }
 
 impl std::fmt::Debug for AssetLoader {
@@ -66,6 +360,14 @@ impl std::fmt::Debug for AssetLoader {
             .field("policy", &self.policy)
             .finish_non_exhaustive()
     }
+}
+
+fn error(url: &str, error: &NetworkError) -> HtmlError {
+    let kind = match error.kind {
+        NetworkErrorKind::Policy | NetworkErrorKind::Limit => ErrorKind::Limit,
+        _ => ErrorKind::NotFound,
+    };
+    HtmlError::new(kind, format!("{url}: {}", error.message))
 }
 
 impl AssetLoader {
@@ -80,19 +382,108 @@ impl AssetLoader {
         policy: PagePolicy,
         resolver: Arc<dyn AssetResolver>,
     ) -> Result<Self, HtmlError> {
+        Self::with_network(
+            base,
+            policy,
+            resolver,
+            &NetworkHooks::default(),
+            &DocumentResponse::default(),
+        )
+    }
+
+    /// Create a loader whose network goes through `hooks`, for a document whose response
+    /// carried `response` (its CSP and referrer policy apply to every fetch).
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::new`].
+    pub fn with_network(
+        base: Option<&str>,
+        policy: PagePolicy,
+        resolver: Arc<dyn AssetResolver>,
+        hooks: &NetworkHooks,
+        response: &DocumentResponse,
+    ) -> Result<Self, HtmlError> {
         let base = Url::parse(base.unwrap_or(DEFAULT_BASE)).map_err(|error| {
-            HtmlError::new(ErrorKind::Load, format!("invalid base URL: {error}"))
+            HtmlError::new(ErrorKind::Load, format!("invalid base URL: {error:?}"))
         })?;
-        if base.cannot_be_a_base() {
+        if base.has_opaque_path() {
             return Err(HtmlError::new(
                 ErrorKind::Load,
                 format!("base URL cannot resolve relative references: {base}"),
             ));
         }
+        let directory = directory(&base);
+        let mut config = hooks.config.clone().unwrap_or_default();
+        let page_policy = ResourcePolicy::from_page_policy(&policy);
+        let host_filter = config.policy.filter.take();
+        let filter: Arc<dyn bmux_web_fetch::policy::RequestFilter> = Arc::new(PagePolicyFilter {
+            directory: directory.clone(),
+            network: policy.network.clone(),
+        });
+        config.policy = ResourcePolicy {
+            // The page policy's network rule runs as a filter (see `PagePolicyFilter`).
+            network: bmux_web_fetch::NetworkAccess::Any,
+            limits: page_policy.limits,
+            // `file:` requests reach the page host, which serves the document's directory
+            // and refers everything else to the host's own `FetchHost`.
+            allow_file: true,
+            filter: Some(match host_filter {
+                Some(host_filter) => {
+                    Arc::new(move |request: &Request| match filter.decide(request) {
+                        bmux_web_fetch::policy::PolicyDecision::Allow => {
+                            host_filter.decide(request)
+                        }
+                        blocked @ bmux_web_fetch::policy::PolicyDecision::Block(_) => blocked,
+                    })
+                }
+                None => filter,
+            }),
+            ..config.policy
+        };
+        let host: Arc<dyn FetchHost> = Arc::new(PageHost {
+            directory: directory.clone(),
+            resolver: Arc::clone(&resolver),
+            inner: hooks.host.clone(),
+        });
+        let transport = hooks.transport.clone().unwrap_or_else(|| {
+            Arc::new(ResolverTransport {
+                directory: directory.clone(),
+                resolver: Arc::clone(&resolver),
+            })
+        });
+        let mut client = FetchClient::new(base.clone());
+        let headers: HeaderList = response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes().to_vec()))
+            .collect();
+        client.policy_container.csp_list = CspList::from_headers(&headers);
+        if let Some(policy) = headers.get("referrer-policy").and_then(|value| {
+            String::from_utf8_lossy(&value)
+                .split(',')
+                .filter_map(|token| ReferrerPolicy::parse(token.trim()))
+                .rfind(|policy| *policy != ReferrerPolicy::Empty)
+        }) {
+            client.policy_container.referrer_policy = policy;
+        }
+        let transport = SharedTransport(transport);
+        let local = PageFetcher::new(
+            transport.clone(),
+            Arc::clone(&host),
+            FetchConfig {
+                orb: false,
+                ..config.clone()
+            },
+            client.clone(),
+        );
+        let network = PageFetcher::new(transport, host, config, client);
         Ok(Self {
             base,
+            directory,
             policy,
             resolver,
+            fetchers: Arc::new(Mutex::new(Fetchers { network, local })),
         })
     }
 
@@ -108,6 +499,27 @@ impl AssetLoader {
         &self.policy
     }
 
+    /// Add a `<meta http-equiv="Content-Security-Policy">` policy; later fetches obey it.
+    pub fn add_meta_csp(&self, content: &str) {
+        let mut fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        for client in fetchers.clients_mut() {
+            client.policy_container.csp_list.add_meta(content);
+        }
+    }
+
+    /// The document's CSP list (response headers and `<meta>` policies so far).
+    #[must_use]
+    pub fn csp_list(&self) -> CspList {
+        self.fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .network
+            .client()
+            .policy_container
+            .csp_list
+            .clone()
+    }
+
     /// Resolve `href` against the base. Fragment-only and unparsable references
     /// are returned unchanged.
     #[must_use]
@@ -115,69 +527,131 @@ impl AssetLoader {
         if href.starts_with('#') {
             return href.to_string();
         }
-        self.base
-            .join(href)
-            .map_or_else(|_| href.to_string(), |url| url.to_string())
+        Url::parse_with_base(href, Some(&self.base))
+            .map_or_else(|_| href.to_string(), Url::into_string)
     }
 
-    /// Fetch an absolute URL under the page policy.
+    /// Fetch a URL (absolute, or relative to the base) as a subresource with no particular
+    /// destination.
     ///
     /// # Errors
     ///
-    /// * The policy denies the URL.
-    /// * The resolver has no such asset.
-    /// * The asset exceeds the policy's size bound.
-    /// * A `data:` URL is malformed.
+    /// * As [`Self::fetch_for`].
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>, HtmlError> {
-        let parsed = Url::parse(url)
-            .or_else(|_| self.base.join(url))
-            .map_err(|error| HtmlError::new(ErrorKind::NotFound, format!("{url}: {error}")))?;
-        let bytes = if parsed.scheme() == "data" {
-            decode_data_url(parsed.as_str())?
-        } else {
-            let request = self.classify(&parsed)?;
-            self.resolver.resolve(&request).ok_or_else(|| {
-                HtmlError::new(ErrorKind::NotFound, format!("no asset for {parsed}"))
-            })?
-        };
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.policy.limits.max_asset_bytes {
-            return Err(HtmlError::new(
-                ErrorKind::Limit,
-                format!("{url} exceeds {} bytes", self.policy.limits.max_asset_bytes),
-            ));
-        }
-        Ok(bytes)
+        self.fetch_for(url, Destination::Empty)
     }
 
-    fn classify(&self, url: &Url) -> Result<AssetRequest, HtmlError> {
-        let base = self.base.as_str();
-        let under_base = url.as_str().starts_with(base)
-            && url.scheme() == self.base.scheme()
-            && url.host_str() == self.base.host_str();
-        if under_base {
-            let rest = &url.as_str()[base.len()..];
-            let path = rest.split(['?', '#']).next().unwrap_or(rest);
-            return Ok(AssetRequest {
-                url: url.to_string(),
-                relative_path: Some(percent_decode(path)),
-                network: false,
-            });
+    /// Fetch a URL as an element's subresource for `destination` (`no-cors`, as an element
+    /// without a `crossorigin` attribute fetches).
+    ///
+    /// # Errors
+    ///
+    /// * The page policy, CSP or mixed content blocks it (`ErrorKind::Limit` for the
+    ///   policy and the size bound).
+    /// * The resolver or transport has no such resource.
+    /// * The resource exceeds the policy's size bound.
+    /// * A `data:` URL is malformed.
+    pub fn fetch_for(&self, url: &str, destination: Destination) -> Result<Vec<u8>, HtmlError> {
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        fetchers
+            .for_url(url, &self.base)
+            .fetch_asset(url, destination)
+            .map(|asset| asset.bytes)
+            .map_err(|e| error(url, &e))
+    }
+
+    /// Run a script's `fetch()` / XHR request.
+    ///
+    /// `http(s)`, `data:` and `blob:` URLs follow the Fetch Standard (the request header
+    /// guard, CORS, CSP `connect-src`, mixed content and the page policy). Page assets
+    /// under the document's directory on the host's own schemes (`bmux-page:`, `file:`)
+    /// are same-origin to the page and answered by the resolver directly.
+    ///
+    /// # Errors
+    ///
+    /// * The network error, as a message (scripts see `TypeError: Failed to fetch`).
+    pub fn fetch_script(&self, request: &ScriptRequest) -> Result<ScriptResponse, String> {
+        let url = Url::parse_with_base(&request.url, Some(&self.base))
+            .map_err(|e| format!("{}: {e:?}", request.url))?;
+        if is_local_scheme(&url) {
+            return self.fetch_local_script(request, &url);
         }
-        let network_scheme = matches!(url.scheme(), "http" | "https");
-        if network_scheme
-            && let Some(host) = url.host_str()
-            && self.policy.network.permits_host(host)
-        {
-            return Ok(AssetRequest {
-                url: url.to_string(),
-                relative_path: None,
-                network: true,
-            });
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        fetchers
+            .network
+            .fetch_script(request)
+            .map_err(|e| format!("{}: {}", request.url, e.message))
+    }
+
+    fn fetch_local_script(
+        &self,
+        request: &ScriptRequest,
+        url: &Url,
+    ) -> Result<ScriptResponse, String> {
+        if !matches!(request.method.as_str(), "GET" | "HEAD") {
+            return Err(format!(
+                "{} {url}: page assets answer only GET requests",
+                request.method
+            ));
         }
-        Err(HtmlError::new(
-            ErrorKind::Limit,
-            format!("the page policy does not permit requesting {url}"),
-        ))
+        let local = local_request(&self.directory, url).ok_or_else(|| {
+            format!("{url} is outside the document's directory; the page policy does not permit it")
+        })?;
+        let body = self
+            .resolver
+            .resolve(&local)
+            .ok_or_else(|| format!("no asset for {url}"))?;
+        if u64::try_from(body.len()).unwrap_or(u64::MAX) > self.policy.limits.max_asset_bytes {
+            return Err(format!(
+                "{url} exceeds {} bytes",
+                self.policy.limits.max_asset_bytes
+            ));
+        }
+        let headers = extension_type(url)
+            .map(|mime| vec![("content-type".to_string(), mime.to_string())])
+            .unwrap_or_default();
+        Ok(ScriptResponse {
+            response_type: "basic",
+            url: url.without_fragment().to_string(),
+            redirected: false,
+            status: 200,
+            status_text: "OK".to_string(),
+            headers,
+            body,
+        })
+    }
+}
+
+/// A [`ScriptRequest`] from its parts as a script binding received them (`mode` and
+/// `credentials` as their IDL strings; unknown values take `fetch()`'s defaults).
+#[cfg(feature = "quickjs")]
+#[must_use]
+pub fn script_request(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    mode: &str,
+    credentials: &str,
+    integrity: &str,
+) -> ScriptRequest {
+    ScriptRequest {
+        method: method.to_string(),
+        url: url.to_string(),
+        headers,
+        body,
+        mode: match mode {
+            "no-cors" => bmux_web_fetch::Mode::NoCors,
+            "same-origin" => bmux_web_fetch::Mode::SameOrigin,
+            "navigate" => bmux_web_fetch::Mode::Navigate,
+            _ => bmux_web_fetch::Mode::Cors,
+        },
+        credentials: match credentials {
+            "omit" => bmux_web_fetch::CredentialsMode::Omit,
+            "include" => bmux_web_fetch::CredentialsMode::Include,
+            _ => bmux_web_fetch::CredentialsMode::SameOrigin,
+        },
+        integrity: integrity.to_string(),
     }
 }
 
@@ -209,62 +683,18 @@ const fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decode a `data:` URL's payload.
-///
-/// # Errors
-///
-/// * The URL has no comma or its base64 payload is malformed.
-pub fn decode_data_url(url: &str) -> Result<Vec<u8>, HtmlError> {
-    let body = url.strip_prefix("data:").unwrap_or(url);
-    let (header, payload) = body
-        .split_once(',')
-        .ok_or_else(|| HtmlError::new(ErrorKind::Load, "data URL without a comma"))?;
-    let payload = percent_decode_bytes(payload);
-    if header.ends_with(";base64") {
-        decode_base64(&payload)
-            .ok_or_else(|| HtmlError::new(ErrorKind::Load, "malformed base64 in data URL"))
-    } else {
-        Ok(payload)
-    }
-}
-
-fn percent_decode_bytes(text: &str) -> Vec<u8> {
-    percent_decode(text).into_bytes()
-}
-
-fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() / 4 * 3);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for &byte in input {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        buffer = (buffer << 6 | u32::from(value)) & 0x00FF_FFFF;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(u8::try_from(buffer >> bits & 0xFF).unwrap_or(0));
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::NetworkPolicy;
-    use std::sync::Mutex;
 
-    fn loader(policy: PagePolicy, seen: Arc<Mutex<Vec<AssetRequest>>>) -> AssetLoader {
+    fn loader_at(
+        base: &str,
+        policy: PagePolicy,
+        seen: Arc<Mutex<Vec<AssetRequest>>>,
+    ) -> AssetLoader {
         AssetLoader::new(
-            Some("file:///pages/one/"),
+            Some(base),
             policy,
             Arc::new(move |request: &AssetRequest| {
                 seen.lock().unwrap().push(request.clone());
@@ -272,6 +702,10 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    fn loader(policy: PagePolicy, seen: Arc<Mutex<Vec<AssetRequest>>>) -> AssetLoader {
+        loader_at("file:///pages/one/", policy, seen)
     }
 
     #[test]
@@ -282,6 +716,34 @@ mod tests {
         let first = seen.lock().unwrap()[0].clone();
         assert_eq!(first.relative_path.as_deref(), Some("img/a b.png"));
         assert!(!first.network);
+    }
+
+    #[test]
+    fn file_documents_load_siblings_relative_to_their_directory() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let loader = loader_at(
+            "file:///pages/one/index.html",
+            PagePolicy::default(),
+            Arc::clone(&seen),
+        );
+        assert_eq!(
+            loader.fetch_for("red.png", Destination::Image).unwrap(),
+            b"asset"
+        );
+        assert_eq!(
+            loader
+                .fetch_for("css/site.css", Destination::Style)
+                .unwrap(),
+            b"asset"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].url, "file:///pages/one/red.png");
+        assert_eq!(seen[0].relative_path.as_deref(), Some("red.png"));
+        assert_eq!(seen[1].relative_path.as_deref(), Some("css/site.css"));
+        drop(seen);
+        // Outside the document's directory, file: URLs are refused.
+        assert!(loader.fetch("../two/secret.txt").is_err());
+        assert!(loader.fetch("file:///etc/passwd").is_err());
     }
 
     #[test]
@@ -304,7 +766,7 @@ mod tests {
             },
             Arc::clone(&seen),
         );
-        assert!(allowed.fetch("https://example.com/x.png").is_ok());
+        assert!(allowed.fetch("https://example.com/x").is_ok());
         assert!(allowed.fetch("https://other.com/x.png").is_err());
         assert!(seen.lock().unwrap()[0].network);
     }
@@ -325,5 +787,125 @@ mod tests {
         policy.limits.max_asset_bytes = 2;
         let loader = loader(policy, seen);
         assert_eq!(loader.fetch("a.png").unwrap_err().kind, ErrorKind::Limit);
+    }
+
+    #[test]
+    fn meta_csp_blocks_later_fetches() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let loader = loader_at(
+            "https://a.test/",
+            PagePolicy {
+                network: NetworkPolicy::Allow {
+                    hosts: std::collections::BTreeSet::new(),
+                },
+                ..PagePolicy::default()
+            },
+            Arc::clone(&seen),
+        );
+        assert!(
+            loader
+                .fetch_for("https://b.test/x", Destination::Image)
+                .is_ok()
+        );
+        loader.add_meta_csp("img-src 'self'");
+        assert!(
+            loader
+                .fetch_for("https://b.test/x", Destination::Image)
+                .is_err()
+        );
+        assert!(
+            loader
+                .fetch_for("https://a.test/x", Destination::Image)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn response_header_csp_applies_to_script_fetches() {
+        let resolver: Arc<dyn AssetResolver> = Arc::new(|_: &AssetRequest| Some(b"{}".to_vec()));
+        let loader = AssetLoader::with_network(
+            Some("https://a.test/"),
+            PagePolicy {
+                network: NetworkPolicy::Allow {
+                    hosts: std::collections::BTreeSet::new(),
+                },
+                ..PagePolicy::default()
+            },
+            resolver,
+            &NetworkHooks::default(),
+            &DocumentResponse {
+                headers: vec![(
+                    "Content-Security-Policy".to_string(),
+                    "connect-src 'self'".to_string(),
+                )],
+            },
+        )
+        .unwrap();
+        let ok = loader
+            .fetch_script(&ScriptRequest::get("https://a.test/data.json"))
+            .unwrap();
+        assert_eq!(ok.response_type, "basic");
+        assert_eq!(ok.body, b"{}");
+        assert!(
+            loader
+                .fetch_script(&ScriptRequest::get("https://b.test/data.json"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn scripts_fetch_page_assets_on_the_host_scheme() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let loader = loader_at(DEFAULT_BASE, PagePolicy::default(), Arc::clone(&seen));
+        let response = loader
+            .fetch_script(&ScriptRequest::get("data.json"))
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"asset");
+        assert_eq!(
+            response.headers,
+            [("content-type".to_string(), "application/json".to_string())]
+        );
+        let mut post = ScriptRequest::get("data.json");
+        post.method = "POST".to_string();
+        assert!(loader.fetch_script(&post).is_err());
+    }
+
+    #[test]
+    fn a_host_transport_answers_network_requests() {
+        struct Echo;
+        impl BlockingTransport for Echo {
+            fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+                let headers: HeaderList =
+                    std::iter::once(("Access-Control-Allow-Origin", "*")).collect();
+                Ok(HttpResponse::new(
+                    200,
+                    headers,
+                    format!("{} {}", request.method, request.url).into_bytes(),
+                ))
+            }
+        }
+        let loader = AssetLoader::with_network(
+            Some("https://a.test/"),
+            PagePolicy {
+                network: NetworkPolicy::Allow {
+                    hosts: std::collections::BTreeSet::new(),
+                },
+                ..PagePolicy::default()
+            },
+            Arc::new(NoAssets),
+            &NetworkHooks {
+                transport: Some(Arc::new(Echo)),
+                ..NetworkHooks::default()
+            },
+            &DocumentResponse::default(),
+        )
+        .unwrap();
+        let mut post = ScriptRequest::get("https://b.test/api");
+        post.method = "POST".to_string();
+        post.body = Some(b"x".to_vec());
+        let response = loader.fetch_script(&post).unwrap();
+        assert_eq!(response.response_type, "cors");
+        assert_eq!(response.body, b"POST https://b.test/api");
     }
 }

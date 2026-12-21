@@ -68,7 +68,7 @@ impl Images {
 }
 
 fn load(assets: &AssetLoader, url: &str) -> Loaded {
-    let Ok(bytes) = assets.fetch(url) else {
+    let Ok(bytes) = assets.fetch_for(url, bmux_web_fetch::Destination::Image) else {
         return Loaded::Failed;
     };
     if SIGNATURES

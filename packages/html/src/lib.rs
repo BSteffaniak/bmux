@@ -84,8 +84,12 @@ mod text_metrics;
 use std::sync::Arc;
 
 pub use assets::{
-    AssetLoader, AssetRequest, AssetResolver, DEFAULT_BASE, NoAssets, decode_data_url,
+    AssetLoader, AssetRequest, AssetResolver, DEFAULT_BASE, DocumentResponse, NetworkHooks,
+    NoAssets, ScriptResponse,
 };
+/// The Fetch Standard implementation documents fetch through (`bmux_web_fetch`), for hosts
+/// that supply a transport or fetch host ([`NetworkHooks`]).
+pub use bmux_web_fetch as fetch;
 pub use document::{Document, Hosted, bound_pixels};
 pub use raster::{PixelRasterizer, scale_pixels};
 pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
@@ -112,6 +116,7 @@ enum Backend {
 pub struct HtmlEngine {
     backend: Backend,
     resolver: Arc<dyn AssetResolver>,
+    network: NetworkHooks,
     hooks: ScriptHooks,
 }
 
@@ -138,6 +143,7 @@ impl HtmlEngine {
         Self {
             backend: Backend::Simulator(options),
             resolver: Arc::new(NoAssets),
+            network: NetworkHooks::default(),
             hooks: ScriptHooks::default(),
         }
     }
@@ -149,6 +155,7 @@ impl HtmlEngine {
         Self {
             backend: Backend::Native,
             resolver: Arc::new(NoAssets),
+            network: NetworkHooks::default(),
             hooks: ScriptHooks::default(),
         }
     }
@@ -158,6 +165,14 @@ impl HtmlEngine {
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn AssetResolver>) -> Self {
         self.resolver = resolver;
+        self
+    }
+
+    /// Connect documents to the network through `hooks` (a host transport, fetch host or
+    /// fetch configuration); without them the resolver answers permitted network requests.
+    #[must_use]
+    pub fn with_network(mut self, hooks: NetworkHooks) -> Self {
+        self.network = hooks;
         self
     }
 
@@ -211,7 +226,30 @@ impl HtmlEngine {
         base: Option<&str>,
         policy: PagePolicy,
     ) -> Result<Document, HtmlError> {
-        let assets = AssetLoader::new(base, policy, Arc::clone(&self.resolver))?;
+        self.load_response(source, base, policy, &DocumentResponse::default())
+    }
+
+    /// [`Self::load`] for a document whose HTTP response carried `response`: its
+    /// `Content-Security-Policy` (and report-only) and `Referrer-Policy` headers govern the
+    /// document's fetches, together with any `<meta http-equiv="Content-Security-Policy">`.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::load`].
+    pub fn load_response(
+        &self,
+        source: &str,
+        base: Option<&str>,
+        policy: PagePolicy,
+        response: &DocumentResponse,
+    ) -> Result<Document, HtmlError> {
+        let assets = AssetLoader::with_network(
+            base,
+            policy,
+            Arc::clone(&self.resolver),
+            &self.network,
+            response,
+        )?;
         let source = source.to_string();
         let hooks = self.hooks.clone();
         match &self.backend {
@@ -282,6 +320,7 @@ impl HtmlEngine {
 /// the page then renders without scripts.
 #[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
 fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
+    apply_meta_csp(hosted);
     hosted.hooks = hooks;
     #[cfg(feature = "quickjs")]
     if hosted.assets.policy().script == models::ScriptPolicy::On {
@@ -296,5 +335,40 @@ fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
             }
             Err(error) => hosted.log_error(&error.message),
         }
+    }
+}
+
+/// Add the `<meta http-equiv="Content-Security-Policy">` policies of the document's `<head>`
+/// (as parsed so far) to its fetches; browsers ignore such elements elsewhere.
+#[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
+fn apply_meta_csp(hosted: &document::Hosted) {
+    let page = hosted.page.borrow();
+    let is = |node, tag: &str| {
+        page.tag_name(node)
+            .is_some_and(|name| name.eq_ignore_ascii_case(tag))
+    };
+    let Some(head) = page
+        .children(page.document())
+        .into_iter()
+        .filter(|&node| is(node, "html"))
+        .flat_map(|html| page.children(html))
+        .find(|&node| is(node, "head"))
+    else {
+        return;
+    };
+    let mut stack = page.children(head);
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        if is(node, "meta")
+            && page
+                .attribute(node, "http-equiv")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("content-security-policy"))
+            && let Some(content) = page.attribute(node, "content")
+        {
+            hosted.assets.add_meta_csp(&content);
+        }
+        let mut children = page.children(node);
+        children.reverse();
+        stack.extend(children);
     }
 }
