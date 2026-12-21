@@ -14,11 +14,11 @@ use std::rc::Rc;
 use crate::ast::{FunctionKind, TemplateStrings};
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
-use crate::module::ModuleInfo;
 use crate::bytecode::{
     ClassDesc, Const, FunctionCode, GlobalDecls, Handler, IcEntry, Instr, Reader, ScopeDesc,
     ThisMode,
 };
+use crate::module::ModuleInfo;
 use crate::string::JsStr;
 use crate::value::Atom;
 
@@ -558,7 +558,11 @@ impl Loader<'_, '_> {
 impl Loader<'_, '_> {
     #[allow(clippy::option_option)] // Outer: malformed input; inner: the optional name.
     fn opt_atom(&mut self) -> Option<Option<Atom>> {
-        Some(if self.bool()? { Some(self.atom()?) } else { None })
+        Some(if self.bool()? {
+            Some(self.atom()?)
+        } else {
+            None
+        })
     }
 
     fn module_info(&mut self) -> Option<ModuleInfo> {

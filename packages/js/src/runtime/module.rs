@@ -96,10 +96,7 @@ impl Runtime {
         if let Some(&i) = self.modules.by_name.get(name) {
             return Ok(i);
         }
-        let cache = self
-            .module_code_cache
-            .clone()
-            .filter(|c| c.accepts(source));
+        let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
         let cached = cache.as_ref().and_then(|c| {
             let bytes = c.lookup(source)?;
             crate::code_cache::deserialize_module(&bytes, &mut self.atoms, source)

@@ -134,10 +134,14 @@ mod gates {
             warm = warm.min(started.elapsed());
         }
         let peak = status_kib("VmHWM").saturating_sub(before);
+        let warm = if warm == Duration::MAX {
+            "-".to_string()
+        } else {
+            format!("{:.1}", warm.as_secs_f64() * 1000.0)
+        };
         println!(
-            "BENCH {ENGINE} {name} {:.1} {:.1} {peak}",
-            cold.as_secs_f64() * 1000.0,
-            warm.as_secs_f64() * 1000.0
+            "BENCH {ENGINE} {name} {:.1} {warm} {peak}",
+            cold.as_secs_f64() * 1000.0
         );
     }
 

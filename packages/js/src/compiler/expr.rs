@@ -1381,11 +1381,7 @@ impl Compiler<'_> {
                 {
                     let base = self.reg();
                     self.emit(Instr::ResolveRef { dst: base, name });
-                    self.emit(Instr::GetRef {
-                        dst,
-                        base,
-                        name,
-                    });
+                    self.emit(Instr::GetRef { dst, base, name });
                     let j = short(self, dst);
                     self.expr_named(value, dst, Some(n))?;
                     self.emit(Instr::SetRef {
