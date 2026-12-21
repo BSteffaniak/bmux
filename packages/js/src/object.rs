@@ -906,6 +906,21 @@ impl Object {
         }
     }
 
+    /// Releases spare capacity of the property and element storage (survivors of a
+    /// collection rarely keep growing).
+    pub fn trim(&mut self) {
+        if let Props::Shaped(s) = &mut self.props
+            && s.capacity() > s.len()
+        {
+            s.shrink_to_fit();
+        }
+        if let Elements::Dense(v) = &mut self.elements
+            && v.capacity() > v.len()
+        {
+            v.shrink_to_fit();
+        }
+    }
+
     /// Replaces the storage of an existing own named property, keeping its attributes.
     pub fn replace_named(&mut self, shapes: &Shapes, key: Atom, slot: Slot) {
         let shape = self.shape_id;

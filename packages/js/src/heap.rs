@@ -653,8 +653,11 @@ impl Heap {
         for i in 0..self.cells.len() {
             if self.marks[i] {
                 self.marks[i] = false;
-                live_bytes += match &self.cells[i] {
-                    Cell::Object(o) => object_size(o),
+                live_bytes += match &mut self.cells[i] {
+                    Cell::Object(o) => {
+                        o.trim();
+                        object_size(o)
+                    }
                     Cell::Env(e) => ENV_BASE + e.slots.len() * 16,
                     Cell::Free => 0,
                 };
