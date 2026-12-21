@@ -93,10 +93,16 @@ struct Facts {
 }
 
 /// A focus order: the DOM order version it holds at, the focus targets (node, tab index)
-/// in the order the snapshot lists them, and their sorted order. Inserting and removing
-/// nodes keep the order of the others (see [`bmux_dom::Dom::order_version`]), so the same
-/// targets keep their sorted order while the order version holds.
-type FocusOrder = (u64, Vec<(NodeId, i32)>, Vec<usize>);
+/// in the order the snapshot lists them, their sorted order, and the flat-tree rank of
+/// every focus target seen at this order version. Inserting and removing nodes keep the
+/// order of the others (see [`bmux_dom::Dom::order_version`]), so the ranks hold while
+/// the order version does, and the same targets keep their sorted order.
+struct FocusOrder {
+    version: u64,
+    key: Vec<(NodeId, i32)>,
+    permutation: Vec<usize>,
+    ranks: BTreeMap<u64, usize>,
+}
 
 /// A document in the native backend.
 pub struct NativePage {
@@ -242,6 +248,54 @@ impl NativePage {
             title: title.clone(),
         });
         title
+    }
+
+    /// The order to list focus targets `key` (node, tab index) in: positive tab indices
+    /// first, ascending, then the rest in flat-tree order. Flat-tree ranks are computed
+    /// (by a walk of the document) only when a target has none at the DOM's order version.
+    fn focus_permutation(
+        &mut self,
+        key: Vec<(NodeId, i32)>,
+        list: &bmux_paint::DisplayList,
+    ) -> Vec<usize> {
+        let version = self.native.dom.order_version();
+        let mut cached = self
+            .focus_order
+            .take()
+            .filter(|cached| cached.version == version)
+            .unwrap_or_else(|| FocusOrder {
+                version,
+                key: Vec::new(),
+                permutation: Vec::new(),
+                ranks: BTreeMap::new(),
+            });
+        if cached.key != key {
+            if key
+                .iter()
+                .any(|(node, _)| !cached.ranks.contains_key(&node.0))
+            {
+                // Rank every focus target the display list holds at once (the ranks hold
+                // for whichever of them clips show later).
+                let order = self.flat_tree_order();
+                let rank =
+                    |node: NodeId| (node.0, order.get(&node.0).copied().unwrap_or(usize::MAX));
+                cached.ranks.extend(key.iter().map(|&(node, _)| rank(node)));
+                cached.ranks.extend(focus_targets(list).map(rank));
+            }
+            let mut permutation: Vec<usize> = (0..key.len()).collect();
+            permutation.sort_by_cached_key(|&index| {
+                let (node, tab_index) = key[index];
+                (
+                    crate::models::tab_order_class(tab_index),
+                    cached.ranks.get(&node.0).copied().unwrap_or(usize::MAX),
+                )
+            });
+            cached.permutation = permutation;
+            cached.key = key;
+        }
+        let permutation = cached.permutation.clone();
+        self.focus_order = Some(cached);
+        permutation
     }
 
     /// Each node's position in a preorder walk of the flat tree from the document
@@ -850,7 +904,7 @@ impl NativePage {
     fn dress(
         &mut self,
         snapshot: &mut LayoutSnapshot,
-        tree: &FragmentTree,
+        (tree, list): (&FragmentTree, &bmux_paint::DisplayList),
         viewport: Viewport,
         (cols, rows): (u32, u32),
     ) {
@@ -879,30 +933,12 @@ impl NativePage {
         // slot is), then negative (click-focusable only), never by geometry.
         // Scroll steps and most changes list the same focus targets in the same order:
         // reuse the order.
-        let version = self.native.dom.order_version();
         let key: Vec<(NodeId, i32)> = snapshot
             .focusables
             .iter()
             .map(|focusable| (focusable.node, focusable.tab_index))
             .collect();
-        let permutation = match &self.focus_order {
-            Some((at, cached, permutation)) if *at == version && *cached == key => {
-                permutation.clone()
-            }
-            _ => {
-                let order = self.flat_tree_order();
-                let mut permutation: Vec<usize> = (0..key.len()).collect();
-                permutation.sort_by_cached_key(|&index| {
-                    let (node, tab_index) = key[index];
-                    (
-                        crate::models::tab_order_class(tab_index),
-                        order.get(&node.0).copied().unwrap_or(usize::MAX),
-                    )
-                });
-                self.focus_order = Some((version, key, permutation.clone()));
-                permutation
-            }
-        };
+        let permutation = self.focus_permutation(key, list);
         let mut unsorted: Vec<Option<crate::models::Focusable>> =
             std::mem::take(&mut snapshot.focusables)
                 .into_iter()
@@ -926,7 +962,12 @@ impl NativePage {
             bmux_paint::cells::project_all(&laid.list, &laid.tree, laid.cell).snapshot;
         laid.tree
             .set_scroll(&scroll::painted(&self.scroll, laid.cell));
-        self.dress(&mut snapshot, &laid.tree, self.viewport, laid.extent);
+        self.dress(
+            &mut snapshot,
+            (&laid.tree, &laid.list),
+            self.viewport,
+            laid.extent,
+        );
         self.laid = Some(laid);
         Some(snapshot)
     }
@@ -956,7 +997,7 @@ impl NativePage {
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
         let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
-        self.dress(&mut snapshot, &tree, viewport, (cols, rows));
+        self.dress(&mut snapshot, (&tree, &list), viewport, (cols, rows));
         let document = self.native.dom.document();
         self.native.dom.clear_layout_dirty(document);
         self.laid = Some(Laid {
@@ -1067,6 +1108,21 @@ fn document_extent(tree: &FragmentTree, snapshot: &LayoutSnapshot, cell: CellSiz
         items.0.max(fragments_extent(tree, cell, Edge::Right)),
         items.1.max(fragments_extent(tree, cell, Edge::Bottom)),
     )
+}
+
+/// The nodes of the focus targets `list` paints, hidden or not.
+fn focus_targets(list: &bmux_paint::DisplayList) -> impl Iterator<Item = NodeId> + '_ {
+    list.meta_order.iter().flat_map(move |&index| {
+        list.nodes[index]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                bmux_paint::DisplayItem::Box(item) if item.focus.is_some() && !item.generated => {
+                    Some(item.node)
+                }
+                _ => None,
+            })
+    })
 }
 
 /// An item a clip cuts away entirely does not count (an empty one counts where it shows).
