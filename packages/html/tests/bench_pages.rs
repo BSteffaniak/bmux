@@ -297,6 +297,41 @@ fn bench_pages() {
     }
 }
 
+/// The engine work of one scroll step (a wheel turn over the content column and the layout
+/// that shows it), alone and many times, on the docs page and on the synthetic docs page
+/// with 1 500 sections (about 20 000 elements):
+///
+/// ```sh
+/// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_scroll
+/// ```
+#[test]
+#[ignore = "benchmark"]
+fn bench_scroll() {
+    for (name, source) in [
+        ("docs", DOCS.to_string()),
+        ("synthetic-docs", synthetic_docs(1500)),
+    ] {
+        let document = load(&source);
+        let _ = document.layout(VIEWPORT);
+        let mut times = Vec::new();
+        // Down and back up in steps of three rows, so every step moves the content.
+        for step in 0..400 {
+            let rows = if (step / 50) % 2 == 0 { 3 } else { -3 };
+            let start = Instant::now();
+            wheel(&document, rows);
+            let snapshot = document.layout(VIEWPORT);
+            times.push(start.elapsed());
+            assert!(snapshot.error.is_none());
+        }
+        let total: Duration = times.iter().sum();
+        println!(
+            "{name:<18} scroll step median {:>10.2?} mean {:>10.2?}",
+            median(&mut times),
+            total / u32::try_from(times.len()).unwrap_or(1)
+        );
+    }
+}
+
 /// Every workload once, in any build: bounds far above release times that still catch
 /// accidental quadratic or exponential paths in debug builds.
 #[test]
