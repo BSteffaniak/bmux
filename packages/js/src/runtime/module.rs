@@ -14,13 +14,13 @@ use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Unlinked,
     Linked,
     Evaluating,
+    EvaluatingAsync,
     Evaluated,
-    Errored(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +41,21 @@ pub struct ModuleRecord {
     meta: Option<Gc>,
     status: Status,
     imports: Vec<ImportBinding>,
+    /// `[[EvaluationError]]`.
+    error: Option<Value>,
+    /// `[[DFSIndex]]` and `[[DFSAncestorIndex]]`.
+    dfs_index: usize,
+    dfs_ancestor: usize,
+    /// `[[CycleRoot]]`.
+    cycle_root: usize,
+    /// `[[AsyncEvaluationOrder]]` while it is an integer (`None` for unset or done).
+    async_order: Option<u64>,
+    /// `[[TopLevelCapability]]`'s promise.
+    top_level: Option<Gc>,
+    /// `[[AsyncParentModules]]`.
+    async_parents: Vec<usize>,
+    /// `[[PendingAsyncDependencies]]`.
+    pending_deps: usize,
 }
 
 /// Loaded module records.
@@ -48,15 +63,20 @@ pub struct ModuleRecord {
 pub struct Modules {
     pub(crate) records: Vec<ModuleRecord>,
     by_name: BTreeMap<String, usize>,
+    /// The next `[[AsyncEvaluationOrder]]`.
+    async_counter: u64,
 }
 
 impl Modules {
     pub(crate) fn mark(&self, heap: &mut Heap) {
         for r in &self.records {
-            for g in [r.env, r.namespace, r.meta].into_iter().flatten() {
+            for g in [r.env, r.namespace, r.meta, r.top_level]
+                .into_iter()
+                .flatten()
+            {
                 heap.mark(g);
             }
-            if let Status::Errored(v) = &r.status {
+            if let Some(v) = &r.error {
                 heap.mark_value(v);
             }
             for b in &r.imports {
@@ -144,6 +164,14 @@ impl Runtime {
             meta: None,
             status: Status::Unlinked,
             imports: vec![ImportBinding::Unresolved; nimports],
+            error: None,
+            dfs_index: 0,
+            dfs_ancestor: 0,
+            cycle_root: idx,
+            async_order: None,
+            top_level: None,
+            async_parents: Vec::new(),
+            pending_deps: 0,
         });
         self.modules.by_name.insert(name.to_string(), idx);
         let mut requested = Vec::new();
@@ -375,35 +403,233 @@ impl Runtime {
         Ok(())
     }
 
-    /// Evaluates a linked module and its dependencies (post-order).
-    fn evaluate(&mut self, m: usize) -> JsResult<()> {
-        match &self.modules.records[m].status {
-            Status::Evaluated | Status::Evaluating => return Ok(()),
-            Status::Errored(e) => return Err(Throw::Value(e.clone())),
-            _ => {}
+    /// `Evaluate()` of a linked module: runs it and its dependencies and returns the
+    /// promise of its `[[TopLevelCapability]]` (settled already unless top-level await is
+    /// pending).
+    fn evaluate(&mut self, m: usize) -> JsResult<Gc> {
+        let mut m = m;
+        if matches!(
+            self.modules.records[m].status,
+            Status::EvaluatingAsync | Status::Evaluated
+        ) {
+            m = self.modules.records[m].cycle_root;
         }
-        self.modules.records[m].status = Status::Evaluating;
-        let deps = self.modules.records[m].requested.clone();
-        for d in deps {
-            if let Err(e) = self.evaluate(d) {
-                if let Throw::Value(v) = &e {
-                    self.modules.records[m].status = Status::Errored(v.clone());
+        if let Some(p) = self.modules.records[m].top_level {
+            return Ok(p);
+        }
+        let p = self.new_promise_object();
+        self.modules.records[m].top_level = Some(p);
+        let mut stack = Vec::new();
+        match self.inner_evaluate(m, &mut stack, 0) {
+            Ok(_) => {
+                if self.modules.records[m].async_order.is_none() {
+                    self.resolve_promise_value(p, Value::Undefined);
                 }
-                return Err(e);
             }
+            Err(Throw::Value(e)) => {
+                for s in stack {
+                    let r = &mut self.modules.records[s];
+                    r.status = Status::Evaluated;
+                    r.error = Some(e.clone());
+                    r.cycle_root = s;
+                }
+                self.reject_promise(p, e);
+            }
+            Err(t) => return Err(t),
         }
-        let code = self.modules.records[m].code.clone();
-        let env = self.modules.records[m].env;
-        let r = self.run_module_body(code, env);
-        match &r {
-            Ok(()) => self.modules.records[m].status = Status::Evaluated,
-            Err(Throw::Value(v)) => self.modules.records[m].status = Status::Errored(v.clone()),
-            Err(_) => {}
-        }
-        r
+        Ok(p)
     }
 
-    fn run_module_body(&mut self, code: Rc<FunctionCode>, env: Option<Gc>) -> JsResult<()> {
+    /// `InnerModuleEvaluation`.
+    fn inner_evaluate(
+        &mut self,
+        m: usize,
+        stack: &mut Vec<usize>,
+        index: usize,
+    ) -> JsResult<usize> {
+        match self.modules.records[m].status {
+            Status::EvaluatingAsync | Status::Evaluated => {
+                return match self.modules.records[m].error.clone() {
+                    None => Ok(index),
+                    Some(e) => Err(Throw::Value(e)),
+                };
+            }
+            Status::Evaluating => return Ok(index),
+            Status::Unlinked | Status::Linked => {}
+        }
+        {
+            let r = &mut self.modules.records[m];
+            r.status = Status::Evaluating;
+            r.dfs_index = index;
+            r.dfs_ancestor = index;
+            r.pending_deps = 0;
+        }
+        let mut index = index + 1;
+        stack.push(m);
+        let deps = self.modules.records[m].requested.clone();
+        for d in deps {
+            index = self.inner_evaluate(d, stack, index)?;
+            let req = if self.modules.records[d].status == Status::Evaluating {
+                let anc = self.modules.records[d].dfs_ancestor;
+                let r = &mut self.modules.records[m];
+                r.dfs_ancestor = r.dfs_ancestor.min(anc);
+                d
+            } else {
+                let root = self.modules.records[d].cycle_root;
+                if let Some(e) = self.modules.records[root].error.clone() {
+                    return Err(Throw::Value(e));
+                }
+                root
+            };
+            // Also for a dependency still evaluating in this cycle.
+            if self.modules.records[req].async_order.is_some() {
+                self.modules.records[m].pending_deps += 1;
+                self.modules.records[req].async_parents.push(m);
+            }
+        }
+        let has_tla = self.modules.records[m].code.is_async;
+        if self.modules.records[m].pending_deps > 0 || has_tla {
+            let order = self.modules.async_counter;
+            self.modules.async_counter += 1;
+            self.modules.records[m].async_order = Some(order);
+            if self.modules.records[m].pending_deps == 0 {
+                self.execute_async_module(m)?;
+            }
+        } else {
+            self.execute_module(m)?;
+        }
+        let r = &self.modules.records[m];
+        if r.dfs_ancestor == r.dfs_index {
+            while let Some(s) = stack.pop() {
+                let r = &mut self.modules.records[s];
+                r.status = if r.async_order.is_none() {
+                    Status::Evaluated
+                } else {
+                    Status::EvaluatingAsync
+                };
+                r.cycle_root = m;
+                if s == m {
+                    break;
+                }
+            }
+        }
+        Ok(index)
+    }
+
+    /// Runs a module body without top-level await.
+    fn execute_module(&mut self, m: usize) -> JsResult<()> {
+        let code = self.modules.records[m].code.clone();
+        let env = self.modules.records[m].env;
+        self.run_module_body(code, env).map(|_| ())
+    }
+
+    /// `ExecuteAsyncModule`: runs a module body with top-level await, settling the module
+    /// when its promise does.
+    fn execute_async_module(&mut self, m: usize) -> JsResult<()> {
+        let code = self.modules.records[m].code.clone();
+        let env = self.modules.records[m].env;
+        let Some(p) = self.run_module_body(code, env)? else {
+            return Ok(());
+        };
+        let data = vec![Value::from(u32::try_from(m).unwrap_or(u32::MAX))];
+        let ok = self.native_fn_with(
+            "",
+            1,
+            NativeImpl::Builtin(async_module_fulfilled),
+            false,
+            data.clone(),
+        );
+        let err = self.native_fn_with(
+            "",
+            1,
+            NativeImpl::Builtin(async_module_rejected),
+            false,
+            data,
+        );
+        self.perform_then_internal(
+            p,
+            crate::object::ReactionHandler::Callable(Some(Value::Object(ok))),
+            crate::object::ReactionHandler::Callable(Some(Value::Object(err))),
+        );
+        Ok(())
+    }
+
+    /// `AsyncModuleExecutionFulfilled`.
+    fn async_module_fulfilled(&mut self, m: usize) -> JsResult<()> {
+        if self.modules.records[m].status == Status::Evaluated {
+            return Ok(());
+        }
+        self.modules.records[m].async_order = None;
+        self.modules.records[m].status = Status::Evaluated;
+        if let Some(p) = self.modules.records[m].top_level {
+            self.resolve_promise_value(p, Value::Undefined);
+        }
+        let mut list = Vec::new();
+        self.gather_available_ancestors(m, &mut list);
+        list.sort_by_key(|&x| self.modules.records[x].async_order);
+        for x in list {
+            if self.modules.records[x].status == Status::Evaluated {
+                continue;
+            }
+            if self.modules.records[x].code.is_async {
+                self.execute_async_module(x)?;
+                continue;
+            }
+            match self.execute_module(x) {
+                Ok(()) => {
+                    self.modules.records[x].async_order = None;
+                    self.modules.records[x].status = Status::Evaluated;
+                    if let Some(p) = self.modules.records[x].top_level {
+                        self.resolve_promise_value(p, Value::Undefined);
+                    }
+                }
+                Err(Throw::Value(e)) => self.async_module_rejected(x, e),
+                Err(t) => return Err(t),
+            }
+        }
+        Ok(())
+    }
+
+    /// `GatherAvailableAncestors`.
+    fn gather_available_ancestors(&mut self, m: usize, list: &mut Vec<usize>) {
+        for p in self.modules.records[m].async_parents.clone() {
+            let root = self.modules.records[p].cycle_root;
+            if list.contains(&p) || self.modules.records[root].error.is_some() {
+                continue;
+            }
+            let r = &mut self.modules.records[p];
+            r.pending_deps = r.pending_deps.saturating_sub(1);
+            if r.pending_deps == 0 {
+                list.push(p);
+                if !self.modules.records[p].code.is_async {
+                    self.gather_available_ancestors(p, list);
+                }
+            }
+        }
+    }
+
+    /// `AsyncModuleExecutionRejected`.
+    fn async_module_rejected(&mut self, m: usize, e: Value) {
+        if self.modules.records[m].status == Status::Evaluated {
+            return;
+        }
+        {
+            let r = &mut self.modules.records[m];
+            r.error = Some(e.clone());
+            r.status = Status::Evaluated;
+            r.async_order = None;
+        }
+        // The module's own capability settles before its parents' (as on fulfillment).
+        if let Some(p) = self.modules.records[m].top_level {
+            self.reject_promise(p, e.clone());
+        }
+        for p in self.modules.records[m].async_parents.clone() {
+            self.async_module_rejected(p, e.clone());
+        }
+    }
+
+    /// Runs a module body; returns the promise of an async (top-level await) body.
+    fn run_module_body(&mut self, code: Rc<FunctionCode>, env: Option<Gc>) -> JsResult<Option<Gc>> {
         let is_async = code.is_async;
         let base = self.stack.len();
         self.stack
@@ -430,28 +656,11 @@ impl Runtime {
             realm: self.realm,
         });
         self.run(None)?;
-        if let Some(p) = promise {
-            // Top-level await: drain jobs until the body settles.
-            loop {
-                let state = match &self.heap.obj(p).kind {
-                    ObjectKind::Promise(d) => d.state.clone(),
-                    _ => PromiseState::Fulfilled(Value::Undefined),
-                };
-                match state {
-                    PromiseState::Fulfilled(_) => break,
-                    PromiseState::Rejected(e) => return Err(Throw::Value(e)),
-                    PromiseState::Pending { .. } => {
-                        if !self.run_one_job()? {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        Ok(promise)
     }
 
-    /// Evaluates source text as a module named `name`.
+    /// Evaluates source text as a module named `name`, running jobs while its top-level await
+    /// is pending.
     ///
     /// # Errors
     ///
@@ -462,9 +671,30 @@ impl Runtime {
         if let Err(t) = self.link(m) {
             return Err(self.js_error_from(t));
         }
-        match self.evaluate(m) {
-            Ok(()) => Ok(Value::Undefined),
-            Err(t) => Err(self.js_error_from(t)),
+        let p = match self.evaluate(m) {
+            Ok(p) => p,
+            Err(t) => return Err(self.js_error_from(t)),
+        };
+        // The host reports the error itself: the promise counts as handled.
+        self.perform_then_internal(
+            p,
+            crate::object::ReactionHandler::Callable(None),
+            crate::object::ReactionHandler::Callable(None),
+        );
+        loop {
+            let state = match &self.heap.obj(p).kind {
+                ObjectKind::Promise(d) => d.state.clone(),
+                _ => PromiseState::Fulfilled(Value::Undefined),
+            };
+            match state {
+                PromiseState::Fulfilled(_) => return Ok(Value::Undefined),
+                PromiseState::Rejected(e) => return Err(self.js_error_from(Throw::Value(e))),
+                PromiseState::Pending { .. } => match self.run_one_job() {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(Value::Undefined),
+                    Err(t) => return Err(self.js_error_from(t)),
+                },
+            }
         }
     }
 
@@ -628,16 +858,109 @@ fn dynamic_import_job(
             }
             Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
             Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),
-            Ok(m) => rt
-                .link(m)
-                .and_then(|()| rt.evaluate(m))
-                .map(|()| Value::Object(rt.namespace_of(m))),
+            Ok(m) => match rt.link(m).and_then(|()| rt.evaluate(m)) {
+                Ok(tlc) => {
+                    // ContinueDynamicImport: settle with the namespace once evaluated.
+                    let data = vec![
+                        Value::Object(p),
+                        Value::from(u32::try_from(m).unwrap_or(u32::MAX)),
+                    ];
+                    let ok = rt.native_fn_with(
+                        "",
+                        0,
+                        NativeImpl::Builtin(dynamic_import_fulfilled),
+                        false,
+                        data.clone(),
+                    );
+                    let err = rt.native_fn_with(
+                        "",
+                        1,
+                        NativeImpl::Builtin(dynamic_import_rejected),
+                        false,
+                        data,
+                    );
+                    rt.perform_then_internal(
+                        tlc,
+                        crate::object::ReactionHandler::Callable(Some(Value::Object(ok))),
+                        crate::object::ReactionHandler::Callable(Some(Value::Object(err))),
+                    );
+                    return Ok(Value::Undefined);
+                }
+                Err(t) => Err(t),
+            },
         },
     };
     match result {
         Ok(ns) => rt.resolve_promise_value(p, ns),
         Err(Throw::Value(e)) => rt.reject_promise(p, e),
         Err(t) => return Err(t),
+    }
+    Ok(Value::Undefined)
+}
+
+/// The module index in a module job's data slot `i`.
+fn module_index(rt: &mut Runtime, i: usize) -> usize {
+    match super::native_data(rt, i) {
+        Value::Number(n) if n >= 0.0 => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // An index.
+            let m = n as usize;
+            m
+        }
+        _ => usize::MAX,
+    }
+}
+
+fn async_module_fulfilled(
+    rt: &mut Runtime,
+    _: &Value,
+    _: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    let m = module_index(rt, 0);
+    if m < rt.modules.records.len() {
+        rt.async_module_fulfilled(m)?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn async_module_rejected(
+    rt: &mut Runtime,
+    _: &Value,
+    args: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    let m = module_index(rt, 0);
+    if m < rt.modules.records.len() {
+        rt.async_module_rejected(m, args.first().cloned().unwrap_or_default());
+    }
+    Ok(Value::Undefined)
+}
+
+fn dynamic_import_fulfilled(
+    rt: &mut Runtime,
+    _: &Value,
+    _: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    let p = super::native_data(rt, 0);
+    let m = module_index(rt, 1);
+    if let Value::Object(p) = p
+        && m < rt.modules.records.len()
+    {
+        let ns = rt.namespace_of(m);
+        rt.resolve_promise_value(p, Value::Object(ns));
+    }
+    Ok(Value::Undefined)
+}
+
+fn dynamic_import_rejected(
+    rt: &mut Runtime,
+    _: &Value,
+    args: &[Value],
+    _: Option<&Value>,
+) -> JsResult<Value> {
+    if let Value::Object(p) = super::native_data(rt, 0) {
+        rt.reject_promise(p, args.first().cloned().unwrap_or_default());
     }
     Ok(Value::Undefined)
 }

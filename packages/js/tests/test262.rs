@@ -247,6 +247,12 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
         // Stress runs return every empty region at each collection and fault on any stale
         // handle into one.
         protect_uncommitted_heap: stress.is_some() || cfg!(debug_assertions),
+        // A real clock: some tests measure elapsed time with `Date.now()`.
+        clock: Some(Box::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+        })),
         ..RuntimeOptions::default()
     });
     if let Some(bytes) = stress {
