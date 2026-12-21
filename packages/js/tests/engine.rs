@@ -496,3 +496,44 @@ fn super_base_is_taken_before_the_key_is_converted() {
         "2",
     );
 }
+
+#[test]
+fn eval_declarations() {
+    // Every name is checked before any is declared.
+    check(
+        "try { eval('function shouldNotBeDefined() {} function NaN() {}'); } catch (e) {}
+         Object.getOwnPropertyDescriptor(this, 'shouldNotBeDefined')",
+        "undefined",
+    );
+    // An eval's top-level function is not a block function (no Annex B copy).
+    check(
+        "var initial, post;
+         (function () {
+           eval('initial = f; delete f; post = function () { return typeof f; }; function f() { return 33; }');
+         })();
+         [initial(), post()].join()",
+        "33,undefined",
+    );
+}
+
+#[test]
+fn object_environments_and_completions() {
+    check(
+        "var log = [];
+         var p = new Proxy({ p: 0 }, { has(t, k) { log.push('has:' + String(k)); return k in t; } });
+         with (p) { p = 1; }
+         log.join()",
+        "has:p,has:p",
+    );
+    check(
+        "var env = { b: 0, get [Symbol.unscopables]() { delete env.b; return null; } }, r;
+         with (env) { try { (function () { 'use strict'; b; })(); r = 'no'; } catch (e) { r = e.name; } }
+         r",
+        "ReferenceError",
+    );
+    check(
+        "[eval('99; do { -99; try { 39 } finally { 42; break; -2 } } while (false);'),
+          eval('99; do { -99; try { 39 } finally { break; -2 } } while (false);')].join()",
+        "42,",
+    );
+}

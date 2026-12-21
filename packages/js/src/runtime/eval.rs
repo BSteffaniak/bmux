@@ -337,7 +337,7 @@ impl Runtime {
             return self.syntax_error("eval code in parameters may not declare 'arguments'");
         }
         // Nor redeclare a parameter (or another binding of the parameter scope).
-        if desc.in_params && !program.strict {
+        if (desc.in_params || desc.in_arrow_params) && !program.strict {
             let vars = crate::compiler::var_declared_names(&program.body);
             let mut env = self.frames.last().and_then(|f| f.env);
             while let Some(e) = env {

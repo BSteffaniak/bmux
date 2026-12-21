@@ -298,6 +298,9 @@ pub(crate) struct Parser<'a> {
     pub iteration: u32,
     pub private_scopes: Vec<PrivateScope>,
     pub fn_flags: Vec<FnFlags>,
+    /// Offsets of direct `eval(` calls, in source order (an arrow function's parameters are
+    /// parsed before it is known to be one, so their evals are found by position).
+    pub direct_evals: Vec<u32>,
     /// Offset of the first `CoverInitializedName` (`{a = 1}`) not yet reinterpreted as a pattern.
     pub cover_init_error: Option<u32>,
     /// Offset of the first `yield` or `await` expression seen (for arrow parameter checks).
@@ -364,6 +367,7 @@ impl<'a> Parser<'a> {
             iteration: 0,
             private_scopes: Vec::new(),
             fn_flags: vec![FnFlags::default()],
+            direct_evals: Vec::new(),
             cover_init_error: None,
             yield_await_pos: None,
             await_ident_pos: None,

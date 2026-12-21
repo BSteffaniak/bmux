@@ -316,7 +316,8 @@ impl Compiler<'_> {
                     .fr()
                     .scopes
                     .last()
-                    .is_some_and(|s| s.kind == ScopeKind::Block && self.fr().scopes.len() > 1);
+                    .is_some_and(|s| s.kind == ScopeKind::Block && self.fr().scopes.len() > 1)
+                    && self.fr().scopes.len() != self.fr().eval_top_depth;
                 if in_block
                     && !self.fr().strict
                     && !f.is_async
@@ -583,6 +584,11 @@ impl Compiler<'_> {
                     is_async,
                     done,
                 } => self.close_on_jump(iter, is_async, done),
+                Jump::Completion { to, from } => {
+                    if !matches!(route, Route::Return) {
+                        self.emit(Instr::Mov { dst: to, src: from });
+                    }
+                }
             }
         }
         if let Some(v) = value {
@@ -1076,10 +1082,20 @@ impl Compiler<'_> {
         // The finally block must not clobber the pending completion value.
         let saved_completion = self.completion_reg;
         let fin_completion = self.reg();
-        if saved_completion.is_some() {
+        if let Some(to) = saved_completion {
             self.completion_reg = Some(fin_completion);
+            self.emit(Instr::LoadUndef {
+                dst: fin_completion,
+            });
+            self.f().jumps.push(Jump::Completion {
+                to,
+                from: fin_completion,
+            });
         }
         self.block(fin)?;
+        if saved_completion.is_some() {
+            self.f().jumps.pop();
+        }
         self.completion_reg = saved_completion;
         // Dispatch.
         let k = self.reg();

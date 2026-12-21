@@ -373,6 +373,15 @@ impl Parser<'_> {
         if self.tok.newline_before {
             return self.error("line break before `=>`", self.start());
         }
+        // A direct eval in the parameters belongs to the arrow (they were parsed as the
+        // enclosing function's expression).
+        let arrow_at = self.start();
+        let params_eval = self
+            .direct_evals
+            .iter()
+            .rev()
+            .take_while(|&&p| p >= start)
+            .any(|&p| p < arrow_at);
         self.expect(Punct::Arrow)?;
         if let Some(f) = self.skip_lazy(start)? {
             if let Some(parent) = self.fn_flags.last_mut() {
@@ -451,7 +460,7 @@ impl Parser<'_> {
         })();
         let flags = self.leave_function(saved, true);
         let mut f = result?;
-        f.has_direct_eval = flags.has_direct_eval;
+        f.has_direct_eval = flags.has_direct_eval || params_eval;
         f.uses_arguments = flags.uses_arguments;
         self.make_lazy(&mut f, start, outer, outer_static_block);
         Ok(Expr::Arrow(self.register_lazy(f)))

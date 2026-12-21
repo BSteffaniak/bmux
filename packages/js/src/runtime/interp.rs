@@ -786,15 +786,15 @@ impl Runtime {
                     }
                 }
                 Instr::GetName { dst, name } => {
-                    let v = self.get_dynamic(Atom(name), false)?;
+                    let v = self.get_dynamic(Atom(name), false, code.strict)?;
                     r!(dst) = Val::from(v);
                 }
                 Instr::GetNameTypeof { dst, name } => {
-                    let v = self.get_dynamic(Atom(name), true)?;
+                    let v = self.get_dynamic(Atom(name), true, code.strict)?;
                     r!(dst) = Val::from(v);
                 }
                 Instr::GetNameCall { dst, name } => {
-                    let (f, this) = self.get_dynamic_call(Atom(name))?;
+                    let (f, this) = self.get_dynamic_call(Atom(name), code.strict)?;
                     r!(dst) = Val::from(f);
                     r!(dst + 1) = Val::from(this);
                 }
@@ -832,7 +832,7 @@ impl Runtime {
                             Value::Undefined
                         }
                     } else {
-                        self.get_dynamic(Atom(name), false)?
+                        self.get_dynamic(Atom(name), false, code.strict)?
                     };
                     r!(dst) = Val::from(v);
                 }
@@ -842,7 +842,9 @@ impl Runtime {
                         let (e, i) = env_ref(n);
                         self.set_env_binding(e, i, Atom(name), v, code.strict, false)?;
                     } else if let Some(o) = r!(base).as_object() {
-                        if code.strict && !self.has_property(o, Atom(name).into())? {
+                        // SetMutableBinding of an object environment checks the binding still
+                        // exists.
+                        if !self.has_property(o, Atom(name).into())? && code.strict {
                             let n = self.atoms.debug_name(Atom(name));
                             return self.reference_error(&format!("{n} is not defined"));
                         }
@@ -864,7 +866,10 @@ impl Runtime {
                     r!(dst) = Val::from(Value::Bool(v));
                 }
                 Instr::EvalDeclareVar { name, function } => {
-                    self.eval_declare_var(Atom(name), function)?;
+                    self.eval_declare_var(Atom(name), function, true)?;
+                }
+                Instr::EvalCheckVar { name, function } => {
+                    self.eval_declare_var(Atom(name), function, false)?;
                 }
                 Instr::Bin { op, dst, a, b } => {
                     let v = if let (Some(x), Some(y)) = (r!(a).as_number(), r!(b).as_number()) {
@@ -2881,8 +2886,20 @@ impl Runtime {
         })
     }
 
-    fn get_dynamic(&mut self, name: Atom, typeof_: bool) -> JsResult<Value> {
-        match self.resolve_dynamic(name)? {
+    fn get_dynamic(&mut self, name: Atom, typeof_: bool, strict: bool) -> JsResult<Value> {
+        let r = self.resolve_dynamic(name)?;
+        self.get_resolved(r, name, typeof_, strict)
+    }
+
+    /// `GetValue` of a resolved name.
+    fn get_resolved(
+        &mut self,
+        r: DynRef,
+        name: Atom,
+        typeof_: bool,
+        strict: bool,
+    ) -> JsResult<Value> {
+        match r {
             DynRef::Env(e, i) => {
                 let v = self.heap.env(e).slots[i].get();
                 if v.is_empty() {
@@ -2892,7 +2909,18 @@ impl Runtime {
                 }
                 Ok(v)
             }
-            DynRef::Object(o) => self.get(o, name.into()),
+            DynRef::Object(o) if o == self.intrinsics.global => self.get(o, name.into()),
+            DynRef::Object(o) => {
+                // GetBindingValue of an object environment: the binding may be gone.
+                if self.has_property(o, name.into())? {
+                    self.get(o, name.into())
+                } else if strict {
+                    let n = self.atoms.debug_name(name);
+                    self.reference_error(&format!("{n} is not defined"))
+                } else {
+                    Ok(Value::Undefined)
+                }
+            }
             DynRef::GlobalLex(n) => {
                 let v = self
                     .global_lex
@@ -2919,14 +2947,15 @@ impl Runtime {
         }
     }
 
-    fn get_dynamic_call(&mut self, name: Atom) -> JsResult<(Value, Value)> {
-        match self.resolve_dynamic(name)? {
+    fn get_dynamic_call(&mut self, name: Atom, strict: bool) -> JsResult<(Value, Value)> {
+        let r = self.resolve_dynamic(name)?;
+        let this = match r {
             DynRef::Object(o) if o != self.intrinsics.global && self.is_with_object(o) => {
-                let f = self.get(o, name.into())?;
-                Ok((f, Value::Object(o)))
+                Value::Object(o)
             }
-            _ => Ok((self.get_dynamic(name, false)?, Value::Undefined)),
-        }
+            _ => Value::Undefined,
+        };
+        Ok((self.get_resolved(r, name, false, strict)?, this))
     }
 
     fn is_with_object(&self, o: Gc) -> bool {
@@ -2945,6 +2974,11 @@ impl Runtime {
         match self.resolve_dynamic(name)? {
             DynRef::Env(e, i) => self.set_env_binding(e, i, name, v, strict, init),
             DynRef::Object(o) => {
+                // SetMutableBinding of an object environment: the binding may be gone.
+                if o != self.intrinsics.global && !self.has_property(o, name.into())? && strict {
+                    let n = self.atoms.debug_name(name);
+                    return self.reference_error(&format!("{n} is not defined"));
+                }
                 let ok = self.set(o, name.into(), v, &Value::Object(o))?;
                 if !ok && strict {
                     let n = self.atoms.debug_name(name);
@@ -3028,7 +3062,9 @@ impl Runtime {
         }
     }
 
-    fn eval_declare_var(&mut self, name: Atom, function: bool) -> JsResult<()> {
+    /// `EvalDeclarationInstantiation` for one name: checks it can be declared and, with
+    /// `declare`, declares it.
+    fn eval_declare_var(&mut self, name: Atom, function: bool, declare: bool) -> JsResult<()> {
         // Find the caller's variable environment.
         let mut env = self.frames.last().and_then(|f| f.env);
         while let Some(e) = env {
@@ -3055,7 +3091,7 @@ impl Runtime {
                 }
             }
             if en.var_scope {
-                if en.names.as_ref().is_some_and(|n| n.contains(&name)) {
+                if !declare || en.names.as_ref().is_some_and(|n| n.contains(&name)) {
                     return Ok(());
                 }
                 let extra = if let Some(x) = en.extra_vars {
@@ -3094,6 +3130,13 @@ impl Runtime {
                 let n = self.atoms.debug_name(name);
                 return self.type_error(&format!("Cannot declare global function '{n}'"));
             }
+            if !declare {
+                if existing.is_none() && !self.is_extensible(g)? {
+                    let n = self.atoms.debug_name(name);
+                    return self.type_error(&format!("Cannot declare global function '{n}'"));
+                }
+                return Ok(());
+            }
             if existing.is_none_or(|p| p.configurable == Some(true)) {
                 self.define_property_or_throw(
                     g,
@@ -3102,6 +3145,14 @@ impl Runtime {
                 )?;
             }
         } else if existing.is_none() {
+            if !declare {
+                // CanDeclareGlobalVar: a new global needs an extensible global object.
+                if !self.is_extensible(g)? {
+                    let n = self.atoms.debug_name(name);
+                    return self.type_error(&format!("Cannot declare global variable '{n}'"));
+                }
+                return Ok(());
+            }
             self.define_property_or_throw(
                 g,
                 name.into(),

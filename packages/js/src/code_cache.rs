@@ -272,6 +272,7 @@ impl Writer<'_> {
                     d.this_in_env,
                     d.in_function,
                     d.in_params,
+                    d.in_arrow_params,
                 ] {
                     self.bool(b);
                 }
@@ -631,7 +632,7 @@ impl Loader<'_, '_> {
                 }))
             }
             8 => {
-                let mut b = [false; 8];
+                let mut b = [false; 9];
                 for x in &mut b {
                     *x = self.bool()?;
                 }
@@ -649,6 +650,7 @@ impl Loader<'_, '_> {
                     this_in_env: b[5],
                     in_function: b[6],
                     in_params: b[7],
+                    in_arrow_params: b[8],
                     private_names,
                 }))
             }

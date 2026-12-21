@@ -867,6 +867,7 @@ impl Compiler<'_> {
             private_names,
             in_function: self.fns.len() > 1,
             in_params: f.in_params && f.kind != crate::ast::FunctionKind::Arrow,
+            in_arrow_params: f.in_params && f.kind == crate::ast::FunctionKind::Arrow,
         };
         self.konst(Const::Scope(Rc::new(desc)))
     }

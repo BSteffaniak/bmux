@@ -149,6 +149,14 @@ enum Jump {
         /// A destructuring pattern's "iterator done" flag: closed only while it is false.
         done: Option<Reg>,
     },
+    /// A `finally` block of a script or eval: a `break` / `continue` leaving it carries the
+    /// block's completion value so far (`UpdateEmpty(F, undefined)`).
+    Completion {
+        /// The enclosing completion register.
+        to: Reg,
+        /// The finally block's completion register.
+        from: Reg,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +171,9 @@ enum Route {
 struct FnCtx {
     /// Compiling the parameter list (defaults and destructuring).
     in_params: bool,
+    /// The scope depth of eval code's top level (its function declarations are not block
+    /// functions).
+    eval_top_depth: usize,
     scopes: Vec<Scope>,
     instrs: Vec<Instr>,
     consts: Vec<Const>,
@@ -278,6 +289,7 @@ impl<'a> Compiler<'a> {
             is_module: false,
             positions: Vec::new(),
             in_params: false,
+            eval_top_depth: 0,
         });
     }
 
@@ -1070,7 +1082,29 @@ impl<'a> Compiler<'a> {
             self.f().is_eval = false;
             self.compile_script_body(&program.body, true)?;
         } else {
-            // Sloppy direct eval: vars go to the caller's variable environment.
+            // Sloppy direct eval: vars go to the caller's variable environment. Every name is
+            // checked (functions last to first, then vars) before any is declared.
+            let fns: Vec<u32> = stmt::top_function_decls(&program.body)
+                .iter()
+                .filter_map(|f| f.name.as_ref())
+                .map(|n| self.atom(n))
+                .collect();
+            let vars: Vec<u32> = stmt::var_declared_names(&program.body, true)
+                .iter()
+                .map(|n| self.atom(n))
+                .collect();
+            for &name in fns.iter().rev() {
+                self.emit(Instr::EvalCheckVar {
+                    name,
+                    function: true,
+                });
+            }
+            for &name in &vars {
+                self.emit(Instr::EvalCheckVar {
+                    name,
+                    function: false,
+                });
+            }
             for n in stmt::var_declared_names(&program.body, true) {
                 let a = self.atom(&n);
                 self.emit(Instr::EvalDeclareVar {
@@ -1099,6 +1133,7 @@ impl<'a> Compiler<'a> {
     fn compile_eval_body(&mut self, body: &[Stmt]) -> CResult<()> {
         let lex: Vec<(Name, BindKind)> = stmt::lexical_bindings(body);
         self.open_scope(ScopeKind::Block, &lex, false);
+        self.f().eval_top_depth = self.fr().scopes.len();
         for f in stmt::top_function_decls(body) {
             let r = self.reg();
             let code = self.compile_function(f, None)?;

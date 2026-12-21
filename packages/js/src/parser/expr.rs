@@ -1220,6 +1220,7 @@ impl Parser<'_> {
                     && let Some(f) = self.fn_flags.last_mut()
                 {
                     f.has_direct_eval = true;
+                    self.direct_evals.push(span.start);
                 }
                 Ok(Expr::Ident(name_s.clone(), span))
             }

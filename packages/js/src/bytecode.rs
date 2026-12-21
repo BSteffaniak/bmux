@@ -429,6 +429,12 @@ define_instrs! {
         name: u32,
         function: bool,
     },
+    /// Sloppy direct eval: check `var name` can be declared (every check runs before the
+    /// first declaration).
+    EvalCheckVar {
+        name: u32,
+        function: bool,
+    },
 
     Bin {
         op: BinOp,
@@ -840,6 +846,7 @@ impl Instr {
             | Self::GetRef { name, .. }
             | Self::SetRef { name, .. }
             | Self::EvalDeclareVar { name, .. }
+            | Self::EvalCheckVar { name, .. }
             | Self::GetProp { name, .. }
             | Self::SetProp { name, .. } => Some(name),
             _ => None,
@@ -955,6 +962,9 @@ pub struct ScopeDesc {
     /// The eval call is in a non-arrow function's parameter list, where eval code may not
     /// declare `arguments`.
     pub in_params: bool,
+    /// The eval call is in an arrow function's parameter list (eval code may not redeclare
+    /// its parameters either).
+    pub in_arrow_params: bool,
 }
 
 /// Class creation data.
