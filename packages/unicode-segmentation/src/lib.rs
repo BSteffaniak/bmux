@@ -1,9 +1,11 @@
-//! Allocation-free Unicode 17 extended grapheme cluster segmentation (UAX #29).
+//! Allocation-free Unicode 18 extended grapheme cluster segmentation (UAX #29).
 
 #![no_std]
 
 mod engine;
 mod properties;
+
+pub use properties::UNICODE_VERSION;
 
 use core::iter::FusedIterator;
 use engine::RiRun;

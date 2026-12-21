@@ -36,7 +36,7 @@ pub(super) struct RiRun {
 
 impl RiRun {
     fn odd_prefix(&mut self, prefix: &str, at: usize) -> bool {
-        // All Unicode 17 regional indicators (U+1F1E6..U+1F1FF) are four bytes.
+        // All Unicode 18 regional indicators (U+1F1E6..U+1F1FF) are four bytes.
         const WIDTH: usize = 4;
         if at <= self.start || at > self.end {
             let count = prefix
@@ -51,19 +51,15 @@ impl RiRun {
     }
 }
 
-// GB9c: C (Extend|Linker)* Linker (Extend|Linker)* × C. Successive
-// consonants delimit these lookbehinds, so their interiors do not overlap.
+// GB9c (Unicode 18): Linker Extend* × Consonant. Successive consonants
+// delimit these lookbehinds, so their interiors do not overlap.
 fn linked_consonant(prefix: &str) -> bool {
-    let mut linked = false;
-    for ch in prefix.chars().rev() {
-        match incb(lookup(ch)) {
-            INCB_EXTEND => (),
-            LINKER => linked = true,
-            CONSONANT => return linked,
-            _ => return false,
-        }
-    }
-    false
+    prefix
+        .chars()
+        .rev()
+        .map(|ch| incb(lookup(ch)))
+        .find(|&incb| incb != INCB_EXTEND)
+        == Some(LINKER)
 }
 
 // GB11: EP Extend* ZWJ × EP. Each triggering ZWJ delimits a distinct

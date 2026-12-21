@@ -23,11 +23,11 @@ fn overlay(reference: &mut [u8], source: &str, property: impl Fn(&str) -> Option
 }
 
 #[test]
-fn all_scalars_match_unicode_17() {
+fn all_scalars_match_unicode_18() {
     let mut reference = std::vec![0; 0x110000];
     overlay(
         &mut reference,
-        include_str!("../data/17.0.0/GraphemeBreakProperty.txt"),
+        include_str!("../data/18.0.0/GraphemeBreakProperty.txt"),
         |gcb| {
             Some(match gcb {
                 "Other" => 0,
@@ -50,12 +50,12 @@ fn all_scalars_match_unicode_17() {
     );
     overlay(
         &mut reference,
-        include_str!("../data/17.0.0/emoji-data.txt"),
+        include_str!("../data/18.0.0/emoji-data.txt"),
         |property| (property == "Extended_Pictographic").then_some(16),
     );
     overlay(
         &mut reference,
-        include_str!("../data/17.0.0/DerivedCoreProperties.txt"),
+        include_str!("../data/18.0.0/DerivedCoreProperties.txt"),
         |fields| {
             let (name, value) = fields.split_once(';')?;
             if name.trim() != "InCB" {

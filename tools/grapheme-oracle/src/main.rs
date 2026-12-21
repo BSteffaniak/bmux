@@ -13,7 +13,7 @@ fn main() {
         state
     };
     println!(
-        "# unicode-segmentation 1.13.3 extended graphemes: hexadecimal scalars ; decimal byte starts"
+        "# unicode-segmentation 1.14.0 extended graphemes: hexadecimal scalars ; decimal byte starts"
     );
     for i in 0..4096 {
         let text: String = (0..i % 32)

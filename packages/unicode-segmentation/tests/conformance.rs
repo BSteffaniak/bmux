@@ -59,7 +59,7 @@ fn rows(data: &str) -> impl Iterator<Item = &str> {
 }
 
 #[test]
-fn unicode_17_grapheme_break_test() {
+fn unicode_18_grapheme_break_test() {
     let mut count = 0;
     for row in rows(include_str!("fixtures/GraphemeBreakTest.txt")) {
         let mut text = String::new();
@@ -75,11 +75,11 @@ fn unicode_17_grapheme_break_test() {
         check(&text, &breaks);
         count += 1;
     }
-    assert_eq!(count, 766);
+    assert_eq!(count, 853);
 }
 
 #[test]
-fn unicode_17_emoji_sequences() {
+fn unicode_18_emoji_sequences() {
     let mut count = 0;
     for row in rows(include_str!("fixtures/emoji-test.txt")) {
         let (codes, _) = row.split_once(';').unwrap();
@@ -87,13 +87,13 @@ fn unicode_17_emoji_sequences() {
         check(&text, &[0]);
         count += 1;
     }
-    assert_eq!(count, 5225);
+    assert_eq!(count, 5244);
 }
 
 #[test]
 fn frozen_oracle_corpus() {
     let mut count = 0;
-    for row in rows(include_str!("fixtures/oracle-1.13.3.txt")) {
+    for row in rows(include_str!("fixtures/oracle-1.14.0.txt")) {
         let (codes, offsets) = row.split_once(';').unwrap();
         let text: String = codes.split_whitespace().map(scalar).collect();
         let starts: Vec<_> = offsets
@@ -130,7 +130,8 @@ fn long_context_and_subslices() {
     check(&emoji[4..], &[0, emoji.len() - 9, emoji.len() - 5]);
     let indic = format!("क{marks}्{marks}क");
     check(&indic, &[0]);
-    check(&indic[3..], &[0, indic.len() - 6]);
+    // Unicode 18 GB9c (Linker Extend* × Consonant) needs no consonant before the linker.
+    check(&indic[3..], &[0]);
     check(&indic[..indic.len() - 3], &[0]);
     check("", &[]);
 }
