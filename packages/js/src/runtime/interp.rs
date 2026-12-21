@@ -27,6 +27,7 @@ enum Flow {
 }
 
 /// Result of a dynamic name lookup.
+#[derive(Clone, Copy)]
 enum DynRef {
     Env(Gc, usize),
     Object(Gc),
@@ -1239,7 +1240,7 @@ impl Runtime {
                         return self.syntax_error("'super' keyword unexpected here");
                     };
                     let proto = self.get_prototype_of(h)?;
-                    r!(dst) = proto.map_or(Val::from(Value::Null), Val::object);
+                    r!(dst) = proto.map_or_else(|| Val::from(Value::Null), Val::object);
                 }
                 Instr::SetSuper { base: b, key, src } => {
                     let (home, this, k, v) =
@@ -2894,12 +2895,12 @@ impl Runtime {
     /// `GetValue` of a resolved name.
     fn get_resolved(
         &mut self,
-        r: DynRef,
+        found: DynRef,
         name: Atom,
         typeof_: bool,
         strict: bool,
     ) -> JsResult<Value> {
-        match r {
+        match found {
             DynRef::Env(e, i) => {
                 let v = self.heap.env(e).slots[i].get();
                 if v.is_empty() {

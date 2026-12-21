@@ -35,7 +35,7 @@ pub struct RegExpFast {
 
 impl RegExpFast {
     /// Swaps the compiled-pattern caches (they stay with the runtime when realms switch).
-    pub(crate) fn swap_compiled(&mut self, other: &mut Self) {
+    pub(crate) const fn swap_compiled(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.compiled, &mut other.compiled);
     }
 }

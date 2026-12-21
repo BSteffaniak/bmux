@@ -57,8 +57,8 @@ impl Runtime {
                 self.run_rooted()
             }
             ObjectKind::Native(n) => {
-                let imp = n.imp.clone();
-                self.call_native(&imp, g, this, args, None)
+                let (imp, realm) = (n.imp.clone(), n.realm);
+                self.call_native(&imp, (g, realm), this, args, None)
             }
             ObjectKind::Bound(b) => {
                 let target = Value::Object(b.target);
@@ -93,7 +93,7 @@ impl Runtime {
     pub(crate) fn call_native(
         &mut self,
         imp: &NativeImpl,
-        callee: Gc,
+        (callee, realm): (Gc, u32),
         this: &Value,
         args: &[Value],
         new_target: Option<&Value>,
@@ -116,10 +116,8 @@ impl Runtime {
         let saved_native = self.current_native.replace(callee);
         // A built-in runs in its own realm.
         let saved_realm = self.realm;
-        if let ObjectKind::Native(n) = &self.heap.obj(callee).kind
-            && n.realm != saved_realm
-        {
-            self.switch_realm(n.realm);
+        if realm != saved_realm {
+            self.switch_realm(realm);
         }
         let r = match imp {
             NativeImpl::Builtin(f) => f(self, this, args, new_target),
@@ -187,8 +185,8 @@ impl Runtime {
                 self.run_rooted()
             }
             ObjectKind::Native(n) => {
-                let imp = n.imp.clone();
-                self.call_native(&imp, g, &Value::Undefined, args, Some(&nt))
+                let (imp, realm) = (n.imp.clone(), n.realm);
+                self.call_native(&imp, (g, realm), &Value::Undefined, args, Some(&nt))
             }
             ObjectKind::Bound(b) => {
                 let target = Value::Object(b.target);
@@ -380,14 +378,14 @@ impl Runtime {
             // The frame's sloppy `this` and async promise come from the callee's realm.
             let saved = self.realm;
             self.switch_realm(realm);
-            let args: Vec<Value> = self.stack[start..start + argc]
+            let list: Vec<Value> = self.stack[start..start + argc]
                 .iter()
                 .map(Val::get)
                 .collect();
             let r = self.push_closure_frame(
                 callee,
                 this.into_value(),
-                &args,
+                &list,
                 Value::Undefined,
                 ret,
                 false,

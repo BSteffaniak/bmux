@@ -449,10 +449,10 @@ impl Runtime {
     ) -> JsResult<usize> {
         match self.modules.records[m].status {
             Status::EvaluatingAsync | Status::Evaluated => {
-                return match self.modules.records[m].error.clone() {
-                    None => Ok(index),
-                    Some(e) => Err(Throw::Value(e)),
-                };
+                return self.modules.records[m]
+                    .error
+                    .clone()
+                    .map_or(Ok(index), |e| Err(Throw::Value(e)));
             }
             Status::Evaluating => return Ok(index),
             Status::Unlinked | Status::Linked => {}
@@ -583,7 +583,7 @@ impl Runtime {
                         self.resolve_promise_value(p, Value::Undefined);
                     }
                 }
-                Err(Throw::Value(e)) => self.async_module_rejected(x, e),
+                Err(Throw::Value(e)) => self.async_module_rejected(x, &e),
                 Err(t) => return Err(t),
             }
         }
@@ -609,7 +609,7 @@ impl Runtime {
     }
 
     /// `AsyncModuleExecutionRejected`.
-    fn async_module_rejected(&mut self, m: usize, e: Value) {
+    fn async_module_rejected(&mut self, m: usize, e: &Value) {
         if self.modules.records[m].status == Status::Evaluated {
             return;
         }
@@ -624,7 +624,7 @@ impl Runtime {
             self.reject_promise(p, e.clone());
         }
         for p in self.modules.records[m].async_parents.clone() {
-            self.async_module_rejected(p, e.clone());
+            self.async_module_rejected(p, e);
         }
     }
 
@@ -899,7 +899,7 @@ fn dynamic_import_job(
 }
 
 /// The module index in a module job's data slot `i`.
-fn module_index(rt: &mut Runtime, i: usize) -> usize {
+fn module_index(rt: &Runtime, i: usize) -> usize {
     match super::native_data(rt, i) {
         Value::Number(n) if n >= 0.0 => {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // An index.
@@ -923,6 +923,7 @@ fn async_module_fulfilled(
     Ok(Value::Undefined)
 }
 
+#[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn async_module_rejected(
     rt: &mut Runtime,
     _: &Value,
@@ -931,11 +932,12 @@ fn async_module_rejected(
 ) -> JsResult<Value> {
     let m = module_index(rt, 0);
     if m < rt.modules.records.len() {
-        rt.async_module_rejected(m, args.first().cloned().unwrap_or_default());
+        rt.async_module_rejected(m, &args.first().cloned().unwrap_or_default());
     }
     Ok(Value::Undefined)
 }
 
+#[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn dynamic_import_fulfilled(
     rt: &mut Runtime,
     _: &Value,
@@ -953,6 +955,7 @@ fn dynamic_import_fulfilled(
     Ok(Value::Undefined)
 }
 
+#[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn dynamic_import_rejected(
     rt: &mut Runtime,
     _: &Value,

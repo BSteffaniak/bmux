@@ -843,9 +843,7 @@ impl Runtime {
         }
         self.rejections.mark(heap);
         self.intrinsics.mark(heap);
-        for r in self.realms.iter().flatten() {
-            r.mark(heap);
-        }
+        realm::mark_states(&self.realms, heap);
         self.modules.mark(heap);
         for g in self.atoms.cells() {
             heap.mark(g);

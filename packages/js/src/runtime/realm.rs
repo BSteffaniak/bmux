@@ -34,7 +34,7 @@ macro_rules! intrinsics {
             pub(crate) fn all(&self) -> impl Iterator<Item = Gc> + '_ {
                 [$(self.$field,)*]
                     .into_iter()
-                    .chain(self.typed_arrays.iter().flat_map(|&(c, p)| [c, p]))
+                    .chain(self.typed_arrays.iter().flat_map(|&pair| <[Gc; 2]>::from(pair)))
             }
 
             /// The intrinsic at a position of [`Intrinsics::all`].
@@ -154,9 +154,9 @@ impl Realm {
 }
 
 /// The realm-scoped state of a realm that is not the current one (the current realm's lives in
-/// the [`Runtime`] fields, which [`Runtime::enter_realm`] swaps).
+/// the [`Runtime`] fields, which `Runtime::switch_realm` swaps).
 #[derive(Debug, Default)]
-pub(crate) struct RealmState {
+pub struct RealmState {
     pub intrinsics: Intrinsics,
     pub global_lex: super::GlobalLexTable,
     pub global_lex_version: u32,
@@ -164,11 +164,19 @@ pub(crate) struct RealmState {
 }
 
 impl RealmState {
+    /// Marks the realm's intrinsics and global lexical bindings.
     pub(crate) fn mark(&self, heap: &mut Heap) {
         self.intrinsics.mark(heap);
         for b in self.global_lex.values() {
             heap.mark_value(&b.value);
         }
+    }
+}
+
+/// Marks the state of the realms that are not current.
+pub fn mark_states(realms: &[Option<Box<RealmState>>], heap: &mut Heap) {
+    for r in realms.iter().flatten() {
+        r.mark(heap);
     }
 }
 
@@ -327,7 +335,7 @@ impl Runtime {
     }
 
     /// A fresh global lexical version, unique across realms (global inline caches compare it).
-    pub(crate) fn next_global_lex_version(&mut self) -> u32 {
+    pub(crate) const fn next_global_lex_version(&mut self) -> u32 {
         self.global_lex_counter = self.global_lex_counter.wrapping_add(1);
         self.global_lex_counter
     }
