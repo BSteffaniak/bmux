@@ -248,14 +248,21 @@ impl NativePage {
         let tree = &self.laid.as_ref()?.tree;
         let dom = self.dom();
         let mut at = split_key(key.0).0?;
+        let mut climbed = false;
         let first = loop {
             if let Some(&first) = tree.fragments_of(NodeKey(at.to_bits())).first() {
                 break first;
             }
             at = dom.flat_tree_parent(at).or_else(|| dom.parent(at))?;
+            climbed = true;
         };
         let mut out = Vec::new();
-        let mut index = tree.get(first)?.parent;
+        // A node without boxes is scrolled by its nearest ancestor with boxes too.
+        let mut index = if climbed {
+            Some(first)
+        } else {
+            tree.get(first)?.parent
+        };
         while let Some(current) = index {
             let flat = tree.get(current)?;
             if let Some(container) = flat.node()
