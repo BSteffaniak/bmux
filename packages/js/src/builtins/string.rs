@@ -858,7 +858,7 @@ fn substr(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     Ok(Value::String(s.slice(start, start + count)))
 }
 
-fn case_map(s: &JsStr, upper: bool) -> JsStr {
+pub fn case_map(s: &JsStr, upper: bool) -> JsStr {
     let u = s.units();
     let mut out: Vec<u16> = Vec::with_capacity(u.len());
     let mut cps = Vec::new();

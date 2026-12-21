@@ -23,6 +23,11 @@ switchy_unicode_normalization = { workspace = true }
 
 [features]
 default          = []
+# Intl data for locales other than the built-in `en` (ar, de, es, fr, hi, it, ja, ko, nl, pl,
+# pt, ru, sv, tr, zh).
+intl-locales     = []
+# The IANA tz database for named time zones (UTC and Etc/GMT zones are always built in).
+intl-tzdb        = []
 fail-on-warnings = [
     "switchy_regex/fail-on-warnings",
     "switchy_unicode_normalization/fail-on-warnings",
@@ -36,6 +41,18 @@ path    = "tests/test262.rs"
 [[test]]
 name = "generate_unicode"
 path = "tools/generate_unicode.rs"
+
+[[test]]
+name = "generate_intl"
+path = "tools/generate_intl.rs"
+
+[[test]]
+name = "generate_tz"
+path = "tools/generate_tz.rs"
+
+[[test]]
+name = "generate_segmentation"
+path = "tools/generate_segmentation.rs"
 
 [[test]]
 name = "bundle_test262"

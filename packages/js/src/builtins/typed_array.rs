@@ -1173,10 +1173,12 @@ fn subarray(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
 fn to_locale_string(
     rt: &mut Runtime,
     this: &Value,
-    _: &[Value],
+    args: &[Value],
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.toLocaleString")?;
+    // ECMA-402: the locales and options are passed on to each element.
+    let pass = [super::arg(args, 0), super::arg(args, 1)];
     let mut out = JsStr::empty();
     let key = rt.atoms.key_str("toLocaleString");
     for k in 0..len {
@@ -1185,7 +1187,7 @@ fn to_locale_string(
         }
         let v = rt.ta_get(g, k);
         if !v.is_nullish() {
-            let s = rt.invoke(&v, key, &[])?;
+            let s = rt.invoke(&v, key, &pass)?;
             out = out.concat(&rt.to_string(&s)?);
         }
     }

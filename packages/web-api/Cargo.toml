@@ -54,7 +54,8 @@ fail-on-warnings = [
 ]
 
 # The `JsEngine` implementation on bmux_js, the owned ECMAScript engine.
-bmux_js = ["dep:bmux_js"]
+# Pages use named time zones (`timeZone: "America/New_York"`), so the tz database is on.
+bmux_js = ["bmux_js/intl-tzdb", "dep:bmux_js"]
 
 # The `JsEngine` implementation on QuickJS (rquickjs over quickjs-ng).
 quickjs = ["dep:rquickjs"]

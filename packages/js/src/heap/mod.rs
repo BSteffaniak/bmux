@@ -464,6 +464,11 @@ impl Heap {
                     Self::push_value(refs, &p.0);
                     Self::push_value(refs, &p.1);
                 }
+                ObjectKind::Intl(i) => {
+                    for v in i.values() {
+                        Self::push_value(refs, v);
+                    }
+                }
                 ObjectKind::IteratorHelper(h) => {
                     Self::push_value(refs, &h.iterated.0);
                     Self::push_value(refs, &h.iterated.1);

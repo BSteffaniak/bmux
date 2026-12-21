@@ -13,6 +13,7 @@ pub mod compiler;
 pub mod float16;
 pub mod heap;
 pub mod host;
+pub mod intl;
 pub mod lexer;
 pub mod math;
 pub mod module;

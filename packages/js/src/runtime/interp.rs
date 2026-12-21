@@ -3035,6 +3035,10 @@ impl Runtime {
     /// Creates the `prototype` object of function `f` whose `prototype` property is still a
     /// [`Slot::LazyPrototype`], stores it in the property and returns it.
     pub(crate) fn materialize_prototype(&mut self, f: Gc) -> Value {
+        // On the global object the lazy slot is `Intl`, created on first access.
+        if f == self.intrinsics.global {
+            return crate::intl::materialize(self);
+        }
         let (is_gen, is_async) = match &self.heap.obj(f).kind {
             ObjectKind::Function(c) => (c.code.is_generator, c.code.is_async),
             _ => (false, false),
@@ -3068,6 +3072,14 @@ impl Runtime {
 
     /// Materializes a lazy `prototype` before its property is read as a descriptor.
     pub(crate) fn force_lazy_prototype(&mut self, g: Gc, key: PropertyKey) {
+        if g == self.intrinsics.global
+            && let PropertyKey::Atom(a) = key
+            && let Some((_, p)) = self.heap.obj(g).get_named(&self.shapes, a)
+            && matches!(p.slot, Slot::LazyPrototype)
+        {
+            crate::intl::materialize(self);
+            return;
+        }
         if key != PropertyKey::Atom(names::PROTOTYPE) {
             return;
         }

@@ -719,6 +719,8 @@ pub enum ObjectKind {
     AsyncFromSyncIterator(Box<(Value, Value)>),
     /// An iterator helper (`Iterator.prototype.map`, ...) or an `Iterator.from` wrapper.
     IteratorHelper(Box<IteratorHelperData>),
+    /// An `Intl` service object (or a `Segments` object or segment iterator).
+    Intl(Box<crate::intl::IntlObject>),
     /// `for-in` state.
     ForIn(Box<ForInData>),
     /// A module namespace object.

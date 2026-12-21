@@ -20,7 +20,7 @@ pub mod promise;
 mod reflect;
 pub mod regexp;
 mod set_methods;
-mod string;
+pub mod string;
 mod symbol;
 pub mod typed_array;
 mod weakref;
@@ -97,6 +97,7 @@ pub fn install(rt: &mut Runtime) {
     es2025::install(rt);
     base64::install(rt);
     from_async::install(rt);
+    crate::intl::install(rt);
 }
 
 /// Throws a `TypeError` naming the method when `this` has the wrong type.

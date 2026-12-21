@@ -833,10 +833,12 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
 fn to_locale_string(
     rt: &mut Runtime,
     this: &Value,
-    _: &[Value],
+    args: &[Value],
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
+    // ECMA-402: the locales and options are passed on to each element.
+    let pass = [arg(args, 0), arg(args, 1)];
     if !rt.join_stack.insert(o.index()) {
         return Ok(Value::str(""));
     }
@@ -849,7 +851,7 @@ fn to_locale_string(
             let v = get_i(rt, o, k)?;
             if !v.is_nullish() {
                 let k = rt_atom_tls(rt);
-                let s = rt.invoke(&v, k, &[])?;
+                let s = rt.invoke(&v, k, &pass)?;
                 out = out.concat(&rt.to_string(&s)?);
             }
         }

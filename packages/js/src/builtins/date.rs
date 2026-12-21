@@ -232,16 +232,12 @@ fn time_clip(t: f64) -> f64 {
     t.trunc() + 0.0
 }
 
-fn tz_ms(rt: &Runtime) -> f64 {
-    f64::from(rt.tz_offset_minutes) * 60_000.0
-}
-
 fn local(rt: &Runtime, t: f64) -> f64 {
-    t + tz_ms(rt)
+    t + rt.utc_offset_ms(t)
 }
 
 fn utc_of(rt: &Runtime, t: f64) -> f64 {
-    t - tz_ms(rt)
+    t - rt.local_offset_ms(t)
 }
 
 fn this_time(rt: &mut Runtime, this: &Value) -> JsResult<f64> {
@@ -517,7 +513,7 @@ fn get_timezone_offset(
     if t.is_nan() {
         return Ok(Value::Number(f64::NAN));
     }
-    Ok(Value::Number(-f64::from(rt.tz_offset_minutes) + 0.0))
+    Ok(Value::Number(-rt.utc_offset_ms(t) / 60_000.0 + 0.0))
 }
 
 fn get_year(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -646,7 +642,8 @@ fn date_part(t: f64) -> String {
 }
 
 fn time_part(rt: &Runtime, t: f64) -> String {
-    let off = rt.tz_offset_minutes;
+    #[allow(clippy::cast_possible_truncation)] // Offsets are whole minutes within a day.
+    let off = (rt.local_offset_ms(t) / 60_000.0) as i32;
     let sign = if off >= 0 { '+' } else { '-' };
     format!(
         "{:02}:{:02}:{:02} GMT{sign}{:02}{:02}",

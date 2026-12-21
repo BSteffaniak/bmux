@@ -40,6 +40,10 @@ pub struct RuntimeOptions {
     /// Make the heap's uncommitted address space inaccessible, so a stale cell handle faults
     /// instead of reading freed memory (debug builds by default; GC-stress runs turn it on).
     pub protect_uncommitted_heap: bool,
+    /// The local time zone as an IANA name (`"Europe/Berlin"`), used by `Date` local time and
+    /// as `Intl.DateTimeFormat`'s default instead of `tz_offset_minutes` when the name is known
+    /// (named zones need the `intl-tzdb` feature).
+    pub time_zone: Option<String>,
 }
 
 impl Default for RuntimeOptions {
@@ -51,6 +55,7 @@ impl Default for RuntimeOptions {
             clock: None,
             tz_offset_minutes: 0,
             protect_uncommitted_heap: cfg!(debug_assertions),
+            time_zone: None,
         }
     }
 }
@@ -304,6 +309,8 @@ pub struct Runtime {
     pub(crate) pending_exception: Option<Value>,
     pub(crate) clock: Box<dyn Fn() -> f64>,
     pub(crate) tz_offset_minutes: i32,
+    /// The host's named local time zone, when known.
+    pub(crate) time_zone: Option<(String, crate::intl::tz::Zone)>,
     pub(crate) print_output: Vec<String>,
     pub(crate) module_loader: Option<ModuleLoader>,
     pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
@@ -369,6 +376,10 @@ impl Runtime {
             pending_exception: None,
             clock,
             tz_offset_minutes: options.tz_offset_minutes,
+            time_zone: options
+                .time_zone
+                .as_deref()
+                .and_then(crate::intl::tz::lookup),
             print_output: Vec::new(),
             module_loader: None,
             module_code_cache: None,
