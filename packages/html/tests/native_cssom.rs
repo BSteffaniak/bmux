@@ -285,3 +285,21 @@ fn script_geometry_uses_real_font_metrics() {
     let (narrow, wide) = (rect_px(page, "i")[2], rect_px(page, "m")[2]);
     assert!((narrow - wide).abs() < 0.5, "{narrow} {wide}");
 }
+
+#[test]
+fn media_queries_see_the_viewport_on_the_first_layout() {
+    // 120 columns of 8px are 960px wide: the narrow-screen rule must not apply, from the
+    // first layout on.
+    let source = "<style>@media (max-width: 700px) { #wide { display: none } }</style>\
+        <p id=wide>wide screens</p>";
+    let document = HtmlEngine::native()
+        .load(source, None, PagePolicy::default())
+        .unwrap();
+    let first = document.layout(Viewport::new(120, 24));
+    assert!(first.runs.iter().any(|run| run.text.contains("wide screens")));
+    let second = document.layout(Viewport::new(120, 24));
+    assert_eq!(first.runs, second.runs);
+    // And a narrow viewport hides it.
+    let narrow = document.layout(Viewport::new(60, 24));
+    assert!(!narrow.runs.iter().any(|run| run.text.contains("wide screens")));
+}

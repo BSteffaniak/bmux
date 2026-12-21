@@ -348,12 +348,15 @@ impl Styles {
         viewport: crate::models::Viewport,
     ) -> bool {
         let mut sheets_changed = false;
-        // A new viewport size or colour scheme only matters to sheets that query it.
+        // A new viewport size or colour scheme only matters to sheets that query it (and to
+        // `media` attributes while the sheets are first collected).
         let device = device(viewport);
         let current = self.stylist.device();
         let size_only = (current.prefers_color_scheme == device.prefers_color_scheme)
             && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
-        if (!size_only || self.viewport_dependent) && self.stylist.set_device(device) {
+        if (!size_only || self.viewport_dependent || self.version.is_none())
+            && self.stylist.set_device(device.clone())
+        {
             self.map.invalidate_all();
             self.page_sheets_stale = true;
         }
@@ -375,6 +378,11 @@ impl Styles {
                 self.map.invalidate_all();
                 self.page_sheets_stale = true;
             }
+        }
+        // Sheets that just turned out to query the viewport see the current one.
+        if self.viewport_dependent && self.stylist.set_device(device) {
+            self.map.invalidate_all();
+            self.page_sheets_stale = true;
         }
         if sheets_changed {
             let mut all: Vec<Arc<Stylesheet>> = self.cell_sheet.iter().cloned().collect();
