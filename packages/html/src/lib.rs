@@ -25,7 +25,7 @@
 //! * `bmux_js`: runs page scripts on the owned `bmux_js` engine instead of
 //!   `QuickJS` (the same web platform). Implies `quickjs`.
 //! * `svg-raster`: draws inline SVG and SVG images with `bmux_svg` for raster
-//!   islands.
+//!   islands. Implies `native`, the backend that rasterizes them.
 //! * `canvas`: draws scripted `<canvas>` elements (Canvas 2D) with
 //!   `bmux_canvas`. Implies `quickjs`.
 //!

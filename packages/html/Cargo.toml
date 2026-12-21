@@ -65,8 +65,9 @@ fail-on-warnings = [
     "bmux_text?/fail-on-warnings",
 ]
 
-# SVG islands and SVG images drawn by bmux_svg, for any backend.
-svg-raster = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_svg"]
+# SVG islands and SVG images drawn by bmux_svg. Only the native backend rasterizes SVG (the
+# simulator draws placeholders), so this implies it.
+svg-raster = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_svg", "native"]
 # The owned engine: bmux_html_parser, bmux_dom, bmux_css, bmux_text and
 # bmux_layout, laid out in CSS px and snapped to cells.
 native = [

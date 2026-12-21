@@ -23,7 +23,7 @@ Optional parts:
 * `bmux_js`: page scripts on the owned `bmux_js` engine instead of QuickJS (the
   same `bmux_web_api` platform); implies `quickjs`.
 * `svg-raster`: inline SVG and SVG images drawn by `bmux_svg` as raster
-  islands.
+  islands; implies `native` (the backend that rasterizes them).
 * `canvas`: scripted `<canvas>` (Canvas 2D) drawn by `bmux_canvas`; implies
   `quickjs`.
 
