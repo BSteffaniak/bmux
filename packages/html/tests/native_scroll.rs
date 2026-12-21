@@ -454,6 +454,29 @@ fn focus_scrolls_into_view() {
 }
 
 #[test]
+fn scroll_chains_follow_containing_blocks() {
+    // The absolutely positioned popup's containing block is the root, not the scroller it
+    // sits in: wheel turns over it do not scroll that scroller.
+    let page = r#"<div id="scroller" style="height:64px;overflow:auto"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p><div id="popup" style="position:absolute;top:200px;left:0;width:200px;height:32px;background:red">popup</div></div>"#;
+    let document = load(page);
+    let snapshot = document.layout(VIEWPORT);
+    let scroller = element(&document, "scroller");
+    let popup = run(&snapshot, "popup");
+    assert!(shows(popup), "{popup:?}");
+    let outcome = document.dispatch(wheel(popup.origin, 1)).unwrap();
+    assert_eq!(
+        outcome.unconsumed_scroll.map(|request| request.delta_rows),
+        Some(1)
+    );
+    let snapshot = document.layout(VIEWPORT);
+    assert_eq!(container(&snapshot, scroller).offset.row, 0);
+    // Over the scroller's own text it scrolls.
+    let one = run(&snapshot, "one").origin;
+    let outcome = document.dispatch(wheel(one, 1)).unwrap();
+    assert_eq!(outcome.unconsumed_scroll, None);
+}
+
+#[test]
 fn hidden_overflow_scrolls_only_from_scripts() {
     let page = r#"<div id="clip" style="height:80px;overflow:hidden"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p><p>six</p></div><p>after</p>"#;
     let document = load(page);
@@ -682,6 +705,25 @@ mod scripts {
                 .unwrap(),
             "0"
         );
+    }
+
+    #[test]
+    fn shadow_trees_scroll_their_containers() {
+        let page = r#"<x-panel id="panel" style="display:block"></x-panel><script>
+          const root = document.getElementById("panel").attachShadow({ mode: "open" });
+          let items = "";
+          for (let i = 0; i < 30; i++) items += "<p>item " + i + "</p>";
+          root.innerHTML = '<div id="inner" style="height:96px;overflow-y:auto">' + items + "</div>";
+          window.inner = root.getElementById("inner");
+        </script>"#;
+        let document = HtmlEngine::native()
+            .load(page, None, PagePolicy::default())
+            .expect("load");
+        let snapshot = document.layout(VIEWPORT);
+        let item = run(&snapshot, "item 0").origin;
+        let outcome = document.dispatch(wheel(item, 2)).unwrap();
+        assert_eq!(outcome.unconsumed_scroll, None);
+        assert_eq!(document.evaluate("inner.scrollTop").unwrap(), "32");
     }
 
     #[test]

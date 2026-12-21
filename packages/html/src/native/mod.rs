@@ -1056,6 +1056,10 @@ impl LayoutEngine for NativePage {
         self.all_scroll_ports()
     }
 
+    fn scroll_ancestors(&self, node: NodeId) -> Option<Vec<NodeId>> {
+        self.scroll_ancestors_of(node)
+    }
+
     fn set_scroll_offset(&mut self, node: NodeId, x: f64, y: f64) -> bool {
         self.set_offset(node, x, y)
     }

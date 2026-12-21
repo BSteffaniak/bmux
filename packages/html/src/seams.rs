@@ -309,6 +309,14 @@ pub trait LayoutEngine {
         Vec::new()
     }
 
+    /// The scroll containers that scroll `node`, innermost first (its containing block
+    /// chain in the flat tree), or `None` when the backend does not know (callers then
+    /// try the node's DOM ancestors).
+    fn scroll_ancestors(&self, node: NodeId) -> Option<Vec<NodeId>> {
+        let _ = node;
+        None
+    }
+
     /// Scroll a scroll container to `(x, y)` CSS px, clamped to its scroll range. Returns
     /// whether its offset changed; the next [`Self::layout`] shows it (and
     /// [`Self::hit_test`] follows it at once).

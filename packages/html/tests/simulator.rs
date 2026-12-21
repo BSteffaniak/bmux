@@ -83,3 +83,41 @@ fn streaming_documents_reload_their_source_in_full() {
     let complete = document.layout(Viewport::new(40, 10));
     assert!(complete.runs.iter().any(|run| run.text.contains("second")));
 }
+
+#[test]
+fn backends_without_scroll_containers_leave_scrolling_to_the_host() {
+    use bmux_html::models::{CellPoint, InputEvent, Modifiers, ScrollGranularity, ScrollRequest};
+    let document = HtmlEngine::simulator()
+        .load("<p>one</p><p>two</p>", None, PagePolicy::default())
+        .unwrap();
+    let snapshot = document.layout(Viewport::new(40, 10));
+    assert!(snapshot.scroll_containers.is_empty());
+    let outcome = document
+        .dispatch(InputEvent::Wheel {
+            point: CellPoint::new(0, 0),
+            delta_cols: 0,
+            delta_rows: 3,
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        outcome.unconsumed_scroll,
+        Some(ScrollRequest {
+            delta_cols: 0,
+            delta_rows: 3,
+            granularity: ScrollGranularity::Line,
+        })
+    );
+    let outcome = document
+        .dispatch(InputEvent::Scroll {
+            point: None,
+            delta_cols: 0,
+            delta_rows: -1,
+            granularity: ScrollGranularity::Page,
+        })
+        .unwrap();
+    assert_eq!(
+        outcome.unconsumed_scroll.map(|request| request.delta_rows),
+        Some(-1)
+    );
+}

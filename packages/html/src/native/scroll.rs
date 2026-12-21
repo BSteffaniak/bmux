@@ -242,6 +242,48 @@ impl NativePage {
         true
     }
 
+    /// The scroll containers around the fragments of `key` (or its nearest ancestor with
+    /// fragments), innermost first.
+    fn containers_around(&self, key: NodeKey) -> Option<Vec<NodeKey>> {
+        let tree = &self.laid.as_ref()?.tree;
+        let dom = self.dom();
+        let mut at = split_key(key.0).0?;
+        let first = loop {
+            if let Some(&first) = tree.fragments_of(NodeKey(at.to_bits())).first() {
+                break first;
+            }
+            at = dom.flat_tree_parent(at).or_else(|| dom.parent(at))?;
+        };
+        let mut out = Vec::new();
+        let mut index = tree.get(first)?.parent;
+        while let Some(current) = index {
+            let flat = tree.get(current)?;
+            if let Some(container) = flat.node()
+                && flat.fragment.flags.scroll_container
+                && tree.fragments_of(container).first() == Some(&current)
+            {
+                out.push(container);
+            }
+            index = flat.parent;
+        }
+        Some(out)
+    }
+
+    pub(super) fn scroll_ancestors_of(&self, node: NodeId) -> Option<Vec<NodeId>> {
+        let key = self.key(node)?;
+        let mut out: Vec<NodeId> = Vec::new();
+        // The node itself, when it scrolls.
+        if self.port_of(key).is_some() {
+            out.push(node);
+        }
+        out.extend(
+            self.containers_around(key)?
+                .into_iter()
+                .map(|container| split_key(container.0).0.map_or(NodeId(container.0), ext)),
+        );
+        Some(out)
+    }
+
     pub(super) fn all_scroll_ports(&self) -> Vec<ScrollPort> {
         let Some(laid) = self.laid.as_ref() else {
             return Vec::new();
@@ -270,29 +312,8 @@ impl NativePage {
         let Some(key) = self.key(node) else {
             return false;
         };
-        let containers: Vec<NodeKey> = {
-            let Some(laid) = self.laid.as_ref() else {
-                return false;
-            };
-            let tree = &laid.tree;
-            let Some(&first) = tree.fragments_of(key).first() else {
-                return false;
-            };
-            let mut out = Vec::new();
-            let mut at = tree.get(first).and_then(|flat| flat.parent);
-            while let Some(index) = at {
-                let Some(flat) = tree.get(index) else {
-                    break;
-                };
-                if let Some(container) = flat.node()
-                    && flat.fragment.flags.scroll_container
-                    && tree.fragments_of(container).first() == Some(&index)
-                {
-                    out.push(container);
-                }
-                at = flat.parent;
-            }
-            out
+        let Some(containers) = self.containers_around(key) else {
+            return false;
         };
         let mut changed = false;
         for container in containers {

@@ -1561,9 +1561,13 @@ fn unconsumed(delta: ScrollRequest, taken: (bool, bool)) -> Option<ScrollRequest
     (left.delta_cols != 0 || left.delta_rows != 0).then_some(left)
 }
 
-/// A node and its ancestors, innermost first: the scroll chain candidates.
+/// The scroll chain of a node, innermost first: the scroll containers its backend says
+/// scroll it, else the node and its DOM ancestors (each tried as a scroll container).
 fn scroll_chain(hosted: &Hosted, node: NodeId) -> Vec<NodeId> {
     let page = hosted.page.borrow();
+    if let Some(chain) = page.scroll_ancestors(node) {
+        return chain;
+    }
     let mut chain = Vec::new();
     let mut current = Some(node);
     while let Some(at) = current {
