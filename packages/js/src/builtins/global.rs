@@ -32,7 +32,7 @@ pub(super) fn install(rt: &mut Runtime) {
 
 fn eval(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let x = arg(args, 0);
-    let Value::String(s) = x else {
+    let Some(s) = rt.code_for_eval(&x, crate::runtime::CompileKind::IndirectEval)? else {
         return Ok(x);
     };
     rt.indirect_eval(s)

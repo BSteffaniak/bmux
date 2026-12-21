@@ -23,7 +23,64 @@ pub enum DynamicKind {
     AsyncGenerator,
 }
 
+/// What a string compilation the host is asked about is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompileKind {
+    /// `eval(x)` called directly.
+    DirectEval,
+    /// `eval` called any other way.
+    IndirectEval,
+    /// A function constructor (`Function`, `GeneratorFunction`, ...).
+    Function(DynamicKind),
+}
+
+/// A string compilation the host's [`CompileHook`] decides on.
+#[derive(Debug)]
+pub struct CompileRequest<'a> {
+    /// What compiles.
+    pub kind: CompileKind,
+    /// For `eval`: its argument, whatever its type. For a function constructor:
+    /// `undefined` (see `source`).
+    pub code: &'a Value,
+    /// For a function constructor: the assembled source text. Empty for `eval`.
+    pub source: &'a str,
+    /// For a function constructor: its arguments as passed (parameters, then the body).
+    pub args: &'a [Value],
+}
+
+/// The host's `HostGetCodeForEval` and `HostEnsureCanCompileStrings`, in one call.
+///
+/// For `eval`, `Ok(Some)` is the code to evaluate (a string argument, or the code an object such as a Trusted
+/// Types `TrustedScript` stands for) and `Ok(None)` makes `eval` return its argument
+/// unevaluated; for a function constructor the value is ignored. An error refuses the
+/// compilation and is thrown (an `EvalError`, say).
+pub type CompileHook = Rc<dyn Fn(&mut Runtime, &CompileRequest<'_>) -> JsResult<Option<JsStr>>>;
+
 impl Runtime {
+    /// The code `eval` evaluates for `argument` (its string, or what the host's hook makes
+    /// of it), or `None` when `eval` returns it as it is.
+    pub(crate) fn code_for_eval(
+        &mut self,
+        argument: &Value,
+        kind: CompileKind,
+    ) -> JsResult<Option<JsStr>> {
+        let Some(hook) = self.compile_hook.clone() else {
+            return Ok(match argument {
+                Value::String(s) => Some(*s),
+                _ => None,
+            });
+        };
+        hook(
+            self,
+            &CompileRequest {
+                kind,
+                code: argument,
+                source: "",
+                args: &[],
+            },
+        )
+    }
+
     fn compile_script(
         &mut self,
         source: &str,
@@ -378,6 +435,17 @@ impl Runtime {
         let p = params.join(",");
         let body = source_text(body.units(&self.heap));
         let source = format!("{prefix} anonymous({p}\n) {{\n{body}\n}}");
+        if let Some(hook) = self.compile_hook.clone() {
+            hook(
+                self,
+                &CompileRequest {
+                    kind: CompileKind::Function(kind),
+                    code: &Value::Undefined,
+                    source: &source,
+                    args,
+                },
+            )?;
+        }
         // Parameters and body must each parse on their own (the parameters here, the body below).
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
         let ok_params =

@@ -1737,14 +1737,11 @@ impl Runtime {
                 return Ok(false);
             };
             let desc = desc.clone();
-            match argv.first() {
-                Some(Value::String(s)) => {
-                    let s = *s;
-                    return self.push_direct_eval(s, &desc, dst);
-                }
-                Some(v) => self.stack[base + dst as usize] = Val::from(v),
-                None => self.stack[base + dst as usize] = Val::UNDEFINED,
+            let argument = argv.first().cloned().unwrap_or(Value::Undefined);
+            if let Some(s) = self.code_for_eval(&argument, super::CompileKind::DirectEval)? {
+                return self.push_direct_eval(s, &desc, dst);
             }
+            self.stack[base + dst as usize] = Val::from(&argument);
             return Ok(false);
         }
         let v = self.call(f, &Value::Undefined, argv)?;

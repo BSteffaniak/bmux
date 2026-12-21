@@ -9,7 +9,7 @@ pub(crate) mod ops;
 pub(crate) mod realm;
 
 pub(crate) use call::native_data;
-pub use eval::DynamicKind;
+pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind};
 pub use interp::js_pow;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -325,6 +325,8 @@ pub struct Runtime {
     pub(crate) module_loader: Option<ModuleLoader>,
     pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
     pub(crate) script_code_cache: Option<Rc<dyn ModuleCodeCache>>,
+    /// `HostEnsureCanCompileStrings` / `HostGetCodeForEval`, when the host supplies them.
+    pub(crate) compile_hook: Option<eval::CompileHook>,
     /// Code offered to a code cache, offered again on drop when functions in it were compiled
     /// lazily since.
     pub(crate) cached_code: Vec<CachedCode>,
@@ -402,6 +404,7 @@ impl Runtime {
             module_loader: None,
             module_code_cache: None,
             script_code_cache: None,
+            compile_hook: None,
             cached_code: Vec::new(),
             lazy_compiles: 0,
             modules: call::Modules::default(),
@@ -623,6 +626,13 @@ impl Runtime {
     /// Caches compiled classic scripts in `cache` (see [`Runtime::eval_script`]).
     pub fn set_script_code_cache(&mut self, cache: Option<Rc<dyn ModuleCodeCache>>) {
         self.script_code_cache = cache;
+    }
+
+    /// Consult `hook` before compiling strings (`eval`, the function constructors): the
+    /// host's `HostEnsureCanCompileStrings` and `HostGetCodeForEval` (HTML's CSP
+    /// `'unsafe-eval'` and Trusted Types checks). See [`eval::CompileRequest`].
+    pub fn set_compile_hook(&mut self, hook: Option<eval::CompileHook>) {
+        self.compile_hook = hook;
     }
 
     /// Caches compiled modules in `cache`, so loading a module with the same source again
