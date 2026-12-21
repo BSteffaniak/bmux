@@ -2,8 +2,9 @@
 //! `FDArray` / `FDSelect`, and a Type 2 charstring interpreter including the CFF2 `blend` and
 //! `vsindex` operators.
 //!
-//! Not supported: the deprecated `seac` accented-character form of `endchar` (the base and
-//! accent are not composed), and hinting (stems and masks are parsed and skipped).
+//! The deprecated `seac` accented-character form of `endchar` composes the Standard
+//! Encoding base and accent glyphs (through the charset). Not supported: hinting (stems and
+//! masks are parsed and skipped).
 
 use crate::outline::OutlineSink;
 use crate::reader::{Reader, u16_at, u32_at};
@@ -174,12 +175,15 @@ struct FontDict<'a> {
 /// A parsed CFF or CFF2 table.
 #[derive(Debug, Clone)]
 pub struct Cff<'a> {
-    data: &'a [u8],
     cff2: bool,
     charstrings: Index<'a>,
     global_subrs: Index<'a>,
     fonts: Vec<FontDict<'a>>,
     fd_select: Option<&'a [u8]>,
+    /// The charset (`None` for the predefined `ISOAdobe` charset).
+    charset: Option<&'a [u8]>,
+    /// Whether the charset is a predefined one other than `ISOAdobe` (no `seac` lookups).
+    predefined_expert: bool,
     vstore: Option<ItemVariationStore<'a>>,
     /// The font matrix scale relative to 1/1000 em (usually 1).
     pub font_matrix: Option<[f64; 6]>,
@@ -244,6 +248,11 @@ impl<'a> Cff<'a> {
             fonts.push(font_dict(data, top, cff2));
         }
         let fd_select = top.int(1237, 0).and_then(|o| data.get(o..));
+        let charset_offset = if cff2 { 0 } else { top.int(15, 0).unwrap_or(0) };
+        let charset = (charset_offset > 2)
+            .then(|| data.get(charset_offset..))
+            .flatten();
+        let predefined_expert = matches!(charset_offset, 1 | 2);
         let vstore = top
             .int(24, 0)
             .and_then(|o| data.get(o + 2..))
@@ -252,12 +261,13 @@ impl<'a> Cff<'a> {
             .get(1207)
             .and_then(|m| (m.len() == 6).then(|| [m[0], m[1], m[2], m[3], m[4], m[5]]));
         Some(Self {
-            data,
             cff2,
             charstrings,
             global_subrs,
             fonts,
             fd_select,
+            charset,
+            predefined_expert,
             vstore,
             font_matrix,
         })
@@ -317,7 +327,34 @@ impl<'a> Cff<'a> {
     ///
     /// Returns `None` when the charstring is malformed (partial output may have been drawn).
     pub fn outline(&self, glyph: u16, coords: &[f32], sink: &mut impl OutlineSink) -> Option<()> {
-        let charstring = self.charstrings.get(u32::from(glyph))?;
+        let (result, seac) = self.run_glyph(glyph, coords, sink);
+        if let Some([adx, ady, bchar, achar]) = seac {
+            // `seac`: the base and accent glyphs of Standard Encoding codes, the accent
+            // moved by (adx, ady).
+            let base = self.glyph_for_code(bchar)?;
+            let accent = self.glyph_for_code(achar)?;
+            self.run_glyph(base, coords, sink).0?;
+            #[allow(clippy::cast_possible_truncation)] // Charstring coordinates.
+            let mut shifted = Shifted {
+                sink,
+                dx: adx as f32,
+                dy: ady as f32,
+            };
+            self.run_glyph(accent, coords, &mut shifted).0?;
+        }
+        result
+    }
+
+    /// Run one charstring; returns the result and any `seac` operands.
+    fn run_glyph(
+        &self,
+        glyph: u16,
+        coords: &[f32],
+        sink: &mut impl OutlineSink,
+    ) -> (Option<()>, Option<[f64; 4]>) {
+        let Some(charstring) = self.charstrings.get(u32::from(glyph)) else {
+            return (None, None);
+        };
         let fd = self
             .fonts
             .get(self.fd_index(glyph))
@@ -337,13 +374,54 @@ impl<'a> Cff<'a> {
             scalars: None,
             transient: [0.0; 32],
             done: false,
+            seac: None,
         };
         let result = machine.run(charstring, 0, sink);
         if machine.open {
             sink.close();
         }
-        let _ = self.data;
-        result
+        (result, machine.seac)
+    }
+
+    /// The glyph whose charset name is Standard Encoding `code`.
+    fn glyph_for_code(&self, code: f64) -> Option<u16> {
+        if self.predefined_expert || !(0.0..256.0).contains(&code) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked range.
+        let sid = standard_encoding_sid(code as u8)?;
+        let Some(charset) = self.charset else {
+            // ISOAdobe: glyph i has SID i.
+            return (u32::from(sid) < self.charstrings.count).then_some(sid);
+        };
+        let count = self.charstrings.count;
+        let mut r = Reader::new(charset);
+        let format = r.u8()?;
+        let mut glyph: u32 = 1;
+        while glyph < count {
+            match format {
+                0 => {
+                    if r.u16()? == sid {
+                        return u16::try_from(glyph).ok();
+                    }
+                    glyph += 1;
+                }
+                1 | 2 => {
+                    let first = r.u16()?;
+                    let left = if format == 1 {
+                        u16::from(r.u8()?)
+                    } else {
+                        r.u16()?
+                    };
+                    if sid >= first && sid - first <= left {
+                        return u16::try_from(glyph + u32::from(sid - first)).ok();
+                    }
+                    glyph += u32::from(left) + 1;
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 }
 
@@ -371,6 +449,8 @@ struct Machine<'a, 'b> {
     scalars: Option<Vec<f32>>,
     transient: [f64; 32],
     done: bool,
+    /// `seac` operands (adx, ady, base code, accent code).
+    seac: Option<[f64; 4]>,
 }
 
 #[allow(clippy::cast_possible_truncation)] // Charstring coordinates convert to f32 output.
@@ -619,6 +699,10 @@ impl Machine<'_, '_> {
                                 self.stack.remove(0);
                             }
                         }
+                        if self.stack.len() == 4 {
+                            self.seac =
+                                Some([self.stack[0], self.stack[1], self.stack[2], self.stack[3]]);
+                        }
                         self.stack.clear();
                         self.done = true;
                         return Some(());
@@ -793,5 +877,164 @@ impl Machine<'_, '_> {
             _ => s.clear(),
         }
         Some(())
+    }
+}
+
+/// A sink that offsets everything drawn into it.
+struct Shifted<'s, S: OutlineSink> {
+    sink: &'s mut S,
+    dx: f32,
+    dy: f32,
+}
+
+impl<S: OutlineSink> OutlineSink for Shifted<'_, S> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.sink.move_to(x + self.dx, y + self.dy);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.sink.line_to(x + self.dx, y + self.dy);
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.sink
+            .quad_to(cx + self.dx, cy + self.dy, x + self.dx, y + self.dy);
+    }
+
+    fn curve_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        self.sink.curve_to(
+            c1x + self.dx,
+            c1y + self.dy,
+            c2x + self.dx,
+            c2y + self.dy,
+            x + self.dx,
+            y + self.dy,
+        );
+    }
+
+    fn close(&mut self) {
+        self.sink.close();
+    }
+}
+
+/// The string id of Standard Encoding `code` (CFF specification, appendix B).
+fn standard_encoding_sid(code: u8) -> Option<u16> {
+    const HIGH: [(u8, u16); 54] = [
+        (161, 96),
+        (162, 97),
+        (163, 98),
+        (164, 99),
+        (165, 100),
+        (166, 101),
+        (167, 102),
+        (168, 103),
+        (169, 104),
+        (170, 105),
+        (171, 106),
+        (172, 107),
+        (173, 108),
+        (174, 109),
+        (175, 110),
+        (177, 111),
+        (178, 112),
+        (179, 113),
+        (180, 114),
+        (182, 115),
+        (183, 116),
+        (184, 117),
+        (185, 118),
+        (186, 119),
+        (187, 120),
+        (188, 121),
+        (189, 122),
+        (191, 123),
+        (193, 124),
+        (194, 125),
+        (195, 126),
+        (196, 127),
+        (197, 128),
+        (198, 129),
+        (199, 130),
+        (200, 131),
+        (202, 132),
+        (203, 133),
+        (205, 134),
+        (206, 135),
+        (207, 136),
+        (208, 137),
+        (225, 138),
+        (227, 139),
+        (232, 140),
+        (233, 141),
+        (234, 142),
+        (235, 143),
+        (241, 144),
+        (245, 145),
+        (248, 146),
+        (249, 147),
+        (250, 148),
+        (251, 149),
+    ];
+    match code {
+        32..=126 => Some(u16::from(code) - 31),
+        _ => HIGH.iter().find(|&&(c, _)| c == code).map(|&(_, sid)| sid),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cff;
+    use crate::outline::Path;
+
+    /// A minimal CFF: .notdef, A (SID 34), acute (SID 125) and a `seac` composite.
+    fn seac_font() -> Vec<u8> {
+        let int5 = |v: u32| {
+            let b = v.to_be_bytes();
+            [0x1D, b[0], b[1], b[2], b[3]]
+        };
+        let mut top = Vec::new();
+        top.extend(int5(42));
+        top.push(15); // charset
+        top.extend(int5(49));
+        top.push(17); // CharStrings
+        top.extend(int5(0));
+        top.extend(int5(87));
+        top.push(18); // Private
+        let mut out = vec![1, 0, 4, 1]; // header
+        out.extend([0, 1, 1, 1, 2, b'A']); // Name INDEX
+        out.extend([0, 1, 1, 1, 1 + u8::try_from(top.len()).unwrap()]);
+        out.extend(&top); // Top DICT INDEX
+        out.extend([0, 0, 0, 0]); // String and Global Subr INDEXes
+        assert_eq!(out.len(), 42);
+        out.extend([0, 0x00, 0x22, 0x00, 0x7D, 0x01, 0x2C]); // charset format 0
+        let glyphs: [&[u8]; 4] = [
+            &[0x0E],
+            &[0x8B, 0x8B, 0x15, 0xEF, 0x8B, 0x05, 0x8B, 0xEF, 0x05, 0x0E],
+            &[0x95, 0x8B, 0x15, 0x9F, 0x8B, 0x05, 0x8B, 0x9F, 0x05, 0x0E],
+            // 50 200 65 194 endchar
+            &[0xBD, 0x1C, 0x00, 0xC8, 0xCC, 0x1C, 0x00, 0xC2, 0x0E],
+        ];
+        out.extend([0, 4, 1]);
+        let mut offset = 1u8;
+        out.push(offset);
+        for g in glyphs {
+            offset += u8::try_from(g.len()).unwrap();
+            out.push(offset);
+        }
+        for g in glyphs {
+            out.extend(g);
+        }
+        assert_eq!(out.len(), 87);
+        out
+    }
+
+    #[test]
+    fn seac_composes_base_and_accent() {
+        let data = seac_font();
+        let cff = Cff::parse(&data).unwrap();
+        let mut path = Path::new();
+        cff.outline(3, &[], &mut path).unwrap();
+        // The base spans 0..100; the accent (10..30, 0..20) moves by (50, 200).
+        assert_eq!(path.control_bounds(), Some([0.0, 0.0, 100.0, 220.0]));
     }
 }
