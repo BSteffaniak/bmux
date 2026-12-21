@@ -537,3 +537,35 @@ fn object_environments_and_completions() {
         "42,",
     );
 }
+
+#[test]
+fn async_yield_star_awaits_a_return_value_first() {
+    let src = r#"
+var actual = [];
+var asyncIter = { [Symbol.asyncIterator]() { return this; }, next() { return { done: false }; },
+  get return() { actual.push("get return"); } };
+async function* f() { actual.push("start"); yield* asyncIter; actual.push("stop"); }
+Promise.resolve(0).then(() => actual.push("tick 1")).then(() => actual.push("tick 2"))
+  .then(() => actual.push("tick 3"));
+var it = f(); it.next(); it.return({ get then() { actual.push("get then"); } });
+"#;
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.eval_script(src, "t.js").unwrap();
+    rt.run_jobs().unwrap();
+    let v = rt.eval_script("actual.join()", "t2.js").unwrap();
+    assert_eq!(
+        rt.display_value(&v),
+        "start,tick 1,get then,tick 2,get return,get then,tick 3"
+    );
+}
+
+#[test]
+fn dynamic_destructuring_targets_resolve_before_the_read() {
+    check(
+        "var log = [], source = { get p() { log.push('get'); } }, t;
+         var env = new Proxy({}, { has(_, k) { if (k === 't') log.push('has t'); return false; } });
+         with (env) { var { p: t = 1 } = source; }
+         log.join()",
+        "has t,get",
+    );
+}

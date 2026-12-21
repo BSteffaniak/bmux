@@ -1592,6 +1592,32 @@ impl Compiler<'_> {
         );
         // return
         self.patch_here(to_return);
+        if is_async {
+            // AsyncGeneratorYield awaits a return value before delegating it; a rejection
+            // resumes the delegation as a throw.
+            let start = self.here();
+            self.emit(Instr::Await {
+                dst: received,
+                src: received,
+            });
+            let end = self.here();
+            let awaited = self.jmp();
+            let h = self.here();
+            let env_depth = self.fr().env_depth;
+            self.f().handlers.push(crate::bytecode::Handler {
+                start,
+                end,
+                target: h,
+                env_depth,
+            });
+            self.emit(Instr::Catch { dst: received });
+            self.emit(Instr::LoadInt {
+                dst: received + 1,
+                value: 1,
+            });
+            self.emit(Instr::Jmp { target: top });
+            self.patch_here(awaited);
+        }
         let return_missing = self.emit(Instr::IterCall {
             dst: res,
             iter,

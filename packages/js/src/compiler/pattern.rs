@@ -234,6 +234,34 @@ impl Compiler<'_> {
                     self.patch_here(j);
                 }
                 self.assign_prepared(&prepared, v);
+            } else if let Some((n, default)) = match &p.value {
+                Pattern::Ident(n, _) if mode == BindMode::Assign => Some((n, None)),
+                Pattern::Assign(t, d) if mode == BindMode::Assign => match &**t {
+                    Pattern::Ident(n, _) => Some((n, Some(d))),
+                    _ => None,
+                },
+                _ => None,
+            } && let super::Resolved::Dynamic(name) = self.resolve_name(n)
+            {
+                // A dynamically resolved target (inside `with`, or after sloppy eval) is
+                // resolved before the property is read.
+                let base = self.reg();
+                self.emit(Instr::ResolveRef { dst: base, name });
+                let v = self.reg();
+                self.emit(Instr::GetElem {
+                    dst: v,
+                    obj: src,
+                    key,
+                });
+                if let Some(d) = default {
+                    let j = self.emit(Instr::JmpNotUndefined {
+                        src: v,
+                        target: u32::MAX,
+                    });
+                    self.expr_named(d, v, Some(n))?;
+                    self.patch_here(j);
+                }
+                self.emit(Instr::SetRef { base, name, src: v });
             } else {
                 let v = self.reg();
                 self.emit(Instr::GetElem {
