@@ -679,8 +679,14 @@ properties! {
         WordSpacing, "word-spacing", word_spacing: Spacing => f32 = 0.0,
             parse Spacing::parse, compute |v, cx, _| v.compute(cx);
         TextAlign, "text-align", text_align: TextAlign => TextAlign = TextAlign::Start,
-            parse TextAlign::parse,
+            parse super::values::parse_text_align,
             compute |v, _, parent| match v {
+                // HTML 15.3.8: `th` centres unless its parent's `text-align` is not the
+                // initial value, which it then inherits.
+                TextAlign::InternalCenter => match parent.text_align {
+                    TextAlign::Start => TextAlign::Center,
+                    other => other,
+                },
                 TextAlign::MatchParent => match (parent.text_align, parent.direction) {
                     (TextAlign::Start, Direction::Ltr) | (TextAlign::End, Direction::Rtl) => TextAlign::Left,
                     (TextAlign::Start | TextAlign::End, _) => TextAlign::Right,

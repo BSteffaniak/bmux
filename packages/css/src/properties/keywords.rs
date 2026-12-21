@@ -151,6 +151,7 @@ keyword_enum! {
         Start = "start", End = "end", Left = "left", Right = "right", Center = "center",
         Justify = "justify", MatchParent = "match-parent" | "-webkit-match-parent", WebkitCenter = "-webkit-center",
         WebkitLeft = "-webkit-left", WebkitRight = "-webkit-right",
+        InternalCenter = "-internal-center",
     }
     default Start
 }

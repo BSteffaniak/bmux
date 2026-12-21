@@ -154,7 +154,7 @@ tr, td, th { vertical-align: inherit; }
 table, td, th { border-color: gray; }
 thead, tbody, tfoot, tr { border-color: inherit; }
 table[frame], table[rules] { border-color: black; }
-th { text-align: -webkit-match-parent; }
+th { text-align: -internal-center; }
 table { border-color: gray; }
 
 /* 15.3.10 Form controls */

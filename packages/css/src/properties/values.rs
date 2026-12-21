@@ -3404,6 +3404,24 @@ pub fn parse_auto_or_length(cursor: &mut Cursor<'_>) -> ParseResult<Option<Lengt
     parse_length_non_negative(cursor).map(Some)
 }
 
+/// `text-align`: its keywords, with `-internal-center` (the HTML `th` rule) only in the
+/// user-agent stylesheet.
+///
+/// # Errors
+///
+/// Fails on invalid input.
+pub fn parse_text_align(cursor: &mut Cursor<'_>) -> ParseResult<super::keywords::TextAlign> {
+    cursor.try_parse(|cursor| {
+        let value = super::keywords::TextAlign::parse(cursor)?;
+        if value == super::keywords::TextAlign::InternalCenter
+            && !crate::ua::parsing_user_agent_sheet()
+        {
+            return Err(cursor.error("internal keyword"));
+        }
+        Ok(value)
+    })
+}
+
 /// `text-indent` is a plain length-percentage (keywords `hanging` / `each-line` are accepted
 /// and ignored).
 ///

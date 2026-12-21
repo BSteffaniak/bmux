@@ -541,3 +541,42 @@ fn identical_inputs_share_one_style() {
         &c.pseudos[&PseudoElement::Before]
     ));
 }
+
+/// HTML 15.3.8: `th` centres when its parent's `text-align` is the initial value and
+/// otherwise inherits it; `-internal-center` is not available to author sheets.
+#[test]
+fn table_header_cells_centre_unless_the_row_aligns() {
+    use crate::properties::keywords::TextAlign;
+    let mut s = Stylist::new(Device::default());
+    s.add_stylesheet(sheet(
+        "#right { text-align: right } #end { text-align: end } \
+         #author { text-align: -internal-center }",
+        Origin::Author,
+    ));
+    let tree = Tree::parse(
+        "html#root { body#body { table#t { tbody { tr { th#plain td#cell } tr#right { th#r } \
+         tr#end { th#e } } } div#author } }",
+    );
+    let mut map = StyleMap::new();
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    let get = |id: &str| {
+        *map.primary(tree.by_id(id).index as u64)
+            .unwrap()
+            .text_align()
+    };
+    assert_eq!(get("plain"), TextAlign::Center);
+    assert_eq!(get("cell"), TextAlign::Start);
+    assert_eq!(get("r"), TextAlign::Right);
+    assert_eq!(get("e"), TextAlign::End);
+    // The author declaration is invalid, so the div keeps the inherited `start`.
+    assert_eq!(get("author"), TextAlign::Start);
+    // A user-agent sheet may use it anywhere.
+    let mut s = Stylist::without_user_agent_sheet(Device::default());
+    s.add_stylesheet(Arc::new(crate::ua::parse_user_agent_stylesheet(
+        "div { text-align: -internal-center }",
+    )));
+    let mut map = StyleMap::new();
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    let div = map.primary(tree.by_id("author").index as u64).unwrap();
+    assert_eq!(*div.text_align(), TextAlign::Center);
+}
