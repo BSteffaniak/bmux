@@ -232,7 +232,7 @@ impl MapKey {
             Value::String(s) => Self::String(s.units().to_vec()),
             Value::Symbol(s) => Self::Symbol(s.0),
             Value::BigInt(b) => Self::BigInt(b.to_string_radix(16)),
-            Value::Object(g) => Self::Object(g.0),
+            Value::Object(g) => Self::Object(g.index()),
         }
     }
 }

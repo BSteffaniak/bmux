@@ -19,7 +19,7 @@ macro_rules! intrinsics {
 
         impl Default for Intrinsics {
             fn default() -> Self {
-                Self { $($field: Gc(0),)* typed_arrays: [(Gc(0), Gc(0)); 11] }
+                Self { $($field: Gc::new(0),)* typed_arrays: [(Gc::new(0), Gc::new(0)); 11] }
             }
         }
 

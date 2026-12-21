@@ -6,14 +6,31 @@ use crate::bigint::BigInt;
 use crate::string::JsStr;
 
 /// A handle to a garbage-collected heap cell (object or environment).
+///
+/// Stored as the cell index + 1 so `Option<Gc>` takes four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Gc(pub(crate) u32);
+pub struct Gc(pub(crate) std::num::NonZeroU32);
 
 impl Gc {
+    /// The handle of cell `index`.
+    #[must_use]
+    pub(crate) const fn new(index: u32) -> Self {
+        match std::num::NonZeroU32::new(index.wrapping_add(1)) {
+            Some(n) => Self(n),
+            None => Self(std::num::NonZeroU32::MAX),
+        }
+    }
+
     /// The cell index (stable for the cell's lifetime).
     #[must_use]
     pub const fn index(self) -> u32 {
-        self.0
+        self.0.get() - 1
+    }
+
+    /// The cell index as a `usize`.
+    #[must_use]
+    pub(crate) const fn idx(self) -> usize {
+        (self.0.get() - 1) as usize
     }
 }
 

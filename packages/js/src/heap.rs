@@ -116,12 +116,12 @@ impl Heap {
         self.allocated_since_gc += size;
         if let Some(i) = self.free.pop() {
             self.cells[i as usize] = cell;
-            return Gc(i);
+            return Gc::new(i);
         }
         let i = u32::try_from(self.cells.len()).unwrap_or(u32::MAX);
         self.cells.push(cell);
         self.marks.push(false);
-        Gc(i)
+        Gc::new(i)
     }
 
     /// Allocates an object.
@@ -135,7 +135,7 @@ impl Heap {
 
     /// Flags `p` as used as a prototype.
     fn mark_proto(&mut self, p: Gc) {
-        if let Some(Cell::Object(po)) = self.cells.get_mut(p.0 as usize) {
+        if let Some(Cell::Object(po)) = self.cells.get_mut(p.idx()) {
             po.is_proto = true;
         }
     }
@@ -174,7 +174,7 @@ impl Heap {
     /// Panics if `g` is not a live object (an engine bug).
     #[must_use]
     pub fn obj(&self, g: Gc) -> &Object {
-        match &self.cells[g.0 as usize] {
+        match &self.cells[g.idx()] {
             Cell::Object(o) => o,
             _ => panic!("handle {} is not an object", g.0),
         }
@@ -186,7 +186,7 @@ impl Heap {
     ///
     /// Panics if `g` is not a live object (an engine bug).
     pub fn obj_mut(&mut self, g: Gc) -> &mut Object {
-        match &mut self.cells[g.0 as usize] {
+        match &mut self.cells[g.idx()] {
             Cell::Object(o) => o,
             _ => panic!("handle {} is not an object", g.0),
         }
@@ -199,7 +199,7 @@ impl Heap {
     /// Panics if `g` is not a live environment (an engine bug).
     #[must_use]
     pub fn env(&self, g: Gc) -> &Env {
-        match &self.cells[g.0 as usize] {
+        match &self.cells[g.idx()] {
             Cell::Env(e) => e,
             _ => panic!("handle {} is not an environment", g.0),
         }
@@ -211,7 +211,7 @@ impl Heap {
     ///
     /// Panics if `g` is not a live environment (an engine bug).
     pub fn env_mut(&mut self, g: Gc) -> &mut Env {
-        match &mut self.cells[g.0 as usize] {
+        match &mut self.cells[g.idx()] {
             Cell::Env(e) => e,
             _ => panic!("handle {} is not an environment", g.0),
         }
@@ -220,7 +220,7 @@ impl Heap {
     /// Whether `g` is a live object cell.
     #[must_use]
     pub fn is_object(&self, g: Gc) -> bool {
-        matches!(self.cells.get(g.0 as usize), Some(Cell::Object(_)))
+        matches!(self.cells.get(g.idx()), Some(Cell::Object(_)))
     }
 
     /// Number of live cells.
@@ -233,7 +233,7 @@ impl Heap {
 
     /// Marks a handle as reachable.
     pub fn mark(&mut self, g: Gc) {
-        let i = g.0 as usize;
+        let i = g.idx();
         if i < self.marks.len() && !self.marks[i] {
             self.marks[i] = true;
             self.worklist.push(g);
@@ -248,7 +248,7 @@ impl Heap {
     }
 
     fn is_marked(&self, g: Gc) -> bool {
-        self.marks.get(g.0 as usize).copied().unwrap_or(false)
+        self.marks.get(g.idx()).copied().unwrap_or(false)
     }
 
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
@@ -297,7 +297,7 @@ impl Heap {
 
     #[allow(clippy::too_many_lines)] // One arm per object kind.
     fn children(&self, g: Gc, refs: &mut Vec<Gc>) {
-        match &self.cells[g.0 as usize] {
+        match &self.cells[g.idx()] {
             Cell::Free => {}
             Cell::Env(e) => {
                 for v in &e.slots {
@@ -476,7 +476,7 @@ impl Heap {
             if !marks[i] {
                 continue;
             }
-            let dead_ref = |v: &Value| matches!(v, Value::Object(g) if !marks[g.0 as usize]);
+            let dead_ref = |v: &Value| matches!(v, Value::Object(g) if !marks[g.idx()]);
             if let Cell::Object(Object {
                 kind: ObjectKind::WeakRef(target),
                 ..
@@ -516,7 +516,7 @@ impl Heap {
                     .entries
                     .iter()
                     .flatten()
-                    .filter(|(k, _)| matches!(k, Value::Object(g) if !marks[g.0 as usize]))
+                    .filter(|(k, _)| matches!(k, Value::Object(g) if !marks[g.idx()]))
                     .map(|(k, _)| k.clone())
                     .collect();
                 for k in dead {

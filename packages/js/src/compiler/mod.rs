@@ -556,6 +556,12 @@ impl<'a> Compiler<'a> {
                     depth += 1;
                 }
             }
+            // `this`, `new.target`, the home object and the callee belong to the nearest
+            // non-arrow function: an unbound one is read from the frame, never from an
+            // enclosing function's environment.
+            if name.starts_with('%') && f.kind != FunctionKind::Arrow && !f.is_eval {
+                return Resolved::Global(0);
+            }
             if f.sloppy_eval || f.is_eval {
                 return Resolved::Dynamic(0);
             }

@@ -386,6 +386,59 @@ impl Runtime {
                     r!(dst) = f;
                     r!(dst + 1) = this;
                 }
+                Instr::ResolveRef { dst, name } => {
+                    // Declarative bindings are kept as a number: environment cell index
+                    // * 2^16 + slot (the environment stays on this frame's scope chain).
+                    #[allow(clippy::cast_precision_loss)] // At most 48 bits.
+                    let v = match self.resolve_dynamic(Atom(name))? {
+                        DynRef::Object(o) => Value::Object(o),
+                        DynRef::Env(e, i) if i < 1 << 16 => {
+                            Value::Number((u64::from(e.index()) << 16 | i as u64) as f64)
+                        }
+                        _ => Value::Undefined,
+                    };
+                    r!(dst) = v;
+                }
+                Instr::GetRef { dst, base, name } => {
+                    let v = if let Value::Number(n) = r!(base) {
+                        let (e, i) = env_ref(n);
+                        let v = self.heap.env(e).slots[i].clone();
+                        if matches!(v, Value::Empty) {
+                            let n = self.atoms.debug_name(Atom(name));
+                            return self.reference_error(&format!(
+                                "Cannot access '{n}' before initialization"
+                            ));
+                        }
+                        v
+                    } else if let Value::Object(o) = r!(base) {
+                        if self.has_property(o, Atom(name).into())? {
+                            self.get(o, Atom(name).into())?
+                        } else if code.strict {
+                            let n = self.atoms.debug_name(Atom(name));
+                            return self.reference_error(&format!("{n} is not defined"));
+                        } else {
+                            Value::Undefined
+                        }
+                    } else {
+                        self.get_dynamic(Atom(name), false)?
+                    };
+                    r!(dst) = v;
+                }
+                Instr::SetRef { base, name, src } => {
+                    let v = r!(src).clone();
+                    if let Value::Number(n) = r!(base) {
+                        let (e, i) = env_ref(n);
+                        self.set_env_binding(e, i, Atom(name), v, code.strict, false)?;
+                    } else if let Value::Object(o) = r!(base) {
+                        if code.strict && !self.has_property(o, Atom(name).into())? {
+                            let n = self.atoms.debug_name(Atom(name));
+                            return self.reference_error(&format!("{n} is not defined"));
+                        }
+                        self.put_v(&Value::Object(o), Atom(name).into(), v, code.strict)?;
+                    } else {
+                        self.set_dynamic(Atom(name), v, code.strict, false)?;
+                    }
+                }
                 Instr::SetName { name, src } => {
                     let v = r!(src).clone();
                     self.set_dynamic(Atom(name), v, code.strict, false)?;
@@ -1210,7 +1263,7 @@ impl Runtime {
                             if e.kind == IcKind::Absent {
                                 return Ok(Value::Undefined);
                             }
-                            let h = self.heap.obj(Gc(e.holder - 1));
+                            let h = self.heap.obj(Gc::new(e.holder - 1));
                             if let Some(Slot::Data(v)) =
                                 h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
                             {
@@ -1225,7 +1278,7 @@ impl Runtime {
                             let h = if e.holder == 0 {
                                 o
                             } else {
-                                self.heap.obj(Gc(e.holder - 1))
+                                self.heap.obj(Gc::new(e.holder - 1))
                             };
                             if let Some(Slot::Accessor { get: Some(f), .. }) =
                                 h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
@@ -1278,7 +1331,7 @@ impl Runtime {
                     break;
                 }
                 if let Some((slot, p)) = o.get_named(&self.shapes, name) {
-                    let holder = if cur == g { 0 } else { cur.0 + 1 };
+                    let holder = if cur == g { 0 } else { cur.index() + 1 };
                     let entry = |kind| IcEntry {
                         kind,
                         shape: shape + 1,
@@ -2082,35 +2135,7 @@ impl Runtime {
 
     fn set_dynamic(&mut self, name: Atom, v: Value, strict: bool, init: bool) -> JsResult<()> {
         match self.resolve_dynamic(name)? {
-            DynRef::Env(e, i) => {
-                let (cur_empty, flags) = {
-                    let en = self.heap.env(e);
-                    (
-                        matches!(en.slots[i], Value::Empty),
-                        en.consts
-                            .as_ref()
-                            .and_then(|c| c.get(i).copied())
-                            .unwrap_or(0),
-                    )
-                };
-                if !init {
-                    if cur_empty {
-                        let n = self.atoms.debug_name(name);
-                        return self.reference_error(&format!(
-                            "Cannot access '{n}' before initialization"
-                        ));
-                    }
-                    if flags & 1 != 0 {
-                        if flags & 2 == 0 && !strict {
-                            return Ok(());
-                        }
-                        let n = self.atoms.debug_name(name);
-                        return self.type_error(&format!("Assignment to constant variable '{n}'"));
-                    }
-                }
-                self.heap.env_mut(e).slots[i] = v;
-                Ok(())
-            }
+            DynRef::Env(e, i) => self.set_env_binding(e, i, name, v, strict, init),
             DynRef::Object(o) => {
                 let ok = self.set(o, name.into(), v, &Value::Object(o))?;
                 if !ok && strict {
@@ -2119,25 +2144,72 @@ impl Runtime {
                 }
                 Ok(())
             }
-            DynRef::GlobalLex(n) => {
-                if init {
-                    if let Some(b) = self.global_lex.get_mut(&n) {
-                        b.value = v;
-                    }
+            DynRef::GlobalLex(n) => self.set_global_lex_dynamic(n, v, strict, init),
+            DynRef::Unresolvable => self.set_unresolvable(name, v, strict),
+        }
+    }
+
+    /// Assigns (or with `init`, initializes) slot `i` of the environment `e`.
+    fn set_env_binding(
+        &mut self,
+        e: Gc,
+        i: usize,
+        name: Atom,
+        v: Value,
+        strict: bool,
+        init: bool,
+    ) -> JsResult<()> {
+        let (cur_empty, flags) = {
+            let en = self.heap.env(e);
+            (
+                matches!(en.slots[i], Value::Empty),
+                en.consts
+                    .as_ref()
+                    .and_then(|c| c.get(i).copied())
+                    .unwrap_or(0),
+            )
+        };
+        if !init {
+            if cur_empty {
+                let n = self.atoms.debug_name(name);
+                return self.reference_error(&format!("Cannot access '{n}' before initialization"));
+            }
+            if flags & 1 != 0 {
+                if flags & 2 == 0 && !strict {
                     return Ok(());
                 }
-                self.set_global_binding(n, v, strict)
-            }
-            DynRef::Unresolvable => {
-                if strict {
-                    let n = self.atoms.debug_name(name);
-                    return self.reference_error(&format!("{n} is not defined"));
-                }
-                let g = self.intrinsics.global;
-                self.set(g, name.into(), v, &Value::Object(g))?;
-                Ok(())
+                let n = self.atoms.debug_name(name);
+                return self.type_error(&format!("Assignment to constant variable '{n}'"));
             }
         }
+        self.heap.env_mut(e).slots[i] = v;
+        Ok(())
+    }
+
+    fn set_global_lex_dynamic(
+        &mut self,
+        n: Atom,
+        v: Value,
+        strict: bool,
+        init: bool,
+    ) -> JsResult<()> {
+        if init {
+            if let Some(b) = self.global_lex.get_mut(&n) {
+                b.value = v;
+            }
+            return Ok(());
+        }
+        self.set_global_binding(n, v, strict)
+    }
+
+    fn set_unresolvable(&mut self, name: Atom, v: Value, strict: bool) -> JsResult<()> {
+        if strict {
+            let n = self.atoms.debug_name(name);
+            return self.reference_error(&format!("{n} is not defined"));
+        }
+        let g = self.intrinsics.global;
+        self.set(g, name.into(), v, &Value::Object(g))?;
+        Ok(())
     }
 
     fn delete_dynamic(&mut self, name: Atom) -> JsResult<bool> {
@@ -2979,7 +3051,14 @@ const fn ic_kind_ok(kind: &ObjectKind) -> bool {
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
 const fn proto_key(proto: Option<Gc>) -> u32 {
     match proto {
-        Some(g) => g.0 + 1,
+        Some(g) => g.index() + 1,
         None => 0,
     }
+}
+
+/// Decodes a declarative binding reference made by `ResolveRef`.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Encoded from u32 / u16.
+const fn env_ref(n: f64) -> (Gc, usize) {
+    let bits = n as u64;
+    (Gc::new((bits >> 16) as u32), (bits & 0xFFFF) as usize)
 }

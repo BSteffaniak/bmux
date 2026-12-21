@@ -1063,7 +1063,10 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn member_ref(&mut self, e: &Expr) -> CResult<Option<MemberRef>> {
+    /// Evaluates a member reference once. With `read_first` (compound assignment and
+    /// updates, which read before writing) a nullish base throws before the key is
+    /// converted, as `GetValue` does.
+    fn member_ref(&mut self, e: &Expr, read_first: bool) -> CResult<Option<MemberRef>> {
         Ok(match e.unparen() {
             Expr::Member { object, prop, .. } => {
                 let obj = self.reg();
@@ -1076,6 +1079,16 @@ impl Compiler<'_> {
                     MemberProp::Computed(k) => {
                         let key = self.reg();
                         self.expr(k, key)?;
+                        if read_first {
+                            let ok = self.emit(Instr::JmpNotNullish {
+                                src: obj,
+                                target: u32::MAX,
+                            });
+                            let t = self.reg();
+                            self.emit(Instr::GetElem { dst: t, obj, key });
+                            self.free_to(t);
+                            self.patch_here(ok);
+                        }
                         self.emit(Instr::Un {
                             op: UnOp::ToPropertyKey,
                             dst: key,
@@ -1138,6 +1151,64 @@ impl Compiler<'_> {
         }
     }
 
+    /// `++` / `--` on a dynamically resolved name (the reference is resolved once).
+    fn update_dynamic(&mut self, op: UnOp, prefix: bool, name: u32, dst: Reg) {
+        let base = self.reg();
+        self.emit(Instr::ResolveRef { dst: base, name });
+        let old = self.reg();
+        self.emit(Instr::GetRef {
+            dst: old,
+            base,
+            name,
+        });
+        self.emit(Instr::Un {
+            op: UnOp::ToNumeric,
+            dst: old,
+            src: old,
+        });
+        let new = self.reg();
+        self.emit(Instr::Un {
+            op,
+            dst: new,
+            src: old,
+        });
+        self.emit(Instr::SetRef {
+            base,
+            name,
+            src: new,
+        });
+        self.emit(Instr::Mov {
+            dst,
+            src: if prefix { new } else { old },
+        });
+    }
+
+    /// `name op= value` on a dynamically resolved name (the reference is resolved once).
+    fn compound_dynamic(&mut self, op: BinOp, name: u32, value: &Expr, dst: Reg) -> CResult<()> {
+        let base = self.reg();
+        self.emit(Instr::ResolveRef { dst: base, name });
+        let cur = self.reg();
+        self.emit(Instr::GetRef {
+            dst: cur,
+            base,
+            name,
+        });
+        let v = self.reg();
+        self.expr(value, v)?;
+        self.emit(Instr::Bin {
+            op,
+            dst,
+            a: cur,
+            b: v,
+        });
+        self.emit(Instr::SetRef {
+            base,
+            name,
+            src: dst,
+        });
+        Ok(())
+    }
+
     fn update(&mut self, increment: bool, prefix: bool, target: &Expr, dst: Reg) -> CResult<()> {
         let op = if increment { UnOp::Inc } else { UnOp::Dec };
         if let Expr::Ident(n, _) = target.unparen()
@@ -1165,6 +1236,12 @@ impl Compiler<'_> {
             }
             return Ok(());
         }
+        if let Expr::Ident(n, _) = target.unparen()
+            && let Resolved::Dynamic(name) = self.resolve_name(n)
+        {
+            self.update_dynamic(op, prefix, name, dst);
+            return Ok(());
+        }
         if let Expr::Ident(n, _) = target.unparen() {
             let old = self.reg();
             self.load_name(n, old);
@@ -1186,7 +1263,7 @@ impl Compiler<'_> {
             });
             return Ok(());
         }
-        let Some(r) = self.member_ref(target)? else {
+        let Some(r) = self.member_ref(target, true)? else {
             return Ok(());
         };
         let old = self.reg();
@@ -1210,17 +1287,29 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per assignment operator and target form.
     fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr, dst: Reg) -> CResult<()> {
         match op {
             AssignOp::Assign => match target {
                 Pattern::Ident(n, _) => {
-                    // Unresolvable references in strict code must throw before evaluating the
-                    // right side only for `with`/dynamic lookups; global SetGlobal checks later.
-                    self.expr_named(value, dst, Some(n))?;
-                    self.store_name(n, dst);
+                    // A dynamic reference (`with`, sloppy `eval`) is resolved before the right
+                    // side runs, and the value is put to that same binding object.
+                    if let Resolved::Dynamic(name) = self.resolve_name(n) {
+                        let base = self.reg();
+                        self.emit(Instr::ResolveRef { dst: base, name });
+                        self.expr_named(value, dst, Some(n))?;
+                        self.emit(Instr::SetRef {
+                            base,
+                            name,
+                            src: dst,
+                        });
+                    } else {
+                        self.expr_named(value, dst, Some(n))?;
+                        self.store_name(n, dst);
+                    }
                 }
                 Pattern::Expr(e) => {
-                    if let Some(r) = self.member_ref(e)? {
+                    if let Some(r) = self.member_ref(e, false)? {
                         self.expr(value, dst)?;
                         self.member_ref_set(&r, dst);
                     }
@@ -1236,7 +1325,11 @@ impl Compiler<'_> {
                     Pattern::Expr(e) => (**e).clone(),
                     _ => return Ok(()),
                 };
-                if let Expr::Ident(n, _) = &target_expr {
+                if let Expr::Ident(n, _) = &target_expr
+                    && let Resolved::Dynamic(name) = self.resolve_name(n)
+                {
+                    self.compound_dynamic(bin_op(b), name, value, dst)?;
+                } else if let Expr::Ident(n, _) = &target_expr {
                     let cur = self.reg();
                     self.load_name(n, cur);
                     let v = self.reg();
@@ -1248,7 +1341,7 @@ impl Compiler<'_> {
                         b: v,
                     });
                     self.store_name(n, dst);
-                } else if let Some(r) = self.member_ref(&target_expr)? {
+                } else if let Some(r) = self.member_ref(&target_expr, true)? {
                     let cur = self.reg();
                     self.member_ref_get(&r, cur);
                     let v = self.reg();
@@ -1282,13 +1375,31 @@ impl Compiler<'_> {
                         target: u32::MAX,
                     }),
                 };
-                if let Expr::Ident(n, _) = &target_expr {
+                if let Expr::Ident(n, _) = &target_expr
+                    && let Resolved::Dynamic(name) = self.resolve_name(n)
+                {
+                    let base = self.reg();
+                    self.emit(Instr::ResolveRef { dst: base, name });
+                    self.emit(Instr::GetRef {
+                        dst,
+                        base,
+                        name,
+                    });
+                    let j = short(self, dst);
+                    self.expr_named(value, dst, Some(n))?;
+                    self.emit(Instr::SetRef {
+                        base,
+                        name,
+                        src: dst,
+                    });
+                    self.patch_here(j);
+                } else if let Expr::Ident(n, _) = &target_expr {
                     self.load_name(n, dst);
                     let j = short(self, dst);
                     self.expr_named(value, dst, Some(n))?;
                     self.store_name(n, dst);
                     self.patch_here(j);
-                } else if let Some(r) = self.member_ref(&target_expr)? {
+                } else if let Some(r) = self.member_ref(&target_expr, true)? {
                     self.member_ref_get(&r, dst);
                     let j = short(self, dst);
                     self.expr(value, dst)?;

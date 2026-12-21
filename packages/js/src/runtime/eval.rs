@@ -319,7 +319,8 @@ impl Runtime {
                 is_async,
                 ..ParseOptions::default()
             },
-        );
+        )
+        .map(drop);
         if !ok_params {
             return self.syntax_error("invalid function parameters");
         }
@@ -331,9 +332,9 @@ impl Runtime {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };
-        let func = match program.body.first() {
+        let func = match program.body.into_iter().next() {
             Some(crate::ast::Stmt::Expr(e, _)) => match e.unparen() {
-                crate::ast::Expr::Function(f) => f.clone(),
+                crate::ast::Expr::Function(f) => Rc::clone(f),
                 _ => return self.syntax_error("invalid function source"),
             },
             _ => return self.syntax_error("invalid function source"),

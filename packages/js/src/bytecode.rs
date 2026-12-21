@@ -401,6 +401,25 @@ define_instrs! {
         dst: Reg,
         name: u32,
     },
+    /// Resolves `name` once for a read-modify-write: `dst` = the object environment's binding
+    /// object holding it (a `with` object, eval variables or the global object), otherwise
+    /// `undefined` (declarative bindings are not deletable, so later accesses resolve again).
+    ResolveRef {
+        dst: Reg,
+        name: u32,
+    },
+    /// Reads `name` through a reference from `ResolveRef`.
+    GetRef {
+        dst: Reg,
+        base: Reg,
+        name: u32,
+    },
+    /// Writes `name` through a reference from `ResolveRef`.
+    SetRef {
+        base: Reg,
+        name: u32,
+        src: Reg,
+    },
     /// Sloppy direct eval: declare `var name` in the caller's variable scope.
     EvalDeclareVar {
         name: u32,
@@ -788,6 +807,9 @@ impl Instr {
             | Self::SetName { name, .. }
             | Self::InitName { name, .. }
             | Self::DeleteName { name, .. }
+            | Self::ResolveRef { name, .. }
+            | Self::GetRef { name, .. }
+            | Self::SetRef { name, .. }
             | Self::EvalDeclareVar { name, .. }
             | Self::GetProp { name, .. }
             | Self::SetProp { name, .. } => Some(name),
