@@ -3,11 +3,12 @@
 use super::arg;
 use super::object::is_array_value;
 use crate::atoms::{names, symbols};
-use crate::object::ObjectKind;
+use crate::heap::Heap;
+use crate::object::{ObjectKind, Props, Slot};
 use crate::runtime::Runtime;
-use crate::shape::{CONFIGURABLE, WRITABLE};
+use crate::shape::{CONFIGURABLE, ENUMERABLE, ROOT, ShapeId, WEC, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Gc, JsResult, PropertyKey, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Val, Value};
 
 pub(super) fn install(rt: &mut Runtime) {
     let op = rt.intrinsics.object_prototype;
@@ -21,14 +22,90 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_value(j, symbols::TO_STRING_TAG.into(), string_value, CONFIGURABLE);
 }
 
-struct Parser<'a> {
-    s: &'a [u16],
-    i: usize,
+/// A unit of JSON text: one-byte (Latin-1) text is scanned as bytes, anything else as UTF-16.
+trait Unit: Copy {
+    fn get(self) -> u16;
+
+    /// `units` widened onto the end of `out`.
+    fn widen_into(units: &[Self], out: &mut Vec<u16>);
+
+    /// A string cell holding `units` (`wide` is scratch space).
+    fn alloc(units: &[Self], heap: &mut Heap, wide: &mut Vec<u16>) -> JsStr;
+
+    /// Whether `units` spell `text`.
+    fn same(units: &[Self], text: &[u16]) -> bool {
+        units.len() == text.len() && units.iter().zip(text).all(|(a, b)| a.get() == *b)
+    }
 }
 
-impl Parser<'_> {
+impl Unit for u8 {
+    fn get(self) -> u16 {
+        u16::from(self)
+    }
+
+    fn widen_into(units: &[Self], out: &mut Vec<u16>) {
+        out.extend(units.iter().map(|&b| u16::from(b)));
+    }
+
+    fn alloc(units: &[Self], heap: &mut Heap, wide: &mut Vec<u16>) -> JsStr {
+        wide.clear();
+        Self::widen_into(units, wide);
+        heap.alloc_str(wide)
+    }
+}
+
+impl Unit for u16 {
+    fn get(self) -> u16 {
+        self
+    }
+
+    fn widen_into(units: &[Self], out: &mut Vec<u16>) {
+        out.extend_from_slice(units);
+    }
+
+    fn alloc(units: &[Self], heap: &mut Heap, _: &mut Vec<u16>) -> JsStr {
+        heap.alloc_str(units)
+    }
+
+    fn same(units: &[Self], text: &[u16]) -> bool {
+        units == text
+    }
+}
+
+/// Where a scanned string's text is: a run of the source with no escapes, or the parser's
+/// scratch buffer.
+#[derive(Clone, Copy)]
+enum Piece {
+    Raw(usize, usize),
+    Scratch,
+}
+
+/// A property key resolved for the object being built: its key, and the shape the object
+/// moves to when the key is a new name the shape tree already knows how to add.
+struct ResolvedKey {
+    key: PropertyKey,
+    next: Option<ShapeId>,
+}
+
+struct Parser<'a, U> {
+    s: &'a [U],
+    i: usize,
+    /// Text of strings with escapes.
+    scratch: Vec<u16>,
+    /// Scratch for widening one-byte text.
+    wide: Vec<u16>,
+    /// Scratch for number text.
+    num: String,
+    /// The first key of the last object and the shape it led to (objects in a JSON document
+    /// mostly repeat the same keys, and after the first key the shape's single transition
+    /// predicts the next).
+    first: Option<(Atom, ShapeId)>,
+}
+
+impl<U: Unit> Parser<'_, U> {
     fn ws(&mut self) {
         while let Some(&c) = self.s.get(self.i) {
+            let c = c.get();
             if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
                 self.i += 1;
             } else {
@@ -38,7 +115,7 @@ impl Parser<'_> {
     }
 
     fn peek(&self) -> Option<u16> {
-        self.s.get(self.i).copied()
+        self.s.get(self.i).map(|c| c.get())
     }
 
     fn eat(&mut self, c: u8) -> bool {
@@ -51,24 +128,41 @@ impl Parser<'_> {
     }
 
     fn lit(&mut self, word: &str) -> bool {
-        let w: Vec<u16> = word.encode_utf16().collect();
-        if self.s[self.i..].starts_with(&w) {
+        let w = word.as_bytes();
+        let ok = self.s.len() - self.i >= w.len()
+            && self.s[self.i..self.i + w.len()]
+                .iter()
+                .zip(w)
+                .all(|(a, b)| a.get() == u16::from(*b));
+        if ok {
             self.i += w.len();
-            true
-        } else {
-            false
         }
+        ok
     }
 
-    fn string(&mut self) -> Result<Vec<u16>, String> {
-        let mut out = Vec::new();
+    /// Scans a string after its opening quote.
+    fn string(&mut self) -> Result<Piece, String> {
+        let start = self.i;
+        while let Some(&c) = self.s.get(self.i) {
+            let c = c.get();
+            if c == 0x22 {
+                self.i += 1;
+                return Ok(Piece::Raw(start, self.i - 1));
+            }
+            if c == 0x5C || c < 0x20 {
+                break;
+            }
+            self.i += 1;
+        }
+        self.scratch.clear();
+        U::widen_into(&self.s[start..self.i], &mut self.scratch);
         loop {
             let Some(c) = self.peek() else {
                 return Err("unterminated string".into());
             };
             self.i += 1;
             match c {
-                0x22 => return Ok(out),
+                0x22 => return Ok(Piece::Scratch),
                 0x5C => {
                     let Some(e) = self.peek() else {
                         return Err("bad escape".into());
@@ -98,17 +192,76 @@ impl Parser<'_> {
                         }
                         _ => return Err("bad escape".into()),
                     };
-                    out.push(ch);
+                    self.scratch.push(ch);
                 }
                 c if c < 0x20 => return Err("control character in string".into()),
-                c => out.push(c),
+                c => self.scratch.push(c),
             }
         }
     }
 
+    /// The string value of a scanned piece.
+    fn alloc(&mut self, rt: &mut Runtime, p: Piece) -> JsStr {
+        match p {
+            Piece::Raw(a, b) => U::alloc(&self.s[a..b], &mut rt.heap, &mut self.wide),
+            Piece::Scratch => rt.heap.alloc_str(&self.scratch),
+        }
+    }
+
+    /// Resolves the key `p` for an object currently of shape `cur` (`None` when it is not
+    /// being built through shapes): a key the shape tree predicts is matched by comparing its
+    /// text, without hashing or interning.
+    fn key(&mut self, rt: &mut Runtime, p: Piece, cur: Option<ShapeId>) -> ResolvedKey {
+        let fits = cur.filter(|&s| rt.shapes.count(s) < 64);
+        if let Some(s) = fits {
+            let predicted = if s == ROOT {
+                self.first
+            } else {
+                rt.shapes
+                    .single_transition(s)
+                    .and_then(|(a, attrs, next)| (attrs == WEC).then_some((a, next)))
+            };
+            if let Some((a, next)) = predicted
+                && let Some(text) = rt.atoms.string(a)
+            {
+                let same = match p {
+                    Piece::Raw(x, y) => U::same(&self.s[x..y], text.units()),
+                    Piece::Scratch => self.scratch == text.units(),
+                };
+                if same {
+                    return ResolvedKey {
+                        key: PropertyKey::Atom(a),
+                        next: Some(next),
+                    };
+                }
+            }
+        }
+        let key = match p {
+            Piece::Raw(x, y) => {
+                self.wide.clear();
+                U::widen_into(&self.s[x..y], &mut self.wide);
+                rt.atoms.key_units(&self.wide)
+            }
+            Piece::Scratch => rt.atoms.key_units(&self.scratch),
+        };
+        let next = match (fits, key) {
+            (Some(s), PropertyKey::Atom(a)) => rt.shapes.transition(s, a, WEC).or_else(|| {
+                (s == ROOT || rt.shapes.lookup(s, a).is_none()).then(|| rt.shapes.add(s, a, WEC))
+            }),
+            _ => None,
+        };
+        if fits == Some(ROOT)
+            && let (PropertyKey::Atom(a), Some(n)) = (key, next)
+        {
+            self.first = Some((a, n));
+        }
+        ResolvedKey { key, next }
+    }
+
     fn number(&mut self) -> Result<f64, String> {
         let start = self.i;
-        self.eat(b'-');
+        let neg = self.eat(b'-');
+        let digits = self.i;
         match self.peek() {
             Some(0x30) => self.i += 1,
             Some(c) if (0x31..=0x39).contains(&c) => {
@@ -118,6 +271,7 @@ impl Parser<'_> {
             }
             _ => return Err("bad number".into()),
         }
+        let int_end = self.i;
         if self.eat(b'.') {
             let d = self.i;
             while self.peek().is_some_and(|c| (0x30..=0x39).contains(&c)) {
@@ -140,11 +294,71 @@ impl Parser<'_> {
                 return Err("bad number".into());
             }
         }
-        let text = String::from_utf16_lossy(&self.s[start..self.i]);
-        Ok(text.strip_prefix('-').map_or_else(
-            || crate::number::parse_decimal(&text),
+        // Integers of up to 15 digits are exact in a double.
+        if self.i == int_end && int_end - digits <= 15 {
+            let v = self.s[digits..int_end]
+                .iter()
+                .fold(0u64, |v, c| v * 10 + u64::from(c.get() - 0x30));
+            #[allow(clippy::cast_precision_loss)] // Below 10^15 < 2^53: exact.
+            let v = v as f64;
+            return Ok(if neg { -v } else { v });
+        }
+        self.num.clear();
+        self.num.extend(
+            self.s[start..self.i]
+                .iter()
+                .map(|c| char::from(u8::try_from(c.get()).unwrap_or(b'0'))),
+        );
+        Ok(self.num.strip_prefix('-').map_or_else(
+            || crate::number::parse_decimal(&self.num),
             |rest| -crate::number::parse_decimal(rest),
         ))
+    }
+
+    fn object(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, String> {
+        let o = rt.new_object();
+        self.ws();
+        if self.eat(b'}') {
+            return Ok(Value::Object(o));
+        }
+        // Properties go straight into slots while every key is a new name with a known
+        // transition; the object takes the slots and the shape at the end. Any other key
+        // (an index, a duplicate, too many) hands the rest to ordinary definition.
+        let mut shape = Some(ROOT);
+        let mut slots: Vec<Slot> = Vec::new();
+        loop {
+            self.ws();
+            if !self.eat(b'"') {
+                return Err("expected property name".into());
+            }
+            let k = self.string()?;
+            self.ws();
+            if !self.eat(b':') {
+                return Err("expected ':'".into());
+            }
+            let r = self.key(rt, k, shape);
+            let v = self.value(rt, depth + 1)?;
+            if let (Some(_), Some(next)) = (shape, r.next) {
+                slots.push(Slot::Data(Val::from(v)));
+                shape = Some(next);
+            } else {
+                if let Some(s) = shape.take() {
+                    settle(rt, o, s, std::mem::take(&mut slots));
+                }
+                rt.define_value(o, r.key, v, WEC);
+            }
+            self.ws();
+            if self.eat(b',') {
+                continue;
+            }
+            if self.eat(b'}') {
+                if let Some(s) = shape {
+                    settle(rt, o, s, slots);
+                }
+                return Ok(Value::Object(o));
+            }
+            return Err("expected ',' or '}'".into());
+        }
     }
 
     fn value(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, String> {
@@ -158,33 +372,7 @@ impl Parser<'_> {
         match u8::try_from(c).unwrap_or(0) {
             b'{' => {
                 self.i += 1;
-                let o = rt.new_object();
-                self.ws();
-                if self.eat(b'}') {
-                    return Ok(Value::Object(o));
-                }
-                loop {
-                    self.ws();
-                    if !self.eat(b'"') {
-                        return Err("expected property name".into());
-                    }
-                    let k = self.string()?;
-                    self.ws();
-                    if !self.eat(b':') {
-                        return Err("expected ':'".into());
-                    }
-                    let v = self.value(rt, depth + 1)?;
-                    let key = rt.atoms.key_units(&k);
-                    rt.define_value(o, key, v, crate::shape::WEC);
-                    self.ws();
-                    if self.eat(b',') {
-                        continue;
-                    }
-                    if self.eat(b'}') {
-                        return Ok(Value::Object(o));
-                    }
-                    return Err("expected ',' or '}'".into());
-                }
+                self.object(rt, depth)
             }
             b'[' => {
                 self.i += 1;
@@ -207,8 +395,8 @@ impl Parser<'_> {
             }
             b'"' => {
                 self.i += 1;
-                let units = self.string()?;
-                Ok(Value::String(JsStr::from_units(units, &mut rt.heap)))
+                let p = self.string()?;
+                Ok(Value::String(self.alloc(rt, p)))
             }
             b't' if self.lit("true") => Ok(Value::Bool(true)),
             b'f' if self.lit("false") => Ok(Value::Bool(false)),
@@ -217,20 +405,45 @@ impl Parser<'_> {
             _ => Err("unexpected token in JSON".into()),
         }
     }
+
+    /// Parses the whole text.
+    fn document(&mut self, rt: &mut Runtime) -> Result<Value, String> {
+        let v = self.value(rt, 0)?;
+        self.ws();
+        if self.i != self.s.len() {
+            return Err("unexpected non-whitespace character after JSON data".into());
+        }
+        Ok(v)
+    }
+}
+
+/// Gives the fresh object `o` (still shapeless) the shape `shape` describing `slots`.
+fn settle(rt: &mut Runtime, o: Gc, shape: ShapeId, slots: Vec<Slot>) {
+    if shape == ROOT {
+        return;
+    }
+    let obj = rt.heap.obj_mut(o);
+    obj.props = Props::Shaped(slots);
+    obj.set_shape_id(shape);
 }
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let text = rt.to_string(&arg(args, 0))?;
-    let units = text.units(&rt.heap).to_vec();
-    let mut p = Parser { s: &units, i: 0 };
-    let v = match p.value(rt, 0) {
+    let units = text.units(&rt.heap);
+    let parsed = if units.iter().all(|&c| c < 0x100) {
+        let bytes: Vec<u8> = units
+            .iter()
+            .map(|&c| u8::try_from(c).unwrap_or(0))
+            .collect();
+        new_parser(&bytes).document(rt)
+    } else {
+        let units = units.to_vec();
+        new_parser(&units).document(rt)
+    };
+    let v = match parsed {
         Ok(v) => v,
         Err(m) => return rt.syntax_error(&format!("JSON.parse: {m}")),
     };
-    p.ws();
-    if p.i != p.s.len() {
-        return rt.syntax_error("JSON.parse: unexpected non-whitespace character after JSON data");
-    }
     let reviver = arg(args, 1);
     if rt.is_callable(&reviver) {
         let root = rt.new_object();
@@ -238,6 +451,43 @@ fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsRe
         return internalize(rt, root, names::EMPTY.into(), &reviver);
     }
     Ok(v)
+}
+
+const fn new_parser<U>(s: &[U]) -> Parser<'_, U> {
+    Parser {
+        s,
+        i: 0,
+        scratch: Vec::new(),
+        wide: Vec::new(),
+        num: String::new(),
+        first: None,
+    }
+}
+
+/// The enumerable string keys of an ordinary object in property order, each with its slot
+/// index when it is a named property of the object's current shape (`u32::MAX` for
+/// elements); `None` for objects whose keys need the generic algorithm.
+fn plain_keys(rt: &Runtime, g: Gc) -> Option<(ShapeId, Vec<(PropertyKey, u32)>)> {
+    let o = rt.heap.obj(g);
+    if g == rt.intrinsics.global || !matches!(o.kind, ObjectKind::Ordinary) {
+        return None;
+    }
+    let shape = o.shape()?;
+    let mut out = Vec::new();
+    for i in o.element_keys() {
+        if o.get_element(i)?.attrs & ENUMERABLE != 0 {
+            out.push((PropertyKey::Index(i), u32::MAX));
+        }
+    }
+    for (slot, (a, attrs)) in rt.shapes.keys(shape).into_iter().enumerate() {
+        if attrs & ENUMERABLE != 0 && !rt.atoms.is_symbol(a) {
+            out.push((
+                PropertyKey::Atom(a),
+                u32::try_from(slot).unwrap_or(u32::MAX),
+            ));
+        }
+    }
+    Some((shape, out))
 }
 
 fn internalize(rt: &mut Runtime, holder: Gc, key: PropertyKey, reviver: &Value) -> JsResult<Value> {
@@ -256,16 +506,21 @@ fn internalize(rt: &mut Runtime, holder: Gc, key: PropertyKey, reviver: &Value) 
             }
         } else {
             // EnumerableOwnProperties: the key list is fixed before any reviver call.
-            let mut keys = Vec::new();
-            for k in rt.own_property_keys(o)? {
-                if !rt.key_is_symbol(k)
-                    && rt
-                        .get_own_property(o, k)?
-                        .is_some_and(|d| d.enumerable == Some(true))
-                {
-                    keys.push(k);
+            let keys = if let Some((_, ks)) = plain_keys(rt, o) {
+                ks.into_iter().map(|(k, _)| k).collect()
+            } else {
+                let mut keys = Vec::new();
+                for k in rt.own_property_keys(o)? {
+                    if !rt.key_is_symbol(k)
+                        && rt
+                            .get_own_property(o, k)?
+                            .is_some_and(|d| d.enumerable == Some(true))
+                    {
+                        keys.push(k);
+                    }
                 }
-            }
+                keys
+            };
             for k in keys {
                 let nv = internalize(rt, o, k, reviver)?;
                 if nv.is_undefined() {
@@ -286,35 +541,86 @@ struct Stringifier {
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: Vec<Gc>,
+    /// Prototypes known (in the recorded prototype epoch) to have no `toJSON` anywhere on
+    /// their chain.
+    no_to_json: Vec<(Gc, u32)>,
 }
 
 /// `QuoteJSONString`.
 pub fn quote(s: JsStr, out: &mut Vec<u16>, heap: &crate::heap::Heap) {
+    quote_units(s.units(heap), out);
+}
+
+/// `QuoteJSONString` of UTF-16 text: runs that need no escape are copied whole.
+fn quote_units(u: &[u16], out: &mut Vec<u16>) {
+    out.reserve(u.len() + 2);
     out.push(0x22);
-    let u = s.units(heap);
+    let mut run = 0;
     let mut i = 0;
     while i < u.len() {
         let c = u[i];
+        if c >= 0x20 && c != 0x22 && c != 0x5C && !(0xD800..=0xDFFF).contains(&c) {
+            i += 1;
+            continue;
+        }
+        out.extend_from_slice(&u[run..i]);
         match c {
-            0x08 => out.extend("\\b".encode_utf16()),
-            0x09 => out.extend("\\t".encode_utf16()),
-            0x0A => out.extend("\\n".encode_utf16()),
-            0x0C => out.extend("\\f".encode_utf16()),
-            0x0D => out.extend("\\r".encode_utf16()),
-            0x22 => out.extend("\\\"".encode_utf16()),
-            0x5C => out.extend("\\\\".encode_utf16()),
-            c if c < 0x20 => out.extend(format!("\\u{c:04x}").encode_utf16()),
+            0x08 => out.extend_from_slice(&[0x5C, u16::from(b'b')]),
+            0x09 => out.extend_from_slice(&[0x5C, u16::from(b't')]),
+            0x0A => out.extend_from_slice(&[0x5C, u16::from(b'n')]),
+            0x0C => out.extend_from_slice(&[0x5C, u16::from(b'f')]),
+            0x0D => out.extend_from_slice(&[0x5C, u16::from(b'r')]),
+            0x22 | 0x5C => out.extend_from_slice(&[0x5C, c]),
             0xD800..=0xDBFF if u.get(i + 1).is_some_and(|n| (0xDC00..=0xDFFF).contains(n)) => {
-                out.push(c);
-                out.push(u[i + 1]);
+                out.extend_from_slice(&u[i..i + 2]);
                 i += 1;
             }
-            0xD800..=0xDFFF => out.extend(format!("\\u{c:04x}").encode_utf16()),
-            c => out.push(c),
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.extend_from_slice(&[0x5C, u16::from(b'u')]);
+                for shift in [12, 8, 4, 0] {
+                    out.push(u16::from(HEX[usize::from((c >> shift) & 0xF)]));
+                }
+            }
         }
         i += 1;
+        run = i;
     }
+    out.extend_from_slice(&u[run..]);
     out.push(0x22);
+}
+
+/// Appends ASCII text.
+fn push_ascii(out: &mut Vec<u16>, text: &str) {
+    out.extend(text.bytes().map(u16::from));
+}
+
+/// Appends the decimal digits of `n`.
+fn push_u64(out: &mut Vec<u16>, mut n: u64) {
+    let mut buf = [0u16; 20];
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = u16::from(b'0') + u16::try_from(n % 10).unwrap_or(0);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[at..]);
+}
+
+/// Appends a finite number as `Number::toString` spells it.
+fn push_number(out: &mut Vec<u16>, n: f64) {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        if n < 0.0 {
+            out.push(u16::from(b'-'));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // |n| < 10^15.
+        push_u64(out, n.abs() as u64);
+    } else {
+        push_ascii(out, &crate::number::number_to_string(n));
+    }
 }
 
 impl Stringifier {
@@ -325,8 +631,51 @@ impl Stringifier {
         key: PropertyKey,
         out: &mut Vec<u16>,
     ) -> JsResult<bool> {
-        let mut v = rt.get(holder, key)?;
-        if matches!(v, Value::Object(_) | Value::BigInt(_)) {
+        let v = rt.get(holder, key)?;
+        self.serialize(rt, holder, key, v, out)
+    }
+
+    /// Whether `toJSON` is certainly absent from the plain object or array `g` and its
+    /// prototype chain (`false` when unsure).
+    fn lacks_to_json(&mut self, rt: &Runtime, g: Gc) -> bool {
+        let plain = |o: &crate::object::Object| {
+            matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                && o.get_named(&rt.shapes, names::TO_JSON).is_none()
+        };
+        let o = rt.heap.obj(g);
+        if g == rt.intrinsics.global || !plain(o) {
+            return false;
+        }
+        let Some(p) = o.proto else {
+            return true;
+        };
+        let epoch = rt.shapes.epoch();
+        if self.no_to_json.contains(&(p, epoch)) {
+            return true;
+        }
+        let mut cur = Some(p);
+        while let Some(c) = cur {
+            let po = rt.heap.obj(c);
+            if c == rt.intrinsics.global || !plain(po) {
+                return false;
+            }
+            cur = po.proto;
+        }
+        self.no_to_json.push((p, epoch));
+        true
+    }
+
+    /// `SerializeJSONProperty` of the value `v` read from `holder[key]`.
+    fn serialize(
+        &mut self,
+        rt: &mut Runtime,
+        holder: Gc,
+        key: PropertyKey,
+        mut v: Value,
+        out: &mut Vec<u16>,
+    ) -> JsResult<bool> {
+        let skip_to_json = matches!(v, Value::Object(g) if self.lacks_to_json(rt, g));
+        if !skip_to_json && matches!(v, Value::Object(_) | Value::BigInt(_)) {
             let f = rt.get_v(&v, names::TO_JSON.into())?;
             if rt.is_callable(&f) {
                 let kv = rt.key_to_value(key);
@@ -347,14 +696,14 @@ impl Stringifier {
             }
         }
         match &v {
-            Value::Null => out.extend("null".encode_utf16()),
-            Value::Bool(b) => out.extend(if *b { "true" } else { "false" }.encode_utf16()),
+            Value::Null => push_ascii(out, "null"),
+            Value::Bool(b) => push_ascii(out, if *b { "true" } else { "false" }),
             Value::String(s) => quote(*s, out, &rt.heap),
             Value::Number(n) => {
                 if n.is_finite() {
-                    out.extend(crate::number::number_to_string(*n).encode_utf16());
+                    push_number(out, *n);
                 } else {
-                    out.extend("null".encode_utf16());
+                    push_ascii(out, "null");
                 }
             }
             Value::BigInt(_) => return rt.type_error("Do not know how to serialize a BigInt"),
@@ -381,12 +730,27 @@ impl Stringifier {
         Ok(())
     }
 
+    /// Starts an item of an object or array on its own line when pretty-printing.
+    fn open_item(&self, out: &mut Vec<u16>, first: bool) {
+        if !first {
+            out.push(u16::from(b','));
+        }
+        if !self.gap.is_empty() {
+            out.push(0x0A);
+            out.extend_from_slice(&self.indent);
+        }
+    }
+
     fn object(&mut self, rt: &mut Runtime, g: Gc, out: &mut Vec<u16>) -> JsResult<()> {
         self.enter(rt, g)?;
-        let stepback = self.indent.clone();
+        let stepback = self.indent.len();
         self.indent.extend_from_slice(&self.gap.clone());
-        let keys = if let Some(a) = &self.allow {
-            a.clone()
+        // Plain objects take their keys (and slots) from their shape; the slots are read
+        // directly while the object keeps that shape.
+        let (shape, keys) = if let Some(a) = &self.allow {
+            (None, a.iter().map(|&k| (k, u32::MAX)).collect())
+        } else if let Some((shape, ks)) = plain_keys(rt, g) {
+            (Some(shape), ks)
         } else {
             let mut ks = Vec::new();
             for k in rt.own_property_keys(g)? {
@@ -397,71 +761,90 @@ impl Stringifier {
                     .get_own_property(g, k)?
                     .is_some_and(|d| d.enumerable == Some(true))
                 {
-                    ks.push(k);
+                    ks.push((k, u32::MAX));
                 }
             }
-            ks
+            (None, ks)
         };
         out.push(u16::from(b'{'));
         let mut any = false;
-        for k in keys {
-            let mut item = Vec::new();
-            let kv = rt.key_to_value(k);
-            let Value::String(ks) = kv else { continue };
-            quote(ks, &mut item, &rt.heap);
-            item.push(u16::from(b':'));
+        for (k, slot) in keys {
+            let mark = out.len();
+            self.open_item(out, !any);
+            match k {
+                PropertyKey::Atom(a) => match rt.atoms.string(a) {
+                    Some(text) => quote_units(text.units(), out),
+                    None => continue,
+                },
+                PropertyKey::Index(i) => {
+                    out.push(0x22);
+                    push_u64(out, u64::from(i));
+                    out.push(0x22);
+                }
+            }
+            out.push(u16::from(b':'));
             if !self.gap.is_empty() {
-                item.push(u16::from(b' '));
+                out.push(u16::from(b' '));
             }
-            if !self.property(rt, g, k, &mut item)? {
-                continue;
+            let o = rt.heap.obj(g);
+            let direct = match o.slot_at(slot) {
+                Some(Slot::Data(v)) if shape.is_some() && o.shape() == shape => Some(v.get()),
+                _ => None,
+            };
+            let v = match direct {
+                Some(v) => v,
+                None => rt.get(g, k)?,
+            };
+            if self.serialize(rt, g, k, v, out)? {
+                any = true;
+            } else {
+                out.truncate(mark);
             }
-            if any {
-                out.push(u16::from(b','));
-            }
-            if !self.gap.is_empty() {
-                out.push(0x0A);
-                out.extend_from_slice(&self.indent);
-            }
-            out.extend_from_slice(&item);
-            any = true;
         }
         if any && !self.gap.is_empty() {
             out.push(0x0A);
-            out.extend_from_slice(&stepback);
+            out.extend_from_slice(&self.indent[..stepback]);
         }
         out.push(u16::from(b'}'));
         self.stack.pop();
-        self.indent = stepback;
+        self.indent.truncate(stepback);
         Ok(())
     }
 
     fn array(&mut self, rt: &mut Runtime, g: Gc, out: &mut Vec<u16>) -> JsResult<()> {
         self.enter(rt, g)?;
-        let stepback = self.indent.clone();
+        let stepback = self.indent.len();
         self.indent.extend_from_slice(&self.gap.clone());
         let len = rt.length_of_array_like(g)?;
         out.push(u16::from(b'['));
         for i in 0..len {
-            if i > 0 {
-                out.push(u16::from(b','));
-            }
-            if !self.gap.is_empty() {
-                out.push(0x0A);
-                out.extend_from_slice(&self.indent);
-            }
+            self.open_item(out, i == 0);
+            // Dense elements of a real array are read directly; holes and anything else go
+            // through [[Get]].
+            let o = rt.heap.obj(g);
+            let direct = match (&o.kind, u32::try_from(i)) {
+                (ObjectKind::Array { .. }, Ok(i)) => o.get_element(i).and_then(|p| match p.slot {
+                    Slot::Data(v) => Some(v.get()),
+                    _ => None,
+                }),
+                _ => None,
+            };
             let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
-            if !self.property(rt, g, k, out)? {
-                out.extend("null".encode_utf16());
+            let v = match direct {
+                Some(v) => v,
+                None => rt.get(g, k)?,
+            };
+            if !self.serialize(rt, g, k, v, out)? {
+                push_ascii(out, "null");
             }
         }
         if len > 0 && !self.gap.is_empty() {
             out.push(0x0A);
-            out.extend_from_slice(&stepback);
+            out.extend_from_slice(&self.indent[..stepback]);
         }
         out.push(u16::from(b']'));
         self.stack.pop();
-        self.indent = stepback;
+        self.indent.truncate(stepback);
         Ok(())
     }
 }
@@ -476,6 +859,7 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
         gap: Vec::new(),
         indent: Vec::new(),
         stack: Vec::new(),
+        no_to_json: Vec::new(),
     };
     if rt.is_callable(&replacer) {
         st.replacer = Some(replacer.clone());

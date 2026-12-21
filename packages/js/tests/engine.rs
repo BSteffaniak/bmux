@@ -366,3 +366,53 @@ fn string_chains_and_templates_keep_conversion_order() {
         "602",
     );
 }
+
+#[test]
+fn json_fast_paths_keep_semantics() {
+    // Repeated shapes, duplicate keys (last wins, first position), index keys, __proto__.
+    check(
+        r#"JSON.stringify(JSON.parse('[{"x":1,"y":2},{"x":3,"y":4},{"x":5,"x":6,"y":7},{"y":1,"x":2},{"1":"i","x":0,"0":"j"},{"__proto__":5}]'))"#,
+        r#"[{"x":1,"y":2},{"x":3,"y":4},{"x":6,"y":7},{"y":1,"x":2},{"0":"j","1":"i","x":0},{"__proto__":5}]"#,
+    );
+    check(
+        r#"var o = JSON.parse('{"__proto__":5}'); Object.getPrototypeOf(o) === Object.prototype && o.__proto__ === 5 && Object.keys(o).join()"#,
+        "__proto__",
+    );
+    // Escapes, one-byte and UTF-16 text, numbers.
+    check(
+        r#"var s = JSON.parse('["a\\"b\\\\c\\u00e9\\n", "\u00e9\u00ff", -0, 1e3, 123456789012345678, 0.1, -12]');
+        [s[0].length, s[1].charCodeAt(1), 1 / s[2], s[3], s[4], s[5], s[6]].join()"#,
+        "7,255,-Infinity,1000,123456789012345680,0.1,-12",
+    );
+    check(
+        r#"JSON.parse('{"\u4e2d":"\u6587","k":["x"]}')['中'] + JSON.stringify('\u4e2d\ud800\t"\\x\u0001')"#,
+        r#"文"中\ud800\t\"\\x\u0001""#,
+    );
+    check(
+        "JSON.stringify({a:[1,-2.5,1e21,NaN,-0,null,true,undefined,function(){}],b:undefined,c:'x'})",
+        r#"{"a":[1,-2.5,1e+21,null,0,null,true,null,null],"c":"x"}"#,
+    );
+    // Mutation during serialization: a toJSON deleting a later key, adding toJSON to a prototype.
+    check(
+        r#"var o = {a: {toJSON() { delete o.c; Object.prototype.toJSON = function () { return 'P'; }; return 1; }}, b: {}, c: 3};
+        var r = JSON.stringify(o); delete Object.prototype.toJSON; r"#,
+        r#"{"a":1,"b":"P"}"#,
+    );
+    check(
+        r#"var o = {x: 1, get y() { return 2; }, z: 3}; Object.defineProperty(o, 'h', {value: 4, enumerable: false});
+        JSON.stringify(o, null, 2)"#,
+        "{\n  \"x\": 1,\n  \"y\": 2,\n  \"z\": 3\n}",
+    );
+    check(
+        r#"JSON.stringify(JSON.parse('{"a":{"b":[1,{"c":2}]},"d":3}', function (k, v) { return typeof v === 'number' ? v * 10 : v; }))"#,
+        r#"{"a":{"b":[10,{"c":20}]},"d":30}"#,
+    );
+    check(
+        "try { JSON.parse('{\"a\":1,}') } catch (e) { e instanceof SyntaxError }",
+        "true",
+    );
+    check(
+        "try { JSON.parse('[1] x') } catch (e) { e instanceof SyntaxError }",
+        "true",
+    );
+}

@@ -203,6 +203,23 @@ impl Shapes {
         next
     }
 
+    /// The cached transition adding `key` with `attrs` to `id`, if one was made. A key reached
+    /// through a transition is never already in `id` (transitions are only made for new keys).
+    #[must_use]
+    pub fn transition(&self, id: ShapeId, key: Atom, attrs: Attrs) -> Option<ShapeId> {
+        self.shapes[id as usize].transitions.get(key, attrs)
+    }
+
+    /// The only transition out of `id`, when it has exactly one: what the next object built
+    /// the same way will most likely add (JSON.parse predicts keys with it).
+    #[must_use]
+    pub fn single_transition(&self, id: ShapeId) -> Option<(Atom, Attrs, ShapeId)> {
+        match self.shapes[id as usize].transitions {
+            Transitions::One(key, attrs, next) => Some((key, attrs, next)),
+            _ => None,
+        }
+    }
+
     /// The parent shape (the shape before the last property was added).
     #[must_use]
     pub fn parent(&self, id: ShapeId) -> ShapeId {
