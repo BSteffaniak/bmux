@@ -298,9 +298,9 @@ impl Runtime {
         };
         self.frames.push(Frame {
             args: if code.needs_args {
-                args.to_vec()
+                Box::from(args)
             } else {
-                Vec::new()
+                Box::default()
             },
             code,
             pc: 0,
@@ -356,7 +356,7 @@ impl Runtime {
         let saved_args = if code.needs_args {
             self.stack[start..start + argc].iter().map(Val::get).collect()
         } else {
-            Vec::new()
+            Box::default()
         };
         self.frames.push(Frame {
             args: saved_args,

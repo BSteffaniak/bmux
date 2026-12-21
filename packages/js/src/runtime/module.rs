@@ -421,7 +421,7 @@ impl Runtime {
             this: Val::UNDEFINED,
             callee: None,
             new_target: Val::UNDEFINED,
-            args: Vec::new(),
+            args: Box::default(),
             ret: Ret::Native,
             coroutine: None,
             async_promise: promise,

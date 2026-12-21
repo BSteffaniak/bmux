@@ -209,12 +209,12 @@ impl Runtime {
                 Instr::LoadEmpty { dst } => r!(dst) = Val::EMPTY,
                 Instr::LoadConst { dst, idx } => {
                     let v = match &code.consts[idx as usize] {
-                        Const::Number(n) => Value::Number(*n),
-                        Const::String(s) => Value::String(s.clone()),
-                        Const::BigInt(b) => Value::BigInt(b.clone()),
-                        _ => Value::Undefined,
+                        Const::Number(n) => Val::number(*n),
+                        Const::String(s) => Val::string(s.clone()),
+                        Const::BigInt(b) => Val::from(Value::BigInt(b.clone())),
+                        _ => Val::UNDEFINED,
                     };
-                    r!(dst) = Val::from(v);
+                    r!(dst) = v;
                 }
                 Instr::LoadThis { dst } => {
                     let v = self.frames[fi].this.clone();
@@ -1079,15 +1079,14 @@ impl Runtime {
                 }
                 Instr::Return { src } => {
                     let mut v = r!(src).clone();
-                    let frame = self.frames.pop().expect("frame");
-                    self.stack.truncate(frame.base);
-                    if let Some(p) = frame.async_promise {
-                        self.resolve_promise_value(p, v.into_value());
-                        v = Val::object(p);
-                    }
-                    if frame.construct && v.as_object().is_none() {
+                    let frame = &self.frames[fi];
+                    let (ret, async_promise, construct) =
+                        (frame.ret, frame.async_promise, frame.construct);
+                    if construct && v.as_object().is_none() {
                         if frame.code.is_derived {
-                            if frame.ret == Ret::Native {
+                            self.frames.truncate(fi);
+                            self.stack.truncate(base);
+                            if ret == Ret::Native {
                                 return self.type_error(
                                     "Derived constructors may only return object or undefined",
                                 );
@@ -1098,13 +1097,19 @@ impl Runtime {
                         }
                         v = frame.this.clone();
                     }
+                    self.frames.truncate(fi);
+                    self.stack.truncate(base);
+                    if let Some(p) = async_promise {
+                        self.resolve_promise_value(p, v.into_value());
+                        v = Val::object(p);
+                    }
                     if self.gc_due() {
                         // The frame is gone: keep the result reachable while collecting.
                         self.stack.push(v.clone());
                         self.maybe_gc()?;
                         self.stack.pop();
                     }
-                    match frame.ret {
+                    match ret {
                         Ret::Native => return Ok(v.into_value()),
                         Ret::Reg(r) => {
                             let base = self.frames.last().map_or(0, |f| f.base);

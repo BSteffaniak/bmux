@@ -356,7 +356,7 @@ pub struct SavedFrame {
     /// `new.target`.
     pub(crate) new_target: crate::value::Val,
     /// Actual arguments.
-    pub args: Vec<Value>,
+    pub args: Box<[Value]>,
     /// Register receiving the value sent on resume.
     pub resume_reg: u16,
 }

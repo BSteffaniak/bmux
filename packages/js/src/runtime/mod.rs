@@ -90,7 +90,7 @@ pub(crate) struct Frame {
     pub this: Val,
     pub callee: Option<Gc>,
     pub new_target: Val,
-    pub args: Vec<Value>,
+    pub args: Box<[Value]>,
     pub ret: Ret,
     /// The coroutine object for generator / async frames.
     pub coroutine: Option<Gc>,
