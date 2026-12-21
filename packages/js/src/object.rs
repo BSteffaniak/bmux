@@ -286,6 +286,53 @@ impl MapData {
     }
 }
 
+/// What an iterator helper does with its underlying iterator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperOp {
+    /// `map(mapper)`.
+    Map,
+    /// `filter(predicate)`.
+    Filter,
+    /// `take(limit)`: `counter` holds what remains.
+    Take,
+    /// `drop(limit)`: `counter` holds what remains to skip.
+    Drop,
+    /// `flatMap(mapper)`.
+    FlatMap,
+    /// An `Iterator.from` wrapper (`%WrapForValidIteratorPrototype%`).
+    Wrap,
+}
+
+/// An iterator helper's generator state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperState {
+    /// Not started.
+    Start,
+    /// Suspended after producing a value.
+    Yield,
+    /// Running (`next` / `return` re-entered from a callback throws).
+    Running,
+    /// Completed.
+    Done,
+}
+
+/// An iterator helper object's internal slots.
+#[derive(Debug, Clone)]
+pub struct IteratorHelperData {
+    /// The operation.
+    pub op: HelperOp,
+    /// The generator state.
+    pub state: HelperState,
+    /// The underlying iterator and its `next` method.
+    pub iterated: (Value, Value),
+    /// The mapper or predicate.
+    pub func: Value,
+    /// The callback index, or the remaining limit for `take` / `drop`.
+    pub counter: f64,
+    /// `flatMap`'s current inner iterator and its `next` method.
+    pub inner: Option<(Value, Value)>,
+}
+
 /// Promise state.
 #[derive(Debug, Clone)]
 pub enum PromiseState {
@@ -483,13 +530,14 @@ pub enum TaKind {
     Uint32,
     BigInt64,
     BigUint64,
+    Float16,
     Float32,
     Float64,
 }
 
 impl TaKind {
     /// Every kind, in constructor order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Int8,
         Self::Uint8,
         Self::Uint8Clamped,
@@ -499,6 +547,7 @@ impl TaKind {
         Self::Uint32,
         Self::BigInt64,
         Self::BigUint64,
+        Self::Float16,
         Self::Float32,
         Self::Float64,
     ];
@@ -508,7 +557,7 @@ impl TaKind {
     pub const fn size(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
-            Self::Int16 | Self::Uint16 => 2,
+            Self::Int16 | Self::Uint16 | Self::Float16 => 2,
             Self::Int32 | Self::Uint32 | Self::Float32 => 4,
             Self::BigInt64 | Self::BigUint64 | Self::Float64 => 8,
         }
@@ -527,6 +576,7 @@ impl TaKind {
             Self::Uint32 => "Uint32Array",
             Self::BigInt64 => "BigInt64Array",
             Self::BigUint64 => "BigUint64Array",
+            Self::Float16 => "Float16Array",
             Self::Float32 => "Float32Array",
             Self::Float64 => "Float64Array",
         }
@@ -667,6 +717,8 @@ pub enum ObjectKind {
     RegExpStringIterator(Box<RegExpStringIteratorData>),
     /// An async-from-sync iterator wrapper: the sync iterator and its `next` method.
     AsyncFromSyncIterator(Box<(Value, Value)>),
+    /// An iterator helper (`Iterator.prototype.map`, ...) or an `Iterator.from` wrapper.
+    IteratorHelper(Box<IteratorHelperData>),
     /// `for-in` state.
     ForIn(Box<ForInData>),
     /// A module namespace object.

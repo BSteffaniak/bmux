@@ -100,6 +100,7 @@ pub fn install(rt: &mut Runtime) {
         "getUint16", "setUint16", TaKind::Uint16;
         "getInt32", "setInt32", TaKind::Int32;
         "getUint32", "setUint32", TaKind::Uint32;
+        "getFloat16", "setFloat16", TaKind::Float16;
         "getFloat32", "setFloat32", TaKind::Float32;
         "getFloat64", "setFloat64", TaKind::Float64;
         "getBigInt64", "setBigInt64", TaKind::BigInt64;
@@ -697,7 +698,7 @@ fn atomic_target(
     } else {
         !matches!(
             t.kind,
-            TaKind::Float32 | TaKind::Float64 | TaKind::Uint8Clamped
+            TaKind::Float16 | TaKind::Float32 | TaKind::Float64 | TaKind::Uint8Clamped
         )
     };
     if !ok {

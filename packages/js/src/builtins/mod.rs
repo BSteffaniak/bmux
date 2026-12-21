@@ -1,13 +1,17 @@
 //! Standard built-in objects.
 
 mod array;
+mod base64;
 mod buffer;
 mod collections;
 mod date;
 mod error;
+mod es2025;
+mod from_async;
 mod function;
 mod global;
 mod iterator;
+mod iterator_helpers;
 mod json;
 mod math;
 mod number;
@@ -15,6 +19,7 @@ mod object;
 pub mod promise;
 mod reflect;
 pub mod regexp;
+mod set_methods;
 mod string;
 mod symbol;
 pub mod typed_array;
@@ -87,6 +92,11 @@ pub fn install(rt: &mut Runtime) {
     buffer::install(rt);
     typed_array::install(rt);
     weakref::install(rt);
+    set_methods::install(rt);
+    iterator_helpers::install(rt);
+    es2025::install(rt);
+    base64::install(rt);
+    from_async::install(rt);
 }
 
 /// Throws a `TypeError` naming the method when `this` has the wrong type.

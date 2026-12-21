@@ -34,6 +34,9 @@ pub fn decode(kind: TaKind, b: &[u8]) -> Value {
         TaKind::Int32 => Value::from(i32::from_le_bytes([a[0], a[1], a[2], a[3]])),
         TaKind::Uint32 => Value::from(u32::from_le_bytes([a[0], a[1], a[2], a[3]])),
         TaKind::Float32 => Value::Number(f64::from(f32::from_le_bytes([a[0], a[1], a[2], a[3]]))),
+        TaKind::Float16 => Value::Number(crate::float16::f16_bits_to_f64(u16::from_le_bytes([
+            a[0], a[1],
+        ]))),
         TaKind::Float64 => Value::Number(f64::from_le_bytes(a)),
         TaKind::BigInt64 => Value::BigInt(Rc::new(BigInt::from_i64(i64::from_le_bytes(a)))),
         TaKind::BigUint64 => Value::BigInt(Rc::new(BigInt::from_u64(u64::from_le_bytes(a)))),
@@ -76,6 +79,7 @@ pub fn encode(kind: TaKind, v: &Value) -> Vec<u8> {
         TaKind::Int32 | TaKind::Uint32 => crate::number::to_uint32(n).to_le_bytes().to_vec(),
         #[allow(clippy::cast_possible_truncation)]
         TaKind::Float32 => (n as f32).to_le_bytes().to_vec(),
+        TaKind::Float16 => crate::float16::f64_to_f16_bits(n).to_le_bytes().to_vec(),
         TaKind::Float64 => n.to_le_bytes().to_vec(),
         TaKind::BigInt64 | TaKind::BigUint64 => {
             let bits = match v {
@@ -384,7 +388,7 @@ pub fn install(rt: &mut Runtime) {
     let ts = rt.get(ap, names::TO_STRING.into()).unwrap_or_default();
     rt.define_value(tap, names::TO_STRING.into(), ts, WRITABLE | CONFIGURABLE);
 
-    let ctors: [crate::object::NativeFnPtr; 11] = [
+    let ctors: [crate::object::NativeFnPtr; 12] = [
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Int8),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Uint8),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Uint8Clamped),
@@ -394,6 +398,7 @@ pub fn install(rt: &mut Runtime) {
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Uint32),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::BigInt64),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::BigUint64),
+        |rt, _, a, nt| construct(rt, a, nt, TaKind::Float16),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Float32),
         |rt, _, a, nt| construct(rt, a, nt, TaKind::Float64),
     ];

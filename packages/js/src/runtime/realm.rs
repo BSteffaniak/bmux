@@ -14,12 +14,12 @@ macro_rules! intrinsics {
         pub struct Intrinsics {
             $(pub $field: Gc,)*
             /// `(constructor, prototype)` per typed array kind, in [`crate::object::TaKind::ALL`] order.
-            pub typed_arrays: [(Gc, Gc); 11],
+            pub typed_arrays: [(Gc, Gc); 12],
         }
 
         impl Default for Intrinsics {
             fn default() -> Self {
-                Self { $($field: Gc::new(0),)* typed_arrays: [(Gc::new(0), Gc::new(0)); 11] }
+                Self { $($field: Gc::new(0),)* typed_arrays: [(Gc::new(0), Gc::new(0)); 12] }
             }
         }
 
@@ -47,6 +47,9 @@ intrinsics! {
     array_iterator_prototype,
     array_iterator_next,
     iterator_prototype,
+    iterator,
+    iterator_helper_prototype,
+    wrap_for_valid_iterator_prototype,
     async_iterator_prototype,
     async_from_sync_iterator_prototype,
     string,

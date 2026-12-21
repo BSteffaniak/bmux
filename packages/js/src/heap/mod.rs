@@ -464,6 +464,15 @@ impl Heap {
                     Self::push_value(refs, &p.0);
                     Self::push_value(refs, &p.1);
                 }
+                ObjectKind::IteratorHelper(h) => {
+                    Self::push_value(refs, &h.iterated.0);
+                    Self::push_value(refs, &h.iterated.1);
+                    Self::push_value(refs, &h.func);
+                    if let Some((i, n)) = &h.inner {
+                        Self::push_value(refs, i);
+                        Self::push_value(refs, n);
+                    }
+                }
                 ObjectKind::ForIn(f) => {
                     refs.extend(f.object.iter().copied());
                 }
