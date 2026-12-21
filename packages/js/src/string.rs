@@ -8,23 +8,36 @@ use std::rc::Rc;
 /// Concatenations shorter than this are copied eagerly instead of building a rope node.
 const ROPE_THRESHOLD: usize = 256;
 
-struct Data {
-    len: usize,
-    flat: OnceCell<Box<[u16]>>,
-    rope: RefCell<Option<(JsStr, JsStr)>>,
+/// Strings of at most this many code units are stored inline in their reference-counted cell
+/// (one allocation, no separate buffer).
+const INLINE: usize = 11;
+
+enum Data {
+    /// A short string stored in place.
+    Inline { len: u8, units: [u16; INLINE] },
+    /// A flat string.
+    Flat(Box<[u16]>),
+    /// A lazy concatenation.
+    Rope(Box<Rope>),
 }
 
-impl Drop for Data {
+struct Rope {
+    len: usize,
+    flat: OnceCell<Box<[u16]>>,
+    parts: RefCell<Option<(JsStr, JsStr)>>,
+}
+
+impl Drop for Rope {
     fn drop(&mut self) {
         // Drop deep ropes iteratively so long concatenation chains cannot overflow the stack.
         let mut stack = Vec::new();
-        if let Some((l, r)) = self.rope.get_mut().take() {
+        if let Some((l, r)) = self.parts.get_mut().take() {
             stack.push(l);
             stack.push(r);
         }
         while let Some(s) = stack.pop() {
-            if let Ok(mut data) = Rc::try_unwrap(s.0)
-                && let Some((l, r)) = data.rope.get_mut().take()
+            if let Ok(Data::Rope(mut rope)) = Rc::try_unwrap(s.0)
+                && let Some((l, r)) = rope.parts.get_mut().take()
             {
                 stack.push(l);
                 stack.push(r);
@@ -42,19 +55,41 @@ impl JsStr {
     #[must_use]
     pub fn from_units(units: impl Into<Box<[u16]>>) -> Self {
         let units = units.into();
-        let len = units.len();
-        let flat = OnceCell::new();
-        let _ = flat.set(units);
-        Self(Rc::new(Data {
-            len,
-            flat,
-            rope: RefCell::new(None),
-        }))
+        if units.len() <= INLINE {
+            return Self::from_slice(&units);
+        }
+        Self(Rc::new(Data::Flat(units)))
+    }
+
+    /// Creates a string from borrowed code units.
+    #[must_use]
+    pub fn from_slice(units: &[u16]) -> Self {
+        if units.len() <= INLINE {
+            let mut a = [0; INLINE];
+            a[..units.len()].copy_from_slice(units);
+            return Self(Rc::new(Data::Inline {
+                len: u8::try_from(units.len()).unwrap_or(0),
+                units: a,
+            }));
+        }
+        Self(Rc::new(Data::Flat(units.into())))
     }
 
     /// Creates a string from Rust text.
     #[must_use]
     pub fn from_text(s: &str) -> Self {
+        if s.len() <= INLINE {
+            let mut a = [0; INLINE];
+            let mut n = 0;
+            for u in s.encode_utf16() {
+                a[n] = u;
+                n += 1;
+            }
+            return Self(Rc::new(Data::Inline {
+                len: u8::try_from(n).unwrap_or(0),
+                units: a,
+            }));
+        }
         Self::from_units(s.encode_utf16().collect::<Vec<u16>>())
     }
 
@@ -67,13 +102,17 @@ impl JsStr {
     /// Number of code units.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len
+        match &*self.0 {
+            Data::Inline { len, .. } => usize::from(*len),
+            Data::Flat(u) => u.len(),
+            Data::Rope(r) => r.len,
+        }
     }
 
     /// Whether the string is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.len == 0
+        self.len() == 0
     }
 
     /// Concatenates two strings, building a rope node for long results.
@@ -86,38 +125,59 @@ impl JsStr {
             return other.clone();
         }
         let len = self.len() + other.len();
+        if len <= INLINE {
+            let mut a = [0; INLINE];
+            let n = self.len();
+            a[..n].copy_from_slice(self.units());
+            a[n..len].copy_from_slice(other.units());
+            return Self(Rc::new(Data::Inline {
+                len: u8::try_from(len).unwrap_or(0),
+                units: a,
+            }));
+        }
         if len < ROPE_THRESHOLD {
             let mut v = Vec::with_capacity(len);
             v.extend_from_slice(self.units());
             v.extend_from_slice(other.units());
-            return Self::from_units(v);
+            return Self(Rc::new(Data::Flat(v.into_boxed_slice())));
         }
-        Self(Rc::new(Data {
+        Self(Rc::new(Data::Rope(Box::new(Rope {
             len,
             flat: OnceCell::new(),
-            rope: RefCell::new(Some((self.clone(), other.clone()))),
-        }))
+            parts: RefCell::new(Some((self.clone(), other.clone()))),
+        }))))
     }
 
     /// The code units, flattening a rope on first use.
     #[must_use]
     pub fn units(&self) -> &[u16] {
-        self.0.flat.get_or_init(|| {
-            let mut out = Vec::with_capacity(self.0.len);
+        let rope = match &*self.0 {
+            Data::Inline { len, units } => return &units[..usize::from(*len)],
+            Data::Flat(u) => return u,
+            Data::Rope(r) => r,
+        };
+        rope.flat.get_or_init(|| {
+            let mut out = Vec::with_capacity(rope.len);
             // Iterative in-order traversal so deep ropes do not overflow the stack.
             let mut stack: Vec<Self> = vec![self.clone()];
             while let Some(s) = stack.pop() {
-                if let Some(f) = s.0.flat.get() {
-                    out.extend_from_slice(f);
-                    continue;
-                }
-                let parts = s.0.rope.borrow().clone();
-                if let Some((l, r)) = parts {
-                    stack.push(r);
-                    stack.push(l);
+                match &*s.0 {
+                    Data::Inline { len, units } => out.extend_from_slice(&units[..usize::from(*len)]),
+                    Data::Flat(u) => out.extend_from_slice(u),
+                    Data::Rope(r) => {
+                        if let Some(f) = r.flat.get() {
+                            out.extend_from_slice(f);
+                            continue;
+                        }
+                        let parts = r.parts.borrow().clone();
+                        if let Some((l, r)) = parts {
+                            stack.push(r);
+                            stack.push(l);
+                        }
+                    }
                 }
             }
-            self.0.rope.borrow_mut().take();
+            rope.parts.borrow_mut().take();
             out.into_boxed_slice()
         })
     }
@@ -137,7 +197,7 @@ impl JsStr {
         if start == 0 && end == u.len() {
             return self.clone();
         }
-        Self::from_units(u[start..end].to_vec())
+        Self::from_slice(&u[start..end])
     }
 
     /// Lossy conversion to Rust text (lone surrogates become U+FFFD).
