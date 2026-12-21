@@ -20,7 +20,7 @@ default until the switch gate below passes.
 | Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set (with the ES2025 set methods) / WeakMap / WeakSet, Promise (all combinators, `try`), iterators and the ES2025 iterator helpers (`Iterator`, `Iterator.from`, `map` / `filter` / `take` / `drop` / `flatMap` and the eager methods), generators, `Array.fromAsync`, `Error.isError`, `Math.sumPrecise` (exact) and `Math.f16round`, `RegExp.escape`, Reflect, Proxy, Date (injectable clock, and a time zone offset or IANA zone), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the twelve typed arrays (with `Float16Array`) as integer-indexed exotic objects, `Uint8Array` base64 / hex, `DataView` (float16 access), `Atomics` (with `pause`), `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp`, `builtins::regexp` | `switchy_regex`'s ECMAScript front end (owned, in MoosicBox): flags `dgimsuyv`, modifiers (`(?ims-ims:...)`), named groups (duplicates in different alternatives), lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties, properties of strings), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. Patterns without back references or lookaround run on its automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) over the UTF-16 string in linear time, so no such pattern can backtrack catastrophically; the rest run on its matcher that follows the specification's continuation semantics. `regexp::data` hands it this crate's Unicode tables. Compiled patterns are shared by source and flags (a literal in a function makes a new object per call but compiles once), and a pattern's first cheap matches run on the specification matcher before its automata are built (see `switchy_regex`). `exec`, `test`, `@@match`, `@@replace` and `@@split` skip the observable protocol steps (`exec` / `flags` lookups, species, `lastIndex` conversions) on a RegExp whose only own property is `lastIndex` and whose prototype and constructor are untouched, and build match arrays in their final shape. |
 | Intl | `intl` | An owned ECMA-402 subset: `Collator`, `DateTimeFormat`, `ListFormat`, `NumberFormat`, `PluralRules`, `RelativeTimeFormat`, `Segmenter`, `getCanonicalLocales`, `supportedValuesOf`, and the `toLocaleString` family (see below). |
-| Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
+| Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await evaluated as the spec's cyclic module records do (async modules do not block their siblings; `eval_module` runs jobs until its module settles). |
 
 ## Embedding API
 
@@ -56,6 +56,15 @@ while Rust holds them (closures, host data structures), host constructors that s
 bytes, a turn deadline (`set_deadline` / `deadline_handle`), and `set_gc_interval` for GC
 stress runs. Values returned to the host otherwise stay rooted only until the next top-level
 entry point.
+
+Realms: `Runtime::create_realm` makes another realm (an iframe's browsing context) with its own
+intrinsics, global object and global lexical bindings, sharing the heap, atoms, shapes, code
+caches and job queue. `with_realm(realm, |rt| ...)` runs host code (installing globals,
+`eval_script`) with that realm current, and `realm_global` returns its global object. Functions
+remember their realm: calling another realm's function runs it there (its errors, array
+literals and sloppy `this` come from that realm), so objects pass between realms directly.
+Switching swaps the realm-scoped fields (a cold path); a single-realm runtime pays one
+comparison per frame change.
 
 `Runtime::set_rejection_tracking(true)` turns on HTML's `HostPromiseRejectionTracker`: the
 runtime records promises rejected without a handler and handlers added to such promises later,
@@ -150,11 +159,11 @@ the harness, `test/language`, and the built-ins directories listed in
 `tools/bundle_test262.rs`. Tests that need features that are not implemented yet (later
 additions are grouped in `ADDED_LATER`: typed arrays and shared memory, the error stack
 accessor proposal, the ES2025-and-later features listed above, and `test/intl402` for the
-services `intl` implements) or host hooks such as
-`$262.createRealm` are dropped by feature, and procedurally generated tests are sampled one in
+services `intl` implements, and the `cross-realm` tests) or host hooks the runner lacks are
+dropped by feature, and procedurally generated tests are sampled one in
 four by sorted path (in groups, so adding directories later never reshuffles the existing
 sample). Shared-memory tests that need other agents are left out. The bundle is one
-gzip-compressed length-prefixed archive (29 874 files, 3.9 MB) so the repository stays small. To rebuild it:
+gzip-compressed length-prefixed archive (30 048 files, 4.0 MB) so the repository stays small. To rebuild it:
 
 ```sh
 git clone https://github.com/tc39/test262 /tmp/test262
@@ -172,56 +181,56 @@ under it).
 
 ## Conformance
 
-Full run of the vendored subset (release build, `--all`), 29 547 tests after excluding
+Full run of the vendored subset (release build, `--all`), 29 721 tests after excluding
 features that are not implemented. The tables are Unicode 18.0.0 while the vendored test262 commit generates
 its RegExp property escape tests from Unicode 17 data (upstream has no Unicode 18 tests yet), so
 89 of those fail on code points newly assigned in 18.0 (for example U+0558, U+208F) and are
 not in the baseline. Strict and sloppy modes must both pass where a test allows both.
 
 ```text
-built-ins/Array                                 3076 / 3078     99.9%
-built-ins/ArrayBuffer                            192 / 192     100.0%
+built-ins/Array                                 3094 / 3094    100.0%
+built-ins/ArrayBuffer                            193 / 193     100.0%
 built-ins/Atomics                                227 / 227     100.0%
-built-ins/BigInt                                  76 / 76      100.0%
-built-ins/Boolean                                 50 / 50      100.0%
-built-ins/DataView                               547 / 547     100.0%
-built-ins/Date                                   603 / 603     100.0%
-built-ins/Error                                   88 / 88      100.0%
-built-ins/Function                               495 / 496      99.8%
-built-ins/Iterator                               450 / 450     100.0%
-built-ins/JSON                                   143 / 143     100.0%
-built-ins/Map                                    173 / 173     100.0%
+built-ins/BigInt                                  77 / 77      100.0%
+built-ins/Boolean                                 51 / 51      100.0%
+built-ins/DataView                               549 / 549     100.0%
+built-ins/Date                                   606 / 606     100.0%
+built-ins/Error                                   93 / 93      100.0%
+built-ins/Function                               509 / 509     100.0%
+built-ins/Iterator                               451 / 451     100.0%
+built-ins/JSON                                   145 / 145     100.0%
+built-ins/Map                                    174 / 174     100.0%
 built-ins/Math                                   327 / 327     100.0%
-built-ins/NativeErrors                            88 / 88      100.0%
-built-ins/Number                                 338 / 339      99.7%
-built-ins/Object                                3413 / 3414    100.0%
-built-ins/Promise                                646 / 646     100.0%
-built-ins/Proxy                                  274 / 274     100.0%
+built-ins/NativeErrors                            94 / 94      100.0%
+built-ins/Number                                 339 / 340      99.7%
+built-ins/Object                                3415 / 3415    100.0%
+built-ins/Promise                                647 / 647     100.0%
+built-ins/Proxy                                  310 / 310     100.0%
 built-ins/Reflect                                153 / 153     100.0%
-built-ins/RegExp                                1795 / 1885     95.2%
-built-ins/Set                                    383 / 383     100.0%
-built-ins/SharedArrayBuffer                      104 / 104     100.0%
-built-ins/String                                1234 / 1235     99.9%
-built-ins/Symbol                                  77 / 77      100.0%
+built-ins/RegExp                                1807 / 1897     95.3%
+built-ins/Set                                    384 / 384     100.0%
+built-ins/SharedArrayBuffer                      105 / 105     100.0%
+built-ins/String                                1237 / 1238     99.9%
+built-ins/Symbol                                  92 / 92      100.0%
 built-ins/TypedArray                            1445 / 1445    100.0%
-built-ins/TypedArrayConstructors                 712 / 714      99.7%
+built-ins/TypedArrayConstructors                 736 / 736     100.0%
 built-ins/Uint8Array                              68 / 68      100.0%
-built-ins/WeakMap                                101 / 101     100.0%
-built-ins/WeakSet                                 84 / 84      100.0%
+built-ins/WeakMap                                102 / 102     100.0%
+built-ins/WeakSet                                 85 / 85      100.0%
 intl402/Array                                      2 / 2       100.0%
 intl402/BigInt                                    10 / 11       90.9%
-intl402/Collator                                  62 / 65       95.4%
+intl402/Collator                                  63 / 66       95.5%
 intl402/Date                                      12 / 12      100.0%
-intl402/DateTimeFormat                           158 / 172      91.9%
+intl402/DateTimeFormat                           159 / 173      91.9%
 intl402/DurationFormat                             0 / 1         0.0%
-intl402/FallbackSymbol                             1 / 2        50.0%
+intl402/FallbackSymbol                             2 / 2       100.0%
 intl402/Intl                                      59 / 59      100.0%
-intl402/ListFormat                                75 / 80       93.8%
+intl402/ListFormat                                76 / 81       93.8%
 intl402/Number                                     7 / 7       100.0%
-intl402/NumberFormat                             211 / 252      83.7%
-intl402/PluralRules                               55 / 57       96.5%
-intl402/RelativeTimeFormat                        72 / 79       91.1%
-intl402/Segmenter                                 77 / 77      100.0%
+intl402/NumberFormat                             212 / 253      83.8%
+intl402/PluralRules                               56 / 58       96.6%
+intl402/RelativeTimeFormat                        73 / 80       91.2%
+intl402/Segmenter                                 79 / 79      100.0%
 intl402/String                                    19 / 19      100.0%
 intl402/TypedArray                                 1 / 1       100.0%
 intl402/constructors-string-and-single-element-array.js      1 / 1       100.0%
@@ -251,11 +260,11 @@ language/asi                                     102 / 102     100.0%
 language/block-scope                              74 / 74      100.0%
 language/comments                                 52 / 52      100.0%
 language/computed-property-names                  48 / 48      100.0%
-language/destructuring                            18 / 19       94.7%
+language/destructuring                            19 / 19      100.0%
 language/directive-prologue                       62 / 62      100.0%
-language/eval-code                               196 / 202      97.0%
+language/eval-code                               203 / 203     100.0%
 language/export                                    3 / 3       100.0%
-language/expressions                            4861 / 4869     99.8%
+language/expressions                            4885 / 4885    100.0%
 language/function-code                           217 / 217     100.0%
 language/future-reserved-words                    55 / 55      100.0%
 language/global-code                              39 / 39      100.0%
@@ -265,16 +274,16 @@ language/import                                    4 / 4       100.0%
 language/keywords                                 25 / 25      100.0%
 language/line-terminators                         41 / 41      100.0%
 language/literals                                532 / 536      99.3%
-language/module-code                             422 / 427      98.8%
+language/module-code                             427 / 427     100.0%
 language/punctuators                              11 / 11      100.0%
 language/reserved-words                           27 / 27      100.0%
 language/rest-parameters                          21 / 21      100.0%
 language/source-text                               1 / 1       100.0%
 language/statementList                            20 / 20      100.0%
-language/statements                             3729 / 3737     99.8%
-language/types                                   111 / 111     100.0%
+language/statements                             3737 / 3737    100.0%
+language/types                                   113 / 113     100.0%
 language/white-space                              48 / 48      100.0%
-TOTAL                                          29339 / 29547    99.3%
+TOTAL                                          29548 / 29721    99.4%
 ```
 
 Known gaps (failing categories):
@@ -286,25 +295,21 @@ Known gaps (failing categories):
   other than root (`de-u-co-phonebk`, Thai punctuation defaults); time zone display names
   beyond `UTC` and the North American abbreviations (long names fall back to `GMT±hh:mm`);
   numbering-system-specific decimal separators in dates; `DurationFormat`, `DisplayNames` and
-  `Intl.Locale` (not vendored); `$262.createRealm` for the per-realm fallback symbol.
+  `Intl.Locale` (not vendored).
 
-- Typed arrays: the two `TypedArrayConstructors` failures need `$262.createRealm`. Shared
-  memory is
-  single-threaded: `Atomics.wait` returns `"timed-out"` for finite timeouts (and throws for an
+- Shared memory is single-threaded: `Atomics.wait` returns `"timed-out"` for finite timeouts (and throws for an
   unbounded wait, which could never be woken), `Atomics.notify` wakes no one, and tests that
   start other agents (`$262.agent`) are not vendored.
 - RegExp: only the Unicode 17 versus 18 property escape skew described above.
-- `eval`: arrow functions whose parameter-list `eval` declares `arguments`, deleting a
-  function that sloppy `eval` declared in a function, variables a parameter-default `eval`
-  declares (seen by closures in other defaults), and source strings with lone surrogates
-  (source text is handled as UTF-8, so lone surrogates become U+FFFD; this needs UTF-16
-  sources in the scanner).
-- `super[k]` compound assignment reads the home object's prototype after converting the key,
-  binding lookups of a keyed destructuring declaration inside `with`, `with` over a proxy
-  environment, completion values of `try`, some `Function.prototype.toString` forms,
-  `arguments.callee.caller`, top-level-await ordering across sibling modules, and spec
-  revisions newer than the implementation (`Number.prototype.toPrecision` exponent forms,
-  `Array` length coercion order, freezing typed arrays over resizable buffers).
+- Regular expression literals and `eval` source strings with lone surrogates (source text is
+  handled as UTF-8, so lone surrogates become U+FFFD; this needs UTF-16 sources in the
+  scanner).
+- `arguments.callee.caller` (the legacy `caller` extension is not implemented;
+  `Function.prototype.caller` throws as the spec's restricted property does), a strict
+  assignment to an undeclared global whose right-hand side creates it (the reference is
+  resolved when the value is stored, as in V8 and SpiderMonkey), and two spec revisions newer
+  than the implementation (`Number.prototype.toPrecision` exponent forms, and a regexp in
+  `String.prototype.split`'s test that references a named group the RegExp parser rejects).
 - Symbols are never freed (`Symbol()` in a loop grows the atom table), and freed atoms and
   shapes keep a small tombstone because ids are never reused.
 

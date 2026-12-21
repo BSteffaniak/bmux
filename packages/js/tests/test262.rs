@@ -58,7 +58,8 @@ fn parse_meta(src: &str) -> Meta {
     let yaml = &src[start + 5..start + end];
     let mut current_list: Option<&str> = None;
     let mut in_negative = false;
-    for line in yaml.lines() {
+    // Some tests use CR-only line terminators.
+    for line in yaml.split(['\n', '\r']) {
         let trimmed = line.trim();
         if let Some(item) = trimmed.strip_prefix("- ") {
             match current_list {
