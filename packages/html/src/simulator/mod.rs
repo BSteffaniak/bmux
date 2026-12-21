@@ -1078,12 +1078,13 @@ impl LayoutEngine for SimulatorPage {
         snapshot.rows = height;
         snapshot.cols = width;
         snapshot.title = self.title();
+        // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
+        // `tabindex` 0 in tree order, then negative (click-focusable only), ties in
+        // tree order. Simulator node ids follow tree order.
         snapshot.focusables.sort_by_key(|focusable| {
             (
-                focusable.tab_index <= 0,
-                focusable.tab_index,
-                focusable.rect.row,
-                focusable.rect.col,
+                crate::models::tab_order_class(focusable.tab_index),
+                focusable.node.0,
             )
         });
         index_bands(&mut snapshot, DEFAULT_BAND_ROWS);

@@ -159,6 +159,21 @@ impl NativePage {
         self.native.id(node)
     }
 
+    /// Each node's position in a preorder walk of the flat tree from the document
+    /// (shadow trees in place of their hosts' children, slots replaced by their assigned
+    /// nodes), by node id.
+    fn flat_tree_order(&self) -> BTreeMap<u64, usize> {
+        let dom = &self.native.dom;
+        let mut order = BTreeMap::new();
+        let mut stack = vec![dom.document()];
+        while let Some(node) = stack.pop() {
+            let index = order.len();
+            order.insert(node.to_bits(), index);
+            stack.extend(dom.flat_tree_children(node).into_iter().rev());
+        }
+        order
+    }
+
     /// Bring styles up to date for `viewport`.
     fn restyle(&mut self, viewport: Viewport) {
         self.finish_parsing();
@@ -452,12 +467,14 @@ impl NativePage {
             );
         snapshot.cols = cols;
         snapshot.rows = rows;
+        // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
+        // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
+        // slot is), then negative (click-focusable only), never by geometry.
+        let order = self.flat_tree_order();
         snapshot.focusables.sort_by_key(|focusable| {
             (
-                focusable.tab_index <= 0,
-                focusable.tab_index,
-                focusable.rect.row,
-                focusable.rect.col,
+                crate::models::tab_order_class(focusable.tab_index),
+                order.get(&focusable.node.0).copied().unwrap_or(usize::MAX),
             )
         });
         index_bands(&mut snapshot, DEFAULT_BAND_ROWS);

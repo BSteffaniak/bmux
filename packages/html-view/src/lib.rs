@@ -150,7 +150,13 @@ impl HtmlViewState {
         view_rows: u32,
         backwards: bool,
     ) -> Option<NodeId> {
-        let targets = &snapshot.focusables;
+        // `snapshot.focusables` is in sequential focus order; negative `tabindex` values are
+        // focusable by click only.
+        let targets: Vec<_> = snapshot
+            .focusables
+            .iter()
+            .filter(|target| target.tab_index >= 0)
+            .collect();
         if targets.is_empty() {
             self.focus = None;
             return None;
@@ -164,7 +170,7 @@ impl HtmlViewState {
             (Some(index), false) => (index + 1) % targets.len(),
             (Some(index), true) => (index + targets.len() - 1) % targets.len(),
         };
-        let target = &targets[next];
+        let target = targets[next];
         self.focus = Some(target.node);
         self.scroll_to(snapshot, view_rows, target.rect);
         self.focus

@@ -177,3 +177,43 @@ fn adopted_sheets_restyle_when_replaced() {
     assert!(!body.style.bold);
     assert!(body.style.overline, "{body:?}");
 }
+
+/// Sequential focus order is tabindex then flat-tree order, never geometry: a button
+/// floated right but first in the tree comes first, shadow content (with slotted nodes
+/// where their slot is) follows its host, positive tabindex leads, and negative tabindex
+/// is not sequentially focusable.
+#[test]
+fn focus_order_follows_tabindex_then_the_flat_tree() {
+    let source = r##"<!DOCTYPE html><html><body>
+<div style="display:flex;flex-direction:column-reverse">
+  <button id="a">A</button>
+  <x-host id="host"><input id="slotted" slot="s"></x-host>
+  <a id="link" href="#x">link</a>
+</div>
+<button id="neg" tabindex="-1">Neg</button>
+<button id="pos2" tabindex="2">P2</button>
+<button id="pos1" tabindex="1">P1</button>
+<script>
+  const root = document.getElementById("host").attachShadow({ mode: "open" });
+  root.innerHTML = '<button id="inner1">I1</button><slot name="s"></slot><button id="inner2">I2</button>';
+</script>
+</body></html>"##;
+    let document = HtmlEngine::native()
+        .load(source, None, PagePolicy::default())
+        .unwrap();
+    let snapshot = document.layout(Viewport::new(60, 20));
+    let nodes: Vec<_> = snapshot.focusables.iter().map(|f| f.node).collect();
+    let named: Vec<String> = document
+        .with_page(move |hosted| {
+            let page = hosted.page.borrow();
+            nodes
+                .iter()
+                .map(|&node| page.attribute(node, "id").unwrap_or_default())
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        named,
+        ["pos1", "pos2", "a", "inner1", "slotted", "inner2", "link"]
+    );
+}

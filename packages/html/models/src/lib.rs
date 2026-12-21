@@ -1159,6 +1159,21 @@ pub struct Focusable {
     pub tab_index: i32,
 }
 
+/// A focusable's place in sequential focus navigation (HTML 6.6.3).
+///
+/// Sort by it before tree order: positive `tabindex` values first in ascending order, then `tabindex` 0,
+/// then negative values (focusable by click, skipped by Tab).
+#[must_use]
+pub const fn tab_order_class(tab_index: i32) -> (u8, i32) {
+    if tab_index > 0 {
+        (0, tab_index)
+    } else if tab_index == 0 {
+        (1, 0)
+    } else {
+        (2, 0)
+    }
+}
+
 /// An element that can be scrolled to by fragment (`id` or `<a name>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
