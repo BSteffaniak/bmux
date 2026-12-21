@@ -102,11 +102,22 @@ impl std::fmt::Debug for NetworkHooks {
 }
 
 /// What a document's response said about it (the headers fetch honours: CSP and
-/// `Referrer-Policy`).
+/// `Referrer-Policy`), and its status (which CSP violation reports carry).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocumentResponse {
     /// The response's header fields.
     pub headers: Vec<(String, String)>,
+    /// The HTTP status code; 0 for a document that was not fetched over HTTP (the
+    /// default), as CSP reports' `statusCode` has it.
+    pub status: u16,
+}
+
+impl DocumentResponse {
+    /// A response with `status` and `headers`.
+    #[must_use]
+    pub const fn new(status: u16, headers: Vec<(String, String)>) -> Self {
+        Self { headers, status }
+    }
 }
 
 /// The document's directory: the base URL up to its last `/`, without query or fragment.
@@ -192,7 +203,8 @@ const MAX_VIOLATIONS: usize = 100;
 struct ViolationQueue {
     /// Where violations happen (the document URL, the user agent, report endpoints).
     context: Option<(ReportContext, ReportingEndpoints)>,
-    events: Vec<ViolationDetail>,
+    /// Events to fire, with the element that caused each (`None`: the document).
+    events: Vec<(ViolationDetail, Option<u64>)>,
     reports: Vec<ReportDelivery>,
     sent: BTreeSet<(String, String)>,
     recorded: usize,
@@ -207,11 +219,11 @@ struct Violations {
 }
 
 impl Violations {
-    fn record(&self, violation: &Violation) {
+    fn record(&self, violation: &Violation, origin: &ViolationOrigin) {
         self.queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .record(violation);
+            .record(violation, origin);
         self.pending.store(true, Ordering::Release);
     }
 
@@ -221,14 +233,24 @@ impl Violations {
 }
 
 impl ViolationQueue {
-    fn record(&mut self, violation: &Violation) {
+    fn record(&mut self, violation: &Violation, origin: &ViolationOrigin) {
         if self.recorded >= MAX_VIOLATIONS {
             return;
         }
         self.recorded += 1;
-        let Some((context, endpoints)) = &self.context else {
+        let Some((document, endpoints)) = &self.context else {
             return;
         };
+        let mut context = document.clone();
+        if let Some(location) = &origin.location {
+            context.source_file = Url::parse(&location.file).ok();
+            context.line_number = location.line;
+            context.column_number = location.column;
+        } else if origin.element.is_some() {
+            // Inline content: the document is its source.
+            context.source_file = Some(context.document_url.clone());
+        }
+        let context = &context;
         let event = ViolationEvent::new(violation, context);
         for delivery in report_requests(violation, context, endpoints) {
             // The same report to the same endpoint once per document.
@@ -239,20 +261,44 @@ impl ViolationQueue {
                 self.reports.push(delivery);
             }
         }
-        self.events.push(ViolationDetail {
-            document_uri: event.document_uri,
-            referrer: event.referrer,
-            blocked_uri: event.blocked_uri,
-            effective_directive: event.effective_directive,
-            original_policy: event.original_policy,
-            source_file: event.source_file,
-            sample: event.sample,
-            disposition: event.disposition.to_string(),
-            status_code: event.status_code,
-            line_number: event.line_number,
-            column_number: event.column_number,
-        });
+        self.events.push((
+            ViolationDetail {
+                document_uri: event.document_uri,
+                referrer: event.referrer,
+                blocked_uri: event.blocked_uri,
+                effective_directive: event.effective_directive,
+                original_policy: event.original_policy,
+                source_file: event.source_file,
+                sample: event.sample,
+                disposition: event.disposition.to_string(),
+                status_code: event.status_code,
+                line_number: event.line_number,
+                column_number: event.column_number,
+            },
+            origin.element,
+        ));
     }
+}
+
+/// What caused a violation: the element (inline content, attributes, a form) and the script
+/// position (`eval`, a string timer), when known.
+#[derive(Debug, Clone, Default)]
+pub struct ViolationOrigin {
+    /// The element (node id bits); its event is fired there while it is connected.
+    pub element: Option<u64>,
+    /// Where the script that caused it was running.
+    pub location: Option<ScriptLocation>,
+}
+
+/// A position in a script, as CSP reports carry it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptLocation {
+    /// The script's URL.
+    pub file: String,
+    /// 1-based line.
+    pub line: u32,
+    /// 1-based column.
+    pub column: u32,
 }
 
 /// The document's blob URL store (`URL.createObjectURL`), by URL without its fragment.
@@ -316,7 +362,8 @@ impl FetchHost for PageHost {
     }
 
     fn report_violation(&self, violation: &bmux_web_fetch::csp::Violation) {
-        self.violations.record(violation);
+        self.violations
+            .record(violation, &ViolationOrigin::default());
         if let Some(inner) = &self.inner {
             inner.report_violation(violation);
         }
@@ -417,6 +464,8 @@ pub struct AssetLoader {
 #[derive(Debug, Default)]
 struct DocumentState {
     meta_seen: BTreeSet<u64>,
+    /// Trusted Types policies created so far (`trusted-types` duplicate checks).
+    trusted_types_policies: Vec<String>,
     base: Option<Url>,
     cssom_styles: BTreeMap<u64, String>,
     /// Increases whenever a policy is added.
@@ -580,6 +629,7 @@ impl AssetLoader {
         client.policy_container.csp_list = CspList::from_headers(&headers);
         {
             let mut context = ReportContext::new(base.clone());
+            context.status_code = response.status;
             context.user_agent = config.user_agent.clone().unwrap_or_default();
             let endpoints = ReportingEndpoints::from_headers(&headers, &base);
             violations.queue().context = Some((context, endpoints));
@@ -679,8 +729,13 @@ impl AssetLoader {
 
     /// Report a decision's violations to the host and answer whether it allowed the thing.
     fn allowed(&self, decision: &CspDecision) -> bool {
+        self.allowed_from(decision, &ViolationOrigin::default())
+    }
+
+    /// [`Self::allowed`] for a check `origin` caused (the event goes to its element).
+    fn allowed_from(&self, decision: &CspDecision, origin: &ViolationOrigin) -> bool {
         for violation in &decision.violations {
-            self.violations.record(violation);
+            self.violations.record(violation, origin);
         }
         if let Some(reports) = &self.reports {
             for violation in &decision.violations {
@@ -693,7 +748,7 @@ impl AssetLoader {
     /// The CSP violations since the last call, as `securitypolicyviolation` events to fire
     /// (at most [`MAX_VIOLATIONS`] per document).
     #[must_use]
-    pub fn take_csp_violations(&self) -> Vec<ViolationDetail> {
+    pub fn take_csp_violations(&self) -> Vec<(ViolationDetail, Option<u64>)> {
         if !self.violations.pending.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -749,8 +804,28 @@ impl AssetLoader {
     /// Violations are reported.
     #[must_use]
     pub fn allows_inline(&self, inline: InlineType, nonce: &str, source: &str) -> bool {
+        self.allows_inline_in(None, inline, nonce, source)
+    }
+
+    /// [`Self::allows_inline`] for the content of `element` (node id bits): its
+    /// `securitypolicyviolation` event fires at the element.
+    #[must_use]
+    pub fn allows_inline_in(
+        &self,
+        element: Option<u64>,
+        inline: InlineType,
+        nonce: &str,
+        source: &str,
+    ) -> bool {
         let list = self.csp_list();
-        list.is_empty() || self.allowed(&list.check_inline(inline, nonce, source))
+        list.is_empty()
+            || self.allowed_from(
+                &list.check_inline(inline, nonce, source),
+                &ViolationOrigin {
+                    element,
+                    location: None,
+                },
+            )
     }
 
     /// [`Self::allows_inline`] without reporting violations, for a pass that only decides
@@ -764,14 +839,90 @@ impl AssetLoader {
     /// Whether the CSP lets scripts compile strings (`eval`, `new Function`, string timers).
     #[must_use]
     pub fn allows_eval(&self) -> bool {
+        self.allows_eval_at(None)
+    }
+
+    /// [`Self::allows_eval`] for code compiled at `location` (the calling script's position,
+    /// which the violation report carries). Enforced and report-only violations are both
+    /// reported.
+    #[must_use]
+    pub fn allows_eval_at(&self, location: Option<ScriptLocation>) -> bool {
         let list = self.csp_list();
-        list.is_empty() || self.allowed(&list.check_eval())
+        list.is_empty()
+            || self.allowed_from(
+                &list.check_eval(),
+                &ViolationOrigin {
+                    element: None,
+                    location,
+                },
+            )
+    }
+
+    /// Whether any CSP policy applies to the document.
+    #[must_use]
+    pub fn has_csp(&self) -> bool {
+        !self
+            .fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .network
+            .client()
+            .policy_container
+            .csp_list
+            .is_empty()
+    }
+
+    /// Whether the CSP requires Trusted Types for script sinks (enforced or report-only).
+    #[must_use]
+    pub fn trusted_types_required(&self) -> bool {
+        self.fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .network
+            .client()
+            .policy_container
+            .csp_list
+            .trusted_types_requirement()
+            .any()
+    }
+
+    /// Whether the CSP's `trusted-types` lets the document create a Trusted Types policy
+    /// named `name` (reporting a violation otherwise); an allowed one is remembered for
+    /// later duplicate checks.
+    #[must_use]
+    pub fn create_trusted_types_policy(&self, name: &str) -> bool {
+        let list = self.csp_list();
+        if list.is_empty() {
+            self.state().trusted_types_policies.push(name.to_string());
+            return true;
+        }
+        let created = self.state().trusted_types_policies.clone();
+        let allowed = self.allowed(&list.check_trusted_types_policy(name, &created));
+        if allowed {
+            self.state().trusted_types_policies.push(name.to_string());
+        }
+        allowed
+    }
+
+    /// A plain string `sample` reached the Trusted Types sink `sink`: report it, and answer
+    /// whether an enforced `require-trusted-types-for` blocks it.
+    #[must_use]
+    pub fn trusted_types_sink_blocked(&self, sink: &str, sample: &str) -> bool {
+        let list = self.csp_list();
+        !list.is_empty() && !self.allowed(&list.check_trusted_types_sink(sink, sample))
     }
 
     /// Whether the CSP's `form-action` lets a form submit to `action` (resolved against the
     /// document base).
     #[must_use]
     pub fn allows_form_action(&self, action: &str) -> bool {
+        self.allows_form_action_of(None, action)
+    }
+
+    /// [`Self::allows_form_action`] for the form `form` (node id bits), at which the
+    /// violation's event fires.
+    #[must_use]
+    pub fn allows_form_action_of(&self, form: Option<u64>, action: &str) -> bool {
         let list = self.csp_list();
         if list.sandbox_flags().contains(SandboxFlags::FORMS) {
             // A sandboxed document submits no forms (HTML "form submission algorithm").
@@ -783,7 +934,13 @@ impl AssetLoader {
         let Ok(url) = Url::parse_with_base(action, Some(&self.effective_base())) else {
             return true;
         };
-        self.allowed(&list.check_form_action(&url, &self.origin()))
+        self.allowed_from(
+            &list.check_form_action(&url, &self.origin()),
+            &ViolationOrigin {
+                element: form,
+                location: None,
+            },
+        )
     }
 
     /// Record a style attribute value a script wrote through the CSSOM
@@ -1196,6 +1353,7 @@ mod tests {
                     "Content-Security-Policy".to_string(),
                     "connect-src 'self'".to_string(),
                 )],
+                ..DocumentResponse::default()
             },
         )
         .unwrap();

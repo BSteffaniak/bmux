@@ -905,16 +905,27 @@ fn process_requests(hosted: &mut Hosted) {
 /// delivery (CSP 3 "report a violation": the violation's element is not tracked, so the
 /// document is the target), then send their reports.
 fn deliver_csp_violations(hosted: &mut Hosted) {
+    if hosted.script.is_some() && hosted.scripts_pending {
+        // Violations found while the document loaded (styles, fetches) wait for its
+        // scripts, whose listeners would have seen them in document order.
+        return;
+    }
     let violations = hosted.assets.take_csp_violations();
     if violations.is_empty() {
         return;
     }
     if hosted.script.is_some() {
         let document = hosted.page.borrow().document();
-        for violation in violations {
+        for (violation, element) in violations {
+            // CSP 3 "report a violation": at the element while it is connected, else at
+            // the document.
+            let target = element
+                .map(NodeId)
+                .filter(|&node| hosted.page.borrow().is_connected(node))
+                .unwrap_or(document);
             hosted.fire(&DomEvent {
                 kind: "securitypolicyviolation".to_string(),
-                target: document,
+                target,
                 bubbles: true,
                 cancelable: false,
                 detail: EventDetail::SecurityPolicyViolation(Box::new(violation)),

@@ -17,33 +17,53 @@
   // registered with it, and events at them go through its dispatch (shadow retargeting,
   // passive defaults), sharing one path with the host's own events.
   const HOSTED = H.hostsEvents();
-  // CSP "can compile strings" (`'unsafe-eval'`): the engine's own compilers, kept for
-  // event handler attributes and allowed string timers; once a policy refuses string
-  // compilation, `eval` and the function constructors throw EvalError instead.
+  // CSP string compilation (`'unsafe-eval'`) and Trusted Types: a module compiled on first
+  // use (trusted_types.js), only once a policy applies or the page uses the API.
   const nativeEval = G.eval;
   const NativeFunction = Function;
-  let evalGuarded = false;
-  function refreshEvalGuard() {
-    if (evalGuarded || H.allowsEval(false)) return;
-    evalGuarded = true;
-    const refuse = () => {
-      H.allowsEval(true);
-      throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the Content Security Policy.");
-    };
-    const blocked = (name, original) => {
-      const fn = { [name]: function () { refuse(); } }[name];
-      Object.defineProperty(fn, "prototype", { value: original.prototype });
-      Object.defineProperty(original.prototype, "constructor", { value: fn, writable: true, configurable: true });
-      return fn;
-    };
-    G.eval = { eval() { refuse(); } }.eval;
-    G.Function = blocked("Function", NativeFunction);
-    for (const sample of [async function () {}, function* () {}, async function* () {}]) {
-      const ctor = Object.getPrototypeOf(sample).constructor;
-      if (ctor && ctor !== NativeFunction) blocked(ctor.name, ctor);
-    }
+  let internalCompile = false; // the platform compiling its own code: never refused
+  function internalEval(source) {
+    internalCompile = true;
+    try { return nativeEval(source); } finally { internalCompile = false; }
   }
-  refreshEvalGuard();
+  let cspActive = false;
+  let ttRequired = false;
+  let security = null;
+  const S = () => security || (H.trustedTypes("hook"), security = internalEval(H.trustedTypes("source"))(G, H, {
+    internalEval, NativeFunction, NativeError: Error, Event, classes: securityClasses,
+    isCspActive: () => cspActive, isTTRequired: () => ttRequired,
+  }));
+  // `value` as a plain string for the Trusted Types sink `sink` expecting `kind`.
+  const trusted = (kind, value, sink) => ttRequired ? S().comply(kind, value, sink) : String(value);
+  function compileStrings(code, kind, args) {
+    if (internalCompile || (!cspActive && security === null)) return typeof code === "string" || kind === "function" ? code : undefined;
+    return S().compileStrings(code, kind, args);
+  }
+  function refreshEvalGuard() {
+    cspActive = H.trustedTypes("csp") === "true";
+    ttRequired = cspActive && H.trustedTypes("required") === "true";
+    if (!cspActive) return;
+    if (H.compileHooked === true) H.trustedTypes("hook");
+    else S().guard();
+  }
+  // Replace `node`'s children with the fragment `text` parses to (`innerHTML`, after its
+  // Trusted Types check).
+  function setInnerHTML(node, text) {
+    const removed = node.childNodes;
+    htmlFragmentInto(node, text);
+    // Scripts the fragment parser creates are "already started": they never run, not
+    // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
+    markScriptsStarted(node[ID]);
+    mutated(node, "childList", { removedNodes: removed, addedNodes: node.childNodes });
+    repin();
+  }
+  // Store a value that already passed its Trusted Types check.
+  function withoutTrustedTypes(body) {
+    const required = ttRequired;
+    ttRequired = false;
+    try { body(); } finally { ttRequired = required; }
+  }
+  const setTrustedAttribute = (el, name, value) => withoutTrustedTypes(() => el.setAttribute(name, value));
 
   const XHTML = "http://www.w3.org/1999/xhtml";
   const SVGNS = "http://www.w3.org/2000/svg";
@@ -383,23 +403,6 @@
       this.error = init.error;
     }
   }
-  // SecurityPolicyViolationEvent (CSP 3). Compiled from this text on first use (with the
-  // engine's own eval, which CSP never guards), so a document that never sees a violation
-  // pays neither to compile nor to create it.
-  const SPVE_SOURCE = `(class SecurityPolicyViolationEvent extends Event {
-    constructor(type, init) {
-      for (const m of ["documentURI", "violatedDirective", "effectiveDirective", "originalPolicy", "disposition", "statusCode"]) {
-        if (!init || init[m] === undefined) throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': required member " + m + " is undefined.");
-      }
-      if (init.disposition !== "enforce" && init.disposition !== "report") throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': invalid disposition.");
-      super(type, init);
-      for (const m of ["documentURI", "referrer", "blockedURI", "violatedDirective", "effectiveDirective", "originalPolicy", "sourceFile", "sample"]) this[m] = init[m] === undefined ? "" : String(init[m]);
-      this.disposition = init.disposition;
-      for (const m of ["statusCode", "lineNumber", "columnNumber"]) this[m] = init[m] >>> 0;
-    }
-  })`;
-  let SecurityPolicyViolationEvent;
-  const securityPolicyViolationEvent = () => SecurityPolicyViolationEvent || (SecurityPolicyViolationEvent = nativeEval(SPVE_SOURCE));
   class PromiseRejectionEvent extends Event {
     constructor(type, init) {
       if (!init || !("promise" in init)) throw new TypeError("Failed to construct 'PromiseRejectionEvent': required member promise is undefined.");
@@ -448,7 +451,9 @@
     let fn = inlineHandlers.get(source);
     if (!fn) {
       try {
-        fn = new NativeFunction("event", source);
+        // Not a string compilation CSP's 'unsafe-eval' governs: `script-src-attr` did.
+        internalCompile = true;
+        try { fn = new NativeFunction("event", source); } finally { internalCompile = false; }
       } catch (e) {
         reportError(e);
         return null;
@@ -805,6 +810,7 @@
     get textContent() { const k = H.kind(this[ID]); return k === 9 ? null : textOf(this[ID]); }
     set textContent(v) {
       const k = H.kind(this[ID]);
+      if (ttRequired && k === 1 && H.tag(this[ID]) === "script") v = trusted("TrustedScript", v === null || v === undefined ? "" : v, "HTMLScriptElement textContent");
       const text = v === null || v === undefined ? "" : String(v);
       if (k === 3 || k === 8) {
         const old = H.text(this[ID]);
@@ -1186,6 +1192,7 @@
     hasAttributeNS(ns, k) { return this.hasAttribute(k); }
     setAttribute(k, v) {
       k = String(k);
+      if (ttRequired) v = S().trustedAttribute(H.tag(this[ID]), H.ns(this[ID]), k, v);
       const old = this.getAttribute(k);
       H.setAttr(this[ID], k, String(v));
       mutated(this, "attributes", { attributeName: k, oldValue: old });
@@ -1226,10 +1233,11 @@
     closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; }
     get innerHTML() { const out = []; for (const c of childIds(this)) serialize(c, out); return out.join(""); }
     set innerHTML(v) {
+      // Inline (hot: frameworks decode entities through it): the Trusted Types check only
+      // when a policy requires it.
+      const text = v === null || v === undefined ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
       const removed = this.childNodes;
-      htmlFragmentInto(this, v === null || v === undefined ? "" : String(v));
-      // Scripts the fragment parser creates are "already started": they never run, not
-      // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
+      htmlFragmentInto(this, text);
       markScriptsStarted(this[ID]);
       mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
       repin();
@@ -1239,14 +1247,14 @@
       const p = this.parentNode;
       if (!p) return;
       const holder = G.document.createElement("div");
-      holder.innerHTML = v;
+      setInnerHTML(holder, trusted("TrustedHTML", v === null || v === undefined ? "" : v, "Element outerHTML"));
       const next = this.nextSibling;
       removeNode(this);
       for (const c of holder.childNodes) p.insertBefore(c, next);
     }
     insertAdjacentHTML(where, html) {
-      const holder = G.document.createElement(H.ns(this[ID]) === SVGNS ? "div" : "div");
-      holder.innerHTML = html;
+      const holder = G.document.createElement("div");
+      setInnerHTML(holder, trusted("TrustedHTML", html, "Element insertAdjacentHTML"));
       const frag = G.document.createDocumentFragment();
       for (const c of holder.childNodes) frag.appendChild(c);
       this.insertAdjacentElement(where, frag);
@@ -1686,9 +1694,12 @@
 
   class HTMLScriptElement extends HTMLElement {
     get src() { const s = this.getAttribute("src"); return s === null ? "" : H.resolve(s); }
-    set src(v) { this.setAttribute("src", v); }
+    set src(v) { setTrustedAttribute(this, "src", trusted("TrustedScriptURL", v, "HTMLScriptElement src")); }
     get text() { return this.textContent; }
-    set text(v) { this.textContent = v; }
+    set text(v) {
+      const text = trusted("TrustedScript", v, "HTMLScriptElement text");
+      withoutTrustedTypes(() => { this.textContent = text; });
+    }
   }
   reflect(HTMLScriptElement, ["type", "charset", "crossOrigin", "integrity"]);
   reflectBool(HTMLScriptElement, ["async", "defer", "noModule"]);
@@ -2512,11 +2523,7 @@
     get parentNode() { return null; }
     get innerHTML() { const out = []; for (const c of childIds(this)) serialize(c, out); return out.join(""); }
     set innerHTML(v) {
-      const removed = this.childNodes;
-      htmlFragmentInto(this, v === null || v === undefined ? "" : String(v));
-      markScriptsStarted(this[ID]);
-      mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
-      repin();
+      setInnerHTML(this, trusted("TrustedHTML", v === null || v === undefined ? "" : v, "ShadowRoot innerHTML"));
     }
     get adoptedStyleSheets() { return this[ADOPTED].slice(); }
     set adoptedStyleSheets(sheets) {
@@ -2617,14 +2624,16 @@
     open() { return this; }
     close() {}
     // Scripts written after parsing run, unlike those of innerHTML.
-    write(html) {
+    write(...text) { this._write(text, "Document write", ""); }
+    writeln(...text) { this._write(text, "Document writeln", "\n"); }
+    _write(text, sink, end) {
+      const html = text.map((t) => trusted("TrustedHTML", t, sink)).join("") + end;
       const b = this.body;
       if (!b) return;
       const holder = this.createElement("div");
-      htmlFragmentInto(holder, String(html));
+      htmlFragmentInto(holder, html);
       for (const c of holder.childNodes) b.appendChild(c);
     }
-    writeln(html) { this.write(html + "\n"); }
   }
   const FONTS = {
     ready: Promise.resolve(),
@@ -2645,7 +2654,7 @@
     getClientRects() { return []; }
     createContextualFragment(html) {
       const holder = G.document.createElement("div");
-      holder.innerHTML = html;
+      setInnerHTML(holder, trusted("TrustedHTML", html, "Range createContextualFragment"));
       const frag = G.document.createDocumentFragment();
       for (const c of holder.childNodes) frag.appendChild(c);
       return frag;
@@ -2702,17 +2711,22 @@
   let nextFrame = 1;
   // A string handler compiles only where the CSP allows strings (HTML timer
   // initialization steps: otherwise the timer is not set).
-  const stringTimerRefused = (fn) => typeof fn !== "function" && !H.allowsEval(true);
+  // A string handler (or TrustedScript) as the code the timer runs: Trusted Types first,
+  // then CSP; `undefined` when the CSP refuses it (the timer is then not set).
+  const timerCode = (fn, sink) => {
+    const code = trusted("TrustedScript", fn, sink);
+    return H.allowsEval(true) ? code : undefined;
+  };
   G.setTimeout = function (fn, ms, ...args) {
     const id = nextTimer++;
-    if (stringTimerRefused(fn)) return id;
+    if (typeof fn !== "function" && (fn = timerCode(fn, "Window setTimeout")) === undefined) return id;
     const delay = Math.max(0, Number(ms) || 0);
     timers.set(id, { fn, args, at: now + delay, interval: null, seq: id });
     return id;
   };
   G.setInterval = function (fn, ms, ...args) {
     const id = nextTimer++;
-    if (stringTimerRefused(fn)) return id;
+    if (typeof fn !== "function" && (fn = timerCode(fn, "Window setInterval")) === undefined) return id;
     const delay = Math.max(1, Number(ms) || 0);
     timers.set(id, { fn, args, at: now + delay, interval: delay, seq: id });
     return id;
@@ -2970,7 +2984,7 @@
       if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(id);
       try {
         if (typeof t.fn === "function") callback(t.fn, G, t.args);
-        else callback(() => nativeEval(String(t.fn)), G, []);
+        else callback(() => internalEval(String(t.fn)), G, []);
       } catch (e) {
         reportError(e);
       }
@@ -4544,8 +4558,28 @@
     PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming,
     PerformanceTiming, PerformanceNavigation, PerformanceObserver, PerformanceObserverEntryList,
   });
-  const settle = (value) => Object.defineProperty(G, "SecurityPolicyViolationEvent", { value, writable: true, configurable: true });
-  Object.defineProperty(G, "SecurityPolicyViolationEvent", { configurable: true, get() { const C = securityPolicyViolationEvent(); settle(C); return C; }, set: settle });
+  // The security API's globals are plain functions and an object (accessor globals would
+  // slow every global lookup); the module compiled on first use gives them behaviour.
+  function SecurityPolicyViolationEvent(type, init) {
+    if (new.target === undefined) throw new TypeError("Failed to construct 'SecurityPolicyViolationEvent': Please use the 'new' operator.");
+    return S().constructViolationEvent(new.target, type, init);
+  }
+  Object.setPrototypeOf(SecurityPolicyViolationEvent.prototype, Event.prototype);
+  Object.setPrototypeOf(SecurityPolicyViolationEvent, Event);
+  const securityClasses = {};
+  for (const name of ["TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory"]) {
+    securityClasses[name] = { [name]: function () { throw new TypeError("Illegal constructor"); } }[name];
+  }
+  // `trustedTypes` loads the module on its first use; the module defines the factory's
+  // members on its prototype.
+  securityClasses.trustedTypes = new Proxy(Object.create(securityClasses.TrustedTypePolicyFactory.prototype), {
+    get(target, key, receiver) { S(); return Reflect.get(target, key, receiver); },
+  });
+  // Interface objects, as WebIDL defines them: writable, configurable, not enumerable.
+  for (const [name, value] of Object.entries({ ...securityClasses, SecurityPolicyViolationEvent })) {
+    Object.defineProperty(G, name, { value, writable: true, configurable: true });
+  }
+  refreshEvalGuard();
 
   G.document = wrap(H.document());
   Object.defineProperty(G, "event", { value: undefined, writable: true });
@@ -4615,7 +4649,7 @@
     } else if (d.kind === "focus") {
       ev = new FocusEvent(type, { bubbles, cancelable, relatedTarget: wrap(d.related) });
     } else if (d.kind === "csp") {
-      ev = new (securityPolicyViolationEvent())(type, Object.assign({ bubbles, cancelable, violatedDirective: d.effectiveDirective }, d));
+      ev = new SecurityPolicyViolationEvent(type, Object.assign({ bubbles, cancelable, violatedDirective: d.effectiveDirective }, d));
     } else if (type === "submit") {
       ev = new SubmitEvent(type, { bubbles, cancelable, submitter: wrap(d.submitter) });
     } else {
@@ -4733,6 +4767,7 @@
     reportException: hostEntry(reportError),
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
     refreshEvalGuard,
+    compileStrings,
     wrapperCount() { return cache.size; },
   };
   Object.defineProperty(G, "__bmux", { value: Object.freeze(engine), enumerable: false, configurable: false, writable: false });

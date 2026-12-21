@@ -17,6 +17,8 @@ use crate::natives::{self, number};
 use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ValueKind};
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// The Trusted Types API, which the prelude compiles the first time a page uses it.
+pub const TRUSTED_TYPES: &str = include_str!("trusted_types.js");
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
@@ -48,6 +50,11 @@ pub struct State {
     pub modules: Rc<PageModules>,
     /// The document URL once a same-document navigation changed it.
     pub document_url: RefCell<Option<String>>,
+    /// The engine asks `__bmux.compileStrings` before compiling strings (see
+    /// [`crate::runtime::JsEngine::hook_compile_strings`]).
+    pub compile_hooked: bool,
+    /// Whether it asks now (the page turns it on once a policy applies).
+    pub compile_active: Rc<std::cell::Cell<bool>>,
 }
 
 impl State {
@@ -520,12 +527,16 @@ impl<E: JsEngine> WebPlatform<E> {
             stack_bytes: MAX_STACK_BYTES,
         })?;
         let modules = Rc::new(PageModules::new(Rc::clone(&host)));
+        let compile_active = Rc::new(std::cell::Cell::new(false));
+        let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
         engine.set_module_loader(Rc::clone(&modules) as Rc<dyn crate::runtime::ModuleLoader>);
         let state = Rc::new(State {
             host,
             fault: RefCell::new(None),
             modules,
             document_url: RefCell::new(None),
+            compile_hooked,
+            compile_active,
         });
         engine.enter(|rt| -> Result<(), String> {
             natives::install(rt, &state).map_err(|error| exception_text(rt, error))?;

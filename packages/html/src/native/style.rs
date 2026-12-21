@@ -214,7 +214,9 @@ pub struct Styles {
 pub struct StyleAttributeGate {
     /// The CSP list, `None` without policies.
     list: Option<CspList>,
-    generation: u64,
+    /// The CSP generation `list` was taken at (`None` before the first refresh, so the
+    /// response's own policies are picked up).
+    generation: Option<u64>,
     /// The document's loader, which records CSSOM writes as scripts make them.
     assets: Option<AssetLoader>,
     decisions: RefCell<BTreeMap<String, bool>>,
@@ -237,9 +239,17 @@ impl StyleAttributeGate {
             .borrow_mut()
             .entry(text.to_string())
             .or_insert_with(|| {
-                !list
-                    .check_inline(InlineType::StyleAttribute, "", text)
-                    .blocked
+                // Decided (and reported, at the element) once per value and policy set.
+                self.assets.as_ref().map_or_else(
+                    || {
+                        !list
+                            .check_inline(InlineType::StyleAttribute, "", text)
+                            .blocked
+                    },
+                    |assets| {
+                        assets.allows_inline_in(Some(element), InlineType::StyleAttribute, "", text)
+                    },
+                )
             })
     }
 }
@@ -508,7 +518,7 @@ impl Styles {
                 if dom.is_html_element(child, "style") {
                     let text = dom.descendant_text_content(child);
                     let nonce = dom.get_attribute(child, "nonce").unwrap_or_default();
-                    if !self.allows_inline_style(assets, &nonce, &text) {
+                    if !self.allows_inline_style(assets, Some(child.to_bits()), &nonce, &text) {
                         continue;
                     }
                     sheets.push(parse(&text, &self.scoped_parsed));
@@ -529,15 +539,18 @@ impl Styles {
     /// writes; a changed policy restyles everything.
     fn refresh_style_gate(&mut self, assets: &AssetLoader) {
         let generation = assets.csp_generation();
-        if generation != self.style_gate.generation {
+        if Some(generation) != self.style_gate.generation {
             let list = assets.csp_list();
-            self.style_gate.list = (!list.is_empty()).then_some(list);
-            self.style_gate.generation = generation;
-            self.style_gate.decisions.borrow_mut().clear();
-            self.map.invalidate_all();
-            self.page_map.invalidate_all();
-            // Inline `<style>` decisions too: collect the sheets again.
-            self.version = None;
+            let list = (!list.is_empty()).then_some(list);
+            self.style_gate.generation = Some(generation);
+            if list != self.style_gate.list {
+                self.style_gate.list = list;
+                self.style_gate.decisions.borrow_mut().clear();
+                self.map.invalidate_all();
+                self.page_map.invalidate_all();
+                // Inline `<style>` decisions too: collect the sheets again.
+                self.version = None;
+            }
         }
         if self.style_gate.assets.is_none() {
             self.style_gate.assets = Some(assets.clone());
@@ -547,7 +560,13 @@ impl Styles {
     /// Whether the document's CSP lets the inline `<style>` text `text` with `nonce` apply
     /// (`style-src-elem`; decided once per text and policy set, so a violation is reported
     /// once).
-    fn allows_inline_style(&mut self, assets: &AssetLoader, nonce: &str, text: &str) -> bool {
+    fn allows_inline_style(
+        &mut self,
+        assets: &AssetLoader,
+        element: Option<u64>,
+        nonce: &str,
+        text: &str,
+    ) -> bool {
         let generation = assets.csp_generation();
         if generation != self.inline_generation {
             self.inline_generation = generation;
@@ -559,7 +578,7 @@ impl Styles {
         *self
             .inline_decisions
             .entry((fingerprint(text), nonce.to_string()))
-            .or_insert_with(|| assets.allows_inline(InlineType::Style, nonce, text))
+            .or_insert_with(|| assets.allows_inline_in(element, InlineType::Style, nonce, text))
     }
 
     /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order. Returns whether
@@ -581,7 +600,7 @@ impl Styles {
                     }
                     let text = dom.descendant_text_content(node);
                     let nonce = dom.get_attribute(node, "nonce").unwrap_or_default();
-                    if !self.allows_inline_style(assets, &nonce, &text) {
+                    if !self.allows_inline_style(assets, Some(node.to_bits()), &nonce, &text) {
                         continue;
                     }
                     dependent |= viewport_dependent(&text);

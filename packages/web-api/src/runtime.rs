@@ -473,4 +473,16 @@ pub trait JsEngine: Sized {
     fn enter<T>(&self, body: impl for<'js> FnOnce(&Self::Runtime<'js>) -> T) -> T;
     /// Collect garbage.
     fn collect_garbage(&self);
+    /// Ask the page before compiling strings (`HostEnsureCanCompileStrings` and
+    /// `HostGetCodeForEval`): every `eval` and function constructor calls the global
+    /// `__bmux.compileStrings(code, kind, args)` (`kind`: `direct`, `indirect` or
+    /// `function`; `args`: a function constructor's arguments), which returns the code to
+    /// evaluate (`undefined`: `eval` returns its argument as it is) or throws to refuse.
+    /// Only while `active` is set: otherwise strings compile as the language has them, with
+    /// no call into the page. Returns whether the engine supports it; the default does not
+    /// (the page then guards `eval` and the function constructors by wrapping them).
+    fn hook_compile_strings(&self, active: Rc<std::cell::Cell<bool>>) -> bool {
+        let _ = active;
+        false
+    }
 }

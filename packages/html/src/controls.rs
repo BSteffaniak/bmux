@@ -405,7 +405,10 @@ pub fn submission<D: Dom + ?Sized>(
         .filter(|action| !action.trim().is_empty())
         .map(|action| assets.resolve_href(action.trim()));
     if method != "dialog"
-        && !assets.allows_form_action(action.as_deref().unwrap_or_else(|| assets.base()))
+        && !assets.allows_form_action_of(
+            Some(form.0),
+            action.as_deref().unwrap_or_else(|| assets.base()),
+        )
     {
         return None;
     }

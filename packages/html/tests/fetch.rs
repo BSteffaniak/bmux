@@ -394,12 +394,13 @@ fn run_response(
     source: &str,
     headers: &[(&str, &str)],
 ) -> bmux_html::Document {
-    let response = bmux_html::DocumentResponse {
-        headers: headers
+    let response = bmux_html::DocumentResponse::new(
+        200,
+        headers
             .iter()
             .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
             .collect(),
-    };
+    );
     let document = engine
         .load_response(
             source,
@@ -424,9 +425,9 @@ fn run_response(
 const VIOLATION_LISTENER: &str = r#"<script nonce="n">
 window.events = [];
 document.addEventListener("securitypolicyviolation", (e) => {
-  events.push([e.type, e.constructor.name, e.isTrusted, e.bubbles, e.composed, e.target === document,
+  events.push([e.type, e.constructor.name, e.isTrusted, e.bubbles, e.composed, e.target.nodeName,
     e.documentURI, e.blockedURI, e.violatedDirective, e.effectiveDirective, e.originalPolicy,
-    e.disposition, e.sample, e.statusCode].map(String).join("|"));
+    e.disposition, e.sample, e.statusCode, e.sourceFile, e.lineNumber].map(String).join("|"));
 });
 </script>"#;
 
@@ -447,9 +448,9 @@ fn csp_violations_fire_events_and_send_csp_reports() {
         assert_eq!(
             document.evaluate("events.join('\\n')").unwrap(),
             format!(
-                "securitypolicyviolation|SecurityPolicyViolationEvent|true|true|true|true|\
+                "securitypolicyviolation|SecurityPolicyViolationEvent|true|true|true|SCRIPT|\
                  https://page.test/doc|inline|script-src-elem|script-src-elem|{policy}|enforce|\
-                 window.blocked = true;|0"
+                 window.blocked = true;|200|https://page.test/doc|0"
             ),
             "{engine:?} {:?}",
             document.take_console()
@@ -474,6 +475,7 @@ fn csp_violations_fire_events_and_send_csp_reports() {
             r#"{"csp-report":{"document-uri":"https://page.test/doc""#,
             r#""blocked-uri":"inline""#,
             r#""script-sample":"window.blocked = true;""#,
+            r#""status-code":200"#,
         ] {
             assert!(body.contains(field), "{body}");
         }

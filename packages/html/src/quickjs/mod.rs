@@ -538,13 +538,21 @@ impl WebHost for PageHost {
             .borrow()
             .attribute(node, "nonce")
             .unwrap_or_default();
-        self.assets
-            .allows_inline(bmux_web_fetch::csp::InlineType::Script, &nonce, source)
+        self.assets.allows_inline_in(
+            Some(node.0),
+            bmux_web_fetch::csp::InlineType::Script,
+            &nonce,
+            source,
+        )
     }
 
-    fn allows_inline_handler(&self, _node: NodeId, source: &str) -> bool {
-        self.assets
-            .allows_inline(bmux_web_fetch::csp::InlineType::ScriptAttribute, "", source)
+    fn allows_inline_handler(&self, node: NodeId, source: &str) -> bool {
+        self.assets.allows_inline_in(
+            Some(node.0),
+            bmux_web_fetch::csp::InlineType::ScriptAttribute,
+            "",
+            source,
+        )
     }
 
     fn allows_eval(&self, report: bool) -> bool {
@@ -553,6 +561,35 @@ impl WebHost for PageHost {
         } else {
             !self.assets.csp_list().check_eval().blocked
         }
+    }
+
+    fn allows_eval_at(&self, location: Option<(&str, u32, u32)>) -> bool {
+        self.assets
+            .allows_eval_at(location.map(|(file, line, column)| crate::ScriptLocation {
+                file: file.to_string(),
+                line,
+                column,
+            }))
+    }
+
+    fn eval_violates(&self) -> bool {
+        !self.assets.csp_list().check_eval().violations.is_empty()
+    }
+
+    fn has_csp(&self) -> bool {
+        self.assets.has_csp()
+    }
+
+    fn trusted_types_required(&self) -> bool {
+        self.assets.trusted_types_required()
+    }
+
+    fn create_trusted_types_policy(&self, name: &str) -> bool {
+        self.assets.create_trusted_types_policy(name)
+    }
+
+    fn trusted_types_sink(&self, sink: &str, sample: &str) -> bool {
+        self.assets.trusted_types_sink_blocked(sink, sample)
     }
 
     fn cssom_style(&self, node: NodeId, text: &str) {

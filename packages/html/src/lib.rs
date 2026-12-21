@@ -88,7 +88,7 @@ use std::sync::Arc;
 
 pub use assets::{
     AssetLoader, AssetRequest, AssetResolver, DEFAULT_BASE, DocumentResponse, NetworkHooks,
-    NoAssets, ScriptResponse,
+    NoAssets, ScriptLocation, ScriptResponse,
 };
 /// The Fetch Standard implementation documents fetch through (`bmux_web_fetch`), for hosts
 /// that supply a transport or fetch host ([`NetworkHooks`]).

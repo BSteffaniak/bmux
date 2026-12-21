@@ -520,9 +520,46 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 .is_none_or(|n| s.host.allows_inline_handler(n, &source)),
         )
     });
-    native!("allowsEval", |s, rt, a| JsResult::Ok(
-        s.host.allows_eval(a.boolean(0))
-    ));
+    native!("allowsEval", |s, rt, a| {
+        // `(report, file, line, column)`: the position, when given, goes into the report.
+        let file = a.opt_string(1)?;
+        JsResult::Ok(match file {
+            Some(file) => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // Script positions: small non-negative integers.
+                let position = |i| a.number(i).map(|n| n.max(0.0) as u32);
+                s.host
+                    .allows_eval_at(Some((&file, position(2)?, position(3)?)))
+            }
+            None => s.host.allows_eval(a.boolean(0)),
+        })
+    });
+    // Trusted Types and CSP state: `("source")` the Trusted Types API's source text
+    // (compiled on first use), `("required")`, `("policy", name)`, `("sink", sink,
+    // sample)`; `("csp")` whether any policy applies, `("eval")` whether compiling a
+    // string would violate one, `("hook")` route string compilation through the page.
+    native!("trustedTypes", |s, rt, a| {
+        let op = a.string(0)?;
+        JsResult::Ok(match op.as_str() {
+            "source" => crate::platform::TRUSTED_TYPES.to_string(),
+            "required" => s.host.trusted_types_required().to_string(),
+            "csp" => s.host.has_csp().to_string(),
+            "eval" => s.host.eval_violates().to_string(),
+            "hook" => {
+                s.compile_active.set(true);
+                String::new()
+            }
+            "policy" => s
+                .host
+                .create_trusted_types_policy(&a.string(1)?)
+                .to_string(),
+            "sink" => s
+                .host
+                .trusted_types_sink(&a.string(1)?, &a.string(2)?)
+                .to_string(),
+            _ => String::new(),
+        })
+    });
     native!("cssomStyle", |s, rt, a| {
         let text = a.string(1)?;
         if let Some(n) = a.node(0)? {
@@ -1063,5 +1100,6 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         JsResult::Ok(())
     });
 
+    rt.set(&table, "compileHooked", rt.boolean(state.compile_hooked))?;
     rt.set(&rt.global(), "__host", table)
 }

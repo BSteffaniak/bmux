@@ -148,6 +148,62 @@ impl JsEngine for BmuxJsEngine {
             runtime.collect_garbage();
         }
     }
+
+    fn hook_compile_strings(&self, active: Rc<Cell<bool>>) -> bool {
+        self.runtime
+            .borrow_mut()
+            .set_compile_hook(Some(Rc::new(move |rt, request| {
+                if active.get() {
+                    compile_strings(rt, request)
+                } else {
+                    Ok(match request.code {
+                        Value::String(code) => Some(*code),
+                        _ => None,
+                    })
+                }
+            })));
+        true
+    }
+}
+
+/// `HostEnsureCanCompileStrings` / `HostGetCodeForEval`: asks the page's
+/// `__bmux.compileStrings(code, kind, args)` (see `JsEngine::hook_compile_strings`); before
+/// the page installs it, strings compile as the language has them.
+fn compile_strings(
+    rt: &mut Runtime,
+    request: &bmux_js::CompileRequest<'_>,
+) -> bmux_js::JsResult<Option<bmux_js::JsStr>> {
+    let global = Value::Object(rt.global_object());
+    let key = rt.key("__bmux");
+    let engine = rt.get_v(&global, key)?;
+    let hook = if matches!(engine, Value::Object(_)) {
+        let key = rt.key("compileStrings");
+        rt.get_v(&engine, key)?
+    } else {
+        Value::Undefined
+    };
+    if !matches!(hook, Value::Object(_)) {
+        return Ok(match request.code {
+            Value::String(code) => Some(*code),
+            _ => None,
+        });
+    }
+    let kind = match request.kind {
+        bmux_js::CompileKind::DirectEval => "direct",
+        bmux_js::CompileKind::IndirectEval => "indirect",
+        bmux_js::CompileKind::Function(_) => "function",
+    };
+    let args = Value::Object(rt.new_array(request.args.to_vec()));
+    let code = match request.kind {
+        bmux_js::CompileKind::Function(_) => rt.string_value(request.source),
+        _ => request.code.clone(),
+    };
+    let kind = rt.string_value(kind);
+    let result = rt.call(&hook, &engine, &[code, kind, args])?;
+    Ok(match result {
+        Value::String(code) => Some(code),
+        _ => None,
+    })
 }
 
 /// A scope of a [`BmuxJsEngine`].

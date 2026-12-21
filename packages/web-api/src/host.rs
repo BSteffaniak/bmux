@@ -355,6 +355,43 @@ pub trait WebHost {
         let _ = report;
         true
     }
+    /// [`Self::allows_eval`] reporting a violation (enforced or report-only) with the
+    /// position of the script that compiles the string (`file`, 1-based `line` and
+    /// `column`), when known. The default is [`Self::allows_eval`].
+    fn allows_eval_at(&self, location: Option<(&str, u32, u32)>) -> bool {
+        let _ = location;
+        self.allows_eval(true)
+    }
+    /// Whether compiling strings now would be a CSP violation (enforced or report-only),
+    /// without reporting it: the page asks before it works out where the script runs.
+    /// The default: never.
+    fn eval_violates(&self) -> bool {
+        false
+    }
+    /// Whether the document has any CSP policy (the page skips its checks otherwise).
+    /// The default: none.
+    fn has_csp(&self) -> bool {
+        false
+    }
+    /// Whether the CSP requires Trusted Types for script sinks (`require-trusted-types-for
+    /// 'script'`, enforced or report-only). The default does not.
+    fn trusted_types_required(&self) -> bool {
+        false
+    }
+    /// Whether the CSP's `trusted-types` lets a Trusted Types policy named `name` be created
+    /// (after the ones this document created), reporting a violation otherwise. The
+    /// default allows it.
+    fn create_trusted_types_policy(&self, name: &str) -> bool {
+        let _ = name;
+        true
+    }
+    /// A plain string `sample` reached the Trusted Types sink `sink` with no policy to turn
+    /// it into a trusted value: report the violation, and answer whether an enforced
+    /// policy blocks it. The default does not.
+    fn trusted_types_sink(&self, sink: &str, sample: &str) -> bool {
+        let _ = (sink, sample);
+        false
+    }
     /// A script wrote `node`'s style attribute through the CSSOM (`element.style`), as
     /// `text`: CSP `style-src` does not govern it.
     fn cssom_style(&self, node: NodeId, text: &str) {

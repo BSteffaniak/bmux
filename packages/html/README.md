@@ -82,15 +82,32 @@ Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`)
   `eval` / the function constructors / string timers (`'unsafe-eval'`; refused
   ones throw `EvalError`) and form submission (`form-action`).
 * CSP violations (enforced and report-only, from fetches and from those checks) fire
-  `securitypolicyviolation` (`SecurityPolicyViolationEvent`, at the document) and are
-  reported to the policy's `report-to` endpoint (from the response's
-  `Reporting-Endpoints`) or `report-uri` URLs through the document's fetch, at most 100
+  `securitypolicyviolation` (`SecurityPolicyViolationEvent`) at the element that caused
+  them (inline `<script>` and `<style>`, event handler and style attributes, a form) or
+  the document, with `sourceFile` (the document for inline content, the calling script
+  and its line and column for `eval`), and are reported to the policy's `report-to`
+  endpoint (from the response's `Reporting-Endpoints`) or `report-uri` URLs through the
+  document's fetch, with the response's status (`DocumentResponse::status`), at most 100
   per document and each distinct report once per endpoint. Hosts still see every
   violation through `FetchHost::report_violation`. A response's CSP `sandbox` without
-  `allow-scripts` stops scripts, and without `allow-forms` form submission. Known gaps:
-  report-only `'unsafe-eval'` violations are not reported (`eval` is only guarded once a
-  policy blocks it), violations carry no element (the document is the event target) and no
-  source location, and `statusCode` is 0 (the host's `DocumentResponse` has no status).
+  `allow-scripts` stops scripts, and without `allow-forms` form submission.
+* String compilation goes through the engine's compile hook
+  (HostEnsureCanCompileStrings / HostGetCodeForEval) on `bmux_js`: report-only
+  `'unsafe-eval'` violations are reported, enforced ones throw `EvalError`, and `eval`
+  is never wrapped (direct eval keeps its scope). QuickJS has no such hook: there
+  `eval` and the function constructors are wrapped once a policy refuses strings or
+  requires Trusted Types, and report-only `'unsafe-eval'` is not reported.
+* Trusted Types (`require-trusted-types-for 'script'`, `trusted-types` with names, `*`,
+  `'allow-duplicates'` and `'none'`): `trustedTypes`, policies, `TrustedHTML` /
+  `TrustedScript` / `TrustedScriptURL`, the default policy, and the sinks `innerHTML`
+  and `outerHTML` (elements and shadow roots), `insertAdjacentHTML`, `document.write` /
+  `writeln`, `Range.createContextualFragment`, `script.src` / `text` / `textContent`,
+  `setAttribute` for event handlers, `script src` and `iframe srcdoc`, string
+  `setTimeout` / `setInterval`, and `eval` / the function constructors (a
+  `TrustedScript` evaluates on `bmux_js`). The API is compiled on first use. Not covered:
+  `DOMParser` (the platform has none yet), a script's `innerText` reported under its own
+  sink name (it goes through `textContent`), and source positions for inline content (the
+  parser keeps none).
 
 ## The native backend
 
