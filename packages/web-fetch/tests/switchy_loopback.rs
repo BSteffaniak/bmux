@@ -5,10 +5,11 @@
 //! cargo test -p bmux_web_fetch --features switchy-http --test switchy_loopback
 //! ```
 //!
-//! `switchy-http-simulator` selects the switchy simulator as the async backend for the
-//! whole build, where a real socket cannot run (its sockets need the native runtime), so
-//! with it (as with `--all-features`) this test is compiled out.
-#![cfg(all(feature = "switchy-http", not(feature = "switchy-http-simulator")))]
+//! It runs on switchy's native runtime, which its sockets need: with
+//! `switchy-http-simulator` too (as with `--all-features`) the simulator is the build's
+//! default backend, and `switchy_http` keeps the transport's deadlines and tasks on the
+//! sockets' runtime.
+#![cfg(feature = "switchy-http")]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -64,7 +65,7 @@ fn fetch_over_switchy_http() {
     let request = Request::new(url)
         .with_credentials(CredentialsMode::Include)
         .with_client(client);
-    let runtime = switchy_async::runtime::Runtime::new();
+    let runtime = switchy_async::native::runtime::Runtime::new();
     let (response, body) = runtime
         .handle()
         .block_on(fetcher.fetch_bytes(request))

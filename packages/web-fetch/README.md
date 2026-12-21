@@ -95,8 +95,8 @@ the loopback network (`tests/wpt_*.rs`): `fetch/api/redirect/` (14 tests), `fetc
 (14), `fetch/api/headers/`, `fetch/api/basic/`, `fetch/api/request/request-cache-*`,
 `fetch/nosniff/`, `fetch/orb/`, `fetch/cross-origin-resource-policy/`, `fetch/metadata/`,
 `subresource-integrity/` and `mixed-content/` (32), and `content-security-policy/` (16), all
-passing. `tests/switchy_loopback.rs` (feature `switchy-http`) runs fetch over a real loopback
-socket through `switchy_http`.
+passing. `tests/switchy_loopback.rs` (feature `switchy-http`, `--all-features` too) runs fetch
+over a real loopback socket through `switchy_http`, on switchy's native runtime.
 
 The Blob / File halves of the mimesniff suite belong to the File API and are not run.
 
