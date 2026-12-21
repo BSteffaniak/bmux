@@ -457,7 +457,7 @@ impl Projector<'_> {
             if let Some(link) = link
                 && let Some(region) = self.snapshot.links.get_mut(link as usize)
             {
-                region.rects.push(rect);
+                push_clipped(&mut region.rects, rect, clip);
                 let node = region.node;
                 if !self.snapshot.focusables.iter().any(|f| f.node == node) {
                     self.snapshot.focusables.push(Focusable {
@@ -550,7 +550,7 @@ impl Projector<'_> {
         if let Some(link) = link
             && let Some(region) = self.snapshot.links.get_mut(link as usize)
         {
-            region.rects.push(rect);
+            push_clipped(&mut region.rects, rect, clip);
         }
         self.snapshot.islands.push(RasterIsland {
             id: item.island,
@@ -577,6 +577,15 @@ impl Projector<'_> {
         for (_, (clip, runs)) in std::mem::take(&mut self.ellipsized) {
             ellipsize(&mut self.snapshot.runs, &runs, clip);
         }
+    }
+}
+
+/// Add a link's hit rectangle: only its part inside the clip, so a link a scroll container
+/// clips does not catch clicks outside it.
+fn push_clipped(rects: &mut Vec<CellRect>, rect: CellRect, clip: Option<CellRect>) {
+    let rect = clip.map_or(rect, |clip| rect.intersection(&clip));
+    if !rect.is_empty() {
+        rects.push(rect);
     }
 }
 

@@ -210,6 +210,41 @@ fn cell_projection_snaps_boxes_runs_and_links() {
     );
 }
 
+#[test]
+fn links_a_scroll_container_clips_take_only_their_shown_cells() {
+    // A 32px (two-row) scroller over four rows of links: the last two are clipped away and
+    // must not catch clicks below it.
+    let markup = r#"<div style="height:32px;overflow:auto"><div><a>one</a></div><div><a>two</a></div><div><a>three</a></div><div><a>four</a></div></div><p>after</p>"#;
+    let (mut source, elements) = Source::new(markup);
+    for (index, href) in [(2, "one"), (4, "two"), (6, "three"), (8, "four")] {
+        source
+            .links
+            .insert(elements[index], format!("https://example.test/{href}"));
+    }
+    let tree = lay_out(&source);
+    let list = build(&tree, &source);
+    let snapshot = cells::project(&list, &tree, CELL).snapshot;
+    let rects = |name: &str| {
+        snapshot
+            .links
+            .iter()
+            .find(|link| link.href.ends_with(name))
+            .map(|link| link.rects.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(rects("one").len(), 1);
+    assert_eq!(rects("two").len(), 1);
+    assert!(rects("three").is_empty(), "{:?}", rects("three"));
+    assert!(rects("four").is_empty());
+    // The text is still painted, cut by its clip.
+    let three = snapshot
+        .runs
+        .iter()
+        .find(|run| run.text == "three")
+        .unwrap();
+    assert!(three.clip.is_some_and(|clip| !clip.contains(three.origin)));
+}
+
 #[cfg(feature = "raster")]
 #[test]
 fn raster_draws_backgrounds_borders_and_glyphs() {
