@@ -116,14 +116,24 @@ impl Runtime {
         let saved_native = self.current_native.replace(callee);
         // A built-in runs in its own realm.
         let saved_realm = self.realm;
-        if realm != saved_realm {
+        let saved_caller = if realm == saved_realm {
+            None
+        } else {
             self.switch_realm(realm);
-        }
+            // The host can ask which realm called (HTML's incumbent realm, `postMessage`).
+            Some(std::mem::replace(
+                &mut self.native_caller,
+                (self.native_depth, saved_realm),
+            ))
+        };
         let r = match imp {
             NativeImpl::Builtin(f) => f(self, this, args, new_target),
             NativeImpl::Host(f) => f(self, this, args),
             NativeImpl::HostCtor(f) => f(self, this, args, new_target),
         };
+        if let Some(caller) = saved_caller {
+            self.native_caller = caller;
+        }
         if self.realm != saved_realm {
             self.switch_realm(saved_realm);
         }

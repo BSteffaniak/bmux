@@ -310,6 +310,9 @@ pub struct Runtime {
     pub(crate) global_lex_counter: u32,
     /// The realm that was current when the innermost `run` started (its entry frame's caller).
     pub(crate) run_caller_realm: u32,
+    /// `(native depth, realm)` of the innermost native call that crossed into another realm:
+    /// the realm that called it (see `Runtime::caller_realm`).
+    pub(crate) native_caller: (u32, u32),
     pub(crate) global_lex: GlobalLexTable,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
@@ -401,6 +404,7 @@ impl Runtime {
             realms: vec![None],
             global_lex_counter: 1,
             run_caller_realm: 0,
+            native_caller: (u32::MAX, 0),
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
             stack: Vec::with_capacity(1024),

@@ -146,6 +146,13 @@ impl Realm {
     /// The realm a runtime starts with.
     pub const MAIN: Self = Self(0);
 
+    /// The realm with index `index` (from [`Realm::index`]); entering an index no realm has
+    /// does nothing.
+    #[must_use]
+    pub const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
+
     /// The realm's index (0 for [`Realm::MAIN`]), in creation order.
     #[must_use]
     pub const fn index(self) -> u32 {
@@ -216,6 +223,27 @@ impl Runtime {
             && f.realm != self.realm
         {
             self.switch_realm(f.realm);
+        }
+    }
+
+    /// Makes `realm` current and returns the realm that was (the host restores it with
+    /// another call). For a host that calls back into the engine from a realm-specific scope;
+    /// [`Runtime::with_realm`] is the scoped form.
+    pub fn enter_realm(&mut self, realm: Realm) -> Realm {
+        let previous = Realm(self.realm);
+        self.switch_realm(realm.0);
+        previous
+    }
+
+    /// The realm whose code called the running host function: another realm when the call
+    /// crossed realms (HTML's incumbent realm, for `postMessage`'s source), else the current
+    /// realm.
+    #[must_use]
+    pub const fn caller_realm(&self) -> Realm {
+        if self.native_caller.0 == self.native_depth {
+            Realm(self.native_caller.1)
+        } else {
+            Realm(self.realm)
         }
     }
 
