@@ -237,6 +237,127 @@ if functions in it were compiled since, so a warm load starts with what the prev
 compiled. `bmux_web_api`'s `BmuxJsEngine` keeps a process-wide LRU (sources of 16 KiB and more,
 192 MiB at most) shared in shape with its QuickJS bytecode cache.
 
+## Measurement (Track J0)
+
+Wall time on the shared development machine moves by tens of percent between runs, so the
+performance plan's steps are judged on counts that barely move: user-space instructions retired
+(a `perf_event_open` counter, inherited by the document's worker thread) and allocator calls (a
+counting global allocator, `bmux_bench::allocations`), both for one cold run in a fresh process,
+plus the growth of the peak and private resident set and collection pauses (a process-wide
+observer, `heap::set_collection_observer`). Wall time is reported, never gated on.
+
+```sh
+# JavaScript workloads (bmux_web_api): metrics, baseline check, baseline update
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test bench_engines -- --metrics [--engine quickjs]
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test bench_engines -- --check-baseline
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test bench_engines -- --update-baseline
+# page gates (bmux_html): the same three modes
+cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --check-baseline
+# the whole comparison set: wall time and peak on every available engine
+scripts/bench-js-engines.sh cargo test --release -p bmux_web_api --features quickjs,bmux_js --test bench_engines -- --compare
+# a cold page profile grouped by subsystem (perf; symbols need the `profiling` profile)
+scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html --features native,bmux_js --test bench_engines -- --profile react-todomvc
+```
+
+`--check-baseline` fails when a workload's instructions or allocator calls exceed the committed
+baseline (`bmux_web_api/tests/bench/baseline-bmux_js.txt`, `bmux_html/tests/bench/baseline-bmux_js.txt`)
+by more than 3%; both counts repeat to within 0.01% between runs. A step that improves them
+rewrites the baseline with `--update-baseline` in the same commit. Allocator calls count Rust
+allocations only, so they are meaningful for `bmux_js` (QuickJS allocates through C `malloc`;
+its page numbers below are the DOM and layout share alone). Wall-time and profile runs turn the
+counting off (`bmux_bench::allocations::set_counting`), since it taxes the engine that allocates
+more.
+
+`scripts/bench-js-engines.sh` runs a command with the comparison engines pinned through the
+flake's nixpkgs: `node --jitless` (V8's Ignition), QuickJS-ng and Boa, plus `perf`. Hermes and
+JavaScriptCore are not packaged; build them locally and set `BMUX_BENCH_HERMES` /
+`BMUX_BENCH_JSC` (`jsc` runs with `--useJIT=false`). External engines run each workload from a
+generated script that times the evaluation itself; their peak is the maximum resident set minus
+that of an empty script. The profile records twenty cold runs in fresh processes and adds up
+their samples (this kernel caps sampling at 1 kHz, about a hundred samples per cold react run).
+
+The workloads cover the shapes the plan lists: JSON-heavy (`json`), string-building
+(`string-ops`), closure-heavy (`closures`, and `hooks`: React-hooks style renders), class-heavy
+(`classes`), array-functional (`array-functional`), regexp-heavy (`regexp`, and `markdown`: a
+regexp-driven markdown renderer), and DOM-heavy pages (the TodoMVC apps and `virtual-list`, a
+20 000-record scroller with a recycled row pool).
+
+### Baseline (2026-12-21, before Track J1)
+
+Page gates, one cold run (`bmux_html` `--metrics`):
+
+| workload | bmux_js instructions (M) | QuickJS instructions (M) | ratio | bmux_js allocator calls | bmux_js peak KiB | QuickJS peak KiB | collections | GC median / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| react-todomvc | 834.4 | 358.2 | 2.33x | 642 301 | 14 744 | 12 256 | 2 | 0.8–1.3 / 1.3 |
+| preact-todomvc | 464.1 | 203.9 | 2.28x | 367 702 | 12 632 | 9 820 | 1 | 0.5–0.8 |
+| vue-todomvc | 816.9 | 338.9 | 2.41x | 650 855 | 15 180 | 13 480 | 1 | 0.8–1.9 |
+| router | 725.7 | 294.1 | 2.47x | 574 675 | 14 640 | 12 244 | 1 | 0.7–1.4 |
+| virtual-list | 3 331.3 | 1 852.8 | 1.80x | 1 932 463 | 24 152 | 20 928 | 10 | 3.3–4.8 / 4.8–6.3 |
+| chart.js | 2 753.3 | 1 373.3 | 2.00x | 1 664 076 | 30 296 | 27 552 | 20 | 0.7–1.9 / 1.0–2.6 |
+| d3 | 996.7 | 475.3 | 2.10x | 843 381 | 28 436 | 27 488 | 1 | 0.5–1.0 |
+| mermaid | 10 703.5 | 5 567.5 | 1.92x | 5 657 885 | 77 164 | 100 284 | 6 | 1.6–2.7 / 8.8–10.8 |
+
+(QuickJS's Rust-side allocator calls for comparison: react 66 989, mermaid 121 639. Pause
+ranges are over three runs on the loaded machine.)
+
+JavaScript workloads, engine creation plus one cold evaluation (`bmux_web_api` `--metrics`):
+
+| workload | instructions (M) | allocator calls | allocated MiB | peak KiB | collections | GC median / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| startup | 2.3 | 4 870 | 0.5 | 1 680 | 0 | |
+| richards | 5 490.1 | 18 246 | 1.6 | 2 364 | 0 | |
+| deltablue | 3 810.2 | 173 677 | 9.4 | 3 280 | 13 | 0.28 / 0.53 |
+| crypto | 12 965.5 | 534 911 | 106.2 | 3 508 | 61 | 0.28 / 0.59 |
+| raytrace | 7 690.4 | 1 744 632 | 88.5 | 3 052 | 174 | 0.21 / 0.52 |
+| navier-stokes | 19 292.4 | 13 871 | 2.6 | 2 596 | 0 | |
+| splay | 18 219.3 | 10 769 633 | 559.2 | 94 140 | 15 | 66 / 103 |
+| regexp | 5 883.8 | 6 813 336 | 277.7 | 6 392 | 12 | 0.79 / 1.55 |
+| json | 2 447.4 | 3 321 011 | 158.7 | 20 908 | 4 | 5.6 / 8.0 |
+| string-ops | 2 286.0 | 1 178 816 | 102.0 | 10 240 | 1 | 1.3 |
+| closures | 2 947.0 | 18 145 | 17.5 | 3 176 | 5 | 0.18 / 0.24 |
+| hooks | 5 026.0 | 2 451 822 | 94.2 | 4 084 | 185 | 0.47 / 1.41 |
+| classes | 3 690.1 | 1 448 315 | 51.1 | 4 236 | 31 | 0.48 / 0.96 |
+| array-functional | 3 736.3 | 1 256 767 | 131.3 | 7 808 | 11 | 1.04 / 1.40 |
+| markdown | 11 594.6 | 15 560 673 | 708.5 | 12 036 | 25 | 2.1 / 2.5 |
+| property-access | 3 141.6 | 124 506 | 7.6 | 6 904 | 2 | 0.65 |
+| arrays | 6 474.3 | 3 342 300 | 43.5 | 6 380 | 4 | 0.27 / 0.33 |
+| compile-react-dom | 289.5 | 255 861 | 14.5 | 3 136 | 0 | |
+| compile-vue | 383.1 | 353 425 | 20.5 | 4 136 | 0 | |
+| compile-mermaid | 8 880.2 | 6 683 074 | 384.2 | 43 880 | 0 | |
+
+The comparison set (`--compare`, best of three, each cell best ms / peak KiB growth; node 22.23,
+QuickJS-ng 0.17, Boa 0.22; one session on the loaded machine):
+
+| workload | bmux_js | QuickJS (rquickjs) | node --jitless | QuickJS-ng | Boa |
+| --- | --- | --- | --- | --- | --- |
+| richards | 384 / 2 628 | 254 / 1 668 | 112 / 780 | 280 / 280 | 1 560 / 3 736 |
+| deltablue | 280 / 3 584 | 194 / 1 728 | 88 / 2 264 | 225 / 536 | 1 291 / 4 488 |
+| crypto | 930 / 4 004 | 441 / 2 056 | 292 / 3 704 | 773 / 796 | 4 268 / 5 040 |
+| raytrace | 580 / 3 336 | 396 / 1 720 | 188 / 2 428 | 378 / 284 | 2 452 / 4 032 |
+| navier-stokes | 1 139 / 2 784 | 836 / 2 236 | 753 / 5 496 | 1 256 / 1 564 | 6 641 / 3 292 |
+| splay | 2 190 / 96 672 | 832 / 40 316 | 404 / 118 912 | 924 / 37 916 | 6 254 / 62 092 |
+| regexp | 413 / 7 284 | 109 / 2 432 | 43 / 5 196 | 120 / 1 316 | 637 / 5 896 |
+| json | 190 / 21 860 | 173 / 14 436 | 116 / 28 148 | 161 / 12 292 | 1 046 / 69 104 |
+| string-ops | 179 / 10 352 | 63 / 2 968 | 39 / 14 760 | 74 / 1 768 | 2 238 / 12 756 |
+| closures | 209 / 3 776 | 71 / 2 620 | 40 / 3 044 | 120 / 1 632 | 787 / 4 336 |
+| hooks | 407 / 4 364 | 209 / 1 996 | 80 / 4 824 | 281 / 744 | 1 550 / 4 132 |
+| classes | 364 / 4 484 | 147 / 1 920 | 71 / 4 708 | 183 / 744 | 1 166 / 8 500 |
+| array-functional | 345 / 8 376 | 157 / 4 736 | 58 / 10 336 | 172 / 4 072 | 1 253 / 9 248 |
+| markdown | 1 082 / 12 916 | 259 / 3 704 | 51 / 9 148 | 304 / 2 552 | 6 362 / 9 612 |
+| property-access | 294 / 7 376 | 130 / 6 016 | 88 / 7 296 | 187 / 4 328 | 858 / 6 336 |
+| arrays | 610 / 7 320 | 239 / 8 564 | 172 / 25 240 | 447 / 7 476 | 1 723 / 7 104 |
+| compile-react-dom | 44 / 3 704 | 12 / 3 560 | 3 / 1 348 | 13 / 2 128 | 94 / 21 228 |
+| compile-vue | 48 / 4 720 | 19 / 4 220 | 6 / 1 508 | 19 / 2 792 | 121 / 24 696 |
+| compile-mermaid | 1 192 / 45 936 | 728 / 66 772 | 120 / 53 560 | 763 / 67 296 | 10 993 / 377 900 |
+
+The external engines' peaks subtract an empty script's resident set, so their small-workload
+peaks are near zero and not comparable with the in-process growth of bmux_js and QuickJS. Node's compile numbers reflect V8's lazy preparsing.
+
+J1's exit criteria against this baseline: allocator calls per cold react run 642 K → under
+20 K; splay at or below QuickJS in time (2.6x today) and peak (2.4x); page peak at or below
+QuickJS (react 1.20x, mermaid already 0.77x); mermaid collection pauses median under 1 ms
+(1.6–2.7 ms today) and longest under 5 ms (8.8–10.8 ms).
+
 ## Switch gate status
 
 Measured on the development machine (32 cores shared with other jobs, so absolute times vary by
