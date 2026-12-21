@@ -1,4 +1,4 @@
-//! Signature-based still image decoding. Animated GIFs contribute only their first frame.
+//! Signature-based still image decoding. Animated GIFs and WebPs contribute only their first frame.
 use crate::Raster;
 
 mod bmp;
@@ -100,6 +100,7 @@ fn decode_samples(
         [0xff, 0xd8, 0xff, ..] => jpeg(bytes, limits, layout),
         _ if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => gif(bytes, limits),
         [b'B', b'M', ..] => bmp::decode(bytes, limits, layout),
+        _ if crate::webp::is_webp(bytes) => webp(bytes, limits, layout),
         _ => Err("unsupported image format".into()),
     }
 }
@@ -184,6 +185,30 @@ fn gif(bytes: &[u8], limits: Limits) -> Result<Samples, String> {
         width,
         height,
         channels: 4,
+        bytes: rgba,
+    })
+}
+
+fn webp(bytes: &[u8], limits: Limits, layout: Layout) -> Result<Samples, String> {
+    let decoded = crate::webp::decode_image(bytes, limits.width, limits.height, limits.alloc)?;
+    let crate::Raster {
+        width,
+        height,
+        mut rgba,
+    } = decoded.raster;
+    let channels = layout.channels(if decoded.has_alpha { 4 } else { 3 });
+    if channels == 3 {
+        // Opaque: drop the alpha channel in place.
+        let pixels = rgba.len() / 4;
+        for i in 0..pixels {
+            rgba.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        rgba.truncate(pixels * 3);
+    }
+    Ok(Samples {
+        width,
+        height,
+        channels,
         bytes: rgba,
     })
 }

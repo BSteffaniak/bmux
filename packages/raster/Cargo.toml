@@ -27,10 +27,12 @@ fail-on-warnings = [
     "bmux_gif?/fail-on-warnings",
     "switchy_deflate/fail-on-warnings",
 ]
-formats = ["gif", "jpeg"]
+formats = ["gif", "jpeg", "webp"]
 # GIF decoding, compositing and encoding (bmux_gif).
 gif = ["dep:bmux_gif"]
 # Baseline and progressive JPEG decoding.
 jpeg = []
+# Lossy (VP8), lossless (VP8L), alpha and extended WebP decoding.
+webp = []
 # Font-independent vector paths: anti-aliased fills, stroking, compositing.
 vector = []

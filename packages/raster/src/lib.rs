@@ -12,6 +12,8 @@ pub mod jpeg;
 pub mod path;
 pub mod png;
 pub mod transforms;
+#[cfg(feature = "webp")]
+pub mod webp;
 
 pub use png::{encode_png, validate_png};
 
