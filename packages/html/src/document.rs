@@ -373,6 +373,19 @@ impl Document {
         })
     }
 
+    /// Tell scripts the page became hidden (`true`: a background tab, a detached client)
+    /// or visible again (`document.visibilityState`, `visibilitychange`).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn set_hidden(&self, hidden: bool) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| {
+            let _ = hosted.script(|engine| engine.set_hidden(hidden));
+            process_requests(hosted);
+        })
+    }
+
     /// Evaluate a classic script in the page and return its completion
     /// value as text (for hosts' diagnostics and tests).
     ///

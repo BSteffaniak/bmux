@@ -603,6 +603,14 @@ impl WebHost for PageHost {
         })
     }
 
+    fn register_blob(&self, url: &str, bytes: Vec<u8>, content_type: &str) {
+        self.assets.register_blob(url, bytes, content_type);
+    }
+
+    fn revoke_blob(&self, url: &str) {
+        self.assets.revoke_blob(url);
+    }
+
     fn storage_get(&self, key: &str) -> Option<String> {
         self.storage.borrow().get(key).cloned()
     }
@@ -1165,6 +1173,12 @@ impl ScriptEngine for QuickJs {
     fn dispatch_event(&mut self, event: &DomEvent) -> Result<bool, HtmlError> {
         self.platform
             .dispatch_event(event)
+            .map_err(|error| stopped(&error))
+    }
+
+    fn set_hidden(&mut self, hidden: bool) -> Result<(), HtmlError> {
+        self.platform
+            .set_visibility(hidden)
             .map_err(|error| stopped(&error))
     }
 

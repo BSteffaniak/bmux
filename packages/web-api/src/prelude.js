@@ -2434,6 +2434,7 @@
   let loaded = false;
   let currentScript = null;
   let readyState = "loading";
+  let pageHidden = false;
 
   class DocumentFragment extends Node {
     get nodeType() { return 11; }
@@ -2508,6 +2509,10 @@
     get title() { const t = firstTag("title"); return t ? t.textContent.replace(/\s+/g, " ").trim() : ""; }
     set title(v) { let t = firstTag("title"); if (!t) { const h = this.head; if (!h) return; t = this.createElement("title"); h.appendChild(t); } t.textContent = v; }
     get readyState() { return readyState; }
+    get children() { return nodeList(childIds(this).filter((c) => H.kind(c) === 1)); }
+    get childElementCount() { return this.children.length; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
     get defaultView() { return G; }
     get compatMode() { return "CSS1Compat"; }
     get characterSet() { return "UTF-8"; }
@@ -2520,8 +2525,10 @@
     get cookie() { return ""; }
     set cookie(v) {}
     get domain() { return ""; }
-    get visibilityState() { return "visible"; }
-    get hidden() { return false; }
+    get visibilityState() { return pageHidden ? "hidden" : "visible"; }
+    get hidden() { return pageHidden; }
+    get prerendering() { return false; }
+    get wasDiscarded() { return false; }
     get activeElement() { return activeId >= 0 && H.connected(activeId) ? wrap(activeId) : this.body; }
     get currentScript() { return currentScript; }
     get scrollingElement() { return this.documentElement; }
@@ -2571,6 +2578,8 @@
     execCommand() { return false; }
     queryCommandSupported() { return false; }
     append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
+    prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
+    replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
     open() { return this; }
     close() {}
     write(html) { const b = this.body; if (b) b.insertAdjacentHTML("beforeend", html); }
@@ -2684,14 +2693,231 @@
 
   // Wall-clock time follows document time, so animations timed with
   // Date.now() advance with ticks like those timed with performance.now().
+  // ---------- performance (High Resolution Time, Performance Timeline, User Timing) ----------
+  // Document time is the time origin's clock: the navigation starts at 0, and the fetch of
+  // the document itself is not measured (its timing fields equal the time origin).
   const timeOrigin = Date.now();
   Date.now = () => timeOrigin + now;
-  G.performance = {
-    now: () => now,
-    timeOrigin,
-    mark() {}, measure() {}, clearMarks() {}, clearMeasures() {},
-    getEntriesByName() { return []; }, getEntriesByType() { return []; }, getEntries() { return []; },
+  const ENTRY_TYPES = Object.freeze(["mark", "measure", "navigation", "paint", "resource"]);
+  const timeline = []; // buffered entries in insertion order
+  const MAX_RESOURCE_ENTRIES = 250;
+  let resourceCount = 0;
+  const milestones = { domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+  class PerformanceEntry {
+    get [Symbol.toStringTag]() { return "PerformanceEntry"; }
+    toJSON() { const o = {}; for (const k in this) if (typeof this[k] !== "function" && k[0] !== "_") o[k] = this[k]; o.name = this.name; o.entryType = this.entryType; o.startTime = this.startTime; o.duration = this.duration; return o; }
+  }
+  function entry(cls, fields) { return Object.assign(Object.create(cls.prototype), fields); }
+  class PerformanceMark extends PerformanceEntry {
+    constructor(name, options) {
+      super();
+      if (arguments.length === 0) throw new TypeError("Failed to construct 'PerformanceMark': 1 argument required, but only 0 present.");
+      options = options || {};
+      const startTime = options.startTime === undefined ? G.performance.now() : Number(options.startTime);
+      if (!(startTime >= 0)) throw new TypeError("Failed to construct 'PerformanceMark': '" + options.startTime + "' cannot have a negative start time.");
+      Object.assign(this, { name: String(name), entryType: "mark", startTime, duration: 0, detail: options.detail === undefined ? null : G.structuredClone(options.detail) });
+    }
+  }
+  class PerformanceMeasure extends PerformanceEntry {}
+  class PerformanceResourceTiming extends PerformanceEntry {}
+  class PerformanceNavigationTiming extends PerformanceResourceTiming {
+    get domInteractive() { return milestones.domInteractive; }
+    get domContentLoadedEventStart() { return milestones.domContentLoadedEventStart; }
+    get domContentLoadedEventEnd() { return milestones.domContentLoadedEventEnd; }
+    get domComplete() { return milestones.domComplete; }
+    get loadEventStart() { return milestones.loadEventStart; }
+    get loadEventEnd() { return milestones.loadEventEnd; }
+    get duration() { return milestones.loadEventEnd; }
+    set duration(v) {}
+  }
+  class PerformancePaintTiming extends PerformanceEntry {}
+  const resourceFields = (name, initiatorType, startTime, end, size) => ({
+    name, entryType: "resource", startTime, duration: end - startTime, initiatorType, nextHopProtocol: "",
+    workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: startTime, domainLookupStart: startTime,
+    domainLookupEnd: startTime, connectStart: startTime, connectEnd: startTime, secureConnectionStart: 0,
+    requestStart: startTime, responseStart: end, responseEnd: end, transferSize: size, encodedBodySize: size,
+    decodedBodySize: size, responseStatus: 200, renderBlockingStatus: "non-blocking", serverTiming: [],
+  });
+  const navigationEntry = entry(PerformanceNavigationTiming, Object.assign(resourceFields(locationHrefAtStart(), "navigation", 0, 0, 0), {
+    entryType: "navigation", type: "navigate", redirectCount: 0, unloadEventStart: 0, unloadEventEnd: 0, activationStart: 0,
+  }));
+  function locationHrefAtStart() { return H.resolve(""); }
+  timeline.push(navigationEntry);
+  function addEntry(e) {
+    timeline.push(e);
+    queuePerformanceEntry(e);
+  }
+  function recordResource(url, initiatorType, startTime, size) {
+    if (resourceCount >= MAX_RESOURCE_ENTRIES) return;
+    resourceCount++;
+    addEntry(entry(PerformanceResourceTiming, resourceFields(String(url), initiatorType, startTime, now, size)));
+  }
+  let painted = false;
+  function recordPaint() {
+    if (painted) return;
+    painted = true;
+    addEntry(entry(PerformancePaintTiming, { name: "first-paint", entryType: "paint", startTime: now, duration: 0 }));
+    addEntry(entry(PerformancePaintTiming, { name: "first-contentful-paint", entryType: "paint", startTime: now, duration: 0 }));
+  }
+  const byStartTime = (list) => list.slice().sort((a, b) => a.startTime - b.startTime);
+  function markTime(name, what) {
+    if (typeof name === "number") return name;
+    if (name === undefined) return undefined;
+    name = String(name);
+    const marks = timeline.filter((e) => e.entryType === "mark" && e.name === name);
+    if (marks.length) return marks[marks.length - 1].startTime;
+    if (name in PERFORMANCE_TIMING_FIELDS) {
+      const t = G.performance.timing[name];
+      if (name !== "navigationStart" && t === 0) throw new DOMException("Failed to execute 'measure' on 'Performance': '" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", "InvalidAccessError");
+      return t === 0 ? 0 : t - timeOrigin;
+    }
+    throw new DOMException("Failed to execute '" + what + "' on 'Performance': The mark '" + name + "' does not exist.", "SyntaxError");
+  }
+  // Legacy Navigation Timing (`performance.timing`): epoch milliseconds, 0 until it happens.
+  const PERFORMANCE_TIMING_FIELDS = {
+    navigationStart: 0, unloadEventStart: -1, unloadEventEnd: -1, redirectStart: -1, redirectEnd: -1, fetchStart: 0,
+    domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, connectEnd: 0, secureConnectionStart: -1, requestStart: 0,
+    responseStart: 0, responseEnd: 0, domLoading: 0, domInteractive: "domInteractive",
+    domContentLoadedEventStart: "domContentLoadedEventStart", domContentLoadedEventEnd: "domContentLoadedEventEnd",
+    domComplete: "domComplete", loadEventStart: "loadEventStart", loadEventEnd: "loadEventEnd",
   };
+  class PerformanceTiming {
+    toJSON() { const o = {}; for (const k in PERFORMANCE_TIMING_FIELDS) o[k] = this[k]; return o; }
+  }
+  for (const k in PERFORMANCE_TIMING_FIELDS) {
+    const source = PERFORMANCE_TIMING_FIELDS[k];
+    Object.defineProperty(PerformanceTiming.prototype, k, {
+      get() {
+        if (source === -1) return 0;
+        if (source === 0) return timeOrigin;
+        const t = milestones[source];
+        return t === 0 && !milestoneSet[source] ? 0 : Math.round(timeOrigin + t);
+      },
+      enumerable: true, configurable: true,
+    });
+  }
+  const milestoneSet = {};
+  function milestone(name) { milestones[name] = now; milestoneSet[name] = true; }
+  const PERFORMANCE_TIMING = new PerformanceTiming();
+  class PerformanceNavigation { get type() { return 0; } get redirectCount() { return 0; } toJSON() { return { type: 0, redirectCount: 0 }; } }
+  PerformanceNavigation.TYPE_NAVIGATE = 0; PerformanceNavigation.TYPE_RELOAD = 1; PerformanceNavigation.TYPE_BACK_FORWARD = 2; PerformanceNavigation.TYPE_RESERVED = 255;
+  const PERFORMANCE_NAVIGATION = new PerformanceNavigation();
+  class Performance extends EventTarget {
+    now() { return now; }
+    get timeOrigin() { return timeOrigin; }
+    get timing() { return PERFORMANCE_TIMING; }
+    get navigation() { return PERFORMANCE_NAVIGATION; }
+    get eventCounts() { return new Map(); }
+    get interactionCount() { return 0; }
+    getEntries() { return byStartTime(timeline); }
+    getEntriesByType(type) { type = String(type); return byStartTime(timeline.filter((e) => e.entryType === type)); }
+    getEntriesByName(name, type) { name = String(name); return byStartTime(timeline.filter((e) => e.name === name && (type === undefined || e.entryType === String(type)))); }
+    mark(name, options) { const m = new PerformanceMark(name, options); addEntry(m); return m; }
+    measure(name, startOrOptions, endMark) {
+      name = String(name);
+      let start, end, detail = null, duration;
+      if (startOrOptions && typeof startOrOptions === "object") {
+        const o = startOrOptions;
+        if (endMark !== undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, |end_mark| must not be passed.");
+        if (o.start === undefined && o.end === undefined && o.duration === undefined && o.detail === undefined) { /* empty: as if omitted */ }
+        else if (o.start === undefined && o.end === undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, at least one of its 'start' or 'end' properties must be present.");
+        if (o.start !== undefined && o.end !== undefined && o.duration !== undefined) throw new TypeError("Failed to execute 'measure' on 'Performance': If a non-empty PerformanceMeasureOptions object was passed, it must not have all of its 'start', 'duration', and 'end' properties defined");
+        start = markTime(o.start, "measure"); end = markTime(o.end, "measure");
+        duration = o.duration === undefined ? undefined : Number(o.duration);
+        detail = o.detail === undefined ? null : G.structuredClone(o.detail);
+      } else {
+        start = markTime(startOrOptions, "measure");
+        end = markTime(endMark, "measure");
+      }
+      if (end === undefined) end = start !== undefined && duration !== undefined ? start + duration : now;
+      if (start === undefined) start = duration !== undefined ? end - duration : 0;
+      const m = entry(PerformanceMeasure, { name, entryType: "measure", startTime: start, duration: end - start, detail });
+      addEntry(m);
+      return m;
+    }
+    clearMarks(name) { removeEntries("mark", name); }
+    clearMeasures(name) { removeEntries("measure", name); }
+    clearResourceTimings() { removeEntries("resource"); resourceCount = 0; }
+    setResourceTimingBufferSize() {}
+    toJSON() { return { timeOrigin, timing: PERFORMANCE_TIMING.toJSON(), navigation: PERFORMANCE_NAVIGATION.toJSON() }; }
+    get [Symbol.toStringTag]() { return "Performance"; }
+  }
+  function removeEntries(type, name) {
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const e = timeline[i];
+      if (e.entryType === type && (name === undefined || e.name === String(name))) timeline.splice(i, 1);
+    }
+  }
+  G.performance = new Performance();
+
+  // PerformanceObserver: entries are delivered in a task after they are queued.
+  const performanceObservers = [];
+  let performanceDeliveryQueued = false;
+  function queuePerformanceEntry(e) {
+    let any = false;
+    for (const obs of performanceObservers) {
+      if (!obs._types.has(e.entryType)) continue;
+      obs._buffer.push(e);
+      any = true;
+    }
+    if (any) queuePerformanceDelivery();
+  }
+  function queuePerformanceDelivery() {
+    if (performanceDeliveryQueued) return;
+    performanceDeliveryQueued = true;
+    setTimeout(() => {
+      performanceDeliveryQueued = false;
+      for (const obs of performanceObservers.slice()) {
+        if (!obs._buffer.length) continue;
+        const list = new PerformanceObserverEntryList(obs._buffer.splice(0));
+        const dropped = obs._dropped;
+        obs._dropped = undefined;
+        try { callback(obs._cb, obs, [list, obs, dropped === undefined ? {} : { droppedEntriesCount: dropped }]); } catch (err) { reportError(err); }
+      }
+    }, 0);
+  }
+  class PerformanceObserverEntryList {
+    constructor(list) { this._list = byStartTime(list); }
+    getEntries() { return this._list.slice(); }
+    getEntriesByType(type) { return this._list.filter((e) => e.entryType === String(type)); }
+    getEntriesByName(name, type) { return this._list.filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))); }
+  }
+  class PerformanceObserver {
+    constructor(cb) {
+      if (typeof cb !== "function") throw new TypeError("Failed to construct 'PerformanceObserver': The callback provided as parameter 1 is not a function.");
+      this._cb = cb; this._types = new Set(); this._buffer = []; this._mode = null;
+    }
+    static get supportedEntryTypes() { return ENTRY_TYPES; }
+    observe(options) {
+      options = options || {};
+      const list = options.entryTypes !== undefined;
+      if (list && options.type !== undefined) throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': An observe() call must not include both entryTypes and type arguments.");
+      if (!list && options.type === undefined) throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': An observe() call must include either entryTypes or type arguments.");
+      const mode = list ? "multiple" : "single";
+      if (this._mode && this._mode !== mode) throw new DOMException("Failed to execute 'observe' on 'PerformanceObserver': This observer has performed observe({" + (this._mode === "multiple" ? "entryTypes" : "type") + "}) and therefore can no longer perform observe({" + (list ? "entryTypes" : "type") + "}).", "InvalidModificationError");
+      this._mode = mode;
+      if (list) {
+        const types = Array.from(options.entryTypes, String).filter((t) => ENTRY_TYPES.includes(t));
+        if (!types.length) return;
+        this._types = new Set(types);
+      } else {
+        const type = String(options.type);
+        if (!ENTRY_TYPES.includes(type)) return;
+        this._types.add(type);
+        if (options.buffered) {
+          for (const e of timeline) if (e.entryType === type) this._buffer.push(e);
+          if (this._buffer.length) queuePerformanceDelivery();
+        }
+      }
+      if (!performanceObservers.includes(this)) performanceObservers.push(this);
+    }
+    disconnect() {
+      const i = performanceObservers.indexOf(this);
+      if (i >= 0) performanceObservers.splice(i, 1);
+      this._buffer = []; this._types = new Set(); this._mode = null;
+    }
+    takeRecords() { return this._buffer.splice(0); }
+  }
 
   function runTimers(limit) {
     // Timers due by `limit` run in due order; intervals re-arm.
@@ -2841,8 +3067,37 @@
     hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: "1", webdriver: false,
     userAgentData: { mobile: false, platform: "BMUX", brands: [] },
     clipboard: { writeText() { return Promise.reject(new DOMException("clipboard is unavailable", "NotAllowedError")); }, readText() { return Promise.reject(new DOMException("clipboard is unavailable", "NotAllowedError")); } },
-    sendBeacon() { return false; },
+    // Beacon: a keepalive POST queued through fetch (and so the page's network policy),
+    // with credentials; true when queued. Bodies in flight are limited to 64 KiB.
+    sendBeacon(url, data) {
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+      let parsed;
+      try { parsed = new URL(String(url), locationHref); } catch (e) {
+        throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
+      const extracted = extractBody(data === undefined ? null : data);
+      const body = extracted.body === null ? null : bodyBytes(extracted.body);
+      const size = body === null ? 0 : body.length;
+      if (beaconBytes + size > 65536) return false;
+      const headers = [];
+      let mode = "no-cors";
+      if (extracted.type !== null) {
+        headers.push(["content-type", extracted.type]);
+        // A type that is not CORS-safelisted makes the beacon a CORS request.
+        if (!/^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(;|$)/i.test(extracted.type)) mode = "cors";
+      }
+      beaconBytes += size;
+      setTimeout(() => {
+        beaconBytes -= size;
+        try { hostFetch("POST", parsed.href, headers, body, mode, "include", "", "beacon"); } catch (e) {
+          H.log(0, "sendBeacon to " + parsed.href + " failed: " + (e && e.message ? e.message : String(e)));
+        }
+      }, 0);
+      return true;
+    },
   };
+  let beaconBytes = 0;
   Object.defineProperty(G, "innerWidth", { get: () => { const v = viewport(); return v.cols * v.cw; } });
   Object.defineProperty(G, "innerHeight", { get: () => { const v = viewport(); return v.rows * v.ch; } });
   Object.defineProperty(G, "outerWidth", { get: () => G.innerWidth });
@@ -3021,6 +3276,8 @@
     else if (value instanceof ArrayBuffer) out = value.slice(0);
     else if (value instanceof Error) { out = new value.constructor(value.message); out.name = value.name; }
     else if (value instanceof Node) throw new DOMException("value could not be cloned", "DataCloneError");
+    else if (value instanceof Blob) out = value instanceof File ? Object.assign(makeBlob(File, value[BYTES], value.type), { _name: value.name, _lastModified: value.lastModified }) : makeBlob(Blob, value[BYTES], value.type);
+    else if (value instanceof FormData) throw new DOMException("FormData object could not be cloned", "DataCloneError");
     else if (Array.isArray(value)) { out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) out[i] = clone(value[i], seen); return out; }
     else { out = {}; seen.set(value, out); for (const k of Object.keys(value)) out[k] = clone(value[k], seen); return out; }
     seen.set(value, out);
@@ -3131,36 +3388,6 @@
       }
       return { read, written };
     }
-  }
-  // File API Blob: immutable bytes and a type (what canvas toBlob hands out).
-  class Blob {
-    constructor(parts, options) {
-      const chunks = [];
-      for (const part of parts === undefined ? [] : Array.from(parts)) {
-        if (part instanceof Blob) chunks.push(part._bytes);
-        else if (part instanceof ArrayBuffer) chunks.push(new Uint8Array(part.slice(0)));
-        else if (ArrayBuffer.isView(part)) chunks.push(new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength)));
-        else chunks.push(new Uint8Array(utf8Encode(String(part))));
-      }
-      const size = chunks.reduce((n, c) => n + c.length, 0);
-      this._bytes = new Uint8Array(size);
-      let at = 0;
-      for (const c of chunks) { this._bytes.set(c, at); at += c.length; }
-      const type = options && options.type !== undefined ? String(options.type) : "";
-      this._type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : "";
-    }
-    get size() { return this._bytes.length; }
-    get type() { return this._type; }
-    slice(start, end, type) {
-      const n = this._bytes.length;
-      const at = (v, d) => { v = v === undefined ? d : Math.trunc(Number(v)) || 0; return v < 0 ? Math.max(n + v, 0) : Math.min(v, n); };
-      const from = at(start, 0), to = at(end, n);
-      return new Blob([this._bytes.subarray(from, Math.max(from, to))], { type: type === undefined ? "" : type });
-    }
-    arrayBuffer() { return Promise.resolve(this._bytes.slice().buffer); }
-    bytes() { return Promise.resolve(this._bytes.slice()); }
-    text() { return Promise.resolve(utf8Decode(this._bytes, false)); }
-    get [Symbol.toStringTag]() { return "Blob"; }
   }
   class TextDecoder {
     constructor(label, options) {
@@ -3322,9 +3549,262 @@
     get [Symbol.toStringTag]() { return "URL"; }
     static canParse(u, b) { return !!H.parseUrl(usv(u), b === undefined ? null : usv(b)); }
     static parse(u, b) { try { return new URL(u, b); } catch (e) { return null; } }
-    static createObjectURL() { return "blob:bmux/unsupported"; }
-    static revokeObjectURL() {}
+    static createObjectURL(obj) {
+      if (!(obj instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+      const url = "blob:" + new URL(locationHref).origin + "/" + G.crypto.randomUUID();
+      blobUrls.set(url, obj);
+      H.blobRegister(url, obj[BYTES], obj.type);
+      return url;
+    }
+    static revokeObjectURL(url) {
+      url = withoutHash(String(url));
+      if (blobUrls.delete(url)) H.blobRevoke(url);
+    }
   }
+
+  // ---------- Blob, File, FileReader, FormData (File API, XHR Standard) ----------
+  // The one Blob implementation: canvas toBlob, fetch / XHR bodies and blob URLs all use it.
+  // A blob's bytes are an immutable Uint8Array; slices and clones share nothing mutable.
+  const BYTES = Symbol("bytes");
+  const utf8 = (s) => H.utf8Encode(String(s));
+  const fromUtf8 = (bytes) => H.utf8Decode(bytes);
+  function blobType(t) {
+    // The type is lower-cased, or empty when it has characters outside U+0020 to U+007E.
+    t = t === undefined ? "" : String(t);
+    return /^[\x20-\x7e]*$/.test(t) ? t.toLowerCase() : "";
+  }
+  function viewBytes(v) {
+    if (v instanceof ArrayBuffer) return new Uint8Array(v.slice(0));
+    return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+  }
+  function blobParts(parts, endings) {
+    if (parts === undefined) return new Uint8Array(0);
+    if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
+      throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
+    }
+    const chunks = [];
+    let size = 0;
+    for (const part of parts) {
+      let bytes;
+      if (part instanceof Blob) bytes = part[BYTES];
+      else if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) bytes = viewBytes(part);
+      else {
+        let text = String(part);
+        if (endings === "native") text = text.replace(/\r\n|\r/g, "\n");
+        bytes = utf8(text);
+      }
+      chunks.push(bytes);
+      size += bytes.length;
+    }
+    // Blob bytes are never mutated, so a single part's bytes are shared.
+    if (chunks.length === 1) return chunks[0];
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) { out.set(c, at); at += c.length; }
+    return out;
+  }
+  function makeBlob(cls, bytes, type) {
+    const blob = Object.create(cls.prototype);
+    blob[BYTES] = bytes;
+    blob._type = type;
+    return blob;
+  }
+  class Blob {
+    constructor(parts, options) {
+      options = options || {};
+      const endings = options.endings === undefined ? "transparent" : String(options.endings);
+      if (endings !== "transparent" && endings !== "native") throw new TypeError("Failed to construct 'Blob': The provided value '" + endings + "' is not a valid enum value of type EndingType.");
+      this[BYTES] = blobParts(parts, endings);
+      this._type = blobType(options.type);
+    }
+    get size() { return this[BYTES].length; }
+    get type() { return this._type; }
+    slice(start, end, contentType) {
+      const size = this.size;
+      const rel = (v, d) => { if (v === undefined) return d; v = Math.trunc(Number(v)) || 0; return v < 0 ? Math.max(size + v, 0) : Math.min(v, size); };
+      const from = rel(start, 0), to = rel(end, size);
+      return makeBlob(Blob, this[BYTES].slice(from, Math.max(from, to)), blobType(contentType));
+    }
+    text() { return Promise.resolve(fromUtf8(this[BYTES])); }
+    arrayBuffer() { return Promise.resolve(this[BYTES].slice().buffer); }
+    bytes() { return Promise.resolve(this[BYTES].slice()); }
+    get [Symbol.toStringTag]() { return "Blob"; }
+  }
+  // `stream()` needs ReadableStream, which the platform does not provide yet.
+  if (typeof G.ReadableStream === "function") {
+    Blob.prototype.stream = function () {
+      const bytes = this[BYTES].slice();
+      return new G.ReadableStream({ start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } });
+    };
+  }
+  class File extends Blob {
+    constructor(bits, name, options) {
+      if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + " present.");
+      super(bits, options);
+      this._name = String(name);
+      this._lastModified = options && options.lastModified !== undefined ? Math.trunc(Number(options.lastModified)) || 0 : Date.now();
+    }
+    get name() { return this._name; }
+    get lastModified() { return this._lastModified; }
+    get webkitRelativePath() { return ""; }
+    get [Symbol.toStringTag]() { return "File"; }
+  }
+  function latin1(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return out;
+  }
+  function bytesToBase64(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+      const n = (a << 16) | ((b || 0) << 8) | (c || 0);
+      out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < bytes.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < bytes.length ? B64[n & 63] : "=");
+    }
+    return out;
+  }
+  class FileReader extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0; this.result = null; this.error = null;
+      this.onloadstart = null; this.onprogress = null; this.onload = null; this.onabort = null; this.onerror = null; this.onloadend = null;
+      this._read = 0;
+    }
+    _start(blob, as, encoding) {
+      if (!(blob instanceof Blob)) throw new TypeError("Failed to execute on 'FileReader': parameter 1 is not of type 'Blob'.");
+      if (this.readyState === 1) throw new DOMException("The object is already busy reading Blobs.", "InvalidStateError");
+      this.readyState = 1; this.result = null; this.error = null;
+      const read = ++this._read;
+      const bytes = blob[BYTES];
+      setTimeout(() => {
+        if (read !== this._read) return;
+        fire(this, new ProgressEvent("loadstart", { lengthComputable: true, loaded: 0, total: bytes.length }));
+        if (read !== this._read) return;
+        if (as === "text") {
+          let label = encoding === undefined ? "utf-8" : encodingFor(encoding) || "utf-8";
+          this.result = label === "utf-8" ? fromUtf8(bytes) : new TextDecoder(label).decode(bytes);
+        } else if (as === "buffer") this.result = bytes.slice().buffer;
+        else if (as === "binary") this.result = latin1(bytes);
+        else this.result = "data:" + (blob.type || "application/octet-stream") + ";base64," + bytesToBase64(bytes);
+        this.readyState = 2;
+        fire(this, new ProgressEvent("progress", { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
+        fire(this, new ProgressEvent("load", { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
+        if (this.readyState !== 1) fire(this, new ProgressEvent("loadend", { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
+      }, 0);
+    }
+    readAsText(blob, encoding) { this._start(blob, "text", encoding); }
+    readAsArrayBuffer(blob) { this._start(blob, "buffer"); }
+    readAsBinaryString(blob) { this._start(blob, "binary"); }
+    readAsDataURL(blob) { this._start(blob, "url"); }
+    abort() {
+      if (this.readyState === 0 || this.readyState === 2) { this.result = null; return; }
+      this._read++;
+      this.readyState = 2; this.result = null;
+      fire(this, new ProgressEvent("abort"));
+      if (this.readyState !== 1) fire(this, new ProgressEvent("loadend"));
+    }
+  }
+  FileReader.EMPTY = 0; FileReader.LOADING = 1; FileReader.DONE = 2;
+
+  // A form data entry's value is a string or a File (a Blob becomes a File named "blob").
+  function entryValue(value, filename) {
+    if (value instanceof Blob) {
+      if (!(value instanceof File) || filename !== undefined) {
+        return Object.assign(makeBlob(File, value[BYTES], value.type), { _name: filename === undefined ? (value instanceof File ? value.name : "blob") : String(filename), _lastModified: value instanceof File ? value.lastModified : Date.now() });
+      }
+      return value;
+    }
+    return String(value);
+  }
+  class FormData {
+    constructor(form, submitter) {
+      this._list = [];
+      if (form === undefined || form === null) return;
+      if (!(form instanceof HTMLFormElement)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+      for (const [name, value] of formEntries(form, submitter || null)) this._list.push([name, value]);
+    }
+    append(name, value, filename) { this._list.push([String(name), entryValue(value, filename)]); }
+    delete(name) { name = String(name); this._list = this._list.filter((e) => e[0] !== name); }
+    get(name) { name = String(name); const e = this._list.find((x) => x[0] === name); return e ? e[1] : null; }
+    getAll(name) { name = String(name); return this._list.filter((e) => e[0] === name).map((e) => e[1]); }
+    has(name) { name = String(name); return this._list.some((e) => e[0] === name); }
+    set(name, value, filename) {
+      name = String(name);
+      const entry = [name, entryValue(value, filename)];
+      const i = this._list.findIndex((e) => e[0] === name);
+      if (i < 0) this._list.push(entry);
+      else { this._list[i] = entry; this._list = this._list.filter((e, j) => j <= i || e[0] !== name); }
+    }
+    forEach(cb, thisArg) { for (const [k, v] of this._list.slice()) cb.call(thisArg, v, k, this); }
+    keys() { return this._list.map((e) => e[0])[Symbol.iterator](); }
+    values() { return this._list.map((e) => e[1])[Symbol.iterator](); }
+    entries() { return this._list.map((e) => [e[0], e[1]])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+    get [Symbol.toStringTag]() { return "FormData"; }
+  }
+  // The form's entry list (HTML "constructing the entry list"), for the controls scripts see.
+  function formEntries(form, submitter) {
+    const out = [];
+    for (const el of form.querySelectorAll("input, select, textarea, button")) {
+      const name = el.getAttribute("name");
+      if (!name || el.disabled || el.closest("datalist")) continue;
+      const tag = el.localName;
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (tag === "button" || (tag === "input" && (type === "submit" || type === "image" || type === "button" || type === "reset"))) {
+        if (el === submitter && type !== "reset" && type !== "button") out.push([name, el.value]);
+        continue;
+      }
+      if (tag === "input" && (type === "checkbox" || type === "radio")) { if (el.checked) out.push([name, el.getAttribute("value") === null ? "on" : el.value]); continue; }
+      if (tag === "input" && type === "file") { out.push([name, entryValue(new Blob([], { type: "application/octet-stream" }), "")]); continue; }
+      if (tag === "select") { for (const o of el.querySelectorAll("option")) if (o.selected && !o.disabled) out.push([name, o.value]); continue; }
+      out.push([name, el.value]);
+    }
+    return out;
+  }
+  // multipart/form-data (HTML): names and filenames escape LF, CR and `"`; string values
+  // normalise line endings to CRLF.
+  function multipart(formData) {
+    const boundary = "----bmuxFormBoundary" + Array.from({ length: 16 }, () => B64[Math.floor(Math.random() * 62)]).join("");
+    const esc = (s) => s.replace(/\n/g, "%0A").replace(/\r/g, "%0D").replace(/"/g, "%22");
+    const parts = [];
+    for (const [name, value] of formData._list) {
+      let head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + esc(name.replace(/\r\n|\r|\n/g, "\r\n")) + "\"";
+      if (value instanceof File) {
+        head += "; filename=\"" + esc(value.name) + "\"\r\nContent-Type: " + (value.type || "application/octet-stream") + "\r\n\r\n";
+        parts.push(head, value[BYTES], "\r\n");
+      } else parts.push(head + "\r\n\r\n" + value.replace(/\r\n|\r|\n/g, "\r\n") + "\r\n");
+    }
+    parts.push("--" + boundary + "--\r\n");
+    return { bytes: blobParts(parts, "transparent"), type: "multipart/form-data; boundary=" + boundary };
+  }
+  function parseMultipart(bytes, type) {
+    const m = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+    if (!m) throw new TypeError("Failed to fetch: invalid multipart/form-data body");
+    const text = latin1(bytes);
+    const fd = new FormData();
+    for (const part of text.split("--" + (m[1] || m[2]))) {
+      if (!part || part.startsWith("--")) continue;
+      const split = part.indexOf("\r\n\r\n");
+      if (split < 0) continue;
+      const head = part.slice(0, split);
+      const body = part.slice(split + 4).replace(/\r\n$/, "");
+      const name = /name="([^"]*)"/i.exec(head);
+      if (!name) continue;
+      const file = /filename="([^"]*)"/i.exec(head);
+      const raw = Uint8Array.from(body, (c) => c.charCodeAt(0));
+      if (file) {
+        const ct = /content-type:\s*([^\r\n]*)/i.exec(head);
+        fd.append(name[1], new File([raw], file[1], { type: ct ? ct[1] : "" }));
+      } else fd.append(name[1], fromUtf8(raw));
+    }
+    return fd;
+  }
+
+  // The document's blob URL store: `blob:<origin>/<uuid>` URLs for blobs (fetch and XHR read
+  // it here; the host also gets each entry, for documents' own loads such as images).
+  const blobUrls = new Map();
+  const withoutHash = (u) => { const i = u.indexOf("#"); return i < 0 ? u : u.slice(0, i); };
+  function blobUrlEntry(url) { return blobUrls.get(withoutHash(String(url))); }
 
   // ---------- network (policy-gated natively) ----------
   const FORBIDDEN_HEADER = /^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$|^(proxy-|sec-)/;
@@ -3359,42 +3839,57 @@
     get [Symbol.toStringTag]() { return "Headers"; }
   }
 
-  // Bodies are held as text or bytes; streams are not supported.
-  function bodyText(body) {
-    if (body === undefined || body === null) return null;
-    if (typeof body === "string") return body;
-    if (body instanceof URLSearchParams) return body.toString();
-    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return new TextDecoder().decode(body);
-    return String(body);
+  // Bodies are held as a string or bytes (a Uint8Array); streams are not supported.
+  // "Extract a body": the body and the Content-Type it implies.
+  function extractBody(body) {
+    if (body === undefined || body === null) return { body: null, type: null };
+    if (typeof body === "string") return { body, type: "text/plain;charset=UTF-8" };
+    if (body instanceof URLSearchParams) return { body: body.toString(), type: "application/x-www-form-urlencoded;charset=UTF-8" };
+    if (body instanceof Blob) return { body: body[BYTES], type: body.type || null };
+    if (body instanceof FormData) { const m = multipart(body); return { body: m.bytes, type: m.type }; }
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { body: viewBytes(body), type: null };
+    return { body: String(body), type: "text/plain;charset=UTF-8" };
   }
-  function bodyType(body) {
-    if (typeof body === "string") return "text/plain;charset=UTF-8";
-    if (body instanceof URLSearchParams) return "application/x-www-form-urlencoded;charset=UTF-8";
-    return null;
-  }
+  const bodyBytes = (b) => (b === null ? new Uint8Array(0) : typeof b === "string" ? utf8(b) : b);
+  const bodyString = (b) => (b === null ? "" : typeof b === "string" ? b : fromUtf8(b));
   const BodyMethods = {
     _take() {
       if (this.bodyUsed) return Promise.reject(new TypeError("Failed to execute: body stream already read"));
       this._used = true;
-      return Promise.resolve(this._body === null ? "" : this._body);
+      return Promise.resolve(this._body === undefined ? null : this._body);
     },
-    text() { return this._take(); },
-    json() { return this._take().then((t) => JSON.parse(t)); },
-    arrayBuffer() { return this._take().then((t) => new TextEncoder().encode(t).buffer); },
-    bytes() { return this._take().then((t) => new TextEncoder().encode(t)); },
-    blob() { return Promise.reject(new TypeError("Blob bodies are not supported")); },
-    formData() { return Promise.reject(new TypeError("FormData bodies are not supported")); },
+    text() { return this._take().then(bodyString); },
+    json() { return this._take().then((b) => JSON.parse(bodyString(b))); },
+    arrayBuffer() { return this._take().then((b) => bodyBytes(b).slice().buffer); },
+    bytes() { return this._take().then((b) => bodyBytes(b).slice()); },
+    blob() {
+      const type = this.headers.get("content-type");
+      return this._take().then((b) => makeBlob(Blob, bodyBytes(b), blobType(type === null ? "" : type)));
+    },
+    formData() {
+      const type = this.headers.get("content-type") || "";
+      return this._take().then((b) => {
+        if (/^multipart\/form-data/i.test(type)) return parseMultipart(bodyBytes(b), type);
+        if (/^application\/x-www-form-urlencoded/i.test(type)) {
+          const fd = new FormData();
+          for (const [k, v] of new URLSearchParams(bodyString(b))) fd.append(k, v);
+          return fd;
+        }
+        throw new TypeError("Failed to execute 'formData': the body is not form data");
+      });
+    },
   };
   class Response {
     constructor(body, init) {
       init = init || {};
       const status = init.status === undefined ? 200 : Number(init.status);
       if (!(status >= 200 && status <= 599)) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ") is outside the range [200, 599].");
-      this._body = bodyText(body);
+      const extracted = extractBody(body);
+      this._body = extracted.body;
       this.status = status;
       this.statusText = init.statusText === undefined ? "" : String(init.statusText);
       this.headers = new Headers(init.headers);
-      if (this._body !== null && !this.headers.has("content-type") && bodyType(body)) this.headers.set("content-type", bodyType(body));
+      if (extracted.type !== null && !this.headers.has("content-type")) this.headers.set("content-type", extracted.type);
       this.url = init.url || "";
       this.redirected = false;
       this.type = init._type || "default";
@@ -3405,7 +3900,10 @@
     get body() { return null; }
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      return new Response(this._body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
+      const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
+      r._body = this._body;
+      r.redirected = this.redirected;
+      return r;
     }
     static json(data, init) {
       const r = new Response(JSON.stringify(data), init);
@@ -3430,9 +3928,15 @@
       this.redirect = init.redirect || (base ? base.redirect : "follow");
       this.referrer = "about:client";
       this.integrity = init.integrity || "";
-      const body = init.body !== undefined ? init.body : base ? base._body : null;
+      const own = init.body !== undefined;
+      const body = own ? init.body : base ? base._body : null;
       if (body !== null && body !== undefined && (this.method === "GET" || this.method === "HEAD")) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
-      this._body = bodyText(body);
+      this.keepalive = !!(init.keepalive !== undefined ? init.keepalive : base && base.keepalive);
+      if (own) {
+        const extracted = extractBody(body);
+        this._body = extracted.body;
+        if (extracted.type !== null && !this.headers.has("content-type")) this.headers.set("content-type", extracted.type);
+      } else this._body = body === undefined ? null : body;
       this._used = false;
     }
     get bodyUsed() { return this._used; }
@@ -3440,13 +3944,24 @@
     clone() { return new Request(this); }
   }
   Object.assign(Request.prototype, BodyMethods);
-  function hostFetch(method, url, headers, body, mode, credentials, integrity) {
+  // A blob URL's response, from the document's blob URL store (Fetch "scheme fetch").
+  function blobFetch(method, url) {
+    if (method !== "GET") throw new TypeError("blob: URLs only support GET");
+    const blob = blobUrlEntry(url);
+    if (!blob) throw new TypeError("no blob for " + url);
+    return { type: "basic", url, redirected: false, status: 200, statusText: "OK", body: blob[BYTES], headers: [["content-length", String(blob.size)], ["content-type", blob.type]] };
+  }
+  function hostFetch(method, url, headers, body, mode, credentials, integrity, initiator) {
     // Throws a TypeError for network errors (policy, CORS, CSP, transport).
+    url = String(url);
+    const started = now;
+    if (url.startsWith("blob:")) return blobFetch(method, url);
     const pairs = [];
     if (headers) for (const [k, v] of headers) pairs.push(k, v);
-    const r = H.fetchRequest(method, String(url), pairs, body === null || body === undefined ? null : String(body), mode || "cors", credentials || "same-origin", integrity || "");
+    const r = H.fetchRequest(method, String(url), pairs, body === null || body === undefined ? null : body, mode || "cors", credentials || "same-origin", integrity || "");
     const responseHeaders = [];
     for (let i = 6; i + 1 < r.length; i += 2) responseHeaders.push([r[i], r[i + 1]]);
+    recordResource(url, initiator || "fetch", started, r[5].length);
     return { type: r[0], url: r[1], redirected: r[2] === "1", status: Number(r[3]), statusText: r[4], body: r[5], headers: responseHeaders };
   }
   function abortReason(signal) {
@@ -3541,10 +4056,10 @@
         this._sending = false;
         let ok = true;
         try {
-          const payload = this._method === "GET" || this._method === "HEAD" ? null : bodyText(body);
+          const extracted = this._method === "GET" || this._method === "HEAD" ? { body: null, type: null } : extractBody(body);
           const headers = Object.keys(this._headers).map((k) => [k, this._headers[k]]);
-          if (payload !== null && this._headers["content-type"] === undefined && bodyType(body)) headers.push(["content-type", bodyType(body)]);
-          const r = hostFetch(this._method, this._url, headers, payload, "cors", this.withCredentials ? "include" : "same-origin", "");
+          if (extracted.type !== null && this._headers["content-type"] === undefined) headers.push(["content-type", extracted.type]);
+          const r = hostFetch(this._method, this._url, headers, extracted.body, "cors", this.withCredentials ? "include" : "same-origin", "", "xmlhttprequest");
           this.status = r.status; this.statusText = r.statusText;
           this._responseHeaders = r.headers;
           const contentType = r.headers.find(([k]) => k === "content-type");
@@ -3552,10 +4067,15 @@
           this.responseURL = r.url;
           this._state(2);
           this._state(3);
-          const text = this._method === "HEAD" ? "" : r.body;
-          this.responseText = this.responseType === "" || this.responseType === "text" ? text : "";
+          const bytes = this._method === "HEAD" ? new Uint8Array(0) : r.body;
+          this._loaded = bytes.length;
+          const textual = this.responseType === "" || this.responseType === "text";
+          const text = textual || this.responseType === "json" ? fromUtf8(bytes) : "";
+          this.responseText = textual ? text : "";
           if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
-          else if (this.responseType === "arraybuffer") this.response = new TextEncoder().encode(text).buffer;
+          else if (this.responseType === "arraybuffer") this.response = bytes.slice().buffer;
+          else if (this.responseType === "blob") this.response = makeBlob(Blob, bytes, blobType(this._type || ""));
+          else if (this.responseType === "document") this.response = null;
           else this.response = text;
         } catch (e) {
           ok = false;
@@ -3564,7 +4084,7 @@
           H.log(2, "XMLHttpRequest failed: " + (e && e.message ? e.message : String(e)));
         }
         this._state(4);
-        if (ok) fire(this, new ProgressEvent("progress", { lengthComputable: true, loaded: this.responseText.length, total: this.responseText.length }));
+        if (ok) fire(this, new ProgressEvent("progress", { lengthComputable: true, loaded: this._loaded, total: this._loaded }));
         fire(this, new ProgressEvent(ok ? "load" : "error"));
         fire(this, new ProgressEvent("loadend"));
       };
@@ -3828,7 +4348,18 @@
     escape(s) { return String(s).replace(/([^\w-])/g, "\\$1").replace(/^(\d)/, "\\3$1 "); },
   };
   G.crypto = {
-    getRandomValues(arr) { for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256 ** (arr.BYTES_PER_ELEMENT || 1)); return arr; },
+    // Integer typed arrays only, at most 65536 bytes (Web Crypto). The engine's PRNG is not
+    // a CSPRNG: pages see random values, not secrets.
+    getRandomValues(arr) {
+      const tag = ArrayBuffer.isView(arr) ? Object.prototype.toString.call(arr).slice(8, -1) : "";
+      if (!/^(Int8|Uint8|Uint8Clamped|Int16|Uint16|Int32|Uint32|BigInt64|BigUint64)Array$/.test(tag)) {
+        throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of type '" + (tag || typeof arr) + "', which is not an integer array type.", "TypeMismatchError");
+      }
+      if (arr.byteLength > 65536) throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (" + arr.byteLength + ") exceeds the number of bytes of entropy available via this API (65536).", "QuotaExceededError");
+      const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+      return arr;
+    },
     randomUUID() { return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => { const r = (Math.random() * 16) | 0; return (c === "x" ? r : (r & 3) | 8).toString(16); }); },
     subtle: {},
   };
@@ -3956,9 +4487,11 @@
     ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
     WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
-    Blob,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,
     Headers, Request, Response, XMLHttpRequest, MessageChannel, MessagePort, Window: function Window() {},
+    PromiseRejectionEvent, Blob, File, FileReader, FormData, Performance, PerformanceEntry, PerformanceMark,
+    PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming,
+    PerformanceTiming, PerformanceNavigation, PerformanceObserver, PerformanceObserverEntryList,
   });
 
   G.document = wrap(H.document());
@@ -4087,6 +4620,7 @@
       }
     }),
     laidOut: hostEntry(function (resized) {
+      recordPaint();
       if (resized) {
         fire(G, new UIEvent("resize", { view: G }));
         notifyMedia();
@@ -4095,19 +4629,33 @@
     }),
     interactive: hostEntry(function () {
       readyState = "interactive";
+      milestone("domInteractive");
       fire(G.document, new Event("readystatechange"));
     }),
     loaded: hostEntry(function () {
       loaded = true;
       if (readyState === "loading") {
         readyState = "interactive";
+        milestone("domInteractive");
         fire(G.document, new Event("readystatechange"));
       }
+      milestone("domContentLoadedEventStart");
       fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
+      milestone("domContentLoadedEventEnd");
       readyState = "complete";
+      milestone("domComplete");
       fire(G.document, new Event("readystatechange"));
+      milestone("loadEventStart");
       fire(G, new Event("load"));
+      milestone("loadEventEnd");
       fire(G, new PageTransitionEvent("pageshow", { persisted: false }));
+    }),
+    // The page became hidden or visible (a background tab, a minimised terminal).
+    setVisibility: hostEntry(function (hidden) {
+      hidden = !!hidden;
+      if (hidden === pageHidden) return;
+      pageHidden = hidden;
+      fire(G.document, new Event("visibilitychange", { bubbles: true }));
     }),
     nextWake() {
       if (frames.length) return now;

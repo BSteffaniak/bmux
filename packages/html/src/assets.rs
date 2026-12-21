@@ -174,6 +174,15 @@ struct PageHost {
     directory: String,
     resolver: Arc<dyn AssetResolver>,
     inner: Option<Arc<dyn FetchHost>>,
+    blobs: BlobStore,
+}
+
+/// The document's blob URL store (`URL.createObjectURL`), by URL without its fragment.
+type BlobStore = Arc<Mutex<BTreeMap<String, BlobEntry>>>;
+
+/// A blob URL without its fragment (the store's key).
+fn blob_key(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(key, _)| key)
 }
 
 impl PageHost {
@@ -190,7 +199,13 @@ impl FetchHost for PageHost {
     }
 
     fn blob(&self, url: &Url) -> Option<BlobEntry> {
-        self.inner.as_ref()?.blob(url)
+        let own = self
+            .blobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(blob_key(url.as_str()))
+            .cloned();
+        own.or_else(|| self.inner.as_ref()?.blob(url))
     }
 
     fn read_file(&self, url: &Url) -> Result<FileData, String> {
@@ -311,6 +326,8 @@ pub struct AssetLoader {
     document: Arc<Mutex<DocumentState>>,
     /// Where CSP violations of inline content, `eval`, `<base>` and form actions go.
     reports: Option<Arc<dyn FetchHost>>,
+    /// The document's blob URL store (`URL.createObjectURL`).
+    blobs: BlobStore,
 }
 
 /// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
@@ -458,10 +475,12 @@ impl AssetLoader {
             }),
             ..config.policy
         };
+        let blobs = BlobStore::default();
         let host: Arc<dyn FetchHost> = Arc::new(PageHost {
             directory: directory.clone(),
             resolver: Arc::clone(&resolver),
             inner: hooks.host.clone(),
+            blobs: Arc::clone(&blobs),
         });
         let transport = hooks.transport.clone().unwrap_or_else(|| {
             Arc::new(ResolverTransport {
@@ -503,7 +522,31 @@ impl AssetLoader {
             fetchers: Arc::new(Mutex::new(Fetchers { network, local })),
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
+            blobs,
         })
+    }
+
+    /// Add a `blob:` URL to the document's blob URL store (`URL.createObjectURL`); fetches
+    /// of it (images, styles, scripts) answer with `bytes` as `content_type`.
+    pub fn register_blob(&self, url: &str, bytes: Vec<u8>, content_type: &str) {
+        self.blobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                blob_key(url).to_string(),
+                BlobEntry {
+                    bytes,
+                    content_type: content_type.to_string(),
+                },
+            );
+    }
+
+    /// Remove a `blob:` URL from the store (`URL.revokeObjectURL`).
+    pub fn revoke_blob(&self, url: &str) {
+        self.blobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(blob_key(url));
     }
 
     /// The document URL (the base URL before any `<base href>`): the origin, storage and

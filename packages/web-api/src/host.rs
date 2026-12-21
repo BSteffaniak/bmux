@@ -397,6 +397,17 @@ pub trait WebHost {
             body,
         })
     }
+    /// `URL.createObjectURL` added a blob URL (`blob:<origin>/<uuid>`) to the document's
+    /// blob URL store, for the document's own loads of it (images, styles, scripts). Script
+    /// `fetch()` and `XMLHttpRequest` read blob URLs from the bindings' own store, so the
+    /// default, which ignores it, only leaves those loads failing.
+    fn register_blob(&self, url: &str, bytes: Vec<u8>, content_type: &str) {
+        let _ = (url, bytes, content_type);
+    }
+    /// `URL.revokeObjectURL` removed a blob URL from the store.
+    fn revoke_blob(&self, url: &str) {
+        let _ = url;
+    }
     /// A `localStorage` value.
     fn storage_get(&self, key: &str) -> Option<String>;
     /// Set a `localStorage` value; `false` when it exceeds the quota.

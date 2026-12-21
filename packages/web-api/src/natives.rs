@@ -174,6 +174,30 @@ impl<'js, R: JsRuntime<'js>, T: ToJs<'js, R>> ToJs<'js, R> for Vec<T> {
     }
 }
 
+/// Bytes a native returns as a `Uint8Array`.
+struct Bytes(Vec<u8>);
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for Bytes {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        rt.new_bytes(&self.0)
+    }
+}
+
+/// One field of a native's mixed result list.
+enum Field {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for Field {
+    fn to_js(self, rt: &R) -> JsResult<R::Value> {
+        match self {
+            Self::Text(text) => rt.string(&text),
+            Self::Bytes(bytes) => rt.new_bytes(&bytes),
+        }
+    }
+}
+
 /// Argument readers for natives.
 pub struct Args<'a, 'js, R: JsRuntime<'js>> {
     rt: &'a R,
@@ -233,6 +257,22 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
         self.present(index)
             .map(|value| self.rt.to_string(value))
             .transpose()
+    }
+
+    /// The argument as bytes: a string's UTF-8, or the bytes of a typed array or
+    /// `ArrayBuffer`; `None` when absent, `undefined` or `null`.
+    ///
+    /// # Errors
+    ///
+    /// * It is neither, or a conversion throws.
+    pub fn opt_body(&self, index: usize) -> JsResult<Option<Vec<u8>>> {
+        let Some(value) = self.present(index) else {
+            return Ok(None);
+        };
+        if self.rt.kind(value) == ValueKind::String {
+            return self.rt.to_string(value).map(|text| Some(text.into_bytes()));
+        }
+        self.bytes(index).map(Some)
     }
 
     /// The argument's truth value.
@@ -835,7 +875,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 .iter()
                 .map(|[name, value]| (name.clone(), value.clone()))
                 .collect(),
-            body: a.opt_string(3)?.map(String::into_bytes),
+            body: a.opt_body(3)?,
             mode: a.string(4)?,
             credentials: a.string(5)?,
             integrity: a.string(6)?,
@@ -843,21 +883,41 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         match s.host.fetch_request(&request) {
             Ok(response) => {
                 let mut out = vec![
-                    response.response_type,
-                    response.url,
-                    if response.redirected { "1" } else { "0" }.to_string(),
-                    response.status.to_string(),
-                    response.status_text,
-                    String::from_utf8_lossy(&response.body).into_owned(),
+                    Field::Text(response.response_type),
+                    Field::Text(response.url),
+                    Field::Text(if response.redirected { "1" } else { "0" }.to_string()),
+                    Field::Text(response.status.to_string()),
+                    Field::Text(response.status_text),
+                    Field::Bytes(response.body),
                 ];
                 for (name, value) in response.headers {
-                    out.push(name);
-                    out.push(value);
+                    out.push(Field::Text(name));
+                    out.push(Field::Text(value));
                 }
                 Ok(out)
             }
             Err(message) => Err(rt.throw_type_error(&message)),
         }
+    });
+    // utf8Encode(string) -> Uint8Array; utf8Decode(bytes) -> string (U+FFFD for invalid
+    // sequences, a leading BOM removed: the Encoding Standard's "UTF-8 decode").
+    native!("utf8Encode", |s, rt, a| JsResult::Ok(Bytes(
+        a.string(0)?.into_bytes()
+    )));
+    native!("utf8Decode", |s, rt, a| {
+        let bytes = a.bytes(0)?;
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        JsResult::Ok(String::from_utf8_lossy(bytes).into_owned())
+    });
+    // blobRegister(url, bytes, type) / blobRevoke(url): the document's blob URL store.
+    native!("blobRegister", |s, rt, a| {
+        s.host
+            .register_blob(&a.string(0)?, a.bytes(1)?, &a.string(2)?);
+        JsResult::Ok(())
+    });
+    native!("blobRevoke", |s, rt, a| {
+        s.host.revoke_blob(&a.string(0)?);
+        JsResult::Ok(())
     });
     native!("loadImage", |s, rt, a| {
         let url = s.resolve(&a.string(0)?);

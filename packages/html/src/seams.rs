@@ -741,6 +741,17 @@ pub trait ScriptEngine {
     /// * The engine stopped.
     fn laid_out(&mut self, viewport: Viewport) -> Result<Dirty, HtmlError>;
 
+    /// The page became hidden (`true`) or visible again: `document.visibilityState`
+    /// changes and `visibilitychange` fires. The default ignores it.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn set_hidden(&mut self, hidden: bool) -> Result<(), HtmlError> {
+        let _ = hidden;
+        Ok(())
+    }
+
     /// The bitmap size of a `<canvas>` element scripts draw on.
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
 

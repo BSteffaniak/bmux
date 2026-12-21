@@ -773,6 +773,16 @@ impl<E: JsEngine> WebPlatform<E> {
         Ok(result.unwrap_or(true))
     }
 
+    /// The page became hidden (`true`: a background tab, a minimised window) or visible
+    /// again: `document.visibilityState` and `hidden` change and `visibilitychange` fires.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn set_visibility(&mut self, hidden: bool) -> Result<(), Stopped> {
+        self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
+    }
+
     /// The document was laid out (`resized` when the viewport changed):
     /// fire `resize`, media query changes and resize observers.
     ///
