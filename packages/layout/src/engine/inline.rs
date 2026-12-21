@@ -898,7 +898,7 @@ pub fn layout_inline_content(
                     ..
                 } => {
                     let style = &tree.get(prepared.items[*item].box_id).style;
-                    if style.inherited.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
+                    if !crate::text::trailing_spaces_hang(style) {
                         break;
                     }
                     let text = &prepared.text[*start..*end];

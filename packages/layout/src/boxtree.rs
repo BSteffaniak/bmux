@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{ListStylePosition, WhiteSpaceCollapse, WritingMode};
+use bmux_css::properties::keywords::{
+    ListStylePosition, TextWrapMode, WhiteSpaceCollapse, WritingMode,
+};
 use bmux_css::properties::values::{
     Content, ContentItem, Display, DisplayInside, DisplayInternal, DisplayOutside, ListStyleType,
 };
@@ -1062,7 +1064,12 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             let Some(text) = self.marker_text(node, style) else {
                 return;
             };
-            let marker_style = anonymous_style(style, Display::INLINE);
+            let mut marker_style = anonymous_style(style, Display::INLINE);
+            // CSS Lists 3 UA sheet: `::marker { white-space: pre }`, so the suffix space
+            // separating an outside marker from the content stays.
+            let inherited = Arc::make_mut(&mut marker_style.inherited);
+            inherited.white_space_collapse = WhiteSpaceCollapse::Preserve;
+            inherited.text_wrap_mode = TextWrapMode::Nowrap;
             let marker = self.new_box(BoxKind::Inline, None, marker_style.clone(), true);
             let text_box = self.new_box(BoxKind::Text(Arc::from(text)), None, marker_style, true);
             self.bm(marker).children = vec![text_box];

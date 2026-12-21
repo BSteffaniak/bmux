@@ -249,6 +249,30 @@ fn list_item_outside_marker() {
         .filter(|f| f.fragment.flags.marker)
         .count();
     assert_eq!(markers, 1);
+    // The marker (`white-space: pre`) keeps its suffix space: it ends at the content edge
+    // and is as wide as the bullet and the space.
+    let marker = doc
+        .tree
+        .fragments()
+        .iter()
+        .find(|f| f.fragment.flags.marker)
+        .unwrap();
+    let width_of = |text: &str| {
+        let doc = layout(
+            &format!(
+                r#"<div style="font-size:10px;line-height:10px"><span style="display:inline-block;white-space:pre">{text}</span></div>"#
+            ),
+            300.0,
+        );
+        doc.xywh(1).2
+    };
+    assert!(
+        (marker.rect.right() - 40.0).abs() < 0.01,
+        "{:?}",
+        marker.rect
+    );
+    assert!((marker.rect.width - width_of("\u{2022} ")).abs() < 0.01);
+    assert!(marker.rect.width > width_of("\u{2022}"));
 }
 
 #[test]

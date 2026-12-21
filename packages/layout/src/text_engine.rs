@@ -5,9 +5,7 @@
 //! a `bmux_text` [`ShapingFont`] through its shaper.
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{
-    Hyphens as CssHyphens, LineBreak as CssLineBreak, WhiteSpaceCollapse, WordBreak,
-};
+use bmux_css::properties::keywords::{Hyphens as CssHyphens, LineBreak as CssLineBreak, WordBreak};
 use bmux_text::bidi::{BidiParagraphs, Direction};
 use bmux_text::font::ShapingFont;
 use bmux_text::linebreak::{
@@ -107,7 +105,7 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
         if text.is_empty() {
             return;
         }
-        let spaces_hang = style.inherited.white_space_collapse != WhiteSpaceCollapse::BreakSpaces;
+        let spaces_hang = crate::text::trailing_spaces_hang(style);
         let advances = self.advances(text, style);
         let breaks = line_breaks(text, &options(style));
         let mut cluster = 0;

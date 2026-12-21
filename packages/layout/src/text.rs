@@ -7,7 +7,20 @@
 //! terminal cell layout.
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{LineBreak, WhiteSpaceCollapse, WordBreak};
+use bmux_css::properties::keywords::{LineBreak, TextWrapMode, WhiteSpaceCollapse, WordBreak};
+
+/// Whether spaces ending a line drop out of its measured width.
+///
+/// CSS Text 3 4.1.3 step 4: collapsible spaces are removed and `pre-wrap` spaces hang, but `pre` spaces (preserved,
+/// no wrapping) stay content and `break-spaces` spaces wrap.
+#[must_use]
+pub fn trailing_spaces_hang(style: &ComputedValues) -> bool {
+    match style.inherited.white_space_collapse {
+        WhiteSpaceCollapse::BreakSpaces => false,
+        WhiteSpaceCollapse::Preserve => style.inherited.text_wrap_mode == TextWrapMode::Wrap,
+        _ => true,
+    }
+}
 
 /// Font metrics in px.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -176,7 +189,7 @@ impl TextMeasurer for MonospaceMeasurer {
 
     fn segments(&self, text: &str, style: &ComputedValues, out: &mut Vec<TextSegment>) {
         let inherited = &style.inherited;
-        let spaces_hang = inherited.white_space_collapse != WhiteSpaceCollapse::BreakSpaces;
+        let spaces_hang = trailing_spaces_hang(style);
         let break_all = matches!(inherited.word_break, WordBreak::BreakAll)
             || inherited.line_break == LineBreak::Anywhere;
         let mut width = 0.0;

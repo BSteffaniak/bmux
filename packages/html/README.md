@@ -212,8 +212,6 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
 * Video and frames are placeholders.
-* Outside list markers hang their trailing space, so list text starts right
-  after the bullet (see `bmux_html_view`'s goldens).
 * CSP governs fetches and inline `<script>` elements; inline `<style>`,
   `style=""`, event handler attributes and `eval` are not checked yet, nor
   `base-uri` / `form-action`; a `<meta>` policy after the first
