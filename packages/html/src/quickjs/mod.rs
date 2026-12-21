@@ -96,7 +96,7 @@ pub struct PageHost {
     pub requests: RefCell<Vec<ScriptRequest>>,
     pub storage: RefCell<BTreeMap<String, String>>,
     pub images: RefCell<Images>,
-    #[cfg(feature = "vello")]
+    #[cfg(feature = "canvas")]
     pub canvases: RefCell<BTreeMap<NodeId, crate::canvas::Canvas2d>>,
     pub canvas_sizes: RefCell<BTreeMap<NodeId, PixelSize>>,
     /// A geometry query laid the changed document out during a turn, so the host's last
@@ -117,7 +117,7 @@ impl PageHost {
         self.canvas_sizes
             .borrow_mut()
             .retain(|node, _| page.kind(*node).is_some());
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         self.canvases
             .borrow_mut()
             .retain(|node, _| page.kind(*node).is_some());
@@ -140,7 +140,7 @@ fn pixel_size(width: f64, height: f64) -> PixelSize {
 }
 
 /// A script number as a node id.
-#[cfg(feature = "vello")]
+#[cfg(feature = "canvas")]
 fn node_of(id: f64) -> Option<NodeId> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // Checked to be a non-negative integer below 2^53 first.
@@ -518,7 +518,7 @@ impl WebHost for PageHost {
         })
     }
 
-    #[cfg(feature = "vello")]
+    #[cfg(feature = "canvas")]
     fn canvas_resize(&self, node: NodeId, width: f64, height: f64, reset: bool) {
         use crate::canvas::Canvas2d;
 
@@ -545,7 +545,7 @@ impl WebHost for PageHost {
     }
 
     /// Without a canvas rasterizer, canvases record their size but draw nothing.
-    #[cfg(not(feature = "vello"))]
+    #[cfg(not(feature = "canvas"))]
     fn canvas_resize(&self, node: NodeId, width: f64, height: f64, _reset: bool) {
         self.canvas_sizes
             .borrow_mut()
@@ -559,12 +559,12 @@ impl WebHost for PageHost {
         args: &[f64],
         text: Option<&str>,
     ) -> Option<Vec<f64>> {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             let mut canvases = self.canvases.borrow_mut();
             canvases.get_mut(&node)?.call(method, args, text)
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         {
             let _ = (node, method, args, text);
             None
@@ -572,7 +572,7 @@ impl WebHost for PageHost {
     }
 
     fn canvas_set(&self, node: NodeId, property: &str, value: &str, gradient: f64) {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         if let Some(canvas) = self.canvases.borrow_mut().get_mut(&node) {
             use crate::canvas::StyleValue;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -584,7 +584,7 @@ impl WebHost for PageHost {
             };
             canvas.set(property, value);
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         let _ = (node, property, value, gradient);
     }
 
@@ -595,7 +595,7 @@ impl WebHost for PageHost {
         args: &[f64],
         stops: &[(f64, String)],
     ) -> f64 {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             let stops: Vec<(f64, &str)> = stops
                 .iter()
@@ -611,7 +611,7 @@ impl WebHost for PageHost {
                     index
                 })
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         {
             let _ = (node, kind, args, stops);
             -1.0
@@ -619,7 +619,7 @@ impl WebHost for PageHost {
     }
 
     fn canvas_draw_image(&self, node: NodeId, source: f64, from_canvas: bool, rect: [f64; 8]) {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             let image = if from_canvas {
                 node_of(source).and_then(|source| {
@@ -639,12 +639,12 @@ impl WebHost for PageHost {
                 canvas.draw_image(&image, rect);
             }
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         let _ = (node, source, from_canvas, rect);
     }
 
     fn canvas_read(&self, node: NodeId, x: f64, y: f64, width: f64, height: f64) -> Vec<u8> {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             // Clamped to the canvas bound first.
@@ -664,7 +664,7 @@ impl WebHost for PageHost {
                 .map(|canvas| canvas.read(x, y, w, h))
                 .unwrap_or_default()
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         {
             let _ = (node, x, y, width, height);
             Vec::new()
@@ -672,7 +672,7 @@ impl WebHost for PageHost {
     }
 
     fn canvas_write(&self, node: NodeId, data: &[u8], width: f64, height: f64, x: f64, y: f64) {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             // Clamped first.
@@ -686,7 +686,7 @@ impl WebHost for PageHost {
                 canvas.write(data, w, h, x, y);
             }
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         let _ = (node, data, width, height, x, y);
     }
 }
@@ -740,7 +740,7 @@ impl QuickJs {
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),
             images: RefCell::new(Images::default()),
-            #[cfg(feature = "vello")]
+            #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
@@ -760,7 +760,7 @@ impl QuickJs {
         })
     }
 
-    #[cfg(feature = "vello")]
+    #[cfg(feature = "canvas")]
     fn canvas_revision(&self) -> u64 {
         self.host
             .canvases
@@ -771,7 +771,7 @@ impl QuickJs {
             + self.host.canvases.borrow().len() as u64
     }
 
-    #[cfg(not(feature = "vello"))]
+    #[cfg(not(feature = "canvas"))]
     #[allow(clippy::unused_self)]
     const fn canvas_revision(&self) -> u64 {
         0
@@ -789,7 +789,7 @@ impl QuickJs {
         }
     }
 
-    #[cfg(feature = "vello")]
+    #[cfg(feature = "canvas")]
     fn pending_paint(&self) -> bool {
         self.host
             .canvases
@@ -798,7 +798,7 @@ impl QuickJs {
             .any(crate::canvas::Canvas2d::has_pending)
     }
 
-    #[cfg(not(feature = "vello"))]
+    #[cfg(not(feature = "canvas"))]
     #[allow(clippy::unused_self)]
     const fn pending_paint(&self) -> bool {
         false
@@ -982,7 +982,7 @@ impl ScriptEngine for QuickJs {
     }
 
     fn canvas_pixels(&mut self, node: NodeId) -> Option<RasterImage> {
-        #[cfg(feature = "vello")]
+        #[cfg(feature = "canvas")]
         {
             self.host
                 .canvases
@@ -990,7 +990,7 @@ impl ScriptEngine for QuickJs {
                 .get_mut(&node)
                 .and_then(|canvas| canvas.image().ok())
         }
-        #[cfg(not(feature = "vello"))]
+        #[cfg(not(feature = "canvas"))]
         {
             let _ = node;
             None

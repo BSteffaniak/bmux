@@ -686,7 +686,7 @@ fn annotate_islands(hosted: &Hosted, snapshot: &mut LayoutSnapshot) {
             IslandKind::Canvas => {
                 if let Some(size) = engine.canvas_size(island.node)
                     && size.area() > 0
-                    && cfg!(feature = "vello")
+                    && cfg!(feature = "canvas")
                 {
                     island.intrinsic = Some(size);
                     island.source = IslandSource::Lazy;

@@ -19,7 +19,7 @@
 //! * `quickjs`: runs page scripts with `QuickJS` through the seam traits only,
 //!   so the same bindings drive the simulator, Blitz, or any later backend.
 //!   Scripts run when the page policy allows them.
-//! * `vello`: draws scripted `<canvas>` elements (Canvas 2D) with `vello_cpu`.
+//! * `canvas`: draws scripted `<canvas>` elements (Canvas 2D) with `bmux_canvas`.
 //!   Implies `quickjs`.
 //! * `native`: the owned engine. `bmux_html_parser` into `bmux_dom`, the
 //!   `bmux_css` cascade, `bmux_text` and `bmux_layout` in CSS px snapped to
@@ -69,7 +69,7 @@ mod svg_markup;
 
 #[cfg(feature = "blitz")]
 mod blitz;
-#[cfg(feature = "vello")]
+#[cfg(feature = "canvas")]
 mod canvas;
 #[cfg(feature = "native")]
 mod native;
@@ -79,7 +79,7 @@ mod quickjs;
 pub mod simulator;
 #[cfg(feature = "svg-raster")]
 mod svg_raster;
-#[cfg(any(feature = "quickjs", feature = "vello"))]
+#[cfg(feature = "quickjs")]
 mod text_metrics;
 
 use std::sync::Arc;

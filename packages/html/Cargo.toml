@@ -47,8 +47,8 @@ bmux_text        = { workspace = true, optional = true }
 # quickjs
 bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
 
-# vello
-vello_cpu = { workspace = true, optional = true }
+# canvas
+bmux_canvas = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Encodes PNG fixtures for the image island tests.
@@ -57,6 +57,7 @@ bmux_raster = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_canvas?/fail-on-warnings",
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_html_models/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
@@ -109,8 +110,8 @@ quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_web_api"]
 serde   = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []
-# Scripted <canvas> (Canvas 2D) drawn with vello_cpu.
-vello = ["dep:vello_cpu", "quickjs"]
+# Scripted <canvas> (Canvas 2D) drawn with bmux_canvas.
+canvas = ["dep:bmux_canvas", "quickjs"]
 
 # Never part of a simulation run.
 [package.metadata.switchy.simulation]

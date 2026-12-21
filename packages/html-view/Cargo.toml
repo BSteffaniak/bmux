@@ -22,7 +22,7 @@ bmux_html = { workspace = true, features = [
     "blitz",
     "resvg",
     "simulator",
-    "vello",
+    "canvas",
 ] }
 bmux_keyboard = { workspace = true }
 bmux_tui = { workspace = true, features = ["terminal-io"] }
