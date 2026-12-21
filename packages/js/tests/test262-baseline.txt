@@ -6717,6 +6717,7 @@ test/built-ins/Number/prototype/toLocaleString/length.js
 test/built-ins/Number/prototype/toLocaleString/name.js
 test/built-ins/Number/prototype/toLocaleString/not-a-constructor.js
 test/built-ins/Number/prototype/toLocaleString/prop-desc.js
+test/built-ins/Number/prototype/toPrecision/exponential.js
 test/built-ins/Number/prototype/toPrecision/infinity.js
 test/built-ins/Number/prototype/toPrecision/length.js
 test/built-ins/Number/prototype/toPrecision/name.js
@@ -14444,6 +14445,7 @@ test/built-ins/String/prototype/split/separator-override-tostring-throws-limit-o
 test/built-ins/String/prototype/split/separator-override-valueof.js
 test/built-ins/String/prototype/split/separator-regexp-comma-instance-is-string-one-1-two-2-four-4.js
 test/built-ins/String/prototype/split/separator-regexp-limit-string-via-eval.js
+test/built-ins/String/prototype/split/separator-regexp.js
 test/built-ins/String/prototype/split/separator-string-instance-is-empty-string-object.js
 test/built-ins/String/prototype/split/separator-tostring-error.js
 test/built-ins/String/prototype/split/separator-undef-limit-custom.js

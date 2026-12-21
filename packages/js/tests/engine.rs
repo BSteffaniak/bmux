@@ -442,6 +442,10 @@ fn lazy_builtin_methods_behave_like_eager_ones() {
 #[test]
 fn pow_and_to_precision_round_correctly() {
     check(
+        "'x'.split(/\\k<x>/).length + ' ' + /\\k<x>/.test('k<x>')",
+        "1 true",
+    );
+    check(
         "String(0.3 ** 10) + ' ' + String(364.13 ** -5)",
         "0.0000059048999999999975 1.5621318756005536e-13",
     );
