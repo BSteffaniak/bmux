@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-const VERSION: &str = "17.0.0";
+const VERSION: &str = "18.0.0";
 
 #[test]
 #[ignore = "regenerates src/shape/joining_table.rs"]
@@ -931,6 +931,11 @@ fn generate_shaping_tables() {
     .unwrap();
     writeln!(out, "//! next entry's start.").unwrap();
     writeln!(out).unwrap();
+    writeln!(
+        out,
+        "/// The Unicode version of the shaping property tables.\npub const UNICODE_VERSION: &str = \"{VERSION}\";\n"
+    )
+    .unwrap();
 
     // General category.
     let gc = parse_property_file(&format!("{text_data}/DerivedGeneralCategory.txt"), 1);

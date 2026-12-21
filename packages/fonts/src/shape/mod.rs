@@ -56,6 +56,7 @@ mod use_shaper;
 #[cfg(feature = "normalization")]
 pub use normalize::UnicodeNormalizer;
 pub use normalize::{NoNormalization, Normalizer, default_normalizer};
+pub use unicode_table::UNICODE_VERSION;
 
 use crate::face::Face;
 use crate::reader::Tag;
