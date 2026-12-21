@@ -1,0 +1,38 @@
+[package]
+authors     = { workspace = true }
+categories  = ["memory-management", "os"]
+description = "Reserve, commit and decommit virtual memory: cages, heaps, arenas and large buffers"
+edition     = { workspace = true }
+keywords    = ["bmux", "mmap", "virtual-memory", "heap", "allocator"]
+license     = { workspace = true }
+name        = "bmux_vmem"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bench]]
+harness = false
+name    = "throughput"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+] }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# An operating-system layer: its `Os` backend calls mmap/mprotect/madvise (libc) and
+# VirtualAlloc/VirtualFree (windows-sys), which the shared rules forbid inside a run. Its
+# `Heap` backend is plain `std::alloc` and deterministic; a simulation that comes to run a
+# consumer of this crate should select `Reservation<Heap>` there, then replace this table with
+# `native = ["backend/unix.rs", "backend/windows.rs"]` so the check scans the rest.
+reason = "Virtual memory for the owned web engine's heaps (HTML hosts); no simulation links or runs it."
+runs   = false
