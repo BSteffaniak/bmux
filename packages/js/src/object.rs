@@ -23,6 +23,10 @@ pub enum Slot {
     /// A function's `prototype` object, created on first access (see
     /// `Runtime::materialize_prototype`); a writable data property.
     LazyPrototype,
+    /// A builtin method not created yet: the index of its entry in the runtime's lazy builtin
+    /// table. Any observable access creates the function and stores it in the slot (see
+    /// `Runtime::materialize_slot`), so it behaves exactly as if it had been created eagerly.
+    LazyBuiltin(u32),
 }
 
 impl Slot {
@@ -31,7 +35,7 @@ impl Slot {
     pub fn value(&self) -> Value {
         match self {
             Self::Data(v) => v.get(),
-            Self::Accessor { .. } | Self::LazyPrototype => Value::Undefined,
+            Self::Accessor { .. } | Self::LazyPrototype | Self::LazyBuiltin(_) => Value::Undefined,
         }
     }
 }

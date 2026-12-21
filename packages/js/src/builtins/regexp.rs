@@ -54,7 +54,7 @@ fn slot_function(slot: &Slot) -> Option<Gc> {
     match slot {
         Slot::Data(v) => v.get().as_object(),
         Slot::Accessor { get, .. } => *get,
-        Slot::LazyPrototype => None,
+        Slot::LazyPrototype | Slot::LazyBuiltin(_) => None,
     }
 }
 
@@ -159,10 +159,10 @@ pub(super) fn install(rt: &mut Runtime) {
     let r = make_ctor(rt, "RegExp", 2, regexp_ctor, rp);
     rt.intrinsics.regexp = r;
     getter(rt, r, symbols::SPECIES.into(), "[Symbol.species]", species);
-    rt.define_method(rp, "exec", 1, exec);
-    rt.define_method(rp, "test", 1, test);
-    rt.define_method(rp, "toString", 0, to_string);
-    rt.define_method(rp, "compile", 2, compile);
+    rt.define_method_eager(rp, "exec", 1, exec);
+    rt.define_method_eager(rp, "test", 1, test);
+    rt.define_method_eager(rp, "toString", 0, to_string);
+    rt.define_method_eager(rp, "compile", 2, compile);
     let flag_getters: &[(&str, crate::object::NativeFnPtr)] = &[
         ("dotAll", get_dot_all),
         ("flags", get_flags),

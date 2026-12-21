@@ -28,7 +28,7 @@ pub(super) fn install(rt: &mut Runtime) {
 
     let aitp = rt.new_object_with(Some(ip), ObjectKind::Ordinary);
     rt.intrinsics.array_iterator_prototype = aitp;
-    let next = rt.define_method(aitp, "next", 0, array_iterator_next);
+    let next = rt.define_method_eager(aitp, "next", 0, array_iterator_next);
     rt.intrinsics.array_iterator_next = next;
     let string_value = Value::string_in("Array Iterator", &mut rt.heap);
     rt.define_value(

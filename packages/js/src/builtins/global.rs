@@ -18,7 +18,7 @@ pub(super) fn install(rt: &mut Runtime) {
     }
     let k = rt.atoms.key_str("undefined");
     rt.define_value(g, k, Value::Undefined, 0);
-    let e = rt.define_method(g, "eval", 1, eval);
+    let e = rt.define_method_eager(g, "eval", 1, eval);
     rt.intrinsics.eval = e;
     rt.define_method(g, "isNaN", 1, is_nan);
     rt.define_method(g, "isFinite", 1, is_finite);

@@ -55,7 +55,8 @@ impl PropDesc {
     fn from_slot(slot: &Slot, attrs: Attrs) -> Self {
         match slot {
             Slot::Data(v) => Self::data(v.get(), attrs),
-            Slot::LazyPrototype => Self::data(Value::Undefined, attrs),
+            // Forced before descriptors are read (`Runtime::force_lazy_prototype`).
+            Slot::LazyPrototype | Slot::LazyBuiltin(_) => Self::data(Value::Undefined, attrs),
             Slot::Accessor { get, set } => Self {
                 value: None,
                 writable: None,
@@ -116,6 +117,33 @@ impl Runtime {
 
     /// Defines a builtin method (writable, configurable, non-enumerable).
     pub(crate) fn define_method(
+        &mut self,
+        g: Gc,
+        name: &'static str,
+        length: u32,
+        f: crate::object::NativeFnPtr,
+    ) {
+        if g == self.intrinsics.global {
+            self.define_method_eager(g, name, length, f);
+            return;
+        }
+        // The function object is made on first observable access (see `materialize_slot`).
+        let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
+        self.lazy_builtins
+            .push(crate::runtime::LazyBuiltin { f, name, length });
+        let key = self.atoms.intern_str(name);
+        let shapes = &mut self.shapes;
+        self.heap.obj_mut(g).put_named(
+            shapes,
+            key,
+            Slot::LazyBuiltin(index),
+            WRITABLE | CONFIGURABLE,
+        );
+    }
+
+    /// Defines a builtin method, creating its function object now (for methods the realm
+    /// refers to directly).
+    pub(crate) fn define_method_eager(
         &mut self,
         g: Gc,
         name: &str,
@@ -454,8 +482,12 @@ impl Runtime {
             ObjectKind::Namespace(_) => return self.namespace_get_own(g, key),
             _ => {}
         }
-        o.get_own(&self.shapes, key)
-            .map(|p| PropDesc::from_slot(&p.slot, p.attrs))
+        let p = o.get_own(&self.shapes, key)?;
+        if matches!(p.slot, Slot::LazyBuiltin(_)) {
+            let v = self.materialize_slot(g, key);
+            return Some(PropDesc::data(v, p.attrs));
+        }
+        Some(PropDesc::from_slot(&p.slot, p.attrs))
     }
 
     fn proxy_get_own_property(
@@ -921,7 +953,9 @@ impl Runtime {
                             self.call(&Value::Object(f), receiver, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
-                        Slot::LazyPrototype => Ok(self.materialize_prototype(cur)),
+                        Slot::LazyPrototype | Slot::LazyBuiltin(_) => {
+                            Ok(self.materialize_slot(cur, key))
+                        }
                     };
                 }
                 Some(None) => match o.proto {

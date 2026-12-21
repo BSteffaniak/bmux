@@ -416,3 +416,25 @@ fn json_fast_paths_keep_semantics() {
         "true",
     );
 }
+
+#[test]
+fn lazy_builtin_methods_behave_like_eager_ones() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let v = rt
+        .eval_script(
+            "var d = Object.getOwnPropertyDescriptor(String.prototype, 'padEnd'); \
+             var r = [d.value === String.prototype.padEnd, d.writable, d.enumerable, d.configurable, \
+                      String.prototype.padEnd.name, String.prototype.padEnd.length, \
+                      Object.getOwnPropertyNames(Math).indexOf('hypot') >= 0, \
+                      delete Math.hypot, 'hypot' in Math, \
+                      (Array.prototype.flat = 5, Array.prototype.flat), \
+                      Object.isFrozen(Object.freeze(Object.create(null, {}))), \
+                      Object.keys(Array.prototype).length]; r.join();",
+            "lazy.js",
+        )
+        .unwrap();
+    assert_eq!(
+        rt.display_value(&v),
+        "true,true,false,true,padEnd,1,true,true,false,5,true,0"
+    );
+}

@@ -39,7 +39,7 @@ impl Runtime {
     pub(crate) fn run(&mut self, initial_throw: Option<Value>) -> JsResult<Value> {
         let entry = self.frames.len();
         let saved = self.in_native;
-        self.in_native = false;
+        self.set_in_native(false);
         let saved_pin_base = self.pin_base;
         self.pin_base = self.heap.pins.len();
         let mut pending = initial_throw;
@@ -64,7 +64,19 @@ impl Runtime {
                 }
             }
         };
-        self.in_native = saved;
+        self.set_in_native(saved);
+        // Cells this activation made are reachable from the heap or from its result now: keep
+        // only the result (or the thrown value) pinned for the caller.
+        if entry <= 1 && self.native_depth == 0 {
+            // A top-level activation ended: what it made is reachable from the heap or from its
+            // result, so only the result (or the thrown value) stays pinned for the host.
+            self.heap.pins.truncate(self.pin_base);
+            if let Ok(v) | Err(Throw::Value(v)) = &result
+                && let Some(g) = v.as_cell()
+            {
+                self.heap.pins.push(g);
+            }
+        }
         self.pin_base = saved_pin_base;
         result
     }
@@ -1967,7 +1979,9 @@ impl Runtime {
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
-                        Slot::LazyPrototype => Ok(self.materialize_prototype(cur)),
+                        Slot::LazyPrototype | Slot::LazyBuiltin(_) => {
+                            Ok(self.materialize_slot(cur, name.into()))
+                        }
                     };
                 }
                 let Some(p) = o.proto else {
@@ -3144,7 +3158,32 @@ impl Runtime {
         Value::Object(p)
     }
 
-    /// Materializes a lazy `prototype` before its property is read as a descriptor.
+    /// Creates the value of a lazy slot (a function's `prototype`, a builtin method, `Intl`)
+    /// of `holder`'s own property `key`, stores it and returns it.
+    pub(crate) fn materialize_slot(&mut self, holder: Gc, key: PropertyKey) -> Value {
+        let PropertyKey::Atom(atom) = key else {
+            return Value::Undefined;
+        };
+        let slot = self
+            .heap
+            .obj(holder)
+            .get_named(&self.shapes, atom)
+            .map(|(_, p)| p.slot);
+        match slot {
+            Some(Slot::LazyBuiltin(index)) => {
+                let entry = self.lazy_builtins[index as usize];
+                let fun = self.native_fn(entry.name, entry.length, entry.f, false);
+                let o = self.heap.obj_mut(holder);
+                o.replace_named(&self.shapes, atom, Slot::Data(Val::object(fun)));
+                Value::Object(fun)
+            }
+            Some(Slot::LazyPrototype) => self.materialize_prototype(holder),
+            Some(Slot::Data(value)) => value.into_value(),
+            _ => Value::Undefined,
+        }
+    }
+
+    /// Materializes a lazy slot before its property is read as a descriptor.
     pub(crate) fn force_lazy_prototype(&mut self, g: Gc, key: PropertyKey) {
         if g == self.intrinsics.global
             && let PropertyKey::Atom(a) = key

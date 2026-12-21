@@ -32,8 +32,8 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(n, "isInteger", 1, is_integer);
     rt.define_method(n, "isNaN", 1, is_nan);
     rt.define_method(n, "isSafeInteger", 1, is_safe_integer);
-    let pf = rt.define_method(n, "parseFloat", 1, parse_float);
-    let pi = rt.define_method(n, "parseInt", 2, parse_int);
+    let pf = rt.define_method_eager(n, "parseFloat", 1, parse_float);
+    let pi = rt.define_method_eager(n, "parseInt", 2, parse_int);
     let g = rt.intrinsics.global;
     let k = rt.atoms.key_str("parseFloat");
     rt.define_value(g, k, Value::Object(pf), WRITABLE | CONFIGURABLE);

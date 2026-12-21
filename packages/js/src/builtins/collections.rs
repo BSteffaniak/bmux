@@ -20,7 +20,7 @@ pub(super) fn install(rt: &mut Runtime) {
     getter(rt, m, symbols::SPECIES.into(), "[Symbol.species]", species);
     rt.define_method(mp, "clear", 0, map_clear);
     rt.define_method(mp, "delete", 1, map_delete);
-    let entries = rt.define_method(mp, "entries", 0, map_entries);
+    let entries = rt.define_method_eager(mp, "entries", 0, map_entries);
     rt.define_method(mp, "forEach", 1, map_for_each);
     rt.define_method(mp, "get", 1, map_get);
     rt.define_method(mp, "has", 1, map_has);
@@ -64,7 +64,7 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(sp, "forEach", 1, set_for_each);
     rt.define_method(sp, "has", 1, set_has);
     getter(rt, sp, names::SIZE.into(), "size", set_size);
-    let values = rt.define_method(sp, "values", 0, set_values);
+    let values = rt.define_method_eager(sp, "values", 0, set_values);
     rt.define_value(
         sp,
         names::KEYS.into(),

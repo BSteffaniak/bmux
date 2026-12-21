@@ -52,11 +52,15 @@ pub struct Heap {
     /// The one-unit ASCII strings, made on first use and always live (raw handles, 0 for
     /// not made yet).
     chars: Vec<u32>,
-    /// Every string and `BigInt` allocated since the current interpreter activation's last
-    /// safe point, rooted: Rust code may hold them in locals while it runs more script. The
+    /// Every cell allocated since the current interpreter activation's last safe point,
+    /// rooted: Rust code may hold new objects, strings and `BigInt`s in locals while it runs
+    /// more script (a getter, a `then` lookup, a callback). The
     /// interpreter truncates the list to its activation's base at each safe point (where every
     /// live value is in a register), and a top-level host call clears it.
     pub(crate) pins: Vec<Gc>,
+    /// Whether new objects and environments are pinned too (not while native code runs, which
+    /// roots its objects in the runtime's scratch list).
+    pub(crate) pin_objects: bool,
     /// Estimated live bytes after the last collection plus allocations since.
     pub bytes: usize,
     /// Allocations since the last collection (bytes).
@@ -156,6 +160,7 @@ impl Heap {
             empty,
             chars: Vec::new(),
             pins: Vec::new(),
+            pin_objects: false,
             worklist: Vec::new(),
             finalized: Vec::new(),
             gc_interval: None,
@@ -166,7 +171,7 @@ impl Heap {
         }
     }
 
-    /// Roots a new string or `BigInt` until the next safe point (see `pins`).
+    /// Roots a new cell until the next safe point (see `pins`).
     #[inline]
     pub(crate) fn pin(&mut self, g: Gc) {
         self.pins.push(g);
@@ -183,7 +188,11 @@ impl Heap {
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
-        self.space.alloc_object(o)
+        let g = self.space.alloc_object(o);
+        if self.pin_objects {
+            self.pin(g);
+        }
+        g
     }
 
     /// Flags `p` as used as a prototype.
@@ -211,7 +220,11 @@ impl Heap {
     /// Allocates an environment.
     pub fn alloc_env(&mut self, e: Env) -> Gc {
         self.account(ENV_BASE + e.slots.len() * 16);
-        self.space.alloc_env(e)
+        let g = self.space.alloc_env(e);
+        if self.pin_objects {
+            self.pin(g);
+        }
+        g
     }
 
     /// Accounts for growth of an existing cell (for example a large array).
@@ -332,7 +345,7 @@ impl Heap {
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
         match s {
             Slot::Data(v) => refs.extend(v.as_cell()),
-            Slot::LazyPrototype => {}
+            Slot::LazyPrototype | Slot::LazyBuiltin(_) => {}
             Slot::Accessor { get, set } => {
                 refs.extend(get.iter().copied());
                 refs.extend(set.iter().copied());
@@ -672,8 +685,12 @@ impl Heap {
         }
         self.clear_weak();
         let (freed, live_bytes) = self.space.sweep(|cell| match cell {
-            CellMut::Object(o) => {
-                o.trim();
+            CellMut::Object(o, old) => {
+                // Spare capacity is released from objects that survived before: a young
+                // survivor is often still growing, or about to die.
+                if old {
+                    o.trim();
+                }
                 object_size(o)
             }
             CellMut::Env(e) => ENV_BASE + e.slots.len() * 16,

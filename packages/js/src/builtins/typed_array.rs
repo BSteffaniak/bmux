@@ -374,7 +374,7 @@ pub fn install(rt: &mut Runtime) {
     for (n, l, f) in methods {
         rt.define_method(tap, n, *l, *f);
     }
-    let values = rt.define_method(tap, "values", 0, |rt, t, _, _| {
+    let values = rt.define_method_eager(tap, "values", 0, |rt, t, _, _| {
         iter(rt, t, IterKind::Values)
     });
     rt.define_value(

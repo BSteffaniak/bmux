@@ -72,7 +72,7 @@ pub(super) fn install(rt: &mut Runtime) {
     for (n, l, f) in methods {
         rt.define_method(ap, n, *l, *f);
     }
-    let values = rt.define_method(ap, "values", 0, values);
+    let values = rt.define_method_eager(ap, "values", 0, values);
     rt.intrinsics.array_values = values;
     rt.define_value(
         ap,

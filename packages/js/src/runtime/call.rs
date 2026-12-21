@@ -99,7 +99,7 @@ impl Runtime {
         }
         let mark = self.scratch.len();
         let saved = self.in_native;
-        self.in_native = true;
+        self.set_in_native(true);
         self.native_depth += 1;
         self.scratch.push(Value::Object(callee));
         // Arguments may come from Rust locals rather than registers: root them for the call.
@@ -117,7 +117,7 @@ impl Runtime {
         };
         self.current_native = saved_native;
         self.native_depth -= 1;
-        self.in_native = saved;
+        self.set_in_native(saved);
         self.scratch.truncate(mark);
         if saved && let Ok(v) = &r {
             // Keep the result alive for an enclosing native caller.

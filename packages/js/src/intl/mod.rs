@@ -87,9 +87,9 @@ pub(crate) fn install(rt: &mut Runtime) {
 /// Creates the `Intl` object, stores it in the global's lazy slot and returns it.
 pub(crate) fn materialize(rt: &mut Runtime) -> Value {
     let was_native = rt.in_native;
-    rt.in_native = true;
+    rt.set_in_native(true);
     let intl = create(rt);
-    rt.in_native = was_native;
+    rt.set_in_native(was_native);
     let k = rt.atoms.intern_str("Intl");
     let g = rt.intrinsics.global;
     let o = rt.heap.obj_mut(g);

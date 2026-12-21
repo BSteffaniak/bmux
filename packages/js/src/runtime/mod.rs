@@ -60,6 +60,14 @@ impl Default for RuntimeOptions {
     }
 }
 
+/// A builtin method created on first access (see `Slot::LazyBuiltin`).
+#[derive(Clone, Copy)]
+pub(crate) struct LazyBuiltin {
+    pub(crate) f: crate::object::NativeFnPtr,
+    pub(crate) name: &'static str,
+    pub(crate) length: u32,
+}
+
 /// Runtime ids (0 is never used).
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -302,6 +310,8 @@ pub struct Runtime {
     pub(crate) pin_base: usize,
     /// This runtime's process-unique id (keys `ConstStr`'s atom cache).
     pub(crate) id: u64,
+    /// Builtin methods not created yet (`Slot::LazyBuiltin` indexes).
+    pub(crate) lazy_builtins: Vec<LazyBuiltin>,
     /// The interned `typeof` results (see `ops::TYPEOF_NAMES`).
     pub(crate) typeof_atoms: [Atom; 8],
     pub(crate) native_depth: u32,
@@ -382,6 +392,7 @@ impl Runtime {
             in_native: true,
             pin_base: 0,
             typeof_atoms,
+            lazy_builtins: Vec::with_capacity(512),
             id: NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             native_depth: 0,
             steps_left: options.max_steps.unwrap_or(u64::MAX),
@@ -964,6 +975,14 @@ impl Runtime {
                 _ => "<value>".into(),
             },
         }
+    }
+
+    /// Records whether native code is running: its new objects are rooted in the scratch list
+    /// then, so the heap pins only strings and `BigInt`s; otherwise it pins every new cell.
+    #[inline]
+    pub(crate) const fn set_in_native(&mut self, in_native: bool) {
+        self.in_native = in_native;
+        self.heap.pin_objects = !in_native;
     }
 
     /// A string value holding Rust text (rooted until the next top-level entry point, like

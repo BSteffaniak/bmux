@@ -115,13 +115,16 @@ pub enum StrCell<'a> {
 }
 
 const MARK: u32 = 1;
+/// The cell survived a collection before (set by the sweep).
+const SURVIVED: u32 = 2;
 
 /// A cell header.
 #[repr(C)]
 struct Header {
     /// [`KIND_FREE`] or one of the payload kinds.
     kind: u32,
-    /// Bit 0: marked (live cells); the next free cell's raw handle (free cells, 0 ends).
+    /// Bit 0: marked, bit 1: survived a collection (live cells); the next free cell's raw
+    /// handle (free cells, 0 ends).
     flags: u32,
 }
 
@@ -190,8 +193,8 @@ struct Region {
 
 /// Which payload a live cell holds (for the sweep's survivor callback).
 pub enum CellMut<'a> {
-    /// An object.
-    Object(&'a mut Object),
+    /// An object, and whether it had survived a collection before this one.
+    Object(&'a mut Object, bool),
     /// An environment.
     Env(&'a mut Env),
     /// Any other cell (strings, `BigInt`s), by its size in bytes.
@@ -757,13 +760,14 @@ impl Space {
                 // no reference into the space is alive (`&mut self`).
                 let h = unsafe { header.as_mut() };
                 if h.kind != KIND_FREE && h.flags & MARK != 0 {
-                    h.flags &= !MARK;
+                    let old = h.flags & SURVIVED != 0;
+                    h.flags = (h.flags & !MARK) | SURVIVED;
                     live += 1;
                     // SAFETY: a live cell of this kind holds an initialized payload; the
                     // reference ends before the next cell is visited.
                     let payload = unsafe { header.cast::<u8>().add(HEADER) };
                     kept += survivor(match h.kind {
-                        KIND_OBJECT => CellMut::Object(unsafe { payload.cast().as_mut() }),
+                        KIND_OBJECT => CellMut::Object(unsafe { payload.cast().as_mut() }, old),
                         KIND_ENV => CellMut::Env(unsafe { payload.cast().as_mut() }),
                         _ => CellMut::Other(region.cell_bytes as usize),
                     });
@@ -955,7 +959,7 @@ mod tests {
             survivors += 1;
             match cell {
                 CellMut::Env(e) => e.slots.len(),
-                CellMut::Object(_) | CellMut::Other(_) => 0,
+                CellMut::Object(..) | CellMut::Other(_) => 0,
             }
         });
         assert_eq!((freed, kept, survivors), (10, 1, 1));

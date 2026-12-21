@@ -30,8 +30,19 @@ struct Defaults {
 
 /// Points an existing built-in method at a new implementation (no new function object, so
 /// documents pay nothing at startup).
-fn replace(rt: &mut Runtime, obj: Gc, name: &str, f: crate::object::NativeFnPtr) {
+fn replace(rt: &mut Runtime, obj: Gc, name: &'static str, f: crate::object::NativeFnPtr) {
     let key = rt.atoms.key_str(name);
+    if let Some((_, p)) = rt.heap.obj(obj).get_named(
+        &rt.shapes,
+        match key {
+            crate::value::PropertyKey::Atom(a) => a,
+            crate::value::PropertyKey::Index(_) => return,
+        },
+    ) && let crate::object::Slot::LazyBuiltin(i) = p.slot
+    {
+        rt.lazy_builtins[i as usize].f = f;
+        return;
+    }
     if let Some((_, p)) = rt.heap.obj(obj).get_named(
         &rt.shapes,
         match key {
