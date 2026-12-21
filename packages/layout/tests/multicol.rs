@@ -81,3 +81,40 @@ fn inline_content_flows_into_columns() {
     );
     assert_xywh(doc.xywh(0), (0.0, 0.0, 70.0, 20.0));
 }
+
+#[test]
+fn a_block_taller_than_a_column_breaks_between_its_lines() {
+    // Four 10px lines in one block, balanced over two 30px columns: the block is sliced,
+    // two lines in each column.
+    let doc = layout(
+        r#"<div style="column-count:2;column-gap:10px;width:70px;font-size:10px;line-height:10px"><div>aa bb cc dd</div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(0), (0.0, 0.0, 70.0, 20.0));
+    let rects: Vec<_> = doc
+        .rects(1)
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    assert_xywh(rects[0], (0.0, 0.0, 30.0, 20.0));
+    assert_xywh(rects[1], (40.0, 0.0, 30.0, 20.0));
+}
+
+#[test]
+fn a_sliced_box_keeps_its_decorations_on_the_uncut_edges() {
+    // A 5px top padding stays on the first piece; the second piece starts at its column's
+    // top with no padding.
+    let doc = layout(
+        r#"<div style="column-count:2;column-gap:10px;width:70px;font-size:10px;line-height:10px"><div style="padding-top:5px">aa bb cc dd</div></div>"#,
+        400.0,
+    );
+    let rects: Vec<_> = doc
+        .rects(1)
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    assert_xywh(rects[0], (0.0, 0.0, 30.0, 25.0));
+    assert_xywh(rects[1], (40.0, 0.0, 30.0, 20.0));
+}

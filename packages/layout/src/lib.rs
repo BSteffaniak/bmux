@@ -24,6 +24,7 @@
 pub mod boxtree;
 mod engine;
 pub mod fragment;
+pub mod fragmentation;
 pub mod geom;
 pub mod index;
 pub mod input;
@@ -446,11 +447,57 @@ impl LayoutTree {
         tree.update(&document, &self.boxes, viewport, scroll, &restyled);
     }
 
+    /// Lays the document out for paged media (printing, page previews): on pages of `page`
+    /// size (CSS px, definite), the page being the initial containing block, the content is
+    /// fragmented across pages along its block axis (`fragmentation`: breaks between lines
+    /// and block-level boxes, boxes sliced across pages, monolithic content overflowing its
+    /// page). Returns one fragment per page, each the page's box (at the page size, physical)
+    /// with the document's piece on it.
+    pub fn paginate(&mut self, page: Size, measurer: &dyn TextMeasurer) -> Vec<Arc<Fragment>> {
+        let viewport = Size::new(
+            AvailableSpace::Definite(page.width),
+            AvailableSpace::Definite(page.height),
+        );
+        let document = self.layout_logical(viewport, measurer);
+        let mode = self.boxes.writing_mode();
+        let logical_page = if mode.is_vertical() {
+            Size::new(page.height, page.width)
+        } else {
+            page
+        };
+        let items = vec![(Point::ZERO, document)];
+        let points = fragmentation::break_points(&items);
+        let end = fragmentation::content_end(&items);
+        fragmentation::plan(&points, 0.0, end, |_| logical_page.height)
+            .into_iter()
+            .map(|slice| {
+                let mut sheet = Fragment::new(FragmentKind::Box, logical_page);
+                sheet.children = fragmentation::cut(&items, slice)
+                    .into_iter()
+                    .map(|(offset, fragment)| Child { offset, fragment })
+                    .collect();
+                sheet.compute_overflow();
+                Arc::new(writing::physical_fragment(&sheet, mode))
+            })
+            .collect()
+    }
+
     fn layout_document(
         &mut self,
         viewport: Viewport,
         measurer: &dyn TextMeasurer,
     ) -> Arc<Fragment> {
+        let document = self.layout_logical(viewport, measurer);
+        let mode = self.boxes.writing_mode();
+        if mode.is_vertical() {
+            Arc::new(writing::physical_fragment(&document, mode))
+        } else {
+            document
+        }
+    }
+
+    /// Lays the document out in its root's logical frame.
+    fn layout_logical(&mut self, viewport: Viewport, measurer: &dyn TextMeasurer) -> Arc<Fragment> {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
         }
@@ -460,7 +507,7 @@ impl LayoutTree {
         } else {
             viewport
         };
-        let document = {
+        {
             let mut engine = Engine {
                 tree: &self.boxes,
                 cache: &mut self.cache,
@@ -471,11 +518,6 @@ impl LayoutTree {
                 viewport,
             };
             layout_document(&mut engine, logical_viewport)
-        };
-        if mode.is_vertical() {
-            Arc::new(writing::physical_fragment(&document, mode))
-        } else {
-            document
         }
     }
 }

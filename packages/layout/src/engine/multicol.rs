@@ -2,11 +2,10 @@
 //! balanced and sequential column filling (§7), `column-span: all` spanners (§6) and column
 //! rule geometry (§4).
 //!
-//! Content is laid out once in a column-wide formatting context; its top-level units (line
-//! boxes and block-level boxes) are then distributed over the columns. Units are not
-//! fragmented: one taller than a column overflows it.
-
-use std::sync::Arc;
+//! Content is laid out once in a column-wide formatting context, then fragmented over the
+//! columns (`crate::fragmentation`): columns break between line boxes and block-level boxes
+//! at any depth, slicing the boxes that straddle a break; monolithic content taller than a
+//! column overflows it.
 
 use bmux_css::properties::keywords::{ColumnFill, ColumnSpan};
 use bmux_css::properties::values::Gap;
@@ -14,11 +13,9 @@ use bmux_css::properties::values::Gap;
 use super::block::{Bfc, FlowCb, FlowOut, layout_flow_child};
 use super::{Engine, inline};
 use crate::boxtree::BoxId;
-use crate::fragment::Fragment;
+use crate::fragmentation;
 use crate::geom::{Point, Rect};
 use crate::style::{StyleExt, resolve_lp};
-
-const EPSILON: f32 = 0.01;
 
 /// The content of a multi-column container, positioned in its content box.
 pub struct MulticolOut {
@@ -58,53 +55,19 @@ enum Segment {
     Spanner(BoxId),
 }
 
-/// A top-level unit of column content.
-struct Unit {
-    origin: Point,
-    fragment: Arc<Fragment>,
-}
-
-impl Unit {
-    const fn top(&self) -> f32 {
-        self.origin.y
-    }
-
-    fn bottom(&self) -> f32 {
-        self.origin.y + self.fragment.size.height + self.fragment.margin.bottom.max(0.0)
-    }
-}
-
-/// Greedily packs units into columns of height `limit`; returns the column index per unit
-/// and each column's content start.
-fn pack(units: &[Unit], limit: f32) -> (Vec<usize>, Vec<f32>) {
-    let mut columns = Vec::new();
-    let mut starts: Vec<f32> = Vec::new();
-    for unit in units {
-        match starts.last() {
-            Some(&start) if unit.bottom() - start <= limit + EPSILON => {}
-            Some(_) | None => starts.push(unit.top()),
-        }
-        columns.push(starts.len() - 1);
-    }
-    (columns, starts)
-}
-
-/// The shortest column height that fits the units into `n` columns (column balancing).
-fn balanced_height(units: &[Unit], n: usize, total: f32) -> f32 {
-    let tallest = units
-        .iter()
-        .map(|u| u.bottom() - u.top())
-        .fold(0.0, f32::max);
+/// The shortest column height that fits the content into `n` columns (column balancing).
+fn balanced_height(points: &[f32], end: f32, n: usize) -> f32 {
+    let fits = |height: f32| fragmentation::plan(points, 0.0, end, |_| height).len() <= n;
     #[allow(clippy::cast_precision_loss)]
     // Column counts are small.
-    let mut lo = (total / n as f32).max(tallest);
-    let mut hi = total.max(lo);
-    if pack(units, lo).1.len() <= n {
+    let mut lo = end / n as f32;
+    let mut hi = end.max(lo);
+    if fits(lo) {
         return lo;
     }
     for _ in 0..40 {
         let mid = f32::midpoint(lo, hi);
-        if pack(units, mid).1.len() <= n {
+        if fits(mid) {
             hi = mid;
         } else {
             lo = mid;
@@ -205,24 +168,23 @@ pub fn layout_multicol(
                     }
                 }
                 let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
-                let units: Vec<Unit> = part
-                    .children
-                    .drain(..)
-                    .map(|(origin, fragment)| Unit { origin, fragment })
-                    .collect();
+                let items = std::mem::take(&mut part.children);
+                let end = total.max(fragmentation::content_end(&items));
+                let points = fragmentation::break_points(&items);
                 let limit = match (style.reset.column_fill, fill_height) {
                     (ColumnFill::Auto, Some(h)) if single_segment => h,
                     _ if n <= 1 => f32::INFINITY,
-                    _ => balanced_height(&units, n, total),
+                    _ => balanced_height(&points, end, n),
                 };
-                let (columns, starts) = pack(&units, limit);
-                let mut height: f32 = 0.0;
-                for (unit, &column) in units.iter().zip(&columns) {
-                    height = height.max(unit.bottom() - starts[column]);
-                }
-                if units.is_empty() {
-                    height = total;
-                }
+                let slices = fragmentation::plan(&points, 0.0, end, |_| limit);
+                let height = if items.is_empty() {
+                    total
+                } else {
+                    slices
+                        .iter()
+                        .map(fragmentation::Slice::height)
+                        .fold(0.0, f32::max)
+                };
                 let stride = w + gap;
                 #[allow(clippy::cast_precision_loss)]
                 // Column counts are small.
@@ -233,13 +195,13 @@ pub fn layout_multicol(
                         c as f32 * stride
                     }
                 };
-                for (unit, &column) in units.into_iter().zip(&columns) {
-                    let dx = column_x(column);
-                    let dy = top - starts[column];
-                    out.children.push((
-                        Point::new(unit.origin.x + dx, unit.origin.y + dy),
-                        unit.fragment,
-                    ));
+                for (column, slice) in slices.iter().enumerate() {
+                    let offset = Point::new(column_x(column), top);
+                    out.children.extend(
+                        fragmentation::cut(&items, *slice)
+                            .into_iter()
+                            .map(|(origin, fragment)| (origin + offset, fragment)),
+                    );
                 }
                 // Baselines and static positions stay in the first column.
                 if out.first_baseline.is_none() {
@@ -253,7 +215,7 @@ pub fn layout_multicol(
                         .into_iter()
                         .map(|h| h.translated(Point::new(0.0, top))),
                 );
-                let used = starts.len().max(1);
+                let used = slices.len().max(1);
                 if rule_width > 0.0 && used > 1 {
                     for c in 0..used - 1 {
                         let left_edge = if rtl {

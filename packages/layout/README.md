@@ -36,7 +36,9 @@ is written for this engine (no Taffy dependency).
      and contain them; aspect-ratio; CSS Box Alignment 3 `justify-self` / `justify-items` and
      `align-content` on block containers, legacy `-webkit-` text-align for blocks.
    - **Multi-column** (CSS Multi-column 1): column count / width, balanced or sequential
-     filling, `column-span: all`, column rule geometry (`Fragment::column_rules`).
+     filling, `column-span: all`, column rule geometry (`Fragment::column_rules`). Column
+     content is fragmented (see below): boxes taller than a column break between their
+     lines and children.
    - **Inline**: white-space processing (collapse / preserve / pre-line / break-spaces, tabs),
      greedy line breaking on `TextMeasurer` segments with hanging spaces and emergency breaks
      (`overflow-wrap`), floats inside lines, atomic inlines with baselines, `vertical-align`
@@ -88,7 +90,18 @@ is written for this engine (no Taffy dependency).
    `hit_test` reads each layer's `index::RowIndex` of fragments (fixed bands of layer px),
    applying the layers' offsets at query time, so a hit test costs what lies under the
    point.
-5. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
+5. **Fragmentation** (`fragmentation`, CSS Fragmentation 3), shared by multi-column layout
+   and pagination: content laid out once at the fragmentainers' inline size is cut along
+   the block axis. `break_points` gives the class A break opportunities (the block-start
+   edge of every in-flow sibling, at any depth inside boxes that may break; scroll
+   containers, line boxes and leaves are monolithic), `plan` ends each fragmentainer at the
+   last one that fits (monolithic content that does not fit overflows whole), and `cut`
+   gives a fragmentainer's content: fragments inside it whole, boxes straddling its edges
+   sliced (`box-decoration-break: slice`, border and padding dropped on the cut edges).
+   `LayoutTree::paginate(page, measurer)` lays a document out for paged media (print): the
+   page is the initial containing block, and each page comes back as a fragment holding the
+   document's piece, mapped to physical coordinates for vertical documents.
+6. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 
 `LayoutTree` owns the box tree and caches: `update_style` classifies a change (paint only,
@@ -229,11 +242,13 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   direction; absolutely positioned descendants of an orthogonal flow whose containing block
   lies outside it keep unrotated static positions; table cells, inline boxes and replaced
   elements are never orthogonal roots.
-- Multi-column layout does not fragment boxes: line boxes and block-level children move to
-  columns whole (a box taller than a column overflows it); `column-span: all` applies to
-  direct children only.
+- Fragmentation cuts laid-out content rather than laying it out again per fragmentainer:
+  `break-before` / `-after` / `-inside`, orphans / widows, margin truncation at breaks and
+  sizes relative to the fragmentainer are not modelled; flex, grid and table content breaks
+  only between their children's block-start edges. `column-span: all` applies to direct
+  children only, and `@page` rules (margins, page sizes) are left to the host.
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),
-  containing blocks formed by positioned inline boxes, fragmentation.
+  containing blocks formed by positioned inline boxes.
 - Table captions share the table fragment's border box (painters should not draw the table
   border around captions); column / column-group fragments are not emitted.
 - The cache keys only independent formatting contexts; in-flow blocks inside a BFC are
