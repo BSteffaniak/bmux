@@ -93,7 +93,7 @@ impl Analysis {
         }
         let param_refs = std::mem::take(&mut c.names);
         c.stmts(&f.body);
-        let mut names: BTreeSet<Name> = c.names.into_iter().collect();
+        let mut names = c.names;
         let eval = c.eval;
         if eval {
             names.extend(param_refs);
@@ -130,6 +130,8 @@ impl Analysis {
                 names.remove(s);
             }
         }
+        // Ordered once, after the function's own names are gone.
+        let names: BTreeSet<Name> = names.into_iter().collect();
         let r = Rc::new(Refs { names, eval });
         self.all_refs.insert(Self::key(f), r.clone());
         r

@@ -10,7 +10,7 @@ default until the switch gate below passes.
 
 | Stage | Module | Notes |
 | --- | --- | --- |
-| Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. |
+| Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. Source text is scanned by bytes: punctuators by a byte switch, whitespace, comments, ASCII identifiers (a byte class table), plain decimal integers and ASCII string runs without per-character decoding, and identifier tokens carry names interned per source (a repeated name is a hash lookup, not an allocation). |
 | Parser | `parser`, `ast` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. |
 | Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
 | VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls and plain returns; everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
@@ -609,7 +609,13 @@ What remains, in order of expected effect:
   compiled code the largest single heap consumer on the pages (about 1.9 MB for react).
 - Strings: Latin-1 storage, and strings as heap cells rather than `Rc` (string-ops is among
   the worst workloads at about 3x).
-- Compile speed: the compile workloads are about 2.7x QuickJS.
+- Compile speed: by instructions (J0), the compile workloads are now 0.54x (react-dom), 0.58x
+  (vue) and 0.33x (mermaid) of QuickJS, from about 2.5x: byte-level scanning, interned
+  identifier names, one parse of a `new Function` body instead of two, hash-set name
+  collection in capture analysis and linear deduplication of function declarations. The same
+  work cut the page gates by 13 to 39% (instructions). What remains: preparsed (lazy) function
+  bodies still build and drop their syntax trees (about a fifth of a compile), and capture
+  analysis walks each lazily compiled function's body once more after parsing it.
 
 ## Performance smoke benchmark
 

@@ -86,6 +86,9 @@ const fn assign_op(p: Punct) -> Option<AssignOp> {
     })
 }
 
+/// `__proto__` as UTF-16.
+const PROTO: &[u16] = &[0x5F, 0x5F, 0x70, 0x72, 0x6F, 0x74, 0x6F, 0x5F, 0x5F];
+
 pub fn str16(s: &str) -> Str16 {
     s.encode_utf16().collect::<Vec<u16>>().into()
 }
@@ -1475,7 +1478,7 @@ impl Parser<'_> {
             self.defer_cover = true;
             let value = self.parse_assignment()?;
             if let PropKey::Name(n) = &key
-                && **n == *str16("__proto__")
+                && **n == *PROTO
             {
                 return Ok(Prop::Proto(value));
             }

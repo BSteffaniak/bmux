@@ -220,15 +220,14 @@ const IDENT_PART: u8 = 2;
 /// first); non-ASCII bytes are zero (decoded and checked against Unicode on the slow path).
 static ASCII_IDENT: [u8; 256] = {
     let mut t = [0_u8; 256];
-    let mut b = 0;
-    while b < 128 {
-        let c = b as u8;
+    let mut c: u8 = 0;
+    while c < 128 {
         if c.is_ascii_alphabetic() || c == b'$' || c == b'_' {
-            t[b] = IDENT_START | IDENT_PART;
+            t[c as usize] = IDENT_START | IDENT_PART;
         } else if c.is_ascii_digit() {
-            t[b] = IDENT_PART;
+            t[c as usize] = IDENT_PART;
         }
-        b += 1;
+        c += 1;
     }
     t
 };
@@ -732,9 +731,10 @@ impl<'a> Lexer<'a> {
         Ok(())
     }
 
-    fn scan_number(&mut self) -> Result<TokenKind, SyntaxError> {
-        // Fast path: a plain decimal integer of up to fifteen digits (exact in a double) that
-        // nothing (fraction, exponent, separator, `n`, identifier) continues.
+    /// A plain decimal integer of up to fifteen digits (exact in a double) that nothing
+    /// (fraction, exponent, separator, `n`, identifier) continues, scanned without building
+    /// text; `None` leaves the position for the general scanner.
+    fn scan_plain_integer(&mut self) -> Option<TokenKind> {
         let bytes = self.src.as_bytes();
         let mut end = self.pos;
         let mut value: u64 = 0;
@@ -753,10 +753,17 @@ impl<'a> Lexer<'a> {
         if (1..=15).contains(&digits) && !leading_zero && !continues {
             self.pos = end;
             #[allow(clippy::cast_precision_loss)] // At most fifteen digits: exact.
-            return Ok(TokenKind::Number {
+            return Some(TokenKind::Number {
                 value: value as f64,
                 legacy_octal: false,
             });
+        }
+        None
+    }
+
+    fn scan_number(&mut self) -> Result<TokenKind, SyntaxError> {
+        if let Some(token) = self.scan_plain_integer() {
+            return Ok(token);
         }
         let start = self.pos;
         if self.peek() == Some('0') {
@@ -880,6 +887,20 @@ impl<'a> Lexer<'a> {
         let mut value = Vec::new();
         let mut octal_escape = None;
         loop {
+            // Runs of plain ASCII copy straight across.
+            let bytes = self.src.as_bytes();
+            let run = bytes[self.pos..]
+                .iter()
+                .position(|&b| {
+                    b == quote as u8 || b == b'\\' || b == b'\n' || b == b'\r' || b >= 0x80
+                })
+                .unwrap_or(bytes.len() - self.pos);
+            value.extend(
+                bytes[self.pos..self.pos + run]
+                    .iter()
+                    .map(|&b| u16::from(b)),
+            );
+            self.pos += run;
             let Some(c) = self.peek() else {
                 return Err(SyntaxError::new("unterminated string", offset(start)));
             };
