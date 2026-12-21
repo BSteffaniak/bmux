@@ -274,10 +274,6 @@ fn callbacks_from_the_event_loop_are_isolated() {
 }
 
 #[test]
-#[cfg_attr(
-    feature = "bmux_js",
-    ignore = "bmux_js has no promise rejection tracker yet"
-)]
 fn unhandled_rejections_fire_unhandledrejection_and_reach_the_console() {
     for engine in engines() {
         let document = load(

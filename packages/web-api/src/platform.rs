@@ -112,12 +112,28 @@ fn stack_text<'js, R: JsRuntime<'js>>(rt: &R, value: &R::Value, text: String) ->
         && rt.kind(&stack) == ValueKind::String
         && let Ok(stack) = rt.to_string(&stack)
     {
-        let lines: Vec<&str> = stack.lines().take(8).collect();
+        let lines = stack_frames(&stack, &text);
         if !lines.is_empty() {
             return format!("{text}\n{}", lines.join("\n"));
         }
     }
     text
+}
+
+/// The top frame lines of `stack`. V8-style stacks (`bmux_js`) start with the error's header
+/// (`head`), which the caller prints already; stacks from the `quickjs` engine start with the frames.
+fn stack_frames<'a>(stack: &'a str, head: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = stack.lines().collect();
+    if let Some(first) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("at "))
+    {
+        return lines[first..].iter().take(8).copied().collect();
+    }
+    if stack.starts_with(head) {
+        return Vec::new();
+    }
+    lines.into_iter().take(8).collect()
 }
 
 fn is_bound(text: &str) -> bool {
@@ -145,7 +161,7 @@ pub fn exception_text<'js, R: JsRuntime<'js>>(rt: &R, error: JsError) -> String 
         } else {
             format!("{name}: {message}")
         };
-        let stack: Vec<&str> = stack.lines().take(8).collect();
+        let stack = stack_frames(&stack, &head);
         return if stack.is_empty() {
             head
         } else {

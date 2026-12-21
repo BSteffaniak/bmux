@@ -17,7 +17,7 @@ use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
 use crate::runtime::{
     Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
-    PromiseCapability, PromiseState, Property, ValueKind,
+    PromiseCapability, PromiseState, Property, Rejection, ValueKind,
 };
 
 /// Approximate native stack one nested call level needs, used to derive the call depth limit.
@@ -104,6 +104,9 @@ impl JsEngine for BmuxJsEngine {
             let source = loader.load(&url)?;
             Ok((url, source))
         }));
+        // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
+        // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
+        runtime.set_rejection_tracking(true);
         runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
         runtime.set_script_code_cache(Some(Rc::new(ModuleCache)));
         let shared = Rc::new(Shared {
@@ -628,6 +631,18 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
             thrown.push(self.catch(error));
         }
         thrown
+    }
+
+    fn take_rejections(&self) -> Vec<Rejection<BmuxJsValue>> {
+        let tracked = self.with(Runtime::take_rejections);
+        tracked
+            .into_iter()
+            .map(|r| Rejection {
+                promise: self.wrap(r.promise),
+                reason: self.wrap(r.reason),
+                handled: r.handled,
+            })
+            .collect()
     }
 
     fn persist(&self, value: BmuxJsValue) -> BmuxJsPersistent {

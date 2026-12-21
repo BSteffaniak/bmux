@@ -66,12 +66,23 @@
     const m = /\(?((?:[a-z][a-z0-9+.-]*:)?[^\s()]+):(\d+):(\d+)\)?/i.exec(stack);
     return m ? { filename: m[1], lineno: Number(m[2]), colno: Number(m[3]) } : { filename: "", lineno: 0, colno: 0 };
   }
+  // `String(error)` and the top of its stack. V8-style stacks (bmux_js) repeat the header on
+  // their first lines and QuickJS's do not, so only the frame lines are appended.
+  function errorText(error) {
+    const head = String(error);
+    const stack = error && error.stack ? String(error.stack) : "";
+    if (!stack) return head;
+    const lines = stack.split("\n");
+    const first = lines.findIndex((l) => /^\s*at /.test(l));
+    if (first >= 0) return [head, ...lines.slice(first, first + 8)].join("\n");
+    return stack.startsWith(head) ? head : head + "\n" + lines.slice(0, 8).join("\n");
+  }
   function reportError(error) {
     let text;
     let message;
     try {
       message = error instanceof Error || (error && typeof error === "object" && "message" in error) ? String(error) : "Uncaught " + String(error);
-      text = error && error.stack ? String(error) + "\n" + String(error.stack).split("\n").slice(0, 8).join("\n") : String(error);
+      text = errorText(error);
     } catch (e) {
       message = text = "unprintable exception";
     }
@@ -4154,7 +4165,7 @@
     }
     return args.map((a) => {
       if (typeof a === "string") return a;
-      if (a instanceof Error) return String(a) + (a.stack ? "\n" + a.stack : "");
+      if (a instanceof Error) return errorText(a);
       if (a instanceof Node) return "<" + (a.nodeName || "node").toLowerCase() + ">";
       try { const s = JSON.stringify(a); return s === undefined ? String(a) : s; } catch (e) { return String(a); }
     }).join(" ");
@@ -4549,7 +4560,7 @@
       if (canceled) continue;
       let text;
       try {
-        text = reason && reason.stack ? String(reason) + "\n" + String(reason.stack).split("\n").slice(0, 8).join("\n") : String(reason);
+        text = errorText(reason);
       } catch (e) {
         text = "unprintable rejection";
       }

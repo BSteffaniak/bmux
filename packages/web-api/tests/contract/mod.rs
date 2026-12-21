@@ -39,6 +39,16 @@ macro_rules! contract_tests {
             contract::promises_and_microtasks_run_at_checkpoints_in_order::<$engine>();
         }
 
+        #[test]
+        fn promise_rejections_are_tracked() {
+            contract::promise_rejections_are_tracked::<$engine>();
+        }
+
+        #[test]
+        fn errors_carry_stacks() {
+            contract::errors_carry_stacks::<$engine>();
+        }
+
         // The persistent handle type is only nameable for a concrete engine.
         #[test]
         fn persistent_handles_outlive_their_scope() {
@@ -310,6 +320,52 @@ pub fn promises_and_microtasks_run_at_checkpoints_in_order<E: JsEngine>() {
         assert!(rt.promise_state(&rt.number(1.0)).is_none());
     });
     assert_eq!(eval_text(&engine, "order.join(',')"), "task,then:1");
+}
+
+pub fn promise_rejections_are_tracked<E: JsEngine>() {
+    let engine = engine::<E>();
+    engine.enter(|rt| {
+        rt.eval_script(
+            "globalThis.late = Promise.reject(new Error('late')); \
+             Promise.reject(new Error('caught')).catch(() => {});",
+            "t.js",
+        )
+        .unwrap();
+        assert!(rt.perform_microtask_checkpoint().is_empty());
+        let tracked = rt.take_rejections();
+        let text = |v| message_of(rt, v);
+        // The caught one may be reported as rejected and then handled, or not at all.
+        let unhandled: Vec<String> = tracked
+            .iter()
+            .filter(|r| !r.handled)
+            .map(|r| text(&r.reason))
+            .filter(|m| m != "caught")
+            .collect();
+        assert_eq!(unhandled, ["late"]);
+        assert!(rt.take_rejections().is_empty());
+        rt.eval_script("late.catch(() => {})", "t.js").unwrap();
+        rt.perform_microtask_checkpoint();
+        let tracked = rt.take_rejections();
+        assert_eq!(tracked.len(), 1);
+        assert!(tracked[0].handled);
+        assert_eq!(text(&tracked[0].reason), "late");
+    });
+}
+
+fn message_of<'js, R: JsRuntime<'js>>(rt: &R, value: &R::Value) -> String {
+    let message = rt.get(value, "message").unwrap();
+    rt.to_string(&message).unwrap()
+}
+
+pub fn errors_carry_stacks<E: JsEngine>() {
+    let engine = engine::<E>();
+    let stack = eval_text(
+        &engine,
+        "function thrower() { throw new Error('boom'); }\n\
+         let s; try { thrower(); } catch (e) { s = e.stack; } s",
+    );
+    assert!(stack.contains("at thrower (test.js:1:"), "{stack}");
+    assert!(stack.contains("test.js:2:"), "{stack}");
 }
 
 struct Modules {
