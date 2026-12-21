@@ -283,7 +283,7 @@ impl<'a> Compiler<'a> {
             ThisMode::Sloppy
         };
         let ics = (0..ctx.ics)
-            .map(|_| Cell::new(0))
+            .map(|_| Cell::new(crate::bytecode::IcEntry::default()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Rc::new(FunctionCode {
@@ -344,6 +344,7 @@ impl<'a> Compiler<'a> {
             | Instr::JmpUndefined { target: t, .. }
             | Instr::JmpNotUndefined { target: t, .. }
             | Instr::JmpStrictEq { target: t, .. }
+            | Instr::JmpCmp { target: t, .. }
             | Instr::IterNext { done: t, .. }
             | Instr::ForInNext { done: t, .. }
             | Instr::IterCall { missing: t, .. }

@@ -254,6 +254,62 @@ impl Runtime {
         Ok(())
     }
 
+    /// `push_closure_frame` with the arguments taken from the caller's registers
+    /// `start .. start + argc` of the value stack (no argument vector is allocated unless the
+    /// callee needs an `arguments` object).
+    pub(crate) fn push_closure_frame_from_stack(
+        &mut self,
+        callee: Gc,
+        this: Value,
+        start: usize,
+        argc: usize,
+        ret: Ret,
+    ) -> JsResult<()> {
+        let (code, env) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => (c.code.clone(), c.env),
+            _ => return self.type_error("not a bytecode function"),
+        };
+        if self.frames.len() >= self.max_call_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let this = self.bind_this(&code, this);
+        let base = self.stack.len();
+        let n = argc.min(code.param_regs as usize);
+        self.stack.reserve(code.num_regs as usize);
+        for i in 0..n {
+            let v = self.stack[start + i].clone();
+            self.stack.push(v);
+        }
+        self.stack
+            .resize(base + code.num_regs as usize, Value::Undefined);
+        let async_promise = if code.is_async && !code.is_generator {
+            Some(self.new_promise_object())
+        } else {
+            None
+        };
+        let saved_args = if code.needs_args {
+            self.stack[start..start + argc].to_vec()
+        } else {
+            Vec::new()
+        };
+        self.frames.push(Frame {
+            args: saved_args,
+            code,
+            pc: 0,
+            base,
+            env,
+            env_depth: 0,
+            this,
+            callee: Some(callee),
+            new_target: Value::Undefined,
+            ret,
+            coroutine: None,
+            async_promise,
+            construct: false,
+        });
+        Ok(())
+    }
+
     pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {
         match code.this_mode {
             ThisMode::Lexical => Value::Undefined,

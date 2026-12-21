@@ -127,7 +127,32 @@ impl Heap {
     /// Allocates an object.
     pub fn alloc(&mut self, o: Object) -> Gc {
         let size = object_size(&o);
+        if let Some(p) = o.proto {
+            self.mark_proto(p);
+        }
         self.alloc_cell(Cell::Object(o), size)
+    }
+
+    /// Flags `p` as used as a prototype.
+    fn mark_proto(&mut self, p: Gc) {
+        if let Some(Cell::Object(po)) = self.cells.get_mut(p.0 as usize) {
+            po.is_proto = true;
+        }
+    }
+
+    /// Sets an object's `[[Prototype]]`. Changing a prototype object's own prototype starts a
+    /// new prototype epoch in `shapes`.
+    pub fn set_proto(&mut self, g: Gc, proto: Option<Gc>, shapes: &crate::shape::Shapes) {
+        if let Some(p) = proto {
+            self.mark_proto(p);
+        }
+        let o = self.obj_mut(g);
+        if o.proto != proto {
+            if o.is_proto {
+                shapes.bump_epoch();
+            }
+            o.proto = proto;
+        }
     }
 
     /// Allocates an environment.

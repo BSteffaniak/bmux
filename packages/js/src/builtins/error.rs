@@ -38,7 +38,7 @@ pub(super) fn install(rt: &mut Runtime) {
     for (name, f) in kinds {
         let p = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
         let c = make_ctor(rt, name, 1, f, p);
-        rt.heap.obj_mut(c).proto = Some(e);
+        rt.heap.set_proto(c, Some(e), &rt.shapes);
         rt.define_value(
             p,
             names::NAME.into(),
@@ -63,7 +63,7 @@ pub(super) fn install(rt: &mut Runtime) {
     }
     let ap = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
     let a = make_ctor(rt, "AggregateError", 2, aggregate_error_ctor, ap);
-    rt.heap.obj_mut(a).proto = Some(e);
+    rt.heap.set_proto(a, Some(e), &rt.shapes);
     rt.define_value(
         ap,
         names::NAME.into(),

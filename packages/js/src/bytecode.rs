@@ -256,6 +256,15 @@ pub enum Instr {
         b: Reg,
         target: u32,
     },
+    /// Compares `a` and `b` with the relational or equality operator `op` and jumps when the
+    /// result's truthiness equals `jump_if`.
+    JmpCmp {
+        op: BinOp,
+        a: Reg,
+        b: Reg,
+        target: u32,
+        jump_if: bool,
+    },
 
     NewObject {
         dst: Reg,
@@ -568,6 +577,48 @@ pub enum Instr {
 }
 
 /// Constants referenced by instructions.
+/// What an inline cache entry caches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IcKind {
+    /// Nothing yet.
+    #[default]
+    Empty,
+    /// An own data property at `slot` of a shaped receiver.
+    Own,
+    /// A data property at `slot` of the prototype object `holder`.
+    Proto,
+    /// A getter at `slot` of `holder` (the receiver itself when `holder` is 0).
+    Getter,
+    /// Adding a property: the receiver moves to shape `holder` and the value goes to `slot`.
+    Transition,
+    /// A dictionary-mode slot of the global object (the key at `slot` is checked).
+    GlobalDict,
+    /// The property is on neither the receiver nor its prototypes.
+    Absent,
+}
+
+/// One inline cache entry.
+///
+/// Receiver checks are on `shape` (the receiver's shape + 1); entries that depend on the prototype chain also check the receiver's prototype (`proto`, a cell
+/// index + 1, 0 for none) and the runtime's prototype epoch (`epoch`), which changes whenever
+/// an object used as a prototype gains, loses or reconfigures a property or changes its own
+/// prototype.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IcEntry {
+    /// The kind.
+    pub kind: IcKind,
+    /// The receiver's shape + 1.
+    pub shape: u32,
+    /// The slot index.
+    pub slot: u32,
+    /// The holder cell index (prototype kinds) or the new shape (transitions).
+    pub holder: u32,
+    /// The receiver's prototype cell index + 1 (0 for none).
+    pub proto: u32,
+    /// The prototype epoch the entry was recorded in.
+    pub epoch: u32,
+}
+
 #[derive(Debug, Clone)]
 pub enum Const {
     /// A number.
@@ -693,8 +744,8 @@ pub struct FunctionCode {
     pub this_mode: ThisMode,
     /// Exception handlers (innermost first for nested ranges).
     pub handlers: Vec<Handler>,
-    /// Inline cache entries: packed (shape + 1) << 32 | slot, 0 when empty.
-    pub ics: Box<[Cell<u64>]>,
+    /// Inline cache entries, one per property or global access site.
+    pub ics: Box<[Cell<IcEntry>]>,
     /// Source text for `Function.prototype.toString`.
     pub source: Option<Rc<str>>,
     /// Byte range of this function in `source`.

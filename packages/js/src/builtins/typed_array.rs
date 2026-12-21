@@ -401,7 +401,7 @@ pub fn install(rt: &mut Runtime) {
     for (kind, f) in TaKind::ALL.into_iter().zip(ctors) {
         let p = rt.new_object_with(Some(tap), ObjectKind::Ordinary);
         let c = rt.native_fn(kind.name(), 3, f, true);
-        rt.heap.obj_mut(c).proto = Some(ta);
+        rt.heap.set_proto(c, Some(ta), &rt.shapes);
         rt.define_value(c, names::PROTOTYPE.into(), Value::Object(p), 0);
         rt.define_value(
             p,

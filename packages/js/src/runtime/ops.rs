@@ -311,7 +311,7 @@ impl Runtime {
             }
             p = self.heap.obj(pg).proto;
         }
-        self.heap.obj_mut(g).proto = proto;
+        self.heap.set_proto(g, proto, &self.shapes);
         Ok(true)
     }
 

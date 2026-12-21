@@ -145,7 +145,7 @@ pub(super) fn install(rt: &mut Runtime) {
 fn dynamic_ctor(rt: &mut Runtime, name: &str, f: crate::object::NativeFnPtr, proto: Gc) -> Gc {
     let c = rt.native_fn(name, 1, f, true);
     let fc = rt.intrinsics.function;
-    rt.heap.obj_mut(c).proto = Some(fc);
+    rt.heap.set_proto(c, Some(fc), &rt.shapes);
     rt.define_value(c, names::PROTOTYPE.into(), Value::Object(proto), 0);
     rt.define_value(
         proto,

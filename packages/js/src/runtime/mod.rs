@@ -165,6 +165,8 @@ pub struct Runtime {
     pub(crate) shapes: Shapes,
     pub(crate) intrinsics: Intrinsics,
     pub(crate) global_lex: BTreeMap<Atom, GlobalLex>,
+    /// Changes whenever a global lexical binding is added (global inline caches check it).
+    pub(crate) global_lex_version: u32,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) jobs: VecDeque<Job>,
@@ -212,6 +214,7 @@ impl Runtime {
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
             global_lex: BTreeMap::new(),
+            global_lex_version: 1,
             stack: Vec::with_capacity(1024),
             frames: Vec::new(),
             jobs: VecDeque::new(),

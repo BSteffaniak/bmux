@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::analysis::{CALLEE, HOME, NEW_TARGET};
 use super::pattern::BindMode;
-use super::{CResult, Compiler, Resolved};
+use super::{BindKind, CResult, Compiler, Resolved};
 use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprOrSpread, LogicalOp, MemberProp, Name, Pattern, Prop, PropKey,
     UnaryOp,
@@ -52,6 +52,74 @@ fn is_simple(e: &Expr) -> bool {
     )
 }
 
+/// Whether evaluating `e` may assign the binding `name` (conservative: unknown forms say
+/// yes). Closures never see register locals (captured bindings live in environments), so
+/// function bodies are not searched.
+pub(super) fn assigns(e: &Expr, name: &str) -> bool {
+    let any = |xs: &[Expr]| xs.iter().any(|x| assigns(x, name));
+    let args = |xs: &[ExprOrSpread]| xs.iter().any(|x| assigns(&x.expr, name));
+    let prop = |p: &MemberProp| match p {
+        MemberProp::Computed(k) => assigns(k, name),
+        MemberProp::Name(_) | MemberProp::Private(_) => false,
+    };
+    match e {
+        Expr::Ident(..)
+        | Expr::This(_)
+        | Expr::Null(_)
+        | Expr::Bool(..)
+        | Expr::Number(..)
+        | Expr::BigInt(..)
+        | Expr::String(..)
+        | Expr::RegExp { .. }
+        | Expr::Function(_)
+        | Expr::Arrow(_) => false,
+        Expr::Template { exprs, .. } => any(exprs),
+        Expr::Array(items, _) => items.iter().flatten().any(|x| assigns(&x.expr, name)),
+        Expr::Unary(_, x, _) | Expr::Paren(x, _) | Expr::Await(x, _) => assigns(x, name),
+        Expr::Update { target, .. } => match target.unparen() {
+            Expr::Ident(n, _) => &**n == name,
+            t => assigns(t, name),
+        },
+        Expr::Binary(_, a, b, _) | Expr::Logical(_, a, b, _) => {
+            assigns(a, name) || assigns(b, name)
+        }
+        Expr::Cond(t, c, a, _) => assigns(t, name) || assigns(c, name) || assigns(a, name),
+        Expr::Call {
+            callee, args: a, ..
+        }
+        | Expr::New {
+            callee, args: a, ..
+        } => assigns(callee, name) || args(a),
+        Expr::Member {
+            object, prop: p, ..
+        } => assigns(object, name) || prop(p),
+        Expr::Seq(xs, _) => any(xs),
+        _ => true,
+    }
+}
+
+/// Whether compiling `e` into a register writes that register only with its final
+/// instruction (so an exception part-way leaves the old value in place).
+pub(super) fn writes_dst_last(e: &Expr) -> bool {
+    match e.unparen() {
+        Expr::Number(..)
+        | Expr::String(..)
+        | Expr::Bool(..)
+        | Expr::Null(_)
+        | Expr::Ident(..)
+        | Expr::This(_)
+        | Expr::Binary(..)
+        | Expr::Function(_)
+        | Expr::Arrow(_)
+        | Expr::New { .. } => true,
+        Expr::Call {
+            optional, callee, ..
+        } => !optional && !matches!(&**callee, Expr::Ident(n, _) if &**n == "eval"),
+        Expr::Member { optional, .. } => !optional,
+        _ => false,
+    }
+}
+
 /// A member reference evaluated once (for compound assignment and updates).
 enum MemberRef {
     Named { obj: Reg, name: u32 },
@@ -64,6 +132,137 @@ impl Compiler<'_> {
     /// Compiles `e` into `dst`.
     pub(super) fn expr(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
         self.expr_named(e, dst, None)
+    }
+
+    /// The register of `name` when it is a plain, initialized, assignable local.
+    pub(super) fn plain_local(&self, name: &str) -> Option<Reg> {
+        match self.resolve(name) {
+            Resolved::Local {
+                reg,
+                check: false,
+                kind: BindKind::Var | BindKind::Let | BindKind::Class,
+            } => Some(reg),
+            _ => None,
+        }
+    }
+
+    /// Compiles `e` for its side effects only (the value is discarded).
+    pub(super) fn effect_expr(&mut self, e: &Expr) -> CResult<()> {
+        let m = self.mark();
+        match e.unparen() {
+            Expr::Update {
+                increment, target, ..
+            } => {
+                if let Expr::Ident(n, _) = target.unparen()
+                    && let Some(reg) = self.plain_local(n)
+                {
+                    let op = if *increment { UnOp::Inc } else { UnOp::Dec };
+                    self.emit(Instr::Un {
+                        op,
+                        dst: reg,
+                        src: reg,
+                    });
+                    return Ok(());
+                }
+            }
+            Expr::Assign {
+                op, target, value, ..
+            } => {
+                if let Pattern::Ident(n, _) = &**target
+                    && let Some(reg) = self.plain_local(n)
+                    && !assigns(value, n)
+                {
+                    match op {
+                        AssignOp::Binary(b) => {
+                            let rv = self.expr_any(value)?;
+                            self.emit(Instr::Bin {
+                                op: bin_op(*b),
+                                dst: reg,
+                                a: reg,
+                                b: rv,
+                            });
+                            self.free_to(m);
+                            return Ok(());
+                        }
+                        AssignOp::Assign if writes_dst_last(value) => {
+                            self.expr_named(value, reg, Some(n))?;
+                            self.free_to(m);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Expr::Seq(items, _) => {
+                for x in items {
+                    self.effect_expr(x)?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let r = self.reg();
+        self.expr(e, r)?;
+        self.free_to(m);
+        Ok(())
+    }
+
+    /// Emits a jump taken when `test` is truthy (`jump_if`) or falsy; returns it for patching.
+    /// Relational tests compile to one compare-and-jump instruction.
+    pub(super) fn cond_jump(&mut self, test: &Expr, jump_if: bool) -> CResult<u32> {
+        let m = self.mark();
+        match test.unparen() {
+            Expr::Binary(op, a, b, _)
+                if matches!(
+                    op,
+                    BinaryOp::Lt
+                        | BinaryOp::Gt
+                        | BinaryOp::LtEq
+                        | BinaryOp::GtEq
+                        | BinaryOp::Eq
+                        | BinaryOp::NotEq
+                        | BinaryOp::StrictEq
+                        | BinaryOp::StrictNotEq
+                ) =>
+            {
+                let stable = is_simple(b)
+                    || matches!(a.unparen(), Expr::Ident(n, _) if self.plain_local(n).is_some() && !assigns(b, n));
+                let ra = if stable {
+                    self.expr_any(a)?
+                } else {
+                    let r = self.reg();
+                    self.expr(a, r)?;
+                    r
+                };
+                let rb = self.expr_any(b)?;
+                let j = self.emit(Instr::JmpCmp {
+                    op: bin_op(*op),
+                    a: ra,
+                    b: rb,
+                    target: u32::MAX,
+                    jump_if,
+                });
+                self.free_to(m);
+                Ok(j)
+            }
+            Expr::Unary(UnaryOp::Not, x, _) => self.cond_jump(x, !jump_if),
+            _ => {
+                let r = self.expr_any(test)?;
+                let j = if jump_if {
+                    self.emit(Instr::JmpTrue {
+                        cond: r,
+                        target: u32::MAX,
+                    })
+                } else {
+                    self.emit(Instr::JmpFalse {
+                        cond: r,
+                        target: u32::MAX,
+                    })
+                };
+                self.free_to(m);
+                Ok(j)
+            }
+        }
     }
 
     /// Returns a register holding `e`'s value: the binding register itself for plain local
@@ -222,7 +421,9 @@ impl Compiler<'_> {
                 ..
             } => self.update(*increment, *prefix, target, dst)?,
             Expr::Binary(op, a, b, _) => {
-                let ra = if is_simple(b) {
+                let stable = is_simple(b)
+                    || matches!(a.unparen(), Expr::Ident(n, _) if self.plain_local(n).is_some() && !assigns(b, n));
+                let ra = if stable {
                     self.expr_any(a)?
                 } else {
                     let r = self.reg();
@@ -260,13 +461,7 @@ impl Compiler<'_> {
                 op, target, value, ..
             } => self.assign(*op, target, value, dst)?,
             Expr::Cond(t, c, a, _) => {
-                let r = self.reg();
-                self.expr(t, r)?;
-                let jf = self.emit(Instr::JmpFalse {
-                    cond: r,
-                    target: u32::MAX,
-                });
-                self.free_to(r);
+                let jf = self.cond_jump(t, false)?;
                 self.expr_named(c, dst, name)?;
                 let je = self.jmp();
                 self.patch_here(jf);
@@ -945,6 +1140,31 @@ impl Compiler<'_> {
 
     fn update(&mut self, increment: bool, prefix: bool, target: &Expr, dst: Reg) -> CResult<()> {
         let op = if increment { UnOp::Inc } else { UnOp::Dec };
+        if let Expr::Ident(n, _) = target.unparen()
+            && let Some(reg) = self.plain_local(n)
+            && reg != dst
+        {
+            if prefix {
+                self.emit(Instr::Un {
+                    op,
+                    dst: reg,
+                    src: reg,
+                });
+                self.emit(Instr::Mov { dst, src: reg });
+            } else {
+                self.emit(Instr::Un {
+                    op: UnOp::ToNumeric,
+                    dst,
+                    src: reg,
+                });
+                self.emit(Instr::Un {
+                    op,
+                    dst: reg,
+                    src: dst,
+                });
+            }
+            return Ok(());
+        }
         if let Expr::Ident(n, _) = target.unparen() {
             let old = self.reg();
             self.load_name(n, old);

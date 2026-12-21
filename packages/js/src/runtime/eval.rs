@@ -291,7 +291,7 @@ impl Runtime {
             .or_else(|| self.current_callee().map(Value::Object));
         let proto = self.proto_from_ctor(nt.as_ref(), default_proto)?;
         let f = self.make_closure(code, None, None);
-        self.heap.obj_mut(f).proto = Some(proto);
+        self.heap.set_proto(f, Some(proto), &self.shapes);
         Ok(Value::Object(f))
     }
 

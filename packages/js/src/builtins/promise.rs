@@ -389,7 +389,7 @@ fn promise_ctor(
     let pp = rt.intrinsics.promise_prototype;
     let proto = rt.proto_from_ctor(Some(nt), pp)?;
     let p = rt.new_promise_object();
-    rt.heap.obj_mut(p).proto = Some(proto);
+    rt.heap.set_proto(p, Some(proto), &rt.shapes);
     let (res, rej) = rt.create_resolving_functions(p);
     if let Err(Throw::Value(e)) = rt.call(&executor, &Value::Undefined, &[res, rej.clone()]) {
         rt.call(&rej, &Value::Undefined, &[e])?;

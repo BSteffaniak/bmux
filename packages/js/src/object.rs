@@ -688,6 +688,9 @@ pub struct Object {
     pub proto: Option<Gc>,
     /// `[[Extensible]]`
     pub extensible: bool,
+    /// The object is (or was) some object's prototype: layout changes start a new
+    /// prototype epoch (see [`Shapes::bump_epoch`]).
+    pub is_proto: bool,
     /// Named properties.
     pub props: Props,
     /// Indexed properties.
@@ -714,6 +717,7 @@ impl Object {
         Self {
             proto,
             extensible: true,
+            is_proto: false,
             props: Props::Shaped {
                 shape: shape::ROOT,
                 slots: Vec::new(),
@@ -749,6 +753,37 @@ impl Object {
         match &self.props {
             Props::Shaped { slots, .. } => slots.get(i as usize),
             Props::Dict(_) => None,
+        }
+    }
+
+    /// A dictionary-mode entry by index when its key is `key` (for inline caches).
+    pub fn dict_entry_mut(&mut self, i: u32, key: Atom) -> Option<(&mut Slot, &mut Attrs)> {
+        match &mut self.props {
+            Props::Dict(d) => match d.entries.get_mut(i as usize) {
+                Some(Some((name, slot, attrs))) if *name == key => Some((slot, attrs)),
+                _ => None,
+            },
+            Props::Shaped { .. } => None,
+        }
+    }
+
+    /// Appends a data slot and moves to `shape` (an inline-cached property addition).
+    pub fn push_slot(&mut self, shape: ShapeId, v: Value) {
+        if let Props::Shaped { shape: s, slots } = &mut self.props {
+            slots.push(Slot::Data(v));
+            *s = shape;
+        }
+    }
+
+    /// Reads a dictionary-mode slot by index when its key is `key` (for inline caches).
+    #[must_use]
+    pub fn dict_slot_at(&self, i: u32, key: Atom) -> Option<&Slot> {
+        match &self.props {
+            Props::Dict(d) => match d.entries.get(i as usize) {
+                Some(Some((k, s, _))) if *k == key => Some(s),
+                _ => None,
+            },
+            Props::Shaped { .. } => None,
         }
     }
 
@@ -809,9 +844,15 @@ impl Object {
                         slots[i as usize] = slot;
                         return;
                     }
+                    if self.is_proto {
+                        shapes.bump_epoch();
+                    }
                     self.make_dict(shapes);
                     self.put_named(shapes, key, slot, attrs);
                     return;
+                }
+                if self.is_proto {
+                    shapes.bump_epoch();
                 }
                 if shapes.count(*shape) >= 64 {
                     self.make_dict(shapes);
@@ -825,9 +866,15 @@ impl Object {
                 if let Some(&i) = d.map.get(&key)
                     && let Some(e) = d.entries[i].as_mut()
                 {
+                    if self.is_proto && e.2 != attrs {
+                        shapes.bump_epoch();
+                    }
                     e.1 = slot;
                     e.2 = attrs;
                     return;
+                }
+                if self.is_proto {
+                    shapes.bump_epoch();
                 }
                 d.map.insert(key, d.entries.len());
                 d.entries.push(Some((key, slot, attrs)));
@@ -837,6 +884,9 @@ impl Object {
 
     /// Removes an own named property; returns whether it existed.
     pub fn remove_named(&mut self, shapes: &Shapes, key: Atom) -> bool {
+        if self.is_proto {
+            shapes.bump_epoch();
+        }
         if let Props::Shaped { shape, slots } = &mut self.props {
             if shapes.lookup(*shape, key).is_none() {
                 return false;

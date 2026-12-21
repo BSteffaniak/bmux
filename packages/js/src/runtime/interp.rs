@@ -7,12 +7,12 @@ use super::ops::PropDesc;
 use super::{GlobalLex, Ret, Runtime};
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
-use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, Instr, UnOp};
+use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, IcEntry, IcKind, Instr, UnOp};
 use crate::heap::Env;
 use crate::object::{
     Closure, FieldRecord, ForInData, IterKind, Object, ObjectKind, PrivateElement, Slot,
 };
-use crate::shape::{CONFIGURABLE, ENUMERABLE, WRITABLE};
+use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Value};
 
@@ -125,7 +125,11 @@ impl Runtime {
         self.atoms.debug_name(Atom(a))
     }
 
-    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // The dispatch loop.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        clippy::float_cmp
+    )] // The dispatch loop.
     fn exec(&mut self, entry: usize) -> JsResult<Value> {
         let mut fi = self.frames.len() - 1;
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
@@ -344,15 +348,16 @@ impl Runtime {
                     let v = self.get_global_binding(Atom(name), u32::MAX, &code, true)?;
                     r!(dst) = v;
                 }
-                Instr::SetGlobal { name, src, .. } => {
+                Instr::SetGlobal { name, src, ic } => {
                     let v = r!(src).clone();
-                    self.set_global_binding(Atom(name), v, code.strict)?;
+                    self.set_global_ic(Atom(name), v, ic, &code)?;
                 }
                 Instr::InitGlobalLex { name, src } => {
                     let v = r!(src).clone();
                     if let Some(b) = self.global_lex.get_mut(&Atom(name)) {
                         b.value = v;
                     } else {
+                        self.global_lex_version = self.global_lex_version.wrapping_add(1);
                         self.global_lex.insert(
                             Atom(name),
                             GlobalLex {
@@ -405,6 +410,35 @@ impl Runtime {
                         (BinOp::Gt, Value::Number(x), Value::Number(y)) => Value::Bool(x > y),
                         (BinOp::LtEq, Value::Number(x), Value::Number(y)) => Value::Bool(x <= y),
                         (BinOp::GtEq, Value::Number(x), Value::Number(y)) => Value::Bool(x >= y),
+                        (BinOp::Div, Value::Number(x), Value::Number(y)) => Value::Number(x / y),
+                        (BinOp::Mod, Value::Number(x), Value::Number(y)) => {
+                            Value::Number(js_rem(*x, *y))
+                        }
+                        (BinOp::Eq, Value::Number(x), Value::Number(y)) => Value::Bool(x == y),
+                        (BinOp::NotEq, Value::Number(x), Value::Number(y)) => Value::Bool(x != y),
+                        (
+                            BinOp::BitAnd
+                            | BinOp::BitOr
+                            | BinOp::BitXor
+                            | BinOp::Shl
+                            | BinOp::Shr
+                            | BinOp::UShr,
+                            Value::Number(x),
+                            Value::Number(y),
+                        ) => {
+                            let (x, y) = (crate::number::to_int32(*x), crate::number::to_int32(*y));
+                            #[allow(clippy::cast_sign_loss)] // Shift counts are masked to 0..31.
+                            let shift = (y as u32) & 31;
+                            Value::Number(match op {
+                                BinOp::BitAnd => f64::from(x & y),
+                                BinOp::BitOr => f64::from(x | y),
+                                BinOp::BitXor => f64::from(x ^ y),
+                                BinOp::Shl => f64::from(x.wrapping_shl(shift)),
+                                BinOp::Shr => f64::from(x >> shift),
+                                #[allow(clippy::cast_sign_loss)] // ToUint32 of the left operand.
+                                _ => f64::from((x as u32) >> shift),
+                            })
+                        }
                         (BinOp::StrictEq, x, y) => Value::Bool(x.strict_equals(y)),
                         (BinOp::StrictNotEq, x, y) => Value::Bool(!x.strict_equals(y)),
                         (BinOp::Add, Value::String(x), Value::String(y)) => {
@@ -458,6 +492,37 @@ impl Runtime {
                         self.frames[fi].pc = target as usize;
                     }
                 }
+                Instr::JmpCmp {
+                    op,
+                    a,
+                    b,
+                    target,
+                    jump_if,
+                } => {
+                    let taken = match (&r!(a), &r!(b)) {
+                        (Value::Number(x), Value::Number(y)) => match op {
+                            BinOp::Lt => x < y,
+                            BinOp::Gt => x > y,
+                            BinOp::LtEq => x <= y,
+                            BinOp::GtEq => x >= y,
+                            BinOp::Eq | BinOp::StrictEq => x == y,
+                            _ => x != y,
+                        },
+                        (x, y) if matches!(op, BinOp::StrictEq | BinOp::StrictNotEq) => {
+                            x.strict_equals(y) == (op == BinOp::StrictEq)
+                        }
+                        _ => {
+                            let (x, y) = (r!(a).clone(), r!(b).clone());
+                            self.binary(op, &x, &y)?.truthy()
+                        }
+                    };
+                    if taken == jump_if {
+                        if (target as usize) <= pc {
+                            self.maybe_gc()?;
+                        }
+                        self.frames[fi].pc = target as usize;
+                    }
+                }
                 Instr::JmpStrictEq { a, b, target } => {
                     if r!(a).strict_equals(&r!(b)) {
                         self.frames[fi].pc = target as usize;
@@ -499,11 +564,33 @@ impl Runtime {
                     }
                 }
                 Instr::GetProp { dst, obj, name, ic } => {
-                    let v = self.get_prop_ic(&r!(obj).clone(), Atom(name), ic, &code)?;
+                    if let Value::Object(g) = r!(obj) {
+                        let o = self.heap.obj(g);
+                        let e = code.ics[ic as usize].get();
+                        if e.kind == IcKind::Own
+                            && o.shape().map(|s| s + 1) == Some(e.shape)
+                            && let Some(Slot::Data(v)) = o.slot_at(e.slot)
+                        {
+                            let v = v.clone();
+                            r!(dst) = v;
+                            continue;
+                        }
+                    }
+                    let o = r!(obj).clone();
+                    let v = self.get_prop_ic(&o, Atom(name), ic, &code)?;
                     r!(dst) = v;
                 }
                 Instr::SetProp { obj, name, src, ic } => {
-                    let (o, v) = (r!(obj).clone(), r!(src).clone());
+                    let v = r!(src).clone();
+                    if let Value::Object(g) = r!(obj) {
+                        let e = code.ics[ic as usize].get();
+                        let o = self.heap.obj_mut(g);
+                        if e.kind == IcKind::Own && o.shape().map(|s| s + 1) == Some(e.shape) {
+                            o.set_slot_at(e.slot, v);
+                            continue;
+                        }
+                    }
+                    let o = r!(obj).clone();
                     self.set_prop_ic(&o, Atom(name), v, ic, &code)?;
                 }
                 Instr::GetElem { dst, obj, key } => {
@@ -572,9 +659,9 @@ impl Runtime {
                     if let Value::Object(g) = o {
                         match p {
                             Value::Object(pg) => {
-                                self.heap.obj_mut(g).proto = Some(pg);
+                                self.heap.set_proto(g, Some(pg), &self.shapes);
                             }
-                            Value::Null => self.heap.obj_mut(g).proto = None,
+                            Value::Null => self.heap.set_proto(g, None, &self.shapes),
                             _ => {}
                         }
                     }
@@ -745,15 +832,12 @@ impl Runtime {
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
                         && !c.code.is_class_constructor
                     {
-                        let start = base + args as usize;
-                        let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
-                        self.push_closure_frame(
+                        self.push_closure_frame_from_stack(
                             g,
                             t,
-                            &argv,
-                            Value::Undefined,
+                            base + args as usize,
+                            argc as usize,
                             Ret::Reg(dst),
-                            false,
                         )?;
                         reload!();
                         continue;
@@ -1101,6 +1185,7 @@ impl Runtime {
         Ok(())
     }
 
+    #[inline]
     fn get_prop_ic(
         &mut self,
         obj: &Value,
@@ -1112,24 +1197,131 @@ impl Runtime {
             let o = self.heap.obj(*g);
             if let Some(shape) = o.shape() {
                 let e = code.ics[ic as usize].get();
-                if e != 0
-                    && (e >> 32) as u32 == shape + 1
-                    && let Some(Slot::Data(v)) = o.slot_at((e & 0xFFFF_FFFF) as u32)
-                {
-                    return Ok(v.clone());
-                }
-                if let Some((slot, p)) = o.get_named(&self.shapes, name)
-                    && let Slot::Data(v) = p.slot
-                {
-                    code.ics[ic as usize].set((u64::from(shape + 1) << 32) | u64::from(slot));
-                    return Ok(v);
+                if e.shape == shape + 1 {
+                    match e.kind {
+                        IcKind::Own => {
+                            if let Some(Slot::Data(v)) = o.slot_at(e.slot) {
+                                return Ok(v.clone());
+                            }
+                        }
+                        IcKind::Proto | IcKind::Absent
+                            if e.epoch == self.shapes.epoch() && proto_key(o.proto) == e.proto =>
+                        {
+                            if e.kind == IcKind::Absent {
+                                return Ok(Value::Undefined);
+                            }
+                            let h = self.heap.obj(Gc(e.holder - 1));
+                            if let Some(Slot::Data(v)) =
+                                h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
+                            {
+                                return Ok(v.clone());
+                            }
+                        }
+                        IcKind::Getter
+                            if e.holder == 0
+                                || (e.epoch == self.shapes.epoch()
+                                    && proto_key(o.proto) == e.proto) =>
+                        {
+                            let h = if e.holder == 0 {
+                                o
+                            } else {
+                                self.heap.obj(Gc(e.holder - 1))
+                            };
+                            if let Some(Slot::Accessor { get: Some(f), .. }) =
+                                h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
+                            {
+                                let f = *f;
+                                return self.call(&Value::Object(f), obj, &[]);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
-            return self.get_with_receiver(*g, PropertyKey::Atom(name), obj);
+            return self.get_prop_miss(*g, obj, name, ic, code);
+        }
+        if name == names::LENGTH
+            && let Value::String(s) = obj
+        {
+            #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
+            return Ok(Value::Number(s.len() as f64));
         }
         self.get_v(obj, PropertyKey::Atom(name))
     }
 
+    /// The inline cache miss path of a named get: looks the property up and records the
+    /// lookup when it only involved ordinary storage.
+    fn get_prop_miss(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        name: Atom,
+        ic: u32,
+        code: &FunctionCode,
+    ) -> JsResult<Value> {
+        let recv = self.heap.obj(g);
+        if name == names::LENGTH
+            && let ObjectKind::Array { length, .. } = recv.kind
+        {
+            return Ok(Value::Number(f64::from(length)));
+        }
+        if let Some(shape) = recv.shape()
+            && ic_kind_ok(&recv.kind)
+        {
+            let proto = proto_key(recv.proto);
+            let mut cur = g;
+            for _ in 0..16 {
+                let o = self.heap.obj(cur);
+                if !ic_kind_ok(&o.kind)
+                    || (name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
+                {
+                    break;
+                }
+                if let Some((slot, p)) = o.get_named(&self.shapes, name) {
+                    let holder = if cur == g { 0 } else { cur.0 + 1 };
+                    let entry = |kind| IcEntry {
+                        kind,
+                        shape: shape + 1,
+                        slot,
+                        holder,
+                        proto,
+                        epoch: self.shapes.epoch(),
+                    };
+                    return match p.slot {
+                        Slot::Data(v) => {
+                            let kind = if holder == 0 {
+                                IcKind::Own
+                            } else {
+                                IcKind::Proto
+                            };
+                            code.ics[ic as usize].set(entry(kind));
+                            Ok(v)
+                        }
+                        Slot::Accessor { get: Some(f), .. } => {
+                            code.ics[ic as usize].set(entry(IcKind::Getter));
+                            self.call(&Value::Object(f), obj, &[])
+                        }
+                        Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
+                    };
+                }
+                let Some(p) = o.proto else {
+                    code.ics[ic as usize].set(IcEntry {
+                        kind: IcKind::Absent,
+                        shape: shape + 1,
+                        slot: 0,
+                        holder: 0,
+                        proto,
+                        epoch: self.shapes.epoch(),
+                    });
+                    return Ok(Value::Undefined);
+                };
+                cur = p;
+            }
+        }
+        self.get_with_receiver(g, PropertyKey::Atom(name), obj)
+    }
+
+    #[inline]
     fn set_prop_ic(
         &mut self,
         obj: &Value,
@@ -1139,21 +1331,95 @@ impl Runtime {
         code: &FunctionCode,
     ) -> JsResult<()> {
         if let Value::Object(g) = obj {
-            let shapes = &self.shapes;
+            let epoch = self.shapes.epoch();
             let o = self.heap.obj_mut(*g);
             if let Some(shape) = o.shape() {
                 let e = code.ics[ic as usize].get();
-                if e != 0 && (e >> 32) as u32 == shape + 1 {
-                    o.set_slot_at((e & 0xFFFF_FFFF) as u32, v);
+                if e.shape == shape + 1 {
+                    match e.kind {
+                        IcKind::Own => {
+                            o.set_slot_at(e.slot, v);
+                            return Ok(());
+                        }
+                        IcKind::Transition
+                            if o.extensible
+                                && !o.is_proto
+                                && e.epoch == epoch
+                                && proto_key(o.proto) == e.proto =>
+                        {
+                            o.push_slot(e.holder, v);
+                            self.heap.note_growth(24);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return self.set_prop_miss(*g, obj, name, v, ic, code);
+        }
+        self.put_v(obj, PropertyKey::Atom(name), v, code.strict)
+    }
+
+    /// The inline cache miss path of a named set.
+    fn set_prop_miss(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        name: Atom,
+        v: Value,
+        ic: u32,
+        code: &FunctionCode,
+    ) -> JsResult<()> {
+        let recv = self.heap.obj(g);
+        let cacheable = ic_kind_ok(&recv.kind)
+            && !(name == names::LENGTH && matches!(recv.kind, ObjectKind::Array { .. }));
+        if let (Some(shape), true) = (recv.shape(), cacheable) {
+            if let Some((slot, p)) = recv.get_named(&self.shapes, name) {
+                if matches!(p.slot, Slot::Data(_)) && p.attrs & WRITABLE != 0 {
+                    self.heap.obj_mut(g).set_slot_at(slot, v);
+                    code.ics[ic as usize].set(IcEntry {
+                        kind: IcKind::Own,
+                        shape: shape + 1,
+                        slot,
+                        ..IcEntry::default()
+                    });
                     return Ok(());
                 }
-                if let Some((slot, p)) = o.get_named(shapes, name)
-                    && matches!(p.slot, Slot::Data(_))
-                    && p.attrs & WRITABLE != 0
-                    && !matches!(o.kind, ObjectKind::Proxy(_))
-                {
-                    o.set_slot_at(slot, v);
-                    code.ics[ic as usize].set((u64::from(shape + 1) << 32) | u64::from(slot));
+            } else if recv.extensible && !recv.is_proto {
+                // Adding a property: cacheable when no prototype has the name.
+                let proto = recv.proto;
+                let mut cur = proto;
+                let mut clean = true;
+                while let Some(p) = cur {
+                    let o = self.heap.obj(p);
+                    if !ic_kind_ok(&o.kind)
+                        || matches!(o.kind, ObjectKind::Array { .. }) && name == names::LENGTH
+                        || o.get_named(&self.shapes, name).is_some()
+                    {
+                        clean = false;
+                        break;
+                    }
+                    cur = o.proto;
+                }
+                if clean {
+                    let count = self.shapes.count(shape);
+                    let epoch = self.shapes.epoch();
+                    let shapes = &mut self.shapes;
+                    let o = self.heap.obj_mut(g);
+                    o.put_named(shapes, name, Slot::Data(v), WEC);
+                    self.heap.note_growth(24);
+                    if let Some(next) = self.heap.obj(g).shape()
+                        && self.shapes.count(next) == count + 1
+                    {
+                        code.ics[ic as usize].set(IcEntry {
+                            kind: IcKind::Transition,
+                            shape: shape + 1,
+                            slot: count,
+                            holder: next,
+                            proto: proto_key(proto),
+                            epoch,
+                        });
+                    }
                     return Ok(());
                 }
             }
@@ -1472,7 +1738,7 @@ impl Runtime {
                 _ => self.to_numeric(x)?,
             },
             UnOp::ToPropertyKey => match x {
-                Value::String(_) | Value::Symbol(_) => x.clone(),
+                Value::String(_) | Value::Symbol(_) | Value::Number(_) => x.clone(),
                 _ => {
                     let k = self.to_property_key(x)?;
                     self.key_to_value(k)
@@ -1500,6 +1766,21 @@ impl Runtime {
         code: &FunctionCode,
         typeof_: bool,
     ) -> JsResult<Value> {
+        let g = self.intrinsics.global;
+        if ic != u32::MAX {
+            let e = code.ics[ic as usize].get();
+            if e.epoch == self.global_lex_version {
+                let o = self.heap.obj(g);
+                let slot = match e.kind {
+                    IcKind::Own if o.shape().map(|s| s + 1) == Some(e.shape) => o.slot_at(e.slot),
+                    IcKind::GlobalDict => o.dict_slot_at(e.slot, name),
+                    _ => None,
+                };
+                if let Some(Slot::Data(v)) = slot {
+                    return Ok(v.clone());
+                }
+            }
+        }
         if let Some(b) = self.global_lex.get(&name) {
             if matches!(b.value, Value::Empty) {
                 let n = self.atoms.debug_name(name);
@@ -1507,23 +1788,22 @@ impl Runtime {
             }
             return Ok(b.value.clone());
         }
-        let g = self.intrinsics.global;
         if ic != u32::MAX {
             let o = self.heap.obj(g);
-            if let Some(shape) = o.shape() {
-                let e = code.ics[ic as usize].get();
-                if e != 0
-                    && (e >> 32) as u32 == shape + 1
-                    && let Some(Slot::Data(v)) = o.slot_at((e & 0xFFFF_FFFF) as u32)
-                {
-                    return Ok(v.clone());
-                }
-                if let Some((slot, p)) = o.get_named(&self.shapes, name)
-                    && let Slot::Data(v) = p.slot
-                {
-                    code.ics[ic as usize].set((u64::from(shape + 1) << 32) | u64::from(slot));
-                    return Ok(v);
-                }
+            if let Some((slot, p)) = o.get_named(&self.shapes, name)
+                && let Slot::Data(v) = p.slot
+            {
+                let (kind, shape) = o
+                    .shape()
+                    .map_or((IcKind::GlobalDict, 0), |s| (IcKind::Own, s + 1));
+                code.ics[ic as usize].set(IcEntry {
+                    kind,
+                    shape,
+                    slot,
+                    epoch: self.global_lex_version,
+                    ..IcEntry::default()
+                });
+                return Ok(v);
             }
         }
         if self.has_property(g, name.into())? {
@@ -1534,6 +1814,55 @@ impl Runtime {
         }
         let n = self.atoms.debug_name(name);
         self.reference_error(&format!("{n} is not defined"))
+    }
+
+    /// `SetGlobal` with an inline cache for writable data properties of the global object.
+    fn set_global_ic(
+        &mut self,
+        name: Atom,
+        v: Value,
+        ic: u32,
+        code: &FunctionCode,
+    ) -> JsResult<()> {
+        let g = self.intrinsics.global;
+        let e = code.ics[ic as usize].get();
+        if e.epoch == self.global_lex_version && e.kind != IcKind::Empty {
+            let o = self.heap.obj_mut(g);
+            match e.kind {
+                IcKind::Own if o.shape().map(|s| s + 1) == Some(e.shape) => {
+                    o.set_slot_at(e.slot, v);
+                    return Ok(());
+                }
+                IcKind::GlobalDict => {
+                    if let Some((Slot::Data(slot), attrs)) = o.dict_entry_mut(e.slot, name)
+                        && *attrs & WRITABLE != 0
+                    {
+                        *slot = v;
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.global_lex.contains_key(&name) {
+            let o = self.heap.obj(g);
+            if let Some((slot, p)) = o.get_named(&self.shapes, name)
+                && matches!(p.slot, Slot::Data(_))
+                && p.attrs & WRITABLE != 0
+            {
+                let (kind, shape) = o
+                    .shape()
+                    .map_or((IcKind::GlobalDict, 0), |s| (IcKind::Own, s + 1));
+                code.ics[ic as usize].set(IcEntry {
+                    kind,
+                    shape,
+                    slot,
+                    epoch: self.global_lex_version,
+                    ..IcEntry::default()
+                });
+            }
+        }
+        self.set_global_binding(name, v, code.strict)
     }
 
     fn set_global_binding(&mut self, name: Atom, v: Value, strict: bool) -> JsResult<()> {
@@ -1618,6 +1947,7 @@ impl Runtime {
             }
         }
         for (n, is_const) in &d.lexical {
+            self.global_lex_version = self.global_lex_version.wrapping_add(1);
             self.global_lex.insert(
                 *n,
                 GlobalLex {
@@ -2025,10 +2355,14 @@ impl Runtime {
             return Ok(());
         }
         let from = self.to_object(src)?;
+        // Excluded keys are primitives (numbers stay numbers after `ToPropertyKey`).
+        let mut excluded_keys = Vec::with_capacity(excluded.len());
+        for e in excluded {
+            excluded_keys.push(self.to_property_key(e)?);
+        }
         let keys = self.own_property_keys(from)?;
         for k in keys {
-            let kv = self.key_to_value(k);
-            if excluded.iter().any(|e| e.same_value(&kv)) {
+            if excluded_keys.contains(&k) {
                 continue;
             }
             if let Some(d) = self.get_own_property(from, k)?
@@ -2627,4 +2961,25 @@ fn bigint_lt_number(b: &BigInt, n: f64, reversed: bool) -> Option<bool> {
             std::cmp::Ordering::Greater => false,
         }
     })
+}
+
+/// Object kinds whose named properties live entirely in their shape or dictionary, so a named
+/// lookup on them can be cached.
+const fn ic_kind_ok(kind: &ObjectKind) -> bool {
+    !matches!(
+        kind,
+        ObjectKind::Proxy(_)
+            | ObjectKind::String(_)
+            | ObjectKind::Arguments { env: Some(_), .. }
+            | ObjectKind::Namespace(_)
+            | ObjectKind::TypedArray(_)
+    )
+}
+
+/// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
+const fn proto_key(proto: Option<Gc>) -> u32 {
+    match proto {
+        Some(g) => g.0 + 1,
+        None => 0,
+    }
 }

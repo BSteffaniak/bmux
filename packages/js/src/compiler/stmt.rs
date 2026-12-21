@@ -244,8 +244,10 @@ impl Compiler<'_> {
         match s {
             Stmt::Expr(e, span) => {
                 self.mark_position(span.start);
-                let dst = self.completion_reg.unwrap_or_else(|| self.reg());
-                self.expr(e, dst)?;
+                match self.completion_reg {
+                    Some(dst) => self.expr(e, dst)?,
+                    None => self.effect_expr(e)?,
+                }
             }
             Stmt::Var { kind, decls, .. } => {
                 for d in decls {
@@ -256,6 +258,19 @@ impl Compiler<'_> {
                         BindMode::Init
                     };
                     match &d.init {
+                        Some(init)
+                            if matches!(&d.target, Pattern::Ident(n, _)
+                                if self.plain_local(n).is_some()
+                                    && !super::expr::assigns(init, n)
+                                    && super::expr::writes_dst_last(init)) =>
+                        {
+                            if let Pattern::Ident(n, _) = &d.target
+                                && let Some(reg) = self.plain_local(n)
+                            {
+                                self.expr_named(init, reg, Some(n))?;
+                                self.init_name(n, reg);
+                            }
+                        }
                         Some(init) => {
                             let r = self.reg();
                             if let Pattern::Ident(n, _) = &d.target {
@@ -333,12 +348,7 @@ impl Compiler<'_> {
                 test, cons, alt, ..
             } => {
                 self.set_completion_undefined();
-                let t = self.reg();
-                self.expr(test, t)?;
-                let jf = self.emit(Instr::JmpFalse {
-                    cond: t,
-                    target: u32::MAX,
-                });
+                let jf = self.cond_jump(test, false)?;
                 self.free_to(m);
                 self.stmt(cons)?;
                 if let Some(a) = alt {
@@ -619,22 +629,19 @@ impl Compiler<'_> {
     fn loop_stmt(&mut self, s: &Stmt, labels: Vec<Name>) -> CResult<()> {
         match s {
             Stmt::While { test, body, .. } => {
+                // Test at the bottom: one conditional jump per iteration.
+                let to_test = self.jmp();
                 let top = self.here();
-                let t = self.reg();
-                self.expr(test, t)?;
-                let jf = self.emit(Instr::JmpFalse {
-                    cond: t,
-                    target: u32::MAX,
-                });
-                self.free_to(t);
                 self.push_loop_target(labels);
                 self.stmt(body)?;
                 let (breaks, continues) = self.pop_loop_target();
+                let test_at = self.here();
                 for j in continues {
-                    self.patch(j, top);
+                    self.patch(j, test_at);
                 }
-                self.emit(Instr::Jmp { target: top });
-                self.patch_here(jf);
+                self.patch(to_test, test_at);
+                let jt = self.cond_jump(test, true)?;
+                self.patch(jt, top);
                 for j in breaks {
                     self.patch_here(j);
                 }
@@ -647,13 +654,8 @@ impl Compiler<'_> {
                 for j in continues {
                     self.patch_here(j);
                 }
-                let t = self.reg();
-                self.expr(test, t)?;
-                self.emit(Instr::JmpTrue {
-                    cond: t,
-                    target: top,
-                });
-                self.free_to(t);
+                let jt = self.cond_jump(test, true)?;
+                self.patch(jt, top);
                 for j in breaks {
                     self.patch_here(j);
                 }
@@ -691,11 +693,7 @@ impl Compiler<'_> {
                             span: crate::lexer::Span::default(),
                         })?;
                     }
-                    Some(ForInit::Expr(e)) => {
-                        let r = self.reg();
-                        self.expr(e, r)?;
-                        self.free_to(r);
-                    }
+                    Some(ForInit::Expr(e)) => self.effect_expr(e)?,
                     None => {}
                 }
                 if per_iteration {
@@ -703,16 +701,7 @@ impl Compiler<'_> {
                 }
                 let top = self.here();
                 let jf = match test {
-                    Some(t) => {
-                        let r = self.reg();
-                        self.expr(t, r)?;
-                        let j = self.emit(Instr::JmpFalse {
-                            cond: r,
-                            target: u32::MAX,
-                        });
-                        self.free_to(r);
-                        Some(j)
-                    }
+                    Some(t) => Some(self.cond_jump(t, false)?),
                     None => None,
                 };
                 self.push_loop_target(labels);
@@ -725,9 +714,7 @@ impl Compiler<'_> {
                     self.emit(Instr::CopyEnv);
                 }
                 if let Some(u) = update {
-                    let r = self.reg();
-                    self.expr(u, r)?;
-                    self.free_to(r);
+                    self.effect_expr(u)?;
                 }
                 self.emit(Instr::Jmp { target: top });
                 if let Some(j) = jf {

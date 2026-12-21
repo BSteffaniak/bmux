@@ -41,6 +41,8 @@ struct Shape {
 /// The shape tree.
 pub struct Shapes {
     shapes: Vec<Shape>,
+    /// The prototype epoch (see [`Shapes::bump_epoch`]).
+    epoch: std::cell::Cell<u32>,
 }
 
 impl Default for Shapes {
@@ -62,7 +64,21 @@ impl Shapes {
                 transitions: BTreeMap::new(),
                 table: OnceCell::new(),
             }],
+            epoch: std::cell::Cell::new(1),
         }
+    }
+
+    /// The prototype epoch: inline cache entries that depend on the prototype chain are
+    /// valid only within the epoch they were recorded in.
+    #[must_use]
+    pub const fn epoch(&self) -> u32 {
+        self.epoch.get()
+    }
+
+    /// Starts a new prototype epoch (an object used as a prototype changed its property
+    /// layout or its own prototype).
+    pub fn bump_epoch(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1).max(1));
     }
 
     /// Number of properties in a shape.
