@@ -7,13 +7,13 @@ use crate::bigint::BigInt;
 use crate::bytecode::FunctionCode;
 use crate::shape::{self, Attrs, ShapeId, Shapes, WEC};
 use crate::string::JsStr;
-use crate::value::{Atom, Gc, PropertyKey, Value};
+use crate::value::{Atom, Gc, PropertyKey, Val, Value};
 
 /// A property's storage: a data value or an accessor pair.
 #[derive(Clone, Debug)]
 pub enum Slot {
     /// A data property.
-    Data(Value),
+    Data(Val),
     /// An accessor property.
     Accessor {
         /// `[[Get]]`
@@ -31,7 +31,7 @@ impl Slot {
     #[must_use]
     pub fn value(&self) -> Value {
         match self {
-            Self::Data(v) => v.clone(),
+            Self::Data(v) => v.get(),
             Self::Accessor { .. } | Self::LazyPrototype => Value::Undefined,
         }
     }
@@ -81,8 +81,9 @@ impl Dict {
 /// Indexed-property storage.
 #[derive(Debug, Clone)]
 pub enum Elements {
-    /// Dense values with default attributes (writable, enumerable, configurable); `None` holes.
-    Dense(Vec<Option<Value>>),
+    /// Dense values with default attributes (writable, enumerable, configurable);
+    /// [`Val::EMPTY`] holes.
+    Dense(Vec<Val>),
     /// Sparse or attribute-carrying elements.
     Sparse(Box<BTreeMap<u32, (Slot, Attrs)>>),
 }
@@ -343,7 +344,7 @@ pub struct SavedFrame {
     /// Program counter to resume at.
     pub pc: usize,
     /// Register values.
-    pub regs: Vec<Value>,
+    pub(crate) regs: Vec<crate::value::Val>,
     /// Current environment.
     pub env: Option<Gc>,
     /// Number of pushed environments (for exception unwinding).
@@ -791,7 +792,7 @@ impl Object {
     }
 
     /// Appends a data slot and moves to `shape` (an inline-cached property addition).
-    pub fn push_slot(&mut self, shape: ShapeId, v: Value) {
+    pub fn push_slot(&mut self, shape: ShapeId, v: Val) {
         if let Props::Shaped(slots) = &mut self.props {
             slots.push(Slot::Data(v));
             self.shape_id = shape;
@@ -811,7 +812,7 @@ impl Object {
     }
 
     /// Writes a data slot by index (shaped mode, for inline caches).
-    pub fn set_slot_at(&mut self, i: u32, v: Value) {
+    pub fn set_slot_at(&mut self, i: u32, v: Val) {
         if let Props::Shaped(slots) = &mut self.props
             && let Some(s) = slots.get_mut(i as usize)
         {
@@ -987,8 +988,8 @@ impl Object {
     pub fn get_element(&self, i: u32) -> Option<OwnProperty> {
         match &self.elements {
             Elements::Dense(v) => v.get(i as usize).and_then(|e| {
-                e.as_ref().map(|v| OwnProperty {
-                    slot: Slot::Data(v.clone()),
+                (!e.is_empty()).then(|| OwnProperty {
+                    slot: Slot::Data(e.clone()),
                     attrs: WEC,
                 })
             }),
@@ -1003,8 +1004,8 @@ impl Object {
         if let Elements::Dense(v) = &mut self.elements {
             let mut m = BTreeMap::new();
             for (i, e) in std::mem::take(v).into_iter().enumerate() {
-                if let Some(val) = e {
-                    m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(val), WEC));
+                if !e.is_empty() {
+                    m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(e), WEC));
                 }
             }
             self.elements = Elements::Sparse(Box::new(m));
@@ -1019,12 +1020,12 @@ impl Object {
             {
                 let idx = i as usize;
                 if idx < v.len() {
-                    v[idx] = Some(val.clone());
+                    v[idx] = val.clone();
                     return;
                 }
                 if i - u32::try_from(v.len()).unwrap_or(u32::MAX) <= MAX_DENSE_GAP {
-                    v.resize(idx, None);
-                    v.push(Some(val.clone()));
+                    v.resize_with(idx, || Val::EMPTY);
+                    v.push(val.clone());
                     return;
                 }
             }
@@ -1045,16 +1046,16 @@ impl Object {
         }
     }
 
-    pub fn try_put_dense(&mut self, i: u32, v: &Value) -> bool {
+    pub fn try_put_dense(&mut self, i: u32, v: Val) -> bool {
         if let Elements::Dense(vec) = &mut self.elements {
             let idx = i as usize;
             if idx < vec.len() {
-                if vec[idx].is_some() || self.extensible {
-                    vec[idx] = Some(v.clone());
+                if !vec[idx].is_empty() || self.extensible {
+                    vec[idx] = v;
                     return true;
                 }
             } else if idx == vec.len() && self.extensible {
-                vec.push(Some(v.clone()));
+                vec.push(v);
                 return true;
             }
         }
@@ -1066,10 +1067,10 @@ impl Object {
         match &mut self.elements {
             Elements::Dense(v) => {
                 let idx = i as usize;
-                if idx < v.len() && v[idx].is_some() {
-                    v[idx] = None;
+                if idx < v.len() && !v[idx].is_empty() {
+                    v[idx] = Val::EMPTY;
                     if idx + 1 == v.len() {
-                        while matches!(v.last(), Some(None)) {
+                        while v.last().is_some_and(Val::is_empty) {
                             v.pop();
                         }
                     }
@@ -1089,7 +1090,7 @@ impl Object {
             Elements::Dense(v) => v
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.is_some())
+                .filter(|(_, e)| !e.is_empty())
                 .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
                 .collect(),
             Elements::Sparse(m) => m.keys().copied().collect(),
@@ -1125,7 +1126,7 @@ impl Object {
 
     /// Dense element vector, if the elements are dense.
     #[must_use]
-    pub const fn dense(&self) -> Option<&Vec<Option<Value>>> {
+    pub const fn dense(&self) -> Option<&Vec<Val>> {
         match &self.elements {
             Elements::Dense(v) => Some(v),
             Elements::Sparse(_) => None,

@@ -12,7 +12,7 @@ use crate::heap::{Env, Heap};
 use crate::module::{ModuleInfo, NamespaceData, NsBinding};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
-use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Value};
+use crate::value::{Val, Atom, Gc, JsResult, PropertyKey, Throw, Value};
 
 #[derive(Debug, Clone)]
 enum Status {
@@ -271,7 +271,7 @@ impl Runtime {
         o.put_named(
             shapes,
             symbols::TO_STRING_TAG,
-            crate::object::Slot::Data(Value::str("Module")),
+            crate::object::Slot::Data(Val::from(Value::str("Module"))),
             0,
         );
         o.extensible = false;
@@ -301,9 +301,9 @@ impl Runtime {
                 .iter()
                 .map(|f| {
                     if f & 2 != 0 {
-                        Value::Empty
+                        Val::EMPTY
                     } else {
-                        Value::Undefined
+                        Val::UNDEFINED
                     }
                 })
                 .collect();
@@ -366,7 +366,7 @@ impl Runtime {
             for (slot, code) in fns {
                 let f = self.make_closure(code, env, None);
                 if let Some(e) = env {
-                    self.heap.env_mut(e).slots[slot as usize] = Value::Object(f);
+                    self.heap.env_mut(e).slots[slot as usize] = Val::from(Value::Object(f));
                 }
             }
             self.modules.records[m].status = Status::Linked;
@@ -406,7 +406,7 @@ impl Runtime {
         let is_async = code.is_async;
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Value::Undefined);
+            .resize(base + code.num_regs as usize, Val::UNDEFINED);
         let promise = if is_async {
             Some(self.new_promise_object())
         } else {
@@ -500,7 +500,7 @@ impl Runtime {
         };
         match self.modules.records[m].imports.get(idx as usize).cloned() {
             Some(ImportBinding::Slot(e, s)) => {
-                let v = self.heap.env(e).slots[s as usize].clone();
+                let v = self.heap.env(e).slots[s as usize].get();
                 if matches!(v, Value::Empty) {
                     return self
                         .reference_error("Cannot access imported binding before initialization");
@@ -566,7 +566,7 @@ impl Runtime {
         };
         let (_, b) = ns.bindings.iter().find(|(n, _)| *n == atom)?;
         let v = match b {
-            NsBinding::Slot(e, s) => self.heap.env(*e).slots[*s as usize].clone(),
+            NsBinding::Slot(e, s) => self.heap.env(*e).slots[*s as usize].get(),
             NsBinding::Value(v) => v.clone(),
         };
         Some(PropDesc::data(

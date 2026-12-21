@@ -5,7 +5,7 @@ use crate::bigint::BigInt;
 use crate::object::{Elements, ObjectKind, Slot};
 use crate::shape::{ACCESSOR, Attrs, CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Value};
+use crate::value::{Val, Atom, Gc, JsResult, PropertyKey, Throw, Value};
 
 use super::Runtime;
 
@@ -54,7 +54,7 @@ impl PropDesc {
 
     fn from_slot(slot: &Slot, attrs: Attrs) -> Self {
         match slot {
-            Slot::Data(v) => Self::data(v.clone(), attrs),
+            Slot::Data(v) => Self::data(v.get(), attrs),
             Slot::LazyPrototype => Self::data(Value::Undefined, attrs),
             Slot::Accessor { get, set } => Self {
                 value: None,
@@ -101,7 +101,7 @@ impl Runtime {
         match key {
             PropertyKey::Index(i) => {
                 let before = o.element_slots();
-                o.put_element(i, Slot::Data(v), attrs);
+                o.put_element(i, Slot::Data(Val::from(v)), attrs);
                 if let ObjectKind::Array { length, .. } = &mut o.kind
                     && i >= *length
                 {
@@ -110,7 +110,7 @@ impl Runtime {
                 let grown = o.element_slots().saturating_sub(before);
                 self.heap.note_growth(grown * 16);
             }
-            PropertyKey::Atom(a) => o.put_named(shapes, a, Slot::Data(v), attrs),
+            PropertyKey::Atom(a) => o.put_named(shapes, a, Slot::Data(Val::from(v)), attrs),
         }
     }
 
@@ -426,7 +426,7 @@ impl Runtime {
                     && let Some(Some(slot)) = map.get(i as usize)
                     && let Some(p) = o.get_element(i)
                 {
-                    let v = self.heap.env(*env).slots[*slot as usize].clone();
+                    let v = self.heap.env(*env).slots[*slot as usize].get();
                     return Some(PropDesc::data(v, p.attrs));
                 }
             }
@@ -725,7 +725,7 @@ impl Runtime {
             && desc.value.is_none()
             && desc.writable == Some(false)
         {
-            new_desc.value = Some(self.heap.env(env).slots[slot as usize].clone());
+            new_desc.value = Some(self.heap.env(env).slots[slot as usize].get());
         }
         if !self.ordinary_define(g, key, new_desc) {
             return false;
@@ -735,7 +735,7 @@ impl Runtime {
                 self.unmap_argument(g, i);
             } else {
                 if let Some(v) = desc.value {
-                    self.heap.env_mut(env).slots[slot as usize] = v;
+                    self.heap.env_mut(env).slots[slot as usize] = Val::from(v);
                 }
                 if desc.writable == Some(false) {
                     self.unmap_argument(g, i);
@@ -892,7 +892,7 @@ impl Runtime {
             match found {
                 Some(Some(p)) => {
                     return match p.slot {
-                        Slot::Data(v) => Ok(v),
+                        Slot::Data(v) => Ok(v.into_value()),
                         Slot::Accessor { get: Some(f), .. } => {
                             self.call(&Value::Object(f), receiver, &[])
                         }
@@ -1046,7 +1046,7 @@ impl Runtime {
                             return Ok(false);
                         }
                         if o.shape().is_some() {
-                            o.set_slot_at(i, v);
+                            o.set_slot_at(i, Val::from(v));
                             return Ok(true);
                         }
                     }
@@ -1054,9 +1054,9 @@ impl Runtime {
                 (ObjectKind::Array { .. } | ObjectKind::Ordinary, PropertyKey::Index(i)) => {
                     if let Elements::Dense(vec) = &o.elements
                         && (i as usize) < vec.len()
-                        && vec[i as usize].is_some()
+                        && !vec[i as usize].is_empty()
                     {
-                        o.try_put_dense(i, &v);
+                        o.try_put_dense(i, Val::from(v));
                         return Ok(true);
                     }
                 }
@@ -1106,7 +1106,7 @@ impl Runtime {
             cur = po.proto;
         }
         let o = self.heap.obj_mut(g);
-        o.put_named(&mut self.shapes, a, Slot::Data(v.clone()), WEC);
+        o.put_named(&mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
         true
     }
 

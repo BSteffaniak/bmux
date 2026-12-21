@@ -52,3 +52,24 @@ fn perf_smoke() {
         "6890",
     );
 }
+
+/// Runs the script named by `BMUX_JS_RUN_FILE` (for profiling), `BMUX_JS_RUN_REPEAT` times.
+#[test]
+#[ignore = "profiling helper"]
+fn run_file() {
+    let Ok(path) = std::env::var("BMUX_JS_RUN_FILE") else {
+        return;
+    };
+    let src = std::fs::read_to_string(&path).expect("script");
+    let repeat = std::env::var("BMUX_JS_RUN_REPEAT")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(1);
+    for _ in 0..repeat {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let t0 = Instant::now();
+        let v = rt.eval_script(&src, &path).expect("script");
+        let dt = t0.elapsed();
+        println!("{} {:>8.1} ms", rt.display_value(&v), dt.as_secs_f64() * 1000.0);
+    }
+}

@@ -1,5 +1,6 @@
 //! `Function`, `Function.prototype` and `%ThrowTypeError%`.
 
+use crate::value::Val;
 use super::{arg, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{BoundFunction, ObjectKind};
@@ -28,13 +29,13 @@ pub(super) fn install(rt: &mut Runtime) {
     o.put_named(
         shapes,
         names::LENGTH,
-        crate::object::Slot::Data(Value::from(0)),
+        crate::object::Slot::Data(Val::from(Value::from(0))),
         0,
     );
     o.put_named(
         shapes,
         names::NAME,
-        crate::object::Slot::Data(Value::str("")),
+        crate::object::Slot::Data(Val::from(Value::str(""))),
         0,
     );
     rt.intrinsics.throw_type_error = tte;

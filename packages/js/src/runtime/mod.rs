@@ -20,7 +20,7 @@ use crate::heap::Heap;
 use crate::object::{NativeFunction, NativeImpl, Object, ObjectKind, ReactionHandler};
 use crate::shape::Shapes;
 use crate::string::JsStr;
-use crate::value::{Atom, Gc, JsResult, Termination, Throw, Value};
+use crate::value::{Atom, Gc, JsResult, Termination, Throw, Val, Value};
 
 pub use realm::Intrinsics;
 
@@ -223,7 +223,7 @@ pub struct Runtime {
     pub(crate) global_lex: BTreeMap<Atom, GlobalLex>,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
-    pub(crate) stack: Vec<Value>,
+    pub(crate) stack: Vec<Val>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) jobs: VecDeque<Job>,
     /// Temporary roots for values held by native code.
@@ -348,7 +348,7 @@ impl Runtime {
                 length_writable: true,
             },
         );
-        o.elements = crate::object::Elements::Dense(values.into_iter().map(Some).collect());
+        o.elements = crate::object::Elements::Dense(values.into_iter().map(Val::from).collect());
         self.alloc(o)
     }
 
@@ -571,7 +571,7 @@ impl Runtime {
     pub(crate) fn gc(&mut self) {
         let heap = &mut self.heap;
         for v in &self.stack {
-            heap.mark_value(v);
+            heap.mark_val(v);
         }
         for f in &self.frames {
             if let Some(e) = f.env {
@@ -764,13 +764,15 @@ impl Runtime {
                 .heap
                 .obj(o)
                 .get_named(&self.shapes, crate::atoms::names::CONSTRUCTOR)
-                && let crate::object::Slot::Data(Value::Object(c)) = p.slot
+                && let crate::object::Slot::Data(ref c) = p.slot
+                && let Some(c) = c.as_object()
             {
                 if let Some((_, n)) = self
                     .heap
                     .obj(c)
                     .get_named(&self.shapes, crate::atoms::names::NAME)
-                    && let crate::object::Slot::Data(Value::String(s)) = n.slot
+                    && let crate::object::Slot::Data(ref s) = n.slot
+                    && let Some(s) = s.as_str()
                 {
                     return s.to_rust_string();
                 }

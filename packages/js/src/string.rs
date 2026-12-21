@@ -51,6 +51,32 @@ impl Drop for Rope {
 pub struct JsStr(Rc<Data>);
 
 impl JsStr {
+    /// Gives up this handle as a raw pointer owning one strong count (see [`crate::value::Val`]).
+    pub(crate) fn into_raw(self) -> *const () {
+        Rc::into_raw(self.0).cast()
+    }
+
+    /// Re-creates a handle from [`JsStr::into_raw`], taking over its strong count.
+    ///
+    /// # Safety
+    ///
+    /// `p` must come from [`JsStr::into_raw`] and its strong count must not have been taken over
+    /// already.
+    pub(crate) unsafe fn from_raw(p: *const ()) -> Self {
+        // SAFETY: the caller guarantees `p` came from `Rc::<Data>::into_raw` and still owns a count.
+        Self(unsafe { Rc::from_raw(p.cast::<Data>()) })
+    }
+
+    /// Adds a strong count to the string behind a pointer from [`JsStr::into_raw`].
+    ///
+    /// # Safety
+    ///
+    /// `p` must come from [`JsStr::into_raw`] and still own a strong count.
+    pub(crate) unsafe fn increment_raw(p: *const ()) {
+        // SAFETY: as for `from_raw`; the count added is owned by the new copy.
+        unsafe { Rc::increment_strong_count(p.cast::<Data>()) }
+    }
+
     /// Creates a string from code units.
     #[must_use]
     pub fn from_units(units: impl Into<Box<[u16]>>) -> Self {

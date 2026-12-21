@@ -19,7 +19,7 @@ use crate::value::{Atom, Gc, Value};
 #[derive(Debug, Clone)]
 pub struct Env {
     /// Binding values (`Value::Empty` while in the TDZ).
-    pub slots: Vec<Value>,
+    pub(crate) slots: Vec<crate::value::Val>,
     /// The enclosing environment.
     pub parent: Option<Gc>,
     /// Binding names for dynamic lookup (eval, `with`), when recorded.
@@ -330,6 +330,13 @@ impl Heap {
     }
 
     /// Marks a value's referent.
+    pub(crate) fn mark_val(&mut self, v: &crate::value::Val) {
+        if let Some(g) = v.as_object() {
+            self.mark(g);
+        }
+    }
+
+    /// Marks a value's cell, if it has one.
     pub fn mark_value(&mut self, v: &Value) {
         if let Value::Object(g) = v {
             self.mark(*g);
@@ -342,8 +349,8 @@ impl Heap {
 
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
         match s {
-            Slot::Data(Value::Object(g)) => refs.push(*g),
-            Slot::Data(_) | Slot::LazyPrototype => {}
+            Slot::Data(v) => refs.extend(v.as_object()),
+            Slot::LazyPrototype => {}
             Slot::Accessor { get, set } => {
                 refs.extend(get.iter().copied());
                 refs.extend(set.iter().copied());
@@ -359,9 +366,7 @@ impl Heap {
 
     fn trace_generator(refs: &mut Vec<Gc>, g: &GeneratorData) {
         if let Some(f) = &g.frame {
-            for v in &f.regs {
-                Self::push_value(refs, v);
-            }
+            refs.extend(f.regs.iter().filter_map(crate::value::Val::as_object));
             refs.extend(f.env.iter().copied());
             Self::push_value(refs, &f.this);
             refs.extend(f.callee.iter().copied());
@@ -389,9 +394,7 @@ impl Heap {
         match &self.cells[g.idx()] {
             Cell::Free => {}
             Cell::Env(e) => {
-                for v in &e.slots {
-                    Self::push_value(refs, v);
-                }
+                refs.extend(e.slots.iter().filter_map(crate::value::Val::as_object));
                 refs.extend(e.parent.iter().copied());
                 refs.extend(e.with_object.iter().copied());
                 refs.extend(e.extra_vars.iter().copied());
@@ -413,9 +416,7 @@ impl Heap {
                 }
                 match &o.elements {
                     Elements::Dense(v) => {
-                        for e in v.iter().flatten() {
-                            Self::push_value(refs, e);
-                        }
+                        refs.extend(v.iter().filter_map(crate::value::Val::as_object));
                     }
                     Elements::Sparse(m) => {
                         for (s, _) in m.values() {

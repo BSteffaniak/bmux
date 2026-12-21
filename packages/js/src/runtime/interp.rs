@@ -14,7 +14,7 @@ use crate::object::{
 };
 use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
 /// Result of a dynamic name lookup.
 enum DynRef {
@@ -90,7 +90,7 @@ impl Runtime {
                     Ret::Native => Ok(Some(v)),
                     Ret::Reg(r) => {
                         let base = self.frames.last().map_or(0, |f| f.base);
-                        self.stack[base + r as usize] = v;
+                        self.stack[base + r as usize] = Val::from(v);
                         Ok(None)
                     }
                 };
@@ -107,7 +107,7 @@ impl Runtime {
             Ret::Native => Some(v),
             Ret::Reg(r) => {
                 let base = self.frames.last().map_or(0, |f| f.base);
-                self.stack[base + r as usize] = v;
+                self.stack[base + r as usize] = Val::from(v);
                 None
             }
         }
@@ -189,11 +189,11 @@ impl Runtime {
                     let v = r!(src).clone();
                     r!(dst) = v;
                 }
-                Instr::LoadUndef { dst } => r!(dst) = Value::Undefined,
-                Instr::LoadNull { dst } => r!(dst) = Value::Null,
-                Instr::LoadBool { dst, value } => r!(dst) = Value::Bool(value),
-                Instr::LoadInt { dst, value } => r!(dst) = Value::Number(f64::from(value)),
-                Instr::LoadEmpty { dst } => r!(dst) = Value::Empty,
+                Instr::LoadUndef { dst } => r!(dst) = Val::UNDEFINED,
+                Instr::LoadNull { dst } => r!(dst) = Val::NULL,
+                Instr::LoadBool { dst, value } => r!(dst) = Val::bool(value),
+                Instr::LoadInt { dst, value } => r!(dst) = Val::number(f64::from(value)),
+                Instr::LoadEmpty { dst } => r!(dst) = Val::EMPTY,
                 Instr::LoadConst { dst, idx } => {
                     let v = match &code.consts[idx as usize] {
                         Const::Number(n) => Value::Number(*n),
@@ -201,21 +201,21 @@ impl Runtime {
                         Const::BigInt(b) => Value::BigInt(b.clone()),
                         _ => Value::Undefined,
                     };
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::LoadThis { dst } => {
                     let v = self.frames[fi].this.clone();
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::LoadNewTarget { dst } => {
                     let v = self.frames[fi].new_target.clone();
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::LoadCallee { dst } => {
                     let v = self.frames[fi]
                         .callee
                         .map_or(Value::Undefined, Value::Object);
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::LoadHome { dst } => {
                     let v = self.frames[fi]
@@ -225,11 +225,11 @@ impl Runtime {
                             _ => None,
                         })
                         .map_or(Value::Undefined, Value::Object);
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
-                Instr::LoadGlobalObject { dst } => r!(dst) = Value::Object(self.intrinsics.global),
+                Instr::LoadGlobalObject { dst } => r!(dst) = Val::object(self.intrinsics.global),
                 Instr::CheckTdz { src, name } => {
-                    if matches!(r!(src), Value::Empty) {
+                    if r!(src).is_empty() {
                         let n = self.atom_str(name);
                         return self.reference_error(&format!(
                             "Cannot access '{n}' before initialization"
@@ -237,14 +237,14 @@ impl Runtime {
                     }
                 }
                 Instr::CheckThis { src } => {
-                    if matches!(r!(src), Value::Empty) {
+                    if r!(src).is_empty() {
                         return self.reference_error(
                             "Must call super constructor before accessing 'this'",
                         );
                     }
                 }
                 Instr::CheckThisUninit { src } => {
-                    if !matches!(r!(src), Value::Empty) {
+                    if !r!(src).is_empty() {
                         return self.reference_error("Super constructor may only be called once");
                     }
                 }
@@ -286,13 +286,9 @@ impl Runtime {
                     let slots = consts
                         .iter()
                         .map(|f| {
-                            if f & 2 != 0 {
-                                Value::Empty
-                            } else {
-                                Value::Undefined
-                            }
+                            if f & 2 != 0 { Val::EMPTY } else { Val::UNDEFINED }
                         })
-                        .chain(std::iter::repeat(Value::Undefined))
+                        .chain(std::iter::repeat_with(|| Val::UNDEFINED))
                         .take(size as usize)
                         .collect();
                     let parent = self.frames[fi].env;
@@ -323,7 +319,7 @@ impl Runtime {
                     }
                 }
                 Instr::PushWith { obj } => {
-                    let v = r!(obj).clone();
+                    let v = r!(obj).get();
                     let o = self.to_object(&v)?;
                     let parent = self.frames[fi].env;
                     let e = self.heap.alloc_env(Env {
@@ -342,18 +338,18 @@ impl Runtime {
                 }
                 Instr::GetGlobal { dst, name, ic } => {
                     let v = self.get_global_binding(Atom(name), ic, &code, false)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::GetGlobalTypeof { dst, name } => {
                     let v = self.get_global_binding(Atom(name), u32::MAX, &code, true)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetGlobal { name, src, ic } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     self.set_global_ic(Atom(name), v, ic, &code)?;
                 }
                 Instr::InitGlobalLex { name, src } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     if let Some(b) = self.global_lex.get_mut(&Atom(name)) {
                         b.value = v;
                     } else {
@@ -375,16 +371,16 @@ impl Runtime {
                 }
                 Instr::GetName { dst, name } => {
                     let v = self.get_dynamic(Atom(name), false)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::GetNameTypeof { dst, name } => {
                     let v = self.get_dynamic(Atom(name), true)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::GetNameCall { dst, name } => {
                     let (f, this) = self.get_dynamic_call(Atom(name))?;
-                    r!(dst) = f;
-                    r!(dst + 1) = this;
+                    r!(dst) = Val::from(f);
+                    r!(dst + 1) = Val::from(this);
                 }
                 Instr::ResolveRef { dst, name } => {
                     // Declarative bindings are kept as a number: environment cell index
@@ -397,20 +393,20 @@ impl Runtime {
                         }
                         _ => Value::Undefined,
                     };
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::GetRef { dst, base, name } => {
-                    let v = if let Value::Number(n) = r!(base) {
+                    let v = if let Some(n) = r!(base).as_number() {
                         let (e, i) = env_ref(n);
-                        let v = self.heap.env(e).slots[i].clone();
-                        if matches!(v, Value::Empty) {
+                        let v = self.heap.env(e).slots[i].get();
+                        if v.is_empty() {
                             let n = self.atoms.debug_name(Atom(name));
                             return self.reference_error(&format!(
                                 "Cannot access '{n}' before initialization"
                             ));
                         }
                         v
-                    } else if let Value::Object(o) = r!(base) {
+                    } else if let Some(o) = r!(base).as_object() {
                         if self.has_property(o, Atom(name).into())? {
                             self.get(o, Atom(name).into())?
                         } else if code.strict {
@@ -422,14 +418,14 @@ impl Runtime {
                     } else {
                         self.get_dynamic(Atom(name), false)?
                     };
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetRef { base, name, src } => {
-                    let v = r!(src).clone();
-                    if let Value::Number(n) = r!(base) {
+                    let v = r!(src).get();
+                    if let Some(n) = r!(base).as_number() {
                         let (e, i) = env_ref(n);
                         self.set_env_binding(e, i, Atom(name), v, code.strict, false)?;
-                    } else if let Value::Object(o) = r!(base) {
+                    } else if let Some(o) = r!(base).as_object() {
                         if code.strict && !self.has_property(o, Atom(name).into())? {
                             let n = self.atoms.debug_name(Atom(name));
                             return self.reference_error(&format!("{n} is not defined"));
@@ -440,74 +436,79 @@ impl Runtime {
                     }
                 }
                 Instr::SetName { name, src } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     self.set_dynamic(Atom(name), v, code.strict, false)?;
                 }
                 Instr::InitName { name, src } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     self.set_dynamic(Atom(name), v, code.strict, true)?;
                 }
                 Instr::DeleteName { dst, name } => {
                     let v = self.delete_dynamic(Atom(name))?;
-                    r!(dst) = Value::Bool(v);
+                    r!(dst) = Val::from(Value::Bool(v));
                 }
                 Instr::EvalDeclareVar { name, function } => {
                     self.eval_declare_var(Atom(name), function)?;
                 }
                 Instr::Bin { op, dst, a, b } => {
-                    let v = match (op, &r!(a), &r!(b)) {
-                        (BinOp::Add, Value::Number(x), Value::Number(y)) => Value::Number(x + y),
-                        (BinOp::Sub, Value::Number(x), Value::Number(y)) => Value::Number(x - y),
-                        (BinOp::Mul, Value::Number(x), Value::Number(y)) => Value::Number(x * y),
-                        (BinOp::Lt, Value::Number(x), Value::Number(y)) => Value::Bool(x < y),
-                        (BinOp::Gt, Value::Number(x), Value::Number(y)) => Value::Bool(x > y),
-                        (BinOp::LtEq, Value::Number(x), Value::Number(y)) => Value::Bool(x <= y),
-                        (BinOp::GtEq, Value::Number(x), Value::Number(y)) => Value::Bool(x >= y),
-                        (BinOp::Div, Value::Number(x), Value::Number(y)) => Value::Number(x / y),
-                        (BinOp::Mod, Value::Number(x), Value::Number(y)) => {
-                            Value::Number(js_rem(*x, *y))
-                        }
-                        (BinOp::Eq, Value::Number(x), Value::Number(y)) => Value::Bool(x == y),
-                        (BinOp::NotEq, Value::Number(x), Value::Number(y)) => Value::Bool(x != y),
-                        (
+                    let v = if let (Some(x), Some(y)) = (r!(a).as_number(), r!(b).as_number()) {
+                        match op {
+                            BinOp::Add => Val::number(x + y),
+                            BinOp::Sub => Val::number(x - y),
+                            BinOp::Mul => Val::number(x * y),
+                            BinOp::Div => Val::number(x / y),
+                            BinOp::Mod => Val::number(js_rem(x, y)),
+                            BinOp::Lt => Val::bool(x < y),
+                            BinOp::Gt => Val::bool(x > y),
+                            BinOp::LtEq => Val::bool(x <= y),
+                            BinOp::GtEq => Val::bool(x >= y),
+                            BinOp::Eq | BinOp::StrictEq => Val::bool(x == y),
+                            BinOp::NotEq | BinOp::StrictNotEq => Val::bool(x != y),
                             BinOp::BitAnd
                             | BinOp::BitOr
                             | BinOp::BitXor
                             | BinOp::Shl
                             | BinOp::Shr
-                            | BinOp::UShr,
-                            Value::Number(x),
-                            Value::Number(y),
-                        ) => {
-                            let (x, y) = (crate::number::to_int32(*x), crate::number::to_int32(*y));
-                            #[allow(clippy::cast_sign_loss)] // Shift counts are masked to 0..31.
-                            let shift = (y as u32) & 31;
-                            Value::Number(match op {
-                                BinOp::BitAnd => f64::from(x & y),
-                                BinOp::BitOr => f64::from(x | y),
-                                BinOp::BitXor => f64::from(x ^ y),
-                                BinOp::Shl => f64::from(x.wrapping_shl(shift)),
-                                BinOp::Shr => f64::from(x >> shift),
-                                #[allow(clippy::cast_sign_loss)] // ToUint32 of the left operand.
-                                _ => f64::from((x as u32) >> shift),
-                            })
+                            | BinOp::UShr => {
+                                let (x, y) = (crate::number::to_int32(x), crate::number::to_int32(y));
+                                #[allow(clippy::cast_sign_loss)] // Shift counts are masked to 0..31.
+                                let shift = (y as u32) & 31;
+                                Val::number(match op {
+                                    BinOp::BitAnd => f64::from(x & y),
+                                    BinOp::BitOr => f64::from(x | y),
+                                    BinOp::BitXor => f64::from(x ^ y),
+                                    BinOp::Shl => f64::from(x.wrapping_shl(shift)),
+                                    BinOp::Shr => f64::from(x >> shift),
+                                    #[allow(clippy::cast_sign_loss)] // ToUint32 of the left operand.
+                                    _ => f64::from((x as u32) >> shift),
+                                })
+                            }
+                            _ => {
+                                let (x, y) = (r!(a).get(), r!(b).get());
+                                Val::from(self.binary(op, &x, &y)?)
+                            }
                         }
-                        (BinOp::StrictEq, x, y) => Value::Bool(x.strict_equals(y)),
-                        (BinOp::StrictNotEq, x, y) => Value::Bool(!x.strict_equals(y)),
-                        (BinOp::Add, Value::String(x), Value::String(y)) => {
-                            Value::String(x.concat(y))
-                        }
-                        _ => {
-                            let (x, y) = (r!(a).clone(), r!(b).clone());
-                            self.binary(op, &x, &y)?
+                    } else {
+                        match op {
+                            BinOp::StrictEq => Val::bool(r!(a).strict_equals(&r!(b))),
+                            BinOp::StrictNotEq => Val::bool(!r!(a).strict_equals(&r!(b))),
+                            _ => {
+                                let (x, y) = (r!(a).get(), r!(b).get());
+                                if let (BinOp::Add, Value::String(x), Value::String(y)) = (op, &x, &y)
+                                {
+                                    Val::string(x.concat(y))
+                                } else {
+                                    Val::from(self.binary(op, &x, &y)?)
+                                }
+                            }
                         }
                     };
                     r!(dst) = v;
                 }
                 Instr::Un { op, dst, src } => {
-                    let x = r!(src).clone();
+                    let x = r!(src).get();
                     let v = self.unary(op, &x)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::Jmp { target } => {
                     if (target as usize) <= pc {
@@ -552,8 +553,8 @@ impl Runtime {
                     target,
                     jump_if,
                 } => {
-                    let taken = match (&r!(a), &r!(b)) {
-                        (Value::Number(x), Value::Number(y)) => match op {
+                    let taken = match (r!(a).as_number(), r!(b).as_number()) {
+                        (Some(x), Some(y)) => match op {
                             BinOp::Lt => x < y,
                             BinOp::Gt => x > y,
                             BinOp::LtEq => x <= y,
@@ -561,11 +562,11 @@ impl Runtime {
                             BinOp::Eq | BinOp::StrictEq => x == y,
                             _ => x != y,
                         },
-                        (x, y) if matches!(op, BinOp::StrictEq | BinOp::StrictNotEq) => {
-                            x.strict_equals(y) == (op == BinOp::StrictEq)
+                        _ if matches!(op, BinOp::StrictEq | BinOp::StrictNotEq) => {
+                            r!(a).strict_equals(&r!(b)) == (op == BinOp::StrictEq)
                         }
                         _ => {
-                            let (x, y) = (r!(a).clone(), r!(b).clone());
+                            let (x, y) = (r!(a).get(), r!(b).get());
                             self.binary(op, &x, &y)?.truthy()
                         }
                     };
@@ -584,7 +585,7 @@ impl Runtime {
                 Instr::NewObject { dst } => {
                     let p = self.intrinsics.object_prototype;
                     let g = self.heap.alloc(Object::new(Some(p), ObjectKind::Ordinary));
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::NewArray { dst } => {
                     let p = self.intrinsics.array_prototype;
@@ -595,29 +596,29 @@ impl Runtime {
                             length_writable: true,
                         },
                     ));
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::ArrayPush { arr, src } => {
-                    let v = r!(src).clone();
-                    if let Value::Object(g) = r!(arr) {
+                    let v = r!(src).get();
+                    if let Some(g) = r!(arr).as_object() {
                         self.array_push_internal(g, v);
                     }
                 }
                 Instr::ArrayPushHole { arr } => {
-                    if let Value::Object(g) = r!(arr)
+                    if let Some(g) = r!(arr).as_object()
                         && let ObjectKind::Array { length, .. } = &mut self.heap.obj_mut(g).kind
                     {
                         *length += 1;
                     }
                 }
                 Instr::ArraySpread { arr, src } => {
-                    let v = r!(src).clone();
-                    if let Value::Object(g) = r!(arr) {
+                    let v = r!(src).get();
+                    if let Some(g) = r!(arr).as_object() {
                         self.array_spread(g, &v)?;
                     }
                 }
                 Instr::GetProp { dst, obj, name, ic } => {
-                    if let Value::Object(g) = r!(obj) {
+                    if let Some(g) = r!(obj).as_object() {
                         let o = self.heap.obj(g);
                         let e = code.ics[ic as usize].get();
                         if e.kind == IcKind::Own
@@ -629,34 +630,63 @@ impl Runtime {
                             continue;
                         }
                     }
-                    let o = r!(obj).clone();
+                    let o = r!(obj).get();
                     let v = self.get_prop_ic(&o, Atom(name), ic, &code)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetProp { obj, name, src, ic } => {
-                    let v = r!(src).clone();
-                    if let Value::Object(g) = r!(obj) {
+                    if let Some(g) = r!(obj).as_object() {
                         let e = code.ics[ic as usize].get();
-                        let o = self.heap.obj_mut(g);
-                        if e.kind == IcKind::Own && o.shape().map(|s| s + 1) == Some(e.shape) {
-                            o.set_slot_at(e.slot, v);
+                        if e.kind == IcKind::Own
+                            && self.heap.obj(g).shape().map(|s| s + 1) == Some(e.shape)
+                        {
+                            let v = r!(src).clone();
+                            self.heap.obj_mut(g).set_slot_at(e.slot, v);
                             continue;
                         }
                     }
-                    let o = r!(obj).clone();
+                    let (o, v) = (r!(obj).get(), r!(src).get());
                     self.set_prop_ic(&o, Atom(name), v, ic, &code)?;
                 }
                 Instr::GetElem { dst, obj, key } => {
-                    let (o, k) = (r!(obj).clone(), r!(key).clone());
+                    if let (Some(g), Some(n)) = (r!(obj).as_object(), r!(key).as_number()) {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let i = n as u32;
+                        let o = self.heap.obj(g);
+                        if f64::from(i) == n
+                            && let Some(d) = o.dense()
+                            && let Some(v) = d.get(i as usize)
+                            && !v.is_empty()
+                            && !matches!(
+                                o.kind,
+                                ObjectKind::Arguments { env: Some(_), .. }
+                                    | ObjectKind::Proxy(_)
+                                    | ObjectKind::TypedArray(_)
+                            )
+                        {
+                            let v = v.clone();
+                            r!(dst) = v;
+                            continue;
+                        }
+                    }
+                    let (o, k) = (r!(obj).get(), r!(key).get());
                     let v = self.get_elem(&o, &k)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetElem { obj, key, src } => {
-                    let (o, k, v) = (r!(obj).clone(), r!(key).clone(), r!(src).clone());
+                    if let (Some(g), Some(n)) = (r!(obj).as_object(), r!(key).as_number()) {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let i = n as u32;
+                        let v = r!(src).clone();
+                        if f64::from(i) == n && i < u32::MAX && self.set_dense_fast(g, i, v) {
+                            continue;
+                        }
+                    }
+                    let (o, k, v) = (r!(obj).get(), r!(key).get(), r!(src).get());
                     self.set_elem(&o, &k, v, code.strict)?;
                 }
                 Instr::DeleteProp { dst, obj, key } => {
-                    let (o, k) = (r!(obj).clone(), r!(key).clone());
+                    let (o, k) = (r!(obj).get(), r!(key).get());
                     let g = self.to_object(&o)?;
                     let key = self.to_property_key(&k)?;
                     let ok = self.delete(g, key)?;
@@ -664,10 +694,10 @@ impl Runtime {
                         let n = self.key_name(key);
                         return self.type_error(&format!("Cannot delete property '{n}'"));
                     }
-                    r!(dst) = Value::Bool(ok);
+                    r!(dst) = Val::from(Value::Bool(ok));
                 }
                 Instr::DefineField { obj, key, src } => {
-                    let (o, k, v) = (r!(obj).clone(), r!(key).clone(), r!(src).clone());
+                    let (o, k, v) = (r!(obj).get(), r!(key).get(), r!(src).get());
                     if let Value::Object(g) = o {
                         let key = self.to_property_key(&k)?;
                         self.create_data_property_or_throw(g, key, v)?;
@@ -680,11 +710,11 @@ impl Runtime {
                     kind,
                     enumerable,
                 } => {
-                    let (o, k, f) = (r!(obj).clone(), r!(key).clone(), r!(func).clone());
+                    let (o, k, f) = (r!(obj).get(), r!(key).get(), r!(func).get());
                     self.define_method_op(&o, &k, &f, kind, enumerable)?;
                 }
                 Instr::SetFunctionName { func, name, prefix } => {
-                    let (f, n) = (r!(func).clone(), r!(name).clone());
+                    let (f, n) = (r!(func).get(), r!(name).get());
                     if let Value::Object(g) = f {
                         let key = self.to_property_key(&n)?;
                         let p = match prefix {
@@ -696,11 +726,11 @@ impl Runtime {
                     }
                 }
                 Instr::CopyDataProps { dst, src, excluded } => {
-                    let (d, s) = (r!(dst).clone(), r!(src).clone());
+                    let (d, s) = (r!(dst).get(), r!(src).get());
                     let ex = if excluded == u16::MAX {
                         Vec::new()
                     } else {
-                        let e = r!(excluded).clone();
+                        let e = r!(excluded).get();
                         self.list_from_array_like(&e)?
                     };
                     if let Value::Object(dg) = d {
@@ -708,7 +738,7 @@ impl Runtime {
                     }
                 }
                 Instr::SetProtoLiteral { obj, src } => {
-                    let (o, p) = (r!(obj).clone(), r!(src).clone());
+                    let (o, p) = (r!(obj).get(), r!(src).get());
                     if let Value::Object(g) = o {
                         match p {
                             Value::Object(pg) => {
@@ -720,41 +750,41 @@ impl Runtime {
                     }
                 }
                 Instr::GetSuper { dst, base: b, key } => {
-                    let (home, this, k) = (r!(b).clone(), r!(b + 1).clone(), r!(key).clone());
+                    let (home, this, k) = (r!(b).get(), r!(b + 1).get(), r!(key).get());
                     let v = self.super_get(&home, &this, &k)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetSuper { base: b, key, src } => {
                     let (home, this, k, v) = (
-                        r!(b).clone(),
-                        r!(b + 1).clone(),
-                        r!(key).clone(),
-                        r!(src).clone(),
+                        r!(b).get(),
+                        r!(b + 1).get(),
+                        r!(key).get(),
+                        r!(src).get(),
                     );
                     self.super_set(&home, &this, &k, v, code.strict)?;
                 }
                 Instr::GetPrivate { dst, obj, name } => {
-                    let (o, n) = (r!(obj).clone(), r!(name).clone());
+                    let (o, n) = (r!(obj).get(), r!(name).get());
                     let v = self.private_get(&o, &n)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SetPrivate { obj, name, src } => {
-                    let (o, n, v) = (r!(obj).clone(), r!(name).clone(), r!(src).clone());
+                    let (o, n, v) = (r!(obj).get(), r!(name).get(), r!(src).get());
                     self.private_set(&o, &n, v)?;
                 }
                 Instr::DefinePrivate { obj, name, src } => {
-                    let (o, n, v) = (r!(obj).clone(), r!(name).clone(), r!(src).clone());
+                    let (o, n, v) = (r!(obj).get(), r!(name).get(), r!(src).get());
                     self.private_define(&o, &n, PrivateElement::Field(v))?;
                 }
                 Instr::PrivateIn { dst, obj, name } => {
-                    let (o, n) = (r!(obj).clone(), r!(name).clone());
+                    let (o, n) = (r!(obj).get(), r!(name).get());
                     let Value::Object(g) = o else {
                         return self.type_error("right-hand side of 'in' should be an object");
                     };
                     let Value::Symbol(a) = n else {
                         return self.type_error("invalid private name");
                     };
-                    r!(dst) = Value::Bool(self.heap.obj(g).private_index(a).is_some());
+                    r!(dst) = Val::from(Value::Bool(self.heap.obj(g).private_index(a).is_some()));
                 }
                 Instr::NewPrivateName { dst, desc } => {
                     let d = match &code.consts[desc as usize] {
@@ -762,11 +792,11 @@ impl Runtime {
                         _ => None,
                     };
                     let a = self.atoms.new_symbol(d);
-                    r!(dst) = Value::Symbol(a);
+                    r!(dst) = Val::from(Value::Symbol(a));
                 }
                 Instr::SetHome { func, home } => {
                     if let (Value::Object(f), Value::Object(h)) =
-                        (r!(func).clone(), r!(home).clone())
+                        (r!(func).get(), r!(home).get())
                         && let ObjectKind::Function(c) = &mut self.heap.obj_mut(f).kind
                     {
                         c.home = Some(h);
@@ -779,7 +809,7 @@ impl Runtime {
                     kind,
                     is_static,
                 } => {
-                    let (c, n, f) = (r!(ctor).clone(), r!(name).clone(), r!(func).clone());
+                    let (c, n, f) = (r!(ctor).get(), r!(name).get(), r!(func).get());
                     self.add_private_method(&c, &n, &f, kind, is_static);
                 }
                 Instr::AddField {
@@ -788,8 +818,8 @@ impl Runtime {
                     init,
                     private,
                 } => {
-                    let c = r!(ctor).clone();
-                    let k = r!(key).clone();
+                    let c = r!(ctor).get();
+                    let k = r!(key).get();
                     let i = if init == u16::MAX {
                         None
                     } else {
@@ -813,7 +843,7 @@ impl Runtime {
                 }
                 Instr::InitFields { obj, func } => {
                     if let (Value::Object(o), Value::Object(f)) =
-                        (r!(obj).clone(), r!(func).clone())
+                        (r!(obj).get(), r!(func).get())
                     {
                         self.init_instance(o, f)?;
                     }
@@ -831,7 +861,7 @@ impl Runtime {
                         _ => (JsStr::empty(), JsStr::empty()),
                     };
                     let v = self.regexp_create_literal(&p, &f)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::NewClosure { dst, idx } => {
                     let c = match &code.consts[idx as usize] {
@@ -840,7 +870,7 @@ impl Runtime {
                     };
                     let env = self.frames[fi].env;
                     let g = self.make_closure(c, env, None);
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::TemplateObject { dst, idx } => {
                     let key = (Self::code_key(&code), idx);
@@ -855,7 +885,7 @@ impl Runtime {
                         self.template_cache.insert(key, g);
                         Value::Object(g)
                     };
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::CreateClass { dst, idx, heritage } => {
                     let desc = match &code.consts[idx as usize] {
@@ -865,12 +895,12 @@ impl Runtime {
                     let h = if heritage == u16::MAX {
                         None
                     } else {
-                        Some(r!(heritage).clone())
+                        Some(r!(heritage).get())
                     };
                     let env = self.frames[fi].env;
                     let (ctor, proto) = self.create_class(&desc, h, env)?;
-                    r!(dst) = Value::Object(ctor);
-                    r!(dst + 1) = Value::Object(proto);
+                    r!(dst) = Val::from(Value::Object(ctor));
+                    r!(dst + 1) = Val::from(Value::Object(proto));
                 }
                 Instr::Call {
                     dst,
@@ -879,8 +909,8 @@ impl Runtime {
                     args,
                     argc,
                 } => {
-                    let f = r!(callee).clone();
-                    let t = r!(this).clone();
+                    let f = r!(callee).get();
+                    let t = r!(this).get();
                     if let Value::Object(g) = f
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
                         && !c.code.is_class_constructor
@@ -896,9 +926,9 @@ impl Runtime {
                         continue;
                     }
                     let start = base + args as usize;
-                    let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
+                    let argv: Vec<Value> = self.stack[start..start + argc as usize].iter().map(Val::get).collect();
                     let v = self.call(&f, &t, &argv)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::CallSpread {
                     dst,
@@ -906,7 +936,7 @@ impl Runtime {
                     this,
                     arr,
                 } => {
-                    let (f, t, a) = (r!(callee).clone(), r!(this).clone(), r!(arr).clone());
+                    let (f, t, a) = (r!(callee).get(), r!(this).get(), r!(arr).get());
                     let argv = self.list_from_array_like(&a)?;
                     if let Value::Object(g) = f
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
@@ -924,7 +954,7 @@ impl Runtime {
                         continue;
                     }
                     let v = self.call(&f, &t, &argv)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::New {
                     dst,
@@ -932,17 +962,17 @@ impl Runtime {
                     args,
                     argc,
                 } => {
-                    let f = r!(callee).clone();
+                    let f = r!(callee).get();
                     let start = base + args as usize;
-                    let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
+                    let argv: Vec<Value> = self.stack[start..start + argc as usize].iter().map(Val::get).collect();
                     let v = self.construct(&f, &argv, None)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::NewSpread { dst, callee, arr } => {
-                    let (f, a) = (r!(callee).clone(), r!(arr).clone());
+                    let (f, a) = (r!(callee).get(), r!(arr).get());
                     let argv = self.list_from_array_like(&a)?;
                     let v = self.construct(&f, &argv, None)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SuperCall {
                     dst,
@@ -950,17 +980,17 @@ impl Runtime {
                     args,
                     argc,
                 } => {
-                    let (active, nt) = (r!(func).clone(), r!(func + 1).clone());
+                    let (active, nt) = (r!(func).get(), r!(func + 1).get());
                     let start = base + args as usize;
-                    let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
+                    let argv: Vec<Value> = self.stack[start..start + argc as usize].iter().map(Val::get).collect();
                     let v = self.super_call_op(&active, &nt, &argv)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::SuperCallSpread { dst, func, arr } => {
-                    let (active, nt, a) = (r!(func).clone(), r!(func + 1).clone(), r!(arr).clone());
+                    let (active, nt, a) = (r!(func).get(), r!(func + 1).get(), r!(arr).get());
                     let argv = self.list_from_array_like(&a)?;
                     let v = self.super_call_op(&active, &nt, &argv)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::CallEvalSpread {
                     dst,
@@ -968,8 +998,8 @@ impl Runtime {
                     arr,
                     scope,
                 } => {
-                    let f = r!(callee).clone();
-                    let a = r!(arr).clone();
+                    let f = r!(callee).get();
+                    let a = r!(arr).get();
                     let argv = self.list_from_array_like(&a)?;
                     if self.call_eval(&code, &f, &argv, scope, dst)? {
                         reload!();
@@ -982,15 +1012,15 @@ impl Runtime {
                     argc,
                     scope,
                 } => {
-                    let f = r!(callee).clone();
+                    let f = r!(callee).get();
                     let start = base + args as usize;
-                    let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
+                    let argv: Vec<Value> = self.stack[start..start + argc as usize].iter().map(Val::get).collect();
                     if self.call_eval(&code, &f, &argv, scope, dst)? {
                         reload!();
                     }
                 }
                 Instr::Return { src } => {
-                    let mut v = r!(src).clone();
+                    let mut v = r!(src).get();
                     let frame = self.frames.pop().expect("frame");
                     self.stack.truncate(frame.base);
                     if let Some(p) = frame.async_promise {
@@ -1011,73 +1041,73 @@ impl Runtime {
                         v = frame.this.clone();
                     }
                     // The frame is gone: keep the result reachable while collecting.
-                    self.stack.push(v.clone());
+                    self.stack.push(Val::from(&v));
                     self.maybe_gc()?;
                     self.stack.pop();
                     ret_or_reload!(frame.ret, v);
                 }
                 Instr::Throw { src } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     return Err(Throw::Value(v));
                 }
                 Instr::GetIterator { dst, obj, is_async } => {
-                    let o = r!(obj).clone();
+                    let o = r!(obj).get();
                     let (it, next) = if is_async {
                         self.get_async_iterator(&o)?
                     } else {
                         self.get_iterator(&o)?
                     };
-                    r!(dst) = it;
-                    r!(dst + 1) = next;
+                    r!(dst) = Val::from(it);
+                    r!(dst + 1) = Val::from(next);
                 }
                 Instr::IterNext { dst, iter, done } => {
-                    let (it, next) = (r!(iter).clone(), r!(iter + 1).clone());
+                    let (it, next) = (r!(iter).get(), r!(iter + 1).get());
                     match self.iterator_step_value(&it, &next)? {
-                        Some(v) => r!(dst) = v,
+                        Some(v) => r!(dst) = Val::from(v),
                         None => self.frames[fi].pc = done as usize,
                     }
                 }
                 Instr::IterNextRaw { dst, iter } => {
-                    let (it, next) = (r!(iter).clone(), r!(iter + 1).clone());
+                    let (it, next) = (r!(iter).get(), r!(iter + 1).get());
                     let v = self.call(&next, &it, &[])?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::IterResult {
                     done,
                     value,
                     result,
                 } => {
-                    let res = r!(result).clone();
+                    let res = r!(result).get();
                     let Value::Object(g) = res else {
                         return self.type_error("iterator result is not an object");
                     };
                     let d = self.get(g, names::DONE.into())?.truthy();
-                    r!(done) = Value::Bool(d);
+                    r!(done) = Val::from(Value::Bool(d));
                     if !d || value != done {
                         let v = self.get(g, names::VALUE.into())?;
-                        r!(value) = v;
+                        r!(value) = Val::from(v);
                     }
                 }
                 Instr::IterDone { done, result } => {
-                    let Value::Object(g) = r!(result).clone() else {
+                    let Value::Object(g) = r!(result).get() else {
                         return self.type_error("iterator result is not an object");
                     };
                     let d = self.get(g, names::DONE.into())?.truthy();
-                    r!(done) = Value::Bool(d);
+                    r!(done) = Val::from(Value::Bool(d));
                 }
                 Instr::IterValue { dst, result } => {
-                    let Value::Object(g) = r!(result).clone() else {
+                    let Value::Object(g) = r!(result).get() else {
                         return self.type_error("iterator result is not an object");
                     };
                     let v = self.get(g, names::VALUE.into())?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::IterClose { iter } => {
-                    let it = r!(iter).clone();
+                    let it = r!(iter).get();
                     self.iterator_close(&it)?;
                 }
                 Instr::IterCloseQuiet { iter } => {
-                    let it = r!(iter).clone();
+                    let it = r!(iter).get();
                     if let Err(Throw::Terminate(t)) = self.iterator_close(&it) {
                         return Err(Throw::Terminate(t));
                     }
@@ -1089,11 +1119,11 @@ impl Runtime {
                     value,
                     missing,
                 } => {
-                    let (it, v) = (r!(iter).clone(), r!(value).clone());
+                    let (it, v) = (r!(iter).get(), r!(value).get());
                     if mode == 0 {
-                        let next = r!(iter + 1).clone();
+                        let next = r!(iter + 1).get();
                         let res = self.call(&next, &it, &[v])?;
-                        r!(dst) = res;
+                        r!(dst) = Val::from(res);
                     } else {
                         let key = if mode == 1 {
                             names::THROW
@@ -1106,14 +1136,14 @@ impl Runtime {
                                 if !res.is_object() && !code.is_async {
                                     return self.type_error("iterator result is not an object");
                                 }
-                                r!(dst) = res;
+                                r!(dst) = Val::from(res);
                             }
                             None => self.frames[fi].pc = missing as usize,
                         }
                     }
                 }
                 Instr::ForInStart { dst, obj } => {
-                    let o = r!(obj).clone();
+                    let o = r!(obj).get();
                     let target = if o.is_nullish() {
                         None
                     } else {
@@ -1128,13 +1158,13 @@ impl Runtime {
                             loaded: false,
                         })),
                     ));
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::ForInNext { dst, iter, done } => {
-                    let it = r!(iter).clone();
+                    let it = r!(iter).get();
                     let Value::Object(g) = it else { continue };
                     match self.for_in_next(g)? {
-                        Some(k) => r!(dst) = k,
+                        Some(k) => r!(dst) = Val::from(k),
                         None => self.frames[fi].pc = done as usize,
                     }
                 }
@@ -1144,7 +1174,7 @@ impl Runtime {
                 }
                 Instr::Yield { dst, src } | Instr::YieldRaw { dst, src } => {
                     let raw = matches!(instr, Instr::YieldRaw { .. });
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     let co = self.frames[fi].coroutine;
                     let saved = self.save_top_frame(dst);
                     if let Some(co) = co
@@ -1156,7 +1186,7 @@ impl Runtime {
                     return Ok(v);
                 }
                 Instr::Await { dst, src } => {
-                    let v = r!(src).clone();
+                    let v = r!(src).get();
                     let (promise, ret) = self.await_suspend(v, dst)?;
                     let pv = promise.unwrap_or(Value::Undefined);
                     if ret == Ret::Native {
@@ -1169,19 +1199,19 @@ impl Runtime {
                     mode,
                     value,
                     ret_target,
-                } => match r!(mode) {
-                    Value::Number(n) if (n - 1.0).abs() < f64::EPSILON => {
-                        let v = r!(value).clone();
+                } => match r!(mode).as_number() {
+                    Some(n) if (n - 1.0).abs() < f64::EPSILON => {
+                        let v = r!(value).get();
                         return Err(Throw::Value(v));
                     }
-                    Value::Number(n) if (n - 2.0).abs() < f64::EPSILON => {
+                    Some(n) if (n - 2.0).abs() < f64::EPSILON => {
                         self.frames[fi].pc = ret_target as usize;
                     }
                     _ => {}
                 },
                 Instr::CreateArguments { dst, mapped } => {
                     let g = self.create_arguments(mapped);
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::CreateRest { dst, from } => {
                     let rest: Vec<Value> = self.frames[fi]
@@ -1191,24 +1221,24 @@ impl Runtime {
                         .cloned()
                         .collect();
                     let g = self.new_array_internal(rest);
-                    r!(dst) = Value::Object(g);
+                    r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::Catch { dst } => {
                     let v = self.pending_exception.take().unwrap_or_default();
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::ImportMeta { dst } => {
                     let v = self.import_meta(&code)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::DynamicImport { dst, src } => {
-                    let s = r!(src).clone();
+                    let s = r!(src).get();
                     let v = self.dynamic_import(&s, &code);
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::GetImport { dst, idx } => {
                     let v = self.get_import(&code, idx)?;
-                    r!(dst) = v;
+                    r!(dst) = Val::from(v);
                 }
             }
         }
@@ -1237,13 +1267,13 @@ impl Runtime {
                     let s = s.clone();
                     return self.push_direct_eval(&s, &desc, dst);
                 }
-                Some(v) => self.stack[base + dst as usize] = v.clone(),
-                None => self.stack[base + dst as usize] = Value::Undefined,
+                Some(v) => self.stack[base + dst as usize] = Val::from(v),
+                None => self.stack[base + dst as usize] = Val::UNDEFINED,
             }
             return Ok(false);
         }
         let v = self.call(f, &Value::Undefined, argv)?;
-        self.stack[base + dst as usize] = v;
+        self.stack[base + dst as usize] = Val::from(v);
         Ok(false)
     }
 
@@ -1257,7 +1287,7 @@ impl Runtime {
                 length_writable: true,
             },
         );
-        o.elements = crate::object::Elements::Dense(values.into_iter().map(Some).collect());
+        o.elements = crate::object::Elements::Dense(values.into_iter().map(Val::from).collect());
         self.heap.alloc(o)
     }
 
@@ -1266,7 +1296,7 @@ impl Runtime {
         if let ObjectKind::Array { length, .. } = &mut o.kind {
             let i = *length;
             *length += 1;
-            o.put_element(i, Slot::Data(v), crate::shape::WEC);
+            o.put_element(i, Slot::Data(Val::from(v)), crate::shape::WEC);
             self.heap.note_growth(16);
         }
     }
@@ -1295,7 +1325,7 @@ impl Runtime {
                     match e.kind {
                         IcKind::Own => {
                             if let Some(Slot::Data(v)) = o.slot_at(e.slot) {
-                                return Ok(v.clone());
+                                return Ok(v.get());
                             }
                         }
                         IcKind::Proto | IcKind::Absent
@@ -1308,7 +1338,7 @@ impl Runtime {
                             if let Some(Slot::Data(v)) =
                                 h.slot_at(e.slot).or_else(|| h.dict_slot_at(e.slot, name))
                             {
-                                return Ok(v.clone());
+                                return Ok(v.get());
                             }
                         }
                         IcKind::Getter
@@ -1389,7 +1419,7 @@ impl Runtime {
                                 IcKind::Proto
                             };
                             code.ics[ic as usize].set(entry(kind));
-                            Ok(v)
+                            Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
                             code.ics[ic as usize].set(entry(IcKind::Getter));
@@ -1433,7 +1463,7 @@ impl Runtime {
                 if e.shape == shape + 1 {
                     match e.kind {
                         IcKind::Own => {
-                            o.set_slot_at(e.slot, v);
+                            o.set_slot_at(e.slot, Val::from(v));
                             return Ok(());
                         }
                         IcKind::Transition
@@ -1443,7 +1473,7 @@ impl Runtime {
                                 && proto_key(o.proto) == e.proto
                                 && self.shapes.is_live(e.holder) =>
                         {
-                            o.push_slot(e.holder, v);
+                            o.push_slot(e.holder, Val::from(v));
                             self.heap.note_growth(24);
                             return Ok(());
                         }
@@ -1472,7 +1502,7 @@ impl Runtime {
         if let (Some(shape), true) = (recv.shape(), cacheable) {
             if let Some((slot, p)) = recv.get_named(&self.shapes, name) {
                 if matches!(p.slot, Slot::Data(_)) && p.attrs & WRITABLE != 0 {
-                    self.heap.obj_mut(g).set_slot_at(slot, v);
+                    self.heap.obj_mut(g).set_slot_at(slot, Val::from(v));
                     code.ics[ic as usize].set(IcEntry {
                         kind: IcKind::Own,
                         shape: shape + 1,
@@ -1502,7 +1532,7 @@ impl Runtime {
                     let epoch = self.shapes.epoch();
                     let shapes = &mut self.shapes;
                     let o = self.heap.obj_mut(g);
-                    o.put_named(shapes, name, Slot::Data(v), WEC);
+                    o.put_named(shapes, name, Slot::Data(Val::from(v)), WEC);
                     self.heap.note_growth(24);
                     if let Some(next) = self.heap.obj(g).shape()
                         && self.shapes.count(next) == count + 1
@@ -1540,9 +1570,10 @@ impl Runtime {
                         o.kind,
                         ObjectKind::Arguments { env: Some(_), .. } | ObjectKind::Proxy(_)
                     )
-                    && let Some(Some(v)) = d.get(i as usize)
+                    && let Some(v) = d.get(i as usize)
+                    && !v.is_empty()
                 {
-                    return Ok(v.clone());
+                    return Ok(v.get());
                 }
             }
         }
@@ -1559,29 +1590,37 @@ impl Runtime {
         self.get_v(obj, k)
     }
 
+    /// Overwrites an existing dense element of an ordinary object or array; returns whether
+    /// it did.
+    #[inline]
+    fn set_dense_fast(&mut self, g: Gc, i: u32, v: Val) -> bool {
+        let o = self.heap.obj_mut(g);
+        let ok_kind = matches!(o.kind, ObjectKind::Ordinary)
+            || matches!(
+                o.kind,
+                ObjectKind::Array {
+                    length_writable: true,
+                    ..
+                }
+            );
+        if ok_kind
+            && let crate::object::Elements::Dense(d) = &mut o.elements
+            && let Some(slot) = d.get_mut(i as usize)
+            && !slot.is_empty()
+        {
+            *slot = v;
+            return true;
+        }
+        false
+    }
+
     #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
     fn set_elem(&mut self, obj: &Value, key: &Value, v: Value, strict: bool) -> JsResult<()> {
         if let (Value::Object(g), Value::Number(n)) = (obj, key) {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let i = *n as u32;
-            if f64::from(i) == *n && i < u32::MAX {
-                let o = self.heap.obj_mut(*g);
-                let ok_kind = matches!(o.kind, ObjectKind::Ordinary)
-                    || matches!(
-                        o.kind,
-                        ObjectKind::Array {
-                            length_writable: true,
-                            ..
-                        }
-                    );
-                if ok_kind
-                    && let Some(d) = o.dense()
-                    && (i as usize) < d.len()
-                    && d[i as usize].is_some()
-                {
-                    o.try_put_dense(i, &v);
-                    return Ok(());
-                }
+            if f64::from(i) == *n && i < u32::MAX && self.set_dense_fast(*g, i, Val::from(&v)) {
+                return Ok(());
             }
         }
         if obj.is_nullish() {
@@ -1873,7 +1912,7 @@ impl Runtime {
                     _ => None,
                 };
                 if let Some(Slot::Data(v)) = slot {
-                    return Ok(v.clone());
+                    return Ok(v.get());
                 }
             }
         }
@@ -1899,7 +1938,7 @@ impl Runtime {
                     epoch: self.global_lex_version,
                     ..IcEntry::default()
                 });
-                return Ok(v);
+                return Ok(v.into_value());
             }
         }
         if self.has_property(g, name.into())? {
@@ -1926,14 +1965,14 @@ impl Runtime {
             let o = self.heap.obj_mut(g);
             match e.kind {
                 IcKind::Own if o.shape().map(|s| s + 1) == Some(e.shape) => {
-                    o.set_slot_at(e.slot, v);
+                    o.set_slot_at(e.slot, Val::from(v));
                     return Ok(());
                 }
                 IcKind::GlobalDict => {
                     if let Some((Slot::Data(slot), attrs)) = o.dict_entry_mut(e.slot, name)
                         && *attrs & WRITABLE != 0
                     {
-                        *slot = v;
+                        *slot = Val::from(v);
                         return Ok(());
                     }
                 }
@@ -2119,8 +2158,8 @@ impl Runtime {
     fn get_dynamic(&mut self, name: Atom, typeof_: bool) -> JsResult<Value> {
         match self.resolve_dynamic(name)? {
             DynRef::Env(e, i) => {
-                let v = self.heap.env(e).slots[i].clone();
-                if matches!(v, Value::Empty) {
+                let v = self.heap.env(e).slots[i].get();
+                if v.is_empty() {
                     let n = self.atoms.debug_name(name);
                     return self
                         .reference_error(&format!("Cannot access '{n}' before initialization"));
@@ -2134,7 +2173,7 @@ impl Runtime {
                     .get(&n)
                     .map(|b| b.value.clone())
                     .unwrap_or_default();
-                if matches!(v, Value::Empty) {
+                if v.is_empty() {
                     let s = self.atoms.debug_name(name);
                     return self
                         .reference_error(&format!("Cannot access '{s}' before initialization"));
@@ -2205,7 +2244,7 @@ impl Runtime {
         let (cur_empty, flags) = {
             let en = self.heap.env(e);
             (
-                matches!(en.slots[i], Value::Empty),
+                en.slots[i].is_empty(),
                 en.consts
                     .as_ref()
                     .and_then(|c| c.get(i).copied())
@@ -2225,7 +2264,7 @@ impl Runtime {
                 return self.type_error(&format!("Assignment to constant variable '{n}'"));
             }
         }
-        self.heap.env_mut(e).slots[i] = v;
+        self.heap.env_mut(e).slots[i] = Val::from(v);
         Ok(())
     }
 
@@ -2427,7 +2466,7 @@ impl Runtime {
             );
         }
         let o = self.heap.obj_mut(f);
-        o.replace_named(&self.shapes, names::PROTOTYPE, Slot::Data(Value::Object(p)));
+        o.replace_named(&self.shapes, names::PROTOTYPE, Slot::Data(Val::from(Value::Object(p))));
         Value::Object(p)
     }
 
@@ -2877,7 +2916,7 @@ impl Runtime {
                 map: Box::new(map),
             },
         );
-        o.elements = crate::object::Elements::Dense(args.into_iter().map(Some).collect());
+        o.elements = crate::object::Elements::Dense(args.into_iter().map(Val::from).collect());
         let g = self.heap.alloc(o);
         self.define_value(
             g,
@@ -3036,8 +3075,10 @@ impl Runtime {
                     }
                     return Ok(None);
                 }
-                if let Some(Some(v)) = d.get(index as usize) {
-                    let v = v.clone();
+                if let Some(v) = d.get(index as usize)
+                    && !v.is_empty()
+                {
+                    let v = v.get();
                     if let ObjectKind::ArrayIterator { index, .. } =
                         &mut self.heap.obj_mut(*ig).kind
                     {

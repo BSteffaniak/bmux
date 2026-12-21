@@ -8,7 +8,7 @@ use crate::bytecode::{FunctionCode, ScopeDesc};
 use crate::compiler::{Compiler, EvalEnv};
 use crate::parser::{ParseOptions, parse, parse_with_private_names};
 use crate::string::JsStr;
-use crate::value::{Gc, JsResult, Throw, Value};
+use crate::value::{Val, Gc, JsResult, Throw, Value};
 
 /// The flavor of function created by a `Function`-like constructor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl Runtime {
         }
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Value::Undefined);
+            .resize(base + code.num_regs as usize, Val::UNDEFINED);
         self.frames.push(Frame {
             code,
             pc: 0,
@@ -330,7 +330,7 @@ impl Runtime {
         }
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Value::Undefined);
+            .resize(base + code.num_regs as usize, Val::UNDEFINED);
         self.frames.push(Frame {
             code,
             pc: 0,

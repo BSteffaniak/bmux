@@ -1,5 +1,6 @@
 //! Promises: the job machinery and the `Promise` built-in.
 
+use crate::value::Val;
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{NativeImpl, ObjectKind, PromiseData, PromiseState, Reaction, ReactionHandler};
@@ -42,7 +43,7 @@ fn make_cell(rt: &mut Runtime, v: Value) -> Gc {
     let g = rt.new_object_with(None, ObjectKind::Ordinary);
     rt.heap
         .obj_mut(g)
-        .put_element(0, crate::object::Slot::Data(v), WEC);
+        .put_element(0, crate::object::Slot::Data(Val::from(v)), WEC);
     g
 }
 
@@ -57,7 +58,7 @@ fn cell_get(rt: &Runtime, g: Gc) -> Value {
 fn cell_set(rt: &mut Runtime, g: Gc, v: Value) {
     rt.heap
         .obj_mut(g)
-        .put_element(0, crate::object::Slot::Data(v), WEC);
+        .put_element(0, crate::object::Slot::Data(Val::from(v)), WEC);
 }
 
 impl Runtime {

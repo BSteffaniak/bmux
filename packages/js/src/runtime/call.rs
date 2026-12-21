@@ -10,7 +10,7 @@ use crate::object::{
     AsyncGenRequest, CoroutineKind, GenState, GeneratorData, NativeImpl, ObjectKind,
     ReactionHandler, SavedFrame,
 };
-use crate::value::{Gc, JsResult, Throw, Value};
+use crate::value::{Val, Gc, JsResult, Throw, Value};
 
 pub use super::module::Modules;
 
@@ -286,10 +286,10 @@ impl Runtime {
         let this = self.bind_this(&code, this);
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Value::Undefined);
+            .resize(base + code.num_regs as usize, Val::UNDEFINED);
         let n = args.len().min(code.param_regs as usize);
         for (i, a) in args.iter().take(n).enumerate() {
-            self.stack[base + i] = a.clone();
+            self.stack[base + i] = Val::from(a.clone());
         }
         let async_promise = if code.is_async && !code.is_generator {
             Some(self.new_promise_object())
@@ -342,14 +342,14 @@ impl Runtime {
             self.stack.push(v);
         }
         self.stack
-            .resize(base + code.num_regs as usize, Value::Undefined);
+            .resize(base + code.num_regs as usize, Val::UNDEFINED);
         let async_promise = if code.is_async && !code.is_generator {
             Some(self.new_promise_object())
         } else {
             None
         };
         let saved_args = if code.needs_args {
-            self.stack[start..start + argc].to_vec()
+            self.stack[start..start + argc].iter().map(Val::get).collect()
         } else {
             Vec::new()
         };
@@ -468,8 +468,8 @@ impl Runtime {
         self.restore_frame(*saved, genobj, None);
         if started {
             let base = self.frames.last().map_or(0, |f| f.base);
-            self.stack[base + resume_reg] = value;
-            self.stack[base + resume_reg + 1] = Value::from(i32::from(mode));
+            self.stack[base + resume_reg] = Val::from(value);
+            self.stack[base + resume_reg + 1] = Val::from(Value::from(i32::from(mode)));
         }
         self.suspend = Suspend::None;
         let r = self.run(None);
@@ -614,7 +614,7 @@ impl Runtime {
             Some(value)
         } else {
             let base = self.frames.last().map_or(0, |f| f.base);
-            self.stack[base + resume_reg] = value;
+            self.stack[base + resume_reg] = Val::from(value);
             None
         };
         self.suspend = Suspend::None;
@@ -732,8 +732,8 @@ impl Runtime {
             self.restore_frame(*saved, genobj, None);
             if started {
                 let base = self.frames.last().map_or(0, |f| f.base);
-                self.stack[base + resume_reg] = req.value.clone();
-                self.stack[base + resume_reg + 1] = Value::from(i32::from(req.kind));
+                self.stack[base + resume_reg] = Val::from(req.value.clone());
+                self.stack[base + resume_reg + 1] = Val::from(Value::from(i32::from(req.kind)));
             }
             self.suspend = Suspend::None;
             let r = self.run(None);
