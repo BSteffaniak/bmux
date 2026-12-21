@@ -24,6 +24,14 @@ pub trait Normalizer {
 
     /// The canonical primary composite of `a` followed by `b`.
     fn compose(&self, a: u32, b: u32) -> Option<u32>;
+
+    /// The full canonical decomposition of `ab` (empty when it has none). Used when the
+    /// one-step mapping goes through a composite [`decompose`](Self::decompose) cannot
+    /// express, such as an excluded composite.
+    fn decompose_all(&self, ab: u32) -> Vec<u32> {
+        let _ = ab;
+        Vec::new()
+    }
 }
 
 /// A [`Normalizer`] with no data: nothing decomposes or composes.
@@ -102,6 +110,27 @@ impl Ctx<'_, '_, '_> {
         out.push(info);
     }
 
+    /// Write the full decomposition of `ab` when the font has every piece.
+    fn decompose_all_into(&self, out: &mut Vec<Info>, template: &Info, ab: u32) -> usize {
+        if matches!(self.plan.shaper, ShaperKind::Indic)
+            && matches!(ab, 0x0931 | 0x09DC | 0x09DD | 0x0B94)
+        {
+            return 0;
+        }
+        let pieces = self.normalizer.decompose_all(ab);
+        if pieces.len() < 2 {
+            return 0;
+        }
+        let glyphs: Option<Vec<u16>> = pieces.iter().map(|&p| self.glyph(p)).collect();
+        let Some(glyphs) = glyphs else {
+            return 0;
+        };
+        for (&p, g) in pieces.iter().zip(glyphs) {
+            Self::output(out, template, p, g);
+        }
+        pieces.len()
+    }
+
     /// Recursively decompose `ab`, writing the pieces; returns how many were written.
     fn decompose_into(
         &self,
@@ -111,7 +140,7 @@ impl Ctx<'_, '_, '_> {
         ab: u32,
     ) -> usize {
         let Some((a, b)) = self.decompose(ab) else {
-            return 0;
+            return self.decompose_all_into(out, template, ab);
         };
         let b_glyph = if b == 0 {
             None
@@ -349,4 +378,93 @@ pub fn normalize(
         }
     }
     *infos = out;
+}
+
+/// The Unicode normalization data from `switchy_unicode_normalization`.
+///
+/// Its tables follow that crate's Unicode version, which may be newer than the Unicode
+/// 17 property tables the rest of the shaper uses.
+#[cfg(feature = "normalization")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnicodeNormalizer;
+
+#[cfg(feature = "normalization")]
+impl Normalizer for UnicodeNormalizer {
+    fn decompose(&self, ab: u32) -> Option<(u32, u32)> {
+        use switchy_unicode_normalization::{canonical_decomposition, compose_pair};
+        let c = char::from_u32(ab)?;
+        let full: Vec<char> = canonical_decomposition(c).collect();
+        if full.len() == 1 {
+            return (full[0] != c).then(|| (u32::from(full[0]), 0));
+        }
+        // Recompose the prefix to recover the one-step mapping (a, b).
+        let recompose = |chars: &[char]| -> Vec<char> {
+            let mut out: Vec<char> = Vec::with_capacity(chars.len());
+            for &ch in chars {
+                if out.len() == 1
+                    && let Some(composed) = compose_pair(out[0], ch)
+                {
+                    out[0] = composed;
+                    continue;
+                }
+                out.push(ch);
+            }
+            out
+        };
+        let whole = recompose(&full);
+        if whole.len() == 1 && whole[0] != c {
+            // A singleton mapping (such as U+212B ANGSTROM SIGN to U+00C5).
+            return Some((u32::from(whole[0]), 0));
+        }
+        let (last, prefix) = full.split_last()?;
+        let a = recompose(prefix);
+        (a.len() == 1).then(|| (u32::from(a[0]), u32::from(*last)))
+    }
+
+    fn compose(&self, a: u32, b: u32) -> Option<u32> {
+        let (a, b) = (char::from_u32(a)?, char::from_u32(b)?);
+        switchy_unicode_normalization::compose_pair(a, b).map(u32::from)
+    }
+
+    fn decompose_all(&self, ab: u32) -> Vec<u32> {
+        char::from_u32(ab).map_or_else(Vec::new, |c| {
+            let full: Vec<u32> = switchy_unicode_normalization::canonical_decomposition(c)
+                .map(u32::from)
+                .collect();
+            if full == [ab] { Vec::new() } else { full }
+        })
+    }
+}
+
+/// The normalizer [`shape`](super::shape) and [`ShapeOptions::default`](super::ShapeOptions)
+/// use: [`UnicodeNormalizer`] with the `normalization` feature, else [`NoNormalization`].
+#[must_use]
+pub fn default_normalizer() -> &'static dyn Normalizer {
+    #[cfg(feature = "normalization")]
+    {
+        &UnicodeNormalizer
+    }
+    #[cfg(not(feature = "normalization"))]
+    {
+        &NoNormalization
+    }
+}
+
+#[cfg(all(test, feature = "normalization"))]
+mod tests {
+    use super::{Normalizer, UnicodeNormalizer};
+
+    #[test]
+    fn decompositions_are_one_step() {
+        let n = UnicodeNormalizer;
+        assert_eq!(n.decompose(0x00E1), Some((0x61, 0x0301)));
+        assert_eq!(n.decompose(0x1E69), Some((0x1E63, 0x0307)));
+        assert_eq!(n.decompose(0x212B), Some((0x00C5, 0)));
+        assert_eq!(n.decompose(0x09CB), Some((0x09C7, 0x09BE)));
+        assert_eq!(n.decompose(0x0958), Some((0x0915, 0x093C)));
+        assert_eq!(n.decompose(0xAC01), Some((0xAC00, 0x11A8)));
+        assert_eq!(n.decompose(0x0041), None);
+        assert_eq!(n.compose(0x61, 0x0301), Some(0xE1));
+        assert_eq!(n.compose(0x0915, 0x093C), None); // composition exclusion
+    }
 }

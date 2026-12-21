@@ -16,6 +16,7 @@ bmux_text       = { workspace = true, optional = true }
 libm            = { workspace = true }
 switchy_brotli  = { workspace = true, optional = true }
 switchy_deflate = { workspace = true, optional = true }
+switchy_unicode_normalization = { workspace = true, optional = true }
 
 [features]
 bundled-fonts = []
@@ -27,11 +28,15 @@ fail-on-warnings = [
     "bmux_text?/fail-on-warnings",
     "switchy_brotli?/fail-on-warnings",
     "switchy_deflate?/fail-on-warnings",
+    "switchy_unicode_normalization?/fail-on-warnings",
 ]
 woff = ["dep:switchy_deflate"]
 woff2 = ["dep:switchy_brotli"]
+# Unicode decomposition / composition for shaping (characters the font lacks precomposed
+# or decomposed), from switchy_unicode_normalization.
+normalization = ["dep:switchy_unicode_normalization"]
 # The bmux_text ShapingFont implementation.
-text = ["dep:bmux_text"]
+text = ["dep:bmux_text", "normalization"]
 # Platform font directory scanning and CSS font matching (reads the filesystem).
 system = []
 

@@ -31,7 +31,8 @@
 //! request) and fallback mark positioning for fonts without `GPOS`.
 //!
 //! Unicode decomposition and composition data plug in through [`Normalizer`]
-//! ([`shape_with`]); without it only shaper-specific decompositions apply.
+//! ([`shape_with`]); with the `normalization` feature the default is
+//! `switchy_unicode_normalization`, otherwise only shaper-specific decompositions apply.
 
 mod apply;
 pub mod arabic;
@@ -52,7 +53,9 @@ mod unicode;
 mod unicode_table;
 mod use_shaper;
 
-pub use normalize::{NoNormalization, Normalizer};
+#[cfg(feature = "normalization")]
+pub use normalize::UnicodeNormalizer;
+pub use normalize::{NoNormalization, Normalizer, default_normalizer};
 
 use crate::face::Face;
 use crate::reader::Tag;
@@ -421,7 +424,7 @@ impl Default for ShapeOptions<'_> {
             direction: Direction::Ltr,
             language: None,
             features: &[],
-            normalizer: &NoNormalization,
+            normalizer: default_normalizer(),
         }
     }
 }
@@ -456,7 +459,7 @@ pub fn shape_directed(
         direction: if rtl { Direction::Rtl } else { Direction::Ltr },
         language,
         features,
-        normalizer: &NoNormalization,
+        normalizer: default_normalizer(),
     };
     shape_with(text, script, &options, face)
 }

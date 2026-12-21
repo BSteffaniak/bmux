@@ -528,6 +528,7 @@ switchy_share_relay   = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_unicode_normalization = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_uuid          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_url           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
@@ -704,6 +705,7 @@ sshenv_vault               = { git = "https://github.com/BSteffaniak/sshenv", br
 # switchy_simulation    = { path = "../MoosicBox/packages/switchy/simulation" }
 # switchy_thread        = { path = "../MoosicBox/packages/switchy/thread" }
 # switchy_time          = { path = "../MoosicBox/packages/switchy/time" }
+# switchy_unicode_normalization = { path = "../MoosicBox/packages/switchy/unicode_normalization" }
 # moosicbox_log_runtime = { path = "../MoosicBox/packages/log_runtime" }
 # moosicbox_log_watch   = { path = "../MoosicBox/packages/log_watch" }
 # switchy_log           = { path = "../MoosicBox/packages/switchy/log" }

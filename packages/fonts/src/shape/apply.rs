@@ -549,6 +549,7 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
 
     /// Run the sequence lookup records of a matched rule.
     fn run_records(&mut self, mut positions: Vec<usize>, records: &[(u16, u16)]) -> usize {
+        let mut end = positions.last().map_or(0, |&l| l + 1);
         for &(seq, lookup) in records {
             let Some(&p) = positions.get(usize::from(seq)) else {
                 continue;
@@ -561,9 +562,13 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 for q in positions.iter_mut().skip(usize::from(seq) + 1) {
                     *q = q.saturating_add_signed(delta);
                 }
+                // The match end moves with glyphs inserted or removed inside it.
+                if p < end {
+                    end = end.saturating_add_signed(delta).max(p);
+                }
             }
         }
-        positions.last().map_or(0, |&l| l + 1).min(self.len())
+        end.min(self.len())
     }
 
     fn read_records(data: &[u8], at: usize, count: u16) -> Vec<(u16, u16)> {
