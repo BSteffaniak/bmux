@@ -16,7 +16,10 @@ is written for this engine (no Taffy dependency).
    line break) and an optional pseudo-element kind; text nodes carry their string. `simple`
    provides an owned `SimpleTree` and `style_from_css`; `markup` is a tiny HTML-like reader for
    tests. `tests/dom_adapter.rs` shows a `bmux_dom` document styled by a `bmux_css` `Stylist`
-   flowing in.
+   flowing in. Hosts whose root is a document's root element opt into viewport `overflow`
+   propagation (`propagates_overflow`, `body`; CSS Overflow 3 §3.3): the root's, or the
+   body's when the root's is `visible`, moves to the viewport
+   (`BoxTree::viewport_overflow`) and that element lays out as `visible`.
 2. **Box tree** (`boxtree`, CSS Display 3 / CSS 2.1 §9.2, §17.2.1): `display: none` /
    `contents`, blockification (floats, abs-pos, flex / grid items, root), inline boxes vs
    atomic inlines, anonymous block wrapping, block-in-inline splitting (split inline boxes keep
@@ -70,7 +73,9 @@ is written for this engine (no Taffy dependency).
    border box, so cached subtrees are reused), flattened into a `FragmentTree` in document
    coordinates with scroll offsets, clips, sticky and fixed handling; stacking contexts and
    CSS 2.1 Appendix E paint order; `bounding_client_rect`, `client_rects`, offset / client /
-   scroll metrics, and `hit_test` (with text offsets).
+   scroll metrics, `scroll_containers` / `scroll_range`, and `hit_test` (with text offsets).
+   `FragmentTree::rescrolled` flattens a layout again with other scroll offsets without
+   laying anything out.
 5. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 
