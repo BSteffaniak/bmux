@@ -708,6 +708,22 @@ mod scripts {
     }
 
     #[test]
+    fn scroll_listeners_that_keep_scrolling_end() {
+        let document = load();
+        let _ = document.layout(VIEWPORT);
+        document
+            .evaluate(
+                "window.count = 0; content.addEventListener('scroll', () => { count++; \
+                 content.scrollTop = content.scrollTop === 16 ? 32 : 16; \
+                 document.getElementById('section-4').scrollIntoView(); })",
+            )
+            .unwrap();
+        document.evaluate("content.scrollTop = 16").unwrap();
+        let count: u32 = document.evaluate("count").unwrap().parse().unwrap();
+        assert!((1..=8).contains(&count), "{count}");
+    }
+
+    #[test]
     fn shadow_trees_scroll_their_containers() {
         let page = r#"<x-panel id="panel" style="display:block"></x-panel><script>
           const root = document.getElementById("panel").attachShadow({ mode: "open" });

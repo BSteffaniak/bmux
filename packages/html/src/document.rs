@@ -36,7 +36,8 @@ const MAX_REQUESTS: usize = 256;
 /// The worker thread's stack: room for deep layout trees and script
 /// recursion.
 const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
-/// Rounds of `scroll` events per operation (listeners may scroll again).
+/// Rounds of script requests and `scroll` events per operation (listeners may scroll
+/// again).
 const SCROLL_EVENT_ROUNDS: usize = 8;
 
 /// Everything the worker thread owns for one document.
@@ -785,6 +786,18 @@ fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent
 /// Carry out focus changes, activations and reveals scripts requested, then fire `scroll`
 /// at scroll containers that moved.
 fn process_requests(hosted: &mut Hosted) {
+    // Scroll listeners may request more (and scroll again): a bounded number of rounds.
+    for _ in 0..SCROLL_EVENT_ROUNDS {
+        carry_out_requests(hosted);
+        if !fire_scroll_events(hosted) {
+            return;
+        }
+    }
+    hosted.requests.clear();
+    let _ = hosted.page.borrow_mut().take_scrolled();
+}
+
+fn carry_out_requests(hosted: &mut Hosted) {
     for _ in 0..MAX_REQUESTS {
         if hosted.requests.is_empty() {
             break;
@@ -808,27 +821,21 @@ fn process_requests(hosted: &mut Hosted) {
         }
     }
     hosted.requests.clear();
-    fire_scroll_events(hosted);
 }
 
 /// Fire `scroll` at every scroll container that moved (CSSOM View: it does not bubble at
-/// elements), a bounded number of rounds as listeners may scroll again.
-fn fire_scroll_events(hosted: &mut Hosted) {
-    for _ in 0..SCROLL_EVENT_ROUNDS {
-        let scrolled = hosted.page.borrow_mut().take_scrolled();
-        if scrolled.is_empty() || hosted.script.is_none() {
-            return;
-        }
-        for node in scrolled {
-            if hosted.page.borrow().is_connected(node) {
-                hosted.fire(&DomEvent::plain("scroll", node, false, false));
-            }
-        }
-        if !hosted.requests.is_empty() {
-            process_requests(hosted);
-            return;
+/// elements). Returns whether any fired.
+fn fire_scroll_events(hosted: &mut Hosted) -> bool {
+    let scrolled = hosted.page.borrow_mut().take_scrolled();
+    if scrolled.is_empty() || hosted.script.is_none() {
+        return false;
+    }
+    for node in scrolled {
+        if hosted.page.borrow().is_connected(node) {
+            hosted.fire(&DomEvent::plain("scroll", node, false, false));
         }
     }
+    true
 }
 
 /// A node's border box in document cells now (after any scrolling).
