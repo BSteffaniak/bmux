@@ -6,10 +6,7 @@
 //! `selected`. Painting the document therefore shows the state scripts and
 //! input produced.
 
-#![cfg_attr(
-    not(any(feature = "simulator", feature = "blitz", feature = "native")),
-    allow(dead_code)
-)]
+#![cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
 
 use crate::models::NodeId;
 use crate::seams::Dom;
@@ -204,7 +201,7 @@ pub fn format_number(value: f64) -> String {
 /// What a range input paints `width` cells wide: the track filled up to a thumb at the
 /// current value.
 #[must_use]
-#[cfg(any(feature = "simulator", feature = "blitz"))]
+#[cfg(feature = "simulator")]
 pub fn range_text(range: &Range, width: u32) -> String {
     if width == 0 {
         return String::new();

@@ -1,5 +1,5 @@
-//! The user-agent stylesheet that puts CSS layout on the terminal cell grid, shared by the
-//! backends that cascade real CSS (Blitz and the native engine).
+//! The user-agent stylesheet that puts CSS layout on the terminal cell grid, for the native
+//! engine's cascade.
 
 use crate::models::CellPixels;
 

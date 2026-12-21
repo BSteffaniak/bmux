@@ -1,4 +1,4 @@
-//! Cell dumps of real layouts from the Blitz backend, painted by the view.
+//! Cell dumps of real layouts from the native backend, painted by the view.
 //!
 //! Each golden shows what a terminal displays for a page at a width: flex,
 //! grid, a table grid, nested and rounded borders, headings, lists, CJK,
@@ -20,7 +20,7 @@ const LAYOUT: &str = include_str!("pages/layout.html");
 const CHECK: &str = include_str!("pages/check.html");
 
 fn layout_page(source: &str, cols: u16) -> Arc<LayoutSnapshot> {
-    HtmlEngine::blitz()
+    HtmlEngine::native()
         .load(source, None, PagePolicy::default())
         .unwrap()
         .layout(Viewport::new(cols, 24))

@@ -12,24 +12,10 @@ readme     = "README.md"
 repository = { workspace = true }
 version    = { workspace = true }
 
-[package.metadata.cargo-machete]
-# Enabled only for its `logging` feature (see the dependency's comment).
-ignored = ["icu_provider"]
-
 [dependencies]
 bmux_cell_geometry = { workspace = true }
 bmux_html_models   = { workspace = true }
 url                = { workspace = true, features = ["std"] }
-
-# blitz
-blitz-dom    = { workspace = true, optional = true }
-blitz-html   = { workspace = true, optional = true }
-blitz-traits = { workspace = true, optional = true }
-# Route ICU's data warnings (unsupported segmentation models) to `log` instead
-# of stderr, which would corrupt a terminal UI in debug builds.
-icu_provider = { workspace = true, optional = true, features = ["logging"] }
-parley       = { workspace = true, optional = true }
-stylo        = { workspace = true, optional = true }
 
 # svg-raster
 bmux_fonts  = { workspace = true, optional = true }
@@ -72,19 +58,6 @@ fail-on-warnings = [
     "bmux_text?/fail-on-warnings",
 ]
 
-# Html5ever, Stylo and Taffy through Blitz, measured in whole cells.
-blitz = [
-    "dep:blitz-dom",
-    "dep:blitz-html",
-    "dep:blitz-traits",
-    "dep:icu_provider",
-    "dep:parley",
-    "dep:stylo",
-]
-# Dictionary segmentation for scripts without spaces (Thai and similar).
-complex-scripts = ["blitz", "blitz-dom/complex-scripts"]
-# Inline SVG and images (SVG, PNG, JPEG, GIF first frame, BMP) as raster islands.
-resvg = ["blitz", "blitz-dom/svg", "svg-raster"]
 # SVG islands and SVG images drawn by bmux_svg, for any backend.
 svg-raster = ["dep:bmux_fonts", "dep:bmux_svg"]
 # The owned engine: bmux_html_parser, bmux_dom, bmux_css, bmux_text and

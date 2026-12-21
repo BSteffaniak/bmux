@@ -35,7 +35,7 @@ scripts; the host keeps rendering.
 ## Hosts
 
 `bmux_html`'s `quickjs` feature implements `WebHost` over its `Dom`,
-`StyleEngine` and `LayoutEngine` seams, so the simulator, Blitz, and later
+`StyleEngine` and `LayoutEngine` seams, so the simulator, the native engine and later
 backends all run the same bindings.
 
 ## What scripts get
@@ -72,7 +72,7 @@ backends all run the same bindings.
 ## Framework gate
 
 `bmux_html`'s `tests/frameworks.rs` runs unmodified npm builds on the
-simulator and Blitz backends: a TodoMVC app (add three items by typing and
+simulator and native backends: a TodoMVC app (add three items by typing and
 Enter, toggle one, filter by hash routing, asserting on the DOM and the
 laid-out text) in React 18.3.1 (UMD production builds), Preact 10.24.3 (ES
 modules through an import map) and Vue 3.5.13 (the global build with its

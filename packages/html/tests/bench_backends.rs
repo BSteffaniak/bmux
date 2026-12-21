@@ -1,8 +1,8 @@
-//! Load and layout times of the native backend against Blitz on the conformance pages.
+//! Load and layout times of the native backend on the conformance pages.
 //!
-//! `cargo test --release -p bmux_html --features native,blitz --test bench_backends -- --ignored --nocapture`
+//! `cargo test --release -p bmux_html --features native --test bench_backends -- --ignored --nocapture`
 
-#![cfg(all(feature = "native", feature = "blitz"))]
+#![cfg(feature = "native")]
 
 use std::time::{Duration, Instant};
 
@@ -58,25 +58,17 @@ fn measure(engine: &HtmlEngine, source: &str, runs: usize) -> (Duration, Duratio
 
 #[test]
 #[ignore = "benchmark"]
-fn bench_native_against_blitz() {
+fn bench_native() {
     let large = large();
     let mut pages: Vec<(&str, &str)> = PAGES.to_vec();
     pages.push(("large", &large));
-    // Warm up both engines (font registration, stylesheet parsing).
-    for engine in [HtmlEngine::blitz(), HtmlEngine::native()] {
-        let _ = measure(&engine, PAGES[0].1, 3);
-    }
-    println!(
-        "{:<14} {:>12} {:>12} {:>12} {:>12}",
-        "page", "blitz load", "native load", "blitz relay", "native relay"
-    );
+    let engine = HtmlEngine::native();
+    // Warm up (font registration, stylesheet parsing).
+    let _ = measure(&engine, PAGES[0].1, 3);
+    println!("{:<14} {:>12} {:>12}", "page", "load", "relayout");
     for (name, source) in pages {
         let runs = if name == "large" { 5 } else { 21 };
-        let blitz = measure(&HtmlEngine::blitz(), source, runs);
-        let native = measure(&HtmlEngine::native(), source, runs);
-        println!(
-            "{name:<14} {:>12?} {:>12?} {:>12?} {:>12?}",
-            blitz.0, native.0, blitz.1, native.1
-        );
+        let (load, relayout) = measure(&engine, source, runs);
+        println!("{name:<14} {load:>12?} {relayout:>12?}");
     }
 }

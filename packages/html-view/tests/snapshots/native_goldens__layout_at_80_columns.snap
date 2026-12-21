@@ -1,5 +1,5 @@
 ---
-source: packages/html-view/tests/blitz_goldens.rs
+source: packages/html-view/tests/native_goldens.rs
 expression: "dump(&snapshot, 80)"
 ---
 Cell Layout big heading
@@ -17,7 +17,7 @@ Cell Layout big heading
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌───────┬─────────────┐
-│  Key  │    Value    │
+│ Key   │ Value       │
 ├───────┼─────────────┤
 │ alpha │ first value │
 ├───────┼─────────────┤
@@ -38,8 +38,8 @@ Cell Layout big heading
 │ rounded corners                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-   • list item one
-   • list item two
+    •list item one
+    •list item two
 
-  1. first
-  2. second
+   1.first
+   2.second

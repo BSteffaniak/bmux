@@ -1,7 +1,7 @@
 //! Streaming documents: every update re-parses the source and reconciles the document with
 //! it. Whatever prefixes came first, the full source lays out exactly as a fresh load.
 
-#![cfg(any(feature = "blitz", feature = "native"))]
+#![cfg(feature = "native")]
 
 use std::sync::Arc;
 
@@ -239,7 +239,7 @@ fn an_empty_streaming_document_lays_out_empty() {
 
 /// Per-update cost of a 100 KB page written in 200-byte steps: tail appends through the
 /// streaming document against a full reload per step. Run with
-/// `cargo test --release -p bmux_html --features blitz --test blitz_streaming -- --ignored --nocapture`.
+/// `cargo test --release -p bmux_html --features native --test streaming -- --ignored --nocapture`.
 #[test]
 #[ignore = "benchmark"]
 fn bench_tail_appends_against_full_reloads() {
@@ -326,9 +326,6 @@ fn a_tail_append_changes_only_the_trailing_bands() {
         }
     };
 }
-
-#[cfg(feature = "blitz")]
-streaming!(blitz, HtmlEngine::blitz());
 
 #[cfg(feature = "native")]
 streaming!(native, HtmlEngine::native());

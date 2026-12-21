@@ -550,15 +550,7 @@ flate2 = { version = "1", default-features = false, features = [
     "rust_backend",
 ] }
 font8x8 = { version = "0.3.1", features = ["unicode"] }
-# HTML engine (bmux_html `blitz`). Blitz pins exact Stylo and Parley versions;
-# keep these equal to its pins.
-blitz-dom    = { version = "=0.3.0-beta.6", default-features = false }
-blitz-html   = { version = "=0.3.0-beta.6", default-features = false }
-blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
-icu_provider = { version = "2.4.0", default-features = false }
-parley       = { version = "=0.13.0", default-features = false, features = ["std"] }
-stylo        = { version = "=0.24.0", default-features = false }
-# HTML engine scripts (bmux_html `quickjs`) and Canvas 2D (`vello`).
+# HTML engine scripts (bmux_html `quickjs`).
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 httparse = { version = "1.10", default-features = false, features = ["std"] }
@@ -569,11 +561,6 @@ js-sys = { version = "0.3.107" }
 libc = { version = "0.2" }
 listeners = { version = "0.6.1" }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
-vello_cpu = { version = "0.5.0", default-features = false, features = [
-    "std",
-    "text",
-    "u8_pipeline",
-] }
 # Floating-point functions with the same bits on every system (std's call the platform's math
 # library, which rounds differently between systems; simulations replay across them).
 libm = { version = "0.2.16", default-features = false }

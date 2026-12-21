@@ -1,5 +1,5 @@
 //! Text takes the background of the box it is painted in, laid out by the
-//! Blitz backend and painted over a host base style with its own background.
+//! native backend and painted over a host base style with its own background.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ const BASE_BG: Color = Color::Rgb(0x0b, 0x0e, 0x14);
 const BASE_FG: Color = Color::Rgb(0xbf, 0xbd, 0xb6);
 
 fn layout(source: &str, cols: u16) -> Arc<LayoutSnapshot> {
-    HtmlEngine::blitz()
+    HtmlEngine::native()
         .load(source, None, PagePolicy::default())
         .unwrap()
         .layout(Viewport::new(cols, 24))

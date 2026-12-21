@@ -3,10 +3,7 @@
 //! observers, storage, network policy, resource bounds, and garbage
 //! collection of detached nodes.
 
-#![cfg(all(
-    feature = "quickjs",
-    any(feature = "simulator", feature = "blitz", feature = "native")
-))]
+#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -163,7 +160,7 @@ const FORM: &str = r#"<!doctype html><html><body>
 
 macro_rules! script_suite {
     // `$pixels`: whether scripts see browser geometry in CSS px (native) rather than the
-    // painted cell grid (simulator, Blitz).
+    // painted cell grid (simulator).
     ($name:ident, $engine:expr, $pixels:expr) => {
         mod $name {
             use super::*;
@@ -694,8 +691,6 @@ macro_rules! script_suite {
 
 #[cfg(feature = "simulator")]
 script_suite!(simulator, HtmlEngine::simulator(), false);
-#[cfg(feature = "blitz")]
-script_suite!(blitz, HtmlEngine::blitz(), false);
 
 #[cfg(feature = "native")]
 script_suite!(native, HtmlEngine::native(), true);

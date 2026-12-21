@@ -1,7 +1,7 @@
-//! Layout policy of the backends that cascade real CSS (Blitz and native): cell
+//! Layout policy of the native backend, which cascades real CSS: cell
 //! snapping, table grids, and host colors.
 
-#![cfg(any(feature = "blitz", feature = "native"))]
+#![cfg(feature = "native")]
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
@@ -550,9 +550,6 @@ fn a_fieldset_edge_runs_through_its_legend() {
         }
     };
 }
-
-#[cfg(feature = "blitz")]
-layout_policy!(blitz, HtmlEngine::blitz());
 
 #[cfg(feature = "native")]
 layout_policy!(native, HtmlEngine::native());

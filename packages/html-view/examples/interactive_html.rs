@@ -95,7 +95,7 @@ fn load(path: &PathBuf) -> Result<Document, Box<dyn std::error::Error>> {
         }
         std::fs::read(dir.join(relative)).ok()
     };
-    Ok(HtmlEngine::blitz()
+    Ok(HtmlEngine::native()
         .with_resolver(Arc::new(resolver))
         .with_bridge(BridgeConfig::new("host", ["send"]))
         .load(&source, Some(&base), PagePolicy::default())?)

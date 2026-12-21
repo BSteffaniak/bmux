@@ -89,7 +89,7 @@ pub fn fit_within(natural: PixelSize, bounds: PixelSize) -> PixelSize {
 }
 
 /// The rasterizer for real backends: `bmux_svg` when enabled, otherwise pixels only.
-#[cfg(any(feature = "blitz", feature = "native"))]
+#[cfg(feature = "native")]
 pub fn default_rasterizer() -> Box<dyn Rasterizer> {
     #[cfg(feature = "svg-raster")]
     {

@@ -7,10 +7,7 @@
 //! and the laid-out text. Bundles are the exact npm releases in
 //! `tests/libraries/`.
 
-#![cfg(all(
-    feature = "quickjs",
-    any(feature = "simulator", feature = "blitz", feature = "native")
-))]
+#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -499,8 +496,6 @@ macro_rules! framework_suite {
 
 #[cfg(feature = "simulator")]
 framework_suite!(simulator, HtmlEngine::simulator());
-#[cfg(feature = "blitz")]
-framework_suite!(blitz, HtmlEngine::blitz());
 
 #[cfg(feature = "native")]
 framework_suite!(native, HtmlEngine::native());

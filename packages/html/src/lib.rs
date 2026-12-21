@@ -9,26 +9,27 @@
 //!
 //! Each backend is a module behind a Cargo feature with optional dependencies:
 //!
-//! * `simulator`: a deterministic in-memory backend with fixed-metric block
-//!   layout and recorded DOM operations. Consumers test against it.
-//! * `blitz`: html5ever parsing, the Stylo cascade, and Taffy block, flex, grid
-//!   and table layout, measured in whole cells by a synthetic font built from
-//!   BMUX cell geometry.
-//! * `resvg`: draws inline SVG and images (SVG, PNG, JPEG, GIF first frame,
-//!   WebP) for raster islands. Implies `blitz`.
-//! * `quickjs`: runs page scripts with `QuickJS` through the seam traits only,
-//!   so the same bindings drive the simulator, Blitz, or any later backend.
-//!   Scripts run when the page policy allows them.
-//! * `canvas`: draws scripted `<canvas>` elements (Canvas 2D) with `bmux_canvas`.
-//!   Implies `quickjs`.
 //! * `native`: the owned engine. `bmux_html_parser` into `bmux_dom`, the
 //!   `bmux_css` cascade, `bmux_text` and `bmux_layout` in CSS px snapped to
-//!   cells, painted into the same snapshot. Scripts see unsnapped pixel
-//!   geometry.
-//! * `svg-raster`: draws SVG islands with resvg for any backend.
+//!   cells, painted by `bmux_paint` into the same snapshot. Scripts see
+//!   unsnapped pixel geometry.
+//! * `simulator`: a deterministic in-memory backend with fixed-metric block
+//!   layout and recorded DOM operations. Consumers test against it.
+//!
+//! Optional parts, each owned as well:
+//!
+//! * `quickjs`: runs page scripts through `bmux_web_api` against the seam
+//!   traits only, so the same bindings drive any backend. Scripts run when the
+//!   page policy allows them. `QuickJS` is the interim JavaScript engine.
 //! * `bmux_js`: runs page scripts on the owned `bmux_js` engine instead of
-//!   `QuickJS` (the same web platform through `bmux_web_api`). Implies
-//!   `quickjs`.
+//!   `QuickJS` (the same web platform). Implies `quickjs`.
+//! * `svg-raster`: draws inline SVG and SVG images with `bmux_svg` for raster
+//!   islands.
+//! * `canvas`: draws scripted `<canvas>` elements (Canvas 2D) with
+//!   `bmux_canvas`. Implies `quickjs`.
+//!
+//! Raster images (PNG, JPEG, GIF, BMP, WebP) decode through `bmux_raster`, and
+//! every subresource and script `fetch()` goes through `bmux_web_fetch`.
 //!
 //! # Use
 //!
@@ -56,7 +57,7 @@
 pub use bmux_html_models as models;
 
 mod assets;
-#[cfg(any(feature = "blitz", feature = "native"))]
+#[cfg(feature = "native")]
 mod cell_sheet;
 mod controls;
 mod document;
@@ -67,8 +68,6 @@ pub mod snapshot;
 mod streaming;
 mod svg_markup;
 
-#[cfg(feature = "blitz")]
-mod blitz;
 #[cfg(feature = "canvas")]
 mod canvas;
 #[cfg(feature = "native")]
@@ -104,8 +103,6 @@ use models::{HtmlError, PagePolicy};
 enum Backend {
     #[cfg(feature = "simulator")]
     Simulator(simulator::SimulatorOptions),
-    #[cfg(feature = "blitz")]
-    Blitz,
     #[cfg(feature = "native")]
     Native,
 }
@@ -140,17 +137,6 @@ impl HtmlEngine {
     pub fn simulator_with(options: simulator::SimulatorOptions) -> Self {
         Self {
             backend: Backend::Simulator(options),
-            resolver: Arc::new(NoAssets),
-            hooks: ScriptHooks::default(),
-        }
-    }
-
-    /// The Blitz backend (html5ever, Stylo, Taffy).
-    #[cfg(feature = "blitz")]
-    #[must_use]
-    pub fn blitz() -> Self {
-        Self {
-            backend: Backend::Blitz,
             resolver: Arc::new(NoAssets),
             hooks: ScriptHooks::default(),
         }
@@ -244,15 +230,6 @@ impl HtmlEngine {
                     Ok(hosted)
                 })
             }
-            #[cfg(feature = "blitz")]
-            Backend::Blitz => Document::host("blitz", move || {
-                let page = blitz::BlitzPage::load(&source, assets.clone())?;
-                let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
-                let mut hosted =
-                    document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
-                start_scripts(&mut hosted, hooks);
-                Ok(hosted)
-            }),
             #[cfg(feature = "native")]
             Backend::Native => Document::host("native", move || {
                 let scripting =
@@ -268,7 +245,7 @@ impl HtmlEngine {
                 }
                 Ok(hosted)
             }),
-            #[cfg(not(any(feature = "simulator", feature = "blitz", feature = "native")))]
+            #[cfg(not(any(feature = "simulator", feature = "native")))]
             _ => {
                 let _ = (source, assets, hooks);
                 unreachable!("no backend is enabled")
@@ -303,10 +280,7 @@ impl HtmlEngine {
 /// Start the page's script engine and run its scripts, when the build and
 /// the policy allow scripts. A failure to start is reported to the console;
 /// the page then renders without scripts.
-#[cfg_attr(
-    not(any(feature = "simulator", feature = "blitz", feature = "native")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
 fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
     hosted.hooks = hooks;
     #[cfg(feature = "quickjs")]

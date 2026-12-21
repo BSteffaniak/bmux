@@ -1,4 +1,4 @@
-//! Render an HTML file in the terminal with the Blitz backend, for manual checks.
+//! Render an HTML file in the terminal with the native backend, for manual checks.
 //!
 //! ```sh
 //! cargo run -p bmux_html_view --example render_html -- page.html [columns]
@@ -40,11 +40,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         std::fs::read(dir.join(relative)).ok()
     };
-    let document = HtmlEngine::blitz().with_resolver(Arc::new(resolver)).load(
-        &source,
-        Some(&base),
-        PagePolicy::default(),
-    )?;
+    let document = HtmlEngine::native()
+        .with_resolver(Arc::new(resolver))
+        .load(&source, Some(&base), PagePolicy::default())?;
     let snapshot = document.layout(Viewport::new(cols, 24));
     let rows = u16::try_from(snapshot.rows.max(1)).unwrap_or(u16::MAX);
     let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));

@@ -1,6 +1,6 @@
 //! The document handle: a page hosted on its own worker thread.
 //!
-//! Backends need not be `Send` (Blitz's document is not), so each document is
+//! Backends need not be `Send` (the native page shares `Rc` state), so each document is
 //! created on, and only touched from, a dedicated thread driven by messages.
 //! The handle is `Send + Sync`. A panic inside the backend is caught on the
 //! worker: the call reports an error, later layouts return an error snapshot,

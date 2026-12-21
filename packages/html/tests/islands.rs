@@ -1,6 +1,6 @@
-//! Raster islands with the resvg rasterizer, on Blitz and the native backend.
+//! Raster islands drawn by the bmux_svg rasterizer on the native backend.
 
-#![cfg(any(feature = "resvg", all(feature = "native", feature = "svg-raster")))]
+#![cfg(all(feature = "native", feature = "svg-raster"))]
 
 use std::sync::Arc;
 
@@ -135,9 +135,6 @@ fn islands_rasterize_lazily_within_the_pixel_bound() {
     };
 }
 
-#[cfg(feature = "resvg")]
-islands!(blitz, HtmlEngine::blitz());
-
 #[cfg(all(feature = "native", feature = "svg-raster"))]
 islands!(native, HtmlEngine::native());
 
@@ -194,12 +191,6 @@ fn percentage_width_viewbox_svg_keeps_its_aspect_ratio(engine: HtmlEngine) {
             );
         }
     }
-}
-
-#[cfg(feature = "resvg")]
-#[test]
-fn blitz_percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
-    percentage_width_viewbox_svg_keeps_its_aspect_ratio(HtmlEngine::blitz());
 }
 
 #[cfg(all(feature = "native", feature = "svg-raster"))]

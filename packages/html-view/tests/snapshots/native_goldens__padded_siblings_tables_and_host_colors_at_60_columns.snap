@@ -1,5 +1,5 @@
 ---
-source: packages/html-view/tests/blitz_goldens.rs
+source: packages/html-view/tests/native_goldens.rs
 expression: "dump(&snapshot, 60)"
 ---
 
@@ -10,12 +10,12 @@ Stack overview
 │ policy list                │ │ queue 状态 ✅             │
 └────────────────────────────┘ └───────────────────────────┘
 ┌───────┬────────┐
-│ Layer │  Adds  │
+│ Layer │ Adds   │
 ├───────┼────────┤
 │ 1     │ config │
 ├───────┼────────┤
 │ 2     │ routes │
 └───────┴────────┘
 
-   • one
-   • two
+    •one
+    •two

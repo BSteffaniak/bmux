@@ -17,12 +17,12 @@ bmux_tui           = { workspace = true }
 
 [dev-dependencies]
 # Consumer tests run against the simulator; golden tests and the examples use
-# Blitz (the interactive example runs scripts and reads terminal input).
+# the native engine (the interactive example runs scripts and reads terminal input).
 bmux_html = { workspace = true, features = [
-    "blitz",
-    "resvg",
-    "simulator",
     "canvas",
+    "native",
+    "simulator",
+    "svg-raster",
 ] }
 bmux_keyboard = { workspace = true }
 bmux_tui = { workspace = true, features = ["terminal-io"] }

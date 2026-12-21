@@ -3,10 +3,7 @@
 //! model, the history API and location, `URL`, encoding, custom elements,
 //! fetch and XHR with abort, and message channels.
 
-#![cfg(all(
-    feature = "quickjs",
-    any(feature = "simulator", feature = "blitz", feature = "native")
-))]
+#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -413,8 +410,6 @@ macro_rules! web_platform_suite {
 
 #[cfg(feature = "simulator")]
 web_platform_suite!(simulator, HtmlEngine::simulator());
-#[cfg(feature = "blitz")]
-web_platform_suite!(blitz, HtmlEngine::blitz());
 
 #[cfg(feature = "native")]
 web_platform_suite!(native, HtmlEngine::native());
