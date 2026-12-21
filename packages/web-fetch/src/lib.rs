@@ -31,6 +31,7 @@ pub mod body;
 pub mod cookies;
 pub mod cors;
 pub mod csp;
+pub mod csp_report;
 pub mod data_url;
 pub mod error;
 mod fetch;

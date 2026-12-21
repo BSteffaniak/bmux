@@ -182,6 +182,11 @@ pub struct Violation {
     pub sample: String,
     /// The `report-uri` / `report-to` endpoints of the policy.
     pub report_endpoints: Vec<String>,
+    /// The policy's `report-uri` URLs (unresolved).
+    pub report_uri: Vec<String>,
+    /// The policy's `report-to` endpoint group name. When present, `report-uri` is
+    /// ignored (CSP 3 "report a violation").
+    pub report_to: Option<String>,
 }
 
 /// The outcome of checking a request, response or inline content.
@@ -375,6 +380,47 @@ impl CspList {
         decision
     }
 
+    /// "Navigation response's `frame-ancestors` check": whether a document at `url` with
+    /// this list may be shown in a frame whose ancestor documents (nearest first) have the
+    /// origins `ancestors`. Only header policies carry `frame-ancestors` (a `<meta>` one is
+    /// dropped when parsed); an opaque ancestor origin matches no source expression.
+    #[must_use]
+    pub fn check_frame_ancestors(&self, url: &Url, ancestors: &[Origin]) -> CspDecision {
+        let mut decision = CspDecision::default();
+        let origin = url.origin();
+        for policy in &self.policies {
+            let Some(directive) = policy.directive("frame-ancestors") else {
+                continue;
+            };
+            let refused = ancestors.iter().any(|ancestor| {
+                let ancestor_url = (!ancestor.is_opaque())
+                    .then(|| Url::parse(&ancestor.ascii_serialization()).ok())
+                    .flatten();
+                !ancestor_url.is_some_and(|ancestor_url| {
+                    url_matches_source_list(&ancestor_url, &directive.value, &origin, 0)
+                })
+            });
+            if refused {
+                decision.record(policy, directive, "frame-ancestors", url.as_str());
+            }
+        }
+        decision
+    }
+
+    /// The sandboxing flags the enforced policies' `sandbox` directives set (HTML "parse a
+    /// sandboxing directive"; CSP 3 "sandbox" initialization). Report-only policies and
+    /// `<meta>` policies never sandbox.
+    #[must_use]
+    pub fn sandbox_flags(&self) -> SandboxFlags {
+        self.policies
+            .iter()
+            .filter(|p| p.disposition == Disposition::Enforce && p.source == PolicySource::Header)
+            .filter_map(|p| p.directive("sandbox"))
+            .fold(SandboxFlags::NONE, |flags, directive| {
+                flags.union(SandboxFlags::parse(&directive.value))
+            })
+    }
+
     fn check_single_directive(&self, name: &str, url: &Url, origin: &Origin) -> CspDecision {
         let mut decision = CspDecision::default();
         for policy in &self.policies {
@@ -386,6 +432,122 @@ impl CspList {
             }
         }
         decision
+    }
+}
+
+/// A sandboxing flag set (HTML 7.1.3): what a sandboxed document may not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct SandboxFlags(u32);
+
+impl SandboxFlags {
+    /// No restrictions.
+    pub const NONE: Self = Self(0);
+    /// No navigating other browsing contexts (always set when sandboxed).
+    pub const NAVIGATION: Self = Self(1);
+    /// No auxiliary browsing contexts (popups); lifted by `allow-popups`.
+    pub const AUXILIARY_NAVIGATION: Self = Self(1 << 1);
+    /// No navigating the top-level traversable; lifted by `allow-top-navigation`.
+    pub const TOP_LEVEL_NAVIGATION_WITHOUT_USER_ACTIVATION: Self = Self(1 << 2);
+    /// No navigating the top-level traversable even with user activation; lifted by
+    /// `allow-top-navigation` or `allow-top-navigation-by-user-activation`.
+    pub const TOP_LEVEL_NAVIGATION_WITH_USER_ACTIVATION: Self = Self(1 << 3);
+    /// No plugins (always set).
+    pub const PLUGINS: Self = Self(1 << 4);
+    /// The document has an opaque origin; lifted by `allow-same-origin`.
+    pub const ORIGIN: Self = Self(1 << 5);
+    /// No form submission; lifted by `allow-forms`.
+    pub const FORMS: Self = Self(1 << 6);
+    /// No pointer lock; lifted by `allow-pointer-lock`.
+    pub const POINTER_LOCK: Self = Self(1 << 7);
+    /// No scripts; lifted by `allow-scripts`.
+    pub const SCRIPTS: Self = Self(1 << 8);
+    /// No automatic features (autoplay, autofocus) (always set).
+    pub const AUTOMATIC_FEATURES: Self = Self(1 << 9);
+    /// No `document.domain` (always set).
+    pub const DOCUMENT_DOMAIN: Self = Self(1 << 10);
+    /// Auxiliary contexts inherit the sandbox; lifted by
+    /// `allow-popups-to-escape-sandbox`.
+    pub const PROPAGATES_TO_AUXILIARY: Self = Self(1 << 11);
+    /// No modal dialogs (`alert`, `print`); lifted by `allow-modals`.
+    pub const MODALS: Self = Self(1 << 12);
+    /// No screen orientation lock; lifted by `allow-orientation-lock`.
+    pub const ORIENTATION_LOCK: Self = Self(1 << 13);
+    /// No presentation sessions; lifted by `allow-presentation`.
+    pub const PRESENTATION: Self = Self(1 << 14);
+    /// No downloads; lifted by `allow-downloads`.
+    pub const DOWNLOADS: Self = Self(1 << 15);
+    /// No navigating the top level to custom protocols; lifted by
+    /// `allow-top-navigation-to-custom-protocols`.
+    pub const CUSTOM_PROTOCOLS_NAVIGATION: Self = Self(1 << 16);
+    /// Every flag.
+    pub const ALL: Self = Self((1 << 17) - 1);
+
+    /// Whether every flag of `other` is set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The flags set in either.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether no flag is set (the document is not sandboxed).
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// "Parse a sandboxing directive": every flag, less those the `allow-*` tokens
+    /// (ASCII case-insensitive) lift.
+    #[must_use]
+    pub fn parse(tokens: &[String]) -> Self {
+        let has = |name: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(name));
+        let mut flags = Self::ALL.0;
+        let mut lift = |flag: Self| flags &= !flag.0;
+        if has("allow-popups") {
+            lift(Self::AUXILIARY_NAVIGATION);
+        }
+        if has("allow-top-navigation") {
+            lift(Self::TOP_LEVEL_NAVIGATION_WITHOUT_USER_ACTIVATION);
+            lift(Self::TOP_LEVEL_NAVIGATION_WITH_USER_ACTIVATION);
+        }
+        if has("allow-top-navigation-by-user-activation") {
+            lift(Self::TOP_LEVEL_NAVIGATION_WITH_USER_ACTIVATION);
+        }
+        if has("allow-same-origin") {
+            lift(Self::ORIGIN);
+        }
+        if has("allow-forms") {
+            lift(Self::FORMS);
+        }
+        if has("allow-pointer-lock") {
+            lift(Self::POINTER_LOCK);
+        }
+        if has("allow-scripts") {
+            lift(Self::SCRIPTS);
+        }
+        if has("allow-popups-to-escape-sandbox") {
+            lift(Self::PROPAGATES_TO_AUXILIARY);
+        }
+        if has("allow-modals") {
+            lift(Self::MODALS);
+        }
+        if has("allow-orientation-lock") {
+            lift(Self::ORIENTATION_LOCK);
+        }
+        if has("allow-presentation") {
+            lift(Self::PRESENTATION);
+        }
+        if has("allow-downloads") {
+            lift(Self::DOWNLOADS);
+        }
+        if has("allow-top-navigation-to-custom-protocols") {
+            lift(Self::CUSTOM_PROTOCOLS_NAVIGATION);
+        }
+        Self(flags)
     }
 }
 
@@ -406,6 +568,13 @@ impl CspDecision {
                 endpoints.extend(d.value.iter().cloned());
             }
         }
+        let report_uri = policy
+            .directive("report-uri")
+            .map(|d| d.value.clone())
+            .unwrap_or_default();
+        let report_to = policy
+            .directive("report-to")
+            .and_then(|d| d.value.first().cloned());
         self.violations.push(Violation {
             directive: directive.name.clone(),
             effective_directive: effective.to_string(),
@@ -414,6 +583,8 @@ impl CspDecision {
             disposition: policy.disposition,
             sample: String::new(),
             report_endpoints: endpoints,
+            report_uri,
+            report_to,
         });
     }
 }
@@ -882,7 +1053,106 @@ fn self_matches(url: &Url, origin: &Origin) -> bool {
 mod tests {
     use switchy_url::Url;
 
-    use super::{CspList, Disposition, InlineType, Policy, PolicySource, url_matches_source_list};
+    use super::{
+        CspList, Disposition, InlineType, Policy, PolicySource, SandboxFlags,
+        url_matches_source_list,
+    };
+    use crate::headers::HeaderList;
+
+    fn header_list(enforced: &str, report_only: &str) -> CspList {
+        let mut headers = HeaderList::new();
+        if !enforced.is_empty() {
+            headers.append("content-security-policy", enforced.as_bytes().to_vec());
+        }
+        if !report_only.is_empty() {
+            headers.append(
+                "content-security-policy-report-only",
+                report_only.as_bytes().to_vec(),
+            );
+        }
+        CspList::from_headers(&headers)
+    }
+
+    #[test]
+    fn frame_ancestors_checks_every_ancestor() {
+        let url = Url::parse("https://a.test/framed").unwrap();
+        let origin = |text: &str| Url::parse(text).unwrap().origin();
+        let csp = header_list("frame-ancestors 'self' https://b.test", "");
+        assert!(!csp.check_frame_ancestors(&url, &[]).blocked);
+        assert!(
+            !csp.check_frame_ancestors(
+                &url,
+                &[origin("https://a.test/"), origin("https://b.test/")]
+            )
+            .blocked
+        );
+        let decision = csp.check_frame_ancestors(
+            &url,
+            &[origin("https://a.test/"), origin("https://c.test/")],
+        );
+        assert!(decision.blocked);
+        assert_eq!(
+            decision.violations[0].effective_directive,
+            "frame-ancestors"
+        );
+        assert!(
+            csp.check_frame_ancestors(&url, &[super::Origin::Opaque])
+                .blocked
+        );
+        assert!(
+            header_list("frame-ancestors 'none'", "")
+                .check_frame_ancestors(&url, &[origin("https://a.test/")])
+                .blocked
+        );
+        // Report-only: reported, not blocked.
+        let report = header_list("", "frame-ancestors 'none'")
+            .check_frame_ancestors(&url, &[origin("https://a.test/")]);
+        assert!(!report.blocked);
+        assert_eq!(report.violations.len(), 1);
+        // A <meta> policy drops it.
+        let mut meta = CspList::new();
+        meta.add_meta("frame-ancestors 'none'");
+        assert!(
+            !meta
+                .check_frame_ancestors(&url, &[origin("https://c.test/")])
+                .blocked
+        );
+    }
+
+    #[test]
+    fn sandbox_sets_every_flag_but_the_allowed_ones() {
+        assert!(header_list("script-src *", "").sandbox_flags().is_empty());
+        let all = header_list("sandbox", "").sandbox_flags();
+        assert_eq!(all, SandboxFlags::ALL);
+        let flags = header_list("sandbox allow-scripts ALLOW-FORMS", "").sandbox_flags();
+        assert!(!flags.contains(SandboxFlags::SCRIPTS));
+        assert!(!flags.contains(SandboxFlags::FORMS));
+        assert!(flags.contains(SandboxFlags::ORIGIN));
+        assert!(flags.contains(SandboxFlags::PLUGINS));
+        let top =
+            header_list("sandbox allow-top-navigation-by-user-activation", "").sandbox_flags();
+        assert!(top.contains(SandboxFlags::TOP_LEVEL_NAVIGATION_WITHOUT_USER_ACTIVATION));
+        assert!(!top.contains(SandboxFlags::TOP_LEVEL_NAVIGATION_WITH_USER_ACTIVATION));
+        // Report-only and <meta> policies never sandbox.
+        assert!(header_list("", "sandbox").sandbox_flags().is_empty());
+        let mut meta = CspList::new();
+        meta.add_meta("sandbox");
+        assert!(meta.sandbox_flags().is_empty());
+        // Two policies: the union of their restrictions.
+        let both = header_list("sandbox allow-scripts, sandbox allow-forms", "").sandbox_flags();
+        assert!(both.contains(SandboxFlags::SCRIPTS) && both.contains(SandboxFlags::FORMS));
+    }
+
+    #[test]
+    fn violations_carry_report_uri_and_report_to_apart() {
+        let csp = header_list("script-src 'none'; report-uri /a /b; report-to group", "");
+        let violation = &csp.check_eval().violations[0];
+        assert_eq!(
+            violation.report_uri,
+            vec!["/a".to_string(), "/b".to_string()]
+        );
+        assert_eq!(violation.report_to.as_deref(), Some("group"));
+    }
 
     fn list(v: &str) -> Vec<String> {
         v.split(' ').map(str::to_string).collect()

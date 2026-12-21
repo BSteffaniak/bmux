@@ -14,7 +14,8 @@ CSP, CORS and the rest are implemented here.
 | `fetch` (`Fetcher`) | Fetch 4 | Main fetch, scheme fetch (`http(s)`, `data:`, `blob:` via `FetchHost::blob`, `about:blank`, `file:` behind `ResourcePolicy::allow_file`, other schemes via `FetchHost::custom_scheme`), HTTP fetch, HTTP-redirect fetch (20-hop limit, method rewriting, credentials and scheme checks, `Authorization` stripping, origin tainting, `Referrer-Policy` on redirect), HTTP-network-or-cache fetch (cache modes over `switchy_http_cache`, `Origin`, `Referer`, `Sec-Fetch-*`, cookies, URL credentials), CORS-preflight fetch, HTTP-network fetch. |
 | `headers` | Fetch 2.2.2, 5.1 | `HeaderList` (get / get-decode-split / combine / sort-and-combine), header name and value validity, forbidden request / response headers and methods, CORS-safelisted request and response headers, CORS-unsafe names, no-CORS rules, the `Headers` class with its guards, "extract a MIME type", "extract a length". |
 | `cors` | Fetch 3.2, 4.8-4.10 | The CORS check, preflight construction and validation (`*` wildcards, `Authorization`), `PreflightCache` with max-age. |
-| `csp` | CSP Level 3 | Policy parsing (headers, report-only, `<meta>`), source lists (`'self'`, schemes, hosts with wildcards / ports / paths, `'none'`, `*`), fetch directives with fallback lists (`default-src`, `script-src(-elem)`, `style-src(-elem)`, `img-src`, `connect-src`, `font-src`, `media-src`, `frame-src`, `child-src`, `worker-src`, `object-src`, `manifest-src`), nonces, hashes (including integrity metadata), `'strict-dynamic'`, `'unsafe-inline'`, `'unsafe-hashes'`, `'unsafe-eval'`, `'report-sample'`, inline checks, `base-uri`, `form-action`, `upgrade-insecure-requests`, violations through `FetchHost::report_violation`. |
+| `csp` | CSP Level 3 | Policy parsing (headers, report-only, `<meta>`), source lists (`'self'`, schemes, hosts with wildcards / ports / paths, `'none'`, `*`), fetch directives with fallback lists (`default-src`, `script-src(-elem)`, `style-src(-elem)`, `img-src`, `connect-src`, `font-src`, `media-src`, `frame-src`, `child-src`, `worker-src`, `object-src`, `manifest-src`), nonces, hashes (including integrity metadata), `'strict-dynamic'`, `'unsafe-inline'`, `'unsafe-hashes'`, `'unsafe-eval'`, `'report-sample'`, inline checks, `base-uri`, `form-action`, `upgrade-insecure-requests`, `frame-ancestors` (`CspList::check_frame_ancestors`), `sandbox` (`CspList::sandbox_flags`, HTML's sandboxing flag set), violations through `FetchHost::report_violation`. |
+| `csp_report` | CSP Level 3, Reporting API | `SecurityPolicyViolationEvent` fields (`ViolationEvent`), "strip URL for use in reports", `report-uri` (`application/csp-report`) and `report-to` (`application/reports+json`, with `Reporting-Endpoints` parsed as an RFC 8941 dictionary) report bodies and requests (`POST`, destination `report`, `no-cors`, `keepalive`); `PageFetcher::send_report` sends one as the document. |
 | `mixed_content` | Mixed Content 2, UIR | Upgrading images / audio / video, blocking the rest, redirect checks, `upgrade-insecure-requests` for subresources and same-host navigations. |
 | `referrer` | Referrer Policy | Parsing (header, last valid token), stripping URLs, determining a request's referrer. |
 | `sri` | SRI | Metadata parsing, strongest-algorithm selection, SHA-256/384/512 matching (base64 and base64url). |
@@ -106,9 +107,11 @@ The Blob / File halves of the mimesniff suite belong to the File API and are not
 * No HSTS, service workers, `Timing-Allow-Origin`, COEP, 401 / 407 credential prompts,
   421 retries, `keepalive` quotas or `Range` support for `blob:`.
 * `stale-while-revalidate` serves the stale response without a background revalidation.
-* CSP: `frame-ancestors`, `sandbox`, Trusted Types and report delivery (violations go to
-  `FetchHost::report_violation`; sending them to `report-uri` / `report-to` is the host's
-  job). Top-level navigations are not checked against fetch directives.
+* CSP: Trusted Types (`require-trusted-types-for`, `trusted-types`) are not implemented.
+  Top-level navigations are not checked against fetch directives (CSP 3 has no navigation
+  directive besides `form-action` and `frame-src`); `frame-ancestors` is a check the
+  embedder runs on a framed document's response, and `sandbox` yields the flags the
+  embedder applies (`bmux_html` stops scripts and form submission).
 * ORB follows the current explainer but does not try to parse JavaScript; any response
   that is not JSON, HTML or XML falls through as allowed.
 * Without the `psl` feature, "same site" uses the last two host labels.

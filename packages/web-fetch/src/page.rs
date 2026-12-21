@@ -192,6 +192,20 @@ impl<B: BlockingTransport> PageFetcher<B> {
         })
     }
 
+    /// Send a CSP violation report (see [`crate::csp_report`]) as this document's client.
+    ///
+    /// # Errors
+    ///
+    /// * The network error (policy, mixed content, transport, ...).
+    pub fn send_report(
+        &self,
+        report: &crate::csp_report::ReportDelivery,
+    ) -> Result<u16, NetworkError> {
+        let request = report.request().with_client(self.client.clone());
+        let (response, _) = self.fetcher.fetch_bytes(request)?;
+        Ok(response.status)
+    }
+
     /// Run a script's `fetch()` / XHR request.
     ///
     /// # Errors
