@@ -3,29 +3,78 @@
 HTML and CSS laid out on a terminal cell grid, behind replaceable engine seams
 (`Dom` + `StyleEngine`, `LayoutEngine`, `Rasterizer`, `ScriptEngine`).
 
+The engine is fully owned and pure Rust: the native backend and every optional
+part below are BMUX crates, with no third-party engine code.
+
+Backends:
+
+* `native` (the default to use; `HtmlEngine::native()`, also
+  `HtmlEngine::default()`): the owned engine, see below.
 * `simulator`: deterministic in-memory backend for consumer tests.
-* `blitz`: html5ever, Stylo and Taffy (through Blitz), measured in whole cells by a
-  synthetic font built from BMUX cell geometry.
-* `resvg`: inline SVG and images as raster islands.
-* `complex-scripts`: dictionary line breaking for Thai and similar scripts.
-* `quickjs`: page scripts on QuickJS, bound only to the seam traits, so they run
-  on any backend (the conformance tests run them on the simulator and Blitz).
-  Events, forms, timers, observers, `fetch` under the page's network policy,
+
+Optional parts:
+
+* `quickjs`: page scripts through `bmux_web_api`, bound only to the seam
+  traits, so they run on any backend (the suites run them on the simulator and
+  native). Events, forms, timers, observers, `fetch` / `XMLHttpRequest`,
   `localStorage`, and host bridge objects (`HtmlEngine::with_bridge`), with a
-  heap bound and a CPU budget per turn (`ResourceLimits`).
-* `vello`: scripted `<canvas>` (Canvas 2D) drawn with `vello_cpu`; implies
-  `quickjs`.
-* `native`: the owned engine (`HtmlEngine::native()`), see below.
-* `svg-raster`: SVG islands drawn with resvg for any backend (`resvg` is Blitz
-  plus this).
+  heap bound and a CPU budget per turn (`ResourceLimits`). QuickJS is the
+  interim JavaScript engine.
 * `bmux_js`: page scripts on the owned `bmux_js` engine instead of QuickJS (the
-  same `bmux_web_api` platform); implies `quickjs`. Every test passes with it on
-  the simulator, and the framework gates also pass on Blitz.
+  same `bmux_web_api` platform); implies `quickjs`.
+* `svg-raster`: inline SVG and SVG images drawn by `bmux_svg` as raster
+  islands.
+* `canvas`: scripted `<canvas>` (Canvas 2D) drawn by `bmux_canvas`; implies
+  `quickjs`.
+
+Raster images (PNG, JPEG, GIF, BMP, WebP) decode through `bmux_raster`.
 
 `HtmlEngine::load(source, base, policy)` returns a `Document` (hosted on its own
 worker thread) whose `layout(viewport)` produces a `LayoutSnapshot`. Paint it with
 `bmux_html_view`. Input goes to `Document::dispatch`; `Document::tick` drives
-timers and animation frames.
+timers and animation frames. `HtmlEngine::load_response` also takes the
+document's response headers (CSP, `Referrer-Policy`).
+
+## Owned stack
+
+| Stage | Crate |
+| --- | --- |
+| HTML parsing | `bmux_html_parser` |
+| DOM | `bmux_dom` |
+| CSS cascade and computed values | `bmux_css` |
+| Text (segmentation, bidi, shaping, cell metrics) | `bmux_text`, `bmux_fonts`, `bmux_unicode_segmentation` |
+| Layout | `bmux_layout` |
+| Paint (cell projection and pixel raster) | `bmux_paint` |
+| SVG | `bmux_svg` |
+| Canvas 2D | `bmux_canvas` |
+| Raster images | `bmux_raster` (`bmux_gif`) |
+| Fetch (CORS, CSP, MIME sniffing, policy) | `bmux_web_fetch` over `switchy_url` and friends |
+| Web platform bindings | `bmux_web_api` |
+| JavaScript | QuickJS (interim), `bmux_js` |
+
+## Networking
+
+Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`):
+
+* Page assets under the document's directory (the host's `bmux-page:` scheme,
+  other host schemes, and a `file:` document's siblings and subdirectories) are
+  answered by the host's `AssetResolver` with a MIME type from their extension.
+  Other `file:` URLs are refused unless the host supplies a `FetchHost` that
+  reads them.
+* `http(s)` requests the page policy permits (`NetworkPolicy`, enforced as a
+  fetch request filter: assets under the document's directory are page assets,
+  not network requests) go to the host's transport
+  (`HtmlEngine::with_network(NetworkHooks { transport, host, config })`, for
+  example `bmux_web_fetch`'s `SwitchyTransport`), or without one to the
+  `AssetResolver`, whose responses are treated as CORS-permitted.
+* Elements fetch with their destination (images, stylesheets, scripts), so CSP
+  (response headers and `<meta http-equiv>` in `<head>`), mixed content, MIME
+  sniffing and opaque response blocking apply; `max_asset_bytes` bounds bodies.
+* Scripts' `fetch()` and `XMLHttpRequest` send any method, headers and body
+  through `PageFetcher::fetch_script`: the request header guard, CORS preflights
+  and filtered headers, CSP `connect-src`. Page assets on the host's own schemes
+  are same-origin to the page. Inline `<script>` elements run only when the CSP
+  allows them (nonces, hashes, `'unsafe-inline'`).
 
 ## The native backend
 
@@ -48,7 +97,7 @@ engine crates, with no third-party engine code (`src/native/`):
   parser's insertion point (`Page::parser_write`); `async`, `defer` and module
   scripts run in the platform's document pass afterwards. An import map ends
   parse-time execution (the module loader only sees import maps in that pass).
-* **Style.** The UA sheet, the cell sheet (`cell_sheet.rs`, shared with Blitz),
+* **Style.** The UA sheet, the cell sheet (`cell_sheet.rs`),
   `<style>` and `<link rel=stylesheet>` (fetched through the `AssetLoader`,
   with `@import`) in document order, `style` attributes and the HTML
   presentational hints (`width` / `height`, `bgcolor`, `align`, `valign`,
@@ -110,36 +159,35 @@ engine crates, with no third-party engine code (`src/native/`):
   `bmux_dom`'s element state (`Page::focus_changed` / `hover_changed`), so
   `:focus`, `:focus-within` and `:hover` restyle.
 
-### Parity
+### Suites
 
-Every suite runs on the simulator, Blitz and native: facade conformance,
-scripts, the web platform essentials, libraries (Chart.js, D3, Mermaid) and the
+Every suite runs on the simulator and native: facade conformance, scripts, the
+web platform essentials, fetch, libraries (Chart.js, D3, Mermaid) and the
 framework gates (React 18, Preact and Vue TodoMVC, the router app), plus the
-layout policy, islands and streaming tests on Blitz and native, and
-native-only tests (`native_dom.rs`, `native_cssom.rs`, `native_input.rs`,
-`native_paint.rs`). All pass.
+layout policy, islands, `file:` pages and streaming tests and native-only
+tests (`native_dom.rs`, `native_cssom.rs`, `native_input.rs`,
+`native_paint.rs`, `native_events.rs`, `native_shadow.rs`). All pass.
 
-Script-visible geometry intentionally differs from the cell backends: the
-library and script suites take each backend's geometry (the native backend
-reports the default 8px body margin and unsnapped boxes).
+Script-visible geometry intentionally differs between backends: the library
+and script suites take each backend's geometry (the native backend reports the
+default 8px body margin and unsnapped boxes).
+
+The Blitz backend (html5ever, Stylo, Taffy, Parley), resvg and `vello_cpu` were
+removed once the native engine and the owned SVG and canvas crates reached
+parity: `bmux_svg` keeps all 302 Mermaid snapshots within 0.5% of resvg's
+pixels, and `bmux_canvas` draws the Chart.js trace within 0.21/255 of
+`vello_cpu` on average.
 
 ### Performance
 
-`cargo test --release -p bmux_html --features native,blitz --test
-bench_backends -- --ignored --nocapture`: median load + first layout and
-relayout at a new width, on a shared machine under load (load average 12–19),
-two runs:
+`cargo test --release -p bmux_html --features native --test bench_backends --
+--ignored --nocapture` prints the median load + first layout and relayout at a
+new width for the streaming fixtures and a 400-page document. Before Blitz was
+removed, on a shared machine under load, native loads were on par with Blitz
+for ordinary pages (about 0.8–1.8 ms) and well under it on the large document
+(154–179 ms against 227–395 ms), with relayouts 1.0–1.5× Blitz's.
 
-| Page | Blitz load | Native load | Blitz relayout | Native relayout |
-| --- | --- | --- | --- | --- |
-| guide | 1.3–1.8 ms | 1.0–1.8 ms | 0.16–0.31 ms | 0.24–0.47 ms |
-| dashboard | 0.85–1.7 ms | 0.86–1.7 ms | 0.11–0.22 ms | 0.17–0.35 ms |
-| long-article | 0.90–1.9 ms | 0.81–1.5 ms | 0.14–0.28 ms | 0.17–0.34 ms |
-| report | 1.1–1.4 ms | 0.94–1.5 ms | 0.13–0.19 ms | 0.19–0.32 ms |
-| large (400 pages) | 227–395 ms | 154–179 ms | 67–102 ms | 93–107 ms |
-
-Native loads are on par with Blitz for ordinary pages and well under it on the
-large document. Restyle there went from about 156 ms to 31 ms (best of 12,
+Restyle on the large document went from about 156 ms to 31 ms (best of 12,
 `profile_large_document` in `src/native/mod.rs`): the large document repeats
 each page's `<style>` 100 times, and identical sheets now share one parse and
 cascade only at their last position, so its `:has()` rule is matched once per
@@ -147,9 +195,7 @@ element instead of 100 times; styles are shared between all elements (and
 pseudo-elements) with identical cascade inputs in a restyle, not only the last
 32; `::marker`, `::placeholder`, `::backdrop`, `::first-line` and friends are
 only styled where they can exist, and `::before` / `::after` only when a matched
-rule sets `content`; rule-hash and bloom lookups no longer allocate. Before
-this work the same table read 312 ms (Blitz) against 305 ms (native) on a
-quieter machine. Relayouts stay 1.0–1.5× Blitz.
+rule sets `content`; rule-hash and bloom lookups no longer allocate.
 
 ### Known gaps
 
@@ -165,5 +211,13 @@ quieter machine. Relayouts stay 1.0–1.5× Blitz.
 * Group opacity is applied per painted item (`bmux_layout` does not expose its
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
-* Video and frames are placeholders; SVG and canvas pixels still use resvg and
-  vello.
+* Video and frames are placeholders.
+* Table header cells are not centred (`bmux_css`'s UA sheet uses
+  `-webkit-match-parent`), and outside list markers hang their trailing space,
+  so list text starts right after the bullet (see `bmux_html_view`'s goldens).
+* CSP governs fetches and inline `<script>` elements; inline `<style>`,
+  `style=""`, event handler attributes and `eval` are not checked yet, nor
+  `base-uri` / `form-action`; a `<meta>` policy after the first
+  parser-blocking script is not seen.
+* SVG text is drawn in the bundled diagram face (the face script text
+  measurement uses), not the system fonts the layout's script geometry uses.

@@ -122,7 +122,8 @@ tests name into `tests/wpt/images/`, then
 
 ### Against `vello_cpu`
 
-`tests/vello.rs` replays traces of the `bmux_html` `Canvas2d` calls
+`tests/vello.rs` replays traces of the `bmux_html` `Canvas2d` calls (recorded when
+`bmux_html` drew canvases with `vello_cpu`)
 (`tests/fixtures/vello/*.trace`) through the mapping below and compares the
 result with the bitmap `vello_cpu` drew for the same calls (`*.png`). Both are
 composited over white and smoothed with a 3×3 box (absorbing sub-pixel
@@ -136,52 +137,19 @@ anti-aliasing differences) before comparing per-pixel channel differences:
 The `chartjs` trace is the last animation frame of `bmux_html`'s
 `chart_js_draws_a_responsive_canvas` test; `shapes` is hand-written. To
 regenerate the PNGs, log the `Canvas2d` calls of a page from `bmux_html`
-(features `simulator,vello`) in the trace format (one call per line, tab
+(features `simulator,vello` of a revision before `vello_cpu` was removed) in the trace format (one call per line, tab
 separated: `new w h`, `set property T|G value`,
 `gradient kind args offset=colour|…`, `call method args text`), replay them
 through that `Canvas2d` and encode `image()` with `bmux_raster::encode_png`.
 
-## Switching `bmux_html` over
+## In bmux_html
 
-`packages/html/src/canvas.rs` is a string-dispatched facade over `vello_cpu`
-driven by the QuickJS bindings in `packages/web-api`. Each of its entry points
-maps onto this crate as `tests/vello.rs` does (its `set`, `gradient` and
-`call` functions are the reference implementation of the mapping):
-
-| `bmux_html::canvas::Canvas2d` | `bmux_canvas::Canvas2d` |
-| --- | --- |
-| `new(size, max_pixels)` | check `size.area() <= max_pixels`, then `new(width, height)` (and `set_font_provider` if the page has web fonts) |
-| `size()` | `width()`, `height()` |
-| `revision()` | `revision()` |
-| `has_pending()` | always `false` (drawing is immediate) |
-| `set("fillStyle" / "strokeStyle", Text(css))` | `set_fill_color(css)` / `set_stroke_color(css)` |
-| `set(_, Gradient(id))` | keep the `Arc<CanvasGradient>` built for `id`; `set_fill_style(Style::Gradient(g))` / `set_stroke_style` |
-| `set("lineWidth" / "miterLimit" / "lineDashOffset" / "globalAlpha", n)` | `set_line_width` / `set_miter_limit` / `set_line_dash_offset` / `set_global_alpha` with the parsed number |
-| `set("lineCap" / "lineJoin" / "textAlign" / "textBaseline" / "direction", s)` | `LineCap::parse` / `LineJoin::parse` / `TextAlign::parse` / `TextBaseline::parse` / `Direction::parse`, then the setter |
-| `set("font", s)` | `set_font(s)` |
-| `create_gradient("linear" / "radial" / "conic", args, stops)` | `create_linear_gradient` / `create_radial_gradient((x0, y0, r0), (x1, y1, r1))` / `create_conic_gradient`, then `add_color_stop` per stop; store `Arc::new(gradient)` under the returned id |
-| `call("save" / "restore" / "reset")` | `save` / `restore` / `reset` |
-| `call("translate" / "scale" / "rotate" / "transform" / "setTransform" / "resetTransform")` | the same-named methods (`set_transform(Matrix::new(a, b, c, d, e, f))`) |
-| `call("getTransform")` | `get_transform().to_array()` |
-| `call("setLineDash", segments)` | `set_line_dash(segments)` |
-| `call` with a path builder | `begin_path`, `close_path`, `move_to`, `line_to`, `quadratic_curve_to`, `bezier_curve_to`, `rect`, `round_rect(…, &[Radius::Circular(r)])`, `arc(…, ccw != 0)`, `ellipse(…)`, `arc_to(…)` (radius errors become `IndexSizeError`) |
-| `call("fill" / "clip", [rule])` | `fill(FillRule)` / `clip(FillRule)` (`1` is `EvenOdd`) |
-| `call("stroke")` | `stroke()` |
-| `call("fillRect" / "strokeRect" / "clearRect")` | `fill_rect` / `stroke_rect` / `clear_rect` |
-| `call("fillText" / "strokeText", [x, y, max?], text)` | `fill_text(text, x, y, max)` / `stroke_text` |
-| `draw_image(&RasterImage, [sx, sy, sw, sh, dx, dy, dw, dh])` | `Image::from_straight(w, h, &rgba)` (cache it per image handle), then `draw_image_rect(&image, [sx, sy, sw, sh], [dx, dy, dw, dh])`; canvas sources use `to_image()` |
-| `read(x, y, w, h)` | `get_image_data(x, y, w, h)?.into_data()` |
-| `write(data, w, h, x, y)` | `put_image_data(&ImageData::from_data(data, w, Some(h))?, x, y)` |
-| `image()` | `RasterImage { size, rgba: surface().to_straight().into() }` |
-| `parse_color(text)` | `Rgba::parse(text)` |
-
-The prelude's stubs can then be filled in: `createPattern` (`create_pattern`
-with `to_image()` or decoded images), `isPointInPath` / `isPointInStroke`,
-`measureText` (`measure_text`, replacing `text_metrics::measure`), `Path2D`
-objects (build a `Path2D` and pass it to `fill_path` / `stroke_path` /
-`clip_path` instead of replaying its operations), `globalCompositeOperation`,
-`shadow*`, `filter`, `imageSmoothing*`, `letterSpacing` / `wordSpacing` and
-`toDataURL` / `toBlob`.
+`bmux_html`'s `canvas` feature draws scripted canvases with this crate:
+`packages/html/src/canvas.rs` maps the bindings' string-dispatched calls onto
+`Canvas2d` as `tests/vello.rs` does. Still stubs in the script prelude:
+`createPattern`, `isPointInPath` / `isPointInStroke`, `measureText` (measured by
+`bmux_html`'s `text_metrics` in the same face), `Path2D` objects (replayed as
+operations), and `toDataURL` / `toBlob`.
 
 ## Known gaps
 

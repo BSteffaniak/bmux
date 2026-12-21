@@ -17,7 +17,7 @@ replaces `resvg` / `usvg` / `tiny-skia` with BMUX's own crates:
   OpenType shaping and glyph outlines.
 - **Rasterization**: `bmux_raster::path` (anti-aliased fills, stroking, compositing and the
   gradient shaders added for this crate) onto a premultiplied RGBA8 `Pixmap`; images decode
-  through `bmux_raster` (PNG, JPEG, GIF, BMP) and `.svgz` through `bmux_deflate`.
+  through `bmux_raster` (PNG, JPEG, GIF, BMP, WebP) and `.svgz` through `bmux_deflate`.
 
 No third-party runtime dependencies. All math that affects pixels goes through `libm`, so
 output is deterministic across platforms.
@@ -51,25 +51,13 @@ let straight = pixmap.to_straight();                       // straight-alpha RGB
   path / mask / filters, paths with fill and stroke, images) for callers that want to walk
   it.
 
-## Migrating from resvg (as used in `packages/html`)
+## In bmux_html
 
-`packages/html/src/svg_raster.rs` maps one to one:
-
-| resvg / usvg / tiny-skia | bmux_svg |
-| --- | --- |
-| `usvg::Options { fontdb, font_family, .. }` | `Options { fonts: Some(Arc::new(FontDb::diagram())), font_family, .. }` |
-| `fontdb::Database` + `load_font_data` + `set_*_family` | `fonts::FontDatabase` + `load_font_data` + `set_generic_families`, wrapped in `FontDb::new`; `FontDb::diagram()` is exactly the bundled-diagram-font setup |
-| `usvg::Tree::from_str(src, &opt)` | `Tree::from_str(src, &opt)` |
-| `usvg::Tree::from_data(bytes, &opt)` | `Tree::from_data(bytes, &opt)` |
-| `tree.size().width()` / `.height()` | `tree.size().width()` / `.height()` |
-| `tiny_skia::Pixmap::new(w, h)` (u32, `Option`) | `Pixmap::new(w, h)` (usize, always succeeds) |
-| `tiny_skia::Transform::from_row(sx, 0, 0, sy, tx, ty)` | `Transform { m: [sx, 0.0, 0.0, sy, tx, ty] }` |
-| `resvg::render(&tree, ts, &mut pixmap.as_mut())` | `render(&tree, ts, &mut pixmap)` |
-| `pixmap.take()` + manual un-premultiply | `pixmap.to_straight()` |
-| `usvg::Error` | `Error` (`Display` for messages) |
-
-`svg_markup.rs` keeps working: it serializes script-built SVG to markup, which
-`Tree::from_str` parses. With the native DOM, `Tree::from_dom` can skip serialization.
+`bmux_html`'s `svg-raster` feature (`packages/html/src/svg_raster.rs`) draws SVG islands
+with this crate: inline SVG on the native backend through `Tree::from_dom` (subtrees with a
+`<foreignObject>` go through `svg_markup.rs`, which turns their HTML into SVG text, and
+`Tree::from_str`), SVG images through `Tree::from_data`, and every document shares one
+`FontDb::diagram()`, the face script text measurement uses.
 
 ## Coverage
 
@@ -87,7 +75,7 @@ recursive references), clip paths (`clip-rule`, nested clips, `clip-path` on chi
 `objectBoundingBox`), masks (luminance and alpha, `mask-type`, `mask-mode`, nested masks,
 `color-interpolation`), markers (`orient` with `auto-start-reverse`, `markerUnits`,
 `viewBox`, overflow, context paints), `context-fill` / `context-stroke` from `<use>` and
-markers, `<image>` (data URLs, loader callback, PNG / JPEG / GIF / BMP / SVG / SVGZ,
+markers, `<image>` (data URLs, loader callback, PNG / JPEG / GIF / BMP / WebP / SVG / SVGZ,
 `preserveAspectRatio`, `image-rendering`), `<text>` / `<tspan>` / `<tref>` / `<textPath>`
 (xml:space and white-space, x / y / dx / dy / rotate lists, text chunks with
 `text-anchor`, `letter-spacing`, `word-spacing`, `dominant-baseline` and
@@ -112,8 +100,7 @@ transparent; `enable-background` is ignored.
 Other known gaps: vertical writing modes and `glyph-orientation-*`; `textLength` /
 `lengthAdjust`; bidi reordering beyond whole right-to-left runs; `font-variant`;
 context paints with gradients / patterns are evaluated in the shape's space instead of the
-context element's; filters on rotated or skewed content use axis-aligned kernels; WebP
-images; CSS `@import` and geometry properties (`x`, `width`, `d`, ...) in CSS (SVG 1.1
+context element's; filters on rotated or skewed content use axis-aligned kernels; CSS `@import` and geometry properties (`x`, `width`, `d`, ...) in CSS (SVG 1.1
 behaviour, matching resvg); animation. Offscreen layers (opacity, clips, masks, filters)
 are the size of the target pixmap.
 
@@ -146,7 +133,7 @@ blur at filter-region edges; context paints with gradients inside `<use>`;
 builds check every eighth test, release builds all of them).
 
 `tests/resvg_parity.rs` renders every `bmux_mermaid` SVG snapshot with resvg (configured
-like `bmux_html`'s rasterizer) and with this crate: all 302 are within 0.5% differing
+as `bmux_html`'s former resvg rasterizer was) and with this crate: all 302 are within 0.5% differing
 pixels (the largest difference is 0.07%). `packages/html/tests` has no SVG fixtures.
 
 `tests/robustness.rs` covers deep nesting, `<use>` cycles and bombs, recursive paint

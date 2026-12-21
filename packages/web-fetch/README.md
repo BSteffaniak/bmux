@@ -55,54 +55,27 @@ let (response, body) = fetcher.fetch_bytes(request).await?;
 `switchy_http`'s `gzip` / `deflate` / `brotli` / `zstd` features, which hosts enable on
 their own `switchy_http` dependency.
 
-## Adopting it in bmux_html and bmux_web_api
+## In bmux_html and bmux_web_api
 
-Neither crate needs to change shape: both already funnel every load through one call.
+`bmux_html`'s `AssetLoader` (`packages/html/src/assets.rs`) builds one `PageFetcher` per
+document with `ResourcePolicy::from_page_policy` limits, the page's `NetworkPolicy` as a
+`RequestFilter` (assets under the document's directory pass it), the document's CSP from
+its response headers and `<head>` `<meta>` elements, and its `Referrer-Policy`. Page assets
+on the host's schemes (`bmux-page:`, `file:` under the document's directory) come from the
+host's `AssetResolver` through `FetchHost::custom_scheme` / `read_file`; `http(s)` goes to
+a host `Transport` (`bmux_html::NetworkHooks`) or, without one, to the resolver. Elements
+fetch with `fetch_asset(url, destination)`; error kinds `Policy` and `Limit` map onto
+`ErrorKind::Limit`, the rest onto `ErrorKind::NotFound`.
 
-### `bmux_html`'s `AssetLoader`
+`bmux_web_api`'s `WebHost::fetch_request` takes a `FetchRequest` (method, URL, header
+pairs, body, mode, credentials, integrity) and returns a `FetchResponse` (type, URL,
+redirected, status, status text, visible headers, body); `bmux_html` answers it with
+`PageFetcher::fetch_script`, and `prelude.js` builds `fetch()`'s `Response` / `Headers` and
+`XMLHttpRequest`'s state from it.
 
-`AssetLoader::fetch(url)` today parses the URL, decodes `data:` itself, checks
-`NetworkPolicy::permits_host`, asks the `AssetResolver` and applies `max_asset_bytes`.
-With fetch:
-
-1. Build one `PageFetcher` per document: `FetchClient::new(base)` (plus the document's
-   CSP list from its response headers and `<meta>` elements, and its referrer policy),
-   `FetchConfig { policy: ResourcePolicy::from_page_policy(&page_policy), .. }`, and a
-   transport (`SwitchyTransport` in hosts with a network, `transport::NoNetwork` in hosts
-   without one).
-2. Serve assets under the document base (the `bmux-page://page/` scheme and
-   `relative_path` resolution) from `FetchHost::custom_scheme`, which wraps the existing
-   `AssetResolver`: return `Some(Response)` with the resolver's bytes, or `None`. `data:`
-   URLs need no code (fetch decodes them), and `decode_data_url` can be retired.
-3. Replace the body of `AssetLoader::fetch(url)` with
-   `page.fetch_asset(url, destination)` and pass the destination the caller knows (image,
-   style, font, script). The result carries the final URL and the MIME type sniffed for
-   that destination; errors map onto `HtmlError` (`NetworkErrorKind::Policy` and `Limit`
-   onto `ErrorKind::Limit`, the rest onto `ErrorKind::NotFound`).
-4. Elements with `crossorigin` use `fetch_cors_asset`; `<script nonce>` and parser
-   metadata go on a hand-built `Request` (`cryptographic_nonce`, `parser_metadata`,
-   `integrity`) through `page.fetcher().fetch_bytes(request)`.
-5. Inline `<script>`, `<style>`, `style=""` and `eval` consult
-   `page.client().policy_container.csp_list.check_inline(..)` / `check_eval()`;
-   `<base href>` consults `check_base_uri`, form submission `check_form_action`.
-
-`NetworkPolicy::Deny` keeps its meaning: http(s) requests become `Policy` network errors
-before any connection, and an `Allow` list restricts hosts (an empty list allows all).
-
-### `bmux_web_api`'s `fetch()` and `XMLHttpRequest`
-
-`WebHost::fetch(url) -> Result<Vec<u8>, String>` supports only `GET`. Replace it with a
-richer host call that takes a `page::ScriptRequest` (method, URL, header pairs, body,
-mode, credentials, integrity) and returns a `page::ScriptResponse` (type, URL,
-redirected, status, status text, visible headers in `Headers` order, body), implemented
-by `PageFetcher::fetch_script`. That call already applies the `Request` header guard
-(forbidden headers are dropped), refuses bodies on `GET` / `HEAD`, preflights, filters
-CORS responses, and enforces CSP `connect-src`, mixed content and the page policy. In
-`prelude.js`, `fetch()` builds the `ScriptRequest` from `Request` / `init`, rejects with
-`TypeError` on `Err`, and builds `Response` / `Headers` (guard `immutable`) from the
-reply; XHR does the same with `credentials` from `withCredentials`, and its
-`getAllResponseHeaders()` is the joined `headers`. `headers::Headers` with
-`headers::Guard` can back the JS `Headers` class directly.
+Inline `<script>` elements consult `check_inline` (`WebHost::allows_inline_script`). Not
+adopted yet: inline `<style>` / `style=""` / event handler / `eval` checks, `base-uri` and `form-action`, and `crossorigin` element
+fetches (`fetch_cors_asset`).
 
 ## Conformance
 
