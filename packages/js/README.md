@@ -610,12 +610,14 @@ What remains, in order of expected effect:
 - Strings: Latin-1 storage, and strings as heap cells rather than `Rc` (string-ops is among
   the worst workloads at about 3x).
 - Compile speed: by instructions (J0), the compile workloads are now 0.54x (react-dom), 0.58x
-  (vue) and 0.33x (mermaid) of QuickJS, from about 2.5x: byte-level scanning, interned
+  (vue) and 0.34x (mermaid) of QuickJS, from about 2.5x: byte-level scanning, interned
   identifier names, one parse of a `new Function` body instead of two, hash-set name
   collection in capture analysis and linear deduplication of function declarations. The same
-  work cut the page gates by 13 to 39% (instructions). What remains: preparsed (lazy) function
-  bodies still build and drop their syntax trees (about a fifth of a compile), and capture
-  analysis walks each lazily compiled function's body once more after parsing it.
+  work cut the page gates by 4 to 43% (instructions). What remains, for J2 with bytecode v2:
+  a tree-free preparse mode or an arena-allocated syntax tree (preparsed lazy function bodies
+  still build and drop their trees, about a fifth of a compile); collecting references while
+  parsing (capture analysis walks each lazily compiled function's body once more, about 15%);
+  and a single-pass register allocator.
 
 ## Performance smoke benchmark
 
