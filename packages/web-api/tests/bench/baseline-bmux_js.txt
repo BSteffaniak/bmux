@@ -1,0 +1,23 @@
+# bmux_js workloads: one cold evaluation each (bench_engines --update-baseline).
+# --check-baseline fails on a >3% regression of either count.
+# name instructions allocator-calls
+startup 2286353 4870
+richards 5490120515 18246
+deltablue 3810246906 173677
+crypto 12965540503 534911
+raytrace 7690390870 1744632
+navier-stokes 19292398370 13871
+splay 18219291617 10769633
+regexp 5883830515 6813336
+json 2447405331 3321011
+string-ops 2285993417 1178816
+closures 2947004609 18145
+hooks 5025997422 2451822
+classes 3690115160 1448315
+array-functional 3736331636 1256767
+markdown 11594574036 15560673
+property-access 3141619458 124506
+arrays 6474319462 3342300
+compile-react-dom 289461910 255861
+compile-vue 383101733 353425
+compile-mermaid 8880212202 6683074

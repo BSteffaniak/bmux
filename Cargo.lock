@@ -5902,6 +5902,7 @@ dependencies = [
 name = "bmux_html"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_bench",
  "bmux_canvas",
  "bmux_cell_geometry",
  "bmux_css",
@@ -7596,8 +7597,10 @@ dependencies = [
 name = "bmux_web_api"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_bench",
  "bmux_html_models",
  "bmux_js",
+ "libc",
  "rquickjs",
  "switchy_deflate",
  "switchy_random 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",

@@ -36,8 +36,14 @@ path              = "tests/test262_quickjs.rs"
 required-features = ["quickjs"]
 
 [dev-dependencies]
+# bench_engines: allocator-call and instruction counters.
+bmux_bench = { workspace = true }
 # Decompresses bmux_js's vendored test262 bundle for the QuickJS comparison run.
 switchy_deflate = { workspace = true }
+
+# bench_engines: the maximum resident set of external engine processes (`wait4`).
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
 
 [features]
 default = []

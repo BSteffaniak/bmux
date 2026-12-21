@@ -1,11 +1,20 @@
 //! Wall time and peak memory of the script gates (the TodoMVC apps, the
-//! router app and the charting / diagram libraries) on the native backend,
-//! for whichever script engine this build uses (part of the Track C switch
-//! gate). Run it once per engine and compare:
+//! router app, a virtual-list scroller and the charting / diagram libraries)
+//! on the native backend, for whichever script engine this build uses (the
+//! page gates of the engine performance plan). Run it once per engine and
+//! compare:
 //!
 //! ```sh
 //! cargo test --release -p bmux_html --features native,quickjs --test bench_engines -- --bench
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --bench
+//! # instructions, allocator calls, peak / private memory and collection pauses of one cold run
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --metrics
+//! # fail on a >3% instruction or allocation regression against tests/bench/baseline-<engine>.txt
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --check-baseline
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --update-baseline
+//! # a profile of one workload grouped by subsystem (needs perf and symbols)
+//! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
+//!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
 //! ```
 //!
 //! Each workload runs in a fresh child process: `cold` is the first run in
@@ -17,6 +26,14 @@
 //! test` runs the gate tests themselves).
 
 #![allow(dead_code)] // The gate modules' test-only helpers.
+
+#[cfg(all(feature = "native", feature = "quickjs"))]
+#[path = "../../web-api/tests/bench/metrics.rs"]
+mod metrics;
+
+#[global_allocator]
+static ALLOCATOR: bmux_bench::allocations::CountingAllocator =
+    bmux_bench::allocations::CountingAllocator;
 
 #[cfg(all(feature = "native", feature = "quickjs"))]
 #[path = "frameworks.rs"]
@@ -36,7 +53,7 @@ mod gates {
     use bmux_html::HtmlEngine;
     use bmux_html::models::{PagePolicy, Viewport};
 
-    use super::{frameworks, libraries};
+    use super::{frameworks, libraries, metrics};
 
     pub const ENGINE: &str = if cfg!(feature = "bmux_js") {
         "bmux_js"
@@ -49,6 +66,7 @@ mod gates {
         "preact-todomvc",
         "vue-todomvc",
         "router",
+        "virtual-list",
         "chart.js",
         "d3",
         "mermaid",
@@ -74,6 +92,75 @@ mod gates {
             .expect("load")
     }
 
+    /// A virtual-list scroller: 20 000 records, a fixed pool of rows whose text, classes and
+    /// attributes are rewritten for every scroll position (the DOM-heavy shape of long feeds
+    /// and tables).
+    const VIRTUAL_LIST: &str = r#"<!doctype html><html><body>
+<div id="viewport"><ul id="rows"></ul></div><p id="status"></p>
+<script>
+  const ITEMS = [];
+  for (let i = 0; i < 20000; i++) {
+    ITEMS.push({ id: i, title: 'Item ' + i, owner: 'user' + (i % 97), done: i % 3 === 0 });
+  }
+  const rows = document.getElementById('rows');
+  const status = document.getElementById('status');
+  const pool = [];
+  for (let i = 0; i < 40; i++) {
+    const li = document.createElement('li');
+    const title = document.createElement('span');
+    const owner = document.createElement('em');
+    li.append(title, ' by ', owner);
+    rows.appendChild(li);
+    pool.push({ li, title, owner });
+  }
+  let rendered = 0;
+  window.renderAt = function (first) {
+    for (let i = 0; i < pool.length; i++) {
+      const item = ITEMS[(first + i) % ITEMS.length];
+      const row = pool[i];
+      row.title.textContent = item.title;
+      row.owner.textContent = item.owner;
+      row.li.className = item.done ? 'row done' : 'row';
+      row.li.setAttribute('data-id', String(item.id));
+    }
+    rendered++;
+    status.textContent = 'rows ' + first + '-' + (first + pool.length) + ' of ' + ITEMS.length;
+  };
+  rows.addEventListener('wheel', (event) => window.renderAt(Math.max(0, event.deltaY | 0)));
+  window.renderAt(0);
+</script></body></html>"#;
+
+    fn virtual_list() {
+        let document = HtmlEngine::native()
+            .load(
+                VIRTUAL_LIST,
+                Some("https://pages.local/"),
+                PagePolicy::default(),
+            )
+            .expect("load");
+        let _ = document.layout(Viewport::new(80, 40));
+        for step in 0..150_u32 {
+            let first = (step * 61) % 19_960;
+            let _ = libraries::eval(
+                &document,
+                &format!(
+                    "document.getElementById('rows').dispatchEvent(new WheelEvent('wheel', {{ deltaY: {first} }})), 0"
+                ),
+            );
+            if step % 10 == 0 {
+                let _ = document.layout(Viewport::new(80, 40));
+            }
+        }
+        let _ = document.layout(Viewport::new(80, 40));
+        assert_eq!(
+            libraries::eval(
+                &document,
+                "document.querySelector('#rows li span').textContent + '|' + document.getElementById('status').textContent"
+            ),
+            "Item 9089|rows 9089-9129 of 20000"
+        );
+    }
+
     /// One full run of a workload, with the gate's assertions.
     pub fn run(name: &str) {
         match name {
@@ -81,6 +168,7 @@ mod gates {
             "preact-todomvc" => open("preact", frameworks::PREACT_TODO).run_todomvc(),
             "vue-todomvc" => open("vue", frameworks::VUE_TODO).run_todomvc(),
             "router" => open("router", frameworks::ROUTER).run_router(),
+            "virtual-list" => virtual_list(),
             "chart.js" => {
                 let document = library(libraries::CHART);
                 let _ = document.layout(Viewport::new(100, 40));
@@ -110,20 +198,10 @@ mod gates {
         }
     }
 
-    fn status_kib(field: &str) -> u64 {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|status| {
-                status.lines().find_map(|line| {
-                    let rest = line.strip_prefix(field)?.strip_prefix(':')?;
-                    rest.trim().trim_end_matches("kB").trim().parse().ok()
-                })
-            })
-            .unwrap_or(0)
-    }
-
     pub fn child(name: &str, runs: usize) {
-        let before = status_kib("VmRSS");
+        // Wall time and profiles: counting allocations would tax the engine that allocates more.
+        bmux_bench::allocations::set_counting(false);
+        let before = metrics::status_kib("VmRSS");
         let started = Instant::now();
         run(name);
         let cold = started.elapsed();
@@ -133,7 +211,7 @@ mod gates {
             run(name);
             warm = warm.min(started.elapsed());
         }
-        let peak = status_kib("VmHWM").saturating_sub(before);
+        let peak = metrics::status_kib("VmHWM").saturating_sub(before);
         let warm = if warm == Duration::MAX {
             "-".to_string()
         } else {
@@ -143,6 +221,104 @@ mod gates {
             "BENCH {ENGINE} {name} {:.1} {warm} {peak}",
             cold.as_secs_f64() * 1000.0
         );
+    }
+
+    /// Child mode: one cold run, measured.
+    pub fn metrics_child(name: &str) {
+        metrics::observe_pauses();
+        let before = metrics::status_kib("VmRSS");
+        let private_before = metrics::private_kib();
+        let ((), sample) = metrics::measure(|| run(name));
+        let private = metrics::private_kib().saturating_sub(private_before);
+        let peak = metrics::status_kib("VmHWM").saturating_sub(before);
+        println!(
+            "{}",
+            metrics::metrics_line(name, sample, peak, private, metrics::take_pauses())
+        );
+    }
+
+    pub fn baseline_path() -> String {
+        format!(
+            "{}/tests/bench/baseline-{ENGINE}.txt",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    pub fn measure_all(filter: Option<&str>) -> Vec<metrics::Metrics> {
+        metrics::print_header(ENGINE);
+        let mut all = Vec::new();
+        for name in WORKLOADS {
+            if filter.is_some_and(|f| !name.contains(f)) {
+                continue;
+            }
+            let stdout = metrics::run_child(&["--metrics-child", name]);
+            let m = metrics::Metrics::parse(&stdout)
+                .unwrap_or_else(|| panic!("{name}: no metrics\n{stdout}"));
+            metrics::print_row(&m);
+            all.push(m);
+        }
+        all
+    }
+
+    /// A `perf` profile of one workload's cold run, grouped by subsystem. Each of `runs` cold
+    /// runs is recorded in a fresh process and their samples are added up: kernels commonly
+    /// cap the sampling rate at 1 kHz, about a hundred samples for one cold page run.
+    pub fn profile(name: &str, runs: usize) {
+        let perf = std::env::var("BMUX_BENCH_PERF").unwrap_or_else(|_| "perf".to_string());
+        let data = std::env::temp_dir().join(format!("bmux-profile-{}.data", std::process::id()));
+        let exe = std::env::current_exe().expect("bench binary");
+        let mut samples = std::collections::BTreeMap::<String, u64>::new();
+        for _ in 0..runs {
+            let recorded = Command::new(&perf)
+                .args(["record", "-q", "-F", "max", "-o"])
+                .arg(&data)
+                .arg("--")
+                .arg(&exe)
+                .args(["--child", name, "1"])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap_or_else(|e| {
+                    panic!("{perf}: {e} (set BMUX_BENCH_PERF or use scripts/bench-js-engines.sh)")
+                });
+            assert!(recorded.success(), "perf record failed");
+            let report = Command::new(&perf)
+                .args([
+                    "report",
+                    "--no-children",
+                    "--sort",
+                    "symbol",
+                    "--stdio",
+                    "-q",
+                    "-n",
+                    "-i",
+                ])
+                .arg(&data)
+                .output()
+                .expect("perf report");
+            for (symbol, count) in metrics::parse_report(&String::from_utf8_lossy(&report.stdout)) {
+                *samples.entry(symbol).or_default() += count;
+            }
+        }
+        let _ = std::fs::remove_file(&data);
+        let mut samples: Vec<(String, u64)> = samples.into_iter().collect();
+        samples.sort_by(|a, b| b.1.cmp(&a.1));
+        let total: u64 = samples.iter().map(|(_, n)| n).sum();
+        if !samples.iter().any(|(s, _)| s.contains("bmux_")) {
+            println!(
+                "(no bmux symbols in the profile: build with `--profile profiling`, which keeps them)"
+            );
+        }
+        println!("| subsystem ({ENGINE}, {name}, {runs} cold runs, {total} samples) | self time |");
+        println!("| --- | ---: |");
+        for (group, percent) in metrics::group_profile(&samples) {
+            println!("| {group} | {percent:.1}% |");
+        }
+        println!("\ntop symbols:");
+        for (symbol, count) in samples.iter().take(30) {
+            #[allow(clippy::cast_precision_loss)] // Sample counts far below 2^52.
+            let percent = *count as f64 * 100.0 / total.max(1) as f64;
+            println!("{percent:6.2}%  {symbol}");
+        }
     }
 
     pub fn bench(filter: Option<&str>, runs: usize) {
@@ -187,16 +363,55 @@ fn main() {
             );
             return;
         }
+        if let Some(at) = args.iter().position(|a| a == "--metrics-child") {
+            gates::metrics_child(&args[at + 1]);
+            return;
+        }
+        let filter = args
+            .iter()
+            .position(|a| a == "--filter")
+            .and_then(|at| args.get(at + 1))
+            .map(String::as_str);
+        if let Some(at) = args.iter().position(|a| a == "--profile") {
+            gates::profile(&args[at + 1], number("--runs").unwrap_or(20));
+            return;
+        }
+        if args.iter().any(|a| a == "--metrics") {
+            gates::measure_all(filter);
+            return;
+        }
+        if args.iter().any(|a| a == "--update-baseline") {
+            let measured = gates::measure_all(None);
+            metrics::write_baseline(
+                &gates::baseline_path(),
+                &format!(
+                    "{} page gates: one cold run each (bench_engines --update-baseline).\n\
+                     --check-baseline fails on a >3% regression of either count.",
+                    gates::ENGINE
+                ),
+                &measured,
+            );
+            return;
+        }
+        if args.iter().any(|a| a == "--check-baseline") {
+            let measured = gates::measure_all(filter);
+            let path = gates::baseline_path();
+            let regressions = metrics::check_baseline(&path, &measured);
+            assert!(
+                regressions.is_empty(),
+                "regressions against {path}:\n{}",
+                regressions.join("\n")
+            );
+            return;
+        }
         if args.iter().any(|a| a == "--bench") {
-            let filter = args
-                .iter()
-                .position(|a| a == "--filter")
-                .and_then(|at| args.get(at + 1))
-                .map(String::as_str);
             gates::bench(filter, number("--runs").unwrap_or(3));
             return;
         }
     }
     let _ = args;
-    println!("bench_engines: pass --bench (needs the native and quickjs or bmux_js features)");
+    println!(
+        "bench_engines: pass --bench, --metrics, --check-baseline, --update-baseline or \
+         --profile <workload> (needs the native and quickjs or bmux_js features)"
+    );
 }

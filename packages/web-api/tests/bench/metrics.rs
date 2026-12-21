@@ -1,0 +1,515 @@
+//! Stable benchmark metrics shared by the engine benches (`bmux_web_api`'s workloads and
+//! `bmux_html`'s page gates): instructions retired and allocator calls for one measured region,
+//! peak and private resident memory, collection pauses, and a committed baseline that fails a
+//! run regressing instructions or allocations by more than [`TOLERANCE`].
+//!
+//! Wall time on the shared development machine varies by tens of percent between runs, so it is
+//! reported but never gated on; instruction and allocation counts of a single-threaded engine
+//! run barely move between runs.
+
+#![allow(dead_code)] // Each bench uses a different part.
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use bmux_bench::allocations::{self, Allocations};
+use bmux_bench::instructions::InstructionCounter;
+
+/// The regression a baseline check tolerates (3%).
+pub const TOLERANCE: f64 = 0.03;
+
+/// What one measured region cost.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sample {
+    /// User-space instructions retired on this thread (0 without a hardware counter).
+    pub instructions: u64,
+    /// Allocator calls (`alloc`, `alloc_zeroed`, `realloc`) on this thread.
+    pub allocations: u64,
+    /// Bytes those calls asked for.
+    pub allocated_bytes: u64,
+}
+
+impl std::ops::Add for Sample {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            instructions: self.instructions + other.instructions,
+            allocations: self.allocations + other.allocations,
+            allocated_bytes: self.allocated_bytes + other.allocated_bytes,
+        }
+    }
+}
+
+/// Runs `work` and measures its instructions and allocator calls, on this thread and on every
+/// thread it starts (a document's worker thread, for example): threads it started are waited
+/// out before the last reading, because their instructions are counted when they exit.
+pub fn measure<T>(work: impl FnOnce() -> T) -> (T, Sample) {
+    let threads = thread_count();
+    let counter = InstructionCounter::inherited();
+    let before_alloc = allocations::process();
+    let before = counter.as_ref().map_or(0, InstructionCounter::read);
+    let value = work();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while thread_count() > threads && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let instructions = counter
+        .as_ref()
+        .map_or(0, |c| c.read().saturating_sub(before));
+    let Allocations { count, bytes } = allocations::process().since(before_alloc);
+    (
+        value,
+        Sample {
+            instructions,
+            allocations: count,
+            allocated_bytes: bytes,
+        },
+    )
+}
+
+/// Threads in this process (Linux; 0 elsewhere).
+fn thread_count() -> usize {
+    std::fs::read_dir("/proc/self/task").map_or(0, Iterator::count)
+}
+
+/// One kibibyte-valued field of `/proc/self/status` (Linux; 0 elsewhere).
+pub fn status_kib(field: &str) -> u64 {
+    proc_field("/proc/self/status", field)
+}
+
+/// Private resident memory (clean plus dirty) of this process in KiB (Linux; 0 elsewhere).
+pub fn private_kib() -> u64 {
+    proc_field("/proc/self/smaps_rollup", "Private_Clean")
+        + proc_field("/proc/self/smaps_rollup", "Private_Dirty")
+}
+
+fn proc_field(path: &str, field: &str) -> u64 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                let rest = line.strip_prefix(field)?.strip_prefix(':')?;
+                rest.trim().trim_end_matches("kB").trim().parse().ok()
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// Collection pauses observed in this process (`bmux_js` only).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pauses {
+    /// Collections.
+    pub count: usize,
+    /// Median pause.
+    pub median: Duration,
+    /// Longest pause.
+    pub max: Duration,
+    /// All pauses together.
+    pub total: Duration,
+}
+
+thread_local! {
+    static PAUSE_START: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pauses from every thread (a document collects on its worker thread).
+static PAUSES: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
+
+fn pauses() -> std::sync::MutexGuard<'static, Vec<Duration>> {
+    PAUSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(feature = "bmux_js")]
+fn observe(event: bmux_web_api::bmux_js::CollectionEvent) {
+    match event {
+        bmux_web_api::bmux_js::CollectionEvent::Started => {
+            PAUSE_START.with(|s| s.set(Some(Instant::now())));
+        }
+        bmux_web_api::bmux_js::CollectionEvent::Finished { .. } => {
+            if let Some(start) = PAUSE_START.with(std::cell::Cell::take) {
+                let pause = start.elapsed();
+                pauses().push(pause);
+            }
+        }
+    }
+}
+
+/// Starts timing `bmux_js` collections (a no-op in builds without it).
+pub fn observe_pauses() {
+    #[cfg(feature = "bmux_js")]
+    let _ = bmux_web_api::bmux_js::set_collection_observer(observe);
+}
+
+/// The pauses observed since the last call (and forgets them).
+pub fn take_pauses() -> Pauses {
+    let mut pauses = std::mem::take(&mut *pauses());
+    pauses.sort_unstable();
+    Pauses {
+        count: pauses.len(),
+        median: pauses.get(pauses.len() / 2).copied().unwrap_or_default(),
+        max: pauses.last().copied().unwrap_or_default(),
+        total: pauses.iter().sum(),
+    }
+}
+
+/// A child's measured region, as one line of text (`METRICS` followed by the fields).
+pub fn metrics_line(name: &str, sample: Sample, peak_kib: u64, private: u64, gc: Pauses) -> String {
+    format!(
+        "METRICS {name} {} {} {} {peak_kib} {private} {} {:.3} {:.3} {:.3}",
+        sample.instructions,
+        sample.allocations,
+        sample.allocated_bytes,
+        gc.count,
+        gc.median.as_secs_f64() * 1000.0,
+        gc.max.as_secs_f64() * 1000.0,
+        gc.total.as_secs_f64() * 1000.0,
+    )
+}
+
+/// A parsed [`metrics_line`].
+#[derive(Clone, Debug, Default)]
+pub struct Metrics {
+    pub name: String,
+    pub sample: Sample,
+    pub peak_kib: u64,
+    pub private_kib: u64,
+    pub collections: usize,
+    pub gc_median_ms: f64,
+    pub gc_max_ms: f64,
+    pub gc_total_ms: f64,
+}
+
+impl Metrics {
+    /// Parses the `METRICS` line in a child's output.
+    pub(crate) fn parse(stdout: &str) -> Option<Self> {
+        let line = stdout.lines().find(|l| l.starts_with("METRICS "))?;
+        let f: Vec<&str> = line.split(' ').collect();
+        Some(Self {
+            name: f.get(1)?.to_string(),
+            sample: Sample {
+                instructions: f.get(2)?.parse().ok()?,
+                allocations: f.get(3)?.parse().ok()?,
+                allocated_bytes: f.get(4)?.parse().ok()?,
+            },
+            peak_kib: f.get(5)?.parse().ok()?,
+            private_kib: f.get(6)?.parse().ok()?,
+            collections: f.get(7)?.parse().ok()?,
+            gc_median_ms: f.get(8)?.parse().ok()?,
+            gc_max_ms: f.get(9)?.parse().ok()?,
+            gc_total_ms: f.get(10)?.parse().ok()?,
+        })
+    }
+}
+
+/// Prints the metrics table header.
+pub fn print_header(engine: &str) {
+    println!(
+        "| workload ({engine}) | instructions (M) | allocator calls | allocated MiB | peak KiB | private KiB | collections | GC median / max ms |"
+    );
+    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+}
+
+/// Prints one metrics table row.
+#[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
+pub fn print_row(m: &Metrics) {
+    println!(
+        "| {} | {:.1} | {} | {:.1} | {} | {} | {} | {:.2} / {:.2} |",
+        m.name,
+        m.sample.instructions as f64 / 1e6,
+        m.sample.allocations,
+        m.sample.allocated_bytes as f64 / f64::from(1 << 20),
+        m.peak_kib,
+        m.private_kib,
+        m.collections,
+        m.gc_median_ms,
+        m.gc_max_ms,
+    );
+}
+
+/// A committed baseline: `name instructions allocations` per line, `#` comments.
+pub fn read_baseline(path: &str) -> Vec<(String, u64, u64)> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some((
+                f.next()?.to_string(),
+                f.next()?.parse().ok()?,
+                f.next()?.parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// Writes a baseline from measured metrics.
+pub fn write_baseline(path: &str, header: &str, measured: &[Metrics]) {
+    let mut text = String::new();
+    for line in header.lines() {
+        let _ = writeln!(text, "# {line}");
+    }
+    let _ = writeln!(text, "# name instructions allocator-calls");
+    for m in measured {
+        let _ = writeln!(
+            text,
+            "{} {} {}",
+            m.name, m.sample.instructions, m.sample.allocations
+        );
+    }
+    std::fs::write(path, text).expect("write baseline");
+    println!("wrote {path}");
+}
+
+/// Compares measured metrics with a baseline; returns the regressions beyond [`TOLERANCE`]
+/// (and prints every comparison).
+#[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
+pub fn check_baseline(path: &str, measured: &[Metrics]) -> Vec<String> {
+    let baseline = read_baseline(path);
+    let mut regressions = Vec::new();
+    println!("| workload | instructions vs baseline | allocator calls vs baseline |");
+    println!("| --- | ---: | ---: |");
+    for m in measured {
+        let Some((_, instructions, allocations)) = baseline.iter().find(|(n, ..)| *n == m.name)
+        else {
+            println!("| {} | not in baseline | |", m.name);
+            continue;
+        };
+        let change = |now: u64, then: u64| {
+            if then == 0 {
+                0.0
+            } else {
+                now as f64 / then as f64 - 1.0
+            }
+        };
+        // A machine without a hardware counter measures 0 instructions: skip that check.
+        let di = if m.sample.instructions == 0 {
+            0.0
+        } else {
+            change(m.sample.instructions, *instructions)
+        };
+        let da = change(m.sample.allocations, *allocations);
+        println!("| {} | {:+.2}% | {:+.2}% |", m.name, di * 100.0, da * 100.0);
+        if di > TOLERANCE {
+            regressions.push(format!(
+                "{}: instructions {} -> {} ({:+.2}%)",
+                m.name,
+                instructions,
+                m.sample.instructions,
+                di * 100.0
+            ));
+        }
+        if da > TOLERANCE {
+            regressions.push(format!(
+                "{}: allocator calls {} -> {} ({:+.2}%)",
+                m.name,
+                allocations,
+                m.sample.allocations,
+                da * 100.0
+            ));
+        }
+    }
+    regressions
+}
+
+/// Runs this binary as a child with `args` and returns its stdout (panics on failure).
+pub fn run_child(args: &[&str]) -> String {
+    let output = std::process::Command::new(std::env::current_exe().expect("bench binary"))
+        .args(args)
+        .output()
+        .expect("child process");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "child {args:?} failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+/// `(symbol, samples)` from `perf report --sort symbol --stdio -q -n` output.
+pub fn parse_report(report: &str) -> Vec<(String, u64)> {
+    report
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.trim().split_once('%')?;
+            let rest = rest.trim_start();
+            let (count, symbol) = rest.split_once(char::is_whitespace)?;
+            let count = count.parse().ok()?;
+            let symbol = symbol
+                .trim()
+                .trim_start_matches("[.]")
+                .trim_start_matches("[k]")
+                .trim();
+            // perf pads the symbol column and appends `-` columns.
+            let symbol = symbol.split("   ").next().unwrap_or(symbol).trim();
+            Some((symbol.to_string(), count))
+        })
+        .collect()
+}
+
+/// Per-subsystem grouping of profile samples: `(subsystem, percent)`, largest first. Symbol
+/// names are matched by module path.
+#[allow(clippy::cast_precision_loss)] // Sample counts far below 2^52.
+pub fn group_profile(samples: &[(String, u64)]) -> Vec<(&'static str, f64)> {
+    let total = samples.iter().map(|(_, n)| n).sum::<u64>().max(1) as f64;
+    let mut groups: Vec<(&'static str, f64)> = Vec::new();
+    for (symbol, count) in samples {
+        let percent = *count as f64 * 100.0 / total;
+        let group = subsystem(symbol);
+        if let Some(entry) = groups.iter_mut().find(|(g, _)| *g == group) {
+            entry.1 += percent;
+        } else {
+            groups.push((group, percent));
+        }
+    }
+    groups.sort_by(|a, b| b.1.total_cmp(&a.1));
+    groups
+}
+
+/// The subsystem a profiled symbol belongs to.
+fn subsystem(symbol: &str) -> &'static str {
+    // First match wins. `Runtime` methods live in several modules but demangle as
+    // `<bmux_js::runtime::Runtime>::name`, so they are matched by name.
+    const RULES: &[(&str, &[&str])] = &[
+        (
+            "allocator",
+            &[
+                "malloc",
+                "_int_free",
+                "cfree",
+                "unlink_chunk",
+                "realloc",
+                "calloc",
+                "__rust_alloc",
+                "__rust_dealloc",
+                "__rust_realloc",
+                "CountingAllocator",
+                "memalign",
+                "RawVecInner>::finish_grow",
+            ],
+        ),
+        (
+            "memcpy/memset",
+            &["memcpy", "memmove", "memset", "memcmp", "memchr"],
+        ),
+        (
+            "parse",
+            &["bmux_js::parser", "bmux_js::lexer", "bmux_js::ast"],
+        ),
+        ("compile", &["bmux_js::compiler", "bmux_js::bytecode"]),
+        ("code cache", &["bmux_js::code_cache"]),
+        (
+            "gc",
+            &[
+                "bmux_js::heap",
+                "sweep_names",
+                "Runtime>::gc",
+                "Runtime>::mark_roots",
+                "Object>::trim",
+            ],
+        ),
+        ("regexp", &["bmux_js::regexp", "builtins::regexp"]),
+        (
+            "strings",
+            &[
+                "bmux_js::string",
+                "bmux_js::atoms",
+                "builtins::string",
+                "Value>::str",
+            ],
+        ),
+        (
+            "value representation",
+            &[
+                "bmux_js::value::",
+                "[bmux_js::value::Val]",
+                "bmux_js::host::Slot",
+            ],
+        ),
+        (
+            "property access",
+            &[
+                "bmux_js::object",
+                "bmux_js::shape",
+                "get_with_receiver",
+                "ordinary_get",
+                "ordinary_set",
+                "ordinary_has",
+                "define_own_property",
+                "to_property_key",
+                "set_prop",
+                "get_prop",
+                "get_elem",
+                "set_elem",
+                "global_ic",
+                "for_in",
+                "own_keys",
+                "materialize_prototype",
+            ],
+        ),
+        (
+            "dispatch",
+            &[
+                "Runtime>::exec",
+                "push_closure_frame",
+                "Runtime>::run_frames",
+                "Runtime>::pop_frame",
+            ],
+        ),
+        (
+            "native calls",
+            &[
+                "bmux_js::builtins",
+                "call_native",
+                "Runtime>::call",
+                "Runtime>::construct",
+                "host_fn",
+            ],
+        ),
+        ("runtime (other)", &["bmux_js::"]),
+        (
+            "quickjs",
+            &["JS_", "js_", "rquickjs", "__JS_", "lre_", "dbuf_"],
+        ),
+        ("dom bridge", &["bmux_web_api"]),
+        ("dom", &["bmux_dom"]),
+        ("html parse", &["bmux_html_parser"]),
+        ("style", &["bmux_css"]),
+        ("layout", &["bmux_layout", "bmux_text"]),
+        (
+            "paint",
+            &[
+                "bmux_paint",
+                "bmux_raster",
+                "bmux_canvas",
+                "bmux_svg",
+                "PaintSource",
+            ],
+        ),
+        ("fonts", &["bmux_fonts", "std::path", "std::fs"]),
+        (
+            "worker handoff",
+            &[
+                "std::thread",
+                "std::sync::mpmc",
+                "run_worker",
+                "Document>::next_wake",
+            ],
+        ),
+        ("html host", &["bmux_html"]),
+        (
+            "hashing / collections",
+            &["hashbrown", "core::hash", "alloc::collections"],
+        ),
+    ];
+    for (group, needles) in RULES {
+        if needles.iter().any(|n| symbol.contains(n)) {
+            return group;
+        }
+    }
+    "other"
+}
