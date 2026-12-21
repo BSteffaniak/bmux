@@ -1,4 +1,4 @@
-//! UAX #29 word boundary conformance: the vendored `WordBreakTest.txt` (Unicode 17).
+//! UAX #29 word boundary conformance: the vendored `WordBreakTest.txt` (Unicode 18).
 
 mod support;
 

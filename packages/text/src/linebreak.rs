@@ -1,4 +1,4 @@
-//! Line breaking: the Unicode Line Breaking Algorithm (UAX #14, Unicode 17.0.0) with the
+//! Line breaking: the Unicode Line Breaking Algorithm (UAX #14, Unicode 18.0.0) with the
 //! tailorings CSS Text 3 defines for `line-break`, `word-break`, `overflow-wrap` and `hyphens`.
 
 use bmux_unicode_segmentation::grapheme_indices;
@@ -336,16 +336,11 @@ pub fn line_breaks(text: &str, options: &LineBreakOptions) -> Vec<BreakOpportuni
             if absorbed[i] {
                 break 'rules Some(false);
             }
-            // LB11, LB12, LB12a.
+            // LB11, LB12, LB12a (Unicode 18: BA no longer allows a break before GL).
             if a == LineBreak::WJ || b == LineBreak::WJ || a == LineBreak::GL {
                 break 'rules Some(false);
             }
-            if b == LineBreak::GL
-                && !matches!(
-                    a,
-                    LineBreak::SP | LineBreak::BA | LineBreak::HY | LineBreak::HH
-                )
-            {
+            if b == LineBreak::GL && !matches!(a, LineBreak::SP | LineBreak::HY | LineBreak::HH) {
                 break 'rules Some(false);
             }
             // LB13.

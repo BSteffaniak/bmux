@@ -1,11 +1,12 @@
-//! Unicode character properties (Unicode 17.0.0), backed by compact generated tables.
+//! Unicode character properties (Unicode 18.0.0, [`UNICODE_VERSION`]), backed by compact generated tables.
 
 use crate::tables::{
     BIDI_BRACKETS, BIDI_CLASS, BIDI_MIRRORING, EAST_ASIAN_WIDTH, EMOJI, FLAGS, GENERAL_CATEGORY,
     LINE_BREAK, SCRIPT, SCRIPT_EXTENSIONS, SCRIPT_SETS, VERTICAL_ORIENTATION, WORD_BREAK,
 };
 pub use crate::tables::{
-    BidiClass, EastAsianWidth, GeneralCategory, LineBreak, Script, VerticalOrientation, WordBreak,
+    BidiClass, EastAsianWidth, GeneralCategory, LineBreak, Script, UNICODE_VERSION,
+    VerticalOrientation, WordBreak,
 };
 
 static SCRIPTS: [Script; Script::ALL.len()] = Script::ALL;

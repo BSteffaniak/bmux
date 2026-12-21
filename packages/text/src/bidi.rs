@@ -1,4 +1,4 @@
-//! The Unicode Bidirectional Algorithm (UAX #9, Unicode 17.0.0).
+//! The Unicode Bidirectional Algorithm (UAX #9, Unicode 18.0.0).
 //!
 //! [`resolve_paragraph`] implements rules P2–P3, X1–X10, W1–W7, N0–N2 and I1–I2 for one
 //! paragraph given its bidi classes; [`line_levels`] applies L1 for one line and

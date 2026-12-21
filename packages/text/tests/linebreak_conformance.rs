@@ -1,4 +1,4 @@
-//! UAX #14 conformance: the vendored `LineBreakTest.txt` (Unicode 17), untailored.
+//! UAX #14 conformance: the vendored `LineBreakTest.txt` (Unicode 18), untailored.
 
 mod support;
 

@@ -1,4 +1,4 @@
-//! UAX #9 conformance: the vendored `BidiTest.txt` and `BidiCharacterTest.txt` (Unicode 17).
+//! UAX #9 conformance: the vendored `BidiTest.txt` and `BidiCharacterTest.txt` (Unicode 18).
 
 mod support;
 

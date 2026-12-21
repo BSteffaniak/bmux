@@ -7501,6 +7501,7 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_unicode_segmentation",
  "switchy_deflate",
+ "switchy_unicode_normalization",
 ]
 
 [[package]]

@@ -43,3 +43,5 @@ fail-on-warnings = [
 [dev-dependencies]
 # The vendored Unicode conformance suites are stored gzip-compressed.
 switchy_deflate = { workspace = true }
+# Every Unicode table in the stack must match the normalization data version.
+switchy_unicode_normalization = { workspace = true }

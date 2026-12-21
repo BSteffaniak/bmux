@@ -1,6 +1,6 @@
 //! `bmux_text`: an owned text engine for CSS inline layout.
 //!
-//! * [`props`]: Unicode 17 character properties from compact generated tables.
+//! * [`props`]: Unicode 18 character properties from compact generated tables.
 //! * [`bidi`]: the Unicode Bidirectional Algorithm (UAX #9).
 //! * [`word`] and [`dictionary`]: word boundaries (UAX #29) with dictionary-based segmentation
 //!   for Thai, Lao, Khmer and Myanmar.
@@ -29,3 +29,5 @@ pub mod shape;
 mod tables;
 pub mod whitespace;
 pub mod word;
+
+pub use props::UNICODE_VERSION;

@@ -1,4 +1,4 @@
-//! Word boundaries (UAX #29, Unicode 17.0.0), with dictionary-based tailoring for Thai, Lao,
+//! Word boundaries (UAX #29, Unicode 18.0.0), with dictionary-based tailoring for Thai, Lao,
 //! Khmer and Myanmar text.
 
 use core::ops::Range;
