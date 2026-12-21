@@ -18,6 +18,10 @@ switchy_brotli  = { workspace = true, optional = true }
 switchy_deflate = { workspace = true, optional = true }
 switchy_unicode_normalization = { workspace = true, optional = true }
 
+[dev-dependencies]
+# The HarfBuzz comparison corpus needs Unicode normalization.
+bmux_fonts = { workspace = true, features = ["normalization"] }
+
 [features]
 bundled-fonts = []
 bundled-ghostty-fonts = ["bundled-nerd-fonts"]

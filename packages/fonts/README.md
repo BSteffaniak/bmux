@@ -13,7 +13,8 @@ replaces `ab_glyph`, `fontdb` and `skrifa` in the workspace.
 | `woff` | WOFF 1.0 decoding (zlib through `switchy_deflate`) |
 | `woff2` | WOFF 2.0 decoding (Brotli through `switchy_brotli`) |
 | `system` | Platform font discovery and CSS font matching (`system::FontDatabase`) |
-| `text` | `bmux_text::font::ShapingFont` for `text::TextFace` |
+| `normalization` | Unicode decomposition / composition for shaping (`switchy_unicode_normalization`) |
+| `text` | `bmux_text::font::ShapingFont` for `text::TextFace` (implies `normalization`) |
 
 ## Parsing (`Face`)
 
@@ -27,7 +28,7 @@ Tables: the table directory, `head`, `hhea`, `vhea`, `hmtx`, `vmtx`, `maxp`,
 `CFF ` and `CFF2` (Type 2 charstrings, `blend` / `vsindex`, CID fonts),
 `kern`, `GDEF`, `GSUB`, `GPOS` (with feature variations), `fvar`, `avar`,
 `gvar` (with IUP), `HVAR`, `MVAR`, `COLR` v0 / v1, `CPAL`, `sbix`,
-`CBLC` / `CBDT`. Not implemented: the deprecated CFF `seac` accent form.
+`CBLC` / `CBDT`, `VORG`. The deprecated CFF `seac` accent form is composed.
 
 `decode_font(data, limit)` turns any supported container into SFNT bytes.
 
@@ -35,35 +36,96 @@ Tables: the table directory, `head`, `hhea`, `vhea`, `hmtx`, `vmtx`, `maxp`,
 
 `shape(text, script, language, features, face) -> Vec<GlyphPosition>` returns
 glyph ids, UTF-8 cluster offsets and advances / offsets in font units, in
-visual order. `shape_directed` takes an explicit direction; `text::TextFace`
-adapts both to `bmux_text`'s `ShapingFont` (scaled to px, logical order).
+visual order. `shape_directed` takes an explicit direction and `shape_with`
+takes `ShapeOptions` (direction including vertical, language, features and a
+`Normalizer`); `text::TextFace` adapts them to `bmux_text`'s `ShapingFont`
+(scaled to px, logical order).
 
-Implemented: all GSUB lookup types (1-8) and GPOS lookup types (1-9), lookup
-flags and mark filtering sets, script / language system / feature selection,
-user features with values and cluster ranges, feature variations, device-table
-variation deltas, Arabic-style joining (Unicode 17 joining types, staged
-`isol` / `fina` / `medi` / `init` / `rlig` / `calt`), the `kern` table fallback,
-variation selectors, RTL mirroring, default-ignorable hiding and
-HarfBuzz-compatible cluster formation.
+The pipeline follows HarfBuzz's `hb-ot-shape`: a feature map built in stages
+with pauses (mask bits, per-syllable and manual-joiner lookups, required
+features, feature variations), a script shaper chosen from the script and the
+font's selected script tag, three-round normalization, `GSUB` stage by stage,
+default advances, `GPOS` (or `kern`) with mark advances zeroed early or late,
+attachment resolution and fallback mark positioning.
 
-Follow-ups (documented gaps): the Indic, Khmer, Myanmar, Thai / Lao,
-Hangul-jamo and Universal Shaping Engine reordering models (those scripts use
-the default model); Unicode normalization (decomposing characters the font
-lacks, canonical mark reordering); Syriac `fin2` / `fin3` / `med2`; vertical
-layout features; fallback mark positioning without `GPOS`.
+Shaping models:
+
+| Model | Scripts |
+| --- | --- |
+| Default | Latin, Cyrillic, Greek, CJK and scripts without a complex shaper |
+| Arabic | Arabic, Syriac (Alaph `fin2` / `fin3` / `med2`), N'Ko and other joining scripts; modifier combining mark reordering |
+| Indic | Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam (new `*2` and old tags): syllables, base / reph / pre-base reordering, basic features one stage at a time, final reordering, `init`, vowel-constraint dotted circles |
+| USE | Balinese, Javanese, Tibetan, Sinhala, Mongolian and the other Universal Shaping Engine scripts, and `*3` Indic tags |
+| Khmer | Coeng Ro and pre-base vowel reordering, split vowels |
+| Myanmar | `mym2`: Kinzi, medial Ra, pre-base vowels |
+| Hangul | Jamo composition / decomposition, `ljmo` / `vjmo` / `tjmo`, tone marks |
+| Hebrew | `hebr` `GPOS` only, mark order, presentation-form composition without `GPOS` |
+| Thai / Lao | Sara Am decomposition, PUA fallback forms for fonts without Thai `GSUB` |
+
+Also: all `GSUB` lookup types (1-8) and `GPOS` lookup types (1-9), lookup
+flags and mark filtering sets, `rand`, fractions, device-table variation
+deltas, the `kern` table fallback, variation sequences, RTL mirroring,
+default-ignorable hiding and HarfBuzz-compatible cluster formation. Vertical
+runs (`Direction::Ttb`) apply `vert` (searched in every script, as HarfBuzz
+does), use `vmtx` advances and `VORG` / `vmtx` + `glyf` / extent-centred
+origins, and report negative `y_advance`; `vrt2` and `vkrn` apply when
+requested as features (HarfBuzz does not enable them by default). Fonts
+without `GPOS` get fallback mark positioning from combining classes and glyph
+extents (`Face::glyph_extents`).
+
+Unicode properties (general category, combining class, Indic syllabic and
+positional categories, USE categories, vowel constraints) are generated by
+`tests/generate_tables.rs` from vendored UCD 17 files, Microsoft's USE
+override files (`data/ms-use/`, MIT) and `bmux_text`'s vendored UCD.
+
+Normalization: decomposition and composition data come from a `Normalizer`.
+The `normalization` feature (enabled by `text`) provides `UnicodeNormalizer`
+from `switchy_unicode_normalization` and makes it the default; without it only
+shaper-specific decompositions (Khmer split vowels) and compositions (Hebrew
+presentation forms) apply, while canonical mark reordering always runs. Note
+the version skew: `switchy_unicode_normalization` uses Unicode 18 data while
+the shaper's property tables are Unicode 17.
+
+Follow-ups: Arabic `stch` stretching and fallback shaping for fonts without
+`GSUB`, Unicode space fallback widths, the BOT / EOT dotted circle option,
+vertical cursive attachment, and hinting.
 
 ### Conformance
 
-`tests/shaping.tsv` is a corpus compared against HarfBuzz 12.1
-(`hb-shape --no-glyph-names --utf8-clusters`) on the vendored fonts: Latin
-ligatures and contextual alternates, Cyrillic, Greek, combining marks,
-Turkish `locl`, and Arabic (joining, `rlig` lam-alef, marks, ZWNJ, tatweel,
-Persian and Urdu). All 20 cases match exactly. Spot checks outside the corpus
-also matched HarfBuzz on DejaVu Sans, Liberation Serif, FreeSerif and TeX Gyre
-Heros (CFF), except Hebrew with marks and precomposed letters the font lacks,
-which need normalization. To extend the corpus, append a
-`font<TAB>script<TAB>lang<TAB>text<TAB>expected` line with `expected` from
-`hb-shape` (the `shape` example prints the same format).
+`tests/shaping.tsv` is compared against HarfBuzz 12.1
+(`hb-shape --no-glyph-names --utf8-clusters --script=<script>`, plus
+`--direction=ttb` where the sixth column says `ttb`) on the vendored fonts.
+All 167 cases match:
+
+| Script | Cases | Script | Cases |
+| --- | --- | --- | --- |
+| Arabic | 10/10 | Kannada | 6/6 |
+| Balinese (USE) | 6/6 | Khmer | 8/8 |
+| Bengali | 13/13 | Latin | 11/11 |
+| Cyrillic | 1/1 | Malayalam | 8/8 |
+| Devanagari (new and old spec) | 30/30 | Myanmar | 7/7 |
+| Greek | 1/1 | Oriya | 5/5 |
+| Gujarati | 5/5 | Sinhala (USE) | 4/4 |
+| Gurmukhi | 5/5 | Syriac | 4/4 |
+| Hangul | 5/5 | Tamil | 9/9 |
+| Han (horizontal and vertical) | 3/3 | Telugu | 6/6 |
+| Hebrew (with and without `GPOS`) | 14/14 | Thai | 6/6 |
+
+The corpus covers reph, half / below / post forms, pre-base matras and
+pre-base-reordering Ra, ZWJ / ZWNJ, broken clusters with dotted circles,
+vowel constraints, split vowels, Khmer Coeng Ro, Kinzi, Hebrew marks with
+presentation forms the font has or lacks, precomposed letters the font lacks
+(decomposed, then positioned by the fallback), Syriac Alaph forms, jamo, and
+vertical CJK. Randomized differential testing against `hb-shape` (300 random
+strings of up to six characters per script) matched 100% for Devanagari,
+Bengali, Tamil, Khmer, Hebrew, Thai, Balinese and Latin with combining marks;
+Myanmar matched 298/300 (a mark after a broken cluster starting with a
+virama is not attached) and Javanese 298/300 (repeated identical marks).
+
+To extend the corpus, append a
+`font<TAB>script<TAB>lang<TAB>text<TAB>expected[<TAB>ttb]` line with
+`expected` from `hb-shape` (the `shape` example prints the same format, with
+`DIRECTION=ttb` for vertical text).
 
 ## Rendering
 
@@ -111,7 +173,18 @@ diagram face shared by Mermaid measurement and SVG painting.
 Fira Code VF and Fira Code Symbol (OFL; variable `glyf` / `gvar` / `HVAR` /
 `MVAR` / `avar`, and CFF), Noto Sans Arabic (OFL), Source Code Pro as WOFF and
 as WOFF2 (OFL; the same release, the WOFF2 with transformed `glyf` / `loca`),
-and `colr_1.ttf` from the COLR v1 test fonts (Apache-2.0). `tests/golden/`
+and `colr_1.ttf` from the COLR v1 test fonts (Apache-2.0). The shaping corpus
+adds Noto subsets (OFL, `Noto-OFL.txt` and `NotoSansCJK-OFL.txt`): Devanagari
+(plus an old-spec copy whose `dev2` script tag is renamed `deva`), Bengali, Tamil,
+Gujarati, Gurmukhi, Oriya, Telugu, Kannada, Malayalam, Sinhala, Khmer, Myanmar,
+Hebrew (plus a copy without `GPOS` / `GDEF` for fallback positioning), Thai,
+Balinese, Syriac, Sans JP (CFF, `VORG`, `vert`) and Sans KR. They were cut with
+`hb-subset --layout-features='*' --no-hinting --unicodes=...` to the characters
+the corpus uses. `tests/golden/`
 pins a rasterized coverage mask and a COLR render checksum (regenerate with
-`UPDATE_GOLDEN=1`). Unicode joining data lives in `data/17.0.0/` with a Rust
-generator in `tests/generate_tables.rs`.
+`UPDATE_GOLDEN=1`). Unicode data lives in `data/17.0.0/` (joining types, Indic syllabic and
+positional categories, blocks) and `data/ms-use/` (Microsoft's USE overrides and
+invalid clusters, MIT, from HarfBuzz 12.1), with Rust generators in
+`tests/generate_tables.rs`; refresh by replacing the files (update
+`SHA256SUMS`) and running `cargo test -p bmux_fonts --test generate_tables --
+--ignored`.

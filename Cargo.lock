@@ -5951,6 +5951,7 @@ dependencies = [
 name = "bmux_fonts"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_fonts",
  "bmux_raster",
  "bmux_text",
  "libm",

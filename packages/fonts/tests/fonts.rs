@@ -2,7 +2,9 @@
 //! the vendored OFL test fonts. Expected shaping results come from HarfBuzz 12.1
 //! (`hb-shape --no-glyph-names --utf8-clusters`), used as an oracle; see the README.
 
-use bmux_fonts::shape::{Feature, GlyphPosition, Language, Script, shape};
+use bmux_fonts::shape::{
+    Direction, Feature, GlyphPosition, Language, Script, ShapeOptions, shape, shape_with,
+};
 use bmux_fonts::{Face, OutlineFormat, Tag};
 
 const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts");
@@ -20,6 +22,9 @@ fn format(glyphs: &[GlyphPosition], face: Option<&Face<'_>>) -> String {
                 s.push_str(&format!("@{},{}", g.x_offset, g.y_offset));
             }
             s.push_str(&format!("+{}", g.x_advance));
+            if g.y_advance != 0 {
+                s.push_str(&format!(",{}", g.y_advance));
+            }
             if let Some(face) = face
                 && let Some(b) = face.glyph_path(g.glyph_id).and_then(|p| p.control_bounds())
             {
@@ -115,10 +120,14 @@ fn shaping_matches_harfbuzz_on_the_corpus() {
     let mut faces: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0;
     let mut failures = Vec::new();
+    // Script -> (passed, total).
+    let mut per_script: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
     for line in corpus.lines().filter(|l| !l.is_empty()) {
         let fields: Vec<&str> = line.split('\t').collect();
         let (name, script, lang, text, expected) =
             (fields[0], fields[1], fields[2], fields[3], fields[4]);
+        let options = fields.get(5).copied().unwrap_or("");
         if !faces.iter().any(|(n, _)| n == name) {
             faces.push((name.to_owned(), font(name)));
         }
@@ -129,22 +138,34 @@ fn shaping_matches_harfbuzz_on_the_corpus() {
         } else {
             Language::from_bcp47(lang)
         };
-        let glyphs = shape(
-            text,
-            Script::from_code(script).unwrap(),
+        let script_code = Script::from_code(script).unwrap();
+        let direction = match options {
+            "ttb" => Direction::Ttb,
+            _ if script_code.is_rtl() => Direction::Rtl,
+            _ => Direction::Ltr,
+        };
+        let shape_options = ShapeOptions {
+            direction,
             language,
-            &[],
-            &face,
-        );
+            ..ShapeOptions::default()
+        };
+        let glyphs = shape_with(text, script_code, &shape_options, &face);
         let got = format(&glyphs, None);
         total += 1;
-        if got != expected {
+        let entry = per_script.entry(script.to_owned()).or_default();
+        entry.1 += 1;
+        if got == expected {
+            entry.0 += 1;
+        } else {
             failures.push(format!(
                 "{name} {script} {text:?}\n  expected {expected}\n  got      {got}"
             ));
         }
     }
-    assert!(total >= 20);
+    for (script, (passed, count)) in &per_script {
+        println!("{script}: {passed}/{count}");
+    }
+    assert!(total >= 160);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
