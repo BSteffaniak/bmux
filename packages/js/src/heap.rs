@@ -143,6 +143,40 @@ impl Default for Heap {
     }
 }
 
+/// A collection's start or end, reported to the process-wide observer (see
+/// [`set_collection_observer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionEvent {
+    /// A collection is starting (before roots are marked).
+    Started,
+    /// A collection finished.
+    Finished {
+        /// Cells freed by the sweep.
+        freed_cells: usize,
+        /// Estimated live bytes after the collection.
+        live_bytes: usize,
+    },
+}
+
+static COLLECTION_OBSERVER: std::sync::OnceLock<fn(CollectionEvent)> = std::sync::OnceLock::new();
+
+/// Installs a process-wide observer of every collection in every runtime.
+///
+/// It is called at the start and end of each collection (benchmarks use it to time collection
+/// pauses) and can be installed once per process: returns `false` if an observer was already
+/// installed.
+pub fn set_collection_observer(observer: fn(CollectionEvent)) -> bool {
+    COLLECTION_OBSERVER.set(observer).is_ok()
+}
+
+/// Reports `event` to the observer, if one is installed.
+#[inline]
+pub(crate) fn notify_collection(event: CollectionEvent) {
+    if let Some(observer) = COLLECTION_OBSERVER.get() {
+        observer(event);
+    }
+}
+
 const OBJECT_BASE: usize = 160;
 const ENV_BASE: usize = 96;
 

@@ -644,6 +644,23 @@ impl Runtime {
     }
 
     pub(crate) fn gc(&mut self) {
+        crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
+        self.mark_roots();
+        let freed_cells = self.heap.finish_collection();
+        for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
+            self.jobs.push_back(Job::Callback(cleanup, vec![held]));
+        }
+        if self.heap.collections % 4 == 1 {
+            self.sweep_names();
+        }
+        crate::heap::notify_collection(crate::heap::CollectionEvent::Finished {
+            freed_cells,
+            live_bytes: self.heap.bytes,
+        });
+    }
+
+    /// Marks every root the runtime holds (the heap traces from them).
+    fn mark_roots(&mut self) {
         let heap = &mut self.heap;
         for v in &self.stack {
             heap.mark_val(v);
@@ -735,13 +752,6 @@ impl Runtime {
         self.rejections.mark(heap);
         self.intrinsics.mark(heap);
         self.modules.mark(heap);
-        heap.finish_collection();
-        for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
-            self.jobs.push_back(Job::Callback(cleanup, vec![held]));
-        }
-        if self.heap.collections % 4 == 1 {
-            self.sweep_names();
-        }
     }
 
     /// Frees hidden-class shapes no live object uses and runtime-interned property names no

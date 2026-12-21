@@ -15,6 +15,9 @@ use bmux_js::host::{HostProperty, RootTable, Rooted, SettledState};
 use bmux_js::value::Termination;
 use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
+/// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
+pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
+
 use crate::runtime::{
     Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
     PromiseCapability, PromiseState, Property, Rejection, ValueKind,
