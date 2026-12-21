@@ -9,13 +9,13 @@
 //! ```
 //!
 //! and measures the work it cares about with [`measure`]. Counts are kept per thread, so work on
-//! other threads (a test harness, a logger) never lands in a measurement; live and peak bytes are
-//! process-wide. Every allocation request counts, a reallocation included: a `Vec` growing three
+//! other threads (a test harness, a logger) never lands in a measurement; [`process`] also counts
+//! every thread, for work that runs on worker threads. Live and peak bytes are process-wide. Every allocation request counts, a reallocation included: a `Vec` growing three
 //! times is three allocations, which is what reusing its storage saves.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Allocation requests made and the bytes they asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,10 +58,18 @@ thread_local! {
     static THREAD: Cell<Allocations> = const { Cell::new(Allocations { count: 0, bytes: 0 }) };
 }
 
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static PROCESS_COUNT: AtomicU64 = AtomicU64::new(0);
+static PROCESS_BYTES: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 fn allocated(size: usize) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    PROCESS_COUNT.fetch_add(1, Ordering::Relaxed);
+    PROCESS_BYTES.fetch_add(size as u64, Ordering::Relaxed);
     // `try_with`: a thread's locals are gone while it exits, and its last frees still run.
     let _ = THREAD.try_with(|counts| {
         let old = counts.get();
@@ -73,11 +81,17 @@ fn allocated(size: usize) {
 }
 
 fn grew(size: usize) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(live, Ordering::Relaxed);
 }
 
 fn shrank(size: usize) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     LIVE.fetch_sub(size, Ordering::Relaxed);
 }
 
@@ -128,10 +142,27 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
+/// Turns counting on (the default) or off, process-wide. Counting costs a few atomic operations
+/// per allocation, so a process that measures wall time or records a profile turns it off before
+/// it starts. Live and peak bytes are only meaningful in a process that never toggles counting.
+pub fn set_counting(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 /// Everything this thread has allocated so far (zero without [`CountingAllocator`] installed).
 #[must_use]
 pub fn current() -> Allocations {
     THREAD.try_with(Cell::get).unwrap_or_default()
+}
+
+/// Everything every thread of this process has allocated so far (zero without
+/// [`CountingAllocator`] installed). Subtract two readings with [`Allocations::since`].
+#[must_use]
+pub fn process() -> Allocations {
+    Allocations {
+        count: PROCESS_COUNT.load(Ordering::Relaxed),
+        bytes: PROCESS_BYTES.load(Ordering::Relaxed),
+    }
 }
 
 /// Run `work` and return what it allocated on this thread.

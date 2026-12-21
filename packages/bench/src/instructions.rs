@@ -16,7 +16,16 @@ impl InstructionCounter {
     /// A counter for this thread (this process on macOS), if the platform provides one.
     #[must_use]
     pub fn new() -> Option<Self> {
-        let counter = Self::open()?;
+        let counter = Self::open(false)?;
+        (counter.read() > 0).then_some(counter)
+    }
+
+    /// A counter for this thread and every thread it starts from now on (this process on
+    /// macOS), if the platform provides one. On Linux a started thread's instructions are added
+    /// when that thread exits, so join (or wait out) worker threads before the last reading.
+    #[must_use]
+    pub fn inherited() -> Option<Self> {
+        let counter = Self::open(true)?;
         (counter.read() > 0).then_some(counter)
     }
 
@@ -28,7 +37,7 @@ impl InstructionCounter {
     }
 
     #[cfg(target_os = "macos")]
-    fn open() -> Option<Self> {
+    fn open(_inherit: bool) -> Option<Self> {
         Some(Self {})
     }
 
@@ -53,13 +62,13 @@ impl InstructionCounter {
     }
 
     #[cfg(target_os = "linux")]
-    fn open() -> Option<Self> {
+    fn open(inherit: bool) -> Option<Self> {
         use std::os::fd::FromRawFd;
         let attr = PerfEventAttr {
             kind: 0,   // PERF_TYPE_HARDWARE
             config: 1, // PERF_COUNT_HW_INSTRUCTIONS
             size: u32::try_from(std::mem::size_of::<PerfEventAttr>()).ok()?,
-            flags: EXCLUDE_KERNEL | EXCLUDE_HV,
+            flags: EXCLUDE_KERNEL | EXCLUDE_HV | if inherit { INHERIT } else { 0 },
             ..PerfEventAttr::default()
         };
         // SAFETY: `attr` is a valid `perf_event_attr` (version 0 layout) living through the call;
@@ -99,7 +108,7 @@ impl InstructionCounter {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn open() -> Option<Self> {
+    fn open(_inherit: bool) -> Option<Self> {
         None
     }
 
@@ -111,6 +120,8 @@ impl InstructionCounter {
     }
 }
 
+#[cfg(target_os = "linux")]
+const INHERIT: u64 = 1 << 1;
 #[cfg(target_os = "linux")]
 const EXCLUDE_KERNEL: u64 = 1 << 5;
 #[cfg(target_os = "linux")]
