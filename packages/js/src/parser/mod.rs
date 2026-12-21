@@ -38,6 +38,9 @@ pub struct ParseOptions {
     pub generator: bool,
     /// The body is an async body.
     pub is_async: bool,
+    /// Drop the bodies of nested functions after checking them (see
+    /// [`crate::ast::LazyFunction`]); they are parsed again when first called.
+    pub lazy: bool,
 }
 
 /// Parses `src` as a script or module.
@@ -71,6 +74,98 @@ pub fn parse_with_private_names(
     p.parse_program()
 }
 
+/// A lazy function nested in another: (offset, end offset, function).
+pub type LazyChild = (u32, u32, Rc<crate::ast::Function>);
+
+/// What [`reparse_function`] needs to know about a lazily compiled function.
+#[derive(Debug, Clone)]
+pub struct LazyHeader {
+    /// The binding identifier.
+    pub name: Option<Name>,
+    /// Kind.
+    pub kind: crate::ast::FunctionKind,
+    /// `async`.
+    pub is_async: bool,
+    /// Generator.
+    pub is_generator: bool,
+    /// The function's whole source range.
+    pub span: Span,
+    /// Byte offset where parsing starts again.
+    pub offset: u32,
+    /// The parser context around the function.
+    pub(crate) ctx: Ctx,
+    /// The enclosing context is a class static block.
+    pub outer_static_block: bool,
+}
+
+/// Parses a lazily compiled function again (see [`crate::ast::LazyFunction`]), with its own
+/// parameters and body; functions nested in it are lazy again.
+///
+/// # Errors
+///
+/// * The source no longer parses (it was checked by the first parse, so only when `src` is
+///   not the text the function came from).
+pub fn reparse_function(
+    src: &str,
+    header: &LazyHeader,
+    skip: Vec<LazyChild>,
+) -> Result<crate::ast::Function, SyntaxError> {
+    use crate::ast::{Expr, FunctionKind, Param, Pattern};
+    let options = ParseOptions {
+        module: header.ctx.module,
+        lazy: true,
+        ..ParseOptions::default()
+    };
+    let mut lx = Lexer::new(src, options.module);
+    lx.seek(header.offset as usize);
+    let tok = lx.next_token()?;
+    let mut p = Parser::new_with(lx, tok, options);
+    p.ctx = header.ctx;
+    p.reparse_offset = Some(header.offset);
+    p.skip = skip;
+    p.private_scopes.push(PrivateScope::default());
+    p.push_scope(ScopeKind::Function);
+    let start = header.span.start;
+    let f = if header.kind == FunctionKind::Arrow {
+        if header.is_async {
+            p.advance()?;
+        }
+        let params = if p.is(Punct::LParen) {
+            p.parse_params()?
+        } else {
+            let TokenKind::Identifier { name, .. } = &p.tok.kind else {
+                return p.unexpected();
+            };
+            let name: Name = Rc::from(name.as_str());
+            let span = p.tok.span;
+            p.advance()?;
+            vec![Param {
+                pattern: Pattern::Ident(name, span),
+                rest: false,
+            }]
+        };
+        p.ctx = header.ctx;
+        p.ctx.static_block = header.outer_static_block;
+        match p.parse_arrow_function(start, params, header.is_async, false)? {
+            Expr::Arrow(f) => Rc::unwrap_or_clone(f),
+            _ => return p.unexpected(),
+        }
+    } else {
+        let name = header.name.clone().map(|n| (n, Span::new(start, start)));
+        Rc::unwrap_or_clone(p.parse_function_rest(
+            start,
+            name,
+            header.kind,
+            header.is_async,
+            header.is_generator,
+        )?)
+    };
+    Ok(crate::ast::Function {
+        span: header.span,
+        ..f
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent grammar parameters, as in the spec.
 pub(crate) struct Ctx {
@@ -89,6 +184,56 @@ pub(crate) struct Ctx {
     pub no_in: bool,
     /// Inside formal parameters: `yield`/`await` expressions are errors.
     pub in_params: bool,
+}
+
+impl Ctx {
+    /// The flags as bits (for the code cache).
+    pub(crate) const fn bits(self) -> u16 {
+        let f = [
+            self.strict,
+            self.in_function,
+            self.yield_kw,
+            self.await_kw,
+            self.module,
+            self.return_ok,
+            self.super_prop,
+            self.super_call,
+            self.new_target,
+            self.class_field,
+            self.static_block,
+            self.no_in,
+            self.in_params,
+        ];
+        let mut bits = 0;
+        let mut i = 0;
+        while i < f.len() {
+            if f[i] {
+                bits |= 1 << i;
+            }
+            i += 1;
+        }
+        bits
+    }
+
+    /// The flags from [`Self::bits`].
+    pub(crate) fn from_bits(bits: u16) -> Self {
+        let b = |i: u16| bits & (1 << i) != 0;
+        Self {
+            strict: b(0),
+            in_function: b(1),
+            yield_kw: b(2),
+            await_kw: b(3),
+            module: b(4),
+            return_ok: b(5),
+            super_prop: b(6),
+            super_call: b(7),
+            new_target: b(8),
+            class_field: b(9),
+            static_block: b(10),
+            no_in: b(11),
+            in_params: b(12),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +319,15 @@ pub(crate) struct Parser<'a> {
     /// Exported names (modules) for duplicate detection, and local names to check at the end.
     pub exported: BTreeSet<Name>,
     pub export_locals: Vec<(Name, u32)>,
+    /// The function being parsed again for lazy compilation (its offset): it is kept whole.
+    pub reparse_offset: Option<u32>,
+    /// Lazy functions parsed so far whose enclosing function is still open: (offset, end,
+    /// function).
+    pub lazy_children: Vec<LazyChild>,
+    /// Where the children of the function just parsed start in `lazy_children`.
+    pub children_mark: usize,
+    /// When parsing a function again: its nested lazy functions from the first parse.
+    pub skip: Vec<LazyChild>,
 }
 
 impl<'a> Parser<'a> {
@@ -181,6 +335,11 @@ impl<'a> Parser<'a> {
         let mut lx = Lexer::new(src, options.module);
         lx.skip_hashbang();
         let tok = lx.next_token()?;
+        Ok(Self::new_with(lx, tok, options))
+    }
+
+    /// A parser whose lexer stands after `tok`.
+    pub fn new_with(lx: Lexer<'a>, tok: Token, options: ParseOptions) -> Self {
         let ctx = Ctx {
             strict: options.module || options.strict,
             module: options.module,
@@ -194,7 +353,7 @@ impl<'a> Parser<'a> {
             class_field: options.in_class_field,
             ..Ctx::default()
         };
-        Ok(Self {
+        Self {
             lx,
             tok,
             prev_end: 0,
@@ -217,7 +376,11 @@ impl<'a> Parser<'a> {
             options,
             exported: BTreeSet::new(),
             export_locals: Vec::new(),
-        })
+            reparse_offset: None,
+            lazy_children: Vec::new(),
+            children_mark: 0,
+            skip: Vec::new(),
+        }
     }
 
     // ----- token helpers -----

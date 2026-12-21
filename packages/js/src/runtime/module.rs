@@ -33,8 +33,8 @@ enum ImportBinding {
 /// One module.
 pub struct ModuleRecord {
     name: Rc<str>,
-    code: Rc<FunctionCode>,
-    info: ModuleInfo,
+    pub(crate) code: Rc<FunctionCode>,
+    pub(crate) info: ModuleInfo,
     requested: Vec<usize>,
     env: Option<Gc>,
     namespace: Option<Gc>,
@@ -46,7 +46,7 @@ pub struct ModuleRecord {
 /// Loaded module records.
 #[derive(Default)]
 pub struct Modules {
-    records: Vec<ModuleRecord>,
+    pub(crate) records: Vec<ModuleRecord>,
     by_name: BTreeMap<String, usize>,
 }
 
@@ -108,6 +108,7 @@ impl Runtime {
                 source,
                 ParseOptions {
                     module: true,
+                    lazy: true,
                     ..ParseOptions::default()
                 },
             )
@@ -124,6 +125,14 @@ impl Runtime {
         };
         let idx = self.modules.records.len();
         let nimports = info.imports.len();
+        if let Some(cache) = cache {
+            self.cached_code.push(super::CachedCode {
+                cache,
+                code: None,
+                module: idx,
+                compiles: self.lazy_compiles,
+            });
+        }
         let requests = info.requests.clone();
         self.modules.records.push(ModuleRecord {
             name: Rc::from(name),

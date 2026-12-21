@@ -319,6 +319,27 @@ pub struct Function {
     pub uses_arguments: bool,
     /// The source range for `Function.prototype.toString`.
     pub span: Span,
+    /// Set when the body was parsed (and checked for early errors) but dropped: `params` and
+    /// `body` are empty and the function is parsed again and compiled on its first call.
+    pub lazy: Option<Box<LazyFunction>>,
+}
+
+/// What a lazily compiled function keeps from its first parse.
+#[derive(Debug, Clone)]
+pub struct LazyFunction {
+    /// Byte offset where parsing starts again: the parameter list, or the start of an arrow
+    /// function.
+    pub offset: u32,
+    /// The parser context around the function.
+    pub(crate) ctx: crate::parser::Ctx,
+    /// The enclosing context is a class static block (arrow parameter checks).
+    pub outer_static_block: bool,
+    /// The `length` (parameters before the first default or rest).
+    pub length: u32,
+    /// Names the function and its nested functions reference, as seen from outside.
+    pub refs: Rc<crate::compiler::analysis::Refs>,
+    /// Its nested lazy functions, so parsing it again can skip them.
+    pub inner: Vec<crate::parser::LazyChild>,
 }
 
 /// Class element kinds.

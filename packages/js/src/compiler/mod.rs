@@ -19,7 +19,9 @@ use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
 
 use crate::ast::{Function, FunctionKind, Name, Program, Stmt};
 use crate::atoms::Atoms;
-use crate::bytecode::{Const, ErrorKind, FunctionCode, Handler, Instr, Reg, ThisMode};
+use crate::bytecode::{
+    Const, ErrorKind, FunctionCode, Handler, Instr, LazyCode, OuterNames, OuterRef, Reg, ThisMode,
+};
 use crate::lexer::SyntaxError;
 use crate::string::JsStr;
 use crate::value::Atom;
@@ -197,6 +199,8 @@ pub struct Compiler<'a> {
     self_name: Option<Name>,
     /// Name for anonymous functions returned by a class field initializer.
     field_name: Option<Name>,
+    /// When compiling a lazily compiled function: how names outside it resolve.
+    outer: Option<OuterNames>,
 }
 
 /// A compile-time description of one runtime environment around direct eval code.
@@ -239,6 +243,7 @@ impl<'a> Compiler<'a> {
             chain_exits: Vec::new(),
             self_name: None,
             field_name: None,
+            outer: None,
         }
     }
 
@@ -324,6 +329,7 @@ impl<'a> Compiler<'a> {
             is_module: ctx.is_module,
             positions: ctx.positions,
             param_names: Vec::new(),
+            lazy: None,
         })
     }
 
@@ -534,10 +540,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn resolve(&self, name: &str) -> Resolved {
+        self.resolve_from(name, false)
+    }
+
+    /// Resolves `name` from the current point, or (`from_inner`) from inside a function
+    /// nested at the current point, for which every function on the stack is an outer one.
+    fn resolve_from(&self, name: &str, from_inner: bool) -> Resolved {
         let mut depth: u16 = 0;
         let nfns = self.fns.len();
         for (fi, f) in self.fns.iter().enumerate().rev() {
-            let current = fi + 1 == nfns;
+            let current = !from_inner && fi + 1 == nfns;
             for scope in f.scopes.iter().rev() {
                 if scope.kind == ScopeKind::With {
                     return Resolved::Dynamic(0);
@@ -581,7 +593,121 @@ impl<'a> Compiler<'a> {
                 return Resolved::Dynamic(0);
             }
         }
-        Resolved::Global(0)
+        match self.outer.as_ref().map(|o| o.get(name)) {
+            None | Some(OuterRef::Global) => Resolved::Global(0),
+            Some(OuterRef::Dynamic) => Resolved::Dynamic(0),
+            Some(OuterRef::Import(idx)) => Resolved::Import(idx),
+            Some(OuterRef::Env {
+                depth: d,
+                slot,
+                kind,
+            }) => Resolved::Env {
+                depth: depth + d,
+                slot,
+                kind,
+                check: kind.lexical(),
+            },
+        }
+    }
+
+    /// How `name` resolves from inside a function nested at the current point (for compiling
+    /// that function later).
+    fn outer_ref(&self, name: &str) -> OuterRef {
+        match self.resolve_from(name, true) {
+            Resolved::Global(_) => OuterRef::Global,
+            Resolved::Import(idx) => OuterRef::Import(idx),
+            Resolved::Env {
+                depth, slot, kind, ..
+            } => OuterRef::Env { depth, slot, kind },
+            Resolved::Dynamic(_) | Resolved::Local { .. } => OuterRef::Dynamic,
+        }
+    }
+
+    /// The placeholder code of a function compiled on its first call.
+    fn lazy_stub(
+        &self,
+        func: &Function,
+        lazy: &crate::ast::LazyFunction,
+        name: Option<JsStr>,
+        self_binding: bool,
+    ) -> Rc<FunctionCode> {
+        // A name no binding can have shows how unbound names resolve.
+        let fallback = self.outer_ref(" ");
+        let names = lazy
+            .refs
+            .names()
+            .filter_map(|n| {
+                let r = self.outer_ref(n);
+                (r != fallback).then(|| (n.clone(), r))
+            })
+            .collect();
+        let outer = OuterNames {
+            names,
+            fallback,
+            derived: self.this_may_be_uninit(),
+        };
+        let this_mode = if func.kind == FunctionKind::Arrow {
+            ThisMode::Lexical
+        } else if func.strict {
+            ThisMode::Strict
+        } else {
+            ThisMode::Sloppy
+        };
+        Rc::new(FunctionCode {
+            name: name
+                .or_else(|| func.name.as_deref().map(name_str))
+                .unwrap_or_else(JsStr::empty),
+            instrs: Vec::new(),
+            consts: Vec::new(),
+            num_regs: 0,
+            length: lazy.length,
+            param_regs: 0,
+            kind: func.kind,
+            is_async: func.is_async,
+            is_generator: func.is_generator,
+            strict: func.strict,
+            this_mode,
+            handlers: Vec::new(),
+            ics: Box::new([]),
+            source: Some(self.source.clone()),
+            span: (func.span.start, func.span.end),
+            needs_args: false,
+            script_name: self.script_name.clone(),
+            is_class_constructor: false,
+            is_derived: func.kind == FunctionKind::DerivedConstructor,
+            is_module: false,
+            positions: Vec::new(),
+            param_names: Vec::new(),
+            lazy: Some(Box::new(LazyCode {
+                offset: lazy.offset,
+                ctx: lazy.ctx,
+                outer_static_block: lazy.outer_static_block,
+                binding_name: func.name.clone(),
+                self_binding,
+                outer,
+                inner: std::cell::RefCell::new(lazy.inner.clone()),
+                compiled: std::cell::OnceCell::new(),
+            })),
+        })
+    }
+
+    /// Compiles a lazily compiled function, parsed again from its source, in the context its
+    /// placeholder `code` recorded.
+    ///
+    /// # Errors
+    ///
+    /// * Reserved for compile-time limits.
+    pub fn compile_lazy(
+        &mut self,
+        func: &Function,
+        code: &FunctionCode,
+        lazy: &LazyCode,
+    ) -> CResult<Rc<FunctionCode>> {
+        self.outer = Some(lazy.outer.clone());
+        if lazy.self_binding {
+            self.self_name.clone_from(&lazy.binding_name);
+        }
+        self.compile_function_with(func, Some(code.name.clone()), None)
     }
 
     /// Resolves and interns the name for global / dynamic results.
@@ -765,7 +891,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn this_may_be_uninit(&self) -> bool {
-        self.fns.iter().any(|f| f.is_derived)
+        self.fns.iter().any(|f| f.is_derived) || self.outer.as_ref().is_some_and(|o| o.derived)
     }
 
     fn load_special(&mut self, name: &str, dst: Reg) {
@@ -993,6 +1119,11 @@ impl Compiler<'_> {
     ) -> CResult<Rc<FunctionCode>> {
         let self_name = self.self_name.take();
         let field_name = self.field_name.take();
+        if let Some(lazy) = &func.lazy
+            && class.is_none()
+        {
+            return Ok(self.lazy_stub(func, lazy, name, self_name.is_some()));
+        }
         let mut captures = self.analysis.captures_of_body(&func.params, &func.body);
         if func.has_direct_eval {
             captures.dynamic = true;

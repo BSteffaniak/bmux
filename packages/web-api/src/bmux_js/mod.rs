@@ -105,6 +105,7 @@ impl JsEngine for BmuxJsEngine {
             Ok((url, source))
         }));
         runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
+        runtime.set_script_code_cache(Some(Rc::new(ModuleCache)));
         let shared = Rc::new(Shared {
             roots: runtime.root_table(),
             pending: RefCell::new(None),
@@ -693,25 +694,13 @@ fn code_cache() -> &'static crate::code_cache::CodeCache {
     CACHE.get_or_init(crate::code_cache::CodeCache::default)
 }
 
-/// Evaluates a classic script, reusing (or filling) the code cache for large sources so a
-/// page that loads the same bundle again skips parsing and compiling it.
+/// Evaluates a classic script. The runtime reuses (or fills) the code cache for large sources
+/// so a page that loads the same bundle again skips parsing and compiling it.
 fn eval_cached(rt: &mut Runtime, source: &str, name: &str) -> Result<Value, bmux_js::JsError> {
-    if source.len() < crate::code_cache::MIN_CACHED_SOURCE {
-        return rt.eval_script(source, name);
-    }
-    if let Some(bytes) = code_cache().lookup(source)
-        && let Some(result) = rt.eval_script_bytes(&bytes, source)
-    {
-        return result;
-    }
-    let (result, bytes) = rt.eval_script_keeping_bytes(source, name);
-    if let Some(bytes) = bytes {
-        code_cache().store(source, bytes);
-    }
-    result
+    rt.eval_script(source, name)
 }
 
-/// The code cache as `bmux_js`'s module code cache.
+/// The code cache as `bmux_js`'s module and script code cache.
 struct ModuleCache;
 
 impl bmux_js::ModuleCodeCache for ModuleCache {

@@ -35,6 +35,19 @@ pub struct Refs {
     eval: bool,
 }
 
+impl Refs {
+    /// The names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
+        self.names.iter()
+    }
+
+    /// Whether the function (or a nested one) has a direct `eval` or a `with` statement.
+    #[must_use]
+    pub const fn has_eval(&self) -> bool {
+        self.eval
+    }
+}
+
 /// Hidden binding names.
 pub const THIS: &str = "%this";
 /// Hidden `new.target` binding.
@@ -58,6 +71,9 @@ impl Analysis {
 
     /// Everything `f` and its nested functions reference, as visible to an enclosing function.
     pub fn refs(&mut self, f: &Function) -> Rc<Refs> {
+        if let Some(lazy) = &f.lazy {
+            return lazy.refs.clone();
+        }
         if let Some(r) = self.all_refs.get(&Self::key(f)) {
             return r.clone();
         }
@@ -70,9 +86,39 @@ impl Analysis {
         for p in &f.params {
             c.pattern(&p.pattern);
         }
+        let param_refs = std::mem::take(&mut c.names);
         c.stmts(&f.body);
         let mut names = c.names;
         let eval = c.eval;
+        if eval {
+            names.extend(param_refs);
+        } else {
+            // Names the function declares itself never refer outward. Parameter expressions see
+            // the parameters but not the body's declarations.
+            let mut params = Vec::new();
+            for p in &f.params {
+                p.pattern.bound_names(&mut params);
+            }
+            for (n, _) in &params {
+                names.remove(n);
+            }
+            for n in super::stmt::var_declared_names(&f.body, true) {
+                names.remove(&n);
+            }
+            for d in super::stmt::top_function_decls(&f.body) {
+                if let Some(n) = &d.name {
+                    names.remove(n);
+                }
+            }
+            for (n, _) in super::stmt::lexical_bindings(&f.body) {
+                names.remove(&n);
+            }
+            for n in param_refs {
+                if !params.iter().any(|(p, _)| *p == n) {
+                    names.insert(n);
+                }
+            }
+        }
         if f.kind != FunctionKind::Arrow {
             // A non-arrow function's own specials do not refer outward.
             for s in [THIS, NEW_TARGET, HOME, CALLEE, "arguments"] {

@@ -239,6 +239,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Continues lexing at byte offset `pos` (a token boundary).
+    pub const fn seek(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
     /// The source text.
     #[must_use]
     pub const fn source(&self) -> &'a str {

@@ -55,6 +55,7 @@ fn default_constructor(derived: bool, span: Span) -> Function {
         has_direct_eval: false,
         uses_arguments: false,
         span,
+        lazy: None,
     }
 }
 
@@ -312,5 +313,6 @@ fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCod
         is_module: c.is_module,
         positions: c.positions.clone(),
         param_names: c.param_names.clone(),
+        lazy: None,
     }
 }

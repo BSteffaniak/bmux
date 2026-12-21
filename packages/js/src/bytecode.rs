@@ -1010,6 +1010,71 @@ pub struct FunctionCode {
     pub positions: Vec<(u32, u32)>,
     /// Simple parameter names (for mapped arguments objects).
     pub param_names: Vec<Atom>,
+    /// For a function not compiled yet: how to parse and compile it on its first call.
+    pub lazy: Option<Box<LazyCode>>,
+}
+
+/// A function compiled on its first call (see [`crate::ast::LazyFunction`]).
+#[derive(Debug)]
+pub struct LazyCode {
+    /// Byte offset where parsing starts again.
+    pub offset: u32,
+    /// The parser context around the function.
+    pub(crate) ctx: crate::parser::Ctx,
+    /// The enclosing context is a class static block.
+    pub outer_static_block: bool,
+    /// The binding identifier, if any.
+    pub binding_name: Option<Rc<str>>,
+    /// The binding identifier is the function's own binding (a named function expression).
+    pub self_binding: bool,
+    /// How the names it references from outside resolve.
+    pub outer: OuterNames,
+    /// Its nested lazy functions from the first parse (dropped once compiled).
+    pub inner: std::cell::RefCell<Vec<crate::parser::LazyChild>>,
+    /// The compiled code, once compiled.
+    pub compiled: std::cell::OnceCell<Rc<FunctionCode>>,
+}
+
+/// The resolution of names seen from inside a function compiled later.
+#[derive(Debug, Clone, Default)]
+pub struct OuterNames {
+    /// Names that resolve to something other than `fallback`, sorted.
+    pub names: Vec<(Rc<str>, OuterRef)>,
+    /// How any other name resolves.
+    pub fallback: OuterRef,
+    /// An enclosing function is a derived constructor (`this` may be uninitialized).
+    pub derived: bool,
+}
+
+impl OuterNames {
+    /// The resolution of `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> OuterRef {
+        self.names
+            .binary_search_by(|(a, _)| (**a).cmp(name))
+            .map_or(self.fallback, |i| self.names[i].1)
+    }
+}
+
+/// Where an outer name lives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OuterRef {
+    /// A global (or unresolved) name.
+    #[default]
+    Global,
+    /// Looked up dynamically (`with`, sloppy direct `eval`).
+    Dynamic,
+    /// A module import binding.
+    Import(u32),
+    /// An environment slot `depth` environments out from the function's closure.
+    Env {
+        /// Environment hops.
+        depth: u16,
+        /// Slot.
+        slot: u16,
+        /// The binding kind.
+        kind: crate::compiler::BindKind,
+    },
 }
 
 impl FunctionCode {

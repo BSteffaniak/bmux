@@ -214,6 +214,61 @@ impl Runtime {
         }
     }
 
+    /// A closure's compiled code and environment, compiling a lazily compiled function on its
+    /// first call.
+    pub(crate) fn closure_code(&mut self, callee: Gc) -> JsResult<(Rc<FunctionCode>, Option<Gc>)> {
+        let (code, env) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => (c.code.clone(), c.env),
+            _ => return self.type_error("not a bytecode function"),
+        };
+        let Some(lazy) = &code.lazy else {
+            return Ok((code, env));
+        };
+        let compiled = if let Some(c) = lazy.compiled.get() {
+            c.clone()
+        } else {
+            let c = self.compile_lazy(&code, lazy)?;
+            let _ = lazy.compiled.set(c.clone());
+            c
+        };
+        if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
+            c.code = compiled.clone();
+        }
+        Ok((compiled, env))
+    }
+
+    fn compile_lazy(
+        &mut self,
+        code: &FunctionCode,
+        lazy: &crate::bytecode::LazyCode,
+    ) -> JsResult<Rc<FunctionCode>> {
+        let Some(source) = code.source.clone() else {
+            return self.syntax_error("function source is unavailable");
+        };
+        let header = crate::parser::LazyHeader {
+            name: lazy.binding_name.clone(),
+            kind: code.kind,
+            is_async: code.is_async,
+            is_generator: code.is_generator,
+            span: crate::lexer::Span::new(code.span.0, code.span.1),
+            offset: lazy.offset,
+            ctx: lazy.ctx,
+            outer_static_block: lazy.outer_static_block,
+        };
+        let skip = std::mem::take(&mut *lazy.inner.borrow_mut());
+        let func = match crate::parser::reparse_function(&source, &header, skip) {
+            Ok(f) => f,
+            Err(e) => return self.syntax_error(&e.message),
+        };
+        self.lazy_compiles += 1;
+        let mut c =
+            crate::compiler::Compiler::new(&mut self.atoms, source, code.script_name.clone());
+        match c.compile_lazy(&func, code, lazy) {
+            Ok(c) => Ok(c),
+            Err(e) => self.syntax_error(&e.message),
+        }
+    }
+
     /// Pushes a bytecode frame. `this` is the raw receiver.
     pub(crate) fn push_closure_frame(
         &mut self,
@@ -224,10 +279,7 @@ impl Runtime {
         ret: Ret,
         construct: bool,
     ) -> JsResult<()> {
-        let (code, env) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) => (c.code.clone(), c.env),
-            _ => return self.type_error("not a bytecode function"),
-        };
+        let (code, env) = self.closure_code(callee)?;
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
@@ -277,10 +329,7 @@ impl Runtime {
         argc: usize,
         ret: Ret,
     ) -> JsResult<()> {
-        let (code, env) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) => (c.code.clone(), c.env),
-            _ => return self.type_error("not a bytecode function"),
-        };
+        let (code, env) = self.closure_code(callee)?;
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }

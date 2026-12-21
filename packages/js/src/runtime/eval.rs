@@ -29,7 +29,13 @@ impl Runtime {
         source: &str,
         name: &str,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
-        let program = parse(source, ParseOptions::default())?;
+        let program = parse(
+            source,
+            ParseOptions {
+                lazy: true,
+                ..ParseOptions::default()
+            },
+        )?;
         let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
         c.compile_program(&program)
     }
@@ -65,14 +71,38 @@ impl Runtime {
         Ok(())
     }
 
-    /// Runs a classic script and returns its completion value.
+    /// Runs a classic script and returns its completion value. With a script code cache
+    /// ([`Runtime::set_script_code_cache`]) that accepts the source, compiled code is taken
+    /// from or offered to the cache (and offered again when the runtime is dropped if functions
+    /// in it were compiled lazily since).
     ///
     /// # Errors
     ///
     /// * The script has a syntax error, throws, or exceeds a limit.
     pub fn eval_script(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
         self.enter_host_call();
-        let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
+        let code = match self.script_code_cache.clone().filter(|c| c.accepts(source)) {
+            Some(cache) => {
+                let cached = cache.lookup(source).and_then(|bytes| {
+                    crate::code_cache::deserialize(&bytes, &mut self.atoms, source)
+                });
+                let code = if let Some(code) = cached {
+                    code
+                } else {
+                    let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
+                    cache.store(source, crate::code_cache::serialize(&code, &self.atoms));
+                    code
+                };
+                self.cached_code.push(super::CachedCode {
+                    cache,
+                    code: Some(code.clone()),
+                    module: 0,
+                    compiles: self.lazy_compiles,
+                });
+                code
+            }
+            None => self.compile_script(source, name).map_err(JsError::Syntax)?,
+        };
         let this = Value::Object(self.intrinsics.global);
         let r = self
             .push_code_frame(code, None, this, Ret::Native)
@@ -193,7 +223,13 @@ impl Runtime {
     /// `PerformEval` for indirect eval.
     pub(crate) fn indirect_eval(&mut self, s: &JsStr) -> JsResult<Value> {
         let src = s.to_rust_string();
-        let program = match parse(&src, ParseOptions::default()) {
+        let program = match parse(
+            &src,
+            ParseOptions {
+                lazy: true,
+                ..ParseOptions::default()
+            },
+        ) {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };
@@ -225,6 +261,7 @@ impl Runtime {
             allow_super_call: desc.super_call,
             in_class_field: desc.class_field,
             private_names_visible: !desc.private_names.is_empty(),
+            lazy: true,
             ..ParseOptions::default()
         };
         let program = match parse_with_private_names(&src, options, &desc.private_names) {
@@ -327,6 +364,7 @@ impl Runtime {
                 function_body: true,
                 generator,
                 is_async,
+                lazy: true,
                 ..ParseOptions::default()
             },
         )
@@ -338,7 +376,13 @@ impl Runtime {
             return self.syntax_error(&e.message);
         }
         let wrapped = format!("({source})");
-        let program = match parse(&wrapped, ParseOptions::default()) {
+        let program = match parse(
+            &wrapped,
+            ParseOptions {
+                lazy: true,
+                ..ParseOptions::default()
+            },
+        ) {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };

@@ -16,6 +16,7 @@ struct Saved {
     cover: Option<u32>,
     yield_pos: Option<u32>,
     await_ident: Option<u32>,
+    children: usize,
 }
 
 impl Parser<'_> {
@@ -28,6 +29,7 @@ impl Parser<'_> {
             cover: self.cover_init_error.take(),
             yield_pos: self.yield_await_pos.take(),
             await_ident: self.await_ident_pos.take(),
+            children: self.lazy_children.len(),
         };
         self.ctx = ctx;
         self.breakable = 0;
@@ -51,6 +53,7 @@ impl Parser<'_> {
         self.cover_init_error = saved.cover;
         self.yield_await_pos = saved.yield_pos;
         self.await_ident_pos = saved.await_ident;
+        self.children_mark = saved.children;
         flags
     }
 
@@ -147,6 +150,23 @@ impl Parser<'_> {
         is_async: bool,
         is_generator: bool,
     ) -> Result<Rc<Function>, SyntaxError> {
+        self.parse_function_rest_lazy(start, name, kind, is_async, is_generator, true)
+    }
+
+    fn parse_function_rest_lazy(
+        &mut self,
+        start: u32,
+        name: Option<(Name, Span)>,
+        kind: FunctionKind,
+        is_async: bool,
+        is_generator: bool,
+        lazy_ok: bool,
+    ) -> Result<Rc<Function>, SyntaxError> {
+        let offset = self.tok.span.start;
+        if let Some(f) = self.skip_lazy(offset)? {
+            return Ok(f);
+        }
+        let outer = self.ctx;
         let ctx = self.function_ctx(kind, is_async, is_generator);
         let saved = self.enter_function(ctx);
         let result = self.parse_params_and_body(start, name, kind, is_async, is_generator);
@@ -154,10 +174,68 @@ impl Parser<'_> {
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval;
         f.uses_arguments = flags.uses_arguments;
-        Ok(Rc::new(f))
+        if lazy_ok {
+            self.make_lazy(&mut f, offset, outer, false);
+        }
+        Ok(self.register_lazy(f))
     }
 
-    fn parse_params(&mut self) -> Result<Vec<Param>, SyntaxError> {
+    /// Drops a checked function's parameters and body when lazy compilation applies, keeping
+    /// what is needed to parse it again and to compile the enclosing function.
+    fn make_lazy(&mut self, f: &mut Function, offset: u32, ctx: Ctx, outer_static_block: bool) {
+        if !self.options.lazy || f.has_direct_eval || self.reparse_offset == Some(offset) {
+            return;
+        }
+        let refs = crate::compiler::analysis::Analysis::default().refs(f);
+        if refs.has_eval() {
+            return;
+        }
+        let length = u32::try_from(
+            f.params
+                .iter()
+                .take_while(|p| !p.rest && !matches!(p.pattern, crate::ast::Pattern::Assign(..)))
+                .count(),
+        )
+        .unwrap_or(0);
+        f.params = Vec::new();
+        f.body = Vec::new();
+        let inner = self
+            .lazy_children
+            .split_off(self.children_mark.min(self.lazy_children.len()));
+        f.lazy = Some(Box::new(crate::ast::LazyFunction {
+            offset,
+            ctx,
+            outer_static_block,
+            length,
+            refs,
+            inner,
+        }));
+    }
+
+    /// Records a lazy function for its enclosing function's [`crate::ast::LazyFunction`].
+    fn register_lazy(&mut self, f: Function) -> Rc<Function> {
+        let f = Rc::new(f);
+        if let Some(l) = &f.lazy {
+            self.lazy_children.push((l.offset, f.span.end, f.clone()));
+        }
+        f
+    }
+
+    /// When parsing a function again, a nested lazy function starting at `offset` is taken
+    /// from the first parse without parsing it again.
+    fn skip_lazy(&mut self, offset: u32) -> Result<Option<Rc<Function>>, SyntaxError> {
+        let Ok(i) = self.skip.binary_search_by_key(&offset, |(o, _, _)| *o) else {
+            return Ok(None);
+        };
+        let (_, end, f) = self.skip[i].clone();
+        self.lx.seek(end as usize);
+        self.tok = self.lx.next_token()?;
+        self.prev_end = end;
+        self.lazy_children.push((offset, end, f.clone()));
+        Ok(Some(f))
+    }
+
+    pub(super) fn parse_params(&mut self) -> Result<Vec<Param>, SyntaxError> {
         self.expect(Punct::LParen)?;
         self.ctx.in_params = true;
         let result = (|| {
@@ -280,6 +358,7 @@ impl Parser<'_> {
             has_direct_eval: false,
             uses_arguments: false,
             span: self.span_from(start),
+            lazy: None,
         })
     }
 
@@ -295,6 +374,13 @@ impl Parser<'_> {
             return self.error("line break before `=>`", self.start());
         }
         self.expect(Punct::Arrow)?;
+        if let Some(f) = self.skip_lazy(start)? {
+            if let Some(parent) = self.fn_flags.last_mut() {
+                parent.uses_arguments |= f.uses_arguments;
+            }
+            return Ok(Expr::Arrow(f));
+        }
+        let outer = self.ctx;
         let ctx = Ctx {
             strict: self.ctx.strict,
             in_function: true,
@@ -360,13 +446,15 @@ impl Parser<'_> {
                 has_direct_eval: false,
                 uses_arguments: false,
                 span: self.span_from(start),
+                lazy: None,
             })
         })();
         let flags = self.leave_function(saved, true);
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval;
         f.uses_arguments = flags.uses_arguments;
-        Ok(Expr::Arrow(Rc::new(f)))
+        self.make_lazy(&mut f, start, outer, outer_static_block);
+        Ok(Expr::Arrow(self.register_lazy(f)))
     }
 
     /// Parses a method's parameters and body (the key was already parsed).
@@ -376,9 +464,9 @@ impl Parser<'_> {
         kind: FunctionKind,
         is_async: bool,
         is_generator: bool,
-        _in_class: bool,
+        in_class: bool,
     ) -> Result<Rc<Function>, SyntaxError> {
-        self.parse_function_rest(start, None, kind, is_async, is_generator)
+        self.parse_function_rest_lazy(start, None, kind, is_async, is_generator, !in_class)
     }
 
     pub fn parse_class_declaration(&mut self, default_export: bool) -> Result<Stmt, SyntaxError> {
@@ -720,6 +808,7 @@ impl Parser<'_> {
             has_direct_eval: flags.has_direct_eval,
             uses_arguments: flags.uses_arguments,
             span: self.span_from(start),
+            lazy: None,
         }))
     }
 
@@ -751,6 +840,7 @@ impl Parser<'_> {
             has_direct_eval: flags.has_direct_eval,
             uses_arguments: flags.uses_arguments,
             span: self.span_from(start),
+            lazy: None,
         }))
     }
 }

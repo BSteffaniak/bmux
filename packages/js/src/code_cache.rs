@@ -15,15 +15,16 @@ use crate::ast::{FunctionKind, TemplateStrings};
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
 use crate::bytecode::{
-    ClassDesc, Const, FunctionCode, GlobalDecls, Handler, IcEntry, Instr, Reader, ScopeDesc,
-    ThisMode,
+    ClassDesc, Const, FunctionCode, GlobalDecls, Handler, IcEntry, Instr, LazyCode, OuterNames,
+    OuterRef, Reader, ScopeDesc, ThisMode,
 };
+use crate::compiler::BindKind;
 use crate::module::ModuleInfo;
 use crate::string::JsStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -83,6 +84,11 @@ impl Writer<'_> {
     }
 
     fn function(&mut self, f: &FunctionCode) {
+        if let Some(c) = f.lazy.as_ref().and_then(|l| l.compiled.get()) {
+            let c = c.clone();
+            self.function(&c);
+            return;
+        }
         self.units(f.name.units());
         self.len(f.instrs.len());
         for i in &f.instrs {
@@ -140,6 +146,55 @@ impl Writer<'_> {
         self.len(f.param_names.len());
         for a in &f.param_names {
             self.atom(*a);
+        }
+        self.bool(f.lazy.is_some());
+        if let Some(l) = &f.lazy {
+            self.lazy(l);
+        }
+    }
+
+    fn lazy(&mut self, l: &LazyCode) {
+        self.u32(l.offset);
+        self.u16(l.ctx.bits());
+        self.bool(l.outer_static_block);
+        self.bool(l.binding_name.is_some());
+        if let Some(n) = &l.binding_name {
+            self.text(n);
+        }
+        self.bool(l.self_binding);
+        self.outer_ref(l.outer.fallback);
+        self.bool(l.outer.derived);
+        self.len(l.outer.names.len());
+        for (n, r) in &l.outer.names {
+            self.text(n);
+            self.outer_ref(*r);
+        }
+    }
+
+    fn outer_ref(&mut self, r: OuterRef) {
+        match r {
+            OuterRef::Global => self.u8(0),
+            OuterRef::Dynamic => self.u8(1),
+            OuterRef::Import(i) => {
+                self.u8(2);
+                self.u32(i);
+            }
+            OuterRef::Env { depth, slot, kind } => {
+                self.u8(3);
+                self.u16(depth);
+                self.u16(slot);
+                let (k, i) = match kind {
+                    BindKind::Var => (0, 0),
+                    BindKind::Let => (1, 0),
+                    BindKind::Const => (2, 0),
+                    BindKind::Class => (3, 0),
+                    BindKind::FnName => (4, 0),
+                    BindKind::Hidden => (5, 0),
+                    BindKind::Import(i) => (6, i),
+                };
+                self.u8(k);
+                self.u32(i);
+            }
         }
     }
 
@@ -432,6 +487,11 @@ impl Loader<'_, '_> {
             positions.push((self.r.u32()?, self.r.u32()?));
         }
         let param_names = self.atoms()?;
+        let lazy = if self.bool()? {
+            Some(Box::new(self.lazy()?))
+        } else {
+            None
+        };
         Some(Rc::new(FunctionCode {
             name,
             instrs,
@@ -457,7 +517,68 @@ impl Loader<'_, '_> {
             is_module,
             positions,
             param_names,
+            lazy,
         }))
+    }
+
+    fn lazy(&mut self) -> Option<LazyCode> {
+        let offset = self.r.u32()?;
+        let ctx = crate::parser::Ctx::from_bits(self.r.u16()?);
+        let outer_static_block = self.bool()?;
+        let binding_name = if self.bool()? {
+            Some(Rc::from(self.text()?.as_str()))
+        } else {
+            None
+        };
+        let self_binding = self.bool()?;
+        let fallback = self.outer_ref()?;
+        let derived = self.bool()?;
+        let n = self.len()?;
+        let mut names = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let name: Rc<str> = Rc::from(self.text()?.as_str());
+            names.push((name, self.outer_ref()?));
+        }
+        Some(LazyCode {
+            offset,
+            ctx,
+            outer_static_block,
+            binding_name,
+            self_binding,
+            outer: OuterNames {
+                names,
+                fallback,
+                derived,
+            },
+            inner: std::cell::RefCell::default(),
+            compiled: std::cell::OnceCell::new(),
+        })
+    }
+
+    fn outer_ref(&mut self) -> Option<OuterRef> {
+        Some(match self.r.u8()? {
+            0 => OuterRef::Global,
+            1 => OuterRef::Dynamic,
+            2 => OuterRef::Import(self.r.u32()?),
+            3 => {
+                let depth = self.r.u16()?;
+                let slot = self.r.u16()?;
+                let k = self.r.u8()?;
+                let i = self.r.u32()?;
+                let kind = match k {
+                    0 => BindKind::Var,
+                    1 => BindKind::Let,
+                    2 => BindKind::Const,
+                    3 => BindKind::Class,
+                    4 => BindKind::FnName,
+                    5 => BindKind::Hidden,
+                    6 => BindKind::Import(i),
+                    _ => return None,
+                };
+                OuterRef::Env { depth, slot, kind }
+            }
+            _ => return None,
+        })
     }
 
     fn konst(&mut self) -> Option<Const> {

@@ -122,6 +122,47 @@ pub trait ModuleCodeCache {
     fn store(&self, source: &str, bytes: Vec<u8>);
 }
 
+/// Code offered to a code cache.
+pub(crate) struct CachedCode {
+    /// The cache.
+    pub cache: Rc<dyn ModuleCodeCache>,
+    /// A script's code, or `None` for module `module`.
+    pub code: Option<Rc<crate::bytecode::FunctionCode>>,
+    /// The module record index for a module.
+    pub module: usize,
+    /// [`Runtime::lazy_compiles`] when last offered.
+    pub compiles: u64,
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // Offer code again when functions in it were compiled since, so the next runtime that
+        // loads the same source starts with them compiled.
+        for c in std::mem::take(&mut self.cached_code) {
+            if c.compiles == self.lazy_compiles {
+                continue;
+            }
+            let (code, bytes) = if let Some(code) = &c.code {
+                (
+                    code.clone(),
+                    crate::code_cache::serialize(code, &self.atoms),
+                )
+            } else {
+                let Some(m) = self.modules.records.get(c.module) else {
+                    continue;
+                };
+                (
+                    m.code.clone(),
+                    crate::code_cache::serialize_module(&m.code, &m.info, &self.atoms),
+                )
+            };
+            if let Some(source) = &code.source {
+                c.cache.store(source, bytes);
+            }
+        }
+    }
+}
+
 /// Loads modules: `(specifier, referrer) -> (resolved name, source)`.
 pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
 
@@ -202,6 +243,12 @@ pub struct Runtime {
     pub(crate) print_output: Vec<String>,
     pub(crate) module_loader: Option<ModuleLoader>,
     pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
+    pub(crate) script_code_cache: Option<Rc<dyn ModuleCodeCache>>,
+    /// Code offered to a code cache, offered again on drop when functions in it were compiled
+    /// lazily since.
+    pub(crate) cached_code: Vec<CachedCode>,
+    /// Lazily compiled functions so far.
+    pub(crate) lazy_compiles: u64,
     pub(crate) modules: crate::runtime::call::Modules,
     pub(crate) interrupt: Rc<std::cell::Cell<bool>>,
     pub(crate) host_defined: BTreeMap<String, Value>,
@@ -250,6 +297,9 @@ impl Runtime {
             print_output: Vec::new(),
             module_loader: None,
             module_code_cache: None,
+            script_code_cache: None,
+            cached_code: Vec::new(),
+            lazy_compiles: 0,
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),
             host_defined: BTreeMap::new(),
@@ -460,6 +510,11 @@ impl Runtime {
     /// Sets the module loader used by `import` declarations and `import()`.
     pub fn set_module_loader(&mut self, loader: ModuleLoader) {
         self.module_loader = Some(loader);
+    }
+
+    /// Caches compiled classic scripts in `cache` (see [`Runtime::eval_script`]).
+    pub fn set_script_code_cache(&mut self, cache: Option<Rc<dyn ModuleCodeCache>>) {
+        self.script_code_cache = cache;
     }
 
     /// Caches compiled modules in `cache`, so loading a module with the same source again
