@@ -16,11 +16,13 @@ use crate::controls;
 use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
     ErrorKind, HtmlError, InputEvent, IslandId, IslandKind, IslandSource, LayoutSnapshot,
-    Modifiers, NodeId, PixelSize, PointerAction, PointerButton, RasterImage, Viewport,
+    Modifiers, NodeId, PixelSize, PointerAction, PointerButton, RasterImage, ScrollGranularity,
+    ScrollRequest, Viewport,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
-    DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, SharedPage,
+    DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, ScrollAlign,
+    ScrollPort, SharedPage,
 };
 use crate::snapshot::{self, FindMatch, HitTarget};
 
@@ -34,6 +36,8 @@ const MAX_REQUESTS: usize = 256;
 /// The worker thread's stack: room for deep layout trees and script
 /// recursion.
 const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+/// Rounds of `scroll` events per operation (listeners may scroll again).
+const SCROLL_EVENT_ROUNDS: usize = 8;
 
 /// Everything the worker thread owns for one document.
 pub struct Hosted {
@@ -66,6 +70,12 @@ pub struct Hosted {
     /// Whether the document's scripts still have to run (they run when the
     /// document is first laid out, or first used).
     pub scripts_pending: bool,
+    /// A document rectangle to show that the host has not been told about yet (see
+    /// [`DispatchOutcome::reveal`]).
+    pub reveal: Option<CellRect>,
+    /// Whether the document repainted its latest snapshot (after scrolling) since the host
+    /// last laid it out: the host's copy is stale.
+    pub repainted: bool,
 }
 
 impl Hosted {
@@ -91,6 +101,8 @@ impl Hosted {
             dragging: None,
             hovered: None,
             scripts_pending: false,
+            reveal: None,
+            repainted: false,
         }
     }
 
@@ -480,8 +492,7 @@ impl Document {
     /// * The engine has crashed.
     pub fn hit_test(&self, point: CellPoint) -> Result<HitTarget, HtmlError> {
         self.with_page(move |hosted| {
-            let mut target = hosted
-                .snapshot
+            let mut target = fresh_snapshot(hosted)
                 .as_deref()
                 .map(|snapshot| snapshot::hit_test(snapshot, point))
                 .unwrap_or_default();
@@ -500,16 +511,17 @@ impl Document {
     pub fn find(&self, query: &str) -> Result<Vec<FindMatch>, HtmlError> {
         let query = query.to_string();
         self.with_page(move |hosted| {
-            hosted
-                .snapshot
+            fresh_snapshot(hosted)
                 .as_deref()
                 .map(|snapshot| snapshot::find(snapshot, &query))
                 .unwrap_or_default()
         })
     }
 
-    /// The border box of the element a fragment (`#name` or `name`) names in
-    /// the latest layout, for scrolling it into view.
+    /// Scroll the element a fragment (`#name` or `name`) names into view: its scroll
+    /// containers scroll so it shows at their start (fragment navigation), and its border
+    /// box in document cells after that comes back for the host to show (the root
+    /// scroller's part). Lay the document out again afterwards when containers scrolled.
     ///
     /// # Errors
     ///
@@ -517,11 +529,27 @@ impl Document {
     pub fn scroll_to_anchor(&self, fragment: &str) -> Result<Option<CellRect>, HtmlError> {
         let fragment = fragment.to_string();
         self.with_page(move |hosted| {
-            hosted
-                .snapshot
+            let name = fragment.strip_prefix('#').unwrap_or(&fragment);
+            if let Some(node) = fragment_target(hosted, name) {
+                reveal_node(hosted, node, ScrollAlign::Start);
+                if let Some(rect) = hosted.reveal.take() {
+                    return Some(rect);
+                }
+            }
+            fresh_snapshot(hosted)
                 .as_deref()
                 .and_then(|snapshot| snapshot::anchor_rect(snapshot, &fragment))
         })
+    }
+
+    /// The latest document rectangle scripts asked to show outside [`Self::dispatch`]
+    /// (`scrollIntoView` or a fragment navigation from a timer), not reported yet.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn take_reveal(&self) -> Result<Option<CellRect>, HtmlError> {
+        self.with_page(|hosted| hosted.reveal.take())
     }
 
     /// Draw an island of the latest layout at `size` pixels, scaled down to
@@ -636,11 +664,13 @@ fn run_worker(
     }
 }
 
-/// Paint changes scripts made (canvas drawing) and layout changes they left.
+/// Paint changes scripts made (canvas drawing, scrolling) and layout changes they left.
 fn script_dirty(hosted: &mut Hosted) -> Dirty {
     let painted = hosted
         .script(|engine| Ok(engine.take_painted()))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || hosted.repainted
+        || hosted.page.borrow().needs_paint();
     let relaid = hosted
         .script(|engine| Ok(engine.take_relaid()))
         .unwrap_or(false);
@@ -650,6 +680,24 @@ fn script_dirty(hosted: &mut Hosted) -> Dirty {
         (false, true) => Dirty::PAINT,
         (false, false) => Dirty::CLEAN,
     }
+}
+
+/// The latest snapshot, painted again first when scroll containers scrolled since it was
+/// taken (geometry is unchanged, so this repaints without laying out).
+fn fresh_snapshot(hosted: &mut Hosted) -> Option<Arc<LayoutSnapshot>> {
+    let stale = {
+        let page = hosted.page.borrow();
+        page.needs_paint() && !page.needs_layout()
+    };
+    if stale && let Some(viewport) = hosted.snapshot.as_deref().and_then(|s| s.viewport) {
+        let painted = hosted.page.borrow_mut().layout(viewport);
+        if let Ok(mut snapshot) = painted {
+            annotate_islands(hosted, &mut snapshot);
+            hosted.snapshot = Some(Arc::new(snapshot));
+            hosted.repainted = true;
+        }
+    }
+    hosted.snapshot.clone()
 }
 
 fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, HtmlError> {
@@ -671,6 +719,7 @@ fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>
     }
     let snapshot = Arc::new(snapshot);
     hosted.snapshot = Some(Arc::clone(&snapshot));
+    hosted.repainted = false;
     Ok(snapshot)
 }
 
@@ -733,22 +782,97 @@ fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent
     hosted.page.borrow().island_content(island)
 }
 
-/// Carry out focus changes and activations scripts requested.
+/// Carry out focus changes, activations and reveals scripts requested, then fire `scroll`
+/// at scroll containers that moved.
 fn process_requests(hosted: &mut Hosted) {
     for _ in 0..MAX_REQUESTS {
         if hosted.requests.is_empty() {
-            return;
+            break;
         }
         let request = hosted.requests.remove(0);
         match request {
             ScriptRequest::Focus(node) => {
                 hosted.focus = node;
                 hosted.page.borrow_mut().focus_changed(node);
+                if let Some(node) = node {
+                    reveal_node(hosted, node, ScrollAlign::Nearest);
+                }
             }
             ScriptRequest::Activate { node, toggled } => default_action(hosted, node, toggled, 0),
+            ScriptRequest::Reveal(node) => {
+                // The script scrolled the containers; the host shows the rest.
+                if let Some(rect) = current_rect(hosted, node) {
+                    hosted.reveal = Some(rect);
+                }
+            }
         }
     }
     hosted.requests.clear();
+    fire_scroll_events(hosted);
+}
+
+/// Fire `scroll` at every scroll container that moved (CSSOM View: it does not bubble at
+/// elements), a bounded number of rounds as listeners may scroll again.
+fn fire_scroll_events(hosted: &mut Hosted) {
+    for _ in 0..SCROLL_EVENT_ROUNDS {
+        let scrolled = hosted.page.borrow_mut().take_scrolled();
+        if scrolled.is_empty() || hosted.script.is_none() {
+            return;
+        }
+        for node in scrolled {
+            if hosted.page.borrow().is_connected(node) {
+                hosted.fire(&DomEvent::plain("scroll", node, false, false));
+            }
+        }
+        if !hosted.requests.is_empty() {
+            process_requests(hosted);
+            return;
+        }
+    }
+}
+
+/// A node's border box in document cells now (after any scrolling).
+fn current_rect(hosted: &mut Hosted, node: NodeId) -> Option<CellRect> {
+    fresh_snapshot(hosted);
+    hosted.page.borrow().node_rect(node)
+}
+
+/// Scroll the scroll containers around `node` so it shows (`block` alignment, nearest
+/// inline), and ask the host to show its box.
+fn reveal_node(hosted: &mut Hosted, node: NodeId, block: ScrollAlign) {
+    hosted
+        .page
+        .borrow_mut()
+        .scroll_into_view(node, block, ScrollAlign::Nearest);
+    if let Some(rect) = current_rect(hosted, node) {
+        hosted.reveal = Some(rect);
+    }
+}
+
+/// The element a fragment names: the element with that id, else the first `<a>` with
+/// that name (HTML *find a potential indicated element*).
+fn fragment_target(hosted: &Hosted, name: &str) -> Option<NodeId> {
+    if name.is_empty() {
+        return None;
+    }
+    let page = hosted.page.borrow();
+    page.element_by_id(name).or_else(|| {
+        let document = page.document();
+        page.query_selector_all_in(document, "a[name]")
+            .ok()?
+            .into_iter()
+            .find(|&anchor| page.attribute(anchor, "name").as_deref() == Some(name))
+    })
+}
+
+/// The fragment of a link to the document itself (`#id`, or the document's URL with a
+/// fragment), if `href` is one.
+fn same_document_fragment(hosted: &Hosted, href: &str) -> Option<String> {
+    let resolved = hosted.assets.resolve_href(href);
+    let (target, fragment) = resolved.split_once('#')?;
+    let base = hosted.assets.base();
+    let base = base.split_once('#').map_or(base, |(base, _)| base);
+    (href.starts_with('#') || target == base).then(|| fragment.to_string())
 }
 
 /// The center of a node's latest rectangle, in CSS pixels.
@@ -1015,6 +1139,13 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
                     href: hosted.assets.resolve_href(&href),
                 });
                 set_focus(hosted, Some(node));
+                // A fragment link scrolls its target into view (the host still decides
+                // about the navigation itself).
+                if let Some(target) = same_document_fragment(hosted, &href)
+                    .and_then(|fragment| fragment_target(hosted, &fragment))
+                {
+                    reveal_node(hosted, target, ScrollAlign::Start);
+                }
             }
         }
         Some("summary") => {
@@ -1273,8 +1404,7 @@ fn set_range(hosted: &mut Hosted, node: NodeId, value: f64) -> bool {
 /// Move a dragged range input's thumb to the pointer's column on the track the
 /// latest layout painted (the element's box when no track was painted).
 fn drag_range(hosted: &mut Hosted, node: NodeId, point: CellPoint) {
-    let track = hosted
-        .snapshot
+    let track = fresh_snapshot(hosted)
         .as_deref()
         .and_then(|snapshot| snapshot.runs.iter().find(|run| run.node == node))
         .map(|run| (run.origin.col, run.rect().width))
@@ -1332,14 +1462,25 @@ fn hover(hosted: &mut Hosted, target: Option<NodeId>, at: (i64, i64), modifiers:
     }
 }
 
-/// A wheel turn over `point`: `wheel` fires at the element there.
-fn wheel(hosted: &mut Hosted, point: CellPoint, (cols, rows): (i32, i32), modifiers: Modifiers) {
+/// A wheel turn over `point`: `wheel` fires at the element there; unless a listener
+/// cancels it, the scroll containers around it scroll. Returns what no container took.
+fn wheel(
+    hosted: &mut Hosted,
+    point: CellPoint,
+    (cols, rows): (i32, i32),
+    modifiers: Modifiers,
+) -> Option<ScrollRequest> {
     let viewport = hosted.viewport();
     let at = point_px(viewport, point);
-    let Some(target) = target_at(hosted, point) else {
-        return;
+    let delta = ScrollRequest {
+        delta_cols: cols,
+        delta_rows: rows,
+        granularity: ScrollGranularity::Line,
     };
-    hosted.fire(&DomEvent {
+    let Some(target) = target_at(hosted, point) else {
+        return unconsumed(delta, (false, false));
+    };
+    let proceed = hosted.fire(&DomEvent {
         kind: "wheel".to_string(),
         target,
         bubbles: true,
@@ -1352,6 +1493,142 @@ fn wheel(hosted: &mut Hosted, point: CellPoint, (cols, rows): (i32, i32), modifi
             modifiers,
         },
     });
+    if !proceed {
+        // The page handled it: nothing scrolls, the document included.
+        return None;
+    }
+    let chain = scroll_chain(hosted, target);
+    let taken = scroll_along(hosted, &chain, delta);
+    unconsumed(delta, taken)
+}
+
+/// Keyboard-style scrolling ([`InputEvent::Scroll`]). Returns what no container took.
+fn keyboard_scroll(
+    hosted: &mut Hosted,
+    point: Option<CellPoint>,
+    delta: ScrollRequest,
+) -> Option<ScrollRequest> {
+    let start = match point {
+        Some(point) => target_at(hosted, point),
+        None => hosted
+            .focus
+            .filter(|&node| hosted.page.borrow().is_connected(node)),
+    };
+    let chain = start
+        .map(|node| scroll_chain(hosted, node))
+        .unwrap_or_default();
+    let mut taken = scroll_along(hosted, &chain, delta);
+    if point.is_none() && taken != (true, true) {
+        // The main scroller: the document when it overflows the viewport (the host's),
+        // else the largest visible scroll container that can move that way.
+        let document_scrolls = hosted.snapshot.as_deref().is_some_and(|snapshot| {
+            snapshot.viewport.is_some_and(|viewport| {
+                snapshot.rows > u32::from(viewport.rows) || snapshot.cols > u32::from(viewport.cols)
+            })
+        });
+        if !document_scrolls {
+            let cell = cell_px(hosted);
+            let ports = hosted.page.borrow().scroll_ports();
+            let remaining = ScrollRequest {
+                delta_cols: if taken.0 { 0 } else { delta.delta_cols },
+                delta_rows: if taken.1 { 0 } else { delta.delta_rows },
+                ..delta
+            };
+            let main = ports
+                .into_iter()
+                .filter(|port| port.visible)
+                .filter(|port| {
+                    let (x, y) = port.room(scroll_amount(port, remaining, cell), true);
+                    x != 0.0 || y != 0.0
+                })
+                .max_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])));
+            if let Some(main) = main {
+                let more = scroll_along(hosted, &[main.node], remaining);
+                taken = (taken.0 || more.0, taken.1 || more.1);
+            }
+        }
+    }
+    unconsumed(delta, taken)
+}
+
+/// The scroll request left after scroll containers took the axes in `taken`.
+fn unconsumed(delta: ScrollRequest, taken: (bool, bool)) -> Option<ScrollRequest> {
+    let left = ScrollRequest {
+        delta_cols: if taken.0 { 0 } else { delta.delta_cols },
+        delta_rows: if taken.1 { 0 } else { delta.delta_rows },
+        granularity: delta.granularity,
+    };
+    (left.delta_cols != 0 || left.delta_rows != 0).then_some(left)
+}
+
+/// A node and its ancestors, innermost first: the scroll chain candidates.
+fn scroll_chain(hosted: &Hosted, node: NodeId) -> Vec<NodeId> {
+    let page = hosted.page.borrow();
+    let mut chain = Vec::new();
+    let mut current = Some(node);
+    while let Some(at) = current {
+        chain.push(at);
+        current = page.parent(at);
+    }
+    chain
+}
+
+/// The cell size in CSS px.
+fn cell_px(hosted: &Hosted) -> (f64, f64) {
+    let viewport = hosted.viewport();
+    (
+        f64::from(viewport.cell_px.width.max(1)),
+        f64::from(viewport.cell_px.height.max(1)),
+    )
+}
+
+/// A scroll request in CSS px for one scroll container.
+fn scroll_amount(port: &ScrollPort, delta: ScrollRequest, (cw, ch): (f64, f64)) -> (f64, f64) {
+    let page = |extent: f64, cell: f64| 2.0f64.mul_add(-cell, extent).max(cell);
+    let amount = |units: i32, cell: f64, extent: f64| {
+        let units = f64::from(units);
+        match delta.granularity {
+            ScrollGranularity::Line => units * cell,
+            ScrollGranularity::Page => units * page(extent, cell),
+            ScrollGranularity::Document => units.signum() * f64::from(u32::MAX),
+        }
+    };
+    (
+        amount(delta.delta_cols, cw, port.rect[2]),
+        amount(delta.delta_rows, ch, port.rect[3]),
+    )
+}
+
+/// Scroll along a scroll chain: per axis, the first user-scrollable container that can
+/// move that way takes the whole delta (scroll chaining at the edges). Returns which axes
+/// were taken; an axis without a delta counts as taken.
+fn scroll_along(hosted: &Hosted, chain: &[NodeId], delta: ScrollRequest) -> (bool, bool) {
+    let cell = cell_px(hosted);
+    let mut taken = (delta.delta_cols == 0, delta.delta_rows == 0);
+    for &node in chain {
+        if taken == (true, true) {
+            break;
+        }
+        let Some(port) = hosted.page.borrow().scroll_port(node) else {
+            continue;
+        };
+        let (mut dx, mut dy) = port.room(scroll_amount(&port, delta, cell), true);
+        if taken.0 {
+            dx = 0.0;
+        }
+        if taken.1 {
+            dy = 0.0;
+        }
+        if dx == 0.0 && dy == 0.0 {
+            continue;
+        }
+        hosted
+            .page
+            .borrow_mut()
+            .set_scroll_offset(node, port.offset.0 + dx, port.offset.1 + dy);
+        taken = (taken.0 || dx != 0.0, taken.1 || dy != 0.0);
+    }
+    taken
 }
 
 /// The value a key moves a range input to, if it is a range key.
@@ -1371,8 +1648,14 @@ fn range_key(range: &controls::Range, key: &str) -> Option<f64> {
 
 fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
     let focus_before = hosted.focus;
+    let mut unconsumed_scroll = None;
     match event {
-        InputEvent::Focus { node } => set_focus(hosted, *node),
+        InputEvent::Focus { node } => {
+            set_focus(hosted, *node);
+            if let Some(node) = *node {
+                reveal_node(hosted, node, ScrollAlign::Nearest);
+            }
+        }
         InputEvent::Click { point } => {
             pointer(
                 hosted,
@@ -1407,7 +1690,23 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
             delta_cols,
             delta_rows,
             modifiers,
-        } => wheel(hosted, *point, (*delta_cols, *delta_rows), *modifiers),
+        } => unconsumed_scroll = wheel(hosted, *point, (*delta_cols, *delta_rows), *modifiers),
+        InputEvent::Scroll {
+            point,
+            delta_cols,
+            delta_rows,
+            granularity,
+        } => {
+            unconsumed_scroll = keyboard_scroll(
+                hosted,
+                *point,
+                ScrollRequest {
+                    delta_cols: *delta_cols,
+                    delta_rows: *delta_rows,
+                    granularity: *granularity,
+                },
+            );
+        }
         InputEvent::Key {
             key: name,
             modifiers,
@@ -1427,13 +1726,15 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
         activations: std::mem::take(&mut hosted.activations),
         focus: hosted.focus,
         dirty,
+        unconsumed_scroll,
+        reveal: hosted.reveal.take(),
     }
 }
 
 /// The element under a document cell: the deepest laid-out element, or the
 /// link painted there.
-fn target_at(hosted: &Hosted, point: CellPoint) -> Option<NodeId> {
-    let snapshot = hosted.snapshot.clone();
+fn target_at(hosted: &mut Hosted, point: CellPoint) -> Option<NodeId> {
+    let snapshot = fresh_snapshot(hosted);
     let hit = snapshot
         .as_deref()
         .map(|snapshot| snapshot::hit_test(snapshot, point))

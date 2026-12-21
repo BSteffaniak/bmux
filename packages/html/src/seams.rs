@@ -292,6 +292,158 @@ pub trait LayoutEngine {
         let _ = node;
         None
     }
+
+    // ---- scroll containers ----
+    //
+    // The host scrolls the document (the root scroller); backends that know scroll
+    // containers scroll those themselves. The defaults have none.
+
+    /// The scroll container `node` in the latest layout, if it is one.
+    fn scroll_port(&self, node: NodeId) -> Option<ScrollPort> {
+        let _ = node;
+        None
+    }
+
+    /// Every scroll container of the latest layout, outermost first.
+    fn scroll_ports(&self) -> Vec<ScrollPort> {
+        Vec::new()
+    }
+
+    /// Scroll a scroll container to `(x, y)` CSS px, clamped to its scroll range. Returns
+    /// whether its offset changed; the next [`Self::layout`] shows it (and
+    /// [`Self::hit_test`] follows it at once).
+    fn set_scroll_offset(&mut self, node: NodeId, x: f64, y: f64) -> bool {
+        let _ = (node, x, y);
+        false
+    }
+
+    /// Scroll every scroll container around `node` so it shows (CSSOM View *scroll an
+    /// element into view*, innermost first). Returns whether any offset changed.
+    fn scroll_into_view(&mut self, node: NodeId, block: ScrollAlign, inline: ScrollAlign) -> bool {
+        let _ = (node, block, inline);
+        false
+    }
+
+    /// The scroll containers whose offsets changed since the last call (for `scroll`
+    /// events), in the order they first changed.
+    fn take_scrolled(&mut self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
+    /// Whether scrolling changed what the latest layout painted without changing geometry:
+    /// the next [`Self::layout`] repaints (cheaply) rather than lays out.
+    fn needs_paint(&self) -> bool {
+        false
+    }
+
+    /// CSSOM scroll metrics of an element in CSS px for scripts: `[scrollLeft, scrollTop,
+    /// scrollWidth, scrollHeight]`.
+    fn scroll_metrics_px(&self, node: NodeId) -> Option<[f64; 4]> {
+        let _ = node;
+        None
+    }
+
+    /// CSSOM client metrics of an element in CSS px for scripts: `[clientLeft, clientTop,
+    /// clientWidth, clientHeight]`.
+    fn client_metrics_px(&self, node: NodeId) -> Option<[f64; 4]> {
+        let _ = node;
+        None
+    }
+}
+
+/// A scroll container as [`LayoutEngine`] reports it, in CSS px of the painted layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollPort {
+    /// The element.
+    pub node: NodeId,
+    /// Its scroll offset (x, y).
+    pub offset: (f64, f64),
+    /// Its largest offset (x, y): scrollable overflow less the scrollport.
+    pub max: (f64, f64),
+    /// Its scrollport (padding box) in document px: `[x, y, width, height]`.
+    pub rect: [f64; 4],
+    /// Whether the user may scroll it along x / y (`overflow` `auto` or `scroll`; `hidden`
+    /// scrolls only from scripts).
+    pub user: (bool, bool),
+    /// Whether it is visible: not clipped away entirely by an ancestor.
+    pub visible: bool,
+}
+
+impl ScrollPort {
+    /// How far it can move by `(dx, dy)` px from where it is (per axis, toward the deltas'
+    /// signs), counting only the axes the user may scroll when `user` is set.
+    #[must_use]
+    pub fn room(&self, (dx, dy): (f64, f64), user: bool) -> (f64, f64) {
+        let axis = |delta: f64, offset: f64, max: f64, allowed: bool| {
+            if !allowed || delta == 0.0 {
+                0.0
+            } else if delta > 0.0 {
+                (max - offset).max(0.0).min(delta)
+            } else {
+                -offset.max(0.0).min(-delta)
+            }
+        };
+        (
+            axis(dx, self.offset.0, self.max.0, !user || self.user.0),
+            axis(dy, self.offset.1, self.max.1, !user || self.user.1),
+        )
+    }
+}
+
+/// Where scrolling an element into view puts it within a scrollport (CSSOM View
+/// `ScrollLogicalPosition`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ScrollAlign {
+    /// Its start edge at the scrollport's start edge.
+    Start,
+    /// Centred.
+    Center,
+    /// Its end edge at the scrollport's end edge.
+    End,
+    /// The least scrolling that shows it (none when it already shows).
+    #[default]
+    Nearest,
+}
+
+impl ScrollAlign {
+    /// Parse a `block` / `inline` option value (`start`, `center`, `end`, `nearest`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "start" => Self::Start,
+            "center" => Self::Center,
+            "end" => Self::End,
+            "nearest" => Self::Nearest,
+            _ => return None,
+        })
+    }
+
+    /// The offset along one axis that puts `[start, start + size)` (in the same
+    /// coordinates as the scrollport `[port, port + extent)`, at scroll offset `offset`)
+    /// where this alignment says.
+    #[must_use]
+    pub fn offset(self, offset: f64, port: f64, extent: f64, start: f64, size: f64) -> f64 {
+        // Positions in the scrolled content: `start` moves up as the offset grows.
+        let top = start - port + offset;
+        let bottom = top + size;
+        match self {
+            Self::Start => top,
+            Self::End => bottom - extent,
+            Self::Center => top + (size - extent) / 2.0,
+            Self::Nearest => {
+                let (before, after) = (top < offset, bottom > offset + extent);
+                let larger = size > extent;
+                if before == after {
+                    // Inside the scrollport, or covering it: leave it.
+                    offset
+                } else if before != larger {
+                    top
+                } else {
+                    bottom - extent
+                }
+            }
+        }
+    }
 }
 
 /// What an island's pixels are drawn from.
@@ -530,6 +682,9 @@ pub enum ScriptRequest {
         /// Whether a checkbox or radio button changed state.
         toggled: bool,
     },
+    /// Show an element (`element.scrollIntoView()`, fragment navigation): the script
+    /// already scrolled its scroll containers; the host is asked to show the rest.
+    Reveal(NodeId),
 }
 
 /// Runs scripts against a [`SharedPage`] through the facade traits only.
@@ -621,4 +776,53 @@ pub trait ScriptEngine {
 #[must_use]
 pub fn script_stopped(reason: &str) -> HtmlError {
     HtmlError::new(ErrorKind::Limit, format!("scripts stopped: {reason}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScrollAlign, ScrollPort};
+    use crate::models::NodeId;
+
+    #[test]
+    fn alignment_follows_cssom_view() {
+        // A 100px scrollport at y = 50, scrolled by 20: an element at y = 300 (content y
+        // 270) and 30px tall.
+        let at = |align: ScrollAlign, start: f64, size: f64| {
+            align.offset(20.0, 50.0, 100.0, start, size)
+        };
+        assert!((at(ScrollAlign::Start, 300.0, 30.0) - 270.0).abs() < 1e-9);
+        assert!((at(ScrollAlign::End, 300.0, 30.0) - 200.0).abs() < 1e-9);
+        assert!((at(ScrollAlign::Center, 300.0, 30.0) - 235.0).abs() < 1e-9);
+        // Nearest: below the scrollport aligns the end, above aligns the start, inside
+        // stays.
+        assert!((at(ScrollAlign::Nearest, 300.0, 30.0) - 200.0).abs() < 1e-9);
+        assert!((at(ScrollAlign::Nearest, 40.0, 10.0) - 10.0).abs() < 1e-9);
+        assert!((at(ScrollAlign::Nearest, 60.0, 10.0) - 20.0).abs() < 1e-9);
+        // Taller than the scrollport and covering it: stays; reaching below it only:
+        // aligns its start.
+        assert!((at(ScrollAlign::Nearest, 0.0, 500.0) - 20.0).abs() < 1e-9);
+        assert!((at(ScrollAlign::Nearest, 100.0, 500.0) - 70.0).abs() < 1e-9);
+        assert_eq!(ScrollAlign::parse("center"), Some(ScrollAlign::Center));
+        assert_eq!(ScrollAlign::parse("sideways"), None);
+    }
+
+    #[test]
+    fn room_respects_ranges_and_user_axes() {
+        let port = ScrollPort {
+            node: NodeId(1),
+            offset: (0.0, 10.0),
+            max: (0.0, 40.0),
+            rect: [0.0, 0.0, 80.0, 32.0],
+            user: (false, true),
+            visible: true,
+        };
+        assert_eq!(port.room((5.0, 100.0), true), (0.0, 30.0));
+        assert_eq!(port.room((0.0, -100.0), true), (0.0, -10.0));
+        let hidden = ScrollPort {
+            user: (false, false),
+            ..port
+        };
+        assert_eq!(hidden.room((0.0, 5.0), true), (0.0, 0.0));
+        assert_eq!(hidden.room((0.0, 5.0), false), (0.0, 5.0));
+    }
 }

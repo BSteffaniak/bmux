@@ -98,8 +98,8 @@ pub use raster::{PixelRasterizer, scale_pixels};
 pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
 pub use seams::{
     Dom, DomEvent, EventDetail, HTML_NAMESPACE, IslandContent, LayoutEngine, MATHML_NAMESPACE,
-    NodeKind, Page, Rasterizer, SVG_NAMESPACE, ScriptEngine, ScriptRequest, SharedPage,
-    StyleEngine, script_stopped,
+    NodeKind, Page, Rasterizer, SVG_NAMESPACE, ScriptEngine, ScriptRequest, ScrollAlign,
+    ScrollPort, SharedPage, StyleEngine, script_stopped,
 };
 pub use snapshot::{FindMatch, HitTarget};
 pub use streaming::StreamingDocument;

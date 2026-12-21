@@ -87,6 +87,21 @@ impl LayoutSource for Source<'_> {
         self.styles.get(root).map(|_| NodeKey(root.to_bits()))
     }
 
+    fn propagates_overflow(&self) -> bool {
+        true
+    }
+
+    fn body(&self) -> Option<NodeKey> {
+        let root = self.dom.document_element(self.dom.document())?;
+        if !self.dom.is_html_element(root, "html") {
+            return None;
+        }
+        self.dom
+            .element_children(root)
+            .find(|&child| self.dom.is_html_element(child, "body"))
+            .map(|body| NodeKey(body.to_bits()))
+    }
+
     fn node(&self, key: NodeKey) -> NodeData<'_> {
         let (id, generated) = split_key(key.0);
         let Some(id) = id.filter(|&id| self.dom.is_alive(id)) else {

@@ -24,7 +24,9 @@ use crate::models::{
     RasterImage, ResourceLimits, Viewport,
 };
 use crate::script::ScriptHooks;
-use crate::seams::{DomEvent, NodeKind, ScriptEngine, ScriptRequest, SharedPage, script_stopped};
+use crate::seams::{
+    DomEvent, NodeKind, ScriptEngine, ScriptRequest, ScrollAlign, SharedPage, script_stopped,
+};
 
 /// The engine page scripts run on: the owned `bmux_js` with the `bmux_js`
 /// feature, `QuickJS` otherwise.
@@ -164,6 +166,23 @@ fn node_of(id: f64) -> Option<NodeId> {
     // Checked to be a non-negative integer below 2^53 first.
     (id.is_finite() && id >= 0.0 && id.fract() == 0.0 && id < 9_007_199_254_740_992.0)
         .then_some(NodeId(id as u64))
+}
+
+impl PageHost {
+    /// Lay the document out when it changed so geometry queries see it (`None` for a node
+    /// that is not connected).
+    fn lay_out_for_geometry(&self, node: NodeId) -> Option<()> {
+        let viewport = self.viewport.get();
+        let mut page = self.page.borrow_mut();
+        if !page.is_connected(node) {
+            return None;
+        }
+        if page.needs_layout() {
+            page.layout(viewport).ok()?;
+            self.relaid.set(true);
+        }
+        Some(())
+    }
 }
 
 impl WebHost for PageHost {
@@ -388,6 +407,42 @@ impl WebHost for PageHost {
 
     fn hit_test(&self, col: u32, row: u32) -> Option<NodeId> {
         self.page.borrow().hit_test(CellPoint::new(col, row))
+    }
+
+    fn scroll_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
+        self.lay_out_for_geometry(node)?;
+        self.page.borrow().scroll_metrics_px(node)
+    }
+
+    fn client_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
+        self.lay_out_for_geometry(node)?;
+        self.page.borrow().client_metrics_px(node)
+    }
+
+    fn set_scroll(&self, node: NodeId, left: f64, top: f64) {
+        if self.lay_out_for_geometry(node).is_none() {
+            return;
+        }
+        let mut page = self.page.borrow_mut();
+        let current = page.scroll_port(node).map(|port| port.offset);
+        if let Some((x, y)) = current {
+            let left = if left.is_nan() { x } else { left };
+            let top = if top.is_nan() { y } else { top };
+            page.set_scroll_offset(node, left, top);
+        }
+    }
+
+    fn scroll_into_view(&self, node: NodeId, block: &str, inline: &str) {
+        if self.lay_out_for_geometry(node).is_none() {
+            return;
+        }
+        let align = |value: &str, default| ScrollAlign::parse(value).unwrap_or(default);
+        self.page.borrow_mut().scroll_into_view(
+            node,
+            align(block, ScrollAlign::Start),
+            align(inline, ScrollAlign::Nearest),
+        );
+        self.requests.borrow_mut().push(ScriptRequest::Reveal(node));
     }
 
     fn computed_property(&self, node: NodeId, property: &str) -> Option<String> {

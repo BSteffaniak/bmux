@@ -168,6 +168,65 @@ engine crates, with no third-party engine code (`src/native/`):
   `bmux_dom`'s element state (`Page::focus_changed` / `hover_changed`), so
   `:focus`, `:focus-within` and `:hover` restyle.
 
+### Scrolling
+
+The host scrolls the document; the document scrolls its scroll containers
+(CSS Overflow 3, CSSOM View).
+
+* **Root scroller.** The viewport is the root scroller, and the host owns it:
+  it scrolls its view over `LayoutSnapshot::rows` / `cols`. The root element's
+  `overflow`, or the body's when the root's is `visible`, propagates to the
+  viewport (that element then neither clips nor scrolls), so the common
+  `html, body { height: 100% } body { overflow: auto }` app shell is one
+  viewport tall rather than an empty scroller. A propagated `hidden` / `clip`
+  keeps the document to the viewport along that axis.
+* **Document extent.** `rows` and `cols` (and the bands) cover only the root
+  scroller's scrollable overflow: content clipped by an `overflow: hidden |
+  clip | auto | scroll` element does not extend the document. Boxes, rules,
+  text runs and islands carry their clip, link hit rectangles take only their
+  shown cells, and hit tests respect clips.
+* **Scroll containers.** Every other element with `overflow` other than
+  `visible` / `clip` is a scroll container whose offset the document keeps
+  (in CSS px, clamped to its scrollable overflow; the painted layout shows it
+  in whole cells). `LayoutSnapshot::scroll_containers` lists them outermost
+  first with their scrollport, clip, offset and extent in cells and which
+  axes the user may scroll (`auto` / `scroll`; `hidden` scrolls only from
+  scripts), so hosts can draw scrollbars and route wheel turns. Scrolling
+  flattens the latest layout again without laying anything out, then
+  repaints.
+* **Wheel.** `InputEvent::Wheel` fires `wheel` at the element under the
+  pointer; unless a listener cancels it, the nearest scroll container around
+  that element that can move that way scrolls (per axis, chaining outwards at
+  the edges). What none takes comes back as
+  `DispatchOutcome::unconsumed_scroll`, and the host scrolls the document by
+  it; a cancelled wheel scrolls nothing.
+* **Keyboard scrolling.** `InputEvent::Scroll { point, delta_cols,
+  delta_rows, granularity }` (`Line`, `Page` = the scrollport less two rows,
+  `Document` = to the start or end) scrolls the containers under `point`, or
+  without a point the focused element's, then the *main scroller*: when the
+  document itself does not overflow the viewport, the largest visible scroll
+  container that can move that way. The rest is `unconsumed_scroll`, in the
+  same granularity, for the host's view.
+* **Revealing elements.** Moving focus (`InputEvent::Focus`, `focus()`),
+  fragment links, `Document::scroll_to_anchor` and `scrollIntoView` scroll
+  each container around the element (innermost first, CSSOM View
+  alignment), and report the element's box after that as
+  `DispatchOutcome::reveal` (or the return value, or `Document::take_reveal`
+  outside dispatch) for the host to show: the root scroller's part.
+* **Scripts.** `scrollTop` / `scrollLeft` (get and set), `scrollTo`,
+  `scrollBy`, `scroll`, `scrollIntoView`, `scrollWidth` / `scrollHeight`,
+  `clientWidth` / `clientHeight` and `getBoundingClientRect` follow the
+  container offsets; `scroll` events fire at containers that moved (not
+  bubbling) after each dispatch, tick or evaluation. The root element's
+  client size is the viewport; the document's own scroll position (the
+  host's) reads 0, and `window.scrollTo` does nothing.
+
+Host contract: lay the document out again whenever a dispatch, tick or
+`scroll_to_anchor` reports dirty (scrolling reports `Dirty::PAINT`); scroll
+the view by `unconsumed_scroll`; show `reveal`. `bmux_html_view`'s
+`HtmlViewState::scroll_request` applies an unconsumed request to a view.
+`tests/native_scroll.rs` replicates the bmux.dev docs shell.
+
 ### Suites
 
 Every suite runs on the simulator and native: facade conformance, scripts, the
@@ -175,7 +234,8 @@ web platform essentials, fetch, libraries (Chart.js, D3, Mermaid) and the
 framework gates (React 18, Preact and Vue TodoMVC, the router app), plus the
 layout policy, islands, `file:` pages and streaming tests and native-only
 tests (`native_dom.rs`, `native_cssom.rs`, `native_input.rs`,
-`native_paint.rs`, `native_events.rs`, `native_shadow.rs`). All pass.
+`native_paint.rs`, `native_events.rs`, `native_shadow.rs`,
+`native_scroll.rs`). All pass.
 
 Script-visible geometry intentionally differs between backends: the library
 and script suites take each backend's geometry (the native backend reports the
@@ -221,6 +281,10 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
 * Video and frames are placeholders.
+* Scroll containers scroll instantly (no smooth scrolling, `scroll-snap`,
+  `scroll-padding` / `scroll-margin` or `scrollend`), and `overscroll-behavior`
+  does not stop scroll chaining. Scripts cannot read or set the host's
+  document scroll position.
 * CSP: on the simulator, inline `<style>` and `style=""` are not checked
   (native checks them); style attribute violations are not reported to the
   host (they are enforced). `<base href>` is read when parsing pauses, after

@@ -296,10 +296,20 @@ fn media_queries_see_the_viewport_on_the_first_layout() {
         .load(source, None, PagePolicy::default())
         .unwrap();
     let first = document.layout(Viewport::new(120, 24));
-    assert!(first.runs.iter().any(|run| run.text.contains("wide screens")));
+    assert!(
+        first
+            .runs
+            .iter()
+            .any(|run| run.text.contains("wide screens"))
+    );
     let second = document.layout(Viewport::new(120, 24));
     assert_eq!(first.runs, second.runs);
     // And a narrow viewport hides it.
     let narrow = document.layout(Viewport::new(60, 24));
-    assert!(!narrow.runs.iter().any(|run| run.text.contains("wide screens")));
+    assert!(
+        !narrow
+            .runs
+            .iter()
+            .any(|run| run.text.contains("wide screens"))
+    );
 }
