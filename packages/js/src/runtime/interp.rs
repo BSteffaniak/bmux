@@ -346,14 +346,15 @@ impl Runtime {
                     }
                     slow!();
                 }
-                Instr::GetProp {
-                    dst,
-                    obj,
-                    name: _,
-                    ic,
-                } => {
+                Instr::GetProp { dst, obj, name, ic } => {
                     if let Some(g) = r!(obj).as_object() {
                         let o = self.heap.obj(g);
+                        if name == names::LENGTH.0
+                            && let ObjectKind::Array { length, .. } = o.kind
+                        {
+                            r!(dst) = Val::number(f64::from(length));
+                            continue;
+                        }
                         let e = code.ics[ic as usize].get();
                         if o.shape().map(|s| s + 1) == Some(e.shape) {
                             let holder = match e.kind {
@@ -372,6 +373,13 @@ impl Runtime {
                                 continue;
                             }
                         }
+                    } else if name == names::LENGTH.0
+                        && let Some(s) = r!(obj).as_str()
+                    {
+                        #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
+                        let n = s.len() as f64;
+                        r!(dst) = Val::number(n);
+                        continue;
                     }
                     slow!();
                 }
