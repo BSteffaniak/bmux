@@ -106,9 +106,20 @@ pub trait InvalidationHints {
         let _ = children;
         None
     }
+
+    /// Whether [`Self::children_changed_reach`] and
+    /// [`Self::hint_for_children_changed_among`] read the children's names (`false` lets
+    /// a child list change of a wide parent skip listing them). The default, `true`.
+    fn children_changed_reads_names(&self) -> bool {
+        true
+    }
 }
 
 impl InvalidationHints for Stylist {
+    fn children_changed_reads_names(&self) -> bool {
+        Self::children_changed_reads_names(self)
+    }
+
     fn children_changed_reach(
         &self,
         children: &[&str],
@@ -505,6 +516,7 @@ impl Dom {
     /// descendants.
     pub(crate) fn mark_layout_dirty(&mut self, node: NodeId) {
         self.node_mut(node).flags.set(NodeFlags::LAYOUT_DIRTY, true);
+        note_marked(&mut self.layout_marked, node);
         let mut current = self.shadow_including_parent(node);
         while let Some(n) = current {
             let flags = &mut self.node_mut(n).flags;
@@ -535,6 +547,7 @@ impl Dom {
     /// Mark `node` (and with `subtree` its descendants) for restyling. Layout learns of
     /// style changes from the restyle itself, so this leaves the layout bits alone.
     pub(crate) fn mark_style_dirty(&mut self, node: NodeId, subtree: bool) {
+        note_marked(&mut self.style_marked, node);
         let flags = &mut self.node_mut(node).flags;
         flags.set(NodeFlags::STYLE_DIRTY, true);
         if subtree {
@@ -628,32 +641,115 @@ impl Dom {
 
     /// Clear the style dirty bits of `root`'s shadow-including subtree (after a restyle).
     pub fn clear_style_dirty(&mut self, root: NodeId) {
+        let mask = NodeFlags::STYLE_DIRTY.0
+            | NodeFlags::SUBTREE_STYLE_DIRTY.0
+            | NodeFlags::DESCENDANT_STYLE_DIRTY.0
+            | NodeFlags::LATER_SIBLINGS_DIRTY.0;
+        if root == self.document()
+            && let Some(marked) = self.style_marked.replace(Vec::new())
+        {
+            self.clear_marked(&marked, mask);
+            return;
+        }
         self.clear_flags(
             root,
-            NodeFlags::STYLE_DIRTY.0
-                | NodeFlags::SUBTREE_STYLE_DIRTY.0
-                | NodeFlags::DESCENDANT_STYLE_DIRTY.0
-                | NodeFlags::LATER_SIBLINGS_DIRTY.0,
+            mask,
             NodeFlags::SUBTREE_STYLE_DIRTY.0 | NodeFlags::DESCENDANT_STYLE_DIRTY.0,
         );
+        if root == self.document() {
+            self.style_marked = Some(Vec::new());
+        }
     }
 
     /// Clear the layout dirty bits of `root`'s shadow-including subtree (after a layout).
     pub fn clear_layout_dirty(&mut self, root: NodeId) {
-        self.clear_flags(
-            root,
-            NodeFlags::LAYOUT_DIRTY.0
-                | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0
-                | NodeFlags::ATTRIBUTES_DIRTY.0
-                | NodeFlags::CHILDREN_DIRTY.0,
-            NodeFlags::DESCENDANT_LAYOUT_DIRTY.0,
-        );
+        let mask = NodeFlags::LAYOUT_DIRTY.0
+            | NodeFlags::DESCENDANT_LAYOUT_DIRTY.0
+            | NodeFlags::ATTRIBUTES_DIRTY.0
+            | NodeFlags::CHILDREN_DIRTY.0;
+        if root == self.document()
+            && let Some(marked) = self.layout_marked.replace(Vec::new())
+        {
+            self.clear_marked(&marked, mask);
+            return;
+        }
+        self.clear_flags(root, mask, NodeFlags::DESCENDANT_LAYOUT_DIRTY.0);
+        if root == self.document() {
+            self.layout_marked = Some(Vec::new());
+        }
     }
 
-    /// The nodes of `root`'s shadow-including subtree marked as needing layout, in tree
-    /// order, found by following the descendant bits (only dirty paths are visited).
+    /// Clear `mask` on the marked nodes and their shadow-including ancestors: every node
+    /// carrying a bit of `mask` is one of them or an ancestor of one (marking sets the
+    /// descendant bits up the ancestors, and parents of removed nodes are marked too).
+    /// An ancestor already clear was cleared with its own ancestors by an earlier walk.
+    fn clear_marked(&mut self, marked: &[NodeId], mask: u16) {
+        for &node in marked {
+            let mut at = Some(node);
+            while let Some(current) = at {
+                let Some(n) = self.get(current) else {
+                    break;
+                };
+                if n.flags.0 & mask == 0 && current != node {
+                    break;
+                }
+                self.node_mut(current).flags.0 &= !mask;
+                at = self.shadow_including_parent(current);
+            }
+        }
+    }
+
+    /// The element children of `parent` whose subtrees hold a node marked for restyling
+    /// (a restyle that does not force `parent`'s children visits only these), or `None`
+    /// when that is not known without visiting every child: many marks, or a flat tree
+    /// that differs from the node tree (shadow trees, slots).
+    #[must_use]
+    pub fn style_dirty_children(&self, parent: NodeId) -> Option<Vec<NodeId>> {
+        if self.flat_tree_used {
+            return None;
+        }
+        let marked = self.style_marked.as_ref()?;
+        if marked.len() > DIRTY_CHILDREN_MARKS {
+            return None;
+        }
+        let mut out: Vec<NodeId> = Vec::new();
+        for &node in marked {
+            let mut at = node;
+            while let Some(up) = self.get(at).and_then(|n| n.parent) {
+                if up == parent {
+                    if self.node(at).is_element() && !out.contains(&at) {
+                        out.push(at);
+                    }
+                    break;
+                }
+                at = up;
+            }
+        }
+        Some(out)
+    }
+
+    /// The nodes of `root`'s shadow-including subtree marked as needing layout, found from
+    /// the marks since the last clear for the document (in mark order), else by following
+    /// the descendant bits (only dirty paths are visited, in tree order).
     #[must_use]
     pub fn layout_dirty_nodes(&self, root: NodeId) -> Vec<NodeId> {
+        if root == self.document()
+            && let Some(marked) = &self.layout_marked
+        {
+            // The marked nodes still dirty and in the document (in mark order).
+            let mut seen = std::collections::BTreeSet::new();
+            return marked
+                .iter()
+                .copied()
+                .filter(|&node| {
+                    self.get(node).is_some_and(|n| {
+                        n.flags.contains(NodeFlags::LAYOUT_DIRTY)
+                            && n.flags.contains(NodeFlags::CONNECTED)
+                            && n.owner == root
+                    }) && seen.insert(node)
+                })
+                .collect();
+        }
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -711,18 +807,14 @@ impl Dom {
                         self.node_mut(node)
                             .flags
                             .set(NodeFlags::CHILDREN_CHANGED_PENDING, false);
-                        let names: Vec<std::borrow::Cow<'_, str>> = self
-                            .children(node)
-                            .filter_map(|child| self.local_name(child))
-                            .map(|name| {
-                                if name.bytes().any(|b| b.is_ascii_uppercase()) {
-                                    std::borrow::Cow::Owned(name.to_ascii_lowercase())
-                                } else {
-                                    std::borrow::Cow::Borrowed(name)
-                                }
-                            })
-                            .collect();
-                        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+                        if hints.children_changed_reads_names() {
+                            self.list_child_names(node);
+                        }
+                        let names: Vec<&str> = self
+                            .child_names
+                            .get(&node)
+                            .map(|names| names.keys().map(AsRef::as_ref).collect())
+                            .unwrap_or_default();
                         let precise = hints.children_changed_reach(&names).and_then(
                             |(parent, reach, sibling)| {
                                 let list = child_lists.get(&node).map_or(&[][..], Vec::as_slice);
@@ -768,6 +860,21 @@ impl Dom {
             result.push((node.to_bits(), hint));
         }
         result
+    }
+
+    /// Keep `parent`'s children's names (see `Dom::child_names`), listing them the first
+    /// time.
+    fn list_child_names(&mut self, parent: NodeId) {
+        if self.child_names.contains_key(&parent) {
+            return;
+        }
+        let mut names: BTreeMap<Box<str>, u32> = BTreeMap::new();
+        for child in self.children(parent) {
+            if let Some(name) = self.local_name(child) {
+                *names.entry(name.to_ascii_lowercase().into()).or_default() += 1;
+            }
+        }
+        self.child_names.insert(parent, names);
     }
 
     /// Where each parent's child list changed among `pending` invalidations: inserted
@@ -967,6 +1074,23 @@ impl Dom {
     pub fn flush_invalidations_into(&mut self, stylist: &Stylist, map: &mut StyleMap) {
         for (id, hint) in self.flush_invalidations(stylist) {
             map.invalidate(id, hint);
+        }
+    }
+}
+
+/// Marks a dirty-bit list keeps before giving up (see `Dom::style_marked`).
+const MARKED_LIMIT: usize = 4096;
+
+/// Marks above which [`Dom::style_dirty_children`] does not answer.
+const DIRTY_CHILDREN_MARKS: usize = 64;
+
+/// Note a node marked dirty in a list of marks.
+pub(crate) fn note_marked(list: &mut Option<Vec<NodeId>>, node: NodeId) {
+    if let Some(marked) = list {
+        if marked.len() >= MARKED_LIMIT {
+            *list = None;
+        } else {
+            marked.push(node);
         }
     }
 }

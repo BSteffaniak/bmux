@@ -76,6 +76,23 @@ pub struct Dom {
     /// Connected nodes removed since [`Dom::take_removed`], reported by style flushes;
     /// `None` once more than a bounded number piled up untaken.
     pub(crate) removed: Option<Vec<(NodeId, NodeId)>>,
+    /// Nodes marked for restyling since the last clear (and parents of removed nodes,
+    /// whose dirty paths go): clearing and finding dirty children start from these instead
+    /// of walking the dirty paths down. `None` once too many piled up.
+    pub(crate) style_marked: Option<Vec<NodeId>>,
+    /// The same for layout dirty bits.
+    pub(crate) layout_marked: Option<Vec<NodeId>>,
+    /// A shadow root was attached or a slot element created: the flat tree differs from
+    /// the node tree somewhere.
+    pub(crate) flat_tree_used: bool,
+    /// Nodes linked into or unlinked from connected parents since
+    /// [`Dom::take_child_list_changes`]: (node, parent, inserted). `None` once too many
+    /// piled up untaken.
+    pub(crate) child_lists: Option<Vec<(NodeId, NodeId, bool)>>,
+    /// The ASCII-lowercase local names of the element children of wide parents, with
+    /// counts, kept up to date once listed (child list invalidations read them instead of
+    /// visiting every child).
+    pub(crate) child_names: BTreeMap<NodeId, BTreeMap<Box<str>, u32>>,
     /// See [`Dom::sheet_version`].
     pub(crate) sheet_version: u64,
     /// See [`Dom::order_version`].
@@ -114,6 +131,9 @@ impl Default for Dom {
     }
 }
 
+/// Child list changes kept for `Dom::take_child_list_changes`.
+const CHILD_LIST_LIMIT: usize = 4096;
+
 impl Dom {
     /// An arena holding one empty HTML document with a browsing context.
     #[must_use]
@@ -145,6 +165,11 @@ impl Dom {
             id_index: BTreeMap::new(),
             invalidations: Vec::new(),
             removed: Some(Vec::new()),
+            style_marked: Some(Vec::new()),
+            layout_marked: Some(Vec::new()),
+            flat_tree_used: false,
+            child_lists: Some(Vec::new()),
+            child_names: BTreeMap::new(),
             sheet_version: 0,
             order_version: 0,
             activations: Vec::new(),
@@ -209,6 +234,54 @@ impl Dom {
     #[must_use]
     pub const fn order_version(&self) -> u64 {
         self.order_version
+    }
+
+    /// Whether the flat tree may differ from the node tree anywhere (a shadow root was
+    /// attached or a slot element created).
+    #[must_use]
+    pub const fn flat_tree_used(&self) -> bool {
+        self.flat_tree_used
+    }
+
+    /// The nodes linked into or unlinked from connected parents since the last call, as
+    /// (node, parent, inserted) in order, or `None` when more piled up than are kept.
+    pub const fn take_child_list_changes(&mut self) -> Option<Vec<(NodeId, NodeId, bool)>> {
+        self.child_lists.replace(Vec::new())
+    }
+
+    /// Count `node`'s name among `parent`'s children's, when they are kept.
+    pub(crate) fn note_child_name(&mut self, node: NodeId, parent: NodeId, inserted: bool) {
+        if !self.child_names.contains_key(&parent) {
+            return;
+        }
+        let Some(name) = self.local_name(node).map(str::to_ascii_lowercase) else {
+            return;
+        };
+        let Some(names) = self.child_names.get_mut(&parent) else {
+            return;
+        };
+        if inserted {
+            *names.entry(name.into()).or_default() += 1;
+        } else if let Some(count) = names.get_mut(name.as_str()) {
+            *count -= 1;
+            if *count == 0 {
+                names.remove(name.as_str());
+            }
+        }
+    }
+
+    /// Note a child list change for [`Dom::take_child_list_changes`].
+    pub(crate) fn note_child_list(&mut self, node: NodeId, parent: NodeId, inserted: bool) {
+        if !self.node(parent).flags.contains(NodeFlags::CONNECTED) {
+            return;
+        }
+        if let Some(list) = &mut self.child_lists {
+            if list.len() >= CHILD_LIST_LIMIT {
+                self.child_lists = None;
+            } else {
+                list.push((node, parent, inserted));
+            }
+        }
     }
 
     pub(crate) const fn bump_structure(&mut self) {
@@ -537,6 +610,9 @@ impl Dom {
     ) -> NodeId {
         let local = self.atoms.resolve(name.local);
         let html = name.ns == Ns::Html;
+        if html && local == "slot" {
+            self.flat_tree_used = true;
+        }
         let defined = !(html && names::is_valid_custom_element_name(local));
         let form = (html && matches!(local, "input" | "textarea" | "select" | "option"))
             .then(|| Box::new(FormState::default()));

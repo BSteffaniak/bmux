@@ -56,6 +56,16 @@ pub trait StyledElement: Element {
         }
     }
 
+    /// The children of [`Self::style_children`] that may need restyling (their subtrees
+    /// hold an element whose [`Self::subtree_needs_restyle`] is set), in any order, for a
+    /// restyle that does not force this element's children; `false` when not known (the
+    /// restyle then visits every child). Hosts that track their dirty elements answer
+    /// this without visiting every child of a wide parent.
+    fn dirty_style_children(&self, out: &mut Vec<Self>) -> bool {
+        let _ = out;
+        false
+    }
+
     /// The opaque id of the shadow root the element is in (`None` in a document tree); its
     /// author rules come from that shadow root's stylesheets
     /// ([`Stylist::set_scoped_stylesheets`]).
@@ -356,6 +366,12 @@ impl InvalidationMap {
             SiblingReach::default()
         };
         Some((parent, reach, sibling))
+    }
+
+    /// Whether a child list change can need the names of the parent's children: some
+    /// structural selector's compound with a type name lies above its subject.
+    fn needs_child_names(&self) -> bool {
+        !self.deep_structural.is_empty() && !self.deep_structural_any
     }
 
     /// The hint for a child list change of a parent whose element children have these
@@ -1160,6 +1176,13 @@ impl Stylist {
         self.data.invalidation.children_changed_reach(children)
     }
 
+    /// Whether [`Self::children_changed_reach`] reads the children's names (when not, any
+    /// names, none included, give the same answer).
+    #[must_use]
+    pub fn children_changed_reads_names(&self) -> bool {
+        self.data.invalidation.needs_child_names()
+    }
+
     fn matched_entries<E: StyledElement>(
         &self,
         element: &E,
@@ -1633,7 +1656,14 @@ impl Stylist {
             stack.push(Frame::Exit(element.clone()));
             push_hashes(&mut bloom, &element, true);
             let mut children = Vec::new();
-            element.style_children(&mut children);
+            // Children nothing forces: only those that may need it.
+            let dirty_only = !children_forced
+                && !hint.intersects(RestyleHint::CHILDREN)
+                && element.dirty_style_children(&mut children);
+            if !dirty_only {
+                children.clear();
+                element.style_children(&mut children);
+            }
             for child in children.into_iter().rev() {
                 if hint.intersects(RestyleHint::CHILDREN) {
                     let entry = map.pending.entry(child.opaque_id()).or_default();

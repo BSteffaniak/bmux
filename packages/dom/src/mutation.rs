@@ -578,6 +578,8 @@ impl Dom {
             // Adoption may have removed `n` from a parent that is `child`'s parent, which
             // keeps `child` valid; link it now.
             self.link(parent, child, n);
+            self.note_child_list(n, parent, true);
+            self.note_child_name(n, parent, true);
             self.bump_version();
             // The standard assigns slots here for named shadow roots; manual roots are
             // treated alike (`find a slot` looks the node up in manually assigned nodes), as
@@ -650,6 +652,7 @@ impl Dom {
             // Already covered by the parent's pending subtree restyle.
             self.node_mut(node).flags.0 |=
                 NodeFlags::STYLE_DIRTY.0 | NodeFlags::SUBTREE_STYLE_DIRTY.0;
+            crate::style::note_marked(&mut self.style_marked, node);
         } else {
             self.mark_style_dirty(node, true);
             self.invalidations.push(Invalidation::Inserted(node));
@@ -683,6 +686,13 @@ impl Dom {
         let old_root = self.root(parent);
         let was_connected = self.node(node).flags.contains(NodeFlags::CONNECTED);
         self.unlink(node);
+        if was_connected {
+            self.note_child_list(node, parent, false);
+        }
+        self.note_child_name(node, parent, false);
+        // The dirty paths through the removed node end at its parent now.
+        crate::style::note_marked(&mut self.style_marked, parent);
+        crate::style::note_marked(&mut self.layout_marked, parent);
         self.bump_version();
         if let Some(slot) = self.assigned_slot_of(node) {
             self.assign_slottables(slot);

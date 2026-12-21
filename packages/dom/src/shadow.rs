@@ -99,6 +99,7 @@ impl Dom {
         {
             return Err(DomError::NotSupported);
         }
+        self.flat_tree_used = true;
         let document = self.node(host).owner;
         let shadow = self.alloc(
             Some(document),

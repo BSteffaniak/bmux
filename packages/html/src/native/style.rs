@@ -1752,6 +1752,21 @@ impl StyledElement for Hinted<'_> {
         }
     }
 
+    fn dirty_style_children(&self, out: &mut Vec<Self>) -> bool {
+        if self.featureless {
+            return false;
+        }
+        let Some(children) = self.dom.style_dirty_children(self.id) else {
+            return false;
+        };
+        out.extend(
+            children
+                .into_iter()
+                .filter_map(|child| self.element(Some(child))),
+        );
+        true
+    }
+
     fn shadow_scope(&self) -> Option<u64> {
         self.containing_shadow_root().map(Id::to_bits)
     }
