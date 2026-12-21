@@ -13,9 +13,10 @@ default until the switch gate below passes.
 | Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. |
 | Parser | `parser`, `ast` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. |
 | Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
-| VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue, inline caches keyed on hidden-class shapes. |
-| Heap | `heap`, `object`, `shape` | Precise mark-sweep arena of 88-byte cells in fixed-size chunks with explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
-| Strings | `string` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). |
+| VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls and plain returns; everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
+| Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects and symbols in the negative quiet-NaN space, strings and `BigInt`s as `Rc` pointers owning one count (the only `unsafe` in the crate, confined to `value.rs` and `string.rs` with the invariant documented). Holes and TDZ bindings are the empty tag. |
+| Heap | `heap`, `object`, `shape` | Precise mark-sweep arena of 88-byte cells in fixed-size chunks with explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points so native code may hold handles; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
+| Strings | `string`, `atoms` | Immutable UTF-16: up to 11 code units inline in the reference-counted cell, flat strings in one buffer, lazy rope concatenation (flattened on first read; iterative flatten and drop). Interned names are found through a hash map (an in-crate FNV hasher; a `BTreeMap` cost a string comparison per level on every computed key). |
 | Builtins | `builtins` | Object, Function, Array, String, Number, Boolean, Symbol, BigInt (owned arbitrary precision), Error types, Math, JSON, Map / Set / WeakMap / WeakSet, Promise (all combinators), iterators, generators, Reflect, Proxy, Date (injectable clock and time zone offset), RegExp, `eval`, URI functions, `ArrayBuffer` (resizable, `transfer`), `SharedArrayBuffer` (growable, single-threaded), the eleven typed arrays as integer-indexed exotic objects, `DataView`, `Atomics`, `WeakRef` and `FinalizationRegistry` (weakly traced; cleanup callbacks run as jobs after a collection). |
 | RegExp | `regexp` | Owned backtracking matcher following the spec's continuation semantics: flags `dgimsuyv`, named groups, lookbehind, back references, Unicode property escapes (general categories, scripts, script extensions, binary properties), `v`-mode set operations and `\q{}` strings, Annex B syntax in non-Unicode mode. |
 | Modules | `runtime::module` | Host loader callback, linking with cycles, live bindings, namespace objects, `import.meta`, dynamic `import()`, top-level await (the host job queue is drained while a module body is pending). |
@@ -212,15 +213,14 @@ compiled. `bmux_web_api`'s `BmuxJsEngine` keeps a process-wide LRU (sources of 1
 
 Measured on the development machine (32 cores shared with other jobs, so absolute times vary by
 tens of percent between runs; compare the ratios within one table). Every number below comes
-from one session on the same tree (rebased on `master` of 2026-12-20).
+from one session on the same tree (rebased on `master` of 2026-12-21).
 
 **test262** on the same vendored bundle and harness rules (`cargo test --release -p
 bmux_web_api --features quickjs --test test262_quickjs -- --all` for QuickJS):
 
 ```text
 QuickJS (rquickjs 0.15)        27 250 / 27 436   99.3%
-bmux_js before the heap work   27 164 / 27 436   99.0%
-bmux_js now                    27 279 / 27 436   99.4%  (also under BMUX_JS_GC_STRESS=16384)
+bmux_js                        27 279 / 27 436   99.4%  (also under BMUX_JS_GC_STRESS=16384)
 ```
 
 **Page gates** (`cargo test --release -p bmux_html --features native,quickjs|native,bmux_js
@@ -230,19 +230,23 @@ set over the whole process):
 
 | workload | QuickJS cold / warm ms | bmux_js cold / warm ms | turn ratio (cold / warm) | QuickJS peak KiB | bmux_js peak KiB | heap ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| react-todomvc | 43.7 / 18.6 | 90.0 / 33.5 | 2.06x / 1.80x | 15796 | 23736 | 1.50x |
-| preact-todomvc | 29.3 / 12.0 | 59.1 / 24.1 | 2.02x / 2.01x | 12608 | 18044 | 1.43x |
-| vue-todomvc | 42.5 / 15.2 | 98.7 / 26.0 | 2.32x / 1.71x | 17320 | 25060 | 1.45x |
-| router | 34.8 / 10.9 | 79.5 / 20.7 | 2.28x / 1.90x | 15512 | 22572 | 1.46x |
-| chart.js | 151.3 / 90.9 | 321.1 / 203.2 | 2.12x / 2.24x | 27300 | 35988 | 1.32x |
-| d3 | 81.9 / 9.1 | 127.9 / 12.6 | 1.56x / 1.38x | 28256 | 30432 | 1.08x |
-| mermaid | 666.5 / 91.0 | 1085.0 / 180.7 | 1.63x / 1.99x | 127672 | 150948 | 1.18x |
+| react-todomvc | 42.5 / 19.1 | 94.9 / 32.9 | 2.23x / 1.72x | 15984 | 22876 | 1.43x |
+| preact-todomvc | 27.6 / 12.7 | 54.6 / 21.2 | 1.98x / 1.67x | 12720 | 18200 | 1.43x |
+| vue-todomvc | 43.5 / 14.5 | 91.2 / 23.4 | 2.10x / 1.61x | 17588 | 23860 | 1.36x |
+| router | 32.5 / 10.3 | 81.1 / 19.1 | 2.50x / 1.85x | 15680 | 22148 | 1.41x |
+| chart.js | 155.2 / 90.2 | 297.7 / 171.4 | 1.92x / 1.90x | 27324 | 34600 | 1.27x |
+| d3 | 76.9 / 8.6 | 121.6 / 12.8 | 1.58x / 1.49x | 27828 | 30208 | 1.09x |
+| mermaid | 641.1 / 87.5 | 987.7 / 153.5 | 1.54x / 1.75x | 127656 | 139180 | 1.09x |
 
-The same tree before rebasing measured QuickJS at 74 / 22 ms and 23.9 MB for react (bmux_js
-127 / 39 ms, 26.1 MB): the newer page drivers spend much less outside the engine, which moves
-every ratio towards the engine-only cost. Heaptrack puts the whole process's peak heap for the
-four react runs at 8.9 MB on bmux_js against 5.5 MB on QuickJS; the rest of each resident set is
-code and allocator overhead.
+The previous round measured react at 2.06x / 1.80x and chart.js at 2.12x / 2.24x on a tree where
+QuickJS ran the same pages in about the same time; the interpreter work below roughly halved
+the JavaScript workloads but moved the pages much less, because page time is spread over many
+runtime support paths (generic property lookups, native calls, allocation, collection) rather
+than the dispatch loop. One cold react run executes about 800 million instructions on bmux_js
+against 350 million on QuickJS (the DOM and layout share included) and makes 650 000 allocator
+calls against 81 000. Heaptrack puts the peak heap of one cold react run at 6.9 MB on bmux_js
+against 5.5 MB on QuickJS; the rest of the resident gap grows over the warm runs (allocator
+retention), so the four-run peak gap (about 7 MB) is larger than the one-run gap (about 3 MB).
 
 **JavaScript workloads** (`cargo test --release -p bmux_web_api --features quickjs,bmux_js --test
 bench_engines -- --bench`; best of three runs, each workload in a fresh process; peak is the
@@ -250,55 +254,67 @@ growth of the peak resident set):
 
 | workload | QuickJS ms | bmux_js ms | ratio | QuickJS peak KiB | bmux_js peak KiB | heap ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| startup | 0.0 | 0.0 | 0.67x | 1380 | 2220 | 1.61x |
-| richards | 218.3 | 643.3 | 2.95x | 1628 | 2764 | 1.70x |
-| deltablue | 186.9 | 431.1 | 2.31x | 1688 | 3908 | 2.32x |
-| crypto | 448.2 | 1718.9 | 3.83x | 2084 | 5320 | 2.55x |
-| raytrace | 329.4 | 718.0 | 2.18x | 1652 | 3660 | 2.22x |
-| navier-stokes | 731.1 | 2765.6 | 3.78x | 2720 | 3932 | 1.45x |
-| splay | 828.2 | 2283.7 | 2.76x | 39072 | 110148 | 2.82x |
-| regexp | 104.8 | 373.1 | 3.56x | 2212 | 7524 | 3.40x |
-| json | 159.1 | 177.5 | 1.12x | 14320 | 21632 | 1.51x |
-| string-ops | 55.7 | 158.4 | 2.84x | 3288 | 11364 | 3.46x |
-| closures | 65.8 | 294.2 | 4.47x | 2696 | 5728 | 2.12x |
-| property-access | 97.3 | 293.3 | 3.01x | 5732 | 6544 | 1.14x |
-| arrays | 181.8 | 591.6 | 3.25x | 8376 | 9800 | 1.17x |
-| compile-react-dom | 10.0 | 27.9 | 2.80x | 3332 | 3840 | 1.15x |
-| compile-vue | 14.4 | 37.2 | 2.58x | 4004 | 5020 | 1.25x |
-| compile-mermaid | 580.6 | 865.6 | 1.49x | 66680 | 46056 | 0.69x |
-| geometric mean | | | 2.48x | | | 1.74x |
+| startup | 0.0 | 0.0 | 0.33x | 1308 | 2056 | 1.57x |
+| richards | 211.7 | 315.4 | 1.49x | 1684 | 2764 | 1.64x |
+| deltablue | 166.3 | 234.1 | 1.41x | 1744 | 3624 | 2.08x |
+| crypto | 404.8 | 822.2 | 2.03x | 2076 | 4284 | 2.06x |
+| raytrace | 333.0 | 514.0 | 1.54x | 1708 | 3484 | 2.04x |
+| navier-stokes | 731.9 | 1036.6 | 1.42x | 2840 | 2932 | 1.03x |
+| splay | 675.8 | 1785.9 | 2.64x | 40264 | 95856 | 2.38x |
+| regexp | 97.9 | 353.7 | 3.61x | 2524 | 7392 | 2.93x |
+| json | 143.2 | 168.1 | 1.17x | 14340 | 21432 | 1.49x |
+| string-ops | 53.4 | 152.6 | 2.86x | 3280 | 10396 | 3.17x |
+| closures | 60.9 | 189.0 | 3.11x | 2652 | 3956 | 1.49x |
+| property-access | 88.6 | 198.9 | 2.25x | 5340 | 7108 | 1.33x |
+| arrays | 169.0 | 401.7 | 2.38x | 8496 | 7208 | 0.85x |
+| compile-react-dom | 9.3 | 25.0 | 2.69x | 3388 | 3836 | 1.13x |
+| compile-vue | 13.6 | 36.7 | 2.71x | 4064 | 4504 | 1.11x |
+| compile-mermaid | 519.8 | 769.1 | 1.48x | 66720 | 46060 | 0.69x |
+| geometric mean | | | 1.84x | | | 1.55x |
 
-Before this round the workload heap geometric mean was 3.39x (deltablue 6.8x, crypto 7.3x,
-regexp 11.9x, compile-mermaid 3.2x). The compile workloads now only check their bundle (nested
-functions are compiled when called), as V8 does.
+The previous round's workload geometric means were 2.48x (time) and 1.74x (heap); richards went
+from 2.95x to 1.49x, navier-stokes from 3.78x to 1.42x, crypto from 3.83x to 2.03x.
 
 | criterion | status |
 | --- | --- |
-| test262 at or above QuickJS | **pass**: 27 279 against 27 250 |
+| test262 at or above QuickJS | **pass**: 27 279 against 27 250 (normal and GC stress) |
 | web-platform gate suite green | **pass**: `bmux_html` tests with `native,simulator,svg-raster,canvas,bmux_js` (and with `quickjs`) |
-| turn time within 1.5x of QuickJS | **fail**: 1.6 to 2.3x cold and 1.4 to 2.2x warm; only d3 warm is within |
-| heap at or below QuickJS | **fail**: 1.08 to 1.50x on the page gates, 1.74x geometric mean on the workloads |
+| turn time within 1.5x of QuickJS | **fail**: 1.54 to 2.50x cold, 1.49 to 1.90x warm; only d3 warm is within |
+| heap at or below QuickJS | **fail**: 1.09 to 1.43x on the page gates, 1.55x geometric mean on the workloads |
 
-What remains, in order of expected effect: interpreter speed (exec dominates every page
-profile: a compact value representation instead of the 16-byte enum with reference-counted
-strings, keeping `pc` and the register base in locals, call and element-access inline caches;
-chart.js additionally spends a sixth of its time in Proxy traps and a tenth in collection),
-a generational or incremental collector (the heap may still double between collections, so
-retained garbage dominates splay and the page peaks), Latin-1 string storage, and smaller
-objects (88 bytes today: element storage and private elements could move to a side table).
+QuickJS stays the default script engine.
+
+What remains, in order of expected effect:
+
+- Runtime support paths outside the loop: the generic `[[Get]]` (`get_with_receiver`,
+  `ordinary_get_own_property`), native calls (argument conversion and rooting), computed-key
+  interning and `to_property_key`, for-in, and property definition all show up at one to three
+  percent each in page profiles; they still work on the 16-byte `Value` and build descriptors.
+  Moving them to `Val` and to descriptor-free fast paths is the next step.
+- Allocation volume: eight times QuickJS's allocator calls (property and element vectors,
+  boxed closures, environment slot vectors, strings). Inline slots in the object cell, an
+  environment slot arena and pooled argument vectors would cut both time (malloc is about a
+  tenth of page profiles) and the resident set.
+- Collection: a generational or incremental collector (splay spends a quarter of its time in
+  malloc / free and a tenth in tracing; the heap may still double between collections).
+- Compiled code size: 16-byte instructions and 24-byte inline-cache entries per site make
+  compiled code the largest single heap consumer on the pages (about 1.9 MB for react).
+- Strings: Latin-1 storage, and strings as heap cells rather than `Rc` (regexp and string-ops are
+  the worst workloads at about 3x).
+- Compile speed: the compile workloads are about 2.7x QuickJS.
 
 ## Performance smoke benchmark
 
 `cargo test -p bmux_js --release --test perf_smoke -- --ignored --nocapture` (one run on the
-development machine, release build, wall time including compilation of the script):
+development machine, release build, wall time including compilation of the script): `BMUX_JS_RUN_FILE=path.js cargo test -p bmux_js --release --test perf_smoke -- --ignored --exact run_file --nocapture` runs one script file (for profiling; `BMUX_JS_RUN_REPEAT` repeats it).
 
 ```text
-fib(27)                      91.3 ms
-object property loop        215.9 ms
-string building              24.7 ms
-array push + reduce         120.7 ms
-closures + calls            125.1 ms
-regexp + json                12.5 ms
+fib(27)                      45.4 ms
+object property loop         78.9 ms
+string building              18.6 ms
+array push + reduce          56.0 ms
+closures + calls             57.9 ms
+regexp + json                10.2 ms
 ```
 
 Math functions (`sin`, `exp`, `pow`, ...) currently delegate to the Rust standard library
