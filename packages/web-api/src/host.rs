@@ -266,6 +266,32 @@ pub trait WebHost {
     fn node_rect(&self, node: NodeId) -> Option<[f64; 4]>;
     /// The element at a cell of the latest layout.
     fn hit_test(&self, col: u32, row: u32) -> Option<NodeId>;
+    /// An element's CSSOM scroll metrics in CSS pixels (`[scrollLeft, scrollTop,
+    /// scrollWidth, scrollHeight]`). The default reports none (scripts fall back to the
+    /// border box, unscrolled).
+    fn scroll_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
+        let _ = node;
+        None
+    }
+    /// An element's CSSOM client metrics in CSS pixels (`[clientLeft, clientTop,
+    /// clientWidth, clientHeight]`). The default reports none (scripts fall back to the
+    /// border box).
+    fn client_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
+        let _ = node;
+        None
+    }
+    /// Scroll a scroll container to `(left, top)` CSS pixels (`NaN` keeps an axis), clamped
+    /// to its scroll range (`scrollTop = …`, `scrollTo`, `scrollBy`). The default ignores
+    /// it.
+    fn set_scroll(&self, node: NodeId, left: f64, top: f64) {
+        let _ = (node, left, top);
+    }
+    /// Scroll an element into view (`scrollIntoView`): its scroll containers scroll so it
+    /// shows where `block` / `inline` (`start`, `center`, `end`, `nearest`) say, and the
+    /// host is asked to show the rest. The default ignores it.
+    fn scroll_into_view(&self, node: NodeId, block: &str, inline: &str) {
+        let _ = (node, block, inline);
+    }
     /// A computed CSS property value.
     fn computed_property(&self, node: NodeId, property: &str) -> Option<String>;
     /// The viewport the document was last laid out in.

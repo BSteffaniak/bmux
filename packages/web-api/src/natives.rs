@@ -669,6 +669,30 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("rect", |s, rt, a| JsResult::Ok(
         a.node(0)?.and_then(|n| s.host.node_rect(n)).map(Vec::from)
     ));
+    native!("scrollMetrics", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.scroll_metrics(n))
+            .map(Vec::from)
+    ));
+    native!("clientMetrics", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.client_metrics(n))
+            .map(Vec::from)
+    ));
+    native!("setScroll", |s, rt, a| {
+        let (left, top) = (a.number(1)?, a.number(2)?);
+        if let Some(n) = a.node(0)? {
+            s.host.set_scroll(n, left, top);
+        }
+        JsResult::Ok(())
+    });
+    native!("scrollIntoView", |s, rt, a| {
+        let (block, inline) = (a.string(1)?, a.string(2)?);
+        if let Some(n) = a.node(0)? {
+            s.host.scroll_into_view(n, &block, &inline);
+        }
+        JsResult::Ok(())
+    });
     native!("hitTest", |s, rt, a| {
         let (col, row) = (a.number(0)?, a.number(1)?);
         if !(col.is_finite() && row.is_finite() && col >= 0.0 && row >= 0.0) {

@@ -968,6 +968,27 @@
   // The border box of an element in CSS pixels. Elements inside SVG are
   // measured from SVG geometry (see SVGGraphicsElement); HTML inside
   // foreignObject is measured as shrink-to-fit text.
+  function isRootElement(el) {
+    return el[ID] !== undefined && H.kind(H.parent(el[ID])) === 9;
+  }
+  function finiteOr(v, fallback) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
+  // `scrollTo(x, y)` or `scrollTo({ left, top })`: absent members keep `missing`.
+  function scrollTarget(x, y, missingX, missingY) {
+    if (x !== null && typeof x === "object") {
+      return [x.left === undefined ? missingX : finiteOr(x.left, 0), x.top === undefined ? missingY : finiteOr(x.top, 0)];
+    }
+    return [x === undefined ? missingX : finiteOr(x, 0), y === undefined ? missingY : finiteOr(y, 0)];
+  }
+  function scrollMetric(el, index, rectKey) {
+    const m = H.scrollMetrics(el[ID]);
+    if (m) return m[index];
+    return rectKey ? clientRect(el)[rectKey] : 0;
+  }
+  function clientMetric(el, index, rectKey) {
+    const m = H.clientMetrics(el[ID]);
+    if (m) return m[index];
+    return rectKey ? clientRect(el)[rectKey] : 0;
+  }
   function clientRect(el) {
     if (el instanceof SVGElement && insideSvg(el)) return svgClientRect(el);
     if (!(el instanceof SVGElement) && insideSvg(el)) return foreignClientRect(el);
@@ -1169,20 +1190,38 @@
     insertAdjacentText(where, text) { this.insertAdjacentElement(where, G.document.createTextNode(text)); }
     getBoundingClientRect() { return clientRect(this); }
     getClientRects() { const r = clientRect(this); const l = r.width || r.height ? [r] : []; l.item = (i) => l[i] || null; return l; }
-    get clientWidth() { return clientRect(this).width; }
-    get clientHeight() { return clientRect(this).height; }
-    get clientTop() { return 0; }
-    get clientLeft() { return 0; }
-    get scrollWidth() { return clientRect(this).width; }
-    get scrollHeight() { return clientRect(this).height; }
-    get scrollTop() { return 0; }
-    set scrollTop(v) {}
-    get scrollLeft() { return 0; }
-    set scrollLeft(v) {}
-    scrollIntoView() {}
-    scrollTo() {}
-    scrollBy() {}
-    scroll() {}
+    // CSSOM View: the root element's client box is the viewport; the host scrolls the
+    // document (its scroll position reads 0), the page scrolls its scroll containers.
+    get clientWidth() { return isRootElement(this) ? G.innerWidth : clientMetric(this, 2, "width"); }
+    get clientHeight() { return isRootElement(this) ? G.innerHeight : clientMetric(this, 3, "height"); }
+    get clientTop() { return clientMetric(this, 1, null); }
+    get clientLeft() { return clientMetric(this, 0, null); }
+    get scrollWidth() { return scrollMetric(this, 2, "width"); }
+    get scrollHeight() { return scrollMetric(this, 3, "height"); }
+    get scrollTop() { return scrollMetric(this, 1, null); }
+    set scrollTop(v) { H.setScroll(this[ID], NaN, finiteOr(v, 0)); }
+    get scrollLeft() { return scrollMetric(this, 0, null); }
+    set scrollLeft(v) { H.setScroll(this[ID], finiteOr(v, 0), NaN); }
+    scrollIntoView(arg) {
+      let block = "start", inline = "nearest";
+      if (arg === false) block = "end";
+      else if (arg && typeof arg === "object") {
+        if (arg.block !== undefined) block = String(arg.block);
+        if (arg.inline !== undefined) inline = String(arg.inline);
+      }
+      H.scrollIntoView(this[ID], block, inline);
+    }
+    scrollTo(x, y) {
+      const [left, top] = scrollTarget(x, y, NaN, NaN);
+      H.setScroll(this[ID], left, top);
+    }
+    scroll(x, y) { this.scrollTo(x, y); }
+    scrollBy(x, y) {
+      const [dx, dy] = scrollTarget(x, y, 0, 0);
+      const left = this.scrollLeft + (Number.isNaN(dx) ? 0 : dx);
+      const top = this.scrollTop + (Number.isNaN(dy) ? 0 : dy);
+      H.setScroll(this[ID], left, top);
+    }
     focus() { focusElement(this); }
     blur() { if (activeId === this[ID]) focusElement(null); }
     get slot() { return this.getAttribute("slot") || ""; }
