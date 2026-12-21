@@ -56,8 +56,14 @@ enum Segment {
 }
 
 /// The shortest column height that fits the content into `n` columns (column balancing).
-fn balanced_height(points: &[f32], end: f32, n: usize) -> f32 {
-    let fits = |height: f32| fragmentation::plan(points, 0.0, end, |_| height).len() <= n;
+fn balanced_height(
+    items: &[(Point, std::sync::Arc<crate::fragment::Fragment>)],
+    info: &dyn fragmentation::BreakInfo,
+    points: &[fragmentation::BreakPoint],
+    end: f32,
+    n: usize,
+) -> f32 {
+    let fits = |height: f32| fragmentation::plan(items, info, points, end, height).len() <= n;
     #[allow(clippy::cast_precision_loss)]
     // Column counts are small.
     let mut lo = end / n as f32;
@@ -111,7 +117,8 @@ pub fn layout_multicol(
     let column_cb = FlowCb {
         x: 0.0,
         width: w,
-        height: None,
+        // Percentages of the block size resolve against the columns' (the container's height).
+        height: fill_height,
         mode: cb.mode,
     };
     let mut segments: Vec<Segment> = Vec::new();
@@ -170,13 +177,14 @@ pub fn layout_multicol(
                 let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
                 let items = std::mem::take(&mut part.children);
                 let end = total.max(fragmentation::content_end(&items));
-                let points = fragmentation::break_points(&items);
+                let points =
+                    fragmentation::break_points(&items, tree, fragmentation::Fragmentainer::Column);
                 let limit = match (style.reset.column_fill, fill_height) {
                     (ColumnFill::Auto, Some(h)) if single_segment => h,
                     _ if n <= 1 => f32::INFINITY,
-                    _ => balanced_height(&points, end, n),
+                    _ => balanced_height(&items, tree, &points, end, n),
                 };
-                let slices = fragmentation::plan(&points, 0.0, end, |_| limit);
+                let slices = fragmentation::plan(&items, tree, &points, end, limit);
                 let height = if items.is_empty() {
                     total
                 } else {
@@ -198,7 +206,7 @@ pub fn layout_multicol(
                 for (column, slice) in slices.iter().enumerate() {
                     let offset = Point::new(column_x(column), top);
                     out.children.extend(
-                        fragmentation::cut(&items, *slice)
+                        fragmentation::cut(&items, tree, slice)
                             .into_iter()
                             .map(|(origin, fragment)| (origin + offset, fragment)),
                     );

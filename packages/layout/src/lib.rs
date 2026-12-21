@@ -45,7 +45,7 @@ use bmux_css::properties::ComputedValues;
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::engine::{BoxCache, Engine, Input, Mode, Sizing, positioned};
 use crate::fragment::{Child, Fragment, FragmentKind};
-use crate::geom::{AvailableSpace, Point, Rect, Size, clamp_opt};
+use crate::geom::{AvailableSpace, Point, Rect, Sides, Size, clamp_opt};
 use crate::input::{LayoutSource, NodeKey, PseudoKind};
 use crate::style::StyleExt;
 use crate::text::TextMeasurer;
@@ -458,39 +458,130 @@ impl LayoutTree {
         tree.update(&document, &self.boxes, viewport, scroll, &restyled);
     }
 
-    /// Lays the document out for paged media (printing, page previews): on pages of `page`
-    /// size (CSS px, definite), the page being the initial containing block, the content is
-    /// fragmented across pages along its block axis (`fragmentation`: breaks between lines
-    /// and block-level boxes, boxes sliced across pages, monolithic content overflowing its
-    /// page). Returns one fragment per page, each the page's box (at the page size, physical)
-    /// with the document's piece on it.
+    /// Lays the document out for paged media on pages of one `page` size (CSS px) without
+    /// margins; see [`Self::paginate_with`]. Returns each page's fragment.
     pub fn paginate(&mut self, page: Size, measurer: &dyn TextMeasurer) -> Vec<Arc<Fragment>> {
+        self.paginate_with(measurer, &mut |_| PageSpec {
+            size: page,
+            margins: Sides::ZERO,
+        })
+        .into_iter()
+        .map(|page| page.fragment)
+        .collect()
+    }
+
+    /// Lays the document out for paged media (printing, page previews).
+    ///
+    /// `spec` gives each page's box and margins (from `@page` rules, say) for what is known
+    /// about it when it starts: its index, the named page of the content starting on it, its
+    /// side, and whether it is a blank page a forced `left` / `right` break inserted. The
+    /// first page's area (the box less its margins) is the initial containing block and sets
+    /// the inline size of every page; each page's area sets how much content it holds. The
+    /// content is fragmented along its block axis (`fragmentation`); each page comes back
+    /// as a fragment of its box (physical) holding the document's piece in its area.
+    pub fn paginate_with(
+        &mut self,
+        measurer: &dyn TextMeasurer,
+        spec: &mut dyn FnMut(&PageRequest<'_>) -> PageSpec,
+    ) -> Vec<Page> {
+        let mode = self.boxes.writing_mode();
+        let rtl = self
+            .boxes
+            .root()
+            .is_some_and(|root| self.boxes.get(root).style.is_rtl());
+        let left_page = |index: usize| (index % 2 == 1) != rtl;
+        let area = PageSpec::area;
+        let logical = |size: Size| {
+            if mode.is_vertical() {
+                Size::new(size.height, size.width)
+            } else {
+                size
+            }
+        };
+        // The first page: its area is the initial containing block.
+        let first = spec(&PageRequest {
+            index: 0,
+            name: None,
+            left: left_page(0),
+            blank: false,
+        });
+        let first_area = area(&first);
         let viewport = Size::new(
-            AvailableSpace::Definite(page.width),
-            AvailableSpace::Definite(page.height),
+            AvailableSpace::Definite(first_area.width),
+            AvailableSpace::Definite(first_area.height),
         );
         let document = self.layout_logical(viewport, measurer);
-        let mode = self.boxes.writing_mode();
-        let logical_page = if mode.is_vertical() {
-            Size::new(page.height, page.width)
-        } else {
-            page
-        };
         let items = vec![(Point::ZERO, document)];
-        let points = fragmentation::break_points(&items);
+        let info: &BoxTree = &self.boxes;
+        let points = fragmentation::break_points(&items, info, fragmentation::Fragmentainer::Page);
         let end = fragmentation::content_end(&items);
-        fragmentation::plan(&points, 0.0, end, |_| logical_page.height)
-            .into_iter()
-            .map(|slice| {
-                let mut sheet = Fragment::new(FragmentKind::Box, logical_page);
-                sheet.children = fragmentation::cut(&items, slice)
-                    .into_iter()
-                    .map(|(offset, fragment)| Child { offset, fragment })
-                    .collect();
-                sheet.compute_overflow();
-                Arc::new(writing::physical_fragment(&sheet, mode))
-            })
-            .collect()
+        let content = fragmentation::Content {
+            items: &items,
+            info,
+            points: &points,
+            end,
+        };
+        let name_at = |y: f32| {
+            points
+                .iter()
+                .find(|p| (p.y - y).abs() < 0.01)
+                .and_then(|p| p.page.clone())
+        };
+        let mut pages = Vec::new();
+        let mut from = 0.0;
+        let mut forced = None;
+        loop {
+            let name = name_at(from);
+            let index = pages.len();
+            // A forced break onto the other side leaves a blank page.
+            let wants_left = forced.and_then(|forced| forced_side(forced, rtl));
+            if wants_left.is_some_and(|left| left != left_page(index)) {
+                let request = PageRequest {
+                    index,
+                    name: name.as_deref(),
+                    left: left_page(index),
+                    blank: true,
+                };
+                let spec = spec(&request);
+                let sheet = Fragment::new(FragmentKind::Box, logical(area(&spec)));
+                pages.push(page_of(&request, spec, &sheet, mode));
+                continue;
+            }
+            let request = PageRequest {
+                index,
+                name: name.as_deref(),
+                left: left_page(index),
+                blank: false,
+            };
+            let spec = if index == 0 { first } else { spec(&request) };
+            let page_area = logical(area(&spec));
+            let lead = if index == 0 {
+                0.0
+            } else {
+                fragmentation::break_extra(&items, info, from).1
+            };
+            let next = fragmentation::next_break(
+                &content,
+                fragmentation::Window {
+                    from,
+                    lead,
+                    height: page_area.height,
+                    first: index == 0,
+                },
+            );
+            let to = next.as_ref().map_or(end, |p| p.y);
+            let slice = fragmentation::Slice {
+                start: from,
+                end: to.max(from),
+            };
+            let sheet = sheet_of(&items, info, &slice, page_area);
+            pages.push(page_of(&request, spec, &sheet, mode));
+            let Some(next) = next else {
+                return pages;
+            };
+            forced = next.forced;
+            from = to;
+        }
     }
 
     fn layout_document(
@@ -530,6 +621,108 @@ impl LayoutTree {
             };
             layout_document(&mut engine, logical_viewport)
         }
+    }
+}
+
+/// What is known about a page when it starts (see [`LayoutTree::paginate_with`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRequest<'a> {
+    /// Its index (0 is the first page).
+    pub index: usize,
+    /// The named page (`page`) of the content starting on it.
+    pub name: Option<&'a str>,
+    /// Whether it is a left page (the first page is a right page in left-to-right
+    /// progression).
+    pub left: bool,
+    /// Whether it is a blank page inserted by a forced `left` / `right` break.
+    pub blank: bool,
+}
+
+/// A page box and its margins (physical CSS px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSpec {
+    /// The page box size.
+    pub size: Size,
+    /// The margins around its page area.
+    pub margins: Sides,
+}
+
+impl PageSpec {
+    /// The page area: the box less its margins.
+    #[must_use]
+    pub fn area(&self) -> Size {
+        Size::new(
+            (self.size.width - self.margins.horizontal()).max(0.0),
+            (self.size.height - self.margins.vertical()).max(0.0),
+        )
+    }
+}
+
+/// One laid-out page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    /// Its index.
+    pub index: usize,
+    /// The named page of its content.
+    pub name: Option<Arc<str>>,
+    /// Whether it is a left page.
+    pub left: bool,
+    /// Whether it is blank (a forced `left` / `right` break inserted it).
+    pub blank: bool,
+    /// Its box and margins.
+    pub spec: PageSpec,
+    /// The page box, holding the document's piece in its area.
+    pub fragment: Arc<Fragment>,
+}
+
+/// Whether a forced break onto `forced`'s side wants a left page (`None`: either side).
+const fn forced_side(forced: fragmentation::Forced, rtl: bool) -> Option<bool> {
+    match forced {
+        fragmentation::Forced::Left => Some(true),
+        fragmentation::Forced::Right => Some(false),
+        fragmentation::Forced::Recto => Some(rtl),
+        fragmentation::Forced::Verso => Some(!rtl),
+        fragmentation::Forced::Next => None,
+    }
+}
+
+/// A page area of `size` (logical) holding the content of `slice`.
+fn sheet_of(
+    items: &[(Point, Arc<Fragment>)],
+    info: &BoxTree,
+    slice: &fragmentation::Slice,
+    size: Size,
+) -> Fragment {
+    let mut sheet = Fragment::new(FragmentKind::Box, size);
+    sheet.children = fragmentation::cut(items, info, slice)
+        .into_iter()
+        .map(|(offset, fragment)| Child { offset, fragment })
+        .collect();
+    sheet.compute_overflow();
+    sheet
+}
+
+/// A page's fragment: `sheet` (the page area's content, logical) mapped to physical and
+/// placed inside the page box.
+fn page_of(
+    request: &PageRequest<'_>,
+    spec: PageSpec,
+    sheet: &Fragment,
+    mode: bmux_css::properties::keywords::WritingMode,
+) -> Page {
+    let mut page = Fragment::new(FragmentKind::Box, spec.size);
+    page.children.push(Child {
+        offset: Point::new(spec.margins.left, spec.margins.top),
+        fragment: Arc::new(writing::physical_fragment(sheet, mode)),
+    });
+    page.compute_overflow();
+    Page {
+        index: request.index,
+        name: request.name.map(Arc::from),
+        left: request.left,
+        blank: request.blank,
+        spec,
+        fragment: Arc::new(page),
     }
 }
 

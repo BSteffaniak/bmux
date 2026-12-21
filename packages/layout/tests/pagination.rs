@@ -55,15 +55,16 @@ fn blocks_flow_onto_pages() {
 
 #[test]
 fn a_paragraph_breaks_between_lines_across_pages() {
-    // Five 10px lines on 25px pages: two lines per page (a third would not fit).
+    // Five 10px lines on 25px pages: two lines fit per page, but the initial `widows: 2`
+    // keeps the last two together, so the second page holds one.
     let (pages, nodes) = paginate(
         r#"<div style="font-size:10px;line-height:10px;width:20px">aa bb cc dd ee</div>"#,
         Size::new(20.0, 25.0),
     );
     assert_eq!(pages.len(), 3);
     assert_eq!(boxes_of(&pages[0], nodes[0]), vec![(0.0, 0.0, 20.0, 20.0)]);
-    assert_eq!(boxes_of(&pages[1], nodes[0]), vec![(0.0, 0.0, 20.0, 20.0)]);
-    assert_eq!(boxes_of(&pages[2], nodes[0]), vec![(0.0, 0.0, 20.0, 10.0)]);
+    assert_eq!(boxes_of(&pages[1], nodes[0]), vec![(0.0, 0.0, 20.0, 10.0)]);
+    assert_eq!(boxes_of(&pages[2], nodes[0]), vec![(0.0, 0.0, 20.0, 20.0)]);
 }
 
 #[test]

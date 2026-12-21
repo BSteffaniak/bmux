@@ -90,17 +90,35 @@ is written for this engine (no Taffy dependency).
    `hit_test` reads each layer's `index::RowIndex` of fragments (fixed bands of layer px),
    applying the layers' offsets at query time, so a hit test costs what lies under the
    point.
-5. **Fragmentation** (`fragmentation`, CSS Fragmentation 3), shared by multi-column layout
-   and pagination: content laid out once at the fragmentainers' inline size is cut along
-   the block axis. `break_points` gives the class A break opportunities (the block-start
-   edge of every in-flow sibling, at any depth inside boxes that may break; scroll
-   containers, line boxes and leaves are monolithic), `plan` ends each fragmentainer at the
-   last one that fits (monolithic content that does not fit overflows whole), and `cut`
-   gives a fragmentainer's content: fragments inside it whole, boxes straddling its edges
-   sliced (`box-decoration-break: slice`, border and padding dropped on the cut edges).
-   `LayoutTree::paginate(page, measurer)` lays a document out for paged media (print): the
-   page is the initial containing block, and each page comes back as a fragment holding the
-   document's piece, mapped to physical coordinates for vertical documents.
+5. **Fragmentation** (`fragmentation`, CSS Fragmentation 3, CSS Paged Media 3), shared by
+   multi-column layout and pagination: content laid out once at the fragmentainers' inline
+   size is cut along the block axis.
+   - `break_points` gives the break opportunities with what the boxes' styles say
+     (`BreakInfo`, implemented by `BoxTree`): class A between in-flow siblings taken row by
+     row (a flex line's items or a grid row's cells are one row), class B between lines,
+     class C before a box's block-end edge. Scroll containers, replaced elements, lines and
+     text are monolithic; other boxes, even empty ones, may break. Points are forced by
+     `break-before` / `-after` (`page` / `left` / `right` / `recto` / `verso` between pages,
+     `column` between columns, `always` both, the `page-break-*` aliases) and by a change
+     of named page (`page`), and otherwise carry a penalty: class C, then orphans / widows,
+     then `avoid` (`break-*: avoid*` between siblings or `break-inside` on an ancestor),
+     relaxed in that order (§4.4).
+   - `next_break` ends a fragmentainer at its first forced break, else at the latest
+     lowest-penalty break that fits; with none, it slices the content at its end unless a
+     monolithic box is there (which then overflows whole). Forced breaks keep the next box's
+     margin; unforced ones truncate it. A forced break between siblings at the very start
+     leaves the first fragmentainer empty.
+   - `cut` gives a fragmentainer's content: fragments inside it whole, boxes straddling its
+     edges sliced (`box-decoration-break: slice` drops the border and padding on cut
+     edges; `clone` keeps them, and they take space), and sliced tables repeat their
+     header and footer row groups.
+   - Multi-column layout fragments its column content (percentage block sizes in columns
+     resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
+     lays a document out for paged media: `spec` gives each page's box and margins for its
+     index, named page and side (from `bmux_css`'s `@page` resolution, `Stylist::page_box`),
+     a forced `left` / `right` break onto the wrong side inserts a blank page, and each page
+     comes back with its fragment (physical for vertical documents). `paginate(page)` is
+     the margin-less shorthand.
 6. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 
@@ -242,11 +260,11 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   direction; absolutely positioned descendants of an orthogonal flow whose containing block
   lies outside it keep unrotated static positions; table cells, inline boxes and replaced
   elements are never orthogonal roots.
-- Fragmentation cuts laid-out content rather than laying it out again per fragmentainer:
-  `break-before` / `-after` / `-inside`, orphans / widows, margin truncation at breaks and
-  sizes relative to the fragmentainer are not modelled; flex, grid and table content breaks
-  only between their children's block-start edges. `column-span: all` applies to direct
-  children only, and `@page` rules (margins, page sizes) are left to the host.
+- Fragmentation cuts laid-out content rather than laying it out again per fragmentainer, so
+  a box's inline size (and pages of different widths) cannot change between
+  fragmentainers, and in-flow siblings after a box that grew by cloned decorations or a
+  repeated table part shift by that growth. `column-span: all` applies to direct children
+  only; page-margin boxes (`@top-center` and the like) are not laid out.
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),
   containing blocks formed by positioned inline boxes.
 - Table captions share the table fragment's border box (painters should not draw the table

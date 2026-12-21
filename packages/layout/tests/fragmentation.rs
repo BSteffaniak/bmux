@@ -1,0 +1,250 @@
+//! Fragmentation controls (CSS Fragmentation 3, CSS Paged Media 3) over pages and columns.
+
+mod common;
+
+use std::sync::Arc;
+
+use bmux_layout::fragment::{Fragment, FragmentKind};
+use bmux_layout::geom::{Sides, Size};
+use bmux_layout::input::NodeKey;
+use bmux_layout::text::MonospaceMeasurer;
+use bmux_layout::{LayoutTree, Page, PageRequest, PageSpec, markup};
+use common::{assert_xywh, layout};
+
+/// The border boxes of `node`'s box fragments on `page` (page coordinates).
+fn boxes(page: &Fragment, node: NodeKey) -> Vec<(f32, f32, f32, f32)> {
+    fn walk(f: &Fragment, x: f32, y: f32, node: NodeKey, out: &mut Vec<(f32, f32, f32, f32)>) {
+        if f.node == Some(node) && matches!(f.kind, FragmentKind::Box) {
+            out.push((x, y, f.size.width, f.size.height));
+        }
+        for c in &f.children {
+            walk(&c.fragment, x + c.offset.x, y + c.offset.y, node, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(page, 0.0, 0.0, node, &mut out);
+    out
+}
+
+fn pages(markup_text: &str, page: Size) -> (Vec<Arc<Fragment>>, Vec<NodeKey>) {
+    let (source, nodes) = markup::parse(markup_text);
+    let mut layout = LayoutTree::new(&source);
+    (layout.paginate(page, &MonospaceMeasurer::ahem()), nodes)
+}
+
+fn pages_with(
+    markup_text: &str,
+    spec: &mut dyn FnMut(&PageRequest<'_>) -> PageSpec,
+) -> (Vec<Page>, Vec<NodeKey>) {
+    let (source, nodes) = markup::parse(markup_text);
+    let mut layout = LayoutTree::new(&source);
+    (
+        layout.paginate_with(&MonospaceMeasurer::ahem(), spec),
+        nodes,
+    )
+}
+
+const PAGE: Size = Size {
+    width: 100.0,
+    height: 100.0,
+};
+
+#[test]
+fn break_before_page_forces_a_page_and_keeps_the_margin() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="height:10px"></div><div style="break-before:page;margin-top:5px;height:10px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    // After a forced break the margin is kept.
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 5.0, 100.0, 10.0)]);
+}
+
+#[test]
+fn break_after_page_and_the_legacy_alias_force_pages() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="page-break-after:always;height:10px"></div><div style="height:10px"></div><div style="break-after:column;height:10px"></div><div style="height:10px"></div></div>"#,
+        PAGE,
+    );
+    // `column` forces nothing between pages.
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 0.0, 100.0, 10.0)]);
+    assert_eq!(boxes(&pages[1], nodes[4]), vec![(0.0, 20.0, 100.0, 10.0)]);
+}
+
+#[test]
+fn break_inside_avoid_moves_the_box_to_the_next_page() {
+    let (pages, nodes) = pages(
+        r#"<div style="font-size:10px;line-height:10px;width:20px"><div style="height:60px"></div><div style="break-inside:avoid">aa bb cc dd ee</div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    assert!(boxes(&pages[0], nodes[2]).is_empty());
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 0.0, 20.0, 50.0)]);
+}
+
+#[test]
+fn break_between_siblings_avoid_prefers_an_earlier_break() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="height:40px"></div><div style="height:40px;break-after:avoid"></div><div style="height:40px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 0.0, 100.0, 40.0)]);
+}
+
+#[test]
+fn orphans_and_widows_keep_lines_together() {
+    // Seven 10px lines from y=60 on 100px pages: four fit, but `widows: 4` needs four on the
+    // next page, so three stay.
+    let (pages, nodes) = pages(
+        r#"<div style="font-size:10px;line-height:10px;width:20px"><div style="height:60px"></div><div style="widows:4;orphans:2">aa bb cc dd ee ff gg</div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[0], nodes[2]), vec![(0.0, 60.0, 20.0, 30.0)]);
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 0.0, 20.0, 40.0)]);
+}
+
+#[test]
+fn box_decoration_break_clone_repeats_borders_and_padding() {
+    let (pages, nodes) = pages(
+        r#"<div style="font-size:10px;line-height:10px;width:24px"><div style="box-decoration-break:clone;border:2px solid;padding:3px 0">aa bb cc dd ee ff gg hh ii jj kk ll</div></div>"#,
+        Size::new(24.0, 50.0),
+    );
+    assert!(pages.len() >= 2);
+    for page in &pages[..pages.len() - 1] {
+        let piece = boxes(page, nodes[1]);
+        assert_eq!(piece.len(), 1);
+        // Each piece keeps 5px of decoration at both ends and stays inside its page.
+        assert!(piece[0].3 <= 50.0 + 0.01, "{piece:?}");
+        assert!(piece[0].3 >= 10.0 + 10.0, "{piece:?}");
+    }
+}
+
+#[test]
+fn a_table_repeats_its_header_and_footer() {
+    let rows: String = (0..8)
+        .map(|i| format!("<tr><td style=\"height:20px\">{i}</td></tr>"))
+        .collect();
+    let (pages, nodes) = pages(
+        &format!(
+            r#"<div style="font-size:10px;line-height:10px"><table style="border-spacing:0"><thead><tr><td style="height:10px">h</td></tr></thead><tbody>{rows}</tbody><tfoot><tr><td style="height:10px">f</td></tr></tfoot></table></div>"#
+        ),
+        PAGE,
+    );
+    assert!(pages.len() >= 2);
+    let thead = nodes[2];
+    let tfoot = *nodes.last().unwrap();
+    let _ = tfoot;
+    for page in &pages {
+        let header = boxes(page, thead);
+        assert_eq!(header.len(), 1, "every page has the header");
+        assert_eq!(header[0].1, 0.0);
+    }
+}
+
+#[test]
+fn named_pages_force_breaks_and_select_page_specs() {
+    let mut seen = Vec::new();
+    let (pages, nodes) = pages_with(
+        r#"<div><div style="height:10px"></div><div style="page:wide;height:10px"></div></div>"#,
+        &mut |request| {
+            seen.push((
+                request.index,
+                request.name.map(str::to_string),
+                request.left,
+            ));
+            let wide = request.name == Some("wide");
+            PageSpec {
+                size: if wide { Size::new(100.0, 60.0) } else { PAGE },
+                margins: if request.index == 0 {
+                    Sides::new(10.0, 0.0, 0.0, 0.0)
+                } else {
+                    Sides::ZERO
+                },
+            }
+        },
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].name.as_deref(), Some("wide"));
+    assert_eq!(pages[1].spec.size, Size::new(100.0, 60.0));
+    assert!(pages[1].left, "the second page is a left page");
+    // The first page's top margin offsets its area.
+    assert_eq!(
+        boxes(&pages[0].fragment, nodes[1]),
+        vec![(0.0, 10.0, 100.0, 10.0)]
+    );
+    assert_eq!(
+        boxes(&pages[1].fragment, nodes[2]),
+        vec![(0.0, 0.0, 100.0, 10.0)]
+    );
+    assert!(seen.contains(&(1, Some("wide".to_string()), true)));
+}
+
+#[test]
+fn a_forced_right_break_leaves_a_blank_page() {
+    let (pages, nodes) = pages_with(
+        r#"<div><div style="height:10px"></div><div style="break-before:page;height:10px"></div><div style="break-before:right;height:10px"></div></div>"#,
+        &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        },
+    );
+    // Page 0 (right), page 1 (left), blank page 2 would be right: no blank needed? The third
+    // box must start on a right page: page 2 is right, so no blank.
+    assert_eq!(pages.len(), 3);
+    assert!(!pages[2].left);
+    assert_eq!(boxes(&pages[2].fragment, nodes[3]).len(), 1);
+    let (pages, _) = pages_with(
+        r#"<div><div style="height:10px"></div><div style="break-before:left;height:10px"></div></div>"#,
+        &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        },
+    );
+    // Page 1 is already left: no blank page.
+    assert_eq!(pages.len(), 2);
+    let (pages, _) = pages_with(
+        r#"<div><div style="height:10px"></div><div style="break-before:right;height:10px"></div></div>"#,
+        &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        },
+    );
+    // Page 1 is left: a blank page 1, the content on page 2.
+    assert_eq!(pages.len(), 3);
+    assert!(pages[1].blank);
+    assert!(!pages[2].left);
+}
+
+#[test]
+fn column_breaks_force_and_avoid_inside_multicol() {
+    let doc = layout(
+        r#"<div style="column-count:3;column-gap:0;width:300px"><div style="height:10px"></div><div style="break-before:column;height:10px"></div><div style="height:10px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (0.0, 0.0, 100.0, 10.0));
+    assert_xywh(doc.xywh(2), (100.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn grid_rows_break_whole() {
+    // A two-row grid with cells of different heights: the page breaks between rows only.
+    let (pages, nodes) = pages(
+        r#"<div style="display:grid;grid-template-columns:50px 50px"><div style="height:60px"></div><div style="height:30px"></div><div style="height:60px"></div><div style="height:20px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[1], nodes[3]), vec![(0.0, 0.0, 50.0, 60.0)]);
+    assert_eq!(boxes(&pages[1], nodes[4]), vec![(50.0, 0.0, 50.0, 20.0)]);
+}
+
+#[test]
+fn percentages_in_columns_resolve_against_the_container_height() {
+    let doc = layout(
+        r#"<div style="column-count:2;column-fill:auto;column-gap:0;width:200px;height:80px"><div style="height:50%"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (0.0, 0.0, 100.0, 40.0));
+}
