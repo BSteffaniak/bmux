@@ -28,6 +28,9 @@ pub const ROOT: ShapeId = 0;
 /// Shapes with more properties than this build a lookup table instead of walking parents.
 const LINEAR_LIMIT: u32 = 8;
 
+/// Lookups that walk a larger shape before it builds its table.
+const TABLE_AFTER_WALKS: u8 = 4;
+
 struct Shape {
     parent: ShapeId,
     key: Atom,
@@ -36,6 +39,8 @@ struct Shape {
     count: u32,
     transitions: BTreeMap<(Atom, Attrs), ShapeId>,
     table: OnceCell<BTreeMap<Atom, (u32, Attrs)>>,
+    /// Lookups answered by walking (the table is built only for shapes looked up often).
+    walks: std::cell::Cell<u8>,
     /// Collected: no live object had this shape or a descendant at the last sweep.
     dead: bool,
 }
@@ -65,6 +70,7 @@ impl Shapes {
                 count: 0,
                 transitions: BTreeMap::new(),
                 table: OnceCell::new(),
+                walks: std::cell::Cell::new(0),
                 dead: false,
             }],
             epoch: std::cell::Cell::new(1),
@@ -94,7 +100,14 @@ impl Shapes {
     #[must_use]
     pub fn lookup(&self, id: ShapeId, key: Atom) -> Option<(u32, Attrs)> {
         let s = &self.shapes[id as usize];
-        if s.count <= LINEAR_LIMIT {
+        // Shapes passed through while an object gains properties are looked up once or twice;
+        // a table for each would cost memory quadratic in the property count.
+        let walk = s.count <= LINEAR_LIMIT
+            || (s.table.get().is_none() && s.walks.get() < TABLE_AFTER_WALKS && {
+                s.walks.set(s.walks.get() + 1);
+                true
+            });
+        if walk {
             let mut cur = id;
             while cur != ROOT {
                 let s = &self.shapes[cur as usize];
@@ -134,6 +147,7 @@ impl Shapes {
             count,
             transitions: BTreeMap::new(),
             table: OnceCell::new(),
+            walks: std::cell::Cell::new(0),
             dead: false,
         });
         self.shapes[id as usize]

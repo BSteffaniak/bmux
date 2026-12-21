@@ -1059,7 +1059,51 @@ impl Runtime {
                 _ => {}
             }
         }
+        if let (Value::Object(r), PropertyKey::Atom(a)) = (receiver, key)
+            && *r == g
+            && self.try_add_named(g, a, &v)
+        {
+            return Ok(true);
+        }
         self.set_slow(g, key, v, receiver)
+    }
+
+    /// `[[Set]]` of a new property on an ordinary extensible object whose prototype chain
+    /// (of ordinary objects) has no accessor or read-only property with that name: adds the
+    /// property. Returns false (doing nothing) when the general algorithm is needed.
+    fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value) -> bool {
+        let o = self.heap.obj(g);
+        if !o.extensible
+            || !matches!(
+                o.kind,
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error
+            )
+            || o.get_named(&self.shapes, a).is_some()
+        {
+            return false;
+        }
+        let mut cur = o.proto;
+        while let Some(p) = cur {
+            let po = self.heap.obj(p);
+            let ordinary = match po.kind {
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error => true,
+                ObjectKind::Array { .. } => a != names::LENGTH,
+                _ => false,
+            };
+            if !ordinary {
+                return false;
+            }
+            if let Some((_, prop)) = po.get_named(&self.shapes, a) {
+                if prop.attrs & ACCESSOR != 0 || prop.attrs & WRITABLE == 0 {
+                    return false;
+                }
+                break;
+            }
+            cur = po.proto;
+        }
+        let o = self.heap.obj_mut(g);
+        o.put_named(&mut self.shapes, a, Slot::Data(v.clone()), WEC);
+        true
     }
 
     fn set_slow(&mut self, g: Gc, key: PropertyKey, v: Value, receiver: &Value) -> JsResult<bool> {
