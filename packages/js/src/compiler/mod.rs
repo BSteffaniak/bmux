@@ -930,8 +930,11 @@ impl<'a> Compiler<'a> {
             return Err(SyntaxError::new("use compile_module for modules", 0));
         }
         let captures = self.analysis.captures_of_body(&[], &program.body);
+        // With a direct eval (or `with`) in the script, block bindings it can see live in
+        // named environments; script-level declarations are global either way.
+        let dynamic = captures.dynamic;
         self.push_fn(FunctionKind::Normal, captures, program.strict);
-        self.f().all_captured = false;
+        self.f().all_captured = dynamic;
         self.compile_script_body(&program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
         Ok(self.finish_fn(JsStr::empty(), 0, 0, (0, len), false, false))
@@ -1150,11 +1153,14 @@ impl Compiler<'_> {
         let body_vars = stmt::var_declared_names(&func.body, true);
         let body_fns = stmt::top_function_decls(&func.body);
         let body_lex = stmt::lexical_bindings(&func.body);
+        // A body function or lexical declaration named `arguments` replaces the object only
+        // without parameter expressions (which could observe it).
         let arguments_shadowed = param_names.iter().any(|(n, _)| &**n == "arguments")
-            || body_fns
-                .iter()
-                .any(|f| f.name.as_deref() == Some("arguments"))
-            || body_lex.iter().any(|(n, _)| &**n == "arguments");
+            || (simple
+                && (body_fns
+                    .iter()
+                    .any(|f| f.name.as_deref() == Some("arguments"))
+                    || body_lex.iter().any(|(n, _)| &**n == "arguments")));
         let needs_arguments = !is_arrow
             && func.kind != FunctionKind::ClassInitializer
             && !arguments_shadowed

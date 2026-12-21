@@ -883,18 +883,10 @@ fn pop(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResu
 }
 
 fn push(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    // Fast path for ordinary dense arrays.
+    // Fast path for ordinary dense arrays whose prototypes have no indexed properties.
     if let Value::Object(g) = this
-        && let ObjectKind::Array {
-            length,
-            length_writable: true,
-        } = rt.heap.obj(*g).kind
-        && rt.heap.obj(*g).extensible
-        && rt
-            .heap
-            .obj(*g)
-            .dense()
-            .is_some_and(|d| d.len() == length as usize)
+        && let ObjectKind::Array { length, .. } = rt.heap.obj(*g).kind
+        && plain_dense(rt, *g).is_some_and(|d| d.len() == length as usize)
         && u64::from(length) + (args.len() as u64) < 4_294_967_295
     {
         let o = rt.heap.obj_mut(*g);

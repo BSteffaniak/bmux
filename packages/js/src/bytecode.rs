@@ -685,6 +685,12 @@ define_instrs! {
         argc: u16,
         scope: u32,
     },
+    CallEvalSpread {
+        dst: Reg,
+        callee: Reg,
+        arr: Reg,
+        scope: u32,
+    },
     Return {
         src: Reg,
     },
@@ -713,6 +719,14 @@ define_instrs! {
     IterResult {
         done: Reg,
         value: Reg,
+        result: Reg,
+    },
+    IterDone {
+        done: Reg,
+        result: Reg,
+    },
+    IterValue {
+        dst: Reg,
         result: Reg,
     },
     IterClose {

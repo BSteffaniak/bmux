@@ -278,6 +278,31 @@ impl Runtime {
         {
             return self.syntax_error("eval code in parameters may not declare 'arguments'");
         }
+        // Nor redeclare a parameter (or another binding of the parameter scope).
+        if desc.in_params && !program.strict {
+            let vars = crate::compiler::var_declared_names(&program.body);
+            let mut env = self.frames.last().and_then(|f| f.env);
+            while let Some(e) = env {
+                let (names, var_scope, parent) = {
+                    let en = self.heap.env(e);
+                    (en.names.clone(), en.var_scope, en.parent)
+                };
+                if let Some(names) = names {
+                    for v in &vars {
+                        let a = self.atoms.intern_str(v);
+                        if names.contains(&a) {
+                            return self.syntax_error(&format!(
+                                "eval code in parameters may not redeclare '{v}'"
+                            ));
+                        }
+                    }
+                }
+                if var_scope {
+                    break;
+                }
+                env = parent;
+            }
+        }
         // Describe the caller's environment chain for name resolution.
         let mut outer = Vec::new();
         let mut env = caller.env;

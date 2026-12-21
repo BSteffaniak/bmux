@@ -731,7 +731,7 @@ impl Runtime {
                         r!(key).clone(),
                         r!(src).clone(),
                     );
-                    self.super_set(&home, &this, &k, v)?;
+                    self.super_set(&home, &this, &k, v, code.strict)?;
                 }
                 Instr::GetPrivate { dst, obj, name } => {
                     let (o, n) = (r!(obj).clone(), r!(name).clone());
@@ -962,6 +962,19 @@ impl Runtime {
                     let v = self.super_call_op(&active, &nt, &argv)?;
                     r!(dst) = v;
                 }
+                Instr::CallEvalSpread {
+                    dst,
+                    callee,
+                    arr,
+                    scope,
+                } => {
+                    let f = r!(callee).clone();
+                    let a = r!(arr).clone();
+                    let argv = self.list_from_array_like(&a)?;
+                    if self.call_eval(&code, &f, &argv, scope, dst)? {
+                        reload!();
+                    }
+                }
                 Instr::CallEval {
                     dst,
                     callee,
@@ -972,25 +985,8 @@ impl Runtime {
                     let f = r!(callee).clone();
                     let start = base + args as usize;
                     let argv: Vec<Value> = self.stack[start..start + argc as usize].to_vec();
-                    let is_direct = f.as_object() == Some(self.intrinsics.eval);
-                    if is_direct {
-                        let desc = match &code.consts[scope as usize] {
-                            Const::Scope(d) => d.clone(),
-                            _ => continue,
-                        };
-                        match argv.first() {
-                            Some(Value::String(s)) => {
-                                let s = s.clone();
-                                if self.push_direct_eval(&s, &desc, dst)? {
-                                    reload!();
-                                }
-                            }
-                            Some(v) => r!(dst) = v.clone(),
-                            None => r!(dst) = Value::Undefined,
-                        }
-                    } else {
-                        let v = self.call(&f, &Value::Undefined, &argv)?;
-                        r!(dst) = v;
+                    if self.call_eval(&code, &f, &argv, scope, dst)? {
+                        reload!();
                     }
                 }
                 Instr::Return { src } => {
@@ -1061,6 +1057,20 @@ impl Runtime {
                         let v = self.get(g, names::VALUE.into())?;
                         r!(value) = v;
                     }
+                }
+                Instr::IterDone { done, result } => {
+                    let Value::Object(g) = r!(result).clone() else {
+                        return self.type_error("iterator result is not an object");
+                    };
+                    let d = self.get(g, names::DONE.into())?.truthy();
+                    r!(done) = Value::Bool(d);
+                }
+                Instr::IterValue { dst, result } => {
+                    let Value::Object(g) = r!(result).clone() else {
+                        return self.type_error("iterator result is not an object");
+                    };
+                    let v = self.get(g, names::VALUE.into())?;
+                    r!(dst) = v;
                 }
                 Instr::IterClose { iter } => {
                     let it = r!(iter).clone();
@@ -1205,6 +1215,37 @@ impl Runtime {
     }
 
     // ----- helpers used by the loop -----
+
+    /// A call of `eval` that may be direct: returns whether a frame for the eval code was
+    /// pushed (the result arrives in `dst` when it returns).
+    fn call_eval(
+        &mut self,
+        code: &FunctionCode,
+        f: &Value,
+        argv: &[Value],
+        scope: u32,
+        dst: crate::bytecode::Reg,
+    ) -> JsResult<bool> {
+        let base = self.frames.last().map_or(0, |fr| fr.base);
+        if f.as_object() == Some(self.intrinsics.eval) {
+            let Const::Scope(desc) = &code.consts[scope as usize] else {
+                return Ok(false);
+            };
+            let desc = desc.clone();
+            match argv.first() {
+                Some(Value::String(s)) => {
+                    let s = s.clone();
+                    return self.push_direct_eval(&s, &desc, dst);
+                }
+                Some(v) => self.stack[base + dst as usize] = v.clone(),
+                None => self.stack[base + dst as usize] = Value::Undefined,
+            }
+            return Ok(false);
+        }
+        let v = self.call(f, &Value::Undefined, argv)?;
+        self.stack[base + dst as usize] = v;
+        Ok(false)
+    }
 
     pub(crate) fn new_array_internal(&mut self, values: Vec<Value>) -> Gc {
         let p = self.intrinsics.array_prototype;
@@ -2350,7 +2391,12 @@ impl Runtime {
             // The prototype object is made on first access (most functions are never
             // constructors).
             let o = self.heap.obj_mut(g);
-            o.put_named(&mut self.shapes, names::PROTOTYPE, Slot::LazyPrototype, WRITABLE);
+            o.put_named(
+                &mut self.shapes,
+                names::PROTOTYPE,
+                Slot::LazyPrototype,
+                WRITABLE,
+            );
         }
         g
     }
@@ -2491,8 +2537,9 @@ impl Runtime {
         let Value::Object(h) = home else {
             return self.syntax_error("'super' keyword unexpected here");
         };
+        let proto = self.get_prototype_of(*h)?;
         let k = self.to_property_key(key)?;
-        let Some(p) = self.get_prototype_of(*h)? else {
+        let Some(p) = proto else {
             let n = self.key_name(k);
             return self.type_error(&format!("cannot read properties of null (reading '{n}')"));
         };
@@ -2500,15 +2547,23 @@ impl Runtime {
     }
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-    fn super_set(&mut self, home: &Value, this: &Value, key: &Value, v: Value) -> JsResult<()> {
+    fn super_set(
+        &mut self,
+        home: &Value,
+        this: &Value,
+        key: &Value,
+        v: Value,
+        strict: bool,
+    ) -> JsResult<()> {
         let Value::Object(h) = home else {
             return self.syntax_error("'super' keyword unexpected here");
         };
+        let proto = self.get_prototype_of(*h)?;
         let k = self.to_property_key(key)?;
-        let Some(p) = self.get_prototype_of(*h)? else {
+        let Some(p) = proto else {
             return self.type_error("cannot set properties of null");
         };
-        if !self.set(p, k, v, this)? {
+        if !self.set(p, k, v, this)? && strict {
             let n = self.key_name(k);
             return self.type_error(&format!("cannot assign to read only property '{n}'"));
         }

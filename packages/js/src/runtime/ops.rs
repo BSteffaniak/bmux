@@ -382,7 +382,11 @@ impl Runtime {
         Ok(d)
     }
 
-    pub(crate) fn ordinary_get_own_property(&mut self, g: Gc, key: PropertyKey) -> Option<PropDesc> {
+    pub(crate) fn ordinary_get_own_property(
+        &mut self,
+        g: Gc,
+        key: PropertyKey,
+    ) -> Option<PropDesc> {
         self.force_lazy_prototype(g, key);
         let o = self.heap.obj(g);
         match &o.kind {
@@ -1973,10 +1977,23 @@ impl Runtime {
         match new_target {
             Some(Value::Object(nt)) => {
                 let p = self.get(*nt, names::PROTOTYPE.into())?;
-                match p {
-                    Value::Object(p) => Ok(p),
-                    _ => Ok(default),
+                if let Value::Object(p) = p {
+                    return Ok(p);
                 }
+                // GetFunctionRealm: a revoked proxy (possibly behind bound functions)
+                // has no realm.
+                let mut f = *nt;
+                loop {
+                    match &self.heap.obj(f).kind {
+                        ObjectKind::Bound(b) => f = b.target,
+                        ObjectKind::Proxy(p) => match p.target {
+                            Some(t) if p.handler.is_some() => f = t,
+                            _ => return self.type_error("proxy has been revoked"),
+                        },
+                        _ => break,
+                    }
+                }
+                Ok(default)
             }
             _ => Ok(default),
         }

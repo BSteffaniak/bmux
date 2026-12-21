@@ -274,6 +274,18 @@ impl Compiler<'_> {
                         Some(init) => {
                             let r = self.reg();
                             if let Pattern::Ident(n, _) = &d.target {
+                                // A `var` initializer inside `with` (or after sloppy eval) puts to the
+                                // binding resolved before the initializer ran.
+                                if *kind == VarKind::Var
+                                    && let super::Resolved::Dynamic(name) = self.resolve_name(n)
+                                {
+                                    let base = self.reg();
+                                    self.emit(Instr::ResolveRef { dst: base, name });
+                                    self.expr_named(init, r, Some(n))?;
+                                    self.emit(Instr::SetRef { base, name, src: r });
+                                    self.free_to(m);
+                                    continue;
+                                }
                                 self.expr_named(init, r, Some(n))?;
                             } else {
                                 self.expr(init, r)?;
@@ -333,14 +345,6 @@ impl Compiler<'_> {
                     None => {
                         self.emit(Instr::LoadUndef { dst: r });
                     }
-                }
-                if self.fr().is_derived {
-                    let j = self.emit(Instr::JmpNotUndefined {
-                        src: r,
-                        target: u32::MAX,
-                    });
-                    self.load_this(r);
-                    self.patch_here(j);
                 }
                 self.compile_jump(Route::Return, Some(r));
             }
@@ -578,6 +582,16 @@ impl Compiler<'_> {
             }
         }
         if let Some(v) = value {
+            // A derived constructor returning undefined returns its `this`, read once the
+            // body has been left (a `finally` block or iterator close may still call `super()`).
+            if matches!(route, Route::Return) && self.fr().is_derived {
+                let j = self.emit(Instr::JmpNotUndefined {
+                    src: v,
+                    target: u32::MAX,
+                });
+                self.load_this(v);
+                self.patch_here(j);
+            }
             self.emit(Instr::Return { src: v });
         }
     }
@@ -847,10 +861,19 @@ impl Compiler<'_> {
                     self.emit(Instr::IterCloseQuiet { iter });
                 }
                 self.emit(Instr::Throw { src: exc });
-                self.patch_here(jd);
-                for j in breaks {
-                    self.patch_here(j);
+                // `break` out of this loop closes the iterator (normal completion: errors from
+                // `return` propagate).
+                if !breaks.is_empty() {
+                    for j in breaks {
+                        self.patch_here(j);
+                    }
+                    if *is_await {
+                        self.async_iter_close(iter);
+                    } else {
+                        self.emit(Instr::IterClose { iter });
+                    }
                 }
+                self.patch_here(jd);
             }
             _ => {}
         }

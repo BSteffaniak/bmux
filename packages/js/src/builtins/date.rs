@@ -152,7 +152,7 @@ fn day(t: f64) -> f64 {
 
 fn days_from_civil(y: f64, m: f64, d: f64) -> f64 {
     let y = if m <= 2.0 { y - 1.0 } else { y };
-    let era = (if y >= 0.0 { y } else { y - 399.0 } / 400.0).floor();
+    let era = (y / 400.0).floor();
     let yoe = f64::mul_add(era, -400.0, y);
     let mp = (m + 9.0) % 12.0;
     let doy = (153.0f64.mul_add(mp, 2.0) / 5.0).floor() + d - 1.0;
@@ -162,7 +162,7 @@ fn days_from_civil(y: f64, m: f64, d: f64) -> f64 {
 
 fn civil_from_days(z: f64) -> (f64, f64, f64) {
     let z = z + 719_468.0;
-    let era = (if z >= 0.0 { z } else { z - 146_096.0 } / 146_097.0).floor();
+    let era = (z / 146_097.0).floor();
     let doe = f64::mul_add(era, -146_097.0, z);
     let yoe = ((doe - (doe / 1460.0).floor() + (doe / 36524.0).floor()
         - (doe / 146_096.0).floor())
@@ -177,7 +177,7 @@ fn civil_from_days(z: f64) -> (f64, f64, f64) {
 }
 
 fn field_of(t: f64, f: Field) -> f64 {
-    let ms_in_day = t.rem_euclid(MS_PER_DAY);
+    let ms_in_day = t.rem_euclid(MS_PER_DAY) + 0.0;
     match f {
         Field::Year => civil_from_days(day(t)).0,
         Field::Month => civil_from_days(day(t)).1,
@@ -205,20 +205,22 @@ fn make_day(year: f64, month: f64, date: f64) -> f64 {
 }
 
 /// `MakeTime`.
+#[allow(clippy::suboptimal_flops)] // The specified rounding is that of separate operations.
 fn make_time(h: f64, m: f64, s: f64, ms: f64) -> f64 {
     if !h.is_finite() || !m.is_finite() || !s.is_finite() || !ms.is_finite() {
         return f64::NAN;
     }
-    s.trunc()
-        .mul_add(1000.0, m.trunc().mul_add(60_000.0, h.trunc() * 3_600_000.0))
-        + ms.trunc()
+    // Separate multiplications and additions in this order, as specified (no fused
+    // multiply-add: the rounding is observable).
+    h.trunc() * 3_600_000.0 + m.trunc() * 60_000.0 + s.trunc() * 1000.0 + ms.trunc()
 }
 
+#[allow(clippy::suboptimal_flops)] // The specified rounding is that of separate operations.
 const fn make_date(day: f64, time: f64) -> f64 {
     if !day.is_finite() || !time.is_finite() {
         return f64::NAN;
     }
-    let tv = day.mul_add(MS_PER_DAY, time);
+    let tv = day * MS_PER_DAY + time;
     if tv.is_finite() { tv } else { f64::NAN }
 }
 
@@ -515,7 +517,7 @@ fn get_timezone_offset(
     if t.is_nan() {
         return Ok(Value::Number(f64::NAN));
     }
-    Ok(Value::Number(-f64::from(rt.tz_offset_minutes)))
+    Ok(Value::Number(-f64::from(rt.tz_offset_minutes) + 0.0))
 }
 
 fn get_year(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -622,7 +624,7 @@ fn year_string(y: f64) -> String {
     #[allow(clippy::cast_possible_truncation)]
     let y = y as i64;
     if y < 0 {
-        format!("-{:06}", -y)
+        format!("-{:04}", -y)
     } else {
         format!("{y:04}")
     }

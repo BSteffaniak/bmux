@@ -162,7 +162,9 @@ impl JsStr {
             let mut stack: Vec<Self> = vec![self.clone()];
             while let Some(s) = stack.pop() {
                 match &*s.0 {
-                    Data::Inline { len, units } => out.extend_from_slice(&units[..usize::from(*len)]),
+                    Data::Inline { len, units } => {
+                        out.extend_from_slice(&units[..usize::from(*len)]);
+                    }
                     Data::Flat(u) => out.extend_from_slice(u),
                     Data::Rope(r) => {
                         if let Some(f) = r.flat.get() {

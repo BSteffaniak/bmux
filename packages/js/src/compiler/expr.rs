@@ -614,14 +614,8 @@ impl Compiler<'_> {
                 let c = self.str_const(JsStr::from(&**n));
                 self.emit(Instr::LoadConst { dst: key, idx: c });
             }
-            MemberProp::Computed(k) => {
-                self.expr(k, key)?;
-                self.emit(Instr::Un {
-                    op: UnOp::ToPropertyKey,
-                    dst: key,
-                    src: key,
-                });
-            }
+            // Converted to a property key by the access, after the super base is read.
+            MemberProp::Computed(k) => self.expr(k, key)?,
             MemberProp::Private(_) => {}
         }
         Ok(())
@@ -714,6 +708,31 @@ impl Compiler<'_> {
             {
                 return self.callee_and_this(inner);
             }
+            // `(a?.b)()` keeps `a` as the receiver (undefined when the chain short-circuits).
+            Expr::Paren(inner, _) if matches!(&**inner, Expr::OptionalChain(c, _) if matches!(c.unparen(), Expr::Member { .. })) =>
+            {
+                let Expr::OptionalChain(chain, _) = &**inner else {
+                    return Ok((f, this));
+                };
+                self.chain_exits.push(Vec::new());
+                let (f2, this2) = self.callee_and_this(chain.unparen())?;
+                self.emit(Instr::Mov { dst: f, src: f2 });
+                self.emit(Instr::Mov {
+                    dst: this,
+                    src: this2,
+                });
+                self.free_to(f2);
+                let exits = self.chain_exits.pop().unwrap_or_default();
+                if !exits.is_empty() {
+                    let j = self.jmp();
+                    for x in exits {
+                        self.patch_here(x);
+                    }
+                    self.emit(Instr::LoadUndef { dst: f });
+                    self.emit(Instr::LoadUndef { dst: this });
+                    self.patch_here(j);
+                }
+            }
             _ => {
                 self.expr(callee, f)?;
                 self.emit(Instr::LoadUndef { dst: this });
@@ -730,13 +749,24 @@ impl Compiler<'_> {
         optional: bool,
         dst: Reg,
     ) -> CResult<()> {
-        let is_eval = matches!(callee, Expr::Ident(n, _) if &**n == "eval");
+        // `eval?.()` is an ordinary (indirect) call.
+        let is_eval = !optional && matches!(callee, Expr::Ident(n, _) if &**n == "eval");
         let (f, this) = self.callee_and_this(callee)?;
         if optional {
             self.optional_check(f);
         }
         if args.iter().any(|a| a.spread) {
             let arr = self.spread_args(args)?;
+            if is_eval {
+                let scope = self.eval_scope_desc();
+                self.emit(Instr::CallEvalSpread {
+                    dst,
+                    callee: f,
+                    arr,
+                    scope,
+                });
+                return Ok(());
+            }
             self.emit(Instr::CallSpread {
                 dst,
                 callee: f,
@@ -818,7 +848,19 @@ impl Compiler<'_> {
         let func = self.regs(2);
         self.load_special(CALLEE, func);
         self.load_special(NEW_TARGET, func + 1);
-        if args.iter().any(|a| a.spread) {
+        if let [
+            ExprOrSpread {
+                expr: Expr::Ident(n, _),
+                spread: true,
+            },
+        ] = args
+            && &**n == super::class::DEFAULT_ARGS
+        {
+            // A default derived constructor forwards its arguments list as is.
+            let arr = self.reg();
+            self.load_name(n, arr);
+            self.emit(Instr::SuperCallSpread { dst, func, arr });
+        } else if args.iter().any(|a| a.spread) {
             let arr = self.spread_args(args)?;
             self.emit(Instr::SuperCallSpread { dst, func, arr });
         } else {
@@ -1038,10 +1080,14 @@ impl Compiler<'_> {
                 }
             }
             Expr::SuperMember(prop, _) => {
-                let k = self.reg();
-                self.super_key(prop, k)?;
+                // `this` is read first, then the key expression evaluated (its conversion to a
+                // property key is deferred and never happens).
                 let t = self.reg();
                 self.load_this(t);
+                if let MemberProp::Computed(e) = prop {
+                    let k = self.reg();
+                    self.expr(e, k)?;
+                }
                 self.throw_error(
                     crate::bytecode::ErrorKind::Reference,
                     "cannot delete a super property",
@@ -1089,12 +1135,14 @@ impl Compiler<'_> {
                             self.emit(Instr::GetElem { dst: t, obj, key });
                             self.free_to(t);
                             self.patch_here(ok);
+                            // A plain assignment converts the key only when it stores (after the
+                            // right-hand side); a read-modify-write converts it once, here.
+                            self.emit(Instr::Un {
+                                op: UnOp::ToPropertyKey,
+                                dst: key,
+                                src: key,
+                            });
                         }
-                        self.emit(Instr::Un {
-                            op: UnOp::ToPropertyKey,
-                            dst: key,
-                            src: key,
-                        });
                         MemberRef::Keyed { obj, key }
                     }
                     MemberProp::Private(n) => {
@@ -1110,6 +1158,13 @@ impl Compiler<'_> {
                 self.load_this(base + 1);
                 let key = self.reg();
                 self.super_key(prop, key)?;
+                if read_first {
+                    self.emit(Instr::Un {
+                        op: UnOp::ToPropertyKey,
+                        dst: key,
+                        src: key,
+                    });
+                }
                 Some(MemberRef::Super { base, key })
             }
             _ => None,
@@ -1514,16 +1569,25 @@ impl Compiler<'_> {
         });
         if is_async {
             self.emit(Instr::Await { dst: res, src: res });
+            self.emit(Instr::IterResult {
+                done,
+                value,
+                result: res,
+            });
+        } else {
+            // A sync delegate's result is passed on unread unless it is done.
+            self.emit(Instr::IterDone { done, result: res });
         }
-        self.emit(Instr::IterResult {
-            done,
-            value,
-            result: res,
-        });
         let not_done = self.emit(Instr::JmpFalse {
             cond: done,
             target: u32::MAX,
         });
+        if !is_async {
+            self.emit(Instr::IterValue {
+                dst: value,
+                result: res,
+            });
+        }
         self.compile_jump(super::Route::Return, Some(value));
         self.patch_here(return_missing);
         if is_async {
@@ -1538,12 +1602,14 @@ impl Compiler<'_> {
         self.patch_here(after_throw);
         if is_async {
             self.emit(Instr::Await { dst: res, src: res });
+            self.emit(Instr::IterResult {
+                done,
+                value,
+                result: res,
+            });
+        } else {
+            self.emit(Instr::IterDone { done, result: res });
         }
-        self.emit(Instr::IterResult {
-            done,
-            value,
-            result: res,
-        });
         let finished = self.emit(Instr::JmpTrue {
             cond: done,
             target: u32::MAX,
@@ -1564,6 +1630,12 @@ impl Compiler<'_> {
         }
         self.emit(Instr::Jmp { target: top });
         self.patch_here(finished);
+        if !is_async {
+            self.emit(Instr::IterValue {
+                dst: value,
+                result: res,
+            });
+        }
         self.emit(Instr::Mov { dst, src: value });
         Ok(())
     }

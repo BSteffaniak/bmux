@@ -257,17 +257,18 @@ fn internalize(rt: &mut Runtime, holder: Gc, key: PropertyKey, reviver: &Value) 
                 }
             }
         } else {
-            let keys = rt.own_property_keys(o)?;
-            for k in keys {
-                if rt.key_is_symbol(k) {
-                    continue;
-                }
-                if rt
-                    .get_own_property(o, k)?
-                    .is_none_or(|d| d.enumerable != Some(true))
+            // EnumerableOwnProperties: the key list is fixed before any reviver call.
+            let mut keys = Vec::new();
+            for k in rt.own_property_keys(o)? {
+                if !rt.key_is_symbol(k)
+                    && rt
+                        .get_own_property(o, k)?
+                        .is_some_and(|d| d.enumerable == Some(true))
                 {
-                    continue;
+                    keys.push(k);
                 }
+            }
+            for k in keys {
                 let nv = internalize(rt, o, k, reviver)?;
                 if nv.is_undefined() {
                     rt.delete(o, k)?;

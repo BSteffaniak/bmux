@@ -16,9 +16,13 @@ pub struct ClassInfo {
     pub is_constructor: bool,
 }
 
+/// The rest parameter of a synthesized derived constructor.
+pub const DEFAULT_ARGS: &str = "%args";
+
 fn default_constructor(derived: bool, span: Span) -> Function {
     let (params, body) = if derived {
-        let args: Name = Rc::from("args");
+        // A hidden name: `super(...%args)` passes the arguments on without iterating them.
+        let args: Name = Rc::from(DEFAULT_ARGS);
         (
             vec![Param {
                 pattern: Pattern::Ident(args.clone(), span),

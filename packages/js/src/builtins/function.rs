@@ -50,10 +50,21 @@ pub(super) fn install(rt: &mut Runtime) {
 
 fn throw_type_error(
     rt: &mut Runtime,
-    _: &Value,
+    this: &Value,
     _: &[Value],
     _: Option<&Value>,
 ) -> JsResult<Value> {
+    // Non-strict ordinary functions expose `caller` and `arguments` as null (the legacy
+    // extension), like other engines; every other receiver gets the TypeError.
+    if let Value::Object(g) = this
+        && let ObjectKind::Function(c) = &rt.heap.obj(*g).kind
+        && !c.code.strict
+        && c.code.kind == crate::ast::FunctionKind::Normal
+        && !c.code.is_async
+        && !c.code.is_generator
+    {
+        return Ok(Value::Null);
+    }
     rt.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
 }
 
