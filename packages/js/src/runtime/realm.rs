@@ -155,12 +155,13 @@ impl Realm {
 
 /// The realm-scoped state of a realm that is not the current one (the current realm's lives in
 /// the [`Runtime`] fields, which `Runtime::switch_realm` swaps).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RealmState {
     pub intrinsics: Intrinsics,
     pub global_lex: super::GlobalLexTable,
     pub global_lex_version: u32,
     pub regexp_fast: crate::builtins::regexp::RegExpFast,
+    pub compile_hook: Option<super::eval::CompileHook>,
 }
 
 impl RealmState {
@@ -199,6 +200,7 @@ impl Runtime {
         std::mem::swap(&mut self.intrinsics, &mut next.intrinsics);
         std::mem::swap(&mut self.global_lex, &mut next.global_lex);
         std::mem::swap(&mut self.global_lex_version, &mut next.global_lex_version);
+        std::mem::swap(&mut self.compile_hook, &mut next.compile_hook);
         // Compiled patterns are shared by every realm.
         std::mem::swap(&mut self.regexp_fast, &mut next.regexp_fast);
         self.regexp_fast.swap_compiled(&mut next.regexp_fast);

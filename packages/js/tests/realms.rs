@@ -95,3 +95,36 @@ fn embedder_realms() {
         .unwrap();
     assert_eq!(rt.display_value(&v), "2");
 }
+
+#[test]
+fn each_realm_consults_its_own_compile_hook() {
+    use std::rc::Rc;
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let frame = rt.create_realm();
+    let main = rt.current_realm();
+    // The main realm refuses string compilation; the frame's realm has no hook.
+    rt.set_compile_hook(Some(Rc::new(
+        move |rt: &mut Runtime, request: &bmux_js::CompileRequest<'_>| {
+            assert_eq!(request.realm, main);
+            rt.eval_script("throw new EvalError('refused')", "hook.js")
+                .map(|_| None)
+                .map_err(|e| match e {
+                    bmux_js::JsError::Thrown { value, .. } => bmux_js::Throw::Value(value),
+                    _ => bmux_js::Throw::Value(bmux_js::Value::Undefined),
+                })
+        },
+    )));
+    let g = rt.realm_global(frame);
+    rt.set_global("frame", bmux_js::Value::Object(g));
+    let v = rt
+        .eval_script(
+            "var r = [];
+             try { eval('1'); r.push('main eval ran'); } catch (e) { r.push(e.name); }
+             try { Function('return 1'); r.push('main Function ran'); } catch (e) { r.push(e.name); }
+             r.push(frame.eval('1 + 1'), new frame.Function('return 3')());
+             r.join()",
+            "main.js",
+        )
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "EvalError,EvalError,2,3");
+}

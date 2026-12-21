@@ -656,9 +656,11 @@ impl Runtime {
         self.script_code_cache = cache;
     }
 
-    /// Consult `hook` before compiling strings (`eval`, the function constructors): the
-    /// host's `HostEnsureCanCompileStrings` and `HostGetCodeForEval` (HTML's CSP
-    /// `'unsafe-eval'` and Trusted Types checks). See [`eval::CompileRequest`].
+    /// Consult `hook` before compiling strings (`eval`, the function constructors) in the
+    /// current realm: the host's `HostEnsureCanCompileStrings` and `HostGetCodeForEval`
+    /// (HTML's CSP `'unsafe-eval'` and Trusted Types checks). Each realm has its own hook (set
+    /// another realm's inside [`Runtime::with_realm`]); an `eval` or function constructor
+    /// consults the hook of the realm it belongs to. See [`eval::CompileRequest`].
     pub fn set_compile_hook(&mut self, hook: Option<eval::CompileHook>) {
         self.compile_hook = hook;
     }

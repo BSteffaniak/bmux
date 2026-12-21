@@ -46,6 +46,8 @@ pub struct CompileRequest<'a> {
     pub source: &'a str,
     /// For a function constructor: its arguments as passed (parameters, then the body).
     pub args: &'a [Value],
+    /// The realm compiling (the `eval` or function constructor's realm), whose hook this is.
+    pub realm: super::Realm,
 }
 
 /// The host's `HostGetCodeForEval` and `HostEnsureCanCompileStrings`, in one call.
@@ -77,6 +79,7 @@ impl Runtime {
                 code: argument,
                 source: "",
                 args: &[],
+                realm: self.current_realm(),
             },
         )
     }
@@ -445,6 +448,7 @@ impl Runtime {
                     code: &Value::Undefined,
                     source: &source,
                     args,
+                    realm: self.current_realm(),
                 },
             )?;
         }
