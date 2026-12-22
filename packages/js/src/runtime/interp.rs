@@ -220,8 +220,11 @@ impl Runtime {
                     self.steps_left -= 1;
                     tick = tick.wrapping_add(1);
                     #[cfg(feature = "script-profile")]
-                    if tick.trailing_zeros() >= 6 && self.script_profile.is_some() {
-                        self.sample_script(&code);
+                    if self.script_profile.is_some() {
+                        self.profile_ticks = self.profile_ticks.wrapping_add(1);
+                        if self.profile_ticks.trailing_zeros() >= 6 {
+                            self.sample_script(&code);
+                        }
                     }
                     tick.trailing_zeros() >= 12
                 } else {

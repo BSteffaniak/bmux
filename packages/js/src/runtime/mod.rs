@@ -320,6 +320,10 @@ pub struct Runtime {
     /// Instruction samples by script name while profiling (see
     /// `Runtime::set_script_profile`).
     pub(crate) script_profile: Option<BTreeMap<usize, (Rc<FunctionCode>, u64)>>,
+    /// Instructions run under the script profile, across entries into the interpreter (so
+    /// short native-to-script calls are sampled like long runs).
+    #[cfg(feature = "script-profile")]
+    pub(crate) profile_ticks: u64,
     /// Whether the step limit is the host's (not only the script profile's).
     pub(crate) host_step_limit: bool,
     pub(crate) global_lex: GlobalLexTable,
@@ -417,6 +421,8 @@ impl Runtime {
             run_caller_realm: 0,
             native_caller: (u32::MAX, 0),
             script_profile: None,
+            #[cfg(feature = "script-profile")]
+            profile_ticks: 0,
             host_step_limit: options.max_steps.is_some(),
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,

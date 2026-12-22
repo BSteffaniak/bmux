@@ -218,21 +218,28 @@ pub fn release_wrappers<'js, R: JsRuntime<'js>>(rt: &R, state: &State) -> JsResu
     if freed.is_empty() {
         return Ok(());
     }
-    let mut by_realm: BTreeMap<u32, Vec<R::Value>> = BTreeMap::new();
+    let mut by_realm: BTreeMap<u32, Vec<NodeId>> = BTreeMap::new();
     for key in freed {
         let (realm, node) = natives::wrapper_node(key);
-        by_realm
-            .entry(realm.0)
-            .or_default()
-            .push(rt.number(number(node)));
+        by_realm.entry(realm.0).or_default().push(node);
     }
-    for (realm, ids) in by_realm {
+    for (realm, nodes) in by_realm {
         let realm = RealmId(realm);
         // A removed frame's nodes went with its document.
-        if realm != state.frame.realm && state.frame.frames.by_realm(realm).is_none() {
-            continue;
+        let owner = if realm == state.frame.realm {
+            None
+        } else {
+            match state.frame.frames.by_realm(realm) {
+                Some(owner) => Some(owner),
+                None => continue,
+            }
+        };
+        // The listener functions the bindings kept went with the wrappers.
+        let bindings = &owner.as_deref().unwrap_or(state).bindings;
+        for &node in &nodes {
+            bindings.drop_listeners(node);
         }
-        let ids = rt.new_array(ids)?;
+        let ids = rt.new_array(nodes.into_iter().map(|n| rt.number(number(n))).collect())?;
         in_realm(rt, realm, || {
             platform::engine_call(rt, "releaseWrappers", vec![ids])
         })?;

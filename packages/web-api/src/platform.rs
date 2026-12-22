@@ -945,13 +945,19 @@ impl<E: JsEngine> WebPlatform<E> {
                 }
             };
             crate::runtime::in_realm(rt, realm, || {
-                let detail = detail_object(rt, &detail)?;
+                let built = crate::bindings::trusted_event(rt, state, event, target, &detail)?;
+                // The prelude builds the events the host does not from their detail.
+                let detail = match built {
+                    Some(_) => rt.undefined(),
+                    None => detail_object(rt, &detail)?,
+                };
                 let args = vec![
                     rt.string(&event.kind)?,
                     rt.number(number(target)),
                     rt.boolean(event.bubbles),
                     rt.boolean(event.cancelable),
                     detail,
+                    built.unwrap_or_else(|| rt.undefined()),
                 ];
                 let ok = engine_call(rt, "dispatch", args)?;
                 Ok(Some(rt.to_bool(&ok)))

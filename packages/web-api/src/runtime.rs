@@ -450,6 +450,63 @@ pub trait JsRuntime<'js>: Sized {
         self.current_realm()
     }
 
+    /// `object[key]` for a key that is a script value (a symbol).
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or a getter throws.
+    fn get_by(&self, object: &Self::Value, key: &Self::Value) -> JsResult<Self::Value> {
+        let reflect = self.get(&self.global(), "Reflect")?;
+        let get = self.get(&reflect, "get")?;
+        self.call(&get, reflect, vec![object.clone(), key.clone()])
+    }
+
+    /// Defines `object[key]` (a script value key) as a hidden data property: writable and
+    /// configurable, not enumerable.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or the definition is rejected.
+    fn define_hidden(
+        &self,
+        object: &Self::Value,
+        key: &Self::Value,
+        value: Self::Value,
+    ) -> JsResult<()> {
+        let descriptor = self.new_object()?;
+        self.set(&descriptor, "value", value)?;
+        self.set(&descriptor, "writable", self.boolean(true))?;
+        self.set(&descriptor, "configurable", self.boolean(true))?;
+        let object_ctor = self.get(&self.global(), "Object")?;
+        let define = self.get(&object_ctor, "defineProperty")?;
+        self.call(
+            &define,
+            object_ctor,
+            vec![object.clone(), key.clone(), descriptor],
+        )
+        .map(|_| ())
+    }
+
+    /// `Object.is(a, b)`.
+    fn same_value(&self, a: &Self::Value, b: &Self::Value) -> bool {
+        let is = self
+            .get(&self.global(), "Object")
+            .and_then(|object| Ok((self.get(&object, "is")?, object)))
+            .and_then(|(is, object)| self.call(&is, object, vec![a.clone(), b.clone()]));
+        is.is_ok_and(|v| self.to_bool(&v))
+    }
+
+    /// `Object.create(proto)`.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot allocate it.
+    fn new_object_with_proto(&self, proto: &Self::Value) -> JsResult<Self::Value> {
+        let object = self.get(&self.global(), "Object")?;
+        let create = self.get(&object, "create")?;
+        self.call(&create, object, vec![proto.clone()])
+    }
+
     /// Whether the engine has host objects ([`JsRuntime::new_host_object`]) and a weak
     /// wrapper table ([`JsRuntime::wrapper`]); without them the platform keeps its wrappers
     /// in script (`WeakRef`s and a `FinalizationRegistry`).

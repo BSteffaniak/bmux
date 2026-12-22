@@ -72,6 +72,8 @@
   const SVGNS = "http://www.w3.org/2000/svg";
   const LS = Symbol("listeners");
   const LSID = Symbol("listenerIds");
+  // A node wrapper's listener functions when the bindings keep its listeners.
+  const FNS = Symbol("listenerFunctions");
   const HREG = Symbol("hostedHandlers");
   let nextListener = 1;
   const HS = Symbol("handlers");
@@ -143,6 +145,7 @@
   const NODE_WRAPPER = Symbol("nodeWrapper");
   // The native bindings of the hot DOM surface (bindings.rs), with host object wrappers.
   const B = NATIVE_WRAPPERS ? H.bind : null;
+  if (B) B.init(FNS, ID);
   // The script paths the bindings defer to whenever script state matters.
   function syncSlow() {
     if (B) B.slow(observers.length > 0 || ttRequired || ceDefinitions.size > 0);
@@ -186,7 +189,12 @@
     H.release(root);
   }
 
+  // The bindings make wrappers once they know the classes (the end of this script).
+  let nativeWrap = false;
   function wrap(id) {
+    return nativeWrap ? B.wrap(id) : wrapScript(id);
+  }
+  function wrapScript(id) {
     if (id === null || id === undefined || id < 0) return null;
     const hit = NATIVE_WRAPPERS ? H.wrapper(id) : cached(id);
     if (hit) return hit;
@@ -197,22 +205,28 @@
     const kind = H.kind(id);
     if (kind < 0) return null;
     let obj;
-    if (kind === 9) obj = new Document(id);
-    else if (kind === 3) obj = new Text(id);
-    else if (kind === 8) obj = new Comment(id);
+    if (kind === 9) obj = make(Document, id);
+    else if (kind === 3) obj = make(Text, id);
+    else if (kind === 8) obj = make(Comment, id);
     else if (kind === 1) obj = createElementWrapper(id);
-    else obj = new Node(id);
-    remember(id, obj);
+    else obj = make(Node, id);
+    if (!B) remember(id, obj);
     return obj;
+  }
+
+  // A new wrapper of class `cls` for node `id`: the bindings make and remember it natively
+  // (what its constructor and `remember` do), else its constructor.
+  function make(cls, id) {
+    return B ? B.make(cls.prototype, id) : new cls(id);
   }
 
   function createElementWrapper(id) {
     const tag = H.tag(id);
     const ns = H.ns(id);
-    if (tag === "bmux-fragment") return new DocumentFragment(id);
-    if (ns === SVGNS) return new (SVG_CLASSES[tag] || SVGGraphicsElement)(id);
+    if (tag === "bmux-fragment") return make(DocumentFragment, id);
+    if (ns === SVGNS) return make(SVG_CLASSES[tag] || SVGGraphicsElement, id);
     const cls = HTML_CLASSES[tag];
-    const obj = new (cls || HTMLElement)(id);
+    const obj = make(cls || HTMLElement, id);
     const definition = ceDefinitions.get(tag);
     if (definition) {
       if (NATIVE_WRAPPERS) H.setWrapper(id, obj); else cache.set(id, new WeakRef(obj));
@@ -234,6 +248,7 @@
 
   function hasHandlers(node) {
     if (node[LS] && node[LS].size > 0) return true;
+    if (B && HOSTED && node[FNS] && B.hasListeners(node[ID])) return true;
     if (node[HS]) for (const fn of node[HS].values()) if (fn) return true;
     return false;
   }
@@ -290,6 +305,13 @@
   // (by walking the listened wrappers when they are few, else the subtree).
   function repin(id) {
     if (listened.size === 0) return;
+    if (B && id !== undefined) {
+      for (const n of B.listenedIn(id)) {
+        const ref = listened.get(n);
+        if (ref) repinOne(n, ref);
+      }
+      return;
+    }
     if (listened.size <= 32 || id === undefined) {
       for (const [lid, ref] of listened) repinOne(lid, ref);
       return;
@@ -437,6 +459,15 @@
       modifierInit(this, init);
     }
     getModifierState(k) { return { Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k] || false; }
+    // A trusted event the host built computes its offsets from its target's box when read.
+    get offsetX() { return this._otarget ? this._ox - offsetBox(this).left : 0; }
+    set offsetX(v) { Object.defineProperty(this, "offsetX", { value: v, writable: true, enumerable: true, configurable: true }); }
+    get offsetY() { return this._otarget ? this._oy - offsetBox(this).top : 0; }
+    set offsetY(v) { Object.defineProperty(this, "offsetY", { value: v, writable: true, enumerable: true, configurable: true }); }
+  }
+  function offsetBox(ev) {
+    if (!ev._orect) Object.defineProperty(ev, "_orect", { value: clientRect(ev._otarget), configurable: true });
+    return ev._orect;
   }
   class PointerEvent extends MouseEvent {
     constructor(type, init) {
@@ -562,19 +593,30 @@
       if (callbackDepth === 0 && hostTask) H.checkpoint();
     }
   }
+  // `callback(fn, thisArg, [arg])` without the array.
+  function callbackWith(fn, thisArg, arg) {
+    callbackDepth++;
+    try {
+      return fn.call(thisArg, arg);
+    } finally {
+      callbackDepth--;
+      if (callbackDepth === 0 && hostTask) H.checkpoint();
+    }
+  }
+  // (Entry points take at most six arguments.)
   function hostEntry(fn) {
-    return function (...args) {
+    return function (a, b, c, d, e, f) {
       const outer = hostTask;
       hostTask = true;
-      try { return fn.apply(this, args); } finally { hostTask = outer; }
+      try { return fn.call(this, a, b, c, d, e, f); } finally { hostTask = outer; }
     };
   }
 
   function callListener(node, l, ev, passive) {
     ev._passive = passive;
     try {
-      if (typeof l.fn === "function") callback(l.fn, node, [ev]);
-      else if (l.fn && typeof l.fn.handleEvent === "function") callback(l.fn.handleEvent, l.fn, [ev]);
+      if (typeof l.fn === "function") callbackWith(l.fn, node, ev);
+      else if (l.fn && typeof l.fn.handleEvent === "function") callbackWith(l.fn.handleEvent, l.fn, ev);
     } catch (e) {
       reportError(e);
     }
@@ -597,7 +639,7 @@
           if (callback(handler, node, [ev.message, ev.filename, ev.lineno, ev.colno, ev.error]) === true) ev.preventDefault();
           return;
         }
-        const result = callback(handler, node, [ev]);
+        const result = callbackWith(handler, node, ev);
         if (result === false) ev.preventDefault();
       } catch (e) {
         reportError(e);
@@ -628,12 +670,12 @@
   // An event handler registers with the document as a listener the first time an event of
   // its type reaches its node.
   function registerHandler(node, type) {
-    if (!node || typeof handlerOf(node, type) !== "function") return;
+    if (!node || (node[HREG] && node[HREG].has(type))) return;
+    if (typeof handlerOf(node, type) !== "function") return;
     if (!node[HREG]) Object.defineProperty(node, HREG, { value: new Set(), configurable: true });
-    if (node[HREG].has(type)) return;
     node[HREG].add(type);
     H.listen(hostedId(node), type, 0, false, false, undefined);
-    if (B && node !== G) B.registered(node[ID], type);
+    if (B) B.registered(hostedId(node), type);
   }
 
   // The event types whose handler properties the platform defines on nodes.
@@ -642,6 +684,10 @@
   // time; event handler attributes and properties register as listeners the first time
   // an event of their type reaches their node.
   function fireHosted(target, ev) {
+    if (B) return B.fireHosted(target, ev, HANDLER_TYPES.has(ev.type));
+    return fireHostedScript(target, ev);
+  }
+  function fireHostedScript(target, ev) {
     const related = ev.relatedTarget && (ev.relatedTarget === G || ev.relatedTarget[ID] !== undefined)
       ? hostedId(ev.relatedTarget) : -1;
     const begun = H.dispatchBegin(hostedId(target), ev.type, ev.bubbles, ev.cancelable, ev.composed, ev.isTrusted, related);
@@ -656,16 +702,12 @@
     // properties; the rest only handler attributes, which the document finds in one pass.
     const type = ev.type;
     const onType = "on" + type;
-    if (B) {
-      for (const id of B.handlerPath(ids, type, HANDLER_TYPES.has(type))) registerHandler(unhosted(id), type);
-    } else {
-      const withAttr = H.withAttr(ids, onType);
-      for (const id of ids) {
-        let node = id === -2 ? G : cached(id) || shadowRoots.get(id);
-        const property = node && ((node[HS] && node[HS].has(type)) || Object.prototype.hasOwnProperty.call(node, onType));
-        if (!property && (withAttr.length === 0 || !withAttr.includes(id))) continue;
-        registerHandler(node || wrap(id), type);
-      }
+    const withAttr = H.withAttr(ids, onType);
+    for (const id of ids) {
+      let node = id === -2 ? G : cached(id) || shadowRoots.get(id);
+      const property = node && ((node[HS] && node[HS].has(type)) || Object.prototype.hasOwnProperty.call(node, onType));
+      if (!property && (withAttr.length === 0 || !withAttr.includes(id))) continue;
+      registerHandler(node || wrap(id), type);
     }
     for (;;) {
       const step = H.dispatchNext(handle, ev._stop, ev._stopNow, ev.defaultPrevented);
@@ -858,6 +900,15 @@
       return node;
     }
     const cid = idOf(node);
+    if (B && observers.length === 0 && ceDefinitions.size === 0) {
+      // The bindings check and insert; nothing observes or reacts.
+      const inserted = B.insert(parent, node, ref);
+      if (inserted !== false) {
+        repin(cid);
+        if (inserted !== true) runScripts(inserted);
+      }
+      return node;
+    }
     if (ref !== null && ref !== undefined && H.parent(ref[ID]) !== pid) {
       throw new DOMException("The node before which the new node is to be inserted is not a child of this node.", "NotFoundError");
     }
@@ -1262,26 +1313,33 @@
     "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "securitypolicyviolation",
     "select", "submit", "toggle", "transitionend", "wheel",
   ];
-  for (const type of HANDLER_EVENTS) {
-    HANDLER_TYPES.add(type);
-    Object.defineProperty(Node.prototype, "on" + type, {
-      configurable: true,
-      enumerable: false,
-      get() {
-        if (this[HS] && this[HS].has(type)) return this[HS].get(type);
-        return attributeHandler(this, type);
-      },
-      set(fn) {
-        if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
-        this[HS].set(type, typeof fn === "function" ? fn : null);
-        if (typeof fn === "function") {
-          if (B) B.handler(this[ID], type);
-          listen(this);
-        } else if (!hasHandlers(this)) {
-          pinned.delete(this);
-        }
-      },
-    });
+  // An event handler property (`onclick`, ...) of a node.
+  function handlerGet(type) {
+    if (this[HS] && this[HS].has(type)) return this[HS].get(type);
+    return attributeHandler(this, type);
+  }
+  function handlerSet(type, fn) {
+    if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
+    this[HS].set(type, typeof fn === "function" ? fn : null);
+    if (typeof fn === "function") {
+      if (B) B.handler(this[ID], type);
+      listen(this);
+    } else if (!hasHandlers(this)) {
+      pinned.delete(this);
+    }
+  }
+  HANDLER_EVENTS.forEach(HANDLER_TYPES.add, HANDLER_TYPES);
+  // The bindings define them natively (one getter and setter per type, calling these).
+  if (B) B.accessors(Node.prototype, HANDLER_EVENTS, "on", handlerGet, handlerSet);
+  else {
+    for (const type of HANDLER_EVENTS) {
+      Object.defineProperty(Node.prototype, "on" + type, {
+        configurable: true,
+        enumerable: false,
+        get() { return handlerGet.call(this, type); },
+        set(fn) { handlerSet.call(this, type, fn); },
+      });
+    }
   }
 
   class Element extends Node {
@@ -1507,9 +1565,15 @@
   }
 
   const HTML_CLASSES = {};
-  function htmlClass(tags, cls) { for (const t of tags.split(" ")) HTML_CLASSES[t] = cls; G[cls.name] = cls; return cls; }
+  function htmlClass(tags, cls) {
+    if (B) B.htmlClass(HTML_CLASSES, tags, cls);
+    else for (const t of tags.split(" ")) HTML_CLASSES[t] = cls;
+    G[cls.name] = cls;
+    return cls;
+  }
 
   function reflect(cls, props) {
+    if (B) { B.reflect(cls.prototype, props, false); return; }
     for (const p of props) {
       const attr = p.toLowerCase();
       Object.defineProperty(cls.prototype, p, {
@@ -1520,6 +1584,7 @@
     }
   }
   function reflectBool(cls, props) {
+    if (B) { B.reflect(cls.prototype, props, true); return; }
     for (const p of props) {
       const attr = p.toLowerCase();
       Object.defineProperty(cls.prototype, p, {
@@ -1532,12 +1597,15 @@
 
   // URL decomposition (`link.pathname`, `link.hash`, ...) of an `href`.
   const URL_PARTS = ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
+  function hyperlinkPartGet(part) { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref())[part]; } catch (e) { return ""; } }
+  function hyperlinkPartSet(part, v) { const h = this.getAttribute("href"); let u; try { u = new URL(h === null ? "" : h, baseHref()); } catch (e) { return; } u[part] = v; this.setAttribute("href", u.href); }
   function hyperlinkParts(cls) {
-    for (const part of URL_PARTS) {
+    if (B) B.accessors(cls.prototype, URL_PARTS, "", hyperlinkPartGet, hyperlinkPartSet);
+    else for (const part of URL_PARTS) {
       Object.defineProperty(cls.prototype, part, {
         configurable: true,
-        get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref())[part]; } catch (e) { return ""; } },
-        set(v) { const h = this.getAttribute("href"); let u; try { u = new URL(h === null ? "" : h, baseHref()); } catch (e) { return; } u[part] = v; this.setAttribute("href", u.href); },
+        get() { return hyperlinkPartGet.call(this, part); },
+        set(v) { hyperlinkPartSet.call(this, part, v); },
       });
     }
     Object.defineProperty(cls.prototype, "origin", { configurable: true, get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref()).origin; } catch (e) { return ""; } } });
@@ -1839,7 +1907,9 @@
     for (const id of H.qsa(rootId, "script")) ran.add(id);
   }
   function runInsertedScripts(rootId) {
-    const ids = H.kind(rootId) === 1 && H.tag(rootId) === "script" ? [rootId] : H.qsa(rootId, "script");
+    runScripts(H.kind(rootId) === 1 && H.tag(rootId) === "script" ? [rootId] : H.qsa(rootId, "script"));
+  }
+  function runScripts(ids) {
     for (const id of ids) {
       if (ran.has(id)) continue;
       ran.add(id);
@@ -1984,6 +2054,7 @@
   };
   class CanvasRenderingContext2D {
     constructor(canvas) {
+      ctxProps();
       this.canvas = canvas;
       this._state = Object.assign({}, CTX_PROPS);
       this._stack = [];
@@ -2071,7 +2142,15 @@
     }
     drawFocusIfNeeded() {}
   }
-  for (const [name, value] of Object.entries(CTX_PROPS)) {
+  // The state accessors, defined when the first context is made (startup stays cheap).
+  let ctxPropsDefined = false;
+  function ctxProps() {
+    if (ctxPropsDefined) return;
+    ctxPropsDefined = true;
+    for (const name of Object.keys(CTX_PROPS)) defineCtxProp(name, CTX_PROPS[name]);
+    ctxMethods();
+  }
+  function defineCtxProp(name, value) {
     Object.defineProperty(CanvasRenderingContext2D.prototype, name, {
       get() { return this._state[name]; },
       set(v) {
@@ -2101,6 +2180,8 @@
       },
     });
   }
+  // The drawing methods, defined with the state accessors (`ctxProps`).
+  function ctxMethods() {
   for (const m of ["fillRect", "strokeRect", "clearRect", "beginPath", "closePath", "moveTo", "lineTo", "arc", "arcTo", "ellipse", "rect", "roundRect", "bezierCurveTo", "quadraticCurveTo", "translate", "rotate", "scale", "transform", "resetTransform"]) {
     CanvasRenderingContext2D.prototype[m] = function (...args) {
       if (m === "roundRect") {
@@ -2120,6 +2201,7 @@
       }
       H.canvasCall(this.canvas[ID], m, [m === "stroke" ? 0 : fillRule(a)]);
     };
+  }
   }
   function fillRule(rule) {
     if (rule === undefined) return 0;
@@ -2165,6 +2247,7 @@
   }
   class Path2D {
     constructor(path) {
+      pathMethods();
       this._ops = [];
       this._strings = [];
       if (path instanceof Path2D) this.addPath(path);
@@ -2192,6 +2275,11 @@
       this._ops.push(PATH_CODE.roundRect, 4 + r.length, ...box, ...r);
     }
   }
+  // Path2D's path methods, defined when the first path is made.
+  let pathMethodsDefined = false;
+  function pathMethods() {
+  if (pathMethodsDefined) return;
+  pathMethodsDefined = true;
   for (const m of Object.keys(PATH_ARITY)) {
     Path2D.prototype[m] = function (...args) {
       const values = args.slice(0, PATH_ARITY[m]).map(Number);
@@ -2203,6 +2291,7 @@
       if (m === "ellipse") values[7] = args[7] ? 1 : 0;
       this._ops.push(PATH_CODE[m], values.length, ...values);
     };
+  }
   }
 
   class ImageData {
@@ -2872,14 +2961,14 @@
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setTimeout")) === undefined) return id;
     const delay = Math.max(0, Number(ms) || 0);
-    timers.set(id, { fn, args, at: now + delay, interval: null, seq: id });
+    timers.set(id, { id, fn, args, at: now + delay, interval: null, seq: id });
     return id;
   };
   G.setInterval = function (fn, ms, ...args) {
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setInterval")) === undefined) return id;
     const delay = Math.max(1, Number(ms) || 0);
-    timers.set(id, { fn, args, at: now + delay, interval: delay, seq: id });
+    timers.set(id, { id, fn, args, at: now + delay, interval: delay, seq: id });
     return id;
   };
   G.clearTimeout = G.clearInterval = function (id) { timers.delete(id); };
@@ -2990,8 +3079,14 @@
   class PerformanceTiming {
     toJSON() { const o = {}; for (const k in PERFORMANCE_TIMING_FIELDS) o[k] = this[k]; return o; }
   }
-  for (const k in PERFORMANCE_TIMING_FIELDS) {
-    const source = PERFORMANCE_TIMING_FIELDS[k];
+  // The legacy timing accessors, defined on first use of `performance.timing`.
+  let timingDefined = false;
+  function timingFields() {
+    if (timingDefined) return;
+    timingDefined = true;
+    for (const k of Object.keys(PERFORMANCE_TIMING_FIELDS)) defineTimingField(k, PERFORMANCE_TIMING_FIELDS[k]);
+  }
+  function defineTimingField(k, source) {
     Object.defineProperty(PerformanceTiming.prototype, k, {
       get() {
         if (source === -1) return 0;
@@ -3011,7 +3106,7 @@
   class Performance extends EventTarget {
     now() { return now; }
     get timeOrigin() { return timeOrigin; }
-    get timing() { return PERFORMANCE_TIMING; }
+    get timing() { timingFields(); return PERFORMANCE_TIMING; }
     get navigation() { return PERFORMANCE_NAVIGATION; }
     get eventCounts() { return new Map(); }
     get interactionCount() { return 0; }
@@ -3045,7 +3140,7 @@
     clearMeasures(name) { removeEntries("measure", name); }
     clearResourceTimings() { removeEntries("resource"); resourceCount = 0; }
     setResourceTimingBufferSize() {}
-    toJSON() { return { timeOrigin, timing: PERFORMANCE_TIMING.toJSON(), navigation: PERFORMANCE_NAVIGATION.toJSON() }; }
+    toJSON() { timingFields(); return { timeOrigin, timing: PERFORMANCE_TIMING.toJSON(), navigation: PERFORMANCE_NAVIGATION.toJSON() }; }
     get [Symbol.toStringTag]() { return "Performance"; }
   }
   function removeEntries(type, name) {
@@ -3128,11 +3223,11 @@
   function runTimers(limit) {
     // Timers due by `limit` run in due order; intervals re-arm.
     for (let guard = 0; guard < 10000; guard++) {
-      let due = null;
-      for (const [id, t] of timers) if (t.at <= limit && (!due || t.at < due[1].at || (t.at === due[1].at && t.seq < due[1].seq))) due = [id, t];
-      if (!due) return;
-      const [id, t] = due;
-      if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(id);
+      if (timers.size === 0) return;
+      let t = null;
+      for (const c of timers.values()) if (c.at <= limit && (!t || c.at < t.at || (c.at === t.at && c.seq < t.seq))) t = c;
+      if (!t) return;
+      if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(t.id);
       try {
         if (typeof t.fn === "function") callback(t.fn, G, t.args);
         else callback(() => internalEval(String(t.fn)), G, []);
@@ -3204,7 +3299,16 @@
     if (withoutFragment(old) === withoutFragment(entry.url) && old !== entry.url) queueHashChange(old, entry.url);
   }
 
-  function urlPart(part) { return new URL(locationHref)[part]; }
+  // The parsed location, kept until it changes (pages read its parts often).
+  let locationUrl = null;
+  let locationUrlHref = null;
+  function urlPart(part) {
+    if (locationUrlHref !== locationHref) {
+      locationUrl = new URL(locationHref);
+      locationUrlHref = locationHref;
+    }
+    return locationUrl[part];
+  }
   function setPart(part, value) { const u = new URL(locationHref); u[part] = value; navigate(u.href, false); }
   const location = {
     get href() { return locationHref; },
@@ -3614,16 +3718,19 @@
     if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
   }
-  const ENCODING_LABELS = {
+  // The label table, made on first use.
+  let encodingLabels = null;
+  const encodingLabelTable = () => encodingLabels || (encodingLabels = {
     "utf-8": ["unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8"],
     "utf-16le": ["csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff", "utf-16", "utf-16le"],
     "utf-16be": ["unicodefffe", "utf-16be"],
     "windows-1252": ["ansi_x3.4-1968", "ascii", "cp1252", "cp819", "csisolatin1", "ibm819", "iso-8859-1", "iso-ir-100", "iso8859-1", "iso88591", "iso_8859-1", "iso_8859-1:1987", "l1", "latin1", "us-ascii", "windows-1252", "x-cp1252"],
-  };
+  });
   const W1252 = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178];
   function encodingFor(label) {
     const l = String(label).trim().toLowerCase();
-    for (const name in ENCODING_LABELS) if (ENCODING_LABELS[name].includes(l)) return name;
+    const labels = encodingLabelTable();
+    for (const name in labels) if (labels[name].includes(l)) return name;
     return null;
   }
   class TextEncoder {
@@ -3769,12 +3876,14 @@
       if (arguments.length === 0) throw new TypeError("Failed to construct 'URL': 1 argument required");
       const parts = H.parseUrl(usv(url), base === undefined ? null : usv(base));
       if (!parts) throw new TypeError("Failed to construct 'URL': Invalid URL");
-      this._params = new URLSearchParams();
-      this._params._url = this;
+      // `searchParams` is made on first use.
+      this._params = null;
       this._set(parts);
     }
     _set(p) {
-      [this._href, this._protocol, this._username, this._password, this._host, this._hostname, this._port, this._pathname, this._search, this._hash, this._origin] = p;
+      this._href = p[0]; this._protocol = p[1]; this._username = p[2]; this._password = p[3];
+      this._host = p[4]; this._hostname = p[5]; this._port = p[6]; this._pathname = p[7];
+      this._search = p[8]; this._hash = p[9]; this._origin = p[10];
       if (this._params) this._params._reset(this._search);
     }
     _replace(part, value, fromParams) {
@@ -3798,7 +3907,15 @@
     get search() { return this._search; } set search(v) { this._replace("search", v); }
     get hash() { return this._hash; } set hash(v) { this._replace("hash", v); }
     get origin() { return this._origin; }
-    get searchParams() { return this._params; }
+    get searchParams() {
+      if (!this._params) {
+        const params = new URLSearchParams();
+        params._url = this;
+        params._reset(this._search);
+        this._params = params;
+      }
+      return this._params;
+    }
     toString() { return this._href; }
     toJSON() { return this._href; }
     get [Symbol.toStringTag]() { return "URL"; }
@@ -4425,163 +4542,164 @@
   };
 
   // ---------- Intl subset (the engine has no Intl) ----------
-  function groupDigits(int, sep) { return int.replace(/\B(?=(\d{3})+(?!\d))/g, sep); }
-  class NumberFormat {
-    constructor(locales, options) {
-      const o = Object.assign({}, options || {});
-      this._style = o.style || "decimal";
-      this._currency = o.currency || "USD";
-      this._grouping = o.useGrouping !== false && o.useGrouping !== "false";
-      this._notation = o.notation || "standard";
-      this._sign = o.signDisplay || "auto";
-      const percent = this._style === "percent";
-      const currency = this._style === "currency";
-      this._min = o.minimumFractionDigits !== undefined ? +o.minimumFractionDigits : currency ? 2 : 0;
-      this._max = o.maximumFractionDigits !== undefined ? Math.max(+o.maximumFractionDigits, this._min) : Math.max(this._min, currency ? 2 : percent ? 0 : 3);
-      this._minInt = o.minimumIntegerDigits || 1;
-      this._sig = o.maximumSignificantDigits;
-      this._minSig = o.minimumSignificantDigits;
-      this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US";
-      this._options = o;
-    }
-    format(n) {
-      n = Number(n);
-      if (isNaN(n)) return "NaN";
-      if (!isFinite(n)) return (n < 0 ? "-" : "") + "∞";
-      let value = this._style === "percent" ? n * 100 : n;
-      let suffix = "";
-      if (this._notation === "compact") {
-        const abs = Math.abs(value);
-        for (const [limit, s] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) if (abs >= limit) { value /= limit; suffix = s; break; }
+  // Only engines without Intl build the subset.
+  if (typeof G.Intl === "undefined") {
+    function groupDigits(int, sep) { return int.replace(/\B(?=(\d{3})+(?!\d))/g, sep); }
+    class NumberFormat {
+      constructor(locales, options) {
+        const o = Object.assign({}, options || {});
+        this._style = o.style || "decimal";
+        this._currency = o.currency || "USD";
+        this._grouping = o.useGrouping !== false && o.useGrouping !== "false";
+        this._notation = o.notation || "standard";
+        this._sign = o.signDisplay || "auto";
+        const percent = this._style === "percent";
+        const currency = this._style === "currency";
+        this._min = o.minimumFractionDigits !== undefined ? +o.minimumFractionDigits : currency ? 2 : 0;
+        this._max = o.maximumFractionDigits !== undefined ? Math.max(+o.maximumFractionDigits, this._min) : Math.max(this._min, currency ? 2 : percent ? 0 : 3);
+        this._minInt = o.minimumIntegerDigits || 1;
+        this._sig = o.maximumSignificantDigits;
+        this._minSig = o.minimumSignificantDigits;
+        this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US";
+        this._options = o;
       }
-      const neg = value < 0 || Object.is(value, -0);
-      let abs = Math.abs(value);
-      let text;
-      if (this._sig !== undefined) {
-        text = abs === 0 ? "0" : String(Number(abs.toPrecision(Math.min(21, Math.max(1, this._sig)))));
-        if (this._minSig && text.replace(/\D/g, "").length < this._minSig) text = abs.toPrecision(this._minSig);
-      } else {
-        const max = this._notation === "compact" && suffix && this._options.maximumFractionDigits === undefined ? (abs < 10 ? 1 : 0) : this._max;
-        text = abs.toFixed(Math.min(20, max));
-        if (text.includes(".")) {
-          let [i, f] = text.split(".");
-          while (f.length > this._min && f.endsWith("0")) f = f.slice(0, -1);
-          text = f ? i + "." + f : i;
+      format(n) {
+        n = Number(n);
+        if (isNaN(n)) return "NaN";
+        if (!isFinite(n)) return (n < 0 ? "-" : "") + "∞";
+        let value = this._style === "percent" ? n * 100 : n;
+        let suffix = "";
+        if (this._notation === "compact") {
+          const abs = Math.abs(value);
+          for (const [limit, s] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) if (abs >= limit) { value /= limit; suffix = s; break; }
         }
+        const neg = value < 0 || Object.is(value, -0);
+        let abs = Math.abs(value);
+        let text;
+        if (this._sig !== undefined) {
+          text = abs === 0 ? "0" : String(Number(abs.toPrecision(Math.min(21, Math.max(1, this._sig)))));
+          if (this._minSig && text.replace(/\D/g, "").length < this._minSig) text = abs.toPrecision(this._minSig);
+        } else {
+          const max = this._notation === "compact" && suffix && this._options.maximumFractionDigits === undefined ? (abs < 10 ? 1 : 0) : this._max;
+          text = abs.toFixed(Math.min(20, max));
+          if (text.includes(".")) {
+            let [i, f] = text.split(".");
+            while (f.length > this._min && f.endsWith("0")) f = f.slice(0, -1);
+            text = f ? i + "." + f : i;
+          }
+        }
+        let [int, frac] = text.split(".");
+        while (int.length < this._minInt) int = "0" + int;
+        if (this._grouping) int = groupDigits(int, ",");
+        let out = frac ? int + "." + frac : int;
+        out += suffix;
+        if (this._style === "percent") out += "%";
+        if (this._style === "currency") out = ({ USD: "$", EUR: "€", GBP: "£", JPY: "¥" }[this._currency] || this._currency + " ") + out;
+        const zero = Number(out.replace(/[^\d.]/g, "")) === 0;
+        if (neg && !(zero && this._sign === "auto")) out = "-" + out;
+        else if ((this._sign === "always" || (this._sign === "exceptZero" && !zero)) && !neg) out = "+" + out;
+        return out;
       }
-      let [int, frac] = text.split(".");
-      while (int.length < this._minInt) int = "0" + int;
-      if (this._grouping) int = groupDigits(int, ",");
-      let out = frac ? int + "." + frac : int;
-      out += suffix;
-      if (this._style === "percent") out += "%";
-      if (this._style === "currency") out = ({ USD: "$", EUR: "€", GBP: "£", JPY: "¥" }[this._currency] || this._currency + " ") + out;
-      const zero = Number(out.replace(/[^\d.]/g, "")) === 0;
-      if (neg && !(zero && this._sign === "auto")) out = "-" + out;
-      else if ((this._sign === "always" || (this._sign === "exceptZero" && !zero)) && !neg) out = "+" + out;
-      return out;
+      formatToParts(n) { return [{ type: "literal", value: this.format(n) }]; }
+      resolvedOptions() {
+        return Object.assign({ locale: this._locale, numberingSystem: "latn", style: this._style, minimumIntegerDigits: this._minInt, minimumFractionDigits: this._min, maximumFractionDigits: this._max, useGrouping: this._grouping, notation: this._notation, signDisplay: this._sign }, this._options);
+      }
+      static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
     }
-    formatToParts(n) { return [{ type: "literal", value: this.format(n) }]; }
-    resolvedOptions() {
-      return Object.assign({ locale: this._locale, numberingSystem: "latn", style: this._style, minimumIntegerDigits: this._minInt, minimumFractionDigits: this._min, maximumFractionDigits: this._max, useGrouping: this._grouping, notation: this._notation, signDisplay: this._sign }, this._options);
-    }
-    static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
-  }
-  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  class DateTimeFormat {
-    constructor(locales, options) { this._o = Object.assign({}, options || {}); this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US"; }
-    format(d) {
-      d = d === undefined ? new Date() : new Date(d);
-      const o = this._o;
-      const utc = o.timeZone === "UTC";
-      const get = (f) => (utc ? d["getUTC" + f]() : d["get" + f]());
-      const pad = (n) => String(n).padStart(2, "0");
-      const parts = [];
-      const anyDate = o.year || o.month || o.day || o.weekday;
-      const anyTime = o.hour || o.minute || o.second;
-      if (o.dateStyle || o.timeStyle) {
-        if (o.dateStyle) parts.push(o.dateStyle === "short" ? `${get("Month") + 1}/${get("Date")}/${String(get("FullYear")).slice(-2)}` : `${MONTHS[get("Month")]} ${get("Date")}, ${get("FullYear")}`);
-        if (o.timeStyle) parts.push(`${(get("Hours") % 12) || 12}:${pad(get("Minutes"))} ${get("Hours") < 12 ? "AM" : "PM"}`);
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    class DateTimeFormat {
+      constructor(locales, options) { this._o = Object.assign({}, options || {}); this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US"; }
+      format(d) {
+        d = d === undefined ? new Date() : new Date(d);
+        const o = this._o;
+        const utc = o.timeZone === "UTC";
+        const get = (f) => (utc ? d["getUTC" + f]() : d["get" + f]());
+        const pad = (n) => String(n).padStart(2, "0");
+        const parts = [];
+        const anyDate = o.year || o.month || o.day || o.weekday;
+        const anyTime = o.hour || o.minute || o.second;
+        if (o.dateStyle || o.timeStyle) {
+          if (o.dateStyle) parts.push(o.dateStyle === "short" ? `${get("Month") + 1}/${get("Date")}/${String(get("FullYear")).slice(-2)}` : `${MONTHS[get("Month")]} ${get("Date")}, ${get("FullYear")}`);
+          if (o.timeStyle) parts.push(`${(get("Hours") % 12) || 12}:${pad(get("Minutes"))} ${get("Hours") < 12 ? "AM" : "PM"}`);
+          return parts.join(", ");
+        }
+        if (!anyDate && !anyTime) return `${get("Month") + 1}/${get("Date")}/${get("FullYear")}`;
+        const date = [];
+        if (o.weekday) date.push(o.weekday === "long" ? DAYS[get("Day")] : DAYS[get("Day")].slice(0, 3));
+        if (o.month === "long" || o.month === "short") {
+          const m = o.month === "long" ? MONTHS[get("Month")] : MONTHS[get("Month")].slice(0, 3);
+          date.push(o.day ? `${m} ${get("Date")}` : m);
+          if (o.year) date.push(String(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear")));
+          parts.push(date.join(", ").replace(/, (\d{4})$/, ", $1"));
+        } else if (anyDate) {
+          const nums = [];
+          if (o.month) nums.push(o.month === "2-digit" ? pad(get("Month") + 1) : get("Month") + 1);
+          if (o.day) nums.push(o.day === "2-digit" ? pad(get("Date")) : get("Date"));
+          if (o.year) nums.push(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear"));
+          if (date.length) parts.push(date.join(" "));
+          parts.push(nums.join("/"));
+        }
+        if (anyTime) {
+          const h12 = o.hour12 !== false && o.hourCycle !== "h23";
+          const h = get("Hours");
+          let t = o.hour ? String(h12 ? (h % 12) || 12 : o.hour === "2-digit" ? pad(h) : h) : "";
+          if (o.minute) t += (t ? ":" : "") + pad(get("Minutes"));
+          if (o.second) t += ":" + pad(get("Seconds"));
+          if (o.hour && h12) t += h < 12 ? " AM" : " PM";
+          parts.push(t);
+        }
         return parts.join(", ");
       }
-      if (!anyDate && !anyTime) return `${get("Month") + 1}/${get("Date")}/${get("FullYear")}`;
-      const date = [];
-      if (o.weekday) date.push(o.weekday === "long" ? DAYS[get("Day")] : DAYS[get("Day")].slice(0, 3));
-      if (o.month === "long" || o.month === "short") {
-        const m = o.month === "long" ? MONTHS[get("Month")] : MONTHS[get("Month")].slice(0, 3);
-        date.push(o.day ? `${m} ${get("Date")}` : m);
-        if (o.year) date.push(String(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear")));
-        parts.push(date.join(", ").replace(/, (\d{4})$/, ", $1"));
-      } else if (anyDate) {
-        const nums = [];
-        if (o.month) nums.push(o.month === "2-digit" ? pad(get("Month") + 1) : get("Month") + 1);
-        if (o.day) nums.push(o.day === "2-digit" ? pad(get("Date")) : get("Date"));
-        if (o.year) nums.push(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear"));
-        if (date.length) parts.push(date.join(" "));
-        parts.push(nums.join("/"));
-      }
-      if (anyTime) {
-        const h12 = o.hour12 !== false && o.hourCycle !== "h23";
-        const h = get("Hours");
-        let t = o.hour ? String(h12 ? (h % 12) || 12 : o.hour === "2-digit" ? pad(h) : h) : "";
-        if (o.minute) t += (t ? ":" : "") + pad(get("Minutes"));
-        if (o.second) t += ":" + pad(get("Seconds"));
-        if (o.hour && h12) t += h < 12 ? " AM" : " PM";
-        parts.push(t);
-      }
-      return parts.join(", ");
+      formatToParts(d) { return [{ type: "literal", value: this.format(d) }]; }
+      formatRange(a, b) { return this.format(a) + " – " + this.format(b); }
+      resolvedOptions() { return Object.assign({ locale: this._locale, calendar: "gregory", numberingSystem: "latn", timeZone: this._o.timeZone || "UTC" }, this._o); }
+      static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
     }
-    formatToParts(d) { return [{ type: "literal", value: this.format(d) }]; }
-    formatRange(a, b) { return this.format(a) + " – " + this.format(b); }
-    resolvedOptions() { return Object.assign({ locale: this._locale, calendar: "gregory", numberingSystem: "latn", timeZone: this._o.timeZone || "UTC" }, this._o); }
-    static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
-  }
-  class Collator {
-    constructor(l, o) { this._o = o || {}; }
-    compare(a, b) {
-      a = String(a); b = String(b);
-      if (this._o.sensitivity === "base" || this._o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
-      if (this._o.numeric) {
-        const re = /(\d+)|(\D+)/g;
-        const pa = a.match(re) || [], pb = b.match(re) || [];
-        for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
-          const x = pa[i], y = pb[i];
-          if (/^\d/.test(x) && /^\d/.test(y)) { const d = Number(x) - Number(y); if (d) return d < 0 ? -1 : 1; }
-          else if (x !== y) return x < y ? -1 : 1;
+    class Collator {
+      constructor(l, o) { this._o = o || {}; }
+      compare(a, b) {
+        a = String(a); b = String(b);
+        if (this._o.sensitivity === "base" || this._o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (this._o.numeric) {
+          const re = /(\d+)|(\D+)/g;
+          const pa = a.match(re) || [], pb = b.match(re) || [];
+          for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+            const x = pa[i], y = pb[i];
+            if (/^\d/.test(x) && /^\d/.test(y)) { const d = Number(x) - Number(y); if (d) return d < 0 ? -1 : 1; }
+            else if (x !== y) return x < y ? -1 : 1;
+          }
+          return pa.length - pb.length;
         }
-        return pa.length - pb.length;
+        return a < b ? -1 : a > b ? 1 : 0;
       }
-      return a < b ? -1 : a > b ? 1 : 0;
+      resolvedOptions() { return Object.assign({ locale: "en-US", usage: "sort", sensitivity: "variant" }, this._o); }
     }
-    resolvedOptions() { return Object.assign({ locale: "en-US", usage: "sort", sensitivity: "variant" }, this._o); }
-  }
-  class PluralRules {
-    constructor(l, o) { this._o = o || {}; }
-    select(n) {
-      if (this._o.type === "ordinal") {
-        const m10 = n % 10, m100 = n % 100;
-        if (m10 === 1 && m100 !== 11) return "one";
-        if (m10 === 2 && m100 !== 12) return "two";
-        if (m10 === 3 && m100 !== 13) return "few";
-        return "other";
+    class PluralRules {
+      constructor(l, o) { this._o = o || {}; }
+      select(n) {
+        if (this._o.type === "ordinal") {
+          const m10 = n % 10, m100 = n % 100;
+          if (m10 === 1 && m100 !== 11) return "one";
+          if (m10 === 2 && m100 !== 12) return "two";
+          if (m10 === 3 && m100 !== 13) return "few";
+          return "other";
+        }
+        return n === 1 ? "one" : "other";
       }
-      return n === 1 ? "one" : "other";
+      resolvedOptions() { return { locale: "en-US", type: this._o.type || "cardinal", pluralCategories: ["one", "other"] }; }
     }
-    resolvedOptions() { return { locale: "en-US", type: this._o.type || "cardinal", pluralCategories: ["one", "other"] }; }
-  }
-  class RelativeTimeFormat {
-    constructor(l, o) { this._o = o || {}; }
-    format(v, unit) { unit = String(unit).replace(/s$/, ""); const n = Math.abs(v); const u = n === 1 ? unit : unit + "s"; return v < 0 ? `${n} ${u} ago` : `in ${n} ${u}`; }
-  }
-  class ListFormat {
-    constructor(l, o) { this._o = o || {}; }
-    format(list) { const a = Array.from(list, String); const w = this._o.type === "disjunction" ? "or" : "and"; if (a.length < 3) return a.join(` ${w} `); return a.slice(0, -1).join(", ") + `, ${w} ` + a[a.length - 1]; }
-  }
-  class Segmenter {
-    segment(s) { const out = Array.from(String(s), (segment, index) => ({ segment, index, input: s })); return { [Symbol.iterator]: () => out[Symbol.iterator](), containing: (i) => out[i] }; }
-  }
-  if (typeof G.Intl === "undefined") {
+    class RelativeTimeFormat {
+      constructor(l, o) { this._o = o || {}; }
+      format(v, unit) { unit = String(unit).replace(/s$/, ""); const n = Math.abs(v); const u = n === 1 ? unit : unit + "s"; return v < 0 ? `${n} ${u} ago` : `in ${n} ${u}`; }
+    }
+    class ListFormat {
+      constructor(l, o) { this._o = o || {}; }
+      format(list) { const a = Array.from(list, String); const w = this._o.type === "disjunction" ? "or" : "and"; if (a.length < 3) return a.join(` ${w} `); return a.slice(0, -1).join(", ") + `, ${w} ` + a[a.length - 1]; }
+    }
+    class Segmenter {
+      segment(s) { const out = Array.from(String(s), (segment, index) => ({ segment, index, input: s })); return { [Symbol.iterator]: () => out[Symbol.iterator](), containing: (i) => out[i] }; }
+    }
     G.Intl = {
       NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter,
       getCanonicalLocales: (l) => (Array.isArray(l) ? l : l ? [l] : []),
@@ -4777,9 +4895,10 @@
     get(target, key, receiver) { S(); return Reflect.get(target, key, receiver); },
   });
   // Interface objects, as WebIDL defines them: writable, configurable, not enumerable.
-  for (const [name, value] of Object.entries({ ...securityClasses, SecurityPolicyViolationEvent })) {
-    Object.defineProperty(G, name, { value, writable: true, configurable: true });
+  for (const name of Object.keys(securityClasses)) {
+    Object.defineProperty(G, name, { value: securityClasses[name], writable: true, configurable: true });
   }
+  Object.defineProperty(G, "SecurityPolicyViolationEvent", { value: SecurityPolicyViolationEvent, writable: true, configurable: true });
   refreshEvalGuard();
 
   G.document = wrap(H.document());
@@ -4868,6 +4987,7 @@
 
   // The link (or image map area) a click on `target` follows, if any.
   function linkOf(target) {
+    if (B && target[ID] !== undefined) return wrap(B.linkOf(target[ID]));
     for (let el = target; el && el[ID] !== undefined; el = el.parentElement) {
       if (H.kind(el[ID]) !== 1) continue;
       const tag = H.tag(el[ID]);
@@ -4894,36 +5014,32 @@
   // The bound members replace the script ones, which stay as their slow paths.
   const scripts = {};
   if (B) {
-    const accessor = (proto, name) => {
-      const d = Object.getOwnPropertyDescriptor(proto, name);
-      const get = B[name + ".get"];
-      const set = B[name + ".set"];
-      if (get) scripts[name + ".get"] = d.get;
-      if (set) scripts[name + ".set"] = d.set;
-      Object.defineProperty(proto, name, { get: get || d.get, set: set || d.set, enumerable: d.enumerable, configurable: true });
-    };
-    const method = (proto, name) => {
-      scripts[name] = proto[name];
-      Object.defineProperty(proto, name, { value: B[name], writable: true, enumerable: false, configurable: true });
-    };
-    accessor(Node.prototype, "textContent");
-    accessor(Node.prototype, "nodeValue");
-    accessor(CharacterData.prototype, "data");
-    for (const name of ["getAttribute", "hasAttribute", "setAttribute", "removeAttribute"]) method(Element.prototype, name);
-    accessor(Element.prototype, "className");
-    accessor(Element.prototype, "id");
-    for (const name of ["parentNode", "parentElement", "firstChild", "lastChild", "nextSibling", "previousSibling", "isConnected"]) accessor(Node.prototype, name);
-    for (const name of ["nextElementSibling", "previousElementSibling"]) {
-      accessor(Element.prototype, name);
-      accessor(CharacterData.prototype, name);
-    }
-    for (const name of ["firstElementChild", "lastElementChild", "childElementCount"]) accessor(Element.prototype, name);
+    B.install(Node.prototype, Element.prototype, CharacterData.prototype, Document.prototype, scripts, HOSTED);
+    B.classes({ html: HTML_CLASSES, svg: SVG_CLASSES, Document, Text, Comment, Node, DocumentFragment, HTMLElement, SVGGraphicsElement });
+    nativeWrap = true;
   }
 
+  scripts.fireHosted = fireHostedScript;
   const engine = {
     scripts,
     repinRemoved,
     wrap,
+    wrapScript,
+    registerHandler,
+    // The bindings' listener hooks (bindings.rs).
+    listenNode: listen,
+    listenersGone(node) { if (!hasHandlers(node)) pinned.delete(node); },
+    removeOnAbort(signal, node, id) { signal.addEventListener("abort", () => B.removeListener(node, id)); },
+    callFunction(node, fn, ev, passive) { callListener(node, { fn }, ev, passive); },
+    // One step of a hosted dispatch (bindings.rs `dispatchRun`): listener `id` (0: the
+    // event handler) of `node`.
+    runStep(node, id, ev, passive) {
+      if (id === 0) { runHandler(node, ev); return; }
+      const l = node[LSID] && node[LSID].get(id);
+      if (!l || l.removed) return;
+      if (l.once) removeListener(node, ev.type, l);
+      callListener(node, l, ev, passive);
+    },
     // `postMessage` to this window: the message is cloned into this realm now and delivered
     // in a task (frames.rs checked the target origin).
     receiveMessage(message, origin, source) {
@@ -4947,12 +5063,15 @@
     windowClosed(handle) { if (windowsModule !== null) W().closed(handle); },
     // A frame finished loading: `load` at its `<iframe>`.
     frameLoaded(id) { const el = wrap(id); if (el) fire(el, new Event("load")); },
-    dispatch: hostEntry(function (type, id, bubbles, cancelable, detail) {
+    // `built`: the trusted event the host made (bindings.rs `trusted_event`), if it did.
+    dispatch: hostEntry(function (type, id, bubbles, cancelable, detail, built) {
       const target = wrap(id);
       if (!target) return true;
       if (type === "focus") activeId = id;
       if (type === "blur" && activeId === id) activeId = -1;
-      const ev = hostEvent(type, target, bubbles, cancelable, detail);
+      let ev = built;
+      if (ev) ev.timeStamp = now;
+      else ev = hostEvent(type, target, bubbles, cancelable, detail);
       G.event = ev;
       let ok = fire(target, ev);
       G.event = undefined;

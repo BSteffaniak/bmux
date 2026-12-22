@@ -868,6 +868,36 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         RealmId(self.with(|rt| rt.caller_realm().index()))
     }
 
+    fn get_by(&self, object: &BmuxJsValue, key: &BmuxJsValue) -> JsResult<BmuxJsValue> {
+        let o = self.object(object)?;
+        let key = key.value();
+        let r = self.with(|rt| rt.get_by_value(&o, &key));
+        Ok(self.wrap(self.lift(r)?))
+    }
+
+    fn define_hidden(
+        &self,
+        object: &BmuxJsValue,
+        key: &BmuxJsValue,
+        value: BmuxJsValue,
+    ) -> JsResult<()> {
+        let o = self.object(object)?;
+        let key = key.value();
+        let r = self.with(|rt| rt.define_hidden(&o, &key, value.value()));
+        self.lift(r)
+    }
+
+    fn same_value(&self, a: &BmuxJsValue, b: &BmuxJsValue) -> bool {
+        let (a, b) = (a.value(), b.value());
+        self.with(|rt| rt.same_value(&a, &b))
+    }
+
+    fn new_object_with_proto(&self, proto: &BmuxJsValue) -> JsResult<BmuxJsValue> {
+        let proto = proto.value();
+        let v = self.with(|rt| rt.new_object_with_proto(Some(&proto)));
+        Ok(self.wrap(v))
+    }
+
     fn has_wrapper_table(&self) -> bool {
         true
     }

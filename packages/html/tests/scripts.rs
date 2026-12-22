@@ -565,6 +565,39 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn listeners_dedupe_run_once_and_come_off() {
+                let document = load(r#"<body><button id="b">Go</button><script>
+                    window.log = [];
+                    const b = document.getElementById('b');
+                    const twice = () => log.push('twice');
+                    b.addEventListener('click', twice);
+                    b.addEventListener('click', twice);
+                    b.addEventListener('click', twice, true);
+                    b.addEventListener('click', () => log.push('once'), { once: true });
+                    const gone = () => log.push('gone');
+                    b.addEventListener('click', gone);
+                    b.removeEventListener('click', gone);
+                    const controller = new AbortController();
+                    b.addEventListener('click', () => log.push('aborted'), { signal: controller.signal });
+                    controller.abort();
+                    b.addEventListener('click', { handleEvent(e) { log.push('object:' + e.type + ':' + (e.currentTarget === b)); } });
+                    document.body.addEventListener('click', (e) => log.push('body:' + e.eventPhase + ':' + (e.target === b)));
+                </script></body>"#);
+                let _ = document.layout(Viewport::new(40, 10));
+                let button = cell_of(&document, "b");
+                document.dispatch(InputEvent::Click { point: button }).unwrap();
+                document.dispatch(InputEvent::Click { point: button }).unwrap();
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "twice,twice,once,object:click:true,body:3:true,twice,twice,object:click:true,body:3:true"
+                );
+                // Removing the capturing one leaves the other.
+                eval(&document, "b.removeEventListener('click', twice, { capture: true }); log = []; 0");
+                document.dispatch(InputEvent::Click { point: button }).unwrap();
+                assert_eq!(eval(&document, "log.join()"), "twice,object:click:true,body:3:true");
+            }
+
+            #[test]
             fn replaced_children_are_freed_unless_a_wrapper_keeps_them() {
                 let document = load(r#"<body><ul id="list"></ul><script>
                     const list = document.getElementById('list');

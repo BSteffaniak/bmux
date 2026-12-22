@@ -128,17 +128,30 @@ their node. Other hosts keep the prelude's own listener lists.
 ## Native bindings
 
 With an engine that has host objects and a weak wrapper table (`JsRuntime::has_wrapper_table`:
-`bmux_js`), node wrappers are host objects holding their node, the wrapper cache is the
-engine's table (freed wrappers are reported after each turn and their detached nodes
+`bmux_js`), node wrappers are host objects holding their node, made natively and remembered in
+the engine's table (freed wrappers are reported after each turn and their detached nodes
 released, with no `WeakRef` or `FinalizationRegistry` per wrapper), and the hot DOM surface is
-native (`src/bindings.rs`, one table): `textContent`, `nodeValue`, `data`, the tree getters
-(`parentNode`, `parentElement`, `firstChild` / `lastChild`, siblings, element children and
-`childElementCount`, `isConnected`), `getAttribute` / `hasAttribute` / `setAttribute` /
-`removeAttribute`, `className` and `id`, and the event handler scan of a hosted dispatch. Each
-binding calls the prelude's script implementation whenever script state matters (a mutation
-observer observes, Trusted Types are enforced, custom elements are defined, or the receiver is
-not a node wrapper), so both always agree. Other engines (QuickJS) keep the script
-implementations and wrapper cache.
+native (`src/bindings.rs`, one table):
+
+- nodes: `nodeType`, `nodeName`, `tagName`, `localName`, `textContent`, `nodeValue`, `data`,
+  the tree getters (`parentNode`, `parentElement`, `firstChild` / `lastChild`, siblings,
+  element children and `childElementCount`, `isConnected`), and insertion's checks and
+  connected-subtree bookkeeping;
+- attributes: `getAttribute` / `hasAttribute` / `setAttribute` / `removeAttribute`,
+  `className`, `id` and the reflected attributes of the element classes;
+- `document.createElement` / `createElementNS` / `createTextNode` / `createComment`;
+- events, when the document dispatches them: node `addEventListener` /
+  `removeEventListener` (records in Rust, functions in a hidden array on the wrapper, so they
+  live and die with it), the hosted dispatch (path, handler registration, the listener loop),
+  and trusted events built by the host as the prelude's constructors would.
+
+Each binding calls the prelude's script implementation whenever script state matters (a
+mutation observer observes, Trusted Types are enforced, custom elements are defined, or the
+receiver is not a node wrapper), so both always agree. Other engines (QuickJS) keep the
+script implementations and wrapper cache. The prelude's startup defers what pages rarely need
+(the canvas context's state accessors and drawing methods, `Path2D`'s path methods, the legacy
+`performance.timing` accessors, the encoding label table, the Intl subset on engines with
+Intl) and defines its handler and link accessors natively in one call each.
 
 ## Frames
 

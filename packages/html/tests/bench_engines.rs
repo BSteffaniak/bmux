@@ -169,6 +169,14 @@ mod gates {
             "vue-todomvc" => open("vue", frameworks::VUE_TODO).run_todomvc(),
             "router" => open("router", frameworks::ROUTER).run_router(),
             "virtual-list" => virtual_list(),
+            // Not a gate: a page with one tiny script, to profile the platform's startup
+            // (`--scripts blank`).
+            "blank" => {
+                let document = library(
+                    "<!doctype html><html><body><p>hi</p><script>window.x = 1;</script></body></html>",
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+            }
             "chart.js" => {
                 let document = library(libraries::CHART);
                 let _ = document.layout(Viewport::new(100, 40));

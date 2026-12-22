@@ -445,6 +445,53 @@ impl Runtime {
         Value::Object(g)
     }
 
+    /// `obj[key]` for a key that is a value (a symbol, or converted with `ToPropertyKey`).
+    ///
+    /// # Errors
+    ///
+    /// * The key conversion or a getter throws.
+    pub fn get_by_value(&mut self, obj: &Value, key: &Value) -> JsResult<Value> {
+        let k = self.to_property_key(key)?;
+        self.get_v(obj, k)
+    }
+
+    /// Defines `obj[key]` as a hidden data property (writable, configurable, not enumerable).
+    ///
+    /// # Errors
+    ///
+    /// * `obj` is not an object, the key conversion throws or the definition is rejected.
+    pub fn define_hidden(&mut self, obj: &Value, key: &Value, value: Value) -> JsResult<()> {
+        let Value::Object(g) = obj else {
+            return self.type_error("Object.defineProperty called on non-object");
+        };
+        let k = self.to_property_key(key)?;
+        let desc = crate::runtime::ops::PropDesc {
+            value: Some(value),
+            writable: Some(true),
+            get: None,
+            set: None,
+            enumerable: Some(false),
+            configurable: Some(true),
+        };
+        self.define_own_property(*g, k, desc).map(|_| ())
+    }
+
+    /// `SameValue(a, b)` (`Object.is`).
+    #[must_use]
+    pub fn same_value(&self, a: &Value, b: &Value) -> bool {
+        self.heap.same_value(a, b)
+    }
+
+    /// An ordinary object with prototype `proto` (`Object.create(proto)`).
+    pub fn new_object_with_proto(&mut self, proto: Option<&Value>) -> Value {
+        let proto = proto.and_then(Value::as_object);
+        let g = self.alloc(crate::object::Object::new(
+            proto,
+            crate::object::ObjectKind::Ordinary,
+        ));
+        Value::Object(g)
+    }
+
     /// The class and internal slot of a host object ([`Runtime::new_host_object`]).
     #[must_use]
     pub fn host_object(&self, value: &Value) -> Option<(u32, u64)> {
