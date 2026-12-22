@@ -217,7 +217,9 @@ fn metrics_child(engine: &str, name: &str) {
     metrics::observe_pauses();
     let before = metrics::status_kib("VmRSS");
     let private_before = metrics::private_kib();
+    let watch = metrics::MemoryWatch::start();
     let run = run_engine(engine, name, &source, library.as_deref());
+    let memory = watch.finish();
     let retained = metrics::private_kib().saturating_sub(private_before);
     let peak = metrics::status_kib("VmHWM").saturating_sub(before);
     println!(
@@ -227,7 +229,8 @@ fn metrics_child(engine: &str, name: &str) {
             run.sample,
             peak,
             (run.private_kib, retained),
-            metrics::take_pauses()
+            metrics::take_pauses(),
+            memory,
         )
     );
     println!("{}", metrics::code_line(name));

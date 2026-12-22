@@ -92,6 +92,9 @@ native = [
 ]
 # Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).
 bmux_js = ["bmux_web_api?/bmux_js", "quickjs"]
+# `bench_engines --peak-sites` call stacks: the bench installs the site-recording allocator
+# (other builds keep the plain counting one, whose instruction counts the gates compare).
+peak-sites = []
 # Script profiles for `bench_engines --scripts`.
 script-profile = ["bmux_js", "bmux_web_api?/script-profile"]
 # Page scripts on QuickJS, bound to the seam traits (any backend).

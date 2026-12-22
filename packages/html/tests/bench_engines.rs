@@ -18,8 +18,10 @@
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
 //! # who owns each page's peak memory: resident set by mapping, the live Rust heap at its peak
 //! # by owner (allocation call stacks; slow, not a gate, needs the `profiling` profile's symbols)
-//! cargo test --profile profiling -p bmux_html --features native,bmux_js --test bench_engines \
-//!     -- --peak-sites [--filter react] [--no-stacks: the resident set alone, no call stacks]
+//! # (call stacks need the `peak-sites` feature; without it, or with `--no-stacks`, the resident
+//! # set alone)
+//! cargo test --profile profiling -p bmux_html --features native,bmux_js,peak-sites \
+//!     --test bench_engines -- --peak-sites [--filter react] [--no-stacks]
 //! ```
 //!
 //! Each workload runs in a fresh child process: `cold` is the first run in
@@ -40,9 +42,16 @@ mod metrics;
 #[path = "../../web-api/tests/bench/peak_sites.rs"]
 mod peak_sites;
 
+#[cfg(not(feature = "peak-sites"))]
 #[global_allocator]
 static ALLOCATOR: bmux_bench::allocations::CountingAllocator =
     bmux_bench::allocations::CountingAllocator;
+
+/// `--peak-sites` call stacks need the site-recording allocator (`peak-sites` feature).
+#[cfg(feature = "peak-sites")]
+#[global_allocator]
+static ALLOCATOR: bmux_bench::allocation_sites::SiteAllocator =
+    bmux_bench::allocation_sites::SiteAllocator;
 
 #[cfg(all(feature = "native", feature = "quickjs"))]
 #[path = "frameworks.rs"]
@@ -312,7 +321,9 @@ mod gates {
         metrics::observe_pauses();
         let before = metrics::status_kib("VmRSS");
         let private_before = metrics::private_kib();
+        let watch = metrics::MemoryWatch::start();
         let ((), sample) = metrics::measure(|| run(name));
+        let memory = watch.finish();
         let private = metrics::private_kib().saturating_sub(private_before);
         let peak = metrics::status_kib("VmHWM").saturating_sub(before);
         println!(
@@ -322,7 +333,8 @@ mod gates {
                 sample,
                 peak,
                 (private, private),
-                metrics::take_pauses()
+                metrics::take_pauses(),
+                memory,
             )
         );
         println!("{}", metrics::code_line(name));
@@ -469,7 +481,7 @@ fn main() {
         }
         if let Some(at) = args.iter().position(|a| a == "--peak-sites-child") {
             let name = args[at + 1].clone();
-            let stacks = !args.iter().any(|a| a == "--no-stacks");
+            let stacks = !args.iter().any(|a| a == "--no-stacks") && cfg!(feature = "peak-sites");
             peak_sites::child(&name, gates::ENGINE, stacks, || gates::run(&name));
             return;
         }

@@ -1,7 +1,8 @@
 //! Where the live heap is at its peak: allocation-site attribution for
 //! [`CountingAllocator`](crate::allocations::CountingAllocator).
 //!
-//! An attribution run calls [`start`] before the work it studies. From then on every allocation
+//! An attribution build installs [`SiteAllocator`] as its
+//! global allocator, and an attribution run calls [`start`] before the work it studies. From then on every allocation
 //! records its call stack (raw return addresses from glibc's `backtrace`, no symbolization), keyed
 //! by address so its free finds it again, and every site keeps the bytes and blocks it has live.
 //! When the process-wide live total reaches a new high (in steps of half a percent), the per-site
@@ -10,17 +11,22 @@
 //!
 //! It is for diagnosis only: capturing a stack costs microseconds per allocation, and the tables
 //! (about 150 MiB of address space, mapped directly so they never show up in the counts) live
-//! until the process exits. A process that never calls [`start`] pays one relaxed atomic load per
-//! allocator call. Linux with glibc only; [`start`] returns `false` elsewhere. Symbols need a
+//! until the process exits. The plain counting allocator never looks at any of this. Linux with glibc only; [`start`] returns `false` elsewhere. Symbols need a
 //! build that keeps them (the workspace's `profiling` profile; `release` strips them).
 
+use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether sites are being recorded (set by [`start`], cleared by [`report`]).
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether sites are being recorded.
+pub(crate) fn recording() -> bool {
+    ON.load(Ordering::Relaxed)
+}
 
 /// Return addresses recorded per site (the allocator's own frames included).
 pub const DEPTH: usize = 24;
-
-/// Whether sites are being recorded (set once by [`start`]).
-pub(crate) static ON: AtomicBool = AtomicBool::new(false);
 
 /// One site's share of the live heap at its peak.
 #[derive(Clone, Debug)]
@@ -46,8 +52,8 @@ pub struct Report {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod imp {
-    use super::{DEPTH, ON, Ordering, Report, SiteBytes};
-    use std::sync::atomic::AtomicBool;
+    use super::{DEPTH, ON, Report, SiteBytes};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Address-table slots (a power of two): live blocks tracked at once.
     const BLOCKS: usize = 1 << 23;
@@ -872,5 +878,49 @@ pub mod fold {
         names
             .iter()
             .position(|n| n.as_ref().is_some_and(|n| !is_plumbing(n.as_ref())))
+    }
+}
+
+/// [`CountingAllocator`](crate::allocations::CountingAllocator) that can also record allocation sites
+/// ([`start`]): a separate type, so the counting allocator of every other
+/// bench pays nothing for it. A bench installs it only in a build made for attribution.
+pub struct SiteAllocator;
+
+// SAFETY: as `CountingAllocator`'s; the site tables are separate mappings, never these blocks.
+unsafe impl GlobalAlloc for SiteAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `alloc`'s contract for `layout`.
+        let pointer = unsafe { crate::allocations::CountingAllocator.alloc(layout) };
+        if !pointer.is_null() && recording() {
+            allocated(pointer, layout.size());
+        }
+        pointer
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `alloc_zeroed`'s contract for `layout`.
+        let pointer = unsafe { crate::allocations::CountingAllocator.alloc_zeroed(layout) };
+        if !pointer.is_null() && recording() {
+            allocated(pointer, layout.size());
+        }
+        pointer
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes a pointer this allocator returned, with its layout.
+        unsafe { crate::allocations::CountingAllocator.dealloc(pointer, layout) };
+        if recording() {
+            freed(pointer);
+        }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller upholds `realloc`'s contract for `pointer`, `layout`, `new_size`.
+        let next =
+            unsafe { crate::allocations::CountingAllocator.realloc(pointer, layout, new_size) };
+        if !next.is_null() && recording() {
+            moved(pointer, next, new_size);
+        }
+        next
     }
 }

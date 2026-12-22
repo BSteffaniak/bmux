@@ -155,6 +155,137 @@ pub fn take_pauses() -> Pauses {
     }
 }
 
+/// Anonymous memory and the executable's pages over a measured run: what scales with documents
+/// (the private, dirty memory a document adds, sampled at its peak) and what the binary costs once
+/// per process (its resident pages, and those the loader dirtied applying relocations).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Memory {
+    /// Peak growth of `RssAnon` (anonymous resident memory: the cell heap, `malloc`, stacks).
+    pub anon_peak_kib: u64,
+    /// The executable's resident pages at the end.
+    pub exe_resident_kib: u64,
+    /// The executable's copied-on-write pages at the end (relocated `.data.rel.ro`, `.got`, data).
+    pub exe_dirty_kib: u64,
+}
+
+/// Samples `RssAnon` every millisecond on a thread of its own, started before the measured region
+/// (so its instructions are not counted) and allocating nothing while it samples.
+pub struct MemoryWatch {
+    before: u64,
+    peak: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// `RssAnon` in KiB, read into a stack buffer (no allocation; Linux, 0 elsewhere).
+fn rss_anon_kib() -> u64 {
+    use std::io::Read as _;
+    let mut buffer = [0_u8; 4096];
+    let Ok(mut file) = std::fs::File::open("/proc/self/status") else {
+        return 0;
+    };
+    let mut len = 0;
+    while len < buffer.len() {
+        match file.read(&mut buffer[len..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => len += n,
+        }
+    }
+    let text = &buffer[..len];
+    let Some(at) = text.windows(8).position(|w| w == b"RssAnon:") else {
+        return 0;
+    };
+    text[at + 8..]
+        .iter()
+        .skip_while(|b| !b.is_ascii_digit())
+        .take_while(|b| b.is_ascii_digit())
+        .fold(0, |n, b| n * 10 + u64::from(b - b'0'))
+}
+
+impl MemoryWatch {
+    /// Starts sampling.
+    pub fn start() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let before = rss_anon_kib();
+        let peak = std::sync::Arc::new(AtomicU64::new(before));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (peak, stop) = (peak.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    peak.fetch_max(rss_anon_kib(), Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        Self {
+            before,
+            peak,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops sampling and reads the executable's pages.
+    pub fn finish(mut self) -> Memory {
+        use std::sync::atomic::Ordering;
+        self.peak.fetch_max(rss_anon_kib(), Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let (exe_resident_kib, exe_dirty_kib) = executable_pages();
+        Memory {
+            anon_peak_kib: self
+                .peak
+                .load(Ordering::Relaxed)
+                .saturating_sub(self.before),
+            exe_resident_kib,
+            exe_dirty_kib,
+        }
+    }
+}
+
+/// The executable's resident KiB and its copy-on-write (`Anonymous`) KiB, the pages the loader
+/// wrote applying relocations, from `/proc/self/smaps`. (`Private_Dirty` would also count a
+/// freshly linked binary's page-cache pages not yet written back.)
+fn executable_pages() -> (u64, u64) {
+    let (Ok(exe), Ok(smaps)) = (
+        std::fs::read_link("/proc/self/exe"),
+        std::fs::read_to_string("/proc/self/smaps"),
+    ) else {
+        return (0, 0);
+    };
+    let exe = exe.to_string_lossy();
+    let (mut resident, mut dirty) = (0, 0);
+    let mut inside = false;
+    for line in smaps.lines() {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if first.contains('-') && first.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            inside = line.ends_with(exe.as_ref());
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let kib = |field: &str| {
+            line.strip_prefix(field).and_then(|rest| {
+                rest.trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+        };
+        if let Some(n) = kib("Rss:") {
+            resident += n;
+        } else if let Some(n) = kib("Anonymous:") {
+            dirty += n;
+        }
+    }
+    (resident, dirty)
+}
+
 /// A child's measured region, as one line of text (`METRICS` followed by the fields).
 pub fn metrics_line(
     name: &str,
@@ -162,9 +293,10 @@ pub fn metrics_line(
     peak_kib: u64,
     (private, retained): (u64, u64),
     gc: Pauses,
+    memory: Memory,
 ) -> String {
     format!(
-        "METRICS {name} {} {} {} {peak_kib} {private} {} {:.3} {:.3} {:.3} {retained}",
+        "METRICS {name} {} {} {} {peak_kib} {private} {} {:.3} {:.3} {:.3} {retained} {} {} {}",
         sample.instructions,
         sample.allocations,
         sample.allocated_bytes,
@@ -172,6 +304,9 @@ pub fn metrics_line(
         gc.median.as_secs_f64() * 1000.0,
         gc.max.as_secs_f64() * 1000.0,
         gc.total.as_secs_f64() * 1000.0,
+        memory.anon_peak_kib,
+        memory.exe_resident_kib,
+        memory.exe_dirty_kib,
     )
 }
 
@@ -188,6 +323,8 @@ pub struct Metrics {
     pub gc_median_ms: f64,
     pub gc_max_ms: f64,
     pub gc_total_ms: f64,
+    /// See [`Memory`] (not gated).
+    pub memory: Memory,
 }
 
 impl Metrics {
@@ -209,6 +346,11 @@ impl Metrics {
             gc_median_ms: f.get(8)?.parse().ok()?,
             gc_max_ms: f.get(9)?.parse().ok()?,
             gc_total_ms: f.get(10)?.parse().ok()?,
+            memory: Memory {
+                anon_peak_kib: f.get(12).and_then(|v| v.parse().ok()).unwrap_or(0),
+                exe_resident_kib: f.get(13).and_then(|v| v.parse().ok()).unwrap_or(0),
+                exe_dirty_kib: f.get(14).and_then(|v| v.parse().ok()).unwrap_or(0),
+            },
         })
     }
 }
@@ -216,26 +358,29 @@ impl Metrics {
 /// Prints the metrics table header.
 pub fn print_header(engine: &str) {
     println!(
-        "| workload ({engine}) | instructions (M) | allocator calls | allocated MiB | peak KiB | private KiB | retained KiB | collections | GC median / max ms |"
+        "| workload ({engine}) | instructions (M) | allocator calls | allocated MiB | peak KiB | anon peak KiB | private KiB | retained KiB | collections | GC median / max ms | exe resident / dirty KiB |"
     );
-    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 }
 
 /// Prints one metrics table row.
 #[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
 pub fn print_row(m: &Metrics) {
     println!(
-        "| {} | {:.1} | {} | {:.1} | {} | {} | {} | {} | {:.2} / {:.2} |",
+        "| {} | {:.1} | {} | {:.1} | {} | {} | {} | {} | {} | {:.2} / {:.2} | {} / {} |",
         m.name,
         m.sample.instructions as f64 / 1e6,
         m.sample.allocations,
         m.sample.allocated_bytes as f64 / f64::from(1 << 20),
         m.peak_kib,
+        m.memory.anon_peak_kib,
         m.private_kib,
         m.retained_kib,
         m.collections,
         m.gc_median_ms,
         m.gc_max_ms,
+        m.memory.exe_resident_kib,
+        m.memory.exe_dirty_kib,
     );
 }
 
