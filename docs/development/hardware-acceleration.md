@@ -898,3 +898,53 @@ with 2 compute units. Two runs; the second is shown.
   the two are nearly even and the CPU was once measured faster. At a load of 35 the CPU's threads
   wait for others and the GPU gains: its medians, read back, beat 8 threads in every view.
 - No discrete GPU was measured: this machine's was faulted.
+
+### Cells, images and the builder
+
+`Raster3d::builder()` (`packages/tui-components/src/raster3d/builder.rs`) has every choice:
+backend, outputs in order of preference, samples per pixel, an image's density, palette,
+dithering, GPU latency and readback, and what to do when the backend fails. `build` settles them
+for a `TargetCapabilities`, and `report()` says what was chosen, what was not, and why.
+
+- **Outputs.** `Output::Auto` takes pixels where the presenter draws them itself, else the finest
+  blocks the terminal is known to draw. It leaves out kitty, sixel and iTerm2 images, which send
+  the whole view every frame, and the report says so where there is one. To use the best of them,
+  ask first: `.output(Output::Pixels).or_output(Output::Auto)`.
+- **Glyphs.** `TerminalGlyphs` (`bmux_tui`) tells what a terminal draws from what it may draw and
+  from what is not known. Only the first is chosen unasked, so an unknown terminal keeps half
+  blocks. `BMUX_TERMINAL_GLYPHS` overrides it.
+- **Encoding.** A cell gets the glyph and the two colours of the least squared error over its
+  pixels. Everything is whole numbers with one answer, so a GPU can match it bit for bit;
+  `CellEncoder` documents each step. Half blocks have the same bits as before.
+- **Samples** are averaged into a pixel before that. What has a size in pixels keeps it, so more
+  samples only make edges smoother.
+- **An image is a second drawing**, over cells that stay for viewers without pixels.
+- **GPUs** come in through `BackendProvider`, from a crate that links one.
+
+The `city_racer` example has a flag for each of these, and `--report`.
+
+`encode_tests::encoding_times`, one scene, on the same machine at a load of 23 to 26, min / median
+ms. A frame is drawn, shaded and encoded with AVX2, at the encoding's own density; the encoder runs
+on one thread in the first two columns.
+
+| 200 x 60 | Encode, portable | Encode, AVX2 | Frame, 1 thread | Frame, 8 threads | Frame, 8 threads, 4 samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| half-blocks | 0.17 / 0.18 | 0.18 / 0.18 | 1.03 / 1.13 | 1.06 / 1.12 | 2.23 / 2.64 |
+| quadrants | 0.43 / 0.49 | 0.41 / 0.45 | 2.26 / 2.38 | 2.26 / 2.34 | 3.26 / 3.82 |
+| sextants | 1.03 / 1.15 | 0.92 / 0.98 | 3.84 / 4.05 | 3.95 / 4.91 | 3.32 / 4.26 |
+| octants | 3.45 / 3.58 | 1.81 / 1.87 | 5.51 / 5.66 | 2.92 / 3.31 | 3.46 / 4.38 |
+| braille | 3.36 / 3.54 | 1.77 / 1.83 | 5.33 / 5.54 | 2.91 / 3.48 | 3.39 / 3.99 |
+
+| 400 x 120 | Encode, portable | Encode, AVX2 | Frame, 1 thread | Frame, 8 threads | Frame, 8 threads, 4 samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| half-blocks | 0.72 / 0.78 | 0.73 / 0.78 | 4.10 / 5.35 | 2.16 / 2.55 | 3.16 / 4.20 |
+| quadrants | 1.68 / 1.78 | 1.63 / 1.68 | 8.91 / 10.24 | 3.63 / 4.29 | 5.62 / 6.12 |
+| sextants | 3.83 / 4.08 | 3.65 / 3.90 | 14.05 / 14.82 | 4.14 / 5.26 | 8.95 / 10.04 |
+| octants | 13.16 / 13.76 | 6.93 / 7.26 | 21.04 / 21.82 | 4.37 / 5.50 | 12.22 / 12.96 |
+| braille | 13.04 / 17.93 | 6.72 / 7.04 | 21.30 / 26.14 | 4.76 / 5.81 | 12.57 / 14.63 |
+
+- Octants and braille have four times the pixels of half blocks. A frame of them takes about
+  5 times as long on one thread, and 2 to 3 times on eight.
+- AVX2 halves the time to encode octants and braille. The others gain little or nothing from it.
+- Small views stay on one thread, so half blocks and quadrants at 200 x 60 gain nothing from
+  eight.
