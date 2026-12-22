@@ -1,0 +1,25 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Runtime selection of SIMD kernels by CPU feature, with a portable fallback, for bmux"
+edition     = { workspace = true }
+keywords    = ["bmux", "cpu", "dispatch", "simd"]
+license     = { workspace = true }
+name        = "bmux_cpu_dispatch"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []
+# Kernels run their portable version whatever the CPU offers, so the fallback can be tested and
+# measured on any host.
+force-portable = []
+# Deterministic simulations: kernels run their portable version, so nothing a run observes (its
+# coverage included) depends on the host's CPU. The CPU is never asked and no environment
+# variable is read. `simulation/support` turns it on for every simulation that links this crate;
+# without it `cargo sim NAME --check` reports the environment read.
+simulator = []

@@ -16,6 +16,7 @@ version    = "0.0.0"
 sim_support = { path = "support" }
 bmux_cluster_plugin = { path = "../plugins/cluster-plugin", default-features = false }
 bmux_cluster_plugin_api = { path = "../plugins/cluster-plugin-api", default-features = false }
+bmux_cpu_dispatch   = { path = "../packages/cpu-dispatch", default-features = false }
 bmux_local_terminal = { path = "../packages/local-terminal", default-features = false }
 bmux_pane_runtime_plugin = { path = "../plugins/pane-runtime-plugin", default-features = false }
 bmux_pty            = { path = "../packages/pty", default-features = false }

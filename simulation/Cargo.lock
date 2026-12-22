@@ -477,6 +477,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_cpu_dispatch"
+version = "0.0.1-alpha.5"
+
+[[package]]
 name = "bmux_error"
 version = "0.0.1-alpha.5"
 
@@ -4089,6 +4093,7 @@ dependencies = [
 name = "sim_support"
 version = "0.0.0"
 dependencies = [
+ "bmux_cpu_dispatch",
  "bmux_simvar_tui",
  "bmux_tui",
  "bmux_tui_components",

@@ -115,6 +115,32 @@
         llvmTools = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
+        # The same Rust release with an aarch64 Linux target, for `nix develop .#aarch64` on
+        # x86-64 Linux: tests of aarch64 SIMD kernels run under QEMU's user-mode emulation. A
+        # toolchain of its own, for the reason above; static musl binaries, linked with Rust's
+        # own linker, so no cross C toolchain is needed (crates that compile C do not build).
+        aarch64Shell =
+          let
+            toolchain = pkgs.rust-bin.stable.latest.default.override {
+              targets = [ "aarch64-unknown-linux-musl" ];
+            };
+          in
+          pkgs.mkShell {
+            packages = [
+              toolchain
+              pkgs.qemu-user
+            ];
+            CARGO_BUILD_TARGET = "aarch64-unknown-linux-musl";
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = "rust-lld";
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER = "qemu-aarch64 -cpu max";
+            # Entering from the default shell, its compiler would win otherwise.
+            RUSTC = "${toolchain}/bin/rustc";
+            RUSTDOC = "${toolchain}/bin/rustdoc";
+            shellHook = ''
+              export PATH="${toolchain}/bin:$PATH"
+              export CARGO_TARGET_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)/target/aarch64"
+            '';
+          };
         # Android SDK for `nix develop .#android` only. Versions match
         # apps/android/app/build.gradle.kts (compileSdk, buildToolsVersion, ndkVersion);
         # the SDK is read-only, so Gradle cannot download a missing one.
@@ -291,8 +317,11 @@
         packages.llvm-tools = llvmTools;
         # Native non-Nix CI can consume this value instead of floating rustup stable.
         rustVersion = rustToolchain.version;
-        devShells.default = mkBmuxShell { };
-        devShells.android = mkBmuxShell androidShell;
+        devShells = {
+          default = mkBmuxShell { };
+          android = mkBmuxShell androidShell;
+        }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") { aarch64 = aarch64Shell; };
       }
     );
 }

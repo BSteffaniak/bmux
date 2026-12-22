@@ -36,6 +36,10 @@ use simvar::observer::{DecisionView, ReplayControl, ReplayMode, SchedulerView, T
 use switchy_pty::simulator::{self, KernelSnapshot, ProcessSnapshot, ProcessState, SignalRecord};
 use switchy_thread::simulator::{Decision, SchedulerSnapshot};
 
+/// Kernels run their portable version in every simulation, so no run depends on the host's CPU:
+/// only that build decides it at compile time.
+const _: bmux_cpu_dispatch::Tiers = bmux_cpu_dispatch::active();
+
 /// How often watched runs send their full state, in real time.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// How often every run sends its heartbeat, in real time.
