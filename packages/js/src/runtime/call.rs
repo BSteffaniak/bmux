@@ -451,23 +451,20 @@ impl Runtime {
             ctx: lazy.ctx,
             outer_static_block: lazy.outer_static_block,
         };
-        let first = lazy.inner.borrow_mut().take();
-        let skip = first.map_or_else(Vec::new, |l| {
-            Rc::try_unwrap(l).map_or_else(|l| l.inner.clone(), |l| l.inner)
-        });
         let arena = self.take_arena();
-        let compiled =
-            crate::parser::reparse_function(&source, &arena, &header, skip).and_then(|f| {
-                let func = arena.alloc(f);
-                let mut c = crate::compiler::Compiler::in_script(
-                    &mut self.atoms,
-                    &arena,
-                    &source,
-                    source.clone(),
-                    code.script.clone(),
-                );
-                c.compile_lazy(func, code, lazy)
-            });
+        // Taken once (a compiled function frees it): the arena's skip buffer starts with it.
+        arena.set_skip(lazy.skip.take());
+        let compiled = crate::parser::reparse_function(&source, &arena, &header).and_then(|f| {
+            let func = arena.alloc(f);
+            let mut c = crate::compiler::Compiler::in_script(
+                &mut self.atoms,
+                &arena,
+                &source,
+                source.clone(),
+                code.script.clone(),
+            );
+            c.compile_lazy(func, code, lazy)
+        });
         self.put_arena(arena);
         self.lazy_compiled_sources
             .insert(std::sync::Arc::as_ptr(&source).cast::<u8>() as usize);

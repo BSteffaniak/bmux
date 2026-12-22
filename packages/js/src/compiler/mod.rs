@@ -1081,11 +1081,11 @@ impl<'a, 's> Compiler<'a, 's> {
     fn lazy_stub(
         &mut self,
         func: &'s Function<'s>,
-        lazy: crate::arena::Kept<'s, crate::ast::LazyFunction>,
+        lazy: &'s crate::ast::LazyFunction<'s>,
         name: Option<ConstStr>,
         self_binding: bool,
     ) -> Rc<FunctionCode> {
-        let lazy_rc = lazy.to_rc();
+        let source = self.source.clone();
         let name = name
             .or_else(|| func.name.map(|n| self.cstr(n.0)))
             .unwrap_or_else(ConstStr::empty);
@@ -1094,18 +1094,17 @@ impl<'a, 's> Compiler<'a, 's> {
         // Built in a reused buffer, so the table is one exact-size allocation.
         let mut names = std::mem::take(&mut self.outer_scratch);
         names.clear();
-        names.extend(lazy.refs.entries(&self.source).filter_map(|(sn, n)| {
+        names.extend(lazy.ref_entries(&source).filter_map(|(sn, n)| {
             let r = self.outer_ref(n);
             (r != fallback).then_some((sn, r))
         }));
-        // Sorted by text for `OuterNames::get`.
-        let (src, refs_extra) = (&*self.source, lazy.refs.extra());
-        names.sort_unstable_by(|a, b| a.0.text(src, refs_extra).cmp(b.0.text(src, refs_extra)));
         let extra: Box<[Rc<str>]> = if names.iter().any(|n| n.0.start == u32::MAX - 1) {
-            refs_extra.into()
+            lazy.refs_extra.iter().map(|&n| Rc::from(n)).collect()
         } else {
             Box::default()
         };
+        // Sorted by text for `OuterNames::get`.
+        names.sort_unstable_by(|a, b| a.0.text(&source, &extra).cmp(b.0.text(&source, &extra)));
         let table: Box<[(crate::bytecode::SourceName, OuterRef)]> = names.as_slice().into();
         self.outer_scratch = names;
         let names = table;
@@ -1148,10 +1147,12 @@ impl<'a, 's> Compiler<'a, 's> {
                 offset: lazy.offset,
                 ctx: lazy.ctx,
                 outer_static_block: lazy.outer_static_block,
-                binding_name: lazy.name.clone(),
+                binding_name: lazy
+                    .name
+                    .map(|n| crate::bytecode::BindingName::new(n.0, &source)),
                 self_binding,
                 outer,
-                inner: std::cell::RefCell::new(Some(lazy_rc)),
+                skip: crate::bytecode::SkipData::new(self.arena.skip_copy(lazy.skip)),
                 compiled: std::cell::OnceCell::new(),
                 cached: None,
             })),
@@ -1633,7 +1634,7 @@ impl<'s> Compiler<'_, 's> {
         if let Some(lazy) = &func.lazy
             && class.is_none()
         {
-            return Ok(self.lazy_stub(func, *lazy, name, self_name.is_some()));
+            return Ok(self.lazy_stub(func, lazy, name, self_name.is_some()));
         }
         let mut captures = self.analysis.captures(func.parsed, func.params, func.body);
         if func.has_direct_eval {

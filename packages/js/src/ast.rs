@@ -358,7 +358,7 @@ pub struct Function<'a> {
     pub span: Span,
     /// Set when the body was parsed (and checked for early errors) but dropped: `params` and
     /// `body` are empty and the function is parsed again and compiled on its first call.
-    pub lazy: Option<crate::arena::Kept<'a, LazyFunction>>,
+    pub lazy: Option<&'a LazyFunction<'a>>,
     /// The references collected while parsing it, for a function compiled from this tree.
     pub parsed: Option<&'a ParsedRefs<'a>>,
 }
@@ -373,13 +373,14 @@ pub struct ParsedRefs<'a> {
     pub inner: &'a [&'a str],
 }
 
-/// What a lazily compiled function keeps from its first parse. It outlives the parse (the
-/// function's placeholder code and its enclosing lazy function hold it), so it owns its data.
-#[derive(Debug)]
+/// What a lazily compiled function keeps from its parse, in the arena: what compiling the
+/// enclosing function and making its placeholder need (see [`crate::parser::skip`] for what
+/// outlives the parse).
+#[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent syntactic flags.
-pub struct LazyFunction {
+pub struct LazyFunction<'a> {
     /// The binding identifier.
-    pub name: Option<crate::bytecode::BindingName>,
+    pub name: Option<Name<'a>>,
     /// Kind.
     pub kind: FunctionKind,
     /// `async`.
@@ -399,12 +400,44 @@ pub struct LazyFunction {
     pub(crate) ctx: crate::parser::Ctx,
     /// The enclosing context is a class static block (arrow parameter checks).
     pub outer_static_block: bool,
+    /// Its parameters are plain identifiers.
+    pub simple_params: bool,
     /// The `length` (parameters before the first default or rest).
     pub length: u32,
-    /// Names the function and its nested functions reference, as seen from outside.
-    pub refs: crate::compiler::analysis::Refs,
-    /// Its nested lazy functions, so parsing it again can skip them.
-    pub inner: Vec<crate::parser::LazyChild>,
+    /// Names the function and its nested functions reference, as seen from outside, distinct
+    /// (`SourceName`s; an index marker points into `refs_extra`).
+    pub refs: &'a [crate::bytecode::SourceName],
+    /// Referenced names the source does not spell as-is (escaped names).
+    pub refs_extra: &'a [&'a str],
+    /// Its nested lazy functions' skip data: a range of the arena's skip buffer.
+    pub skip: (u32, u32),
+}
+
+impl<'a> LazyFunction<'a> {
+    /// Its references with their text (`src` is the source it was parsed from).
+    pub fn ref_entries<'r>(
+        &self,
+        src: &'r str,
+    ) -> impl Iterator<Item = (crate::bytecode::SourceName, &'r str)> + 'r
+    where
+        'a: 'r,
+    {
+        let extra: &'r [&'r str] = self.refs_extra;
+        let refs: &'r [crate::bytecode::SourceName] = self.refs;
+        refs.iter().map(move |&n| {
+            let text = match n.start {
+                u32::MAX => crate::bytecode::STATIC_NAMES
+                    .get(n.len as usize)
+                    .copied()
+                    .unwrap_or(""),
+                s if s == u32::MAX - 1 => extra.get(n.len as usize).copied().unwrap_or(""),
+                s => src
+                    .get(s as usize..s.saturating_add(n.len) as usize)
+                    .unwrap_or(""),
+            };
+            (n, text)
+        })
+    }
 }
 
 /// Class element kinds.

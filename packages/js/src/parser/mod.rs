@@ -6,10 +6,10 @@
 
 mod expr;
 mod func;
+pub(crate) mod skip;
 mod stmt;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 use crate::arena::Arena;
 use crate::ast::{Name, Program, Stmt};
@@ -82,9 +82,6 @@ pub fn parse_with_private_names<'a>(
     p.parse_program()
 }
 
-/// A lazy function nested in another: (offset, end offset, function).
-pub type LazyChild = (u32, u32, Rc<crate::ast::LazyFunction>);
-
 /// What [`reparse_function`] needs to know about a lazily compiled function.
 #[derive(Debug, Clone)]
 pub struct LazyHeader {
@@ -117,7 +114,6 @@ pub fn reparse_function<'a>(
     src: &'a str,
     arena: &'a Arena,
     header: &LazyHeader,
-    skip: Vec<LazyChild>,
 ) -> Result<crate::ast::Function<'a>, SyntaxError> {
     use crate::ast::{Expr, FunctionKind, Param, Pattern};
     let options = ParseOptions {
@@ -131,7 +127,12 @@ pub fn reparse_function<'a>(
     let mut p = Parser::new_with(lx, tok, options);
     p.ctx = header.ctx;
     p.reparse_offset = Some(header.offset);
-    p.skip = skip;
+    // The arena's skip buffer starts with the function's skip data: its nested functions.
+    let len = u32::try_from(arena.skip().len()).unwrap_or(0);
+    if skip::index(&arena.skip(), (0, len), &mut p.skip).is_none() {
+        // Damaged skip data only costs parsing the nested functions again.
+        p.skip.clear();
+    }
     p.private_scopes.push(PrivateScope::default());
     p.push_scope(ScopeKind::Function);
     let start = header.span.start;
@@ -331,13 +332,11 @@ pub(crate) struct Parts<'a> {
     names_scratch: Vec<&'a str>,
     names_out: Vec<&'a str>,
     source_names: Vec<crate::bytecode::SourceName>,
-    refs_chunk: Option<Rc<crate::compiler::analysis::RefsChunk>>,
     ref_dedupe: Vec<u32>,
     ref_seen: Vec<u8>,
     array_trailing_comma: Vec<u32>,
     export_locals: Vec<(Name<'a>, u32)>,
-    lazy_children: Vec<LazyChild>,
-    skip: Vec<LazyChild>,
+    skip: Vec<skip::Entry>,
     name_scratch: Vec<(Name<'a>, Span)>,
     pools: Pools<'a>,
     spare_scopes: Vec<Scope<'a>>,
@@ -348,8 +347,6 @@ impl Parts<'_> {
     /// The same buffers, emptied, for a parse with another lifetime.
     fn relife<'b>(self) -> Parts<'b> {
         use crate::arena::recycle;
-        let mut lazy_children = self.lazy_children;
-        lazy_children.clear();
         let mut skip = self.skip;
         skip.clear();
         let mut fn_flags = self.fn_flags;
@@ -371,12 +368,10 @@ impl Parts<'_> {
             names_scratch: recycle(self.names_scratch),
             names_out: recycle(self.names_out),
             source_names: self.source_names,
-            refs_chunk: self.refs_chunk,
             ref_dedupe: self.ref_dedupe,
             ref_seen: self.ref_seen,
             array_trailing_comma,
             export_locals: recycle(self.export_locals),
-            lazy_children,
             skip,
             name_scratch: recycle(self.name_scratch),
             pools: self.pools.relife(),
@@ -464,10 +459,8 @@ pub(crate) struct Parser<'a> {
     /// The captures of the function just closed, and a scratch list of names.
     pub names_scratch: Vec<&'a str>,
     pub names_out: Vec<&'a str>,
-    /// Scratch for a lazy function's `Refs`.
+    /// Scratch for a lazy function's references.
     pub source_names: Vec<crate::bytecode::SourceName>,
-    /// Where lazy functions' `Refs` are kept (kept between parses while it has room).
-    pub refs_chunk: Option<Rc<crate::compiler::analysis::RefsChunk>>,
     /// Scratch for closing a function's references: a probe table and per-name flags.
     pub ref_dedupe: Vec<u32>,
     pub ref_seen: Vec<u8>,
@@ -494,13 +487,13 @@ pub(crate) struct Parser<'a> {
     pub export_locals: Vec<(Name<'a>, u32)>,
     /// The function being parsed again for lazy compilation (its offset): it is kept whole.
     pub reparse_offset: Option<u32>,
-    /// Lazy functions parsed so far whose enclosing function is still open: (offset, end,
-    /// function).
-    pub lazy_children: Vec<LazyChild>,
-    /// Where the children of the function just parsed start in `lazy_children`.
+    /// Where the skip records of the function just closed's nested functions start in the
+    /// arena's skip buffer.
     pub children_mark: usize,
-    /// When parsing a function again: its nested lazy functions from the first parse.
-    pub skip: Vec<LazyChild>,
+    /// When parsing a function again: where its nested lazy functions' records are.
+    pub skip: Vec<skip::Entry>,
+    /// Scratch for a lazy function's extra reference names.
+    pub extra_names: Vec<&'a str>,
     /// Reused for the bound names of one declaration at a time.
     pub name_scratch: Vec<(Name<'a>, Span)>,
     /// Reusable list buffers (see [`Parser::take_vec`]).
@@ -530,12 +523,10 @@ impl Drop for Parser<'_> {
             names_scratch: std::mem::take(&mut self.names_scratch),
             names_out: std::mem::take(&mut self.names_out),
             source_names: std::mem::take(&mut self.source_names),
-            refs_chunk: self.refs_chunk.take(),
             ref_dedupe: std::mem::take(&mut self.ref_dedupe),
             ref_seen: std::mem::take(&mut self.ref_seen),
             array_trailing_comma: std::mem::take(&mut self.array_trailing_comma),
             export_locals: std::mem::take(&mut self.export_locals),
-            lazy_children: std::mem::take(&mut self.lazy_children),
             skip: std::mem::take(&mut self.skip),
             name_scratch: std::mem::take(&mut self.name_scratch),
             pools: std::mem::take(&mut self.pools),
@@ -654,7 +645,6 @@ impl<'a> Parser<'a> {
             names_scratch: parts.names_scratch,
             names_out: parts.names_out,
             source_names: parts.source_names,
-            refs_chunk: parts.refs_chunk,
             ref_dedupe: parts.ref_dedupe,
             ref_seen: parts.ref_seen,
             cover_init_error: None,
@@ -670,9 +660,9 @@ impl<'a> Parser<'a> {
             exported: BTreeSet::new(),
             export_locals: parts.export_locals,
             reparse_offset: None,
-            lazy_children: parts.lazy_children,
             children_mark: 0,
             skip: parts.skip,
+            extra_names: Vec::new(),
             name_scratch: parts.name_scratch,
             pools: parts.pools,
             spare_scopes: parts.spare_scopes,

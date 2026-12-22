@@ -50,51 +50,6 @@ impl Drop for Chunk {
     }
 }
 
-/// A reference-counted value the arena keeps alive (see [`Arena::keep`]): it reads like a
-/// reference and can hand out another `Rc` to the value.
-pub struct Kept<'a, T> {
-    /// The `Rc`'s pointer (with the provenance of its whole allocation, counts included).
-    ptr: NonNull<T>,
-    life: std::marker::PhantomData<&'a T>,
-}
-
-impl<T> Clone for Kept<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for Kept<'_, T> {}
-
-impl<T> std::ops::Deref for Kept<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        // SAFETY: the arena holds an `Rc` to the value for `'a` (until a reset, which needs
-        // `&mut Arena` and so ends every `'a` borrow).
-        unsafe { self.ptr.as_ref() }
-    }
-}
-
-impl<T: std::fmt::Debug> std::fmt::Debug for Kept<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        (**self).fmt(f)
-    }
-}
-
-impl<T> Kept<'_, T> {
-    /// Another `Rc` to the value.
-    #[must_use]
-    pub fn to_rc(self) -> std::rc::Rc<T> {
-        // SAFETY: `ptr` came from `Rc::as_ptr` of an `Rc<T>` the arena holds for `'a`, so the
-        // count is at least one and the pointer may reach the counts.
-        unsafe {
-            std::rc::Rc::increment_strong_count(self.ptr.as_ptr());
-            std::rc::Rc::from_raw(self.ptr.as_ptr())
-        }
-    }
-}
-
 /// A position in the arena to roll back to (see [`Arena::release`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
@@ -110,8 +65,8 @@ pub struct Arena {
     current: Cell<usize>,
     /// Bytes used in the current chunk.
     used: Cell<usize>,
-    /// Reference-counted values the tree refers to, kept alive until the next reset.
-    kept: RefCell<Vec<std::rc::Rc<dyn std::any::Any>>>,
+    /// Skip data of the lazy functions parsed into this arena (see [`crate::parser::skip`]).
+    skip: RefCell<Vec<u8>>,
     /// The front end's working buffers, kept between parses (see [`Spare`]).
     spare: RefCell<Spare>,
 }
@@ -220,19 +175,25 @@ impl Arena {
         unsafe { std::str::from_utf8_unchecked(bytes) }
     }
 
-    /// Keeps `value` alive until the next reset and lends it for the arena's lifetime.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice (an `Rc`'s pointer is not null).
-    pub fn keep<T: 'static>(&self, value: std::rc::Rc<T>) -> Kept<'_, T> {
-        let ptr =
-            NonNull::new(std::rc::Rc::as_ptr(&value).cast_mut()).expect("an Rc is never null");
-        self.kept.borrow_mut().push(value);
-        Kept {
-            ptr,
-            life: std::marker::PhantomData,
+    /// The skip buffer (see [`crate::parser::skip`]).
+    pub(crate) fn skip(&self) -> std::cell::RefMut<'_, Vec<u8>> {
+        self.skip.borrow_mut()
+    }
+
+    /// Starts the skip buffer with `bytes` (a lazily compiled function's skip data).
+    pub(crate) fn set_skip(&self, bytes: Option<Box<[u8]>>) {
+        let mut buf = self.skip.borrow_mut();
+        match bytes {
+            Some(b) => *buf = Vec::from(b),
+            None => buf.clear(),
         }
+    }
+
+    /// A copy of `range` of the skip buffer, `None` when empty.
+    pub(crate) fn skip_copy(&self, range: (u32, u32)) -> Option<Box<[u8]>> {
+        let buf = self.skip.borrow();
+        let bytes = buf.get(range.0 as usize..range.1 as usize)?;
+        (!bytes.is_empty()).then(|| bytes.into())
     }
 
     /// `text` as UTF-16 in the arena.
@@ -284,7 +245,12 @@ impl Arena {
     pub fn reset(&mut self) {
         self.current.set(0);
         self.used.set(0);
-        self.kept.get_mut().clear();
+        // A big parse's skip buffer is not kept for the runtime's lifetime.
+        let skip = self.skip.get_mut();
+        if skip.capacity() > 64 * 1024 {
+            *skip = Vec::new();
+        }
+        skip.clear();
         // Keep the first chunk only, so one big parse does not pin its memory for the
         // runtime's lifetime (keeping more was measured: it raised the pages' peaks more than
         // it saved in allocator calls).

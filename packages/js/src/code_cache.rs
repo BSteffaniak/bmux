@@ -726,7 +726,7 @@ impl Loader<'_> {
                 fallback,
                 derived,
             },
-            inner: std::cell::RefCell::default(),
+            skip: crate::bytecode::SkipData::default(),
             compiled: std::cell::OnceCell::new(),
             cached: None,
         })

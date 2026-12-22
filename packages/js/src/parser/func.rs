@@ -1,12 +1,20 @@
 //! Functions, arrow functions, methods and classes.
 
-use std::rc::Rc;
-
-use super::{Ctx, FnFlags, Parser, PrivateKind, PrivateScope, ScopeKind, is_strict_reserved};
+use super::{Ctx, FnFlags, Parser, PrivateKind, PrivateScope, ScopeKind, is_strict_reserved, skip};
 use crate::ast::{
     Class, ClassMember, ClassMemberKind, Expr, Function, FunctionKind, Name, Param, PropKey, Stmt,
 };
 use crate::lexer::{Punct, Span, SyntaxError, TokenKind};
+
+/// A lazy function whose skip record is written, waiting for its arena record (see
+/// [`Parser::make_lazy`]).
+struct PendingLazy {
+    offset: u32,
+    ctx: Ctx,
+    outer_static_block: bool,
+    length: u32,
+    nested: (u32, u32),
+}
 
 struct Saved<'a> {
     ctx: Ctx,
@@ -29,7 +37,7 @@ impl<'a> Parser<'a> {
             cover: self.cover_init_error.take(),
             yield_pos: self.yield_await_pos.take(),
             await_ident: self.await_ident_pos.take(),
-            children: self.lazy_children.len(),
+            children: self.arena.skip().len(),
         };
         self.ctx = ctx;
         self.breakable = 0;
@@ -190,11 +198,10 @@ impl<'a> Parser<'a> {
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval;
         f.uses_arguments = flags.uses_arguments;
-        if lazy_ok {
-            self.make_lazy(&mut f, offset, outer, false, &flags);
-            if f.lazy.is_some() {
-                self.release_body(mark, private_refs, flags.refs_start)?;
-            }
+        if lazy_ok && let Some(pending) = self.make_lazy(&mut f, offset, outer, false, &flags) {
+            // Its record and references are outside the arena, so the body can go first.
+            self.release_body(mark, private_refs, flags.refs_start)?;
+            self.finish_lazy(&mut f, &pending);
         }
         self.attach_parsed(&mut f, &flags);
         Ok(self.register_lazy(f))
@@ -392,8 +399,11 @@ impl<'a> Parser<'a> {
         f.parsed = Some(self.alloc(crate::ast::ParsedRefs { outward, inner }));
     }
 
-    /// Drops a checked function's parameters and body when lazy compilation applies, keeping
-    /// what is needed to parse it again and to compile the enclosing function.
+    /// Drops a checked function's parameters and body when lazy compilation applies, and
+    /// writes its skip record (its nested functions' records are already in the arena's skip
+    /// buffer, from `children_mark` on). Its references are left in `source_names` and
+    /// `extra_names` for [`Self::finish_lazy`], which makes its record in the arena once the
+    /// body may have been released.
     fn make_lazy(
         &mut self,
         f: &mut Function<'a>,
@@ -401,23 +411,44 @@ impl<'a> Parser<'a> {
         ctx: Ctx,
         outer_static_block: bool,
         flags: &FnFlags,
-    ) {
+    ) -> Option<PendingLazy> {
         if !self.options.lazy
             || f.has_direct_eval
             || flags.dynamic
             || self.reparse_offset == Some(offset)
         {
-            return;
+            return None;
         }
-        let names = &self.ref_log[flags.refs_start.min(self.ref_log.len())..];
-        let refs = crate::compiler::analysis::Refs::from_names(
-            self.lx.source(),
-            names.iter().map(|e| e.1),
-            &mut self.source_names,
-            Some(&mut self.refs_chunk),
-        );
+        let src = self.lx.source();
+        let (base, end) = (src.as_ptr() as usize, src.as_ptr() as usize + src.len());
+        let in_source = |n: &str| {
+            let p = n.as_ptr() as usize;
+            (p >= base && p + n.len() <= end).then(|| crate::bytecode::SourceName {
+                start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
+                len: u32::try_from(n.len()).unwrap_or(0),
+            })
+        };
+        self.source_names.clear();
+        self.extra_names.clear();
+        for &(_, n) in &self.ref_log[flags.refs_start.min(self.ref_log.len())..] {
+            let sn = in_source(n).unwrap_or_else(|| {
+                if let Some(i) = crate::bytecode::STATIC_NAMES.iter().position(|s| *s == n) {
+                    crate::bytecode::SourceName {
+                        start: u32::MAX,
+                        len: u32::try_from(i).unwrap_or(0),
+                    }
+                } else {
+                    self.extra_names.push(n);
+                    crate::bytecode::SourceName {
+                        start: u32::MAX - 1,
+                        len: u32::try_from(self.extra_names.len() - 1).unwrap_or(0),
+                    }
+                }
+            });
+            self.source_names.push(sn);
+        }
         #[cfg(debug_assertions)]
-        self.check_refs(f, &refs);
+        self.check_refs(f);
         let length = u32::try_from(
             f.params
                 .iter()
@@ -425,39 +456,85 @@ impl<'a> Parser<'a> {
                 .count(),
         )
         .unwrap_or(0);
-        let inner = self
-            .lazy_children
-            .split_off(self.children_mark.min(self.lazy_children.len()));
-        let lazy = Rc::new(crate::ast::LazyFunction {
-            name: f
-                .name
-                .map(|n| crate::bytecode::BindingName::new(n.0, self.lx.source())),
+        let header = skip::Header {
+            offset,
+            span: f.span,
+            ctx,
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            strict: f.strict,
+            uses_arguments: f.uses_arguments,
+            outer_static_block,
+            simple_params: f.simple_params,
+            kind: f.kind,
+            length,
+            name: f.name.map(|n| {
+                in_source(n.0).map_or(skip::Name::Text(n.0), |s| {
+                    skip::Name::Source(s.start, s.len)
+                })
+            }),
+        };
+        let mut buf = self.arena.skip();
+        let nested = self.children_mark.min(buf.len());
+        let range = (
+            u32::try_from(nested).unwrap_or(u32::MAX),
+            u32::try_from(buf.len()).unwrap_or(u32::MAX),
+        );
+        skip::write(
+            &mut buf,
+            nested,
+            &header,
+            &self.source_names,
+            &self.extra_names,
+        );
+        f.params = &[];
+        f.body = &[];
+        Some(PendingLazy {
+            offset,
+            ctx,
+            outer_static_block,
+            length,
+            nested: range,
+        })
+    }
+
+    /// Makes the arena record of a function [`Self::make_lazy`] made lazy.
+    fn finish_lazy(&self, f: &mut Function<'a>, p: &PendingLazy) {
+        let lazy = crate::ast::LazyFunction {
+            name: f.name,
             kind: f.kind,
             is_async: f.is_async,
             is_generator: f.is_generator,
             strict: f.strict,
             uses_arguments: f.uses_arguments,
             span: f.span,
-            offset,
-            ctx,
-            outer_static_block,
-            length,
-            refs,
-            inner,
-        });
-        self.lazy_children
-            .push((offset, f.span.end, Rc::clone(&lazy)));
-        f.params = &[];
-        f.body = &[];
-        f.lazy = Some(self.arena.keep(lazy));
+            offset: p.offset,
+            ctx: p.ctx,
+            outer_static_block: p.outer_static_block,
+            simple_params: f.simple_params,
+            length: p.length,
+            refs: self.arena.alloc_slice(&self.source_names),
+            refs_extra: self.arena.alloc_slice(&self.extra_names),
+            skip: p.nested,
+        };
+        f.lazy = Some(self.alloc(lazy));
     }
 
-    /// Debug builds: the references collected while parsing include every name the capture
-    /// analysis finds by walking the function.
+    /// Debug builds: the references collected while parsing (in `source_names` and
+    /// `extra_names`) include every name the capture analysis finds by walking the function.
     #[cfg(debug_assertions)]
-    fn check_refs(&mut self, f: &Function<'a>, refs: &crate::compiler::analysis::Refs) {
+    fn check_refs(&mut self, f: &Function<'a>) {
         let tree = self.alloc(*f);
         let (src, arena) = (self.lx.source(), self.arena);
+        let collected: std::collections::BTreeSet<&str> = self
+            .source_names
+            .iter()
+            .map(|n| match n.start {
+                u32::MAX => crate::bytecode::STATIC_NAMES[n.len as usize],
+                s if s == u32::MAX - 1 => self.extra_names[n.len as usize],
+                s => &src[s as usize..(s + n.len) as usize],
+            })
+            .collect();
         let spare = &mut self.spare_analysis;
         let analysis = self.analysis.get_or_insert_with(|| {
             crate::compiler::analysis::Analysis::with_parts(src, arena, spare.take())
@@ -465,7 +542,6 @@ impl<'a> Parser<'a> {
         analysis.forget();
         let walked = analysis.refs(tree);
         assert!(!walked.has_eval(), "a lazy function without eval or with");
-        let collected: std::collections::BTreeSet<&str> = refs.names(src).collect();
         for n in walked.names(src) {
             assert!(
                 collected.contains(n),
@@ -481,53 +557,92 @@ impl<'a> Parser<'a> {
     }
 
     /// When parsing a function again, a nested lazy function starting at `offset` is taken
-    /// from the first parse without parsing it again.
+    /// from its skip record without parsing it again. Damaged skip data parses it instead.
     fn skip_lazy(&mut self, offset: u32) -> Result<Option<&'a Function<'a>>, SyntaxError> {
-        let Ok(i) = self.skip.binary_search_by_key(&offset, |(o, _, _)| *o) else {
+        let Ok(i) = self.skip.binary_search_by_key(&offset, |e| e.offset) else {
             return Ok(None);
         };
-        let (_, end, lazy) = self.skip[i].clone();
-        // Its references count as the enclosing function's, as if it had been parsed.
-        let src = self.lx.source();
-        for (sn, n) in lazy.refs.entries(src) {
-            let n: &'a str = if sn.start < u32::MAX - 1 {
-                &src[sn.start as usize..(sn.start + sn.len) as usize]
-            } else if let Some(s) = crate::bytecode::STATIC_NAMES.get(sn.len as usize)
-                && sn.start == u32::MAX
-            {
-                s
-            } else {
-                self.arena.alloc_str(n)
-            };
+        let e = self.skip[i];
+        let (src, arena) = (self.lx.source(), self.arena);
+        let mut extra = std::mem::take(&mut self.extra_names);
+        extra.clear();
+        let lazy = {
+            let buf = arena.skip();
+            skip::read(&buf, e, src, &mut self.source_names, |t| {
+                extra.push(arena.alloc_str(t));
+                u32::try_from(extra.len() - 1).unwrap_or(0)
+            })
+            .filter(|h| {
+                let end = h.span.end as usize;
+                h.offset == offset
+                    && h.span.end > offset
+                    && end <= src.len()
+                    && src.is_char_boundary(end)
+            })
+            .map(|h| crate::ast::LazyFunction {
+                name: h.name.map(|n| match n {
+                    skip::Name::Source(s, len) => Name(&src[s as usize..(s + len) as usize]),
+                    skip::Name::Text(t) => Name(arena.alloc_str(t)),
+                }),
+                kind: h.kind,
+                is_async: h.is_async,
+                is_generator: h.is_generator,
+                strict: h.strict,
+                uses_arguments: h.uses_arguments,
+                span: h.span,
+                offset,
+                ctx: h.ctx,
+                outer_static_block: h.outer_static_block,
+                simple_params: h.simple_params,
+                length: h.length,
+                refs: &[],
+                refs_extra: &[],
+                skip: e.nested,
+            })
+        };
+        let Some(mut lazy) = lazy else {
+            self.extra_names = extra;
+            return Ok(None);
+        };
+        lazy.refs = arena.alloc_slice(&self.source_names);
+        lazy.refs_extra = arena.alloc_slice(&extra);
+        self.extra_names = extra;
+        let lazy = self.alloc(lazy);
+        // What the parse logged from its start on (an arrow function's parameters) is in its
+        // record; its references count as the enclosing function's, as if it had been parsed.
+        while self.ref_log.last().is_some_and(|e| e.0 >= offset) {
+            self.ref_log.pop();
+        }
+        while self.inner_log.last().is_some_and(|e| e.0 >= offset) {
+            self.inner_log.pop();
+        }
+        for (_, n) in lazy.ref_entries(src) {
             self.ref_log.push((offset, n));
             self.inner_log.push((offset, n));
         }
+        let end = lazy.span.end;
         self.lx.seek(end as usize);
         self.tok = self.lx.next_token()?;
         self.prev_end = end;
-        self.lazy_children.push((offset, end, Rc::clone(&lazy)));
         Ok(Some(self.lazy_header(lazy)))
     }
 
     /// The tree node of a lazy function from an earlier parse.
-    fn lazy_header(&self, lazy: Rc<crate::ast::LazyFunction>) -> &'a Function<'a> {
+    fn lazy_header(&self, lazy: &'a crate::ast::LazyFunction<'a>) -> &'a Function<'a> {
         let f = Function {
-            name: lazy
-                .name
-                .as_ref()
-                .map(|n| Name(n.in_parse(self.lx.source(), self.arena))),
+            name: lazy.name,
             params: &[],
             body: &[],
             kind: lazy.kind,
             is_async: lazy.is_async,
             is_generator: lazy.is_generator,
             strict: lazy.strict,
-            simple_params: false,
+            simple_params: lazy.simple_params,
             expression_body: false,
             has_direct_eval: false,
             uses_arguments: lazy.uses_arguments,
             span: lazy.span,
-            lazy: Some(self.arena.keep(lazy)),
+            lazy: Some(lazy),
             parsed: None,
         };
         self.alloc(f)
@@ -778,7 +893,9 @@ impl<'a> Parser<'a> {
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval || params_eval;
         f.uses_arguments = flags.uses_arguments;
-        self.make_lazy(&mut f, start, outer, outer_static_block, &flags);
+        if let Some(pending) = self.make_lazy(&mut f, start, outer, outer_static_block, &flags) {
+            self.finish_lazy(&mut f, &pending);
+        }
         self.attach_parsed(&mut f, &flags);
         Ok(Expr::Arrow(self.register_lazy(f)))
     }

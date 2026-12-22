@@ -1813,9 +1813,9 @@ pub struct LazyCode {
     pub self_binding: bool,
     /// How the names it references from outside resolve.
     pub outer: OuterNames,
-    /// What the first parse kept of the function, for its nested lazy functions (taken when
-    /// it is compiled; absent for code loaded from the code cache).
-    pub inner: std::cell::RefCell<Option<Rc<crate::ast::LazyFunction>>>,
+    /// Its nested lazy functions as skip data (taken when it is compiled; absent for code
+    /// loaded from the code cache, which parses them again).
+    pub skip: SkipData,
     /// The compiled code, once compiled.
     pub compiled: std::cell::OnceCell<Rc<FunctionCode>>,
     /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
@@ -1834,7 +1834,7 @@ impl LazyCode {
             binding_name: None,
             self_binding: false,
             outer: OuterNames::default(),
-            inner: std::cell::RefCell::default(),
+            skip: SkipData::default(),
             compiled: std::cell::OnceCell::new(),
             cached: Some(body),
         }
@@ -2190,5 +2190,32 @@ impl FunctionCode {
                     + std::mem::size_of_val(&*e.param_names)
             })
             + self.positions.bytes().len()
+    }
+}
+
+/// Skip data (see `parser::skip`): the records of a lazily compiled function's nested lazy
+/// functions, taken once when it is compiled.
+#[derive(Default)]
+pub struct SkipData(std::cell::Cell<Option<Box<[u8]>>>);
+
+impl SkipData {
+    /// Skip data holding `bytes`.
+    #[must_use]
+    pub const fn new(bytes: Option<Box<[u8]>>) -> Self {
+        Self(std::cell::Cell::new(bytes))
+    }
+
+    /// Takes the bytes out (a compiled function frees them).
+    pub fn take(&self) -> Option<Box<[u8]>> {
+        self.0.take()
+    }
+}
+
+impl std::fmt::Debug for SkipData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let b = self.0.take();
+        let r = write!(f, "SkipData({:?} bytes)", b.as_ref().map(|b| b.len()));
+        self.0.set(b);
+        r
     }
 }

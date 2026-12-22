@@ -31,6 +31,8 @@ pub struct Analysis<'s> {
     all_refs: std::collections::HashMap<usize, Refs, crate::atoms::UnitsHashBuilder>,
     /// Scratch for building [`Refs`].
     ref_buf: Vec<SourceName>,
+    /// Where the [`Refs`] it builds are kept.
+    chunk: Option<Rc<RefsChunk>>,
     /// Name sets kept for reuse (they keep their capacity).
     spare_sets: Vec<NameSet<'s>>,
 }
@@ -191,6 +193,7 @@ struct Collector<'a, 's> {
 pub struct Parts {
     all_refs: std::collections::HashMap<usize, Refs, crate::atoms::UnitsHashBuilder>,
     ref_buf: Vec<SourceName>,
+    chunk: Option<Rc<RefsChunk>>,
 }
 
 impl<'s> Analysis<'s> {
@@ -203,15 +206,16 @@ impl<'s> Analysis<'s> {
     /// An analysis reusing the buffers of an earlier one.
     #[must_use]
     pub fn with_parts(src: &'s str, arena: &'s crate::arena::Arena, parts: Option<Parts>) -> Self {
-        let (all_refs, ref_buf) = parts.map_or_else(Default::default, |mut p| {
+        let (all_refs, ref_buf, chunk) = parts.map_or_else(Default::default, |mut p| {
             p.all_refs.clear();
-            (p.all_refs, p.ref_buf)
+            (p.all_refs, p.ref_buf, p.chunk)
         });
         Self {
             src,
             arena,
             all_refs,
             ref_buf,
+            chunk,
             spare_sets: Vec::new(),
         }
     }
@@ -222,6 +226,7 @@ impl<'s> Analysis<'s> {
         Parts {
             all_refs: self.all_refs,
             ref_buf: self.ref_buf,
+            chunk: self.chunk,
         }
     }
 
@@ -255,10 +260,25 @@ impl<'s> Analysis<'s> {
             return r.clone();
         }
         let r = match (f.lazy, f.parsed) {
-            (Some(lazy), _) => lazy.refs.clone(),
+            (Some(lazy), _) => {
+                let mut out = std::mem::take(&mut self.ref_buf);
+                let r = Refs::from_names(
+                    self.src,
+                    lazy.ref_entries(self.src).map(|e| e.1),
+                    &mut out,
+                    Some(&mut self.chunk),
+                );
+                self.ref_buf = out;
+                r
+            }
             (None, Some(p)) => {
                 let mut out = std::mem::take(&mut self.ref_buf);
-                let r = Refs::from_names(self.src, p.outward.iter().copied(), &mut out, None);
+                let r = Refs::from_names(
+                    self.src,
+                    p.outward.iter().copied(),
+                    &mut out,
+                    Some(&mut self.chunk),
+                );
                 self.ref_buf = out;
                 #[cfg(debug_assertions)]
                 self.check_parsed_refs(f, &r);
