@@ -669,9 +669,6 @@ impl Heap {
             refs.extend(f.this.as_cell());
             refs.extend(f.callee.iter().copied());
             refs.extend(f.new_target.as_cell());
-            for v in &f.args {
-                Self::push_value(refs, v);
-            }
         }
         refs.extend(g.promise.iter().copied());
         for r in &g.queue {

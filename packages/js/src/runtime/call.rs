@@ -25,6 +25,30 @@ pub enum Suspend {
     Await,
 }
 
+/// Pushes a frame onto `$rt.frames` by writing each field into its slot. Building a `Frame`
+/// value and moving it in made the compiler assemble the frame on the stack with narrow
+/// stores and copy it with wide loads, which stalled on store forwarding (most of a call's
+/// frame-push cycles). The field list must be complete: an unreachable struct literal with
+/// the same fields checks that at compile time.
+macro_rules! push_frame {
+    ($rt:expr, Frame { $($field:ident: $value:expr),* $(,)? }) => {{
+        #[allow(unreachable_code, clippy::diverging_sub_expression)]
+        if false {
+            let _ = Frame { $($field: unreachable!()),* };
+        }
+        let frames = &mut $rt.frames;
+        frames.reserve(1);
+        let len = frames.len();
+        // SAFETY: `reserve(1)` made room for one more frame; every field of the slot at `len`
+        // is written (the struct literal above names them all) before the length covers it.
+        unsafe {
+            let slot = frames.as_mut_ptr().add(len);
+            $(std::ptr::addr_of_mut!((*slot).$field).write($value);)*
+            frames.set_len(len + 1);
+        }
+    }};
+}
+
 impl Runtime {
     /// Calls a function value.
     ///
@@ -308,7 +332,7 @@ impl Runtime {
         match &self.heap.obj(g).kind {
             ObjectKind::Function(c) => {
                 let derived = c.code.is_derived;
-                let slots = c.code.slack.slots.get();
+                let slots = self.instance_slots(&nt, c.code.slack.slots.get());
                 let this = if derived {
                     Value::Empty
                 } else {
@@ -495,55 +519,84 @@ impl Runtime {
             return r;
         }
         let this = match (code.this_mode, &this) {
-            (ThisMode::Lexical, _) => Value::Undefined,
-            (ThisMode::Strict, _) | (ThisMode::Sloppy, Value::Object(_)) => this,
+            (ThisMode::Lexical, _) => Val::UNDEFINED,
+            (ThisMode::Strict, _) | (ThisMode::Sloppy, Value::Object(_)) => Val::from(this),
             (ThisMode::Sloppy, Value::Undefined | Value::Null) => {
-                Value::Object(self.intrinsics.global)
+                Val::object(self.intrinsics.global)
             }
-            _ => self.bind_this(&code, this),
+            _ => Val::from(self.bind_this(&code, this)),
+        };
+        let saved = if code.needs_args {
+            self.stack.extend(args.iter().map(Val::from));
+            args.len()
+        } else {
+            0
         };
         let base = self.stack.len();
-        let n = args.len().min(code.param_regs as usize);
-        self.stack.reserve(code.num_regs as usize);
-        self.stack.extend(args[..n].iter().map(Val::from));
-        self.stack
-            .resize(base + code.num_regs as usize, Val::UNDEFINED);
+        let regs = code.num_regs as usize;
+        let n = args.len().min(code.param_regs as usize).min(regs);
+        self.stack.reserve(regs);
+        // SAFETY: `reserve` made room for `regs` more values, the first `n` are written from
+        // the arguments and the rest with `undefined` before the length covers them (`Val`
+        // has no drop glue).
+        unsafe {
+            let p = self.stack.as_mut_ptr().add(base);
+            for (i, a) in args[..n].iter().enumerate() {
+                p.add(i).write(Val::from(a));
+            }
+            for i in n..regs {
+                p.add(i).write(Val::UNDEFINED);
+            }
+            self.stack.set_len(base + regs);
+        }
         let async_promise = if code.is_async && !code.is_generator {
             Some(self.new_promise_object())
         } else {
             None
         };
-        self.frames.reserve(1);
-        let len = self.frames.len();
-        self.frames.spare_capacity_mut()[0].write(Frame {
-            args: if code.needs_args {
-                Box::from(args)
-            } else {
-                Box::default()
-            },
-            code,
-            pc: 0,
-            base,
-            env,
-            env_depth: 0,
-            this: Val::from(this),
-            callee: Some(callee),
-            new_target: Val::from(new_target),
-            ret,
-            coroutine: None,
-            async_promise,
-            construct,
-            realm,
-        });
-        // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
-        // initialized.
-        unsafe { self.frames.set_len(len + 1) };
+        push_frame!(
+            self,
+            Frame {
+                code: code,
+                pc: 0,
+                base: base,
+                env: env,
+                env_depth: 0,
+                this: this,
+                callee: Some(callee),
+                new_target: Val::from(new_target),
+                argc: u32::try_from(saved).unwrap_or(u32::MAX),
+                ret: ret,
+                coroutine: None,
+                async_promise: async_promise,
+                construct: construct,
+                realm: realm,
+            }
+        );
         Ok(())
     }
 
+    /// Pops the top frame with its part of the value stack (its saved arguments and registers).
+    /// The frame is read and dropped where it lies: moving it out first copied the whole frame
+    /// with wide loads just after the push wrote it field by field.
+    #[inline]
+    pub(crate) fn pop_frame(&mut self) {
+        let Some(top) = self.frames.len().checked_sub(1) else {
+            return;
+        };
+        let start = self.frames[top].stack_start();
+        // SAFETY: the slot at `top` holds a frame; the length no longer covers it when it is
+        // dropped, so it is dropped exactly once.
+        unsafe {
+            self.frames.set_len(top);
+            std::ptr::drop_in_place(self.frames.as_mut_ptr().add(top));
+        }
+        self.stack.truncate(start);
+    }
+
     /// `push_closure_frame` with the arguments taken from the caller's registers
-    /// `start .. start + argc` of the value stack (no argument vector is allocated unless the
-    /// callee needs an `arguments` object).
+    /// `start .. start + argc` of the value stack (no argument vector is allocated: a callee
+    /// that needs its actual arguments gets a copy of them on the stack below its registers).
     pub(crate) fn push_closure_frame_from_stack(
         &mut self,
         callee: Gc,
@@ -585,47 +638,64 @@ impl Runtime {
             ThisMode::Sloppy if this.is_nullish() => Val::object(self.intrinsics.global),
             ThisMode::Sloppy => Val::from(self.bind_this(&code, this.into_value())),
         };
+        let (from, saved) = if code.needs_args {
+            let at = self.stack.len();
+            self.stack.extend_from_within(start..start + argc);
+            (at, argc)
+        } else {
+            (start, 0)
+        };
         let base = self.stack.len();
-        let n = argc.min(code.param_regs as usize);
-        self.stack.reserve(code.num_regs as usize);
-        self.stack.extend_from_within(start..start + n);
-        self.stack
-            .resize(base + code.num_regs as usize, Val::UNDEFINED);
+        let regs = code.num_regs as usize;
+        let n = argc.min(code.param_regs as usize).min(regs);
+        assert!(from + n <= base, "arguments lie in the caller's registers");
+        self.stack.reserve(regs);
+        // SAFETY: `reserve` made room for `regs` more values past `base`; the first `n` are
+        // copied from the arguments (below `base`, so the ranges do not overlap) and the rest
+        // written with `undefined` before the length covers them (`Val` has no drop glue).
+        unsafe {
+            let p = self.stack.as_mut_ptr();
+            // A plain loop: argument counts are small, and `copy_nonoverlapping` became a
+            // `memcpy` call.
+            for i in 0..n {
+                p.add(base + i).write(p.add(from + i).read());
+            }
+            for i in n..regs {
+                p.add(base + i).write(Val::UNDEFINED);
+            }
+            self.stack.set_len(base + regs);
+        }
         let async_promise = if code.is_async && !code.is_generator {
             Some(self.new_promise_object())
         } else {
             None
         };
-        let saved_args = if code.needs_args {
-            self.stack[start..start + argc]
-                .iter()
-                .map(Val::get)
-                .collect()
-        } else {
-            Box::default()
-        };
-        self.frames.reserve(1);
-        let len = self.frames.len();
-        self.frames.spare_capacity_mut()[0].write(Frame {
-            args: saved_args,
-            code,
-            pc: 0,
-            base,
-            env,
-            env_depth: 0,
-            this,
-            callee: Some(callee),
-            new_target: Val::UNDEFINED,
-            ret,
-            coroutine: None,
-            async_promise,
-            construct: false,
-            realm,
-        });
-        // SAFETY: `reserve(1)` made room for one more frame and the slot at `len` was just
-        // initialized.
-        unsafe { self.frames.set_len(len + 1) };
+        push_frame!(
+            self,
+            Frame {
+                code: code,
+                pc: 0,
+                base: base,
+                env: env,
+                env_depth: 0,
+                this: this,
+                callee: Some(callee),
+                new_target: Val::UNDEFINED,
+                argc: u32::try_from(saved).unwrap_or(u32::MAX),
+                ret: ret,
+                coroutine: None,
+                async_promise: async_promise,
+                construct: false,
+                realm: realm,
+            }
+        );
         Ok(())
+    }
+
+    /// The actual arguments of frame `fi` (saved on the stack when its code needs them).
+    pub(crate) fn frame_args(&self, fi: usize) -> &[Val] {
+        let f = &self.frames[fi];
+        &self.stack[f.stack_start()..f.base]
     }
 
     /// Calls `f` with the arguments in `start .. start + argc` of the value stack, without
@@ -670,7 +740,7 @@ impl Runtime {
     /// Saves the top frame into a coroutine object (popping it).
     pub(crate) fn save_top_frame(&mut self, resume_reg: u16) -> SavedFrame {
         let f = self.frames.pop().expect("frame");
-        let regs = self.stack.split_off(f.base);
+        let regs = self.stack.split_off(f.stack_start());
         SavedFrame {
             code: f.code,
             pc: f.pc,
@@ -680,14 +750,14 @@ impl Runtime {
             this: f.this,
             callee: f.callee,
             new_target: f.new_target,
-            args: f.args,
+            argc: f.argc,
             resume_reg,
             realm: f.realm,
         }
     }
 
     fn restore_frame(&mut self, saved: SavedFrame, coroutine: Gc, promise: Option<Gc>) {
-        let base = self.stack.len();
+        let base = self.stack.len() + saved.argc as usize;
         self.stack.extend(saved.regs);
         self.frames.push(Frame {
             code: saved.code,
@@ -698,7 +768,7 @@ impl Runtime {
             this: saved.this,
             callee: saved.callee,
             new_target: saved.new_target,
-            args: saved.args,
+            argc: saved.argc,
             ret: Ret::Native,
             coroutine: Some(coroutine),
             async_promise: promise,

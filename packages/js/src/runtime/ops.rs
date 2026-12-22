@@ -2139,38 +2139,15 @@ impl Runtime {
         }
     }
 
-    /// `instanceof` with a bytecode or native function on the right whose `@@hasInstance` is
-    /// the default one and whose `prototype` is a plain data property, read without the
-    /// generic lookups: `None` for anything else (a proxy on the left, a lazy `prototype`,
-    /// an own or replaced `@@hasInstance`).
+    /// `instanceof` with a bytecode function on the right whose `@@hasInstance` is the
+    /// default one and whose `prototype` is a plain data property, read without the generic
+    /// lookups: `None` for anything else (a proxy on the left, a lazy `prototype`, an own or
+    /// replaced `@@hasInstance`).
     fn plain_instance_of(&self, o: &Value, c: &Value) -> Option<bool> {
         let Value::Object(cg) = c else {
             return None;
         };
-        let co = self.heap.obj(*cg);
-        if !matches!(co.kind, ObjectKind::Function(_))
-            || co.proto != Some(self.intrinsics.function_prototype)
-            || co.get_named(&self.shapes, symbols::HAS_INSTANCE).is_some()
-        {
-            return None;
-        }
-        let fp = self.heap.obj(self.intrinsics.function_prototype);
-        let (_, hi) = fp.get_named(&self.shapes, symbols::HAS_INSTANCE)?;
-        let Slot::Data(handler) = hi.slot else {
-            return None;
-        };
-        let hg = handler.get().as_object()?;
-        if !matches!(&self.heap.obj(hg).kind, ObjectKind::Native(n)
-            if matches!(n.imp, crate::object::NativeImpl::Builtin(f)
-                if std::ptr::fn_addr_eq(f, crate::builtins::function::HAS_INSTANCE)))
-        {
-            return None;
-        }
-        let (_, pp) = co.get_named(&self.shapes, names::PROTOTYPE)?;
-        let Slot::Data(proto_value) = pp.slot else {
-            return None;
-        };
-        let proto = proto_value.get().as_object()?;
+        let proto = self.plain_has_instance_prototype(*cg)?;
         let Value::Object(og) = o else {
             return Some(false);
         };
@@ -2186,6 +2163,69 @@ impl Runtime {
                 Some(x) => og = x,
             }
         }
+    }
+
+    /// The `prototype` that `instanceof` compares against for constructor `cg`, when its
+    /// `@@hasInstance` is the default one. The checks along the constructor's prototype chain
+    /// are cached by the constructor's shape and prototype and the prototype epoch (which
+    /// moves when any object used as a prototype changes its layout or prototype), so a hit
+    /// only reads the `prototype` slot.
+    fn plain_has_instance_prototype(&self, cg: Gc) -> Option<Gc> {
+        let co = self.heap.obj(cg);
+        if !matches!(co.kind, ObjectKind::Function(_)) {
+            return None;
+        }
+        // Shape 0 never matches: a dictionary-mode constructor is not cached.
+        let key = [
+            co.shape().map_or(0, |s| s + 1),
+            co.proto.map_or(0, |p| p.index() + 1),
+            self.shapes.epoch(),
+        ];
+        let at = cg.index() as usize % self.instanceof_cache.len();
+        let [shape, proto, epoch, slot] = self.instanceof_cache[at].get();
+        if key[0] != 0 && [shape, proto, epoch] == key {
+            return co.data_at(slot)?.as_object();
+        }
+        // The constructor and the functions it inherits from up to `Function.prototype` (a
+        // class hierarchy's constructors) must have no `@@hasInstance` of their own.
+        let mut f = co;
+        for _ in 0..32 {
+            if !matches!(f.kind, ObjectKind::Function(_))
+                || f.get_named(&self.shapes, symbols::HAS_INSTANCE).is_some()
+            {
+                return None;
+            }
+            match f.proto {
+                Some(p) if p == self.intrinsics.function_prototype => break,
+                Some(p) => f = self.heap.obj(p),
+                None => return None,
+            }
+        }
+        if f.proto != Some(self.intrinsics.function_prototype) {
+            return None;
+        }
+        let fp = self.heap.obj(self.intrinsics.function_prototype);
+        let (_, hi) = fp.get_named(&self.shapes, symbols::HAS_INSTANCE)?;
+        let Slot::Data(handler) = hi.slot else {
+            return None;
+        };
+        let hg = handler.get().as_object()?;
+        if !matches!(&self.heap.obj(hg).kind, ObjectKind::Native(n)
+            if matches!(n.imp, crate::object::NativeImpl::Builtin(f)
+                if std::ptr::fn_addr_eq(f, crate::builtins::function::HAS_INSTANCE)))
+        {
+            return None;
+        }
+        let (slot, pp) = co.get_named(&self.shapes, names::PROTOTYPE)?;
+        let Slot::Data(proto_value) = pp.slot else {
+            return None;
+        };
+        // `Function.prototype[@@hasInstance]` is neither writable nor configurable, so the
+        // checks above stay true until a layout or prototype changes.
+        if key[0] != 0 {
+            self.instanceof_cache[at].set([key[0], key[1], key[2], slot]);
+        }
+        proto_value.get().as_object()
     }
 
     /// `InstanceofOperator`.

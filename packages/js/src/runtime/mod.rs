@@ -104,7 +104,9 @@ pub(crate) enum Ret {
     Discard,
 }
 
-/// An activation record.
+/// An activation record. Only the code reference has drop glue: a frame's actual arguments,
+/// when its function needs them (`arguments`, rest parameters), sit on the value stack just
+/// below its registers (`argc` of them), so pushing and popping a frame allocates nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct Frame {
     pub code: Rc<FunctionCode>,
@@ -115,7 +117,8 @@ pub(crate) struct Frame {
     pub this: Val,
     pub callee: Option<Gc>,
     pub new_target: Val,
-    pub args: Box<[Value]>,
+    /// The number of actual arguments saved below `base` (0 unless the code `needs_args`).
+    pub argc: u32,
     pub ret: Ret,
     /// The coroutine object for generator / async frames.
     pub coroutine: Option<Gc>,
@@ -125,6 +128,15 @@ pub(crate) struct Frame {
     pub construct: bool,
     /// The realm the frame runs in (made current whenever the frame is on top).
     pub realm: u32,
+}
+
+impl Frame {
+    /// Where the frame's part of the value stack starts: its saved arguments, then its
+    /// registers.
+    #[inline]
+    pub const fn stack_start(&self) -> usize {
+        self.base - self.argc as usize
+    }
 }
 
 /// A global lexical binding.
@@ -367,6 +379,9 @@ pub struct Runtime {
     /// all get sites: a site whose own inline cache holds another shape (a polymorphic site)
     /// finds the lookup here instead of walking shapes and prototypes again.
     pub(crate) lookup_cache: Box<[(u32, u32, crate::bytecode::IcEntry)]>,
+    /// `instanceof` constructor checks by constructor (see `plain_has_instance_prototype`):
+    /// shape + 1, prototype + 1, prototype epoch, `prototype` slot.
+    pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
     pub(crate) persistent: BTreeMap<u64, Value>,
     pub(crate) next_persistent: u64,
     pub(crate) pending_exception: Option<Value>,
@@ -459,6 +474,7 @@ impl Runtime {
             template_cache: BTreeMap::new(),
             lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_SIZE]
                 .into_boxed_slice(),
+            instanceof_cache: Default::default(),
             persistent: BTreeMap::new(),
             next_persistent: 0,
             pending_exception: None,
@@ -505,6 +521,21 @@ impl Runtime {
             self.scratch.push(Value::Object(g));
         }
         g
+    }
+
+    /// Inline slots for a constructed object: what `new.target` learned (the derived class
+    /// adds its own fields after the base constructor that allocates the object returned),
+    /// else `own`, the allocating constructor's slack.
+    pub(crate) fn instance_slots(&self, new_target: &Value, own: u8) -> u8 {
+        if let Value::Object(g) = new_target
+            && let ObjectKind::Function(c) = &self.heap.obj(*g).kind
+        {
+            let learned = c.code.slack.slots.get();
+            if learned != 0 {
+                return learned;
+            }
+        }
+        own
     }
 
     /// A constructor's `this` object with `slots` inline property slots (its slack-tracking
@@ -888,9 +919,6 @@ impl Runtime {
                 heap.mark(c);
             }
             heap.mark_val(&f.new_target);
-            for a in &f.args {
-                heap.mark_value(a);
-            }
             if let Some(c) = f.coroutine {
                 heap.mark(c);
             }

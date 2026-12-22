@@ -663,7 +663,7 @@ impl Runtime {
             this: Val::UNDEFINED,
             callee: None,
             new_target: Val::UNDEFINED,
-            args: Box::default(),
+            argc: 0,
             ret: Ret::Native,
             coroutine: None,
             async_promise: promise,

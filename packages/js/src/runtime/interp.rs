@@ -76,9 +76,7 @@ impl Runtime {
                 Err(Throw::Value(v)) => pending = Some(v),
                 Err(t) => {
                     while self.frames.len() >= entry {
-                        if let Some(f) = self.frames.pop() {
-                            self.stack.truncate(f.base);
-                        }
+                        self.pop_frame();
                     }
                     break Err(t);
                 }
@@ -131,7 +129,7 @@ impl Runtime {
                 return Ok(None);
             }
             let frame = self.frames.pop().expect("frame");
-            self.stack.truncate(frame.base);
+            self.stack.truncate(frame.stack_start());
             if let Some(p) = frame.async_promise {
                 self.reject_promise(p, exc);
                 let v = Value::Object(p);
@@ -858,8 +856,7 @@ impl Runtime {
                             && !self.gc_due()
                         {
                             let v = r!(src).clone();
-                            drop(self.frames.pop());
-                            self.stack.truncate(base);
+                            self.pop_frame();
                             let caller = self.frames.len() - 1;
                             let cb = self.frames[caller].base;
                             self.stack[cb + ret as usize] = v;
@@ -874,8 +871,7 @@ impl Runtime {
                             && !self.gc_due()
                         {
                             let v = r!(src).get();
-                            drop(self.frames.pop());
-                            self.stack.truncate(base);
+                            self.pop_frame();
                             return Ok(v);
                         }
                         slow!(i);
@@ -970,6 +966,13 @@ impl Runtime {
                             slow!(i);
                         }
                     },
+                    // Integers past 16 bits (`% 1000000007`, hashes, masks).
+                    op::EXTRA_WIDE if bytes[pc + 1] == op::LoadInt => {
+                        let Instr::LoadInt { dst, value } = dec!(4, pc + 1, op::LoadInt) else {
+                            unreachable!()
+                        };
+                        set_r!(dst, Val::number(f64::from(value)));
+                    }
                     _ => {
                         let Some((i, n)) = decode(&code.code, pc) else {
                             unreachable!("verified code decodes");
@@ -1554,7 +1557,17 @@ impl Runtime {
                 Instr::GetProp { dst, obj, name, ic } => {
                     if let Some(g) = r!(obj).as_object() {
                         let o = self.heap.obj(g);
-                        let e = code.feedback.prop(ic);
+                        let mut e = code.feedback.prop(ic);
+                        // A polymorphic site: the shared cache may know this receiver.
+                        if let Some(shape) = o.shape()
+                            && (e.shape != shape + 1
+                                || (e.kind != IcKind::Own && proto_key(o.proto) != e.proto))
+                            && let Some(m) = self.lookup_cached(g, shape, Atom(name))
+                        {
+                            code.feedback.set_prop(ic, m);
+                            e = m;
+                        }
+                        let o = self.heap.obj(g);
                         if e.kind == IcKind::Own
                             && o.shape().map(|s| s + 1) == Some(e.shape)
                             && let Some(v) = o.data_at(e.slot)
@@ -1994,7 +2007,7 @@ impl Runtime {
                         && let ObjectKind::Function(c) = &self.heap.obj(p).kind
                         && c.code.is_constructor()
                     {
-                        let slots = c.code.slack.slots.get();
+                        let slots = self.instance_slots(&nt, c.code.slack.slots.get());
                         let this = if c.code.is_derived {
                             Value::Empty
                         } else {
@@ -2053,8 +2066,7 @@ impl Runtime {
                     if construct && v.as_object().is_none() {
                         if frame.code.is_derived {
                             let uninit = v.is_empty();
-                            self.frames.truncate(fi);
-                            self.stack.truncate(base);
+                            self.pop_frame();
                             // [[Construct]] checks the result after leaving the callee: the
                             // error comes from the caller's realm.
                             let realm = match ret {
@@ -2086,8 +2098,7 @@ impl Runtime {
                             slack.set(n as u8);
                         }
                     }
-                    self.frames.truncate(fi);
-                    self.stack.truncate(base);
+                    self.pop_frame();
                     if let Some(p) = async_promise {
                         self.resolve_promise_value(p, v.into_value());
                         v = Val::object(p);
@@ -2281,11 +2292,11 @@ impl Runtime {
                     r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::CreateRest { dst, from } => {
-                    let rest: Vec<Value> = self.frames[fi]
-                        .args
+                    let rest: Vec<Value> = self
+                        .frame_args(fi)
                         .iter()
                         .skip(from as usize)
-                        .cloned()
+                        .map(Val::get)
                         .collect();
                     let g = self.new_array_internal(rest);
                     r!(dst) = Val::from(Value::Object(g));
@@ -2391,9 +2402,7 @@ impl Runtime {
                 {
                     return r;
                 }
-                let (s, a, m) = self.lookup_cache[lookup_index(shape, name)];
-                if s == shape + 1
-                    && a == name.0
+                if let Some(m) = self.lookup_cached(*g, shape, name)
                     && let Some(r) = self.ic_get_hit(*g, obj, m, name)
                 {
                     code.feedback.set_prop(ic, m);
@@ -2414,6 +2423,32 @@ impl Runtime {
             return Ok(v);
         }
         self.get_v(obj, PropertyKey::Atom(name))
+    }
+
+    /// The shared lookup cache's entry for a get of `name` on `g` (whose shape is `shape`).
+    #[inline]
+    fn lookup_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
+        let proto = proto_key(self.heap.obj(g).proto);
+        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, name)];
+        (s == shape + 1 && a == name.0 && m.proto == proto).then_some(m)
+    }
+
+    /// The shared lookup cache's entry for a set of `name` on `g` (whose shape is `shape`):
+    /// an own writable data property or an add transition. Set entries live in the same
+    /// table as get entries under the complemented name, so the two never alias.
+    #[inline]
+    fn set_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
+        let proto = proto_key(self.heap.obj(g).proto);
+        let key = Atom(!name.0);
+        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, key)];
+        (s == shape + 1 && a == key.0 && m.proto == proto).then_some(m)
+    }
+
+    /// Records a set entry for [`Runtime::set_cached`].
+    fn note_set_cached(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
+        let key = Atom(!name.0);
+        self.lookup_cache[lookup_index(shape, proto, key)] =
+            (shape + 1, key.0, IcEntry { proto, ..e });
     }
 
     /// A named get on a string primitive that `String.prototype` itself holds as a data
@@ -2636,13 +2671,15 @@ impl Runtime {
                             };
                             let e = entry(kind);
                             code.feedback.set_prop(ic, e);
-                            self.lookup_cache[lookup_index(shape, name)] = (shape + 1, name.0, e);
+                            self.lookup_cache[lookup_index(shape, proto, name)] =
+                                (shape + 1, name.0, e);
                             Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
                             let e = entry(IcKind::Getter);
                             code.feedback.set_prop(ic, e);
-                            self.lookup_cache[lookup_index(shape, name)] = (shape + 1, name.0, e);
+                            self.lookup_cache[lookup_index(shape, proto, name)] =
+                                (shape + 1, name.0, e);
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
@@ -2682,14 +2719,26 @@ impl Runtime {
     ) -> JsResult<()> {
         if let Value::Object(g) = obj {
             let epoch = self.shapes.epoch();
-            let o = self.heap.obj_mut(*g);
-            if let Some(shape) = o.shape() {
-                let e = code.feedback.prop(ic);
-                if e.shape == shape + 1 {
-                    match e.kind {
+            if let Some(shape) = self.heap.obj(*g).shape() {
+                // The site's entry, then (a polymorphic site) the shared cache's.
+                let site = code.feedback.prop(ic);
+                for shared in [false, true] {
+                    let e = if shared {
+                        match self.set_cached(*g, shape, name) {
+                            Some(m) => m,
+                            None => break,
+                        }
+                    } else if site.shape == shape + 1 {
+                        site
+                    } else {
+                        continue;
+                    };
+                    let live = self.shapes.is_live(e.holder);
+                    let o = self.heap.obj_mut(*g);
+                    let done = match e.kind {
                         IcKind::Own => {
-                            o.set_slot_at(e.slot, Val::from(v));
-                            return Ok(());
+                            o.set_slot_at(e.slot, Val::from(&v));
+                            true
                         }
                         IcKind::Transition
                             if o.extensible()
@@ -2697,13 +2746,19 @@ impl Runtime {
                                 && !o.slots_full()
                                 && e.epoch == epoch
                                 && proto_key(o.proto) == e.proto
-                                && self.shapes.is_live(e.holder) =>
+                                && live =>
                         {
-                            o.push_slot(e.holder, Val::from(v));
+                            o.push_slot(e.holder, Val::from(&v));
                             self.heap.note_growth(24);
-                            return Ok(());
+                            true
                         }
-                        _ => {}
+                        _ => false,
+                    };
+                    if done {
+                        if shared {
+                            code.feedback.set_prop(ic, e);
+                        }
+                        return Ok(());
                     }
                 }
             }
@@ -2767,16 +2822,16 @@ impl Runtime {
         if let (Some(shape), true) = (recv.shape(), cacheable) {
             if let Some((slot, p)) = recv.get_named(&self.shapes, name) {
                 if matches!(p.slot, Slot::Data(_)) && p.attrs & WRITABLE != 0 {
+                    let proto = proto_key(recv.proto);
                     self.heap.obj_mut(g).set_slot_at(slot, Val::from(v));
-                    code.feedback.set_prop(
-                        ic,
-                        IcEntry {
-                            kind: IcKind::Own,
-                            shape: shape + 1,
-                            slot,
-                            ..IcEntry::default()
-                        },
-                    );
+                    let e = IcEntry {
+                        kind: IcKind::Own,
+                        shape: shape + 1,
+                        slot,
+                        ..IcEntry::default()
+                    };
+                    code.feedback.set_prop(ic, e);
+                    self.note_set_cached(shape, proto, name, e);
                     return Ok(());
                 }
             } else if recv.extensible() && !recv.is_proto() {
@@ -2804,17 +2859,16 @@ impl Runtime {
                     if let Some(next) = self.heap.obj(g).shape()
                         && self.shapes.count(next) == count + 1
                     {
-                        code.feedback.set_prop(
-                            ic,
-                            IcEntry {
-                                kind: IcKind::Transition,
-                                shape: shape + 1,
-                                slot: count,
-                                holder: next,
-                                proto: proto_key(proto),
-                                epoch,
-                            },
-                        );
+                        let e = IcEntry {
+                            kind: IcKind::Transition,
+                            shape: shape + 1,
+                            slot: count,
+                            holder: next,
+                            proto: proto_key(proto),
+                            epoch,
+                        };
+                        code.feedback.set_prop(ic, e);
+                        self.note_set_cached(shape, proto_key(proto), name, e);
                     }
                     return Ok(());
                 }
@@ -4401,8 +4455,9 @@ impl Runtime {
     }
 
     fn create_arguments(&mut self, mapped: bool) -> Gc {
-        let f = self.frames.last().expect("frame");
-        let args = f.args.clone();
+        let fi = self.frames.len() - 1;
+        let args: Vec<Value> = self.frame_args(fi).iter().map(Val::get).collect();
+        let f = &self.frames[fi];
         let env = f.env;
         let callee = f.callee;
         let param_names: Box<[Atom]> = f.code.param_names().into();
@@ -4437,8 +4492,7 @@ impl Runtime {
                 map: Box::new(map),
             },
         );
-        o.elements =
-            crate::object::Elements::dense(crate::heap::DenseVec::from_values(args.into_vec()));
+        o.elements = crate::object::Elements::dense(crate::heap::DenseVec::from_values(args));
         let g = self.heap.alloc(o);
         self.define_value(
             g,
@@ -4695,7 +4749,33 @@ fn int_bin(op: BinOp, x: f64, y: f64) -> f64 {
     }
 }
 
+/// `Number::remainder`. Integer operands below 2^53 (the common `i % n`) take an integer
+/// remainder, which is exact for them, instead of `fmod`.
+#[inline]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp
+)] // Integers checked exactly.
 fn js_rem(x: f64, y: f64) -> f64 {
+    const LIMIT: f64 = 9_007_199_254_740_992.0;
+    if x.abs() < LIMIT && y.abs() < LIMIT && y != 0.0 {
+        let (dividend, divisor) = (x as i64, y as i64);
+        if dividend as f64 == x && divisor as f64 == y {
+            let rem = dividend % divisor;
+            // A zero remainder keeps the dividend's sign (`-4 % 2` is -0).
+            return if rem == 0 {
+                0.0f64.copysign(x)
+            } else {
+                rem as f64
+            };
+        }
+    }
+    js_rem_slow(x, y)
+}
+
+#[inline(never)]
+fn js_rem_slow(x: f64, y: f64) -> f64 {
     if x.is_nan() || y.is_nan() || x.is_infinite() || y == 0.0 {
         return f64::NAN;
     }
@@ -4761,10 +4841,15 @@ const fn ic_kind_ok(kind: &ObjectKind) -> bool {
     )
 }
 
-/// The [`Runtime::lookup_cache`] slot of a (shape, name) pair.
+/// The [`Runtime::lookup_cache`] slot of a (shape, prototype, name) triple. The prototype is
+/// part of the key because objects of different classes built the same way share a shape:
+/// keyed by shape alone, a site that sees several such classes would evict its own entries.
 #[inline]
-const fn lookup_index(shape: u32, name: Atom) -> usize {
-    (shape.wrapping_mul(0x9E37_79B9) ^ name.0.wrapping_mul(0x85EB_CA6B)) as usize >> 4
+const fn lookup_index(shape: u32, proto: u32, name: Atom) -> usize {
+    (shape.wrapping_mul(0x9E37_79B9)
+        ^ proto.wrapping_mul(0xC2B2_AE35)
+        ^ name.0.wrapping_mul(0x85EB_CA6B)) as usize
+        >> 4
         & (super::LOOKUP_CACHE_SIZE - 1)
 }
 

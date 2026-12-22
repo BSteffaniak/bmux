@@ -430,8 +430,8 @@ pub struct SavedFrame {
     pub callee: Option<Gc>,
     /// `new.target`.
     pub(crate) new_target: crate::value::Val,
-    /// Actual arguments.
-    pub args: Box<[Value]>,
+    /// The number of actual arguments saved at the start of `regs` (before the registers).
+    pub argc: u32,
     /// Register receiving the value sent on resume.
     pub resume_reg: u16,
     /// The realm the frame runs in.
