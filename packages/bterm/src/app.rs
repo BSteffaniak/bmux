@@ -267,6 +267,58 @@ impl PresentationViewport {
     }
 }
 
+/// One display frame when the monitor does not report its refresh rate (60 Hz).
+const FALLBACK_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+/// Bounds on a reported frame interval: faster than 500 Hz or slower than 20 Hz is taken as
+/// a misreport (some drivers report 0 or 1 Hz for virtual outputs).
+const MIN_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
+const MAX_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long a monitor's refresh rate is trusted before it is read again (the window may
+/// have moved to another monitor).
+const REFRESH_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// One frame at `refresh_millihertz`, bounded; 60 Hz when unknown or implausible.
+fn frame_interval(refresh_millihertz: Option<u32>) -> std::time::Duration {
+    refresh_millihertz
+        .filter(|millihertz| *millihertz > 0)
+        .map(|millihertz| {
+            std::time::Duration::from_nanos(1_000_000_000_000 / u64::from(millihertz))
+        })
+        .filter(|interval| (MIN_FRAME_INTERVAL..=MAX_FRAME_INTERVAL).contains(interval))
+        .unwrap_or(FALLBACK_FRAME_INTERVAL)
+}
+
+/// The window's animation and polling cadence: one frame of the monitor it is on, read
+/// from the platform at most once per [`REFRESH_RECHECK`].
+#[derive(Debug, Default)]
+struct FrameCadence {
+    interval: Option<std::time::Duration>,
+    checked: Option<std::time::Instant>,
+}
+
+impl FrameCadence {
+    fn interval(
+        &mut self,
+        now: std::time::Instant,
+        refresh_millihertz: impl FnOnce() -> Option<u32>,
+    ) -> std::time::Duration {
+        if let (Some(interval), Some(checked)) = (self.interval, self.checked)
+            && now.saturating_duration_since(checked) < REFRESH_RECHECK
+        {
+            return interval;
+        }
+        let interval = frame_interval(refresh_millihertz());
+        self.interval = Some(interval);
+        self.checked = Some(now);
+        interval
+    }
+
+    /// Read the monitor again on next use (the window moved, resized or resumed).
+    fn invalidate(&mut self) {
+        self.checked = None;
+    }
+}
+
 /// How soon events held back for a full attachment queue are offered again.
 const INPUT_BACKLOG_RETRY: std::time::Duration = std::time::Duration::from_millis(2);
 
@@ -484,6 +536,8 @@ pub struct Application<W: AttachWorker> {
     recovery_attempts: u32,
     /// Whether the window title shows [`RECOVERING_TITLE`].
     recovering_title: bool,
+    /// Animation and polling cadence, from the monitor's refresh rate.
+    cadence: FrameCadence,
     clipboard: Result<
         bterm_native_platform::clipboard::Clipboard,
         bterm_native_platform::clipboard::ClipboardError,
@@ -582,6 +636,7 @@ impl<W: AttachWorker> Application<W> {
             recovery_due: None,
             recovery_attempts: 0,
             recovering_title: false,
+            cadence: FrameCadence::default(),
             clipboard: bterm_native_platform::clipboard::Clipboard::new(),
             idle: IdleWindow::new(),
         })
@@ -667,9 +722,20 @@ impl<W: AttachWorker> Application<W> {
             context.request_redraw();
         }
         if self.active && self.typography.animating(now) {
-            context.request_redraw_at(now + std::time::Duration::from_millis(16));
+            let frame = self.frame_interval(context, now);
+            context.request_redraw_at(now + frame);
         }
         Ok(())
+    }
+
+    /// One frame of the window's monitor (see [`FrameCadence`]).
+    fn frame_interval(
+        &mut self,
+        context: &WindowContext<'_>,
+        now: std::time::Instant,
+    ) -> std::time::Duration {
+        self.cadence
+            .interval(now, || context.nominal_refresh_millihertz())
     }
 
     fn create_renderer(&self, context: &WindowContext<'_>) -> Result<NativeRenderer> {
@@ -848,7 +914,8 @@ impl<W: AttachWorker> Application<W> {
             context.request_redraw();
         }
         if self.active && self.worker.tick_pane_zoom(now)? {
-            context.request_redraw_at(now + std::time::Duration::from_millis(16));
+            let frame = self.frame_interval(context, now);
+            context.request_redraw_at(now + frame);
         }
         let visual_pending = self.renderer.is_some() && {
             self.applied_typography.as_ref()
@@ -866,7 +933,8 @@ impl<W: AttachWorker> Application<W> {
         } else if self.active && (visual_pending || self.typography.animating(now)) {
             // Coalesce target changes while one generation is being prepared.
             // Do not continuously supersede a slow compositor's pending output.
-            context.request_redraw_at(now + std::time::Duration::from_millis(16));
+            let frame = self.frame_interval(context, now);
+            context.request_redraw_at(now + frame);
         }
         if self.typography.save_pending() {
             context.request_redraw_at(now + std::time::Duration::from_millis(50));
@@ -876,6 +944,7 @@ impl<W: AttachWorker> Application<W> {
         }
         match event {
             PlatformEvent::Resumed => {
+                self.cadence.invalidate();
                 context.set_ime_enabled(true);
                 let metrics = context.metrics();
                 self.renderer = Some(self.create_renderer(context)?);
@@ -899,6 +968,7 @@ impl<W: AttachWorker> Application<W> {
                 self.renderer = None;
             }
             PlatformEvent::Resized(metrics) => {
+                self.cadence.invalidate();
                 // Resume already installed these metrics before starting the
                 // attachment. Winit may repeat them immediately (and later).
                 // Do not revoke a valid presentation or resend its generation.
@@ -946,6 +1016,7 @@ impl<W: AttachWorker> Application<W> {
                     self.worker.retry_presentation(self.viewport.generation)?;
                 }
                 let mut recover = None;
+                let frame = self.frame_interval(context, std::time::Instant::now());
                 if let Some(output) = &self.output {
                     if let Some(pending) = output.try_recv() {
                         bmux_plugin_sdk::perf_telemetry::trace::mark(
@@ -1012,7 +1083,7 @@ impl<W: AttachWorker> Application<W> {
                                 // The receipt lets CLI publish its committed target after
                                 // this callback returns. Poll restoration on a later turn.
                                 // A wake, not a redraw: a redraw would present this frame again.
-                                context.request_wake_at(std::time::Instant::now() + std::time::Duration::from_millis(16));
+                                context.request_wake_at(std::time::Instant::now() + frame);
                                 *semantic_generation = semantic_generation.saturating_add(1);
                                 if let Err(error) = context.commit_projected_accessibility(
                                     *semantic_generation,
@@ -1082,14 +1153,14 @@ impl<W: AttachWorker> Application<W> {
                                 );
                             }
                             eprintln!(
-                                "bterm_presentation attempts={} epoch={} revision={} attached={} viewport={} success={} gate_ns={} queue_ns={} output_ns={} renderer_sample={} renderer_ns={} text_ns={} image_ns={} acquire_ns={} encode_submit_ns={} gpu_wait_ns={} validation_ns={} present_call_ns={} present_mode={} max_frame_latency={} refresh_known={} nominal_refresh_millihertz={}",
+                                "bterm_presentation attempts={} epoch={} revision={} attached={} viewport={} success={} superseded={} queue_ns={} output_ns={} renderer_sample={} renderer_ns={} text_ns={} image_ns={} acquire_ns={} encode_submit_ns={} gpu_wait_ns={} validation_ns={} present_call_ns={} present_mode={} max_frame_latency={} refresh_known={} nominal_refresh_millihertz={}",
                                 attempts,
                                 sample.identity.epoch.as_u128(),
                                 sample.identity.revision,
                                 sample.identity.attached_id.as_u128(),
                                 sample.identity.viewport_generation,
                                 u8::from(sample.succeeded),
-                                sample.producer_gate_ns,
+                                output.superseded_count(),
                                 sample.queue_ns,
                                 sample.output_ns,
                                 u8::from(sample.renderer.is_some()),
@@ -1836,11 +1907,13 @@ impl AttachWorker for BmuxWorker {
 
     fn start(&mut self, output: NativeOutput, viewport: PresentationViewport) -> Result<()> {
         let delivery = output.clone();
-        let (handle, mut host) = bmux_cli::attach::NativeAttachHost::channel(
+        // Frames go into the window's latest-wins mailbox and the attachment goes on
+        // forwarding input; the window settles each receipt after actual output.
+        let (handle, mut host) = bmux_cli::attach::NativeAttachHost::channel_with_receipts(
             viewport.columns,
             viewport.rows,
             viewport.generation,
-            move |prepared| delivery.present(prepared),
+            move |prepared, receipt| delivery.present(prepared, receipt),
         )?;
         let clipboard = output.clone();
         // The window's renderer draws projected pictures itself; the attachment prepares
@@ -2399,6 +2472,51 @@ mod tests {
             point: [x, 1.0],
             event,
         }
+    }
+
+    #[test]
+    fn frame_interval_follows_the_monitor_refresh_rate() {
+        use std::time::Duration;
+        assert_eq!(frame_interval(Some(60_000)), Duration::from_nanos(16_666_666));
+        assert_eq!(frame_interval(Some(144_000)), Duration::from_nanos(6_944_444));
+        assert_eq!(frame_interval(Some(240_000)), Duration::from_nanos(4_166_666));
+        assert_eq!(frame_interval(Some(30_000)), Duration::from_nanos(33_333_333));
+        // Unknown or implausible rates fall back to 60 Hz.
+        for misreport in [None, Some(0), Some(1_000), Some(10_000_000)] {
+            assert_eq!(frame_interval(misreport), FALLBACK_FRAME_INTERVAL);
+        }
+    }
+
+    #[test]
+    fn frame_cadence_reads_the_monitor_at_most_once_per_recheck() {
+        let start = std::time::Instant::now();
+        let mut cadence = FrameCadence::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |rate| {
+            reads.set(reads.get() + 1);
+            Some(rate)
+        };
+        assert_eq!(
+            cadence.interval(start, || read(120_000)),
+            frame_interval(Some(120_000))
+        );
+        // Within the recheck window the cached interval is used.
+        assert_eq!(
+            cadence.interval(start + REFRESH_RECHECK / 2, || read(60_000)),
+            frame_interval(Some(120_000))
+        );
+        assert_eq!(reads.get(), 1);
+        // After it, or once invalidated, the monitor is read again.
+        assert_eq!(
+            cadence.interval(start + REFRESH_RECHECK, || read(60_000)),
+            frame_interval(Some(60_000))
+        );
+        cadence.invalidate();
+        assert_eq!(
+            cadence.interval(start + REFRESH_RECHECK, || read(144_000)),
+            frame_interval(Some(144_000))
+        );
+        assert_eq!(reads.get(), 3);
     }
 
     /// A full attachment queue holds events back in order instead of failing; motion

@@ -121,7 +121,7 @@ fn produce(state: &State, output: &NativeOutput) -> Result<()> {
         };
         state.0.lock().unwrap().attempts += 1;
         let result = presentation.present_prepared(Some(prepared), |prepared, _| {
-            output.present(PreparedDelivery {
+            output.present_and_wait(PreparedDelivery {
                 identity,
                 pointer_shape: None,
                 prepared: Arc::new(prepared.clone()),

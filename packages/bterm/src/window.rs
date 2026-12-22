@@ -1,8 +1,14 @@
-//! Single-inflight synchronous presentation handoff. The worker can acknowledge
-//! only an actual, timely main-thread output, never admission into a queue.
+//! Latest-wins presentation mailbox between an attachment and the window's main thread.
+//!
+//! The attachment admits a frame ([`NativeOutput::present`]) and goes straight back to
+//! its input: a frame still waiting for the main thread is replaced by a newer one. The
+//! main thread outputs the newest frame and only then settles its receipt, which alone
+//! commits interaction authority. Admission is never output success.
 
 use bmux_error::{Result, bail, err};
-use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
+use bmux_frontend_runtime::presentation::{
+    PreparedDelivery, PresentationIdentity, PresentationReceipt,
+};
 use bterm_native_platform::PlatformProxy;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -15,11 +21,9 @@ const TELEMETRY_WINDOW: usize = 128;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputTelemetrySample {
     pub identity: PresentationIdentity,
-    /// Producer gate contention before construction of the queued transaction.
-    pub producer_gate_ns: u64,
-    /// From just before queue admission until UI service begins, including wake delay.
+    /// From admission into the mailbox until UI service begins, including wake delay.
     pub queue_ns: u64,
-    /// UI synchronization and complete output callback, before receipt transmission.
+    /// Complete output callback, before the receipt is settled.
     pub output_ns: u64,
     pub renderer: Option<bterm_native_renderer::FrameTelemetry>,
     pub succeeded: bool,
@@ -28,6 +32,8 @@ pub struct OutputTelemetrySample {
 #[derive(Default)]
 struct OutputTelemetry {
     attempts: u64,
+    /// Frames replaced in the mailbox by a newer one before the main thread took them.
+    superseded: u64,
     samples: std::collections::VecDeque<OutputTelemetrySample>,
 }
 impl OutputTelemetry {
@@ -51,6 +57,9 @@ fn elapsed_ns(start: Option<Instant>) -> u64 {
 struct Lifecycle {
     closed: bool,
 }
+
+/// A clipboard request's completion gate: a request its waiter gave up on (or a closed
+/// window's) never reaches OS IO.
 #[derive(Default)]
 struct Transaction {
     cancelled: bool,
@@ -58,7 +67,7 @@ struct Transaction {
 }
 
 impl Transaction {
-    /// [`Self::output_at`] on the system clock, as the clipboard path's tests read it.
+    /// Run `output` unless the window closed, the waiter cancelled, or `deadline` passed.
     #[cfg(test)]
     fn output(
         &mut self,
@@ -66,22 +75,11 @@ impl Transaction {
         deadline: Instant,
         output: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.output_at(closed, deadline, Instant::now(), output)
-    }
-
-    /// [`Self::output`] with the current time read from the caller's clock.
-    fn output_at(
-        &mut self,
-        closed: bool,
-        deadline: Instant,
-        now: Instant,
-        output: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
         let blocker = if closed {
             Some("native output receiver is closed")
         } else if self.cancelled {
             Some("native presentation transaction was cancelled")
-        } else if now >= deadline {
+        } else if Instant::now() >= deadline {
             Some("native presentation deadline expired before output")
         } else {
             None
@@ -97,18 +95,16 @@ impl Transaction {
     }
 }
 
-/// One complete output transaction. A timed-out transaction must not reach GPU
-/// output. Use `present` rather than accessing the delivery independently.
+/// The frame waiting for the main thread, at most one.
+type Mailbox = Arc<Mutex<Option<PendingOutput>>>;
+
+/// One admitted frame and the receipt it owes. Use `present` to output it; dropping it
+/// unpresented settles the receipt as failed.
 pub struct PendingOutput {
     delivery: PreparedDelivery,
-    receipt: mpsc::SyncSender<Result<(), String>>,
-    transaction: Arc<Mutex<Transaction>>,
+    receipt: Option<PresentationReceipt>,
     lifecycle: Arc<Mutex<Lifecycle>>,
-    deadline: Instant,
-    /// The producer's clock, which decides whether `deadline` passed.
-    now: fn() -> Instant,
     telemetry: SharedTelemetry,
-    producer_gate_ns: u64,
     queued_at: Option<Instant>,
 }
 
@@ -119,8 +115,8 @@ impl PendingOutput {
         self.delivery.identity
     }
 
-    /// Serialize cancellation/closure with actual output. Holds the transaction
-    /// gate through presentation, so a timeout cannot race a late GPU submit.
+    /// Output the frame with `output` (unless the window closed) and settle its receipt
+    /// with the actual result.
     pub fn present(
         self,
         output: impl FnOnce(&PreparedDelivery) -> Result<(), String>,
@@ -131,7 +127,7 @@ impl PendingOutput {
     /// Associate an optional renderer attempt with this exact transaction. Diagnostics
     /// never affect acceptance; callers must still return actual synchronous output.
     pub fn present_with_telemetry(
-        self,
+        mut self,
         output: impl FnOnce(
             &PreparedDelivery,
             &mut Option<bterm_native_renderer::FrameTelemetry>,
@@ -140,13 +136,13 @@ impl PendingOutput {
         let mut renderer = None;
         let queue_ns = elapsed_ns(self.queued_at);
         let output_start = self.telemetry.as_ref().map(|_| Instant::now());
-        let result = match (self.lifecycle.lock(), self.transaction.lock()) {
-            (Ok(lifecycle), Ok(mut transaction)) => {
-                transaction.output_at(lifecycle.closed, self.deadline, (self.now)(), || {
-                    output(&self.delivery, &mut renderer)
-                })
+        let result = match self.lifecycle.lock() {
+            Ok(lifecycle) if lifecycle.closed => Err("native output receiver is closed".into()),
+            Ok(lifecycle) => {
+                drop(lifecycle);
+                output(&self.delivery, &mut renderer)
             }
-            _ => Err("native presentation synchronization failed".into()),
+            Err(_) => Err("native presentation synchronization failed".into()),
         };
         let result = result.map_err(|error| {
             format!(
@@ -156,13 +152,17 @@ impl PendingOutput {
         });
         let sample = OutputTelemetrySample {
             identity: self.delivery.identity,
-            producer_gate_ns: self.producer_gate_ns,
             queue_ns,
             output_ns: elapsed_ns(output_start),
             renderer,
             succeeded: result.is_ok(),
         };
-        let _ = self.receipt.send(result.clone());
+        if let Some(receipt) = self.receipt.take() {
+            match &result {
+                Ok(()) => receipt.presented(),
+                Err(error) => receipt.failed(error.clone()),
+            }
+        }
         // Receipt/authority are independent of diagnostic retention or export.
         if let Some(telemetry) = &self.telemetry
             && let Ok(mut telemetry) = telemetry.lock()
@@ -170,6 +170,13 @@ impl PendingOutput {
             telemetry.record(sample);
         }
         result
+    }
+
+    /// A newer frame replaced this one before the main thread took it.
+    fn supersede(mut self) {
+        if let Some(receipt) = self.receipt.take() {
+            receipt.superseded();
+        }
     }
 }
 
@@ -180,24 +187,21 @@ struct PendingClipboard {
     deadline: Instant,
 }
 
-/// Cloneable observer adapter. A shared producer gate enforces one outstanding
-/// publication across clones; the bounded deadline includes gate contention.
+/// Cloneable attachment-side half: admits frames into the single-slot mailbox (latest
+/// wins) and never waits for their output.
 #[derive(Clone)]
 pub struct NativeOutput {
-    sender: mpsc::SyncSender<PendingOutput>,
+    mailbox: Mailbox,
     clipboard: mpsc::SyncSender<PendingClipboard>,
     lifecycle: Arc<Mutex<Lifecycle>>,
-    producer: Arc<Mutex<()>>,
     telemetry: SharedTelemetry,
     wake: Arc<dyn Fn() -> Result<()> + Send + Sync>,
-    /// Where presentation deadlines read the time; tests substitute a manual clock.
-    now: fn() -> Instant,
 }
 
 /// Main-thread receiving half. Dropping it rejects pending output, not runtime
 /// execution. No caller can turn its queue admission into output success.
 pub struct NativeOutputReceiver {
-    receiver: mpsc::Receiver<PendingOutput>,
+    mailbox: Mailbox,
     clipboard: mpsc::Receiver<PendingClipboard>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     telemetry: SharedTelemetry,
@@ -213,7 +217,7 @@ pub fn output_channel(wake: PlatformProxy) -> (NativeOutput, NativeOutputReceive
 fn output_channel_with_wake(
     wake: Arc<dyn Fn() -> Result<()> + Send + Sync>,
 ) -> (NativeOutput, NativeOutputReceiver) {
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let mailbox = Arc::new(Mutex::new(None));
     let (clipboard_tx, clipboard_rx) = mpsc::sync_channel(1);
     let lifecycle = Arc::new(Mutex::new(Lifecycle::default()));
     let telemetry = std::env::var_os("BTERM_RENDER_TELEMETRY")
@@ -221,16 +225,14 @@ fn output_channel_with_wake(
         .then(|| Arc::new(Mutex::new(OutputTelemetry::default())));
     (
         NativeOutput {
-            sender,
+            mailbox: Arc::clone(&mailbox),
             clipboard: clipboard_tx,
             lifecycle: Arc::clone(&lifecycle),
-            producer: Arc::new(Mutex::new(())),
             telemetry: telemetry.clone(),
             wake,
-            now: Instant::now,
         },
         NativeOutputReceiver {
-            receiver,
+            mailbox,
             clipboard: clipboard_rx,
             lifecycle,
             telemetry,
@@ -243,79 +245,72 @@ impl NativeOutput {
     pub fn wake(&self) -> Result<()> {
         (self.wake)()
     }
-    /// Block off the event-loop thread until actual output or bounded rejection.
-    /// On timeout the transaction is cancelled before this method returns.
-    pub fn present(&self, delivery: PreparedDelivery) -> Result<()> {
-        self.present_until(delivery, Instant::now() + OUTPUT_TIMEOUT)
-    }
 
-    /// Reads presentation deadlines from `now` instead of the system clock.
-    #[cfg(test)]
-    fn with_clock(mut self, now: fn() -> Instant) -> Self {
-        self.now = now;
-        self
-    }
-
-    fn present_until(&self, delivery: PreparedDelivery, deadline: Instant) -> Result<()> {
-        let gate_start = self.telemetry.as_ref().map(|_| Instant::now());
-        let _producer = loop {
-            self.check(deadline)?;
-            match self.producer.try_lock() {
-                Ok(guard) => break guard,
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
-                Err(std::sync::TryLockError::Poisoned(_)) => bail!("native output producer failed"),
-            }
-        };
-        let producer_gate_ns = elapsed_ns(gate_start);
-        let (receipt, response) = mpsc::sync_channel(1);
-        let transaction = Arc::new(Mutex::new(Transaction::default()));
+    /// Admit `delivery` for the main thread to output, replacing (and superseding) a frame
+    /// it has not taken yet, and wake it. Returns at once: `receipt` is settled after the
+    /// actual output, or as failed or superseded.
+    ///
+    /// # Errors
+    /// The window has closed, or it could not be woken (the frame is then withdrawn
+    /// unless the main thread already took it, which settles it itself).
+    pub fn present(&self, delivery: PreparedDelivery, receipt: PresentationReceipt) -> Result<()> {
+        if self.closed()? {
+            receipt.failed("native window detached");
+            bail!("native window detached");
+        }
+        let identity = delivery.identity;
         let pending = PendingOutput {
             delivery,
-            receipt,
-            transaction: Arc::clone(&transaction),
+            receipt: Some(receipt),
             lifecycle: Arc::clone(&self.lifecycle),
-            deadline,
-            now: self.now,
             telemetry: self.telemetry.clone(),
-            producer_gate_ns,
             queued_at: self.telemetry.as_ref().map(|_| Instant::now()),
         };
-        self.sender
-            .try_send(pending)
-            .map_err(|_| err!("native output queue is unavailable"))?;
+        let replaced = self
+            .mailbox
+            .lock()
+            .map_err(|_| err!("native output mailbox failed"))?
+            .replace(pending);
+        // Settled outside the mailbox lock: settlement takes the authority's.
+        if let Some(replaced) = replaced {
+            replaced.supersede();
+            if let Some(telemetry) = &self.telemetry
+                && let Ok(mut telemetry) = telemetry.lock()
+            {
+                telemetry.superseded = telemetry.superseded.saturating_add(1);
+            }
+        }
         if let Err(error) = (self.wake)() {
-            if cancel(&transaction) {
+            let withdrawn = self.mailbox.lock().ok().and_then(|mut slot| {
+                slot.take_if(|pending| pending.identity() == identity)
+            });
+            if withdrawn.is_some() {
+                // Dropping it settles its receipt as failed.
+                drop(withdrawn);
                 return Err(error);
             }
-            // An existing redraw may have completed output before wake failed.
-            // As with timeout, completed authority is decided by its receipt.
-            return response
-                .recv()
-                .map_err(|_| err!("native presentation receipt lost"))?
-                .map_err(bmux_error::Error::msg);
+            // An already-dispatched UI event took the frame; its output settles it.
         }
-        loop {
-            if let Err(error) = self.check(deadline) {
-                if cancel(&transaction) {
-                    return Err(error);
-                }
-                // Output began before the deadline and completed while the
-                // cancellation gate was held. Preserve its actual result;
-                // never report failure after advancing displayed authority.
-                return response
-                    .recv()
-                    .map_err(|_| err!("native presentation receipt lost"))?
-                    .map_err(bmux_error::Error::msg);
-            }
-            match response.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => return result.map_err(bmux_error::Error::msg),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("native presentation was not acknowledged")
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
+        Ok(())
+    }
+
+    /// Admit `delivery` and wait (bounded) for its actual output: a synchronous
+    /// presenter's view of [`Self::present`], for producers that keep one frame in flight.
+    ///
+    /// # Errors
+    /// The frame was not shown (failed, superseded, detached or timed out).
+    pub fn present_and_wait(&self, delivery: PreparedDelivery) -> Result<()> {
+        use bmux_frontend_runtime::presentation::PresentationOutcome;
+        let (settled, outcome) = mpsc::sync_channel(1);
+        let receipt = PresentationReceipt::new(delivery.identity, move |outcome| {
+            let _ = settled.send(outcome);
+        });
+        self.present(delivery, receipt)?;
+        match outcome.recv_timeout(OUTPUT_TIMEOUT) {
+            Ok(PresentationOutcome::Presented) => Ok(()),
+            Ok(PresentationOutcome::Superseded) => bail!("native presentation was superseded"),
+            Ok(PresentationOutcome::Failed(error)) => Err(bmux_error::Error::msg(error)),
+            Err(_) => bail!("native presentation timed out"),
         }
     }
 
@@ -378,16 +373,19 @@ impl NativeOutput {
         self.clipboard(request)
     }
 
-    fn check(&self, deadline: Instant) -> Result<()> {
-        if self
+    fn closed(&self) -> Result<bool> {
+        Ok(self
             .lifecycle
             .lock()
             .map_err(|_| err!("native output lifecycle failed"))?
-            .closed
-        {
+            .closed)
+    }
+
+    fn check(&self, deadline: Instant) -> Result<()> {
+        if self.closed()? {
             bail!("native window detached");
         }
-        if (self.now)() >= deadline {
+        if Instant::now() >= deadline {
             bail!("native presentation timed out");
         }
         Ok(())
@@ -423,6 +421,14 @@ impl NativeOutputReceiver {
     pub fn latest_telemetry(&self) -> Option<(u64, OutputTelemetrySample)> {
         let telemetry = self.telemetry.as_ref()?.lock().ok()?;
         Some((telemetry.attempts, *telemetry.samples.back()?))
+    }
+
+    /// Frames replaced in the mailbox before the main thread took them (diagnostics only).
+    pub fn superseded_count(&self) -> u64 {
+        self.telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.lock().ok().map(|telemetry| telemetry.superseded))
+            .unwrap_or(0)
     }
     /// Service explicit reducer clipboard requests on the event-loop thread.
     /// Cancellation is checked before OS IO; clipboard text is never logged.
@@ -464,13 +470,17 @@ impl NativeOutputReceiver {
             let _ = pending.receipt.send(result);
         }
     }
+    /// Take the newest admitted frame, if one is waiting.
     pub fn try_recv(&self) -> Option<PendingOutput> {
-        self.receiver.try_recv().ok()
+        self.mailbox.lock().ok()?.take()
     }
+    /// Refuse further frames; one still waiting is settled as failed.
     pub fn close(&self) {
         if let Ok(mut lifecycle) = self.lifecycle.lock() {
             lifecycle.closed = true;
         }
+        let pending = self.mailbox.lock().ok().and_then(|mut slot| slot.take());
+        drop(pending);
     }
 }
 impl Drop for NativeOutputReceiver {
@@ -482,17 +492,17 @@ impl Drop for NativeOutputReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_frontend_runtime::presentation::PresentationOutcome;
 
-    // Delivery construction belongs to the retained compositor. Cancellation
-    // gates themselves can be checked without inventing a second scene model.
-    fn delivery() -> PreparedDelivery {
-        use bmux_frontend_runtime::presentation::PresentationIdentity;
+    // Delivery construction belongs to the retained compositor. The mailbox can be
+    // checked without inventing a second scene model.
+    fn delivery_at(revision: u64) -> PreparedDelivery {
         use bmux_tui::{damage::Damage, geometry::Rect, presentation::PresentationState};
         PreparedDelivery {
             identity: PresentationIdentity {
                 epoch: Default::default(),
                 attached_id: Default::default(),
-                revision: 1,
+                revision,
                 viewport_generation: 1,
             },
             pointer_shape: None,
@@ -504,13 +514,214 @@ mod tests {
         }
     }
 
+    fn delivery() -> PreparedDelivery {
+        delivery_at(1)
+    }
+
+    type Outcomes = Arc<Mutex<Vec<(u64, PresentationOutcome)>>>;
+
+    fn receipt(outcomes: &Outcomes, revision: u64) -> PresentationReceipt {
+        let outcomes = Arc::clone(outcomes);
+        PresentationReceipt::new(delivery_at(revision).identity, move |outcome| {
+            outcomes.lock().unwrap().push((revision, outcome));
+        })
+    }
+
     fn queued() -> (NativeOutput, NativeOutputReceiver, mpsc::Receiver<()>) {
-        let (notify, notification) = mpsc::sync_channel(1);
+        let (notify, notification) = mpsc::sync_channel(16);
         let (output, receiver) = output_channel_with_wake(Arc::new(move || {
-            notify.send(()).unwrap();
+            let _ = notify.try_send(());
             Ok(())
         }));
         (output, receiver, notification)
+    }
+
+    fn with_telemetry(output: &mut NativeOutput, receiver: &mut NativeOutputReceiver) {
+        let telemetry = Arc::new(Mutex::new(OutputTelemetry::default()));
+        output.telemetry = Some(Arc::clone(&telemetry));
+        receiver.telemetry = Some(telemetry);
+    }
+
+    #[test]
+    fn admission_returns_at_once_and_receipt_waits_for_output() {
+        let (output, receiver, notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        notification.try_recv().expect("admission wakes the main thread");
+        assert!(outcomes.lock().unwrap().is_empty(), "admission is not output");
+        receiver.try_recv().unwrap().present(|_| Ok(())).unwrap();
+        assert_eq!(
+            *outcomes.lock().unwrap(),
+            [(1, PresentationOutcome::Presented)]
+        );
+        assert!(receiver.try_recv().is_none());
+    }
+
+    #[test]
+    fn newer_frame_supersedes_an_untaken_one() {
+        let (mut output, mut receiver, _notification) = queued();
+        with_telemetry(&mut output, &mut receiver);
+        let outcomes = Outcomes::default();
+        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
+        output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
+        assert_eq!(
+            *outcomes.lock().unwrap(),
+            [(1, PresentationOutcome::Superseded)]
+        );
+        let pending = receiver.try_recv().unwrap();
+        assert_eq!(pending.identity().revision, 2);
+        pending.present(|_| Ok(())).unwrap();
+        assert_eq!(
+            outcomes.lock().unwrap().last(),
+            Some(&(2, PresentationOutcome::Presented))
+        );
+        assert_eq!(receiver.superseded_count(), 1);
+    }
+
+    #[test]
+    fn producer_admits_while_the_main_thread_outputs() {
+        // The attachment is never blocked by a frame being drawn: it can admit the
+        // next one while the previous is still in the output callback.
+        let (output, receiver, _notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
+        let pending = receiver.try_recv().unwrap();
+        let producer = output.clone();
+        let during = Arc::clone(&outcomes);
+        pending
+            .present(|_| {
+                producer
+                    .present(delivery_at(2), receipt(&during, 2))
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(receiver.try_recv().unwrap().identity().revision, 2);
+    }
+
+    #[test]
+    fn backend_failure_settles_the_receipt_with_frame_identity() {
+        let (output, receiver, _notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        let error = receiver
+            .try_recv()
+            .unwrap()
+            .present(|_| Err("GPU device lost: test backend failure".into()))
+            .unwrap_err();
+        assert!(error.contains("GPU device lost: test backend failure"));
+        assert!(error.contains("viewport_generation"));
+        assert!(error.contains("revision"));
+        assert_eq!(
+            *outcomes.lock().unwrap(),
+            [(1, PresentationOutcome::Failed(error))]
+        );
+    }
+
+    #[test]
+    fn dropping_pending_settles_failed() {
+        let (output, receiver, _notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        drop(receiver.try_recv().unwrap());
+        assert!(matches!(
+            outcomes.lock().unwrap().as_slice(),
+            [(1, PresentationOutcome::Failed(_))]
+        ));
+    }
+
+    #[test]
+    fn closing_rejects_waiting_and_later_frames_without_backend() {
+        let (output, receiver, _notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
+        let taken = {
+            output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
+            receiver.try_recv().unwrap()
+        };
+        receiver.close();
+        assert!(
+            taken
+                .present(|_| panic!("closed output reached backend"))
+                .is_err()
+        );
+        assert!(output.present(delivery_at(3), receipt(&outcomes, 3)).is_err());
+        assert!(receiver.try_recv().is_none());
+        let outcomes = outcomes.lock().unwrap();
+        assert_eq!(outcomes[0], (1, PresentationOutcome::Superseded));
+        assert!(matches!(outcomes[1], (2, PresentationOutcome::Failed(_))));
+        assert!(matches!(outcomes[2], (3, PresentationOutcome::Failed(_))));
+    }
+
+    #[test]
+    fn close_settles_a_frame_still_waiting() {
+        let (output, receiver, _notification) = queued();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        receiver.close();
+        assert!(matches!(
+            outcomes.lock().unwrap().as_slice(),
+            [(1, PresentationOutcome::Failed(_))]
+        ));
+    }
+
+    #[test]
+    fn wake_failure_withdraws_an_untaken_frame() {
+        let (output, receiver) = output_channel_with_wake(Arc::new(|| bail!("wake failed")));
+        let outcomes = Outcomes::default();
+        assert_eq!(
+            output
+                .present(delivery(), receipt(&outcomes, 1))
+                .unwrap_err()
+                .to_string(),
+            "wake failed",
+        );
+        assert!(receiver.try_recv().is_none());
+        assert!(matches!(
+            outcomes.lock().unwrap().as_slice(),
+            [(1, PresentationOutcome::Failed(_))]
+        ));
+    }
+
+    #[test]
+    fn wake_failure_after_the_main_thread_took_the_frame_keeps_its_output() {
+        for backend in [Ok(()), Err("completed backend failure".to_string())] {
+            let receiver_slot = Arc::new(Mutex::new(None::<NativeOutputReceiver>));
+            let wake_receiver = Arc::clone(&receiver_slot);
+            let observed = Arc::new(Mutex::new(None));
+            let wake_observed = Arc::clone(&observed);
+            let (output, receiver) = output_channel_with_wake(Arc::new(move || {
+                // Deterministically complete through the existing receiver before
+                // returning the wake failure; no scheduling delays or sleeps.
+                let guard = wake_receiver.lock().unwrap();
+                let pending = guard.as_ref().unwrap().try_recv().unwrap();
+                *wake_observed.lock().unwrap() = Some(pending.present(|_| backend.clone()));
+                bail!("wake failed after output");
+            }));
+            *receiver_slot.lock().unwrap() = Some(receiver);
+            let outcomes = Outcomes::default();
+            assert!(output.present(delivery(), receipt(&outcomes, 1)).is_ok());
+            let observed = observed.lock().unwrap().take().unwrap();
+            let settled = outcomes.lock().unwrap()[0].1.clone();
+            match observed {
+                Ok(()) => assert_eq!(settled, PresentationOutcome::Presented),
+                Err(error) => assert_eq!(settled, PresentationOutcome::Failed(error)),
+            }
+        }
+    }
+
+    #[test]
+    fn present_and_wait_returns_the_actual_output() {
+        for backend in [Ok(()), Err("stale viewport".to_string())] {
+            let (output, receiver, notification) = queued();
+            let worker = std::thread::spawn(move || output.present_and_wait(delivery()));
+            notification
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap();
+            let result = receiver.try_recv().unwrap().present(|_| backend.clone());
+            let waited = worker.join().unwrap().map_err(|error| error.to_string());
+            assert_eq!(waited, result);
+        }
     }
 
     #[test]
@@ -522,7 +733,6 @@ mod tests {
             identity.viewport_generation = revision + 1;
             telemetry.record(OutputTelemetrySample {
                 identity,
-                producer_gate_ns: 2,
                 queue_ns: 3,
                 output_ns: 5,
                 renderer: None,
@@ -536,23 +746,16 @@ mod tests {
         assert_eq!(last.identity.revision, 256);
         assert_eq!(last.identity.viewport_generation, 257);
         assert!(last.succeeded);
-        assert_eq!(
-            (last.producer_gate_ns, last.queue_ns, last.output_ns),
-            (2, 3, 5),
-        );
+        assert_eq!((last.queue_ns, last.output_ns), (3, 5));
     }
 
     #[test]
     fn renderer_failure_is_correlated_without_changing_receipt() {
-        let (mut output, mut receiver, notification) = queued();
-        let telemetry = Arc::new(Mutex::new(OutputTelemetry::default()));
-        output.telemetry = Some(Arc::clone(&telemetry));
-        receiver.telemetry = Some(telemetry);
+        let (mut output, mut receiver, _notification) = queued();
+        with_telemetry(&mut output, &mut receiver);
         let identity = delivery().identity;
-        let worker = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
         let frame = bterm_native_renderer::FrameTelemetry {
             surface_acquire_ns: 17,
             gpu_wait_ns: 23,
@@ -565,8 +768,8 @@ mod tests {
             Err("test failure".into())
         });
         assert_eq!(
-            worker.join().unwrap().unwrap_err().to_string(),
-            result.unwrap_err(),
+            outcomes.lock().unwrap()[0],
+            (1, PresentationOutcome::Failed(result.unwrap_err()))
         );
         let samples = receiver.telemetry_samples();
         assert_eq!(samples.len(), 1);
@@ -578,23 +781,18 @@ mod tests {
     }
 
     #[test]
-    fn rejected_transaction_never_inherits_renderer_sample() {
-        let (mut output, mut receiver, notification) = queued();
-        let telemetry = Arc::new(Mutex::new(OutputTelemetry::default()));
-        output.telemetry = Some(Arc::clone(&telemetry));
-        receiver.telemetry = Some(telemetry);
-        let worker = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
+    fn closed_output_never_inherits_renderer_sample() {
+        let (mut output, mut receiver, _notification) = queued();
+        with_telemetry(&mut output, &mut receiver);
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
         let pending = receiver.try_recv().unwrap();
-        pending.transaction.lock().unwrap().cancelled = true;
+        receiver.lifecycle.lock().unwrap().closed = true;
         assert!(
             pending
-                .present_with_telemetry(|_, _| panic!("cancelled backend"))
+                .present_with_telemetry(|_, _| panic!("closed backend"))
                 .is_err()
         );
-        assert!(worker.join().unwrap().is_err());
         let samples = receiver.telemetry_samples();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].renderer, None);
@@ -603,36 +801,32 @@ mod tests {
 
     #[test]
     fn disabled_diagnostics_do_not_retain_output_samples() {
-        let (mut output, mut receiver, notification) = queued();
+        let (mut output, mut receiver, _notification) = queued();
         output.telemetry = None;
         receiver.telemetry = None;
-        let worker = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
         receiver.try_recv().unwrap().present(|_| Ok(())).unwrap();
-        worker.join().unwrap().unwrap();
         assert_eq!(receiver.telemetry_samples().len(), 0);
         assert_eq!(receiver.latest_telemetry(), None);
+        assert_eq!(receiver.superseded_count(), 0);
         assert_eq!(elapsed_ns(None), 0);
     }
 
     #[test]
-    fn backend_failure_reaches_both_sides_with_frame_identity() {
-        let (output, receiver, notification) = queued();
-        let worker = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        let error = receiver
-            .try_recv()
-            .unwrap()
-            .present(|_| Err("GPU device lost: test backend failure".into()))
-            .unwrap_err();
-        assert!(error.contains("GPU device lost: test backend failure"));
-        assert!(error.contains("viewport_generation"));
-        assert!(error.contains("revision"));
-        assert_eq!(worker.join().unwrap().unwrap_err().to_string(), error);
+    fn wake_failure_before_service_cancels_clipboard() {
+        let (output, receiver) = output_channel_with_wake(Arc::new(|| bail!("wake failed")));
+        assert_eq!(
+            output
+                .clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
+                .unwrap_err()
+                .to_string(),
+            "wake failed",
+        );
+        let pending = receiver.clipboard.try_recv().unwrap();
+        assert!(pending.transaction.lock().unwrap().cancelled);
+        assert!(!pending.transaction.lock().unwrap().completed);
     }
 
     #[test]
@@ -659,153 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn dropping_pending_rejects_publication_without_waiting_for_timeout() {
-        let (output, receiver, notification) = queued();
-        let thread = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        drop(receiver.try_recv().unwrap());
-        assert!(thread.join().unwrap().is_err());
-    }
-
-    #[test]
-    fn closing_after_queue_prevents_backend_and_releases_worker() {
-        let (output, receiver, notification) = queued();
-        let thread = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        receiver.close();
-        assert!(
-            receiver
-                .try_recv()
-                .unwrap()
-                .present(|_| panic!("closed output reached backend"))
-                .is_err()
-        );
-        assert!(thread.join().unwrap().is_err());
-    }
-
-    #[test]
-    fn timeout_cancels_queued_output_before_late_render() {
-        let (output, receiver, notification) = queued();
-        let thread = std::thread::spawn(move || {
-            output.present_until(delivery(), Instant::now() + Duration::from_millis(50))
-        });
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        assert!(thread.join().unwrap().is_err());
-        assert!(
-            receiver
-                .try_recv()
-                .unwrap()
-                .present(|_| panic!("timed-out output reached backend"))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn stale_viewport_receipt_is_failure_and_next_delivery_can_succeed() {
-        let (output, receiver, notification) = queued();
-        let producer = output.clone();
-        let thread = std::thread::spawn(move || producer.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        let rejected = receiver
-            .try_recv()
-            .unwrap()
-            .present(|delivery| {
-                assert_ne!(delivery.identity.viewport_generation, 2);
-                Err("stale viewport".into())
-            })
-            .unwrap_err();
-        assert!(rejected.contains("stale viewport"));
-        assert!(rejected.contains("viewport_generation"));
-        assert_eq!(thread.join().unwrap().unwrap_err().to_string(), rejected);
-        let thread = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        assert!(receiver.try_recv().unwrap().present(|_| Ok(())).is_ok());
-        assert!(thread.join().unwrap().is_ok());
-    }
-
-    /// A process-wide manual clock shared by a test's threads: it moves only
-    /// when the test advances it.
-    mod manual_clock {
-        use std::sync::OnceLock;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{Duration, Instant};
-
-        static ORIGIN: OnceLock<Instant> = OnceLock::new();
-        static ADVANCED_NS: AtomicU64 = AtomicU64::new(0);
-
-        pub(super) fn now() -> Instant {
-            *ORIGIN.get_or_init(Instant::now)
-                + Duration::from_nanos(ADVANCED_NS.load(Ordering::SeqCst))
-        }
-
-        pub(super) fn advance(by: Duration) {
-            let by = u64::try_from(by.as_nanos()).expect("test clock advance fits u64");
-            ADVANCED_NS.fetch_add(by, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn completed_output_spanning_deadline_returns_actual_success() {
-        // Hold the producer in its wake callback until output is complete. This
-        // forces its first receipt-loop check to observe an expired deadline.
-        let (notified, notification) = mpsc::sync_channel(1);
-        let (release, released) = mpsc::sync_channel(1);
-        let released = Mutex::new(released);
-        let (output, receiver) = output_channel_with_wake(Arc::new(move || {
-            notified.send(()).unwrap();
-            released.lock().unwrap().recv().unwrap();
-            Ok(())
-        }));
-        // The deadline passes only when the test advances the manual clock,
-        // never because the machine was slow.
-        let output = output.with_clock(manual_clock::now);
-        let deadline = manual_clock::now() + Duration::from_secs(2);
-        let worker = std::thread::spawn(move || output.present_until(delivery(), deadline));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        let accepted = receiver.try_recv().unwrap().present(|_| {
-            // Presentation has started under the cancellation gate. Complete
-            // only after the worker's deadline, as a slow GPU may do.
-            manual_clock::advance(Duration::from_secs(2));
-            Ok(())
-        });
-        assert!(accepted.is_ok());
-        release.send(()).unwrap();
-        assert!(worker.join().unwrap().is_ok());
-    }
-
-    #[test]
-    fn close_after_completed_output_before_receipt_consumption_keeps_success() {
-        let (notified, notification) = mpsc::sync_channel(1);
-        let (release, released) = mpsc::sync_channel(1);
-        let released = Mutex::new(released);
-        let (output, receiver) = output_channel_with_wake(Arc::new(move || {
-            notified.send(()).unwrap();
-            released.lock().unwrap().recv().unwrap();
-            Ok(())
-        }));
-        let worker = std::thread::spawn(move || output.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        assert!(receiver.try_recv().unwrap().present(|_| Ok(())).is_ok());
-        receiver.close();
-        release.send(()).unwrap();
-        assert!(worker.join().unwrap().is_ok());
-    }
-
-    #[test]
     fn completed_output_cannot_be_reclassified_as_timeout() {
         let transaction = Mutex::new(Transaction::default());
         transaction
@@ -819,47 +866,6 @@ mod tests {
             .unwrap();
         assert!(!cancel(&transaction));
         assert!(!transaction.lock().unwrap().cancelled);
-    }
-
-    #[test]
-    fn cloned_producers_cannot_admit_second_output_while_first_is_inflight() {
-        let (output, receiver, notification) = queued();
-        let producer = output.clone();
-        let first = std::thread::spawn(move || producer.present(delivery()));
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        let pending = receiver.try_recv().unwrap();
-        let second = std::thread::spawn(move || {
-            output.present_until(delivery(), Instant::now() + Duration::from_millis(50))
-        });
-        assert!(second.join().unwrap().is_err());
-        assert!(receiver.try_recv().is_none());
-        assert!(pending.present(|_| Ok(())).is_ok());
-        assert!(first.join().unwrap().is_ok());
-    }
-
-    #[test]
-    fn wake_failure_after_output_completion_preserves_actual_receipt() {
-        for backend in [Ok(()), Err("completed backend failure".to_string())] {
-            let receiver_slot = Arc::new(Mutex::new(None::<NativeOutputReceiver>));
-            let observed = Arc::new(Mutex::new(None));
-            let wake_receiver = Arc::clone(&receiver_slot);
-            let wake_observed = Arc::clone(&observed);
-            let (output, receiver) = output_channel_with_wake(Arc::new(move || {
-                // Deterministically complete through the existing receiver before
-                // returning the wake failure; no scheduling delays or sleeps.
-                let guard = wake_receiver.lock().unwrap();
-                let pending = guard.as_ref().unwrap().try_recv().unwrap();
-                *wake_observed.lock().unwrap() = Some(pending.present(|_| backend.clone()));
-                bail!("wake failed after output");
-            }));
-            *receiver_slot.lock().unwrap() = Some(receiver);
-            let actual = output
-                .present(delivery())
-                .map_err(|error| error.to_string());
-            assert_eq!(actual, observed.lock().unwrap().take().unwrap());
-        }
     }
 
     #[test]
@@ -895,32 +901,6 @@ mod tests {
                 .map_err(|error| error.to_string());
             assert_eq!(actual, expected);
         }
-    }
-
-    #[test]
-    fn wake_failure_before_service_cancels_output_and_clipboard() {
-        let (output, receiver) = output_channel_with_wake(Arc::new(|| bail!("wake failed")));
-        assert_eq!(
-            output.present(delivery()).unwrap_err().to_string(),
-            "wake failed",
-        );
-        assert!(
-            receiver
-                .try_recv()
-                .unwrap()
-                .present(|_| panic!("cancelled output"))
-                .is_err()
-        );
-        assert_eq!(
-            output
-                .clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
-                .unwrap_err()
-                .to_string(),
-            "wake failed",
-        );
-        let pending = receiver.clipboard.try_recv().unwrap();
-        assert!(pending.transaction.lock().unwrap().cancelled);
-        assert!(!pending.transaction.lock().unwrap().completed);
     }
 
     #[test]
