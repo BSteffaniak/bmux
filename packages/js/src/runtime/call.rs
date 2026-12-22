@@ -148,6 +148,68 @@ impl Runtime {
         r
     }
 
+    /// Calls native `imp` (the function object `callee`, in the current realm) from the
+    /// interpreter, with the arguments in `start .. start + argc` of the value stack. The
+    /// caller's registers root the callee, `this` and the arguments, and the interpreter is
+    /// not inside native code, so nothing is rooted or kept for the call.
+    #[inline]
+    pub(crate) fn call_native_from_stack(
+        &mut self,
+        imp: &NativeImpl,
+        callee: Gc,
+        this: &Value,
+        start: usize,
+        argc: usize,
+    ) -> JsResult<Value> {
+        debug_assert!(!self.in_native);
+        if self.native_depth > 400 {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        self.set_in_native(true);
+        self.native_depth += 1;
+        let saved_native = self.current_native.replace(callee);
+        let mark = self.scratch.len();
+        let r = if argc <= 4 {
+            let mut buf: [Value; 4] = [const { Value::Undefined }; 4];
+            for (slot, v) in buf.iter_mut().zip(&self.stack[start..start + argc]) {
+                *slot = v.get();
+            }
+            Self::invoke_native(imp, self, this, &buf[..argc])
+        } else if argc <= 8 {
+            let mut buf: [Value; 8] = [const { Value::Undefined }; 8];
+            for (slot, v) in buf.iter_mut().zip(&self.stack[start..start + argc]) {
+                *slot = v.get();
+            }
+            Self::invoke_native(imp, self, this, &buf[..argc])
+        } else {
+            let list: Vec<Value> = self.stack[start..start + argc]
+                .iter()
+                .map(Val::get)
+                .collect();
+            Self::invoke_native(imp, self, this, &list)
+        };
+        self.current_native = saved_native;
+        self.native_depth -= 1;
+        self.set_in_native(false);
+        self.scratch.truncate(mark);
+        r
+    }
+
+    /// Calls `imp` as a function (no `new.target`).
+    #[inline]
+    fn invoke_native(
+        imp: &NativeImpl,
+        rt: &mut Self,
+        this: &Value,
+        args: &[Value],
+    ) -> JsResult<Value> {
+        match imp {
+            NativeImpl::Builtin(f) => f(rt, this, args, None),
+            NativeImpl::Host(f) => f(rt, this, args),
+            NativeImpl::HostCtor(f) => f(rt, this, args, None),
+        }
+    }
+
     /// Runs the pushed frame; native callers get the result rooted in the scratch list (it may
     /// be the only reference while they go on to run more script).
     fn run_rooted(&mut self) -> JsResult<Value> {

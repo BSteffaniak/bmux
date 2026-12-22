@@ -313,6 +313,7 @@ impl Runtime {
                             UnOp::Plus | UnOp::ToNumeric => Val::number(n),
                             UnOp::Not => Val::bool(n == 0.0 || n.is_nan()),
                             UnOp::BitNot => Val::number(f64::from(!crate::number::to_int32(n))),
+                            UnOp::ToPropertyKey => r!(src).clone(),
                             _ => slow!(),
                         };
                         r!(dst) = v;
@@ -320,6 +321,16 @@ impl Runtime {
                     }
                     if op == UnOp::Not {
                         let v = Val::bool(!r!(src).truthy(&self.heap));
+                        r!(dst) = v;
+                        continue;
+                    }
+                    // Conversions to a string or property key leave a string as it is.
+                    if matches!(
+                        op,
+                        UnOp::ToString | UnOp::ToPrimString | UnOp::ToPropertyKey
+                    ) && r!(src).is_string()
+                    {
+                        let v = r!(src).clone();
                         r!(dst) = v;
                         continue;
                     }
@@ -517,6 +528,26 @@ impl Runtime {
                             Ret::Reg(dst),
                         )?;
                         reload!();
+                        continue;
+                    }
+                    // A native function in this realm: called with its arguments straight
+                    // from the registers, which root them (as they root the callee and
+                    // `this`).
+                    if let Some(g) = r!(callee).as_object()
+                        && let ObjectKind::Native(n) = &self.heap.obj(g).kind
+                        && n.realm == self.realm
+                    {
+                        let imp = n.imp.clone();
+                        self.frames[fi].pc = next;
+                        let t = r!(this).get();
+                        let v = self.call_native_from_stack(
+                            &imp,
+                            g,
+                            &t,
+                            base + args as usize,
+                            argc as usize,
+                        )?;
+                        r!(dst) = Val::from(v);
                         continue;
                     }
                     slow!();
