@@ -116,13 +116,15 @@ fn bind(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
     let proto = rt.get_prototype_of(target)?;
     let nargs = bound_args.len();
-    let g = rt.new_object_with(
+    let g = rt.new_object_payload(
         proto,
-        ObjectKind::Bound(Box::new(BoundFunction {
+        BoundFunction {
             target,
             this: bound_this,
             args: bound_args,
-        })),
+        },
+        ObjectKind::Bound,
+        3,
     );
     let mut len = 0.0;
     if rt.has_own_property(target, names::LENGTH.into())? {

@@ -380,15 +380,17 @@ pub fn init(rt: &mut Runtime) {
     // The two roots everything else hangs off.
     let op = rt.heap.alloc(Object::new(None, ObjectKind::Ordinary));
     rt.intrinsics.object_prototype = op;
-    let fp = rt.heap.alloc(Object::new(
+    let fp = rt.heap.alloc_payload(
         Some(op),
-        ObjectKind::Native(Box::new(crate::object::NativeFunction {
+        crate::object::NativeFunction {
             imp: crate::object::NativeImpl::Builtin(|_, _, _, _| Ok(crate::Value::Undefined)),
             data: Vec::new(),
             constructor: false,
             realm: rt.realm,
-        })),
-    ));
+        },
+        ObjectKind::Native,
+        3,
+    );
     rt.intrinsics.function_prototype = fp;
     let global = rt.heap.alloc(Object::new(Some(op), ObjectKind::Ordinary));
     rt.intrinsics.global = global;

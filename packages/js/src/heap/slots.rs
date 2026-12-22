@@ -12,7 +12,7 @@
 use std::ptr::NonNull;
 
 use crate::object::Slot;
-use crate::value::Gc;
+use crate::value::{Gc, Val};
 
 /// Shaped property values (see the module docs).
 pub struct SlotVec {
@@ -181,5 +181,104 @@ impl std::ops::Index<usize> for SlotVec {
 impl std::ops::IndexMut<usize> for SlotVec {
     fn index_mut(&mut self, i: usize) -> &mut Slot {
         &mut self.as_mut_slice()[i]
+    }
+}
+
+/// An environment's binding values, inline in its cell after the `Env` payload (exact size:
+/// an environment's binding count is fixed when it is created).
+pub struct EnvSlots {
+    /// The values (dangling while `len` is 0).
+    ptr: NonNull<Val>,
+    len: u32,
+}
+
+impl EnvSlots {
+    /// No bindings.
+    pub const EMPTY: Self = Self {
+        ptr: NonNull::dangling(),
+        len: 0,
+    };
+
+    /// Wraps `len` initialized values inside the cell of the environment that will own them.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point at `len` initialized values in the cell of the environment that owns
+    /// this vector, past its payload, that nothing else refers to.
+    pub(super) const unsafe fn inline(ptr: NonNull<Val>, len: u32) -> Self {
+        Self { ptr, len }
+    }
+}
+
+impl std::ops::Deref for EnvSlots {
+    type Target = [Val];
+    fn deref(&self) -> &[Val] {
+        // SAFETY: `len` initialized values in the owning environment's cell (`inline`), which
+        // lives as long as the environment; the borrow of `self` covers them like a `Vec`'s
+        // buffer.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
+    }
+}
+
+impl std::ops::DerefMut for EnvSlots {
+    fn deref_mut(&mut self) -> &mut [Val] {
+        // SAFETY: as for `deref`; `&mut self` makes the borrow exclusive.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len as usize) }
+    }
+}
+
+impl std::fmt::Debug for EnvSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// A kind payload stored inline in its object's cell, past the object and its inline slots.
+///
+/// It is a `Box` whose storage is the cell (no `malloc`), freed with the cell. Like a `Box`, it
+/// is the payload's only owner; unlike one it must stay in the object whose cell holds it.
+pub struct CellBox<T> {
+    ptr: NonNull<T>,
+}
+
+impl<T> CellBox<T> {
+    /// Wraps an initialized payload inside the cell of the object that will own this box.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point at an initialized `T` in the cell of the object that will own this box
+    /// (and never move it to another object), past its payload, that nothing else refers to.
+    pub(super) const unsafe fn inline(ptr: NonNull<T>) -> Self {
+        Self { ptr }
+    }
+}
+
+impl<T> std::ops::Deref for CellBox<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: an initialized `T` in the owning object's cell (`inline`), which lives as
+        // long as the object; the borrow of `self` covers it like a `Box`'s.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T> std::ops::DerefMut for CellBox<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as for `deref`; `&mut self` makes the borrow exclusive.
+        unsafe { self.ptr.as_mut() }
+    }
+}
+
+impl<T> Drop for CellBox<T> {
+    fn drop(&mut self) {
+        // SAFETY: the box owns an initialized `T` (`inline`) and is dropped once, with its
+        // object, while the cell's memory is still committed; the memory itself is the cell's.
+        unsafe { self.ptr.drop_in_place() };
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for CellBox<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
     }
 }

@@ -8,8 +8,8 @@ use super::{GlobalLex, Realm, Ret, Runtime};
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
 use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, IcEntry, IcKind, Instr, UnOp};
-use crate::heap::Env;
 use crate::heap::MAX_INLINE_SLOTS;
+use crate::heap::{Env, EnvSlots};
 use crate::object::{
     Closure, FieldRecord, ForInData, IterKind, Object, ObjectKind, PrivateElement, Slot,
 };
@@ -689,33 +689,33 @@ impl Runtime {
                     names: ni,
                     flags,
                 } => {
-                    let (names, consts) = match &code.consts[ni as usize] {
-                        Const::Names(n, c) => (n.clone(), c.clone()),
-                        _ => (Rc::from(Vec::new()), Rc::from(Vec::new())),
+                    let layout = match &code.consts[ni as usize] {
+                        Const::Names(l) => Rc::clone(l),
+                        _ => Rc::new(crate::bytecode::EnvLayout {
+                            names: Rc::from(Vec::new()),
+                            flags: Rc::from(Vec::new()),
+                        }),
                     };
-                    let slots = consts
-                        .iter()
-                        .map(|f| {
-                            if f & 2 != 0 {
+                    let parent = self.frames[fi].env;
+                    let e = self.heap.alloc_env(
+                        Env {
+                            slots: EnvSlots::EMPTY,
+                            parent,
+                            layout: Some(Rc::clone(&layout)),
+                            with_object: None,
+                            extra_vars: None,
+                            var_scope: flags & 1 != 0,
+                            module: None,
+                        },
+                        size as usize,
+                        |i| {
+                            if layout.flags.get(i).is_some_and(|f| f & 2 != 0) {
                                 Val::EMPTY
                             } else {
                                 Val::UNDEFINED
                             }
-                        })
-                        .chain(std::iter::repeat_with(|| Val::UNDEFINED))
-                        .take(size as usize)
-                        .collect();
-                    let parent = self.frames[fi].env;
-                    let e = self.heap.alloc_env(Env {
-                        slots,
-                        parent,
-                        names: Some(names),
-                        with_object: None,
-                        extra_vars: None,
-                        consts: Some(consts),
-                        var_scope: flags & 1 != 0,
-                        module: None,
-                    });
+                        },
+                    );
                     let f = &mut self.frames[fi];
                     f.env = Some(e);
                     f.env_depth += 1;
@@ -727,8 +727,7 @@ impl Runtime {
                 }
                 Instr::CopyEnv => {
                     if let Some(e) = self.frames[fi].env {
-                        let copy = self.heap.env(e).clone();
-                        let n = self.heap.alloc_env(copy);
+                        let n = self.heap.copy_env(e);
                         self.frames[fi].env = Some(n);
                     }
                 }
@@ -736,16 +735,19 @@ impl Runtime {
                     let v = r!(obj).get();
                     let o = self.to_object(&v)?;
                     let parent = self.frames[fi].env;
-                    let e = self.heap.alloc_env(Env {
-                        slots: Vec::new(),
-                        parent,
-                        names: None,
-                        with_object: Some(o),
-                        extra_vars: None,
-                        consts: None,
-                        var_scope: false,
-                        module: None,
-                    });
+                    let e = self.heap.alloc_env(
+                        Env {
+                            slots: EnvSlots::EMPTY,
+                            parent,
+                            layout: None,
+                            with_object: Some(o),
+                            extra_vars: None,
+                            var_scope: false,
+                            module: None,
+                        },
+                        0,
+                        |_| Val::UNDEFINED,
+                    );
                     let f = &mut self.frames[fi];
                     f.env = Some(e);
                     f.env_depth += 1;
@@ -1695,15 +1697,17 @@ impl Runtime {
                     } else {
                         Some(self.to_object(&o)?)
                     };
-                    let g = self.heap.alloc(Object::new(
+                    let g = self.heap.alloc_payload(
                         None,
-                        ObjectKind::ForIn(Box::new(ForInData {
+                        ForInData {
                             object: target,
                             pending: Vec::new(),
                             visited: std::collections::BTreeSet::new(),
                             loaded: false,
-                        })),
-                    ));
+                        },
+                        ObjectKind::ForIn,
+                        0,
+                    );
                     r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::ForInNext { dst, iter, done } => {
@@ -2843,7 +2847,12 @@ impl Runtime {
         while let Some(e) = env {
             let (with, names, extra, parent) = {
                 let en = self.heap.env(e);
-                (en.with_object, en.names.clone(), en.extra_vars, en.parent)
+                (
+                    en.with_object,
+                    en.names().cloned(),
+                    en.extra_vars,
+                    en.parent,
+                )
             };
             if let Some(w) = with {
                 if self.has_property(w, name.into())? {
@@ -3018,10 +3027,7 @@ impl Runtime {
             let en = self.heap.env(e);
             (
                 en.slots[i].is_empty(),
-                en.consts
-                    .as_ref()
-                    .and_then(|c| c.get(i).copied())
-                    .unwrap_or(0),
+                en.consts().and_then(|c| c.get(i).copied()).unwrap_or(0),
             )
         };
         if !init {
@@ -3082,14 +3088,13 @@ impl Runtime {
         let mut env = self.frames.last().and_then(|f| f.env);
         while let Some(e) = env {
             let en = self.heap.env(e);
-            if let Some(names) = &en.names
+            if let Some(names) = en.names()
                 && names.contains(&name)
                 && !en.var_scope
             {
                 // A lexical binding in between conflicts with the var.
                 let flags = en
-                    .consts
-                    .as_ref()
+                    .consts()
                     .and_then(|c| {
                         names
                             .iter()
@@ -3104,7 +3109,7 @@ impl Runtime {
                 }
             }
             if en.var_scope {
-                if !declare || en.names.as_ref().is_some_and(|n| n.contains(&name)) {
+                if !declare || en.names().is_some_and(|n| n.contains(&name)) {
                     return Ok(());
                 }
                 let extra = if let Some(x) = en.extra_vars {
@@ -3200,9 +3205,9 @@ impl Runtime {
         let needs_prototype = code.is_generator || (code.kind == K::Normal && !code.is_async);
         let length = code.length;
         let name = code.name.clone();
-        let g = self.heap.alloc(Object::new(
+        let g = self.heap.alloc_closure(
             Some(proto),
-            ObjectKind::Function(Box::new(Closure {
+            Closure {
                 code,
                 env,
                 home,
@@ -3210,8 +3215,8 @@ impl Runtime {
                 private_methods: Vec::new(),
                 is_class_constructor: false,
                 realm: self.realm,
-            })),
-        ));
+            },
+        );
         if self.in_native {
             self.scratch.push(Value::Object(g));
         }
@@ -3625,9 +3630,9 @@ impl Runtime {
             .alloc(Object::new(proto_parent, ObjectKind::Ordinary));
         let code = desc.constructor.clone();
         let length = code.length;
-        let ctor = self.heap.alloc(Object::new(
+        let ctor = self.heap.alloc_closure(
             Some(ctor_parent),
-            ObjectKind::Function(Box::new(Closure {
+            Closure {
                 code,
                 env,
                 home: Some(proto),
@@ -3635,8 +3640,8 @@ impl Runtime {
                 private_methods: Vec::new(),
                 is_class_constructor: true,
                 realm: self.realm,
-            })),
-        ));
+            },
+        );
         if self.in_native {
             self.scratch.push(Value::Object(ctor));
             self.scratch.push(Value::Object(proto));
@@ -3723,7 +3728,7 @@ impl Runtime {
         let mut map = Vec::new();
         let mapped_env = if mapped {
             if let Some(e) = env {
-                let names = self.heap.env(e).names.clone();
+                let names = self.heap.env(e).names().cloned();
                 for i in 0..args.len().min(param_names.len()) {
                     let n = param_names[i];
                     // Only the last parameter with a given name is mapped.

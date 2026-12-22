@@ -516,7 +516,10 @@ impl<'a> Compiler<'a> {
                 .map(|(_, c)| *c)
                 .collect::<Vec<_>>()
                 .into();
-            let idx = self.konst(Const::Names(names, consts));
+            let idx = self.konst(Const::Names(Rc::new(crate::bytecode::EnvLayout {
+                names,
+                flags: consts,
+            })));
             let size = u16::try_from(scope.env_names.len()).unwrap_or(u16::MAX);
             self.emit(Instr::PushEnv {
                 size,
@@ -527,7 +530,10 @@ impl<'a> Compiler<'a> {
         } else if var_scope && (self.fr().sloppy_eval || self.fr().is_eval) {
             // Sloppy eval needs a variable environment to receive new `var`s.
             scope.has_env = true;
-            let idx = self.konst(Const::Names(Rc::from(Vec::new()), Rc::from(Vec::new())));
+            let idx = self.konst(Const::Names(Rc::new(crate::bytecode::EnvLayout {
+                names: Rc::from(Vec::new()),
+                flags: Rc::from(Vec::new()),
+            })));
             self.emit(Instr::PushEnv {
                 size: 0,
                 names: idx,

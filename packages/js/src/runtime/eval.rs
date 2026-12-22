@@ -346,7 +346,7 @@ impl Runtime {
             while let Some(e) = env {
                 let (names, var_scope, parent) = {
                     let en = self.heap.env(e);
-                    (en.names.clone(), en.var_scope, en.parent)
+                    (en.names().cloned(), en.var_scope, en.parent)
                 };
                 if let Some(names) = names {
                     for v in &vars {
@@ -370,7 +370,7 @@ impl Runtime {
         while let Some(e) = env {
             let en = self.heap.env(e);
             outer.push(EvalEnv {
-                names: en.names.clone().unwrap_or_else(|| Rc::from(Vec::new())),
+                names: en.names().cloned().unwrap_or_else(|| Rc::from(Vec::new())),
                 is_with: en.with_object.is_some(),
             });
             env = en.parent;

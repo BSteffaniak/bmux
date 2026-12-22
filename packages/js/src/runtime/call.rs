@@ -630,9 +630,9 @@ impl Runtime {
         };
         let mut saved = self.save_top_frame(0);
         saved.pc += 0;
-        let g = self.heap.alloc(crate::object::Object::new(
+        let g = self.heap.alloc_payload(
             Some(proto),
-            ObjectKind::Generator(Box::new(GeneratorData {
+            GeneratorData {
                 state: GenState::SuspendedStart,
                 frame: Some(Box::new(saved)),
                 promise: None,
@@ -642,8 +642,10 @@ impl Runtime {
                 } else {
                     CoroutineKind::Generator
                 },
-            })),
-        ));
+            },
+            ObjectKind::Generator,
+            0,
+        );
         Ok((Value::Object(g), ret))
     }
 
@@ -669,16 +671,18 @@ impl Runtime {
             }
             co
         } else {
-            self.heap.alloc(crate::object::Object::new(
+            self.heap.alloc_payload(
                 None,
-                ObjectKind::Generator(Box::new(GeneratorData {
+                GeneratorData {
                     state: GenState::SuspendedYield,
                     frame: Some(Box::new(saved)),
                     promise: async_promise,
                     queue: Vec::new(),
                     kind: CoroutineKind::Async,
-                })),
-            ))
+                },
+                ObjectKind::Generator,
+                0,
+            )
         };
         let Value::Object(pg) = p else {
             return self.type_error("await: promise expected");

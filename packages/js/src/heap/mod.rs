@@ -12,7 +12,7 @@ mod slots;
 mod space;
 mod strings;
 
-pub use slots::SlotVec;
+pub use slots::{CellBox, EnvSlots, SlotVec};
 
 use std::rc::Rc;
 
@@ -26,24 +26,36 @@ use crate::object::{
 use crate::value::{Atom, Gc, Value};
 
 /// A declarative or object environment record.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Env {
-    /// Binding values (`Value::Empty` while in the TDZ).
-    pub(crate) slots: Vec<crate::value::Val>,
+    /// Binding values (`Value::Empty` while in the TDZ), inline in the environment's cell.
+    pub(crate) slots: EnvSlots,
     /// The enclosing environment.
     pub parent: Option<Gc>,
-    /// Binding names for dynamic lookup (eval, `with`), when recorded.
-    pub names: Option<Rc<[Atom]>>,
+    /// Binding names and flags (for dynamic lookup and assignment checks), when recorded.
+    pub layout: Option<Rc<crate::bytecode::EnvLayout>>,
     /// A `with` statement's object.
     pub with_object: Option<Gc>,
     /// Variables added by sloppy direct `eval` at function level.
     pub extra_vars: Option<Gc>,
-    /// Slot flags (bit 0 const, bit 1 lexical), for dynamic assignment checks.
-    pub consts: Option<Rc<[u8]>>,
     /// This environment is a function's (or eval's) variable scope.
     pub var_scope: bool,
     /// For a module environment: the module index.
     pub module: Option<u32>,
+}
+
+impl Env {
+    /// Binding names for dynamic lookup (eval, `with`), when recorded.
+    #[must_use]
+    pub fn names(&self) -> Option<&Rc<[Atom]>> {
+        self.layout.as_ref().map(|l| &l.names)
+    }
+
+    /// Slot flags (bit 0 const, bit 1 lexical), for dynamic assignment checks.
+    #[must_use]
+    pub fn consts(&self) -> Option<&Rc<[u8]>> {
+        self.layout.as_ref().map(|l| &l.flags)
+    }
 }
 
 /// The heap.
@@ -241,6 +253,32 @@ impl Heap {
         g
     }
 
+    /// Allocates an object whose kind payload lives in its own cell (`wrap` makes the kind;
+    /// see `CellBox`). Function kinds get three inline slots (`length`, `name`, `prototype`).
+    pub fn alloc_payload<T>(
+        &mut self,
+        proto: Option<Gc>,
+        payload: T,
+        wrap: fn(CellBox<T>) -> ObjectKind,
+        inline: usize,
+    ) -> Gc {
+        let o = Object::new(proto, ObjectKind::Ordinary);
+        self.account(object_size(&o));
+        if let Some(p) = o.proto {
+            self.mark_proto(p);
+        }
+        let g = self.space.alloc_object_payload(o, inline, payload, wrap);
+        if self.pin_objects {
+            self.pin(g);
+        }
+        g
+    }
+
+    /// Allocates a function object for closure `c` (the closure lives in the object's cell).
+    pub fn alloc_closure(&mut self, proto: Option<Gc>, c: crate::object::Closure) -> Gc {
+        self.alloc_payload(proto, c, ObjectKind::Function, 3)
+    }
+
     /// Makes room for `extra` more shaped properties on object `g` (a bigger slots cell, sized
     /// from the slot hint or by doubling).
     pub fn reserve_slots(&mut self, g: Gc, extra: usize) {
@@ -322,14 +360,41 @@ impl Heap {
         }
     }
 
-    /// Allocates an environment.
-    pub fn alloc_env(&mut self, e: Env) -> Gc {
-        self.account(ENV_BASE + e.slots.len() * 16);
-        let g = self.space.alloc_env(e);
+    /// Allocates an environment with `len` bindings, binding `i` starting as `init(i)` (`e`'s
+    /// own `slots` are replaced).
+    pub fn alloc_env(
+        &mut self,
+        e: Env,
+        len: usize,
+        init: impl FnMut(usize) -> crate::value::Val,
+    ) -> Gc {
+        self.account(ENV_BASE + len * 16);
+        let g = self.space.alloc_env(e, len, init);
         if self.pin_objects {
             self.pin(g);
         }
         g
+    }
+
+    /// Allocates a copy of environment `g` (a loop iteration's fresh bindings).
+    pub fn copy_env(&mut self, g: Gc) -> Gc {
+        let e = self.env(g);
+        let len = e.slots.len();
+        let copy = Env {
+            slots: EnvSlots::EMPTY,
+            parent: e.parent,
+            layout: e.layout.clone(),
+            with_object: e.with_object,
+            extra_vars: e.extra_vars,
+            var_scope: e.var_scope,
+            module: e.module,
+        };
+        self.account(ENV_BASE + len * 16);
+        let n = self.space.alloc_env_copy(copy, g);
+        if self.pin_objects {
+            self.pin(n);
+        }
+        n
     }
 
     /// Accounts for growth of an existing cell (for example a large array).

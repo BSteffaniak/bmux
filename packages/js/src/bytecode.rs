@@ -899,6 +899,15 @@ pub struct IcEntry {
     pub epoch: u32,
 }
 
+/// An environment's binding names and flags, shared by every environment a scope creates.
+#[derive(Debug)]
+pub struct EnvLayout {
+    /// Binding names, by slot.
+    pub names: Rc<[Atom]>,
+    /// Binding flags, by slot (bit 0 const, bit 1 lexical / TDZ).
+    pub flags: Rc<[u8]>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Const {
     /// A number.
@@ -913,8 +922,8 @@ pub enum Const {
     Template(Rc<TemplateStrings>),
     /// A regular expression literal (pattern, flags).
     RegExp(ConstStr, ConstStr),
-    /// Environment slot names and flags (bit 0 const, bit 1 lexical / TDZ).
-    Names(Rc<[Atom]>, Rc<[u8]>),
+    /// Environment slot names and flags.
+    Names(Rc<EnvLayout>),
     /// Script declarations for `DeclareGlobals`.
     Globals(Rc<GlobalDecls>),
     /// A scope descriptor for direct eval.

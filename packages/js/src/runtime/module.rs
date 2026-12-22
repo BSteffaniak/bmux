@@ -8,7 +8,7 @@ use super::{Frame, JsError, Ret, Runtime};
 use crate::atoms::symbols;
 use crate::bytecode::FunctionCode;
 use crate::compiler::Compiler;
-use crate::heap::{Env, Heap};
+use crate::heap::{Env, EnvSlots, Heap};
 use crate::module::{ModuleInfo, NamespaceData, NsBinding};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
@@ -331,26 +331,26 @@ impl Runtime {
             let r = &self.modules.records[m];
             let names: Rc<[Atom]> = r.info.env_names.clone().into();
             let flags: Rc<[u8]> = r.info.env_flags.clone().into();
-            let slots = flags
-                .iter()
-                .map(|f| {
-                    if f & 2 != 0 {
+            let layout = Rc::new(crate::bytecode::EnvLayout { names, flags });
+            let env = self.heap.alloc_env(
+                Env {
+                    slots: EnvSlots::EMPTY,
+                    parent: None,
+                    layout: Some(Rc::clone(&layout)),
+                    with_object: None,
+                    extra_vars: None,
+                    var_scope: true,
+                    module: Some(u32::try_from(m).unwrap_or(u32::MAX)),
+                },
+                layout.flags.len(),
+                |i| {
+                    if layout.flags[i] & 2 != 0 {
                         Val::EMPTY
                     } else {
                         Val::UNDEFINED
                     }
-                })
-                .collect();
-            let env = self.heap.alloc_env(Env {
-                slots,
-                parent: None,
-                names: Some(names),
-                with_object: None,
-                extra_vars: None,
-                consts: Some(flags),
-                var_scope: true,
-                module: Some(u32::try_from(m).unwrap_or(u32::MAX)),
-            });
+                },
+            );
             self.modules.records[m].env = Some(env);
         }
         for &m in &order {

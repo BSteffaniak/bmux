@@ -235,7 +235,8 @@ impl Writer<'_> {
                 self.units(p.units());
                 self.units(fl.units());
             }
-            Const::Names(names, flags) => {
+            Const::Names(layout) => {
+                let (names, flags) = (&layout.names, &layout.flags);
                 self.u8(6);
                 self.len(names.len());
                 for a in names.iter() {
@@ -614,7 +615,10 @@ impl Loader<'_, '_> {
                 let names = self.atoms()?;
                 let n = self.len()?;
                 let flags = self.r.take(n)?.to_vec();
-                Const::Names(Rc::from(names), Rc::from(flags))
+                Const::Names(Rc::new(crate::bytecode::EnvLayout {
+                    names: Rc::from(names),
+                    flags: Rc::from(flags),
+                }))
             }
             7 => {
                 let vars = self.atoms()?;

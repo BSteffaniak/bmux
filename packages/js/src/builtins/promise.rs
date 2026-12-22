@@ -66,15 +66,17 @@ impl Runtime {
     /// A new pending promise with `%Promise.prototype%`.
     pub(crate) fn new_promise_object(&mut self) -> Gc {
         let p = self.intrinsics.promise_prototype;
-        self.new_object_with(
+        self.new_object_payload(
             Some(p),
-            ObjectKind::Promise(Box::new(PromiseData {
+            PromiseData {
                 state: PromiseState::Pending {
                     fulfill: Vec::new(),
                     reject: Vec::new(),
                 },
                 handled: false,
-            })),
+            },
+            ObjectKind::Promise,
+            0,
         )
     }
 

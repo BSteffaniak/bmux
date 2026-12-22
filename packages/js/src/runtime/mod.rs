@@ -492,6 +492,21 @@ impl Runtime {
         self.alloc(Object::new(proto, kind))
     }
 
+    /// A new object whose kind payload lives in its cell (see `Heap::alloc_payload`).
+    pub(crate) fn new_object_payload<T>(
+        &mut self,
+        proto: Option<Gc>,
+        payload: T,
+        wrap: fn(crate::heap::CellBox<T>) -> ObjectKind,
+        inline: usize,
+    ) -> Gc {
+        let g = self.heap.alloc_payload(proto, payload, wrap, inline);
+        if self.in_native {
+            self.scratch.push(Value::Object(g));
+        }
+        g
+    }
+
     /// Creates an ordinary object with `Object.prototype`.
     pub fn new_object(&mut self) -> Gc {
         let p = self.intrinsics.object_prototype;
@@ -544,14 +559,16 @@ impl Runtime {
         data: Vec<Value>,
     ) -> Gc {
         let proto = self.intrinsics.function_prototype;
-        let g = self.new_object_with(
+        let g = self.new_object_payload(
             Some(proto),
-            ObjectKind::Native(Box::new(NativeFunction {
+            NativeFunction {
                 imp,
                 data,
                 constructor,
                 realm: self.realm,
-            })),
+            },
+            ObjectKind::Native,
+            3,
         );
         let len_atom = crate::atoms::names::LENGTH;
         let name_atom = crate::atoms::names::NAME;

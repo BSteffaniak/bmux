@@ -583,6 +583,18 @@ pairs under the same load (6 collections): before median 2.2–3.7 ms / max 8.8�
 on 16 MB of live objects); its median and maximum need the young generation of step 6 (most of
 mermaid's collected bytes die young) and incremental marking.
 
+Step 4 gives environments and the common kind payloads exact-size cells. An environment's
+bindings sit inline in its cell after the record (`heap::EnvSlots`; a binding count never
+changes after creation), and the record shares one `EnvLayout` (names and flags) with every
+environment of its scope instead of two reference-counted slices. Closures, native and bound
+functions, promises, generator and async-function coroutines and `for`-`in` iterators keep
+their kind payload inline in the object's cell after its inline slots (`heap::CellBox`, a `Box`
+whose storage is the cell), so creating one is a single cell allocation. Allocator calls fell
+77% on hooks and 27% on closures, 5–6% on virtual-list and chart.js, 1–1.6% on the other
+pages; instructions fell 12% on hooks and 0.5–2.5% on the pages (against the lazy-sweep
+commit's baselines). `arguments` objects were already made only when a function refers to
+them (or has a direct `eval`).
+
 Whether 3b's inline slots worsened pauses (a run read median 3.7 / max 12.9 ms after 3b,
 against 2.2 / 9.4 before): no. Interleaved runs of the binary before 3b, after 3b and with lazy
 sweeping, four rounds under the same load, give before 3b 3.3–4.4 / 14.6–18.5 ms, after 3b

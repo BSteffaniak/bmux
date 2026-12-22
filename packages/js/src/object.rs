@@ -641,7 +641,7 @@ pub struct RegExpStringIteratorData {
 }
 
 /// Exotic and internal object kinds.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum ObjectKind {
     /// An ordinary object.
     Ordinary,
@@ -653,11 +653,11 @@ pub enum ObjectKind {
         length_writable: bool,
     },
     /// A bytecode function.
-    Function(Box<Closure>),
+    Function(crate::heap::CellBox<Closure>),
     /// A native function.
-    Native(Box<NativeFunction>),
+    Native(crate::heap::CellBox<NativeFunction>),
     /// A bound function.
-    Bound(Box<BoundFunction>),
+    Bound(crate::heap::CellBox<BoundFunction>),
     /// An Error instance, with its captured stack trace.
     Error(Option<Box<crate::runtime::diagnostics::ErrorStack>>),
     /// A Boolean wrapper.
@@ -687,11 +687,11 @@ pub enum ObjectKind {
     /// A `FinalizationRegistry`.
     FinalizationRegistry(Box<RegistryData>),
     /// A Promise.
-    Promise(Box<PromiseData>),
+    Promise(crate::heap::CellBox<PromiseData>),
     /// A Proxy.
     Proxy(ProxyData),
     /// A generator, async generator or async function coroutine.
-    Generator(Box<GeneratorData>),
+    Generator(crate::heap::CellBox<GeneratorData>),
     /// An arguments object (mapped when `env` is set).
     Arguments {
         /// The function environment for mapped arguments.
@@ -728,7 +728,7 @@ pub enum ObjectKind {
     /// An `Intl` service object (or a `Segments` object or segment iterator).
     Intl(Box<crate::intl::IntlObject>),
     /// `for-in` state.
-    ForIn(Box<ForInData>),
+    ForIn(crate::heap::CellBox<ForInData>),
     /// A module namespace object.
     Namespace(Box<crate::module::NamespaceData>),
     /// An `ArrayBuffer` or `SharedArrayBuffer`.

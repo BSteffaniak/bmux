@@ -56,7 +56,7 @@ use bmux_vmem::{Backend, Decommit, Native, Reservation, ReservationOptions};
 use crate::bigint::BigInt;
 use crate::heap::Env;
 use crate::object::Object;
-use crate::value::Gc;
+use crate::value::{Gc, Val};
 
 /// Bytes in a region (the cage's commit granule).
 pub const REGION_BYTES: usize = 256 << 10;
@@ -654,9 +654,108 @@ impl Space {
         g
     }
 
+    /// Allocates an object cell holding the object, `inline` slots, then `payload`, which
+    /// becomes the object's kind through `wrap` (a kind payload without a `malloc`).
+    pub fn alloc_object_payload<T>(
+        &self,
+        mut o: Object,
+        inline: usize,
+        payload: T,
+        wrap: fn(crate::heap::CellBox<T>) -> crate::object::ObjectKind,
+    ) -> Gc {
+        use crate::object::Slot;
+        const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
+        const { assert!(std::mem::align_of::<T>() <= GRANULE) };
+        let payload_at = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
+        let bytes = payload_at + std::mem::size_of::<T>();
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc_object_inline`): the
+        // object payload, `inline` slots, then the 8-aligned kind payload, which only the
+        // object's kind refers to (invariant 4 holds for it as for the object).
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let cell = header.as_ptr().cast::<u8>();
+            let slots = cell.add(OBJECT_BYTES).cast::<Slot>();
+            let cap = u32::try_from(inline).expect("few inline slots");
+            o.props = crate::object::Props::Shaped(crate::heap::SlotVec::inline(
+                NonNull::new_unchecked(slots),
+                cap,
+            ));
+            let data = cell.add(payload_at).cast::<T>();
+            data.write(payload);
+            o.kind = wrap(crate::heap::CellBox::inline(NonNull::new_unchecked(data)));
+            cell.add(HEADER).cast::<Object>().write(o);
+            header.as_ptr().write(Header {
+                kind: KIND_OBJECT,
+                flags: 0,
+            });
+        }
+        g
+    }
+
     /// Allocates an environment cell.
-    pub fn alloc_env(&self, e: Env) -> Gc {
-        self.alloc(KIND_ENV, e)
+    pub fn alloc_env(&self, e: Env, len: usize, mut init: impl FnMut(usize) -> Val) -> Gc {
+        let (g, slots) = self.alloc_env_cell(e, len);
+        for i in 0..len {
+            // SAFETY: `len` values fit after the payload (`alloc_env_cell`).
+            unsafe { slots.add(i).write(init(i)) };
+        }
+        self.finish_env(g, slots, len)
+    }
+
+    /// Allocates a copy of environment `from` whose payload is `e` (its slots are copied).
+    pub fn alloc_env_copy(&self, e: Env, from: Gc) -> Gc {
+        let len = self.env(from).map_or(0, |f| f.slots.len());
+        let (g, slots) = self.alloc_env_cell(e, len);
+        let src = self.env(from).expect("an environment");
+        // SAFETY: `len` values fit after the new payload, and the source is a different, live
+        // cell (allocation never frees a live cell).
+        unsafe { std::ptr::copy_nonoverlapping(src.slots.as_ptr(), slots, len) };
+        self.finish_env(g, slots, len)
+    }
+
+    /// A free cell for an environment of `len` bindings with `e` written as its payload (the
+    /// header still says free); returns it and where its values go.
+    fn alloc_env_cell(&self, e: Env, len: usize) -> (Gc, *mut Val) {
+        const ENV_BYTES: usize = cell_bytes_of::<Env>();
+        let bytes = ENV_BYTES + len * std::mem::size_of::<Val>();
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`): the payload, then
+        // `len` 8-aligned values starting `ENV_BYTES` into the cell.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            header
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER)
+                .cast::<Env>()
+                .write(e);
+            (g, header.as_ptr().cast::<u8>().add(ENV_BYTES).cast::<Val>())
+        }
+    }
+
+    /// Points a fresh environment cell's payload at its `len` initialized values and marks
+    /// the cell live.
+    fn finish_env(&self, g: Gc, slots: *mut Val, len: usize) -> Gc {
+        let header = self.header(g);
+        // SAFETY: the payload was written by `alloc_env_cell` and its `len` values since; only
+        // the environment's slot vector refers to them (invariant 4 holds for them as for its
+        // payload). Writing the kind last keeps invariant 2.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let env = header.as_ptr().cast::<u8>().add(HEADER).cast::<Env>();
+            (*env).slots = crate::heap::EnvSlots::inline(
+                NonNull::new_unchecked(slots),
+                u32::try_from(len).expect("fewer than 2^32 bindings"),
+            );
+            header.as_ptr().write(Header {
+                kind: KIND_ENV,
+                flags: 0,
+            });
+        }
+        g
     }
 
     /// Allocates a `BigInt` cell.
@@ -1043,6 +1142,7 @@ mod tests {
     use super::{CLASS_OF_GRANULES, CLASSES, GRANULE, REGION_BYTES, Space, SpaceOptions};
     use crate::heap::Env;
     use crate::object::{Object, ObjectKind};
+    use crate::value::Val;
 
     fn space() -> Space {
         Space::new(SpaceOptions {
@@ -1051,14 +1151,13 @@ mod tests {
         })
     }
 
-    fn env(n: usize) -> Env {
+    fn env() -> Env {
         Env {
-            slots: vec![crate::value::Val::number(1.0); n],
+            slots: crate::heap::EnvSlots::EMPTY,
             parent: None,
-            names: None,
+            layout: None,
             with_object: None,
             extra_vars: None,
-            consts: None,
             var_scope: false,
             module: None,
         }
@@ -1080,27 +1179,29 @@ mod tests {
     fn alloc_read_write_and_kinds() {
         let mut space = space();
         let o = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
-        let e = space.alloc_env(env(3));
+        let e = space.alloc_env(env(), 3, |_| Val::number(1.0));
         assert!(space.object(o).is_some());
         assert!(space.env(o).is_none(), "kind is checked");
         assert!(space.object(e).is_none());
-        space
-            .env_mut(e)
-            .unwrap()
-            .slots
-            .push(crate::value::Val::TRUE);
-        assert_eq!(space.env(e).unwrap().slots.len(), 4);
+        space.env_mut(e).unwrap().slots[2] = Val::TRUE;
+        assert_eq!(space.env(e).unwrap().slots.len(), 3);
+        assert_eq!(space.env(e).unwrap().slots[2].truthy_fast(), Some(true));
+        let copy = space.alloc_env_copy(env(), e);
+        assert_eq!(space.env(copy).unwrap().slots.len(), 3);
+        assert_eq!(space.env(copy).unwrap().slots[2].truthy_fast(), Some(true));
         space.object_mut(o).unwrap().set_extensible(false);
         assert!(!space.object(o).unwrap().extensible());
-        assert_eq!(space.live_cells(), 2);
+        assert_eq!(space.live_cells(), 3);
         assert_ne!(o, e);
     }
 
     #[test]
     fn sweep_frees_unmarked_and_reuses_cells() {
         let mut space = space();
-        let keep = space.alloc_env(env(1));
-        let lose: Vec<_> = (0..10).map(|_| space.alloc_env(env(2))).collect();
+        let keep = space.alloc_env(env(), 1, |_| Val::number(1.0));
+        let lose: Vec<_> = (0..10)
+            .map(|_| space.alloc_env(env(), 2, |_| Val::number(1.0)))
+            .collect();
         assert!(space.mark(keep));
         assert!(!space.mark(keep), "already marked");
         space.begin_sweep(1);
@@ -1113,15 +1214,17 @@ mod tests {
             assert!(space.env(*g).is_none(), "freed cells read as free");
             assert!(!space.mark(*g));
         }
-        let again = space.alloc_env(env(4));
+        let again = space.alloc_env(env(), 2, |_| Val::number(1.0));
         assert!(lose.contains(&again), "a freed cell is reused");
-        assert_eq!(space.env(again).unwrap().slots.len(), 4);
+        assert_eq!(space.env(again).unwrap().slots.len(), 2);
     }
 
     #[test]
     fn empty_regions_are_pooled_then_trimmed() {
         let mut space = space();
-        let _cells: Vec<_> = (0..10_000).map(|_| space.alloc_env(env(0))).collect();
+        let _cells: Vec<_> = (0..10_000)
+            .map(|_| space.alloc_env(env(), 0, |_| Val::number(1.0)))
+            .collect();
         let regions = space.state.borrow().regions.len();
         let committed = space.committed_bytes();
         assert!(committed > 2 * REGION_BYTES, "several regions");
@@ -1139,7 +1242,9 @@ mod tests {
             "pool trimmed to the budget"
         );
         // Regions come back from the pool and from the decommitted list, same class.
-        let again: Vec<_> = (0..10_000).map(|_| space.alloc_env(env(1))).collect();
+        let again: Vec<_> = (0..10_000)
+            .map(|_| space.alloc_env(env(), 0, |_| Val::number(1.0)))
+            .collect();
         assert!(again.iter().all(|g| space.env(*g).is_some()));
         assert_eq!(
             space.state.borrow().regions.len(),
@@ -1237,14 +1342,14 @@ mod tests {
         // An object cell is the 8-byte header plus an 80-byte object; growing it costs every
         // object on every page.
         assert_eq!(super::cell_bytes_of::<Object>(), 88);
-        assert!(super::cell_bytes_of::<Env>() <= 88);
+        assert!(super::cell_bytes_of::<Env>() <= 80);
     }
 
     #[test]
     fn objects_iterates_live_objects() {
         let space = space();
         let a = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
-        let _e = space.alloc_env(env(0));
+        let _e = space.alloc_env(env(), 0, |_| Val::number(1.0));
         let b = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
         let seen: Vec<_> = space.objects().map(|(g, _)| g).collect();
         assert_eq!(seen, vec![a, b]);
