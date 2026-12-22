@@ -1,5 +1,269 @@
 # Bterm native rendering performance
 
+## Measurement harness
+
+These tools measure the whole keystroke-to-display path, idle cost, renderer CPU
+and
+server memory. Each runs on an isolated runtime it owns (never an existing bmux
+server) and
+reports numbers to compare across revisions on the same machine. Recorded
+baselines live in
+[`docs/perf-baselines/`](perf-baselines/README.md); the first is at the end of this section.
+
+### Keystroke latency traces
+
+`BMUX_LATENCY_TRACE=1` turns on latency marks (`bmux_perf_telemetry::trace`,
+phase channel
+`[bmux-latency-phase-json]`). Every mark carries `t_ns` from a clock all
+processes of the
+machine share (each process anchors its monotonic clock to the system clock
+once), so marks
+from the window, the attach client and the server order against each other. Use
+`BMUX_PHASE_TIMING_MODE=buffered` to keep them out of the hot path until exit.
+
+| Mark (`latency.*`)        | Where                                                               |
+| ------------------------- | ------------------------------------------------------------------- |
+| `key.input`               | bterm platform: a key arrived (starts the trace: `seq`, `t0_ns`)    |
+| `key.attach_dequeue`      | the attach loop took the traced key off its input queue             |
+| `key.socket_write`        | its input bytes were written to the server socket (`pane_id`)       |
+| `server.request_received` | the server parsed the request (`request_id`, `operation`)           |
+| `server.request_started`  | the request left its connection lane and started running            |
+| `pane.input_resolved`     | the pane runtime resolved the target pane (after the manager lock)  |
+| `pane.pty_written`        | the input's `write(2)` to the PTY returned                          |
+| `pane.pty_read`           | the pane's reader thread read output from the PTY                   |
+| `pane.frame_built`        | a pane frame was encoded for a client                               |
+| `server.frame_written`    | the server wrote a frame to a client socket (`lane`)                |
+| `attach.frame_received`   | the attach client received a pushed pane frame                      |
+| `attach.frame_applied`    | it applied the frame to its pane replica                            |
+| `attach.published`        | it handed a composed retained frame to the host (`revision`)        |
+| `key.accepted`            | (echo benchmark) the accepted frame showed the key's echo           |
+| `bterm.output_received`   | bterm's main thread took the frame                                  |
+| `bterm.surface_acquired`  | `get_current_texture` returned                                      |
+| `bterm.presented`         | the frame was presented (`queue.present` and the renderer returned) |
+
+The key's `seq` travels with it inside each process (the native input queue
+carries it);
+the server-side marks name the pane, not the key, because the input request's
+wire format
+is a stable service contract that existing servers check. `bmux-perf-tools
+report-key-latency --input FILE...` joins the marks per key by `seq`, then pane
+and order,
+and prints `key_to_<stage>` percentiles; keys must arrive one at a time (each
+after its
+echo), as the benchmarks send them. To trace a real window, start bterm (and so
+its
+companion) with `BMUX_LATENCY_TRACE=1 BMUX_PHASE_TIMING_MODE=buffered`, type
+slowly, exit,
+and pass both stderr logs.
+
+### Echo benchmark and `perf/bterm-key-latency.toml`
+
+`packages/cli/tests/native_echo_integration.rs` drives a real daemon through the
+native
+attach path with no window. `native_key_latency_benchmark` (ignored; build with
+`--release`) sends one native key per sample into a raw-mode echo program (no
+line
+discipline, no Enter, no process per key) and times admission to the accepted
+retained
+frame showing the echo. Scenarios: `plain`; `flood` (a second visible pane
+writes output
+as fast as it can); `slow-command` (a second client keeps asking for full grid
+snapshots of
+the echo pane). The runner builds the release test, runs every scenario traced
+and
+reports per stage:
+
+```sh
+nix develop --command cargo run --release -p bmux_perf_tools -- \
+  run-benchmark --manifest perf/bterm-key-latency.toml --profile normal
+```
+
+The SLOs (release: key to PTY write p99 < 1 ms, key to accepted frame p99 < 3
+ms) are
+report-only in the `normal` profile until the latency work lands; `--profile
+enforce` fails
+on them, `--profile diagnostic` adds every stage.
+
+### Idle counters
+
+With `BTERM_RENDER_TELEMETRY=1`, bterm prints a `bterm_idle` line at the first
+event after
+each second: event-loop iterations, window events, wakes, redraws, dispatched
+events, new
+presentations and retained replays per second. `BMUX_ATTACH_PHASE_TIMING` adds
+`attach.loop_rate` (attach-loop iterations per second) and
+`BMUX_PLUGIN_PHASE_TIMING` adds
+`bmux.decoration.tick_rate` (decoration animation ticks per second, and how many
+changed
+anything) on the same rule. An idle window should report close to zero of each.
+
+`scripts/perf-bterm-idle.py` measures a whole idle window from outside: it
+launches bterm
+on a private managed root, waits, and samples CPU time, wakeups (voluntary
+context switches
+summed over threads) and threads of bterm and its companion server for a fixed
+time;
+`--theme performance,pulse-border` measures animated borders.
+
+### Headless windows and renderer CPU
+
+`scripts/headless-window.sh run -- COMMAND` runs a window with no display: a
+private
+headless Weston compositor and Mesa's software Vulkan (lavapipe), for bterm or
+the renderer
+examples. Timings there are CPU timings of software rendering: compare them only
+with each
+other.
+
+`packages/bterm-native-renderer/examples/headless_render_bench.rs` times the
+renderer
+without a window (an offscreen renderer on any adapter, lavapipe included) at
+80x24,
+240x80 and 400x120 for full repaints, scrolling (`move_cells`, reported as
+`moves()`), a
+glyph working set larger than the 2048-entry text raster cache, and an unchanged
+repeat. It
+reports renderer CPU per frame (renderer telemetry `total_ns` minus GPU wait and
+validation), wall time and the render thread's heap allocations:
+
+```sh
+nix develop --command cargo run --release -p bterm_native_renderer \
+  --example headless_render_bench -- --frames 120
+```
+
+The renderer's pixel tests (`src/native_render_tests.rs`) now fail when no
+adapter is
+found, rather than passing without running: install software Vulkan (lavapipe)
+where there
+is no GPU, or set `BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1` to skip them.
+
+### Server memory per pane
+
+`scripts/perf-pane-memory.py --bmux PATH` starts a private server, grows it to
+1, 10, 50
+and 100 panes, then opens and closes 50 sessions of 4 panes that draw inside DEC
+2026
+synchronized updates and show a kitty image, sampling the server's RSS, PSS,
+swap,
+anonymous memory, threads and glibc malloc arenas (64 MiB-aligned heap
+reservations) after
+each step. `--malloc-stats` keeps mimalloc's statistics when the server uses
+mimalloc.
+
+### W0 baseline (2026-12-21)
+
+Recorded at `0a4cb851b` (the instrumentation above added nothing to these runs:
+tracing
+off) on an AMD Ryzen 9 7945HX (32 threads), NixOS, release builds, with the
+machine shared
+by other builds (load average 25 to 35 on 32 threads, so tails are noisy). Raw
+results:
+[`perf-baselines/bterm/w0-baseline-2026-12-21.json`](perf-baselines/bterm/w0-baseline-2026-12-21.json).
+
+Echo (`native_key_input_admission_to_retained_output_acceptance_benchmark`: a
+character
+and Enter into a `sh` `read` loop, admission to accepted retained frame, 96
+samples, three
+runs):
+
+| Run | p50     | p95     | p99      |
+| --- | ------- | ------- | -------- |
+| 1   | 2.05 ms | 6.50 ms | 12.33 ms |
+| 2   | 1.60 ms | 2.20 ms | 3.76 ms  |
+| 3   | 1.59 ms | 2.15 ms | 3.21 ms  |
+
+Raw echo (`native_key_latency_benchmark` through `perf/bterm-key-latency.toml`:
+one native
+key per sample into a raw-mode echo program, traced; the harness's own commit
+with the
+baseline product code, under a heavier load average of 50 to 65):
+
+| Scenario     | key to PTY write p50 / p95 / p99 | key to accepted frame p50 / p95 / p99 |
+| ------------ | -------------------------------- | ------------------------------------- |
+| plain        | 0.80 / 1.22 / 2.06 ms            | 1.46 / 2.44 / 2.94 ms                 |
+| flood        | 2.26 / 5.84 / 11.19 ms           | 5.18 / 8.84 / 10.64 ms                |
+| slow-command | 1.13 / 1.71 / 2.58 ms            | 1.73 / 2.38 / 3.30 ms                 |
+
+Plain, per stage (p50 from key arrival): socket write 0.04 ms, server parse 0.09
+ms, lane
+admission 0.10 ms, pane resolved (after the manager lock) 0.39 ms, PTY write
+returned
+0.80 ms, echo read 0.84 ms, frame built 0.92 ms, frame applied by the client
+1.04 ms,
+accepted 1.46 ms. Half the time to the PTY is spent between lane admission and
+the write
+returning. The key-to-PTY SLO (p99 under 1 ms) is missed in every scenario; key
+to frame
+(p99 under 3 ms) holds without contention and is missed with it; a flooding pane
+more than
+triples the median.
+
+Idle window (`perf-bterm-idle.py`, headless Weston + lavapipe, 20 s after 15 s
+settling;
+wakeups are voluntary context switches over all threads):
+
+| Theme                    | bterm CPU | bterm wakeups/s | bterm threads | bterm RSS | server CPU | server wakeups/s | server threads |
+| ------------------------ | --------- | --------------- | ------------- | --------- | ---------- | ---------------- | -------------- |
+| default                  | 0.1 %     | 23.6            | 161           | 378 MiB   | 10.5 %     | 126              | 62             |
+| performance+pulse-border | 72 %      | 14,844          | 161           | 379 MiB   | 12.8 %     | 245              | 62             |
+
+With the animated border every frame is rendered in software on lavapipe's
+threads, so the
+bterm row there is mostly lavapipe; the server's idle CPU and wakeups are its
+own.
+
+Renderer CPU (`headless_render_bench`, offscreen on lavapipe, 60 frames after 5
+warmup;
+`cpu` is renderer telemetry `total_ns` minus GPU wait and validation, `text` the
+text
+rasterization and upload inside it; allocations are the render thread's per
+frame):
+
+| Workload     | Size    | Failed | cpu p50   | cpu p99   | text p50  | Allocs/frame | Alloc bytes/frame | Repainted px |
+| ------------ | ------- | ------ | --------- | --------- | --------- | ------------ | ----------------- | ------------ |
+| full-repaint | 80x24   | 0      | 21.12 ms  | 29.59 ms  | 20.65 ms  | 14866        | 2410273           | 389376       |
+| full-repaint | 240x80  | 0      | 134.04 ms | 158.64 ms | 131.02 ms | 84850        | 10740206          | 3893760      |
+| full-repaint | 400x120 | 0      | 404.96 ms | 474.48 ms | 397.59 ms | 239625       | 29495681          | 9736935      |
+| scroll       | 80x24   | 0      | 16.86 ms  | 20.42 ms  | 16.52 ms  | 12876        | 1896435           | 389376       |
+| scroll       | 240x80  | 0      | 138.22 ms | 151.82 ms | 135.34 ms | 88186        | 11231910          | 3893760      |
+| scroll       | 400x120 | 0      | 408.52 ms | 455.35 ms | 400.31 ms | 239981       | 29553255          | 9736935      |
+| glyph-churn  | 80x24   | 3      | 14.36 ms  | 21.64 ms  | 12.51 ms  | 15699        | 3980437           | 389376       |
+| glyph-churn  | 240x80  | 30     | 133.00 ms | 162.87 ms | 126.65 ms | 150989       | 43097349          | 3893760      |
+| glyph-churn  | 400x120 | 60     | 0 µs      | 0 µs      | 0 µs      | 0            | 0                 | 0            |
+| idle-repeat  | 80x24   | 0      | 58 µs     | 115 µs    | 0 µs      | 56           | 10011             | 0            |
+| idle-repeat  | 240x80  | 0      | 380 µs    | 461 µs    | 0 µs      | 56           | 10011             | 0            |
+| idle-repeat  | 400x120 | 0      | 969 µs    | 1.58 ms   | 0 µs      | 56           | 10011             | 0            |
+
+Text rasterization is nearly all of it: a full 80x24 repaint of 94 distinct
+ASCII glyphs
+costs about 21 ms and 15,000 allocations. Scrolling repaints the whole surface
+even though
+the frame reports its row move. With a working set over the text cache, frames
+fail with
+`persistent atlas full`: 3 of 60 at 80x24, half at 240x80 and every frame at
+400x120. An
+unchanged frame costs 58 µs to 1 ms (its damage is empty).
+
+Server memory (`perf-pane-memory.py`, release bmux, `/bin/sh` panes; RSS
+includes the
+~119 MiB binary and libraries, no swap was used):
+
+| Step                                     | RSS     | Anonymous | Threads | glibc arenas |
+| ---------------------------------------- | ------- | --------- | ------- | ------------ |
+| idle (no panes)                          | 116 MiB | 48 MiB    | 57      | 31           |
+| 1 pane                                   | 121 MiB | 49 MiB    | 59      | 31           |
+| 10 panes                                 | 124 MiB | 53 MiB    | 78      | 31           |
+| 50 panes                                 | 131 MiB | 60 MiB    | 159     | 31           |
+| 100 panes                                | 138 MiB | 66 MiB    | 260     | 31           |
+| after 50 x 4-pane sessions opened/closed | 168 MiB | 96 MiB    | 265     | 31           |
+| 5 s later                                | 168 MiB | 96 MiB    | 265     | 31           |
+
+Marginal cost of a fresh, quiet pane: about 220 KiB RSS and two threads. Opening
+and
+closing 200 panes that drew synchronized updates and a kitty image left 30 MiB
+of anonymous
+memory and 5 threads behind.
+
 ## Fractional zoom acceptance and measurement
 
 Whole-window zoom changes logical typography, then rerasterizes at the current

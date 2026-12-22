@@ -12,3 +12,9 @@ Wall-clock timings are not stored here. They differ between machines (the same
 plugin
 runtime perf gate measures the baseline commit and the candidate on the same
 machine instead; see `docs/plugin-performance-usability-gates.md`.
+
+`bterm/*.json` are the exception: recorded measurements of bterm's
+keystroke latency, idle cost, renderer CPU and server memory on one named
+machine (see `docs/bterm-performance.md`, "Measurement harness"), kept so later
+work can be compared with them by rerunning the same tools on that machine.
+They are records, not gates: nothing checks a run against them.
