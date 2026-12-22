@@ -191,16 +191,9 @@ struct Region {
     bump: u32,
     /// Live cells after the last sweep plus cells allocated since.
     live: u32,
-}
-
-/// Which payload a live cell holds (for the sweep's survivor callback).
-pub enum CellMut<'a> {
-    /// An object, and whether it had survived a collection before this one.
-    Object(&'a mut Object, bool),
-    /// An environment.
-    Env(&'a mut Env),
-    /// Any other cell (strings, `BigInt`s), by its size in bytes.
-    Other(usize),
+    /// Not swept since the last collection: its live cells still carry their mark, its dead
+    /// ones still hold their payloads (see `Space::begin_sweep`).
+    unswept: bool,
 }
 
 /// How a space reserves its cage.
@@ -249,6 +242,10 @@ struct State {
     decommitted: [Vec<u32>; CLASSES.len()],
     /// Free large spans (first region index), committed or not.
     large_free: Vec<u32>,
+    /// Regions per class waiting for the lazy sweep.
+    unswept: [Vec<u32>; CLASSES.len()],
+    /// Large spans waiting for the lazy sweep.
+    unswept_large: Vec<u32>,
     live: usize,
 }
 
@@ -296,17 +293,20 @@ impl State {
     fn alloc_cell(&mut self, base: NonNull<u8>, bytes: usize) -> Gc {
         self.live += 1;
         let g = if bytes > MAX_CLASS_BYTES {
-            self.alloc_large(bytes)
+            self.alloc_large(base, bytes)
         } else {
             let class = CLASS_OF_GRANULES[bytes.div_ceil(GRANULE)] as usize;
             let head = self.free[class];
             if head != 0 {
-                let g = Gc::from_raw(head);
-                // SAFETY: free-list cells are boundaries of committed regions with initialized
-                // headers (invariant 2); nothing references a free cell.
-                self.free[class] = unsafe { header_at(base, g).as_ref().flags };
-                self.regions[Self::region_index(g)].live += 1;
-                return g;
+                return self.pop_free(base, class, head);
+            }
+            // Sweep the class's regions lazily until one yields free cells.
+            while let Some(r) = self.unswept[class].pop() {
+                self.sweep_region(base, r as usize);
+                let head = self.free[class];
+                if head != 0 {
+                    return self.pop_free(base, class, head);
+                }
             }
             self.bump(class)
         };
@@ -319,6 +319,96 @@ impl State {
             });
         }
         g
+    }
+
+    fn pop_free(&mut self, base: NonNull<u8>, class: usize, head: u32) -> Gc {
+        let g = Gc::from_raw(head);
+        // SAFETY: free-list cells are boundaries of committed regions with initialized headers
+        // (invariant 2); nothing references a free cell.
+        self.free[class] = unsafe { header_at(base, g).as_ref().flags };
+        self.regions[Self::region_index(g)].live += 1;
+        g
+    }
+
+    /// Sweeps one region: unmarked cells are dropped and freed, marked cells are unmarked
+    /// (objects that survived before give back spare element capacity). Free cells join the
+    /// class's free list; a region left empty goes to its pool. Returns the cells freed.
+    fn sweep_region(&mut self, base: NonNull<u8>, index: usize) -> usize {
+        let region = self.regions[index];
+        if region.state != RegionState::Active || region.used == Use::Interior {
+            self.regions[index].unswept = false;
+            return 0;
+        }
+        let mut freed = 0;
+        let mut live = 0_u32;
+        // The region's free cells, threaded as a chain to splice into the class list.
+        let (mut head, mut tail) = (0_u32, None::<Gc>);
+        for g in self.boundaries(index) {
+            let mut header = header_at(base, g);
+            // SAFETY: a boundary below the bump offset of a committed region (invariant 2). Only
+            // dead cells' payloads are touched, which nothing references, and a live cell's
+            // payload reference ends before the next cell is visited; the allocator runs with no
+            // reference into a cell it sweeps (invariant 4).
+            let h = unsafe { header.as_mut() };
+            if h.kind != KIND_FREE && h.flags & MARK != 0 {
+                let old = h.flags & SURVIVED != 0;
+                h.flags = (h.flags & !MARK) | SURVIVED;
+                live += 1;
+                if old && h.kind == KIND_OBJECT {
+                    // SAFETY: a live object cell's initialized payload, borrowed exclusively for
+                    // the call (no reference into a live cell exists while the allocator runs).
+                    unsafe {
+                        header
+                            .cast::<u8>()
+                            .add(HEADER)
+                            .cast::<Object>()
+                            .as_mut()
+                            .trim();
+                    }
+                }
+                continue;
+            }
+            if h.kind != KIND_FREE {
+                let kind = h.kind;
+                h.kind = KIND_FREE;
+                freed += 1;
+                // SAFETY: the cell held an initialized payload of `kind`, now marked free in its
+                // header, so it is dropped exactly once.
+                unsafe { drop_payload(kind, header.cast::<u8>().add(HEADER)) };
+            }
+            // SAFETY: as above.
+            unsafe { header.as_mut().flags = head };
+            head = g.raw();
+            if tail.is_none() {
+                tail = Some(g);
+            }
+        }
+        self.regions[index].live = live;
+        self.regions[index].unswept = false;
+        #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+        let region_index = index as u32;
+        match region.used {
+            Use::Large(_) => {
+                if live == 0 {
+                    self.regions[index].state = RegionState::Pooled;
+                    self.large_free.push(region_index);
+                }
+            }
+            Use::Class(class) => {
+                let class = class as usize;
+                if live == 0 && self.bump_region[class] != Some(region_index) {
+                    self.regions[index].state = RegionState::Pooled;
+                    self.regions[index].bump = u32::try_from(FIRST_CELL).unwrap_or(8);
+                    self.pooled[class].push(region_index);
+                } else if let Some(tail) = tail {
+                    // SAFETY: `tail` is a free boundary of this committed region.
+                    unsafe { header_at(base, tail).as_mut().flags = self.free[class] };
+                    self.free[class] = head;
+                }
+            }
+            Use::Interior => {}
+        }
+        freed
     }
 
     fn bump(&mut self, class: usize) -> Gc {
@@ -361,11 +451,18 @@ impl State {
             cell_bytes: CLASSES[class as usize],
             bump: u32::try_from(FIRST_CELL).unwrap_or(8),
             live: 0,
+            unswept: false,
         };
         index
     }
 
-    fn alloc_large(&mut self, bytes: usize) -> Gc {
+    fn alloc_large(&mut self, base: NonNull<u8>, bytes: usize) -> Gc {
+        // Dead large cells are swept first, so their spans can be reused.
+        if !self.unswept_large.is_empty() {
+            for r in std::mem::take(&mut self.unswept_large) {
+                self.sweep_region(base, r as usize);
+            }
+        }
         let span_bytes = (FIRST_CELL + bytes).div_ceil(REGION_BYTES) * REGION_BYTES;
         let span = u32::try_from(span_bytes / REGION_BYTES).expect("large cell under 1 TiB");
         let span_of = |region: &Region| match region.used {
@@ -394,6 +491,7 @@ impl State {
             cell_bytes,
             bump: u32::try_from(FIRST_CELL + bytes).expect("large cell under 4 GiB"),
             live: 1,
+            unswept: false,
         };
         for interior in index + 1..index + total {
             self.regions[interior as usize].used = Use::Interior;
@@ -415,6 +513,7 @@ impl State {
                 cell_bytes: 0,
                 bump: 0,
                 live: 0,
+                unswept: false,
             },
             count as usize,
         ));
@@ -485,6 +584,8 @@ impl Space {
                 pooled: [const { Vec::new() }; CLASSES.len()],
                 decommitted: [const { Vec::new() }; CLASSES.len()],
                 large_free: Vec::new(),
+                unswept: [const { Vec::new() }; CLASSES.len()],
+                unswept_large: Vec::new(),
                 live: 0,
             }),
         }
@@ -498,6 +599,12 @@ impl Space {
     /// Bytes of cage memory committed.
     pub fn committed_bytes(&self) -> usize {
         self.state.borrow().cage.committed_bytes()
+    }
+
+    /// Bytes of the cell `g` names (its size class, or its large cell size).
+    pub fn cell_bytes(&self, g: Gc) -> usize {
+        let state = self.state.borrow();
+        state.regions[State::region_index(g)].cell_bytes as usize
     }
 
     /// Bytes of address space the cage spans.
@@ -787,9 +894,10 @@ impl Space {
         true
     }
 
-    /// Every live cell boundary (a snapshot of the region table).
+    /// Every cell boundary, dead cells of unswept regions included (a snapshot of the region
+    /// table).
     #[allow(clippy::needless_collect)] // The snapshot must not hold the state borrow.
-    fn all_boundaries(&self) -> impl Iterator<Item = Gc> + use<> {
+    fn every_boundary(&self) -> impl Iterator<Item = Gc> + use<> {
         let state = self.state.borrow();
         let iters: Vec<_> = (0..state.regions.len())
             .map(|i| state.boundaries(i))
@@ -797,90 +905,65 @@ impl Space {
         iters.into_iter().flatten()
     }
 
+    /// Every live cell boundary: in a region the lazy sweep has not reached, only marked cells
+    /// are live.
+    #[allow(clippy::needless_collect)] // The snapshot must not hold the state borrow.
+    fn all_boundaries(&self) -> impl Iterator<Item = Gc> + '_ {
+        let state = self.state.borrow();
+        let iters: Vec<_> = (0..state.regions.len())
+            .map(|i| (state.regions[i].unswept, state.boundaries(i)))
+            .collect();
+        iters
+            .into_iter()
+            .flat_map(move |(unswept, cells)| cells.filter(move |g| !unswept || self.is_marked(*g)))
+    }
+
+    /// Starts the lazy sweep after a collection marked every live cell: regions are swept
+    /// when the allocator next needs cells of their class (or by `finish_sweep`), so the pause
+    /// ends with marking.
+    pub fn begin_sweep(&mut self, live_cells: usize) {
+        let state = self.state.get_mut();
+        state.free = [0; CLASSES.len()];
+        state.bump_region = [None; CLASSES.len()];
+        for index in 0..state.regions.len() {
+            let region = &mut state.regions[index];
+            if region.state != RegionState::Active || region.used == Use::Interior {
+                continue;
+            }
+            region.unswept = true;
+            #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+            let r = index as u32;
+            match region.used {
+                Use::Class(class) => state.unswept[class as usize].push(r),
+                Use::Large(_) => state.unswept_large.push(r),
+                Use::Interior => {}
+            }
+        }
+        state.live = live_cells;
+    }
+
+    /// Sweeps every region the lazy sweep has not reached (before the next collection marks).
+    /// Returns the cells freed.
+    pub fn finish_sweep(&mut self) -> usize {
+        let base = self.base;
+        let state = self.state.get_mut();
+        let mut freed = 0;
+        for class in 0..CLASSES.len() {
+            while let Some(r) = state.unswept[class].pop() {
+                freed += state.sweep_region(base, r as usize);
+            }
+        }
+        for r in std::mem::take(&mut state.unswept_large) {
+            freed += state.sweep_region(base, r as usize);
+        }
+        state.live = state.regions.iter().map(|r| r.live as usize).sum();
+        freed
+    }
+
     /// Every live object with its handle.
     pub fn objects(&self) -> impl Iterator<Item = (Gc, &Object)> + '_ {
         self.all_boundaries()
             .filter_map(|g| self.object(g).map(|o| (g, o)))
-    }
-
-    /// Sweeps: unmarked cells are dropped and freed, marked cells are unmarked and passed to
-    /// `survivor`, whose results are summed. Regions left empty go to their pool. Returns
-    /// (freed cells, survivor sum).
-    pub fn sweep(&mut self, mut survivor: impl FnMut(CellMut<'_>) -> usize) -> (usize, usize) {
-        let base = self.base;
-        let state = self.state.get_mut();
-        state.free = [0; CLASSES.len()];
-        let mut freed = 0;
-        let mut kept = 0;
-        for index in 0..state.regions.len() {
-            let region = state.regions[index];
-            if region.state != RegionState::Active || region.used == Use::Interior {
-                continue;
-            }
-            let mut live = 0_u32;
-            // The region's free cells, threaded as a chain to splice into the class list.
-            let (mut head, mut tail) = (0_u32, None::<Gc>);
-            for g in state.boundaries(index) {
-                let mut header = header_at(base, g);
-                // SAFETY: a boundary below the bump offset of a committed region (invariant 2);
-                // no reference into the space is alive (`&mut self`).
-                let h = unsafe { header.as_mut() };
-                if h.kind != KIND_FREE && h.flags & MARK != 0 {
-                    let old = h.flags & SURVIVED != 0;
-                    h.flags = (h.flags & !MARK) | SURVIVED;
-                    live += 1;
-                    // SAFETY: a live cell of this kind holds an initialized payload; the
-                    // reference ends before the next cell is visited.
-                    let payload = unsafe { header.cast::<u8>().add(HEADER) };
-                    kept += survivor(match h.kind {
-                        KIND_OBJECT => CellMut::Object(unsafe { payload.cast().as_mut() }, old),
-                        KIND_ENV => CellMut::Env(unsafe { payload.cast().as_mut() }),
-                        _ => CellMut::Other(region.cell_bytes as usize),
-                    });
-                    continue;
-                }
-                if h.kind != KIND_FREE {
-                    let kind = h.kind;
-                    h.kind = KIND_FREE;
-                    freed += 1;
-                    // SAFETY: the cell held an initialized payload of `kind`, now marked free
-                    // in its header, so it is dropped exactly once.
-                    unsafe { drop_payload(kind, header.cast::<u8>().add(HEADER)) };
-                }
-                // SAFETY: as above.
-                unsafe { header.as_mut().flags = head };
-                head = g.raw();
-                if tail.is_none() {
-                    tail = Some(g);
-                }
-            }
-            state.regions[index].live = live;
-            #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
-            let region_index = index as u32;
-            match region.used {
-                Use::Large(_) => {
-                    if live == 0 {
-                        state.regions[index].state = RegionState::Pooled;
-                        state.large_free.push(region_index);
-                    }
-                }
-                Use::Class(class) => {
-                    let class = class as usize;
-                    if live == 0 && state.bump_region[class] != Some(region_index) {
-                        state.regions[index].state = RegionState::Pooled;
-                        state.regions[index].bump = u32::try_from(FIRST_CELL).unwrap_or(8);
-                        state.pooled[class].push(region_index);
-                    } else if let Some(tail) = tail {
-                        // SAFETY: `tail` is a free boundary of this committed region.
-                        unsafe { header_at(base, tail).as_mut().flags = state.free[class] };
-                        state.free[class] = head;
-                    }
-                }
-                Use::Interior => {}
-            }
-        }
-        state.live = state.regions.iter().map(|r| r.live as usize).sum();
-        (freed, kept)
     }
 
     /// Decommits pooled (empty) memory beyond `retain` bytes, highest addresses first.
@@ -938,7 +1021,7 @@ unsafe fn drop_payload(kind: u32, payload: NonNull<u8>) {
 
 impl Drop for Space {
     fn drop(&mut self) {
-        for g in self.all_boundaries() {
+        for g in self.every_boundary() {
             let header = self.header(g);
             // SAFETY: live payloads are initialized and dropped exactly once here, before the
             // cage is released with the space.
@@ -957,7 +1040,7 @@ mod tests {
     //! Safe-wrapper tests, small enough for Miri (`cargo miri test -p bmux_js heap::space`,
     //! where the cage is the `Heap` backend).
 
-    use super::{CLASS_OF_GRANULES, CLASSES, CellMut, GRANULE, REGION_BYTES, Space, SpaceOptions};
+    use super::{CLASS_OF_GRANULES, CLASSES, GRANULE, REGION_BYTES, Space, SpaceOptions};
     use crate::heap::Env;
     use crate::object::{Object, ObjectKind};
 
@@ -1020,15 +1103,10 @@ mod tests {
         let lose: Vec<_> = (0..10).map(|_| space.alloc_env(env(2))).collect();
         assert!(space.mark(keep));
         assert!(!space.mark(keep), "already marked");
-        let mut survivors = 0;
-        let (freed, kept) = space.sweep(|cell| {
-            survivors += 1;
-            match cell {
-                CellMut::Env(e) => e.slots.len(),
-                CellMut::Object(..) | CellMut::Other(_) => 0,
-            }
-        });
-        assert_eq!((freed, kept, survivors), (10, 1, 1));
+        space.begin_sweep(1);
+        assert_eq!(space.live_cells(), 1);
+        let freed = space.finish_sweep();
+        assert_eq!(freed, 10);
         assert_eq!(space.live_cells(), 1);
         assert!(!space.is_marked(keep), "sweep unmarks");
         for g in &lose {
@@ -1047,7 +1125,8 @@ mod tests {
         let regions = space.state.borrow().regions.len();
         let committed = space.committed_bytes();
         assert!(committed > 2 * REGION_BYTES, "several regions");
-        let _ = space.sweep(|_| 0);
+        space.begin_sweep(0);
+        space.finish_sweep();
         assert_eq!(space.live_cells(), 0);
         assert_eq!(
             space.committed_bytes(),
@@ -1076,7 +1155,8 @@ mod tests {
         let bytes = 40 * 1024;
         let g = space.state.borrow_mut().alloc_cell(space.base, bytes);
         assert!(space.object(g).is_none(), "reserved cells read as free");
-        let _ = space.sweep(|_| 0);
+        space.begin_sweep(0);
+        space.finish_sweep();
         let h = space.state.borrow_mut().alloc_cell(space.base, bytes - 64);
         assert_eq!(g, h, "a freed span is reused by a cell that fits");
         let big = space
@@ -1084,7 +1164,8 @@ mod tests {
             .borrow_mut()
             .alloc_cell(space.base, 3 * REGION_BYTES);
         assert_ne!(big, g);
-        let _ = space.sweep(|_| 0);
+        space.begin_sweep(0);
+        space.finish_sweep();
         space.trim(0);
         assert_eq!(space.committed_bytes(), 0, "everything returned");
     }

@@ -16,8 +16,8 @@ pub use slots::SlotVec;
 
 use std::rc::Rc;
 
+use space::Space;
 pub use space::SpaceOptions;
-use space::{CellMut, Space};
 
 use crate::object::{
     Elements, GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
@@ -61,6 +61,14 @@ pub struct Heap {
     /// interpreter truncates the list to its activation's base at each safe point (where every
     /// live value is in a register), and a top-level host call clears it.
     pub(crate) pins: Vec<Gc>,
+    /// Estimated bytes of the cells marked so far in this collection.
+    live_bytes: usize,
+    /// Cells marked so far in this collection.
+    marked: usize,
+    /// Cells the last finished lazy sweep freed.
+    freed_before: usize,
+    /// The weak containers marked in this collection (processed after marking).
+    weak_seen: Vec<Gc>,
     /// Whether new objects and environments are pinned too (not while native code runs, which
     /// roots its objects in the runtime's scratch list).
     pub(crate) pin_objects: bool,
@@ -169,6 +177,10 @@ impl Heap {
             empty,
             chars: Vec::new(),
             pins: Vec::new(),
+            live_bytes: 0,
+            marked: 0,
+            freed_before: 0,
+            weak_seen: Vec::new(),
             pin_objects: false,
             worklist: Vec::new(),
             finalized: Vec::new(),
@@ -413,7 +425,14 @@ impl Heap {
     /// Marks a handle as reachable.
     pub fn mark(&mut self, g: Gc) {
         if self.space.mark(g) {
-            self.worklist.push(g);
+            match self.space.kind(g) {
+                // Leaves: account for them now instead of a trip through the worklist.
+                space::KIND_STR16 | space::KIND_BIGINT | space::KIND_SLOTS => {
+                    self.live_bytes += self.space.cell_bytes(g);
+                    self.marked += 1;
+                }
+                _ => self.worklist.push(g),
+            }
         }
     }
 
@@ -476,17 +495,18 @@ impl Heap {
     }
 
     #[allow(clippy::too_many_lines)] // One arm per object kind.
-    fn children(&self, g: Gc, refs: &mut Vec<Gc>) {
+    /// Pushes the cells `g` refers to; returns its estimated size (for collection pacing).
+    fn children(&self, g: Gc, refs: &mut Vec<Gc>) -> usize {
         if let Some(e) = self.space.env(g) {
             refs.extend(e.slots.iter().filter_map(crate::value::Val::as_cell));
             refs.extend(e.parent.iter().copied());
             refs.extend(e.with_object.iter().copied());
             refs.extend(e.extra_vars.iter().copied());
-            return;
+            return ENV_BASE + e.slots.len() * 16;
         }
         let Some(o) = self.space.object(g) else {
             self.rope_children(g, refs);
-            return;
+            return self.space.cell_bytes(g);
         };
         {
             refs.extend(o.proto.iter().copied());
@@ -649,6 +669,7 @@ impl Heap {
                 ObjectKind::DataView(v) => refs.push(v.buffer),
             }
         }
+        object_size(o)
     }
 
     /// Processes the mark worklist.
@@ -656,7 +677,19 @@ impl Heap {
         let mut refs = Vec::with_capacity(64);
         while let Some(g) = self.worklist.pop() {
             refs.clear();
-            self.children(g, &mut refs);
+            self.live_bytes += self.children(g, &mut refs);
+            if self.space.object(g).is_some_and(|o| {
+                matches!(
+                    o.kind,
+                    ObjectKind::WeakRef(_)
+                        | ObjectKind::FinalizationRegistry(_)
+                        | ObjectKind::WeakMap(_)
+                        | ObjectKind::WeakSet(_)
+                )
+            }) {
+                self.weak_seen.push(g);
+            }
+            self.marked += 1;
             for &r in &refs {
                 self.mark(r);
             }
@@ -665,20 +698,7 @@ impl Heap {
 
     /// Clears weak references to unmarked objects and collects finalization callbacks.
     fn clear_weak(&mut self) {
-        let weak: Vec<Gc> = self
-            .space
-            .objects()
-            .filter(|(g, o)| {
-                matches!(
-                    o.kind,
-                    ObjectKind::WeakRef(_)
-                        | ObjectKind::FinalizationRegistry(_)
-                        | ObjectKind::WeakMap(_)
-                        | ObjectKind::WeakSet(_)
-                ) && self.space.is_marked(*g)
-            })
-            .map(|(g, _)| g)
-            .collect();
+        let weak = std::mem::take(&mut self.weak_seen);
         for g in weak {
             let dead =
                 |heap: &Self, v: &Value| matches!(v, Value::Object(t) if !heap.is_marked(*t));
@@ -738,6 +758,25 @@ impl Heap {
         }
     }
 
+    /// Starts a collection, before any root is marked: finishes the previous lazy sweep (so
+    /// every mark bit is clear and every dead cell free) and returns empty regions beyond the
+    /// retention budget to the system.
+    pub fn prepare_collection(&mut self) {
+        self.freed_before = self.space.finish_sweep();
+        // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
+        // reuse; return the rest. Stress runs return everything, so a stale handle into a freed
+        // region faults in protected mode.
+        let retain = if self.gc_interval.is_some() {
+            0
+        } else {
+            (self.bytes / 4).max(RETAIN_MIN)
+        };
+        self.space.trim(retain);
+        self.live_bytes = 0;
+        self.marked = 0;
+        self.weak_seen.clear();
+    }
+
     /// Finishes a collection after all roots were marked: ephemerons, weak clearing and sweep.
     /// Returns the number of freed cells.
     pub fn finish_collection(&mut self) -> usize {
@@ -754,11 +793,8 @@ impl Heap {
         // Ephemeron fixpoint for WeakMap: a value is live if its map and key are live.
         loop {
             let mut newly = Vec::new();
-            for (g, o) in self.space.objects() {
-                if !self.space.is_marked(g) {
-                    continue;
-                }
-                if let ObjectKind::WeakMap(m) = &o.kind {
+            for &g in &self.weak_seen {
+                if let ObjectKind::WeakMap(m) = &self.obj(g).kind {
                     for (k, v) in m.entries.iter().flatten() {
                         if let (Value::Object(kg), Value::Object(vg)) = (k, v)
                             && self.is_marked(*kg)
@@ -778,27 +814,10 @@ impl Heap {
             self.trace();
         }
         self.clear_weak();
-        let (freed, live_bytes) = self.space.sweep(|cell| match cell {
-            CellMut::Object(o, old) => {
-                // Spare capacity is released from objects that survived before: a young
-                // survivor is often still growing, or about to die.
-                if old {
-                    o.trim();
-                }
-                object_size(o)
-            }
-            CellMut::Env(e) => ENV_BASE + e.slots.len() * 16,
-            CellMut::Other(bytes) => bytes,
-        });
-        // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
-        // reuse; return the rest. Stress runs return everything, so a stale handle into a freed
-        // region faults in protected mode.
-        let retain = if self.gc_interval.is_some() {
-            0
-        } else {
-            (live_bytes / 4).max(RETAIN_MIN)
-        };
-        self.space.trim(retain);
+        // The sweep is lazy (see `Space::begin_sweep`): the pause ends here.
+        let live_bytes = self.live_bytes;
+        self.space.begin_sweep(self.marked);
+        let freed = self.freed_before;
         self.bytes = live_bytes;
         self.allocated_since_gc = 0;
         self.gc_threshold = self

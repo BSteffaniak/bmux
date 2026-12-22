@@ -769,6 +769,7 @@ impl Runtime {
 
     pub(crate) fn gc(&mut self) {
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
+        self.heap.prepare_collection();
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
