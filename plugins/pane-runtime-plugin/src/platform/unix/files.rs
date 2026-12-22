@@ -1,5 +1,5 @@
 //! This process's files and executable, on Unix (through `switchy_fs`'s native backend).
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use switchy_fs::sync::{File, OpenOptions, Permissions};
 
 pub(crate) use super::native::{
@@ -45,6 +45,125 @@ pub(crate) fn open_mapped_executable() -> std::io::Result<File> {
             "no mapped executable image",
         ))
     }
+}
+
+/// Whether retained executable images of other builds are pruned: where `/proc` shows which
+/// a live process may still use (see [`retained_images_in_use`]).
+pub(crate) const PRUNES_RETAINED_IMAGES: bool = cfg!(target_os = "linux");
+
+/// Which of the retained executable `images` (each an image file and the digest naming it) a
+/// live process of this user may still use: it runs or maps the image, holds it open (a server
+/// pins its own), names it in its environment or arguments (a pane shell's
+/// `BMUX_SHELL_CALLBACK`), or runs an executable with the image's file name and digest (a
+/// server of that build that pinned nothing). Read from `/proc` on Linux; `None` elsewhere,
+/// which callers treat as every image in use.
+pub(crate) fn retained_images_in_use(images: &[(PathBuf, String)]) -> Option<Vec<bool>> {
+    use std::os::unix::ffi::OsStrExt as _;
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    // A directory's path names every file in it, including a mapped image the kernel shows
+    // as "(deleted)".
+    let needles: Vec<Vec<u8>> = images
+        .iter()
+        .map(|(image, _)| {
+            image
+                .parent()
+                .unwrap_or(image)
+                .as_os_str()
+                .as_bytes()
+                .to_vec()
+        })
+        .collect();
+    let mut used = vec![false; images.len()];
+    let mut hashed = std::collections::BTreeMap::<(u64, u64), Option<String>>::new();
+    // simulation-safe: native Unix backend only; the simulated target never prunes
+    let processes = std::fs::read_dir("/proc").ok()?;
+    for process in processes.flatten() {
+        if !process
+            .file_name()
+            .as_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let directory = process.path();
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        // simulation-safe: native Unix backend only
+        if let Ok(executable) = std::fs::read_link(directory.join("exe")) {
+            seen.push(executable.as_os_str().as_bytes().to_vec());
+            mark_executable(images, &directory, &executable, &mut hashed, &mut used);
+        }
+        // simulation-safe: native Unix backend only
+        if let Ok(descriptors) = std::fs::read_dir(directory.join("fd")) {
+            for descriptor in descriptors.flatten() {
+                // simulation-safe: native Unix backend only
+                if let Ok(target) = std::fs::read_link(descriptor.path()) {
+                    seen.push(target.as_os_str().as_bytes().to_vec());
+                }
+            }
+        }
+        for file in ["maps", "environ", "cmdline"] {
+            // simulation-safe: native Unix backend only
+            if let Ok(bytes) = std::fs::read(directory.join(file)) {
+                seen.push(bytes);
+            }
+        }
+        for (index, needle) in needles.iter().enumerate() {
+            if !used[index] && seen.iter().any(|bytes| contains(bytes, needle)) {
+                used[index] = true;
+            }
+        }
+        if used.iter().all(|used| *used) {
+            break;
+        }
+    }
+    Some(used)
+}
+
+/// Mark the images whose file name and digest are those of the executable `executable` that
+/// the process at `/proc` directory `process` runs. Each distinct executable file is hashed
+/// once (the digest cache remembers unchanged builds across processes).
+fn mark_executable(
+    images: &[(PathBuf, String)],
+    process: &Path,
+    executable: &Path,
+    hashed: &mut std::collections::BTreeMap<(u64, u64), Option<String>>,
+    used: &mut [bool],
+) {
+    use std::os::unix::fs::MetadataExt as _;
+    let named = |image: &PathBuf| image.file_name() == executable.file_name();
+    if !images
+        .iter()
+        .zip(used.iter())
+        .any(|((image, _), used)| !*used && named(image))
+    {
+        return;
+    }
+    // simulation-safe: native Unix backend only
+    let Ok(mut file) = std::fs::File::open(process.join("exe")) else {
+        return;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    let digest = hashed
+        .entry((metadata.dev(), metadata.ino()))
+        .or_insert_with(|| bmux_plugin::opened_executable_sha256(&mut file).ok());
+    let Some(digest) = digest.as_deref() else {
+        return;
+    };
+    for ((image, image_digest), used) in images.iter().zip(used.iter_mut()) {
+        if named(image) && image_digest == digest {
+            *used = true;
+        }
+    }
+}
+
+/// Whether `needle` occurs in `haystack`.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 /// Make `directory` private to this user.

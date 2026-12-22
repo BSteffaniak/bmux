@@ -2,7 +2,7 @@
 #[path = "atomic.rs"]
 pub(crate) mod atomic;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use switchy_fs::sync::{File, OpenOptions};
 
 pub(crate) use super::native::{
@@ -24,6 +24,15 @@ pub(crate) fn file_identity(path: &Path) -> Option<super::FileIdentity> {
         0,
         0,
     ]))
+}
+
+/// Retained executable images are not pruned on Windows (see [`retained_images_in_use`]).
+pub(crate) const PRUNES_RETAINED_IMAGES: bool = false;
+
+/// Whether a live process may still use each retained executable image: not told on Windows,
+/// so every image counts as in use (see the Unix version).
+pub(crate) const fn retained_images_in_use(_images: &[(PathBuf, String)]) -> Option<Vec<bool>> {
+    None
 }
 
 /// Windows executables are identified by a digest their launcher attests.

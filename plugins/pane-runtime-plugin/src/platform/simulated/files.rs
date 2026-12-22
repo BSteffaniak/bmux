@@ -12,6 +12,15 @@ pub(crate) const fn file_identity(_path: &Path) -> Option<super::FileIdentity> {
     None
 }
 
+/// Retained executable images are not pruned in simulation (see [`retained_images_in_use`]).
+pub(crate) const PRUNES_RETAINED_IMAGES: bool = false;
+
+/// Whether a live process may still use each retained executable image: a run's other
+/// processes are not visible here, so every image counts as in use and none is pruned.
+pub(crate) const fn retained_images_in_use(_images: &[(PathBuf, String)]) -> Option<Vec<bool>> {
+    None
+}
+
 /// Where the stand-in for this process's executable lives in the run's file system.
 const EXECUTABLE: &str = "/opt/bmux/bin/bmux";
 

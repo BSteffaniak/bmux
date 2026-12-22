@@ -37,6 +37,7 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
         )
         .map_err(bmux_error::Error::msg)?;
         image.identity = crate::platform::files::file_identity(&path);
+        image.pin = pin(&path);
         image.path.clone_from(&path);
         return Ok(path);
     }
@@ -67,11 +68,23 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
         .map_err(bmux_error::Error::msg)?,
     };
     // Images outlive this manager: nested shells and recovery can still need
-    // them. Pruning is deliberately not part of pane teardown.
+    // them. Pruning is deliberately not part of pane teardown; images of other
+    // builds go once, here, when nothing still uses them.
     let identity = crate::platform::files::file_identity(&path);
+    if crate::platform::files::PRUNES_RETAINED_IMAGES {
+        let (image, digest) = (path.clone(), hash.clone());
+        // Off the startup path: deciding reads every process's files.
+        if let Err(error) = switchy_thread::thread::Builder::new()
+            .name("bmux-callback-prune".into())
+            .spawn(move || prune_other_images(&image, &digest))
+        {
+            switchy_log::warn!(%error, "failed starting shell callback image pruning");
+        }
+    }
     images.insert(
         root,
         Image {
+            pin: pin(&path),
             path: path.clone(),
             hash,
             identity,
@@ -80,12 +93,67 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A retained callback image: where it is, its expected digest, and its file
-/// identity when its contents were last verified.
+/// Hold `image` open for this process's lifetime, so another server pruning
+/// images (see [`prune_other_images`]) sees it in use.
+fn pin(image: &Path) -> Option<switchy_fs::sync::File> {
+    switchy_fs::sync::File::open(image).ok()
+}
+
+/// Remove the callback images of other builds (other digests beside `image`'s,
+/// whose digest is `digest`) that no live process may still use: each is a
+/// whole copy of an executable, and every build a server ever ran leaves one.
+/// An image a process may still use stays, as does everything when the
+/// platform cannot tell (see `platform::files::retained_images_in_use`).
+fn prune_other_images(image: &Path, digest: &str) {
+    let (Some(owner), Some(file_name)) = (image.parent().and_then(Path::parent), image.file_name())
+    else {
+        return;
+    };
+    let Ok(entries) = crate::dir_order::read_dir_sorted(owner) else {
+        return;
+    };
+    let candidates: Vec<(PathBuf, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let is_image = name.len() == 64
+                && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && name != digest;
+            is_image.then(|| (entry.path().join(file_name), name))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let Some(in_use) = crate::platform::files::retained_images_in_use(&candidates) else {
+        return;
+    };
+    for ((candidate, _), used) in candidates.iter().zip(in_use) {
+        if used {
+            continue;
+        }
+        if let Some(directory) = candidate.parent()
+            && let Err(error) = switchy_fs::sync::remove_dir_all(directory)
+        {
+            switchy_log::warn!(
+                %error,
+                directory = %directory.display(),
+                "failed removing an unused shell callback image"
+            );
+        }
+    }
+}
+
+/// A retained callback image: where it is, its expected digest, its file
+/// identity when its contents were last verified, and this process's handle
+/// on it (see [`pin`]).
 struct Image {
     path: PathBuf,
     hash: String,
     identity: Option<crate::platform::FileIdentity>,
+    // Only held: dropping it (with this process) is what releases the pin.
+    #[allow(dead_code)]
+    pin: Option<switchy_fs::sync::File>,
 }
 
 #[cfg(all(test, unix))]
@@ -112,6 +180,38 @@ mod tests {
         std::fs::write(&first, vec![b'x'; length]).unwrap();
         assert_ne!(crate::platform::files::file_identity(&first), identity);
         assert!(super::prepare(&root).is_err());
+    }
+
+    /// Images of other builds go unless a live process still uses them; the
+    /// running build's image always stays.
+    #[test]
+    fn prune_removes_only_unused_images_of_other_builds() {
+        let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = temporary.path().canonicalize().unwrap().join("owner");
+        let image = |digest: char| {
+            let path = owner.join(digest.to_string().repeat(64)).join("bmux");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("build {digest}")).unwrap();
+            path
+        };
+        let current = image('a');
+        let stale = image('b');
+        let held = image('c');
+        let unrelated = owner.join("staging");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        // A live process (this one) holding an image open keeps it.
+        let _open = std::fs::File::open(&held).unwrap();
+
+        super::prune_other_images(&current, &"a".repeat(64));
+
+        assert!(current.exists());
+        assert!(held.exists());
+        assert!(unrelated.exists());
+        assert_eq!(
+            stale.exists(),
+            !crate::platform::files::PRUNES_RETAINED_IMAGES,
+            "an unused image of another build goes where the platform can tell"
+        );
     }
 
     #[test]
