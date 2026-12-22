@@ -24,6 +24,7 @@ use crate::list::{
 };
 use crate::source::{ControlContent, PaintSource, Pseudo, Resolved};
 use crate::style::{self as conv};
+use crate::table::KeyTable;
 
 /// Build the display list of a laid-out document.
 #[must_use]
@@ -470,14 +471,14 @@ struct Builder<'a> {
     /// The items of the fragment being built.
     out: Vec<DisplayItem>,
     /// The link each element belongs to (index into the list's links).
-    links: BTreeMap<NodeKey, Option<u32>>,
+    links: KeyTable<NodeKey, Option<u32>>,
     /// Group opacities by fragment index, as they are needed (`NaN`: not yet).
     opacity: Vec<f32>,
     /// What every text fragment of a text node styled by a key in a block shares, by
     /// (text node, style key, block): the lines of one text all paint alike.
-    runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
+    runs: KeyTable<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
     /// What every fragment of an element key shares ([`ElementShared`]).
-    elements: BTreeMap<NodeKey, Arc<ElementShared>>,
+    elements: KeyTable<NodeKey, ElementShared>,
 }
 
 /// What display list builds derived from the source, kept across builds while
@@ -485,11 +486,11 @@ struct Builder<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct Memo {
     epoch: Option<u64>,
-    runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
-    links: BTreeMap<NodeKey, Option<u32>>,
-    elements: BTreeMap<NodeKey, Arc<ElementShared>>,
+    runs: KeyTable<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
+    links: KeyTable<NodeKey, Option<u32>>,
+    elements: KeyTable<NodeKey, ElementShared>,
     /// Whether the items of a key's fragments add metadata (focus targets, anchors, links).
-    meta: BTreeMap<NodeKey, bool>,
+    meta: KeyTable<NodeKey, bool>,
     /// Set by every [`Self::clear`] to a value no memo had before (memos move between
     /// lists, [`DisplayList::inherit`]): what was noted at another generation is stale.
     /// Zero: never cleared (holds nothing).
@@ -517,10 +518,15 @@ impl Memo {
     }
 }
 
-/// What an element box's item takes from its element and style alone.
-#[derive(Debug)]
+/// What an element box's item takes from its element and style alone: its semantics
+/// ([`crate::source::Semantics`]), converted style and table role.
+#[derive(Debug, Clone)]
 struct ElementShared {
-    semantics: crate::source::Semantics,
+    anchor: Option<Arc<str>>,
+    focus: Option<(bmux_html_models::FocusRole, i32)>,
+    legend: Option<NodeKey>,
+    is_legend: bool,
+    focused: bool,
     computed: ComputedStyle,
     role: BoxRole,
 }
@@ -636,19 +642,23 @@ impl<'a> Builder<'a> {
         let local_content = local.deflate(&fragment.border).deflate(&fragment.padding);
         let real = pseudo.is_none();
         let visible = style.inherited.visibility == CssVisibility::Visible;
-        let shared = if let Some(shared) = self.elements.get(&key) {
-            Arc::clone(shared)
-        } else {
-            let shared = Arc::new(self.element_shared(index, element, style, heavy, real));
-            self.elements.insert(key, Arc::clone(&shared));
-            shared
+        if self.elements.get(&key).is_none() {
+            let shared = self.element_shared(index, element, style, heavy, real);
+            self.elements.insert(key, shared);
+        }
+        let Some(shared) = self.elements.get(&key) else {
+            return;
         };
-        let semantics = &shared.semantics;
-        let computed = shared.computed;
-        let role = shared.role;
-        let legend = semantics
-            .legend
-            .and_then(|legend| self.tree.fragments_of(legend).first().copied());
+        let ElementShared {
+            anchor,
+            focus,
+            legend,
+            is_legend,
+            focused,
+            computed,
+            role,
+        } = shared.clone();
+        let legend = legend.and_then(|legend| self.tree.fragments_of(legend).first().copied());
         let opacity = self.opacity(index);
         let clip = flat.clip;
         let layer = flat.layer;
@@ -671,8 +681,8 @@ impl<'a> Builder<'a> {
             radii: conv::radii(style, local.width),
             role,
             bar: bar.filter(|_| real),
-            anchor: semantics.anchor.as_deref().map(Arc::from),
-            focus: semantics.focus,
+            anchor,
+            focus,
             legend,
             opacity,
         }));
@@ -695,7 +705,7 @@ impl<'a> Builder<'a> {
                 opacity,
             }));
         }
-        if semantics.focused {
+        if focused {
             self.out.push(DisplayItem::Outline(OutlineItem {
                 fragment: index,
                 node,
@@ -711,7 +721,7 @@ impl<'a> Builder<'a> {
             }));
         }
         let font_size = style.inherited.font_size;
-        if semantics.is_legend {
+        if is_legend {
             // The legend interrupts the fieldset's top edge: blank cells under it, with its
             // text painted over them.
             self.out.push(DisplayItem::Control(ControlItem {
@@ -809,7 +819,11 @@ impl<'a> Builder<'a> {
             BoxRole::Block
         };
         ElementShared {
-            semantics,
+            anchor: semantics.anchor.as_deref().map(Arc::from),
+            focus: semantics.focus,
+            legend: semantics.legend,
+            is_legend: semantics.is_legend,
+            focused: semantics.focused,
             computed,
             role,
         }

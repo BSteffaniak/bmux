@@ -2277,6 +2277,10 @@ impl<'a> Projector<'a> {
         let mut logical = 0;
         // Printable ASCII: every byte is a cluster one cell wide.
         let printable = !item.rtl && slice.bytes().all(|b| (0x20..0x7f).contains(&b));
+        if printable {
+            self.ascii_text(item, row, start_col, (context, padding), ops);
+            return;
+        }
         let mut forward = bmux_cell_geometry::graphemes(if printable { "" } else { slice });
         let mut reversed = reversed.into_iter();
         let mut next = move || {
@@ -2340,6 +2344,47 @@ impl<'a> Projector<'a> {
         }
         if let Some(run) = pending.take() {
             emit(run, ops);
+        }
+    }
+
+    /// [`Self::text`] for printable ASCII (one cell per byte), starting at column `start_col`
+    /// in `context` (its content box; `padding` its padding box): runs are the stretches
+    /// between the clusters left out (left of the canvas, and spaces hanging past the
+    /// content box), copied whole.
+    fn ascii_text(
+        &self,
+        item: &TextItem,
+        row: u32,
+        start_col: i64,
+        (context, padding): (CellRect, Snapped),
+        ops: &mut Vec<Op>,
+    ) {
+        let link = if item.marker { None } else { item.link };
+        let ellipsis = item.ellipsis.then(|| (item.context, to_cells(padding)));
+        let right = i64::from(context.right());
+        let bytes = item.as_str().as_bytes();
+        #[allow(clippy::cast_possible_wrap)]
+        // Text lengths are far below i64::MAX.
+        let left_out = |at: usize| {
+            let col = start_col + at as i64;
+            col < 0 || (bytes[at] == b' ' && col >= right)
+        };
+        let mut start = 0;
+        while start < bytes.len() {
+            if left_out(start) {
+                start += 1;
+                continue;
+            }
+            let mut end = start + 1;
+            while end < bytes.len() && !left_out(end) {
+                end += 1;
+            }
+            #[allow(clippy::cast_possible_wrap)]
+            // As above.
+            let col = u32::try_from(start_col + start as i64).unwrap_or(u32::MAX);
+            let run = Pending::ascii(col, &item.as_str()[start..end], item.range.start + start);
+            self.text_run(item, run, row, (link, ellipsis), ops);
+            start = end;
         }
     }
 
@@ -2662,6 +2707,27 @@ impl Pending {
             clusters: Vec::with_capacity(capacity),
             source_start: u32::MAX,
             source_end: 0,
+        }
+    }
+
+    /// A run of printable ASCII `text` (one cluster per byte) at column `col`, from source
+    /// offset `source`.
+    fn ascii(col: u32, text: &str, source: usize) -> Self {
+        let index = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        let len = index(text.len());
+        Self {
+            col,
+            width: len,
+            text: text.to_owned(),
+            clusters: (0..len)
+                .map(|at| TextCluster {
+                    offset: at,
+                    width: 1,
+                    text: at..at + 1,
+                })
+                .collect(),
+            source_start: index(source),
+            source_end: index(source + text.len()),
         }
     }
 

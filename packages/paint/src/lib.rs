@@ -24,6 +24,7 @@ pub mod query;
 pub mod raster;
 mod source;
 pub mod style;
+mod table;
 
 pub use build::{
     build, build_deferred, has_stale, realize, realize_all, realize_metadata, update,
