@@ -24,7 +24,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -160,9 +160,14 @@ impl Writer<'_> {
         self.bool(l.self_binding);
         self.outer_ref(l.outer.fallback);
         self.bool(l.outer.derived);
+        self.len(l.outer.extra.len());
+        for e in &l.outer.extra {
+            self.text(e);
+        }
         self.len(l.outer.names.len());
         for (n, r) in &l.outer.names {
-            self.text(n);
+            self.u32(n.start);
+            self.u32(n.len);
             self.outer_ref(*r);
         }
     }
@@ -538,10 +543,19 @@ impl Loader<'_, '_> {
         let fallback = self.outer_ref()?;
         let derived = self.bool()?;
         let n = self.len()?;
+        let mut extra = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            extra.push(Rc::<str>::from(self.text()?.as_str()));
+        }
+        let n = self.len()?;
         let mut names = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            let name: Rc<str> = Rc::from(self.text()?.as_str());
-            names.push((name, self.outer_ref()?));
+            let start = self.r.u32()?;
+            let len = self.r.u32()?;
+            names.push((
+                crate::bytecode::SourceName { start, len },
+                self.outer_ref()?,
+            ));
         }
         Some(LazyCode {
             offset,
@@ -550,7 +564,8 @@ impl Loader<'_, '_> {
             binding_name,
             self_binding,
             outer: OuterNames {
-                names,
+                names: names.into_boxed_slice(),
+                extra: extra.into_boxed_slice(),
                 fallback,
                 derived,
             },

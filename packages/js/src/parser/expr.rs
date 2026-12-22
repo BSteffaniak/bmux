@@ -105,7 +105,8 @@ impl<'a> Parser<'a> {
         if !self.is(Punct::Comma) {
             return Ok(first);
         }
-        let mut items = vec![first];
+        let mut items = self.take_vec();
+        items.push(first);
         while self.eat(Punct::Comma)? {
             items.push(self.parse_assignment()?);
         }

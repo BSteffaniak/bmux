@@ -5,7 +5,7 @@
 //! nested function references `x` (and does not declare it as its own parameter-free special),
 //! every binding named `x` in the enclosing function is captured.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::ast::{
@@ -28,29 +28,22 @@ pub struct Analysis<'s> {
     src: &'s str,
     /// The parse's arena, for names that are not in the source (`#private`).
     arena: &'s crate::arena::Arena,
-    all_refs: BTreeMap<usize, Rc<Refs>>,
+    all_refs: std::collections::HashMap<usize, Refs, crate::atoms::UnitsHashBuilder>,
+    /// Scratch for building [`Refs`].
+    ref_buf: Vec<SourceName>,
     /// Name sets kept for reuse (they keep their capacity).
     spare_sets: Vec<NameSet<'s>>,
 }
 
-/// Hidden names [`Refs`] can hold without pointing into the source.
-const STATIC_NAMES: [&str; 5] = [THIS, NEW_TARGET, HOME, CALLEE, "arguments"];
-
-/// A name in [`Refs`]: a range of the source, an index into [`STATIC_NAMES`] (when `start` is
-/// `u32::MAX`), or an index into the owned extras (when `start` is `u32::MAX - 1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RefName {
-    start: u32,
-    len: u32,
-}
+use crate::bytecode::{STATIC_NAMES, SourceName};
 
 /// Names referenced in a function and its nested functions, as seen from outside. It outlives
-/// the parse, so names are kept as ranges of the source (which compiled code keeps) instead of
-/// copies.
-#[derive(Debug, Default)]
+/// the parse, so names are kept as [`SourceName`]s instead of copies.
+#[derive(Debug, Default, Clone)]
 pub struct Refs {
-    names: Box<[RefName]>,
-    extra: Vec<crate::ast::OwnedName>,
+    /// One shared allocation (none when empty), so cloning is cheap.
+    names: Option<Rc<[SourceName]>>,
+    extra: Option<Rc<[crate::ast::OwnedName]>>,
     eval: bool,
 }
 
@@ -58,11 +51,23 @@ impl Refs {
     /// The names (in source order of their ranges, so not sorted), read from `src`, the text
     /// the function was parsed from.
     pub fn names<'r>(&'r self, src: &'r str) -> impl Iterator<Item = &'r str> + 'r {
-        self.names.iter().map(move |n| match n.start {
-            u32::MAX => STATIC_NAMES[n.len as usize],
-            s if s == u32::MAX - 1 => &*self.extra[n.len as usize],
-            s => src.get(s as usize..(s + n.len) as usize).unwrap_or(""),
-        })
+        self.entries(src).map(|(_, n)| n)
+    }
+
+    /// The names with their stored form.
+    pub fn entries<'r>(&'r self, src: &'r str) -> impl Iterator<Item = (SourceName, &'r str)> + 'r {
+        let extra = self.extra();
+        self.names
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(move |n| (*n, n.text(src, extra)))
+    }
+
+    /// The owned names the entries' extras index.
+    #[must_use]
+    pub fn extra(&self) -> &[crate::ast::OwnedName] {
+        self.extra.as_deref().unwrap_or_default()
     }
 
     /// Whether the function (or a nested one) has a direct `eval` or a `with` statement.
@@ -96,11 +101,12 @@ struct Collector<'a, 's> {
 impl<'s> Analysis<'s> {
     /// An analysis of a tree parsed from `src` into `arena`.
     #[must_use]
-    pub const fn new(src: &'s str, arena: &'s crate::arena::Arena) -> Self {
+    pub fn new(src: &'s str, arena: &'s crate::arena::Arena) -> Self {
         Self {
             src,
             arena,
-            all_refs: BTreeMap::new(),
+            all_refs: std::collections::HashMap::default(),
+            ref_buf: Vec::new(),
             spare_sets: Vec::new(),
         }
     }
@@ -130,13 +136,13 @@ impl<'s> Analysis<'s> {
     }
 
     /// Everything `f` and its nested functions reference, as visible to an enclosing function.
-    pub fn refs(&mut self, f: &'s Function<'s>) -> Rc<Refs> {
+    pub fn refs(&mut self, f: &'s Function<'s>) -> Refs {
         if let Some(r) = self.all_refs.get(&Self::key(f)) {
             return r.clone();
         }
         let r = f
             .lazy
-            .map_or_else(|| Rc::new(self.compute_refs(f)), |lazy| lazy.refs.clone());
+            .map_or_else(|| self.compute_refs(f), |lazy| lazy.refs.clone());
         self.all_refs.insert(Self::key(f), r.clone());
         r
     }
@@ -157,35 +163,28 @@ impl<'s> Analysis<'s> {
         c.stmts(f.body);
         let mut names = c.names;
         let eval = c.eval;
-        if eval {
-            names.extend(param_refs.drain());
-        } else {
+        if !eval {
             // Names the function declares itself never refer outward. Parameter expressions see
             // the parameters but not the body's declarations.
-            let mut params = Vec::new();
             for p in f.params {
-                p.pattern.bound_names(&mut params);
+                p.pattern.each_bound_name(&mut |n, _| {
+                    names.remove(n.0);
+                    param_refs.remove(n.0);
+                });
             }
-            for (n, _) in &params {
+            super::stmt::each_var_declared(f.body, true, &mut |n| {
                 names.remove(n.0);
-            }
-            for n in super::stmt::var_declared_names(f.body, true) {
-                names.remove(n.0);
-            }
-            for d in super::stmt::top_function_decls(f.body) {
+            });
+            super::stmt::each_top_function(f.body, &mut |d| {
                 if let Some(n) = d.name {
                     names.remove(n.0);
                 }
-            }
-            for (n, _) in super::stmt::lexical_bindings(f.body) {
+            });
+            super::stmt::each_lexical(f.body, &mut |n, _| {
                 names.remove(n.0);
-            }
-            for n in param_refs.drain() {
-                if !params.iter().any(|(p, _)| p.0 == n) {
-                    names.insert(n);
-                }
-            }
+            });
         }
+        names.extend(param_refs.drain());
         if f.kind != FunctionKind::Arrow {
             // A non-arrow function's own specials do not refer outward.
             for s in STATIC_NAMES {
@@ -203,39 +202,40 @@ impl<'s> Analysis<'s> {
     }
 
     /// The names as [`Refs`]: ranges of the source where they are slices of it.
-    fn persist(&self, names: &NameSet<'s>, eval: bool) -> Refs {
+    fn persist(&mut self, names: &NameSet<'s>, eval: bool) -> Refs {
         let base = self.src.as_ptr() as usize;
         let end = base + self.src.len();
         let mut extra = Vec::new();
-        let mut out: Vec<RefName> = names
-            .iter()
-            .map(|&n| {
-                let p = n.as_ptr() as usize;
-                if p >= base && p + n.len() <= end {
-                    RefName {
-                        start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
-                        len: u32::try_from(n.len()).unwrap_or(0),
-                    }
-                } else if let Some(i) = STATIC_NAMES.iter().position(|s| *s == n) {
-                    RefName {
-                        start: u32::MAX,
-                        len: u32::try_from(i).unwrap_or(0),
-                    }
-                } else {
-                    extra.push(crate::ast::OwnedName::from(n));
-                    RefName {
-                        start: u32::MAX - 1,
-                        len: u32::try_from(extra.len() - 1).unwrap_or(0),
-                    }
+        let mut out = std::mem::take(&mut self.ref_buf);
+        out.clear();
+        out.extend(names.iter().map(|&n| {
+            let p = n.as_ptr() as usize;
+            if p >= base && p + n.len() <= end {
+                SourceName {
+                    start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
+                    len: u32::try_from(n.len()).unwrap_or(0),
                 }
-            })
-            .collect();
+            } else if let Some(i) = STATIC_NAMES.iter().position(|s| *s == n) {
+                SourceName {
+                    start: u32::MAX,
+                    len: u32::try_from(i).unwrap_or(0),
+                }
+            } else {
+                extra.push(crate::ast::OwnedName::from(n));
+                SourceName {
+                    start: u32::MAX - 1,
+                    len: u32::try_from(extra.len() - 1).unwrap_or(0),
+                }
+            }
+        }));
         out.sort_unstable_by_key(|n| (n.start, n.len));
-        Refs {
-            names: out.into_boxed_slice(),
-            extra,
+        let refs = Refs {
+            names: (!out.is_empty()).then(|| Rc::from(&out[..])),
+            extra: (!extra.is_empty()).then(|| Rc::from(extra)),
             eval,
-        }
+        };
+        self.ref_buf = out;
+        refs
     }
 
     /// The captures for compiling `f`'s body: names referenced by its nested functions.

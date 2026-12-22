@@ -367,7 +367,7 @@ pub struct Function<'a> {
     pub span: Span,
     /// Set when the body was parsed (and checked for early errors) but dropped: `params` and
     /// `body` are empty and the function is parsed again and compiled on its first call.
-    pub lazy: Option<&'a LazyFunction>,
+    pub lazy: Option<crate::arena::Kept<'a, LazyFunction>>,
 }
 
 /// What a lazily compiled function keeps from its first parse. It outlives the parse (the
@@ -399,7 +399,7 @@ pub struct LazyFunction {
     /// The `length` (parameters before the first default or rest).
     pub length: u32,
     /// Names the function and its nested functions reference, as seen from outside.
-    pub refs: std::rc::Rc<crate::compiler::analysis::Refs>,
+    pub refs: crate::compiler::analysis::Refs,
     /// Its nested lazy functions, so parsing it again can skip them.
     pub inner: Vec<crate::parser::LazyChild>,
 }

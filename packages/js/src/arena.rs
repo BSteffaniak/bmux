@@ -48,6 +48,51 @@ impl Drop for Chunk {
     }
 }
 
+/// A reference-counted value the arena keeps alive (see [`Arena::keep`]): it reads like a
+/// reference and can hand out another `Rc` to the value.
+pub struct Kept<'a, T> {
+    /// The `Rc`'s pointer (with the provenance of its whole allocation, counts included).
+    ptr: NonNull<T>,
+    life: std::marker::PhantomData<&'a T>,
+}
+
+impl<T> Clone for Kept<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Kept<'_, T> {}
+
+impl<T> std::ops::Deref for Kept<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: the arena holds an `Rc` to the value for `'a` (until a reset, which needs
+        // `&mut Arena` and so ends every `'a` borrow).
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Kept<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl<T> Kept<'_, T> {
+    /// Another `Rc` to the value.
+    #[must_use]
+    pub fn to_rc(self) -> std::rc::Rc<T> {
+        // SAFETY: `ptr` came from `Rc::as_ptr` of an `Rc<T>` the arena holds for `'a`, so the
+        // count is at least one and the pointer may reach the counts.
+        unsafe {
+            std::rc::Rc::increment_strong_count(self.ptr.as_ptr());
+            std::rc::Rc::from_raw(self.ptr.as_ptr())
+        }
+    }
+}
+
 /// A position in the arena to roll back to (see [`Arena::release`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
@@ -150,12 +195,18 @@ impl Arena {
     }
 
     /// Keeps `value` alive until the next reset and lends it for the arena's lifetime.
-    pub fn keep<T: 'static>(&self, value: std::rc::Rc<T>) -> &T {
-        let p: *const T = std::rc::Rc::as_ptr(&value);
+    ///
+    /// # Panics
+    ///
+    /// Never in practice (an `Rc`'s pointer is not null).
+    pub fn keep<T: 'static>(&self, value: std::rc::Rc<T>) -> Kept<'_, T> {
+        let ptr =
+            NonNull::new(std::rc::Rc::as_ptr(&value).cast_mut()).expect("an Rc is never null");
         self.kept.borrow_mut().push(value);
-        // SAFETY: the `Rc` is held in `kept` until `reset` (which takes `&mut self`, so no
-        // borrow from here survives it) or drop, and its contents never move.
-        unsafe { &*p }
+        Kept {
+            ptr,
+            life: std::marker::PhantomData,
+        }
     }
 
     /// `text` as UTF-16 in the arena.

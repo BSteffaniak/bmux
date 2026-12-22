@@ -299,6 +299,8 @@ pub struct Compiler<'a, 's> {
     spare_scopes: Vec<Scope<'s>>,
     /// Finished functions' growable buffers kept for reuse.
     spare_buffers: Vec<FnBuffers<'s>>,
+    /// Binding lists kept for reuse.
+    spare_binds: Vec<Vec<(Name<'s>, BindKind)>>,
 }
 
 /// A function context's growable buffers, reused from one function to the next: compiled code
@@ -368,6 +370,7 @@ impl<'a, 's> Compiler<'a, 's> {
             text_strs: std::cell::RefCell::default(),
             spare_scopes: Vec::new(),
             spare_buffers: Vec::new(),
+            spare_binds: Vec::new(),
         }
     }
 
@@ -806,7 +809,7 @@ impl<'a, 's> Compiler<'a, 's> {
                 return Resolved::Dynamic(0);
             }
         }
-        match self.outer.as_ref().map(|o| o.get(name)) {
+        match self.outer.as_ref().map(|o| o.get(&self.source, name)) {
             None | Some(OuterRef::Global) => Resolved::Global(0),
             Some(OuterRef::Dynamic) => Resolved::Dynamic(0),
             Some(OuterRef::Import(idx)) => Resolved::Import(idx),
@@ -840,24 +843,33 @@ impl<'a, 's> Compiler<'a, 's> {
     fn lazy_stub(
         &self,
         func: &'s Function<'s>,
-        lazy: &crate::ast::LazyFunction,
+        lazy: crate::arena::Kept<'s, crate::ast::LazyFunction>,
         name: Option<ConstStr>,
         self_binding: bool,
     ) -> Rc<FunctionCode> {
+        let lazy_rc = lazy.to_rc();
         // A name no binding can have shows how unbound names resolve.
         let fallback = self.outer_ref(" ");
-        let mut names: Vec<(Rc<str>, OuterRef)> = lazy
+        let mut names: Vec<(crate::bytecode::SourceName, OuterRef, &str)> = lazy
             .refs
-            .names(&self.source)
-            .filter_map(|n| {
+            .entries(&self.source)
+            .filter_map(|(sn, n)| {
                 let r = self.outer_ref(n);
-                (r != fallback).then(|| (Rc::from(n), r))
+                (r != fallback).then_some((sn, r, n))
             })
             .collect();
-        // Sorted for `OuterNames::get`.
-        names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        // Sorted by text for `OuterNames::get`.
+        names.sort_unstable_by(|a, b| a.2.cmp(b.2));
+        let extra: Box<[Rc<str>]> = if names.iter().any(|n| n.0.start == u32::MAX - 1) {
+            lazy.refs.extra().into()
+        } else {
+            Box::default()
+        };
+        let names: Box<[(crate::bytecode::SourceName, OuterRef)]> =
+            names.into_iter().map(|(sn, r, _)| (sn, r)).collect();
         let outer = OuterNames {
             names,
+            extra,
             fallback,
             derived: self.this_may_be_uninit(),
         };
@@ -899,7 +911,7 @@ impl<'a, 's> Compiler<'a, 's> {
                 binding_name: lazy.name.clone(),
                 self_binding,
                 outer,
-                inner: std::cell::RefCell::new(lazy.inner.clone()),
+                inner: std::cell::RefCell::new(Some(lazy_rc)),
                 compiled: std::cell::OnceCell::new(),
             })),
             slack: crate::bytecode::Slack::default(),
@@ -1379,7 +1391,7 @@ impl<'s> Compiler<'_, 's> {
         if let Some(lazy) = &func.lazy
             && class.is_none()
         {
-            return Ok(self.lazy_stub(func, lazy, name, self_name.is_some()));
+            return Ok(self.lazy_stub(func, *lazy, name, self_name.is_some()));
         }
         let mut captures = self.analysis.captures_of_body(func.params, func.body);
         if func.has_direct_eval {

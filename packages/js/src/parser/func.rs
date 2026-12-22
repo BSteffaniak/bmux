@@ -342,10 +342,22 @@ impl<'a> Parser<'a> {
         allow_duplicates: bool,
         recheck_names: bool,
     ) -> Result<(), SyntaxError> {
-        let mut names = Vec::new();
+        let mut names = std::mem::take(&mut self.name_scratch);
+        names.clear();
         for p in params {
             p.pattern.bound_names(&mut names);
         }
+        let r = self.check_param_names(&names, allow_duplicates, recheck_names);
+        self.name_scratch = names;
+        r
+    }
+
+    fn check_param_names(
+        &mut self,
+        names: &[(Name<'a>, Span)],
+        allow_duplicates: bool,
+        recheck_names: bool,
+    ) -> Result<(), SyntaxError> {
         for (i, (n, s)) in names.iter().enumerate() {
             if recheck_names {
                 self.check_identifier(n, s.start, true)?;

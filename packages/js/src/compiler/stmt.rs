@@ -11,19 +11,36 @@ use crate::bytecode::{Const, Handler, Instr, Reg};
 /// block-level function names are included.
 pub fn var_declared_names<'s>(body: &'s [Stmt<'s>], annex_b: bool) -> Vec<Name<'s>> {
     let mut out = Vec::new();
-    for s in body {
-        collect_vars(s, &mut out, annex_b, true);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    out.retain(|n| seen.insert(*n));
+    each_var_declared(body, annex_b, &mut |n| out.push(n));
+    dedup_names(&mut out);
     out
 }
 
-fn push_pattern<'s>(p: &'s Pattern<'s>, out: &mut Vec<Name<'s>>) {
-    p.each_bound_name(&mut |n, _| out.push(n));
+/// Calls `f` with each `VarDeclaredNames` entry of `body` (repeats included).
+pub fn each_var_declared<'s>(body: &'s [Stmt<'s>], annex_b: bool, f: &mut dyn FnMut(Name<'s>)) {
+    for s in body {
+        collect_vars(s, f, annex_b, true);
+    }
 }
 
-fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top: bool) {
+/// Drops repeated names, keeping each first occurrence in order.
+fn dedup_names(out: &mut Vec<Name<'_>>) {
+    if out.len() <= 32 {
+        let mut i = 0;
+        while i < out.len() {
+            if out[..i].contains(&out[i]) {
+                out.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    } else {
+        let mut seen = std::collections::BTreeSet::new();
+        out.retain(|n| seen.insert(*n));
+    }
+}
+
+fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut dyn FnMut(Name<'s>), annex_b: bool, top: bool) {
     match s {
         Stmt::Var {
             kind: VarKind::Var,
@@ -31,7 +48,7 @@ fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top
             ..
         } => {
             for d in *decls {
-                push_pattern(&d.target, out);
+                d.target.each_bound_name(&mut |n, _| out(n));
             }
         }
         Stmt::If { cons, alt, .. } => {
@@ -48,14 +65,14 @@ fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top
         Stmt::For { init, body, .. } => {
             if let Some(ForInit::Var(VarKind::Var, decls)) = init {
                 for d in *decls {
-                    push_pattern(&d.target, out);
+                    d.target.each_bound_name(&mut |n, _| out(n));
                 }
             }
             collect_vars(body, out, annex_b, false);
         }
         Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
             if let ForHead::Var(VarKind::Var, p, _) = left {
-                push_pattern(p, out);
+                p.each_bound_name(&mut |n, _| out(n));
             }
             collect_vars(body, out, annex_b, false);
         }
@@ -92,7 +109,7 @@ fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top
         }
         Stmt::Function(f) if !top && annex_b && !f.strict && !f.is_async && !f.is_generator => {
             if let Some(n) = &f.name {
-                out.push(*n);
+                out(*n);
             }
         }
         Stmt::Export(ExportDecl::Decl(s)) => collect_vars(s, out, annex_b, top),
@@ -103,6 +120,23 @@ fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top
 /// Top-level function declarations (hoisted, var-scoped).
 pub fn top_function_decls<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
     let mut out: Vec<&'s Function<'s>> = Vec::new();
+    each_top_function(body, &mut |f| out.push(f));
+    // A later declaration with the same name replaces an earlier one: keep each name's last
+    // declaration, in the order of those last declarations.
+    let mut seen: std::collections::HashSet<&str, crate::atoms::UnitsHashBuilder> =
+        std::collections::HashSet::default();
+    let mut kept: Vec<&'s Function<'s>> = Vec::with_capacity(out.len());
+    for f in out.into_iter().rev() {
+        if f.name.as_deref().is_none_or(|n| seen.insert(n)) {
+            kept.push(f);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
+/// Calls `f` with each top-level function declaration of `body` (repeats included).
+pub fn each_top_function<'s>(body: &'s [Stmt<'s>], out: &mut dyn FnMut(&'s Function<'s>)) {
     for s in body {
         let f = match s {
             Stmt::Function(f)
@@ -123,21 +157,9 @@ pub fn top_function_decls<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
             _ => None,
         };
         if let Some(f) = f {
-            out.push(f);
+            out(f);
         }
     }
-    // A later declaration with the same name replaces an earlier one: keep each name's last
-    // declaration, in the order of those last declarations.
-    let mut seen: std::collections::HashSet<&str, crate::atoms::UnitsHashBuilder> =
-        std::collections::HashSet::default();
-    let mut kept: Vec<&'s Function<'s>> = Vec::with_capacity(out.len());
-    for f in out.into_iter().rev() {
-        if f.name.as_deref().is_none_or(|n| seen.insert(n)) {
-            kept.push(f);
-        }
-    }
-    kept.reverse();
-    kept
 }
 
 /// Lexically declared names directly in a statement list: (name, `is_const`).
@@ -151,13 +173,18 @@ pub fn lexically_declared_names<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, bool
 /// Lexical bindings (let / const / class) directly in a statement list.
 pub fn lexical_bindings<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, BindKind)> {
     let mut out = Vec::new();
-    for s in body {
-        lexical_of(s, &mut out);
-    }
+    each_lexical(body, &mut |n, k| out.push((n, k)));
     out
 }
 
-fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut Vec<(Name<'s>, BindKind)>) {
+/// Calls `f` with each lexical binding directly in `body`.
+pub fn each_lexical<'s>(body: &'s [Stmt<'s>], f: &mut dyn FnMut(Name<'s>, BindKind)) {
+    for s in body {
+        lexical_of(s, f);
+    }
+}
+
+fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut dyn FnMut(Name<'s>, BindKind)) {
     match s {
         Stmt::Var { kind, decls, .. } if *kind != VarKind::Var => {
             let k = if *kind == VarKind::Const {
@@ -166,12 +193,12 @@ fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut Vec<(Name<'s>, BindKind)>) {
                 BindKind::Let
             };
             for d in *decls {
-                d.target.each_bound_name(&mut |n, _| out.push((n, k)));
+                d.target.each_bound_name(&mut |n, _| out(n, k));
             }
         }
         Stmt::Class(c) => {
             if let Some(n) = &c.name {
-                out.push((*n, BindKind::Class));
+                out(*n, BindKind::Class);
             }
         }
         Stmt::Export(ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s)) => lexical_of(s, out),
@@ -180,35 +207,36 @@ fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut Vec<(Name<'s>, BindKind)>) {
 }
 
 /// Block-level function declarations (lexical in blocks).
-fn block_functions<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
-    let mut out = Vec::new();
-    for s in body {
+fn block_functions<'s>(body: &'s [Stmt<'s>]) -> impl Iterator<Item = &'s Function<'s>> {
+    body.iter().filter_map(|s| {
         let mut s = s;
         while let Stmt::Labeled { body, .. } = s {
             s = body;
         }
-        if let Stmt::Function(f) = s {
-            out.push(&**f);
+        match s {
+            Stmt::Function(f) => Some(&**f),
+            _ => None,
         }
-    }
-    out
+    })
 }
 
 impl<'s> Compiler<'_, 's> {
     /// Opens a block scope with its lexical declarations and hoisted functions.
     fn open_block(&mut self, body: &'s [Stmt<'s>], switch: bool) -> CResult<()> {
-        let mut names = lexical_bindings(body);
-        let fns = block_functions(body);
-        for f in &fns {
+        let mut names = self.spare_binds.pop().unwrap_or_default();
+        names.clear();
+        each_lexical(body, &mut |n, k| names.push((n, k)));
+        for f in block_functions(body) {
             if let Some(n) = &f.name {
                 names.push((*n, BindKind::Let));
             }
         }
         self.open_scope(ScopeKind::Block, &names, false);
+        self.spare_binds.push(names);
         if switch && let Some(s) = self.f().scopes.last_mut() {
             s.no_tdz_elision = true;
         }
-        for f in fns {
+        for f in block_functions(body) {
             let r = self.reg();
             let code = self.compile_function(f, None)?;
             let idx = self.konst(Const::Function(code));

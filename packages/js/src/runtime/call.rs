@@ -420,7 +420,10 @@ impl Runtime {
             ctx: lazy.ctx,
             outer_static_block: lazy.outer_static_block,
         };
-        let skip = std::mem::take(&mut *lazy.inner.borrow_mut());
+        let first = lazy.inner.borrow_mut().take();
+        let skip = first.map_or_else(Vec::new, |l| {
+            Rc::try_unwrap(l).map_or_else(|l| l.inner.clone(), |l| l.inner)
+        });
         let arena = self.take_arena();
         let compiled =
             crate::parser::reparse_function(&source, &arena, &header, skip).and_then(|f| {

@@ -1559,13 +1559,9 @@ pub mod stats {
         PLACEHOLDERS.fetch_add(1, Ordering::Relaxed);
         let lazy = f.lazy.as_ref().map_or(0, |l| {
             std::mem::size_of::<super::LazyCode>()
-                + l.outer.names.capacity()
-                    * std::mem::size_of::<(std::rc::Rc<str>, super::OuterRef)>()
-                + l.outer
-                    .names
-                    .iter()
-                    .map(|(n, _)| n.len() + 16)
-                    .sum::<usize>()
+                + l.outer.names.len() * std::mem::size_of::<(super::SourceName, super::OuterRef)>()
+                + l.outer.extra.len() * std::mem::size_of::<std::rc::Rc<str>>()
+                + l.outer.extra.iter().map(|n| n.len() + 16).sum::<usize>()
         });
         PLACEHOLDER_BYTES.fetch_add((f.meta_bytes() + lazy) as u64, Ordering::Relaxed);
     }
@@ -1782,17 +1778,56 @@ pub struct LazyCode {
     pub self_binding: bool,
     /// How the names it references from outside resolve.
     pub outer: OuterNames,
-    /// Its nested lazy functions from the first parse (dropped once compiled).
-    pub inner: std::cell::RefCell<Vec<crate::parser::LazyChild>>,
+    /// What the first parse kept of the function, for its nested lazy functions (taken when
+    /// it is compiled; absent for code loaded from the code cache).
+    pub inner: std::cell::RefCell<Option<Rc<crate::ast::LazyFunction>>>,
     /// The compiled code, once compiled.
     pub compiled: std::cell::OnceCell<Rc<FunctionCode>>,
+}
+
+/// Hidden names a [`SourceName`] can stand for without pointing into the source.
+pub const STATIC_NAMES: [&str; 5] = [
+    crate::compiler::analysis::THIS,
+    crate::compiler::analysis::NEW_TARGET,
+    crate::compiler::analysis::HOME,
+    crate::compiler::analysis::CALLEE,
+    "arguments",
+];
+
+/// A name kept beyond its parse without a copy.
+///
+/// It is a range of the source text (which compiled code keeps), an index into
+/// [`STATIC_NAMES`] (`start` is `u32::MAX`), or an index into a list of owned extras (`start` is
+/// `u32::MAX - 1`, for names the source does not spell as-is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourceName {
+    /// Byte offset, or a marker (see the type).
+    pub start: u32,
+    /// Byte length, or an index (see the type).
+    pub len: u32,
+}
+
+impl SourceName {
+    /// The text, read from `src` (the source the name was parsed from) or `extra`.
+    #[must_use]
+    pub fn text<'r>(self, src: &'r str, extra: &'r [Rc<str>]) -> &'r str {
+        match self.start {
+            u32::MAX => STATIC_NAMES.get(self.len as usize).copied().unwrap_or(""),
+            s if s == u32::MAX - 1 => extra.get(self.len as usize).map_or("", |e| &**e),
+            s => src
+                .get(s as usize..s as usize + self.len as usize)
+                .unwrap_or(""),
+        }
+    }
 }
 
 /// The resolution of names seen from inside a function compiled later.
 #[derive(Debug, Clone, Default)]
 pub struct OuterNames {
-    /// Names that resolve to something other than `fallback`, sorted.
-    pub names: Vec<(Rc<str>, OuterRef)>,
+    /// Names that resolve to something other than `fallback`, sorted by their text.
+    pub names: Box<[(SourceName, OuterRef)]>,
+    /// Names in `names` the source does not spell as-is.
+    pub extra: Box<[Rc<str>]>,
     /// How any other name resolves.
     pub fallback: OuterRef,
     /// An enclosing function is a derived constructor (`this` may be uninitialized).
@@ -1800,11 +1835,11 @@ pub struct OuterNames {
 }
 
 impl OuterNames {
-    /// The resolution of `name`.
+    /// The resolution of `name`; `src` is the function's source.
     #[must_use]
-    pub fn get(&self, name: &str) -> OuterRef {
+    pub fn get(&self, src: &str, name: &str) -> OuterRef {
         self.names
-            .binary_search_by(|(a, _)| (**a).cmp(name))
+            .binary_search_by(|(a, _)| a.text(src, &self.extra).cmp(name))
             .map_or(self.fallback, |i| self.names[i].1)
     }
 }
