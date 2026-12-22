@@ -126,6 +126,11 @@ pub fn rule_day(year: i64, month: u8, day: DaySpec) -> i64 {
 
 impl ZoneData {
     /// Offset types: (total offset in seconds, daylight saving, abbreviation index).
+    // Without the tz database there is no zone data to read.
+    #[cfg_attr(
+        not(feature = "intl-tzdb"),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
     fn types(&self) -> &'static [(i32, bool, u16)] {
         #[cfg(feature = "intl-tzdb")]
         {
@@ -139,6 +144,10 @@ impl ZoneData {
     }
 
     /// Transition instants in seconds since the epoch, ascending, and the type after each.
+    #[cfg_attr(
+        not(feature = "intl-tzdb"),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
     fn transitions(&self) -> (&'static [i64], &'static [u16]) {
         #[cfg(feature = "intl-tzdb")]
         {
@@ -156,6 +165,7 @@ impl ZoneData {
 }
 
 /// Abbreviation `i` of the abbreviation table.
+#[cfg_attr(not(feature = "intl-tzdb"), allow(clippy::missing_const_for_fn))]
 fn abbr(i: u16) -> &'static str {
     #[cfg(feature = "intl-tzdb")]
     {

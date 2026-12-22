@@ -176,7 +176,7 @@ fn property_set(text: &str) -> Option<Vec<(u32, u32)>> {
                         base.add(a, b);
                     }
                 }
-                if unicode::tables::SCRIPT_NAMES.get(usize::from(sc)) == Some(&"Unknown") {
+                if unicode::script_name(sc) == "Unknown" {
                     let mut all = Set::default();
                     for &(a, b, _) in unicode::tables::SCRIPT_RANGES {
                         all.add(a, b);
@@ -186,9 +186,9 @@ fn property_set(text: &str) -> Option<Vec<(u32, u32)>> {
                 let base = base.normalize();
                 if name.starts_with("Script_E") || name == "scx" {
                     let mut overridden = Set::default();
-                    for &(a, b, list) in unicode::tables::SCX_RANGES {
+                    for (i, &(a, b, _)) in unicode::tables::SCX_RANGES.iter().enumerate() {
                         overridden.add(a, b);
-                        if list.contains(&sc) {
+                        if unicode::scx_list(i).contains(&sc) {
                             set.add(a, b);
                         }
                     }

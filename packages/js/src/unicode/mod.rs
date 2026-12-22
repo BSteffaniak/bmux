@@ -71,15 +71,39 @@ pub fn general_category(c: u32) -> &'static str {
     lookup3(tables::GC_RANGES, c).map_or("Cn", |i| tables::GC_SHORT[usize::from(i)])
 }
 
+/// Name `i` of a names table: `text` split at `ends`.
+fn table_name(text: &'static [u8], ends: &[u16], i: usize) -> &'static str {
+    let start = if i == 0 { 0 } else { usize::from(ends[i - 1]) };
+    ends.get(i)
+        .and_then(|&end| std::str::from_utf8(&text[start..usize::from(end)]).ok())
+        .unwrap_or("")
+}
+
+/// The long name of script index `sc` (empty past the last).
+#[must_use]
+pub fn script_name(sc: u8) -> &'static str {
+    table_name(&tables::SCRIPT_TEXT, &tables::SCRIPT_ENDS, usize::from(sc))
+}
+
+/// The script lists of `SCX_RANGES` entry `i`.
+#[must_use]
+pub fn scx_list(i: usize) -> &'static [u8] {
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(tables::SCX_RANGES[i - 1].2)
+    };
+    &tables::SCX_LISTS[start..usize::from(tables::SCX_RANGES[i].2)]
+}
+
 fn unknown_script() -> u8 {
-    tables::SCRIPT_NAMES
-        .iter()
-        .position(|n| *n == "Unknown")
+    (0..tables::SCRIPT_ENDS.len())
+        .position(|i| table_name(&tables::SCRIPT_TEXT, &tables::SCRIPT_ENDS, i) == "Unknown")
         .and_then(|i| u8::try_from(i).ok())
         .unwrap_or(0)
 }
 
-/// The Script value index of `c` into [`tables::SCRIPT_NAMES`].
+/// The Script value index of `c` (see [`script_name`]).
 #[must_use]
 pub fn script(c: u32) -> u8 {
     lookup3(tables::SCRIPT_RANGES, c).unwrap_or_else(unknown_script)
@@ -90,23 +114,15 @@ pub fn script(c: u32) -> u8 {
 pub fn has_script_extension(c: u32, sc: u8) -> bool {
     tables::SCX_RANGES
         .binary_search_by(|&(lo, hi, _)| range_cmp(lo, hi, c))
-        .map_or_else(
-            |_| script(c) == sc,
-            |i| tables::SCX_RANGES[i].2.contains(&sc),
-        )
+        .map_or_else(|_| script(c) == sc, |i| scx_list(i).contains(&sc))
 }
 
 /// Resolves a script name or alias to its index.
 #[must_use]
 pub fn script_by_name(name: &str) -> Option<u8> {
-    let long = tables::SCRIPT_ALIASES
-        .iter()
-        .find(|a| a.contains(&name))
-        .map(|a| a[1])?;
-    tables::SCRIPT_NAMES
-        .iter()
-        .position(|n| *n == long)
-        .and_then(|i| u8::try_from(i).ok())
+    (0..tables::SCRIPT_ALIAS_ENDS.len())
+        .find(|&i| table_name(&tables::SCRIPT_ALIAS_TEXT, &tables::SCRIPT_ALIAS_ENDS, i) == name)
+        .map(|i| tables::SCRIPT_ALIAS_SCRIPTS[i])
 }
 
 /// Resolves a general category name or alias to the leaf two-letter categories it covers.

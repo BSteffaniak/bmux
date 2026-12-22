@@ -243,14 +243,42 @@ fn generate_unicode_tables() {
         .iter()
         .flat_map(|a| a.iter().map(move |n| (n.clone(), a[1].clone())))
         .collect();
-    out.push_str("/// Script long names; indexes into `SCRIPT_RANGES` and `SCX_RANGES`.\n");
-    writeln!(out, "pub static SCRIPT_NAMES: &[&str] = &{sc_long:?};").unwrap();
-    out.push_str("/// Script value aliases: [short, long, others...].\n");
-    out.push_str("pub static SCRIPT_ALIASES: &[&[&str]] = &[\n");
+    // Names are byte strings with end offsets and lists are plain numbers, so the tables need
+    // no load-time relocations (a `&str` or a slice per entry would need one each).
+    names_table(
+        &mut out,
+        "Script long names, in one string; their indexes are the ones `SCRIPT_RANGES` and\n\
+         /// `SCX_RANGES` use.",
+        "SCRIPT_TEXT",
+        "SCRIPT_ENDS",
+        &sc_long,
+    );
+    let mut alias_names: Vec<String> = Vec::new();
+    let mut alias_scripts: Vec<usize> = Vec::new();
     for a in &sc_aliases {
-        writeln!(out, "    &{a:?},").unwrap();
+        // A value without code points (`Katakana_Or_Hiragana`) resolves to no script.
+        let Some(long) = sc_long.iter().position(|n| *n == a[1]) else {
+            continue;
+        };
+        for name in a {
+            alias_names.push(name.clone());
+            alias_scripts.push(long);
+        }
     }
-    out.push_str("];\n");
+    names_table(
+        &mut out,
+        "Every script value alias (short, long and other names), in one string.",
+        "SCRIPT_ALIAS_TEXT",
+        "SCRIPT_ALIAS_ENDS",
+        &alias_names,
+    );
+    writeln!(
+        out,
+        "/// The script index of each alias in `SCRIPT_ALIAS_TEXT`.\n\
+         pub static SCRIPT_ALIAS_SCRIPTS: [u8; {}] = {alias_scripts:?};\n",
+        alias_scripts.len()
+    )
+    .unwrap();
     let mut sc_ranges: Vec<(u32, u32, usize)> = scripts
         .iter()
         .map(|(a, b, v)| (*a, *b, sc_long.iter().position(|n| n == v).unwrap()))
@@ -283,11 +311,25 @@ fn generate_unicode_tables() {
     out.push_str(
         "/// `Script_Extensions` overrides; code points not listed use their `Script` value.\n",
     );
-    out.push_str("pub static SCX_RANGES: &[(u32, u32, &[u8])] = &[\n");
+    writeln!(
+        out,
+        "/// `(first, last, end)`: each range's script list ends at `end` in `SCX_LISTS` (it starts\n\
+         /// where the previous one ends).\npub static SCX_RANGES: [(u32, u32, u16); {}] = [",
+        scx_ranges.len()
+    )
+    .unwrap();
+    let mut lists: Vec<usize> = Vec::new();
     for (a, b, ids) in &scx_ranges {
-        writeln!(out, "    (0x{a:X}, 0x{b:X}, &{ids:?}),").unwrap();
+        lists.extend(ids);
+        writeln!(out, "    (0x{a:X}, 0x{b:X}, {}),", lists.len()).unwrap();
     }
-    out.push_str("];\n\n");
+    writeln!(
+        out,
+        "];\n\n/// The script lists of `SCX_RANGES`, concatenated.\n\
+         pub static SCX_LISTS: [u8; {}] = {lists:?};\n",
+        lists.len()
+    )
+    .unwrap();
 
     // Binary properties.
     let mut bidi_mirrored = Vec::new();
@@ -463,4 +505,36 @@ fn generate_unicode_tables() {
 
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/unicode/tables.rs");
     std::fs::write(&target, out).unwrap();
+}
+
+/// Writes `names` as one byte string `text` with the end offset of each in `ends`.
+fn names_table(out: &mut String, doc: &str, text: &str, ends: &str, names: &[String]) {
+    let joined: String = names.concat();
+    let lines: Vec<&str> = joined
+        .as_bytes()
+        .chunks(88)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    writeln!(
+        out,
+        "/// {doc}\npub static {text}: [u8; {}] = *b\"\\\n    {}\";",
+        joined.len(),
+        lines.join("\\\n    ")
+    )
+    .unwrap();
+    let mut end = 0;
+    let offsets: Vec<usize> = names
+        .iter()
+        .map(|n| {
+            end += n.len();
+            end
+        })
+        .collect();
+    writeln!(
+        out,
+        "/// Where each name ends in `{text}` (it starts where the previous one ends).\n\
+         pub static {ends}: [u16; {}] = {offsets:?};\n",
+        names.len()
+    )
+    .unwrap();
 }
