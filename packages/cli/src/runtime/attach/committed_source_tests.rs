@@ -92,7 +92,6 @@ async fn same_connection_publisher_resends_full_committed_frame_only_on_refresh(
         attached_id: switchy_uuid::Uuid::new_v4(),
         prepared: prepared.into(),
         surfaces: vec![],
-        selection_text: std::collections::BTreeMap::new(),
         unsupported_metadata: &[],
     };
     let mut source = CommittedSource {

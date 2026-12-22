@@ -46,9 +46,18 @@ pub struct AttachSnapshot {
     pub surfaces: Vec<AttachSurfaceProvenance>,
     /// Native producers expose compositor hits/focus, but not logical selection
     /// or semantic region snapshots. Empty metadata must not imply support.
-    /// Source text keyed exactly as committed logical fragment content IDs.
-    pub selection_text: std::collections::BTreeMap<bmux_tui::selection::SelectionContentId, String>,
     pub unsupported_metadata: &'static [&'static str],
+}
+
+impl AttachSnapshot {
+    /// Source text keyed exactly as committed logical fragment content IDs (the prepared
+    /// frame's, not a copy).
+    #[must_use]
+    pub fn selection_text(
+        &self,
+    ) -> &std::collections::BTreeMap<bmux_tui::selection::SelectionContentId, String> {
+        self.prepared.selection_text()
+    }
 }
 
 type RejectionHandler = dyn FnMut(Option<&str>) + Send + Sync;
@@ -381,7 +390,6 @@ impl AttachObserverPublisher {
             epoch: self.epoch,
             revision,
             attached_id,
-            selection_text: prepared.selection_text().clone(),
             unsupported_metadata: unsupported_metadata(graph),
             prepared,
             surfaces,
@@ -644,8 +652,10 @@ fn deliver_prepared_inner(
     use bmux_tui::{image::ImageContribution, presentation::PresentationLimits};
     let area = Rect::new(0, 0, geometry.cols, geometry.rows);
     let images = mirrored_images(view);
-    let interactions =
-        projected_interactions(&view.retained_compositor, area).map_err(bmux_error::Error::msg)?;
+    let interactions = view
+        .projection_cache
+        .interactions(&view.retained_compositor, area)
+        .map_err(bmux_error::Error::msg)?;
     view.presentation.resize(area);
     let limits = PresentationLimits {
         max_cells: 262_144,
@@ -668,7 +678,8 @@ fn deliver_prepared_inner(
         );
     }
     let metadata =
-        super::metadata::project_with_sources(&view.retained_compositor, area, &source_metadata)?;
+        view.projection_cache
+            .metadata(&view.retained_compositor, area, &source_metadata)?;
     let zoom_grids = super::pane_zoom_native::fragments(view)?;
     // The frame the client's terminal presenter shows is kept here by applying the change the
     // terminal made (its moves and changed cells): both hold one frame.
@@ -700,8 +711,8 @@ fn deliver_prepared_inner(
                 }
             }
             stage_retained_pictures(cx, &view.retained_compositor);
-            for hit in interactions {
-                cx.push_hit(hit);
+            for hit in interactions.iter() {
+                cx.push_hit(hit.clone());
             }
             for scope in metadata.selection.scopes() {
                 cx.push_selection_scope(scope.clone());
@@ -721,13 +732,13 @@ fn deliver_prepared_inner(
         .set_grid_fragments(zoom_grids, limits)
         .map_err(|error| bmux_error::err!("zoom fragment admission failed: {error:?}"))?;
     prepared
-        .set_selection_text(metadata.text)
+        .set_selection_text(metadata.text.clone())
         .map_err(|error| bmux_error::err!("logical source admission failed: {error:?}"))?;
     prepared
         .set_projected_metadata(
             bmux_tui::presentation::ProjectedMetadata {
-                selection: metadata.selection_bounds,
-                semantics: metadata.semantic_bounds,
+                selection: metadata.selection_bounds.clone(),
+                semantics: metadata.semantic_bounds.clone(),
             },
             limits,
         )
@@ -773,6 +784,89 @@ fn commit_observed_presentation(
             publisher.publish(attached, frame.clone(), graph, &stream_ends, pointer_shape)
         });
     displayed.map(|_| ())
+}
+
+/// What [`projected_interactions`] and the metadata projection last derived from the retained
+/// compositor, kept while its surfaces and the viewport stay the same: a frame that changed only
+/// pane cells does not test every cell against every surface again. Surfaces are compared by
+/// identity first (plugin surfaces are kept), then by value (scene surfaces are lowered anew
+/// for each frame).
+#[derive(Default)]
+pub(super) struct ProjectionCache {
+    interactions: Option<(ProjectionKey, Arc<[bmux_tui::hit::HitRegion]>)>,
+    /// Only for frames without zoomed sources (their metadata comes with them).
+    metadata: Option<(ProjectionKey, Arc<super::metadata::MetadataProjection>)>,
+    #[cfg(test)]
+    computed: usize,
+}
+
+/// The compositor surfaces and viewport a projection was derived from.
+struct ProjectionKey {
+    area: Rect,
+    surfaces: Vec<Arc<bmux_attach_pipeline::RetainedSurface>>,
+}
+
+impl ProjectionKey {
+    fn of(graph: &RetainedCompositor, area: Rect) -> Self {
+        Self {
+            area,
+            surfaces: graph.surfaces().values().cloned().collect(),
+        }
+    }
+
+    fn matches(&self, graph: &RetainedCompositor, area: Rect) -> bool {
+        self.area == area
+            && self.surfaces.len() == graph.surfaces().len()
+            && self
+                .surfaces
+                .iter()
+                .zip(graph.surfaces().values())
+                .all(|(kept, current)| Arc::ptr_eq(kept, current) || kept == current)
+    }
+}
+
+impl ProjectionCache {
+    fn interactions(
+        &mut self,
+        graph: &RetainedCompositor,
+        area: Rect,
+    ) -> Result<Arc<[bmux_tui::hit::HitRegion]>, String> {
+        if let Some((key, hits)) = &self.interactions
+            && key.matches(graph, area)
+        {
+            return Ok(Arc::clone(hits));
+        }
+        #[cfg(test)]
+        {
+            self.computed += 1;
+        }
+        let hits: Arc<[_]> = projected_interactions(graph, area)?.into();
+        self.interactions = Some((ProjectionKey::of(graph, area), Arc::clone(&hits)));
+        Ok(hits)
+    }
+
+    fn metadata(
+        &mut self,
+        graph: &RetainedCompositor,
+        area: Rect,
+        sources: &std::collections::BTreeMap<Uuid, bmux_plugin::surface::PluginSurfaceMetadata>,
+    ) -> bmux_error::Result<Arc<super::metadata::MetadataProjection>> {
+        if sources.is_empty()
+            && let Some((key, metadata)) = &self.metadata
+            && key.matches(graph, area)
+        {
+            return Ok(Arc::clone(metadata));
+        }
+        #[cfg(test)]
+        {
+            self.computed += 1;
+        }
+        let metadata = Arc::new(super::metadata::project_with_sources(graph, area, sources)?);
+        self.metadata = sources
+            .is_empty()
+            .then(|| (ProjectionKey::of(graph, area), Arc::clone(&metadata)));
+        Ok(metadata)
+    }
 }
 
 fn region_identity(id: &bmux_plugin::surface::PluginSurfaceRegionId) -> String {
@@ -1177,6 +1271,51 @@ mod tests {
             publisher.capture_deadline().unwrap() - now,
             std::time::Duration::from_nanos(16_666_667)
         );
+    }
+
+    /// Interactions and metadata are projected once while the compositor's surfaces and the
+    /// viewport stay the same, even when the surfaces are lowered anew, and again on a change.
+    #[test]
+    fn projections_are_kept_while_surfaces_and_viewport_are_unchanged() {
+        use bmux_attach_pipeline::{DamageCoalescingPolicy, DamageRect, RetainedSurface};
+        let area = Rect::new(0, 0, 8, 2);
+        let surface = RetainedSurface::new(
+            Uuid::from_u128(7),
+            DamageRect::new(1, 0, 4, 2),
+            0,
+            0,
+            true,
+            Vec::new(),
+        );
+        let mut graph = RetainedCompositor::new();
+        let lower = |graph: &mut RetainedCompositor, surface: &RetainedSurface| {
+            graph.replace_surfaces(
+                vec![surface.clone()],
+                DamageRect::new(0, 0, 8, 2),
+                DamageCoalescingPolicy::default(),
+            );
+        };
+        lower(&mut graph, &surface);
+        let mut cache = ProjectionCache::default();
+        let sources = std::collections::BTreeMap::new();
+        let first = cache.interactions(&graph, area).unwrap();
+        cache.metadata(&graph, area, &sources).unwrap();
+        assert_eq!(cache.computed, 2);
+        // Lowered again, unchanged: kept.
+        lower(&mut graph, &surface);
+        let again = cache.interactions(&graph, area).unwrap();
+        cache.metadata(&graph, area, &sources).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(cache.computed, 2);
+        // Another viewport, or a moved surface: projected again.
+        cache.interactions(&graph, Rect::new(0, 0, 9, 2)).unwrap();
+        assert_eq!(cache.computed, 3);
+        let mut moved = surface;
+        moved.rect = DamageRect::new(2, 0, 4, 2);
+        lower(&mut graph, &moved);
+        cache.interactions(&graph, area).unwrap();
+        cache.metadata(&graph, area, &sources).unwrap();
+        assert_eq!(cache.computed, 5);
     }
 
     #[test]

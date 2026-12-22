@@ -1160,6 +1160,9 @@ pub struct AttachViewState {
     pub(super) viewport_ownership_unsupported: bool,
     pub(super) presentation: bmux_tui::presentation::PresentationState,
     pub(super) observer: Option<super::observer::AttachObserverPublisher>,
+    /// Interaction and metadata projections of the retained compositor the observer's frames
+    /// carry, kept while the compositor's surfaces are unchanged.
+    pub(super) projection_cache: super::observer::ProjectionCache,
     pub async_services: Option<bmux_plugin::AsyncServiceClient>,
     pub presentation_events: std::sync::Arc<bmux_plugin::EventBus>,
     /// What plugins post for this terminal, and whether it has focus.
@@ -1843,6 +1846,7 @@ impl AttachViewState {
                 bmux_tui::geometry::Rect::new(0, 0, 0, 0),
             ),
             observer: None,
+            projection_cache: super::observer::ProjectionCache::default(),
             async_services: None,
             committed_source: None,
             observation_only: false,

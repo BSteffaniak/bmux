@@ -106,7 +106,7 @@ pub fn project_frame(snapshot: &AttachSnapshot) -> Result<BrowserFrame> {
         &snapshot.prepared,
     )?
     .with_surfaces(surfaces)?
-    .with_selection_text(&snapshot.selection_text)?
+    .with_selection_text(snapshot.selection_text())?
     .with_unsupported_metadata(
         &snapshot
             .unsupported_metadata
@@ -353,7 +353,6 @@ mod tests {
             attached_id: target,
             prepared: prepared.into(),
             surfaces: Vec::new(),
-            selection_text: std::collections::BTreeMap::new(),
             unsupported_metadata: &["selection", "semantics"],
         }
     }
