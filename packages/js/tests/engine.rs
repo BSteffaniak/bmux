@@ -805,3 +805,18 @@ fn short_circuit_conditions() {
         .sum();
     check(&src, &format!("0:{n}"));
 }
+
+/// A `break` out of a `try` nested in a `catch` pops the catch's environment and jumps out
+/// while still inside the inner `try`'s handler range; the verifier (run on compiler output
+/// in debug builds) accepts it, since a forward jump cannot throw.
+#[test]
+fn break_out_of_try_inside_catch_verifies() {
+    let src = "var n = 0;
+        for (var i = 0; i < 3; i++) {
+            try { throw 1; } catch (e) {
+                try { if (i === 1) break; n += eval('e'); } catch (f) { throw f; }
+            }
+        }
+        n + ':' + i";
+    assert_eq!(eval(src), "1:1");
+}

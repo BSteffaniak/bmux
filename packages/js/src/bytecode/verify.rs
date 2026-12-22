@@ -339,8 +339,12 @@ fn scopes(
             }
             _ => {}
         }
-        // Exception handlers covering this instruction resume at their depth.
-        for h in f.handlers() {
+        // Exception handlers covering this instruction resume at their depth. A forward jump
+        // cannot throw (only backward jumps are collection safe points, and what those raise
+        // is a termination no handler sees): a `break` out of a `try` inside a `catch` pops
+        // the catch's environment and jumps out while still inside the inner range.
+        let throws = !matches!(i, Instr::Jmp { target } if target as usize > pc);
+        for h in f.handlers().iter().filter(|_| throws) {
             if (h.start as usize) <= pc && pc < h.end as usize {
                 let d = u32::from(h.env_depth);
                 if d > depth {
