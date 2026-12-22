@@ -1045,8 +1045,9 @@ What remains, in order of expected effect:
   compile-react-dom / vue / mermaid allocator calls -30% / -44% / -60%, instructions +0.6%
   at most. What remains: a tree-free preparse (lazy bodies are still built, in the arena,
   before being dropped; measured worth only the arena transient now, about 5.6 MB on
-  mermaid); compiling immediately invoked function expressions eagerly (mermaid's factory
-  is parsed twice); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
+  mermaid). Function expressions called at once (UMD wrappers and the factories passed to
+  them, `!function`, `function () {}()`) compile with their caller instead of lazily: page
+  instructions -1.1% (chart.js) to -10.2% (preact), react -6.9%, mermaid -4.5%; a validation-only parse in `switchy_regex` (validating a literal builds its syntax
   tree, about nine allocations each); fewer persistent allocations
   per function (code, constants and lazy data are separate allocations);
   and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
