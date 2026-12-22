@@ -318,7 +318,7 @@ fn flatten(path: &Path, half: f32, tolerance: f32) -> Vec<Polyline> {
 }
 
 /// Split polylines into dashes, keeping tangents (cut points take their segment's
-/// direction).
+/// direction). A dash that a closed polyline ends in goes on into the one it starts with.
 fn dash(polys: Vec<Polyline>, dashes: &[f32], offset: f32) -> Vec<Polyline> {
     let total: f32 = dashes.iter().sum();
     if dashes.is_empty() || total <= 0.0 || dashes.iter().any(|d| *d < 0.0 || !d.is_finite()) {
@@ -349,11 +349,18 @@ fn dash(polys: Vec<Polyline>, dashes: &[f32], offset: f32) -> Vec<Polyline> {
         if on {
             current.push(poly.points[0], poly.tout[0], false);
         }
+        let first = out.len();
+        let starts_on = on;
+        let mut cuts = 0_usize;
         for i in 0..segs {
             let j = (i + 1) % n;
             let (mut a, b) = (poly.points[i], poly.points[j]);
             let dir = unit(sub(b, a)).unwrap_or(poly.tout[i]);
             let mut seg = len(sub(b, a));
+            if on && let Some(tout) = current.tout.last_mut() {
+                // A dash turns with the corner, wherever it ends.
+                *tout = poly.tout[i];
+            }
             while seg > 0.0 {
                 if seg < remaining {
                     remaining -= seg;
@@ -375,12 +382,31 @@ fn dash(polys: Vec<Polyline>, dashes: &[f32], offset: f32) -> Vec<Polyline> {
                         current = Polyline::default();
                         current.push(p, dir, false);
                     }
+                    cuts += 1;
                     on = !on;
                     seg -= remaining;
                     a = p;
                     index = (index + 1) % dashes.len();
                     remaining = dashes[index];
                 }
+            }
+        }
+        if poly.closed && starts_on && on {
+            if cuts == 0 {
+                out.push(poly);
+                continue;
+            }
+            if current.len() > 1 {
+                let start = std::mem::take(&mut out[first]);
+                let last = current.len() - 1;
+                current.tin[0] = current.tout[0];
+                current.tout[last] = start.tout[0];
+                current.points.extend(&start.points[1..]);
+                current.tin.extend(&start.tin[1..]);
+                current.tout.extend(&start.tout[1..]);
+                current.smooth.extend(&start.smooth[1..]);
+                out[first] = current;
+                continue;
             }
         }
         if on && current.len() > 1 {
@@ -550,7 +576,7 @@ pub fn stroke(path: &Path, style: &Stroke, tolerance: f32) -> Path {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::{FillRule, Transform, rasterize};
+    use crate::path::{FillRule, Transform, rasterize, rasterize_in};
 
     fn line(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
         let mut p = Path::new();
@@ -587,6 +613,43 @@ mod tests {
             FillRule::NonZero,
         );
         assert_eq!((m.left, m.width), (0, 10));
+    }
+
+    /// Dashes meet at the corners of a closed path, its first point included, as they do inside a
+    /// line: each covers its whole length and the corner's miter.
+    #[test]
+    fn dashes_turn_with_corners() {
+        let mut path = Path::new();
+        path.move_to(10.0, 10.0);
+        path.line_to(50.0, 10.0);
+        path.line_to(50.0, 40.0);
+        path.line_to(10.0, 40.0);
+        path.close();
+        // 140 around: on for 15 from 15, 35, 55, ..., 135, the last one going on at the start.
+        let style = Stroke {
+            width: 4.0,
+            dashes: vec![15.0, 5.0],
+            dash_offset: 5.0,
+            ..Stroke::default()
+        };
+        let outline = stroke(&path, &style, 0.1);
+        let covered = |x: usize, y: usize| {
+            let area = Some([0, 0, 60, 60]);
+            let mask = rasterize_in(&outline, &Transform::IDENTITY, FillRule::NonZero, area);
+            let (x, y) = (x as i32 - mask.left, y as i32 - mask.top);
+            mask.get(x as usize, y as usize)
+        };
+        // The dash over the first corner: 5 up the left side and 10 along the top.
+        for (x, y) in [(8, 8), (11, 8), (8, 11), (8, 14), (19, 11)] {
+            assert_eq!(covered(x, y), 255, "{x}, {y}");
+        }
+        // The dash over the second: 5 along the top and 10 down the right side.
+        for (x, y) in [(46, 8), (48, 8), (51, 8), (51, 11), (48, 14), (51, 18)] {
+            assert_eq!(covered(x, y), 255, "{x}, {y}");
+        }
+        for (x, y) in [(8, 17), (22, 11), (12, 14)] {
+            assert_eq!(covered(x, y), 0, "{x}, {y}");
+        }
     }
 
     #[test]
