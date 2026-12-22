@@ -108,6 +108,8 @@ pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
 #[cfg(test)]
 mod effect_tests;
 #[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
 mod tests;

@@ -220,6 +220,131 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     assert_eq!(frame.image_scene().placements().len(), 0);
 }
 
+/// The racer's frames, pinned by digests recorded before the renderer was accelerated: the
+/// half-block view's pixels, the dense view's, and what its image shows (its red, green and
+/// blue bytes, after the sky, the speed lines and the palette's contrast).
+#[test]
+fn drawn_frames_keep_the_digests_of_the_reference() {
+    use bmux_tui::damage::Damage;
+    use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::presentation::PresentationState;
+
+    // Down the middle of the longest road, fast enough for the speed lines.
+    let fast = |access: Access| {
+        let mut game = Game::kitty(Options {
+            access,
+            ..free_roam()
+        });
+        let city = game.racer.world().city();
+        let road = city
+            .roads
+            .iter()
+            .max_by(|a, b| a.start.distance(a.end).total_cmp(&b.start.distance(b.end)))
+            .expect("a road")
+            .clone();
+        let along = (road.end - road.start).normalized();
+        let start = road.start + along * 12.0;
+        game.racer
+            .world_mut()
+            .place_car(PLAYER, start, along.angle(), 48.0);
+        game.racer.snap_camera();
+        game.press(KeyCode::Char('w'));
+        game.run(4);
+        let speed = game.racer.world().player().forward_speed();
+        assert!(game.racer.speed_lines(speed) > 0.5, "{speed}");
+        game
+    };
+    let contrast = Access {
+        high_contrast: true,
+        ..Access::default()
+    };
+    let games = vec![
+        ("day", racing(TimeOfDay::Day, Access::default())),
+        ("night", racing(TimeOfDay::Night, Access::default())),
+        ("rain", racing(TimeOfDay::Rain, Access::default())),
+        ("crash at night", crash(TimeOfDay::Night)),
+        ("fast", fast(Access::default())),
+        ("fast, high contrast", fast(contrast)),
+    ];
+    let digests = games.into_iter().map(|(name, mut game)| {
+        let mut state = PresentationState::new(AREA);
+        state.set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
+        let racer = &mut game.racer;
+        let prepared = state
+            .prepare(Damage::Full, |cx| racer.render(cx, AREA))
+            .expect("a frame");
+        let payload = prepared
+            .image_scene()
+            .placements()
+            .next()
+            .map(|placement| placement.payload.clone());
+        let Some(ImagePayload::Pixels { bytes, format, .. }) = payload else {
+            panic!("{name}: no image");
+        };
+        let channels = if format == ImagePixelFormat::Rgb8 {
+            3
+        } else {
+            4
+        };
+        let shown = bytes
+            .chunks_exact(channels)
+            .flat_map(|pixel| &pixel[..3])
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        let scene = game.racer.scene();
+        (
+            name,
+            scene.frame().digest(),
+            scene.pixel_frame().digest(),
+            shown,
+        )
+    });
+    let digests: Vec<_> = digests.collect();
+    assert_eq!(digests, REFERENCE_FRAMES, "{digests:#018x?}");
+}
+
+/// What [`drawn_frames_keep_the_digests_of_the_reference`] pins.
+const REFERENCE_FRAMES: [(&str, u64, u64, u64); 6] = [
+    (
+        "day",
+        0xc164_dbcd_3e6e_a111,
+        0x6be3_45f7_d87f_02e3,
+        0xa6aa_22bc_b935_cde7,
+    ),
+    (
+        "night",
+        0xaaad_2858_bf58_5434,
+        0xccdb_4820_cb6e_73b2,
+        0x9fba_6b3f_6bbd_528d,
+    ),
+    (
+        "rain",
+        0x9a0c_c999_ce29_0f07,
+        0xf96d_b5f9_dc93_dadd,
+        0x379d_7bea_8e50_0b1c,
+    ),
+    (
+        "crash at night",
+        0xbbd3_73de_cc8d_b1e9,
+        0x5750_a0dc_cc98_972b,
+        0xb34b_7db0_5c02_81a1,
+    ),
+    (
+        "fast",
+        0xa837_12cd_9ee3_b74a,
+        0x2ffd_d9a4_c581_9094,
+        0x2444_78a0_1760_f3b8,
+    ),
+    (
+        "fast, high contrast",
+        0xe83c_d17f_8d1e_4e80,
+        0xea68_57c2_c321_6fef,
+        0x11b3_fed3_d8f4_5f29,
+    ),
+];
+
 /// The view a pixel presenter gets is the same scene as the cells in every time of day: at
 /// night, in the rain and in a crash it has the same point lights, sprites (sparks, rain, and
 /// tail lights as far as its detail reaches), skid marks and billboards, and its pixels match
