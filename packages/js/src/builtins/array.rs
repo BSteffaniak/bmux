@@ -453,8 +453,8 @@ fn concat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
                 return rt.type_error("array too long");
             }
             for k in 0..len {
-                if has_i(rt, eg, k)? {
-                    let v = get_i(rt, eg, k)?;
+                if let Some(v) = present_i(rt, eg, k)? {
+                    let v = v.into_value();
                     create_i(rt, a, n, v)?;
                 }
                 n += 1;
@@ -492,8 +492,8 @@ fn copy_within(
             u64::try_from(from).unwrap_or(0),
             u64::try_from(to).unwrap_or(0),
         );
-        if has_i(rt, o, f)? {
-            let v = get_i(rt, o, f)?;
+        if let Some(v) = present_i(rt, o, f)? {
+            let v = v.into_value();
             set_i(rt, o, t, v)?;
         } else {
             delete_i(rt, o, t)?;
@@ -734,10 +734,10 @@ fn flatten_into(
     level: u32,
 ) -> JsResult<()> {
     for k in 0..source_len {
-        if !has_i(rt, source, k)? {
+        let Some(el) = present_i(rt, source, k)? else {
             continue;
-        }
-        let mut el = get_i(rt, source, k)?;
+        };
+        let mut el = el.into_value();
         if let Some(f) = mapper.as_deref_mut() {
             el = rt
                 .call_callback(f, &[Val::from(el), num_v(k), Val::object(source)])?
@@ -824,8 +824,8 @@ fn index_of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let start = rel(rt, &arg(args, 1), len, 0)?;
     let target = arg(args, 0);
     for k in start..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
+        if let Some(v) = present_i(rt, o, k)? {
+            let v = v.into_value();
             if v.strict_equals(&target, &rt.heap) {
                 return Ok(num(k));
             }
@@ -861,8 +861,8 @@ fn last_index_of(
     let mut k = k as i128;
     while k >= 0 {
         let ku = u64::try_from(k).unwrap_or(0);
-        if has_i(rt, o, ku)? {
-            let v = get_i(rt, o, ku)?;
+        if let Some(v) = present_i(rt, o, ku)? {
+            let v = v.into_value();
             if v.strict_equals(&target, &rt.heap) {
                 return Ok(num(ku));
             }
@@ -1031,8 +1031,8 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
             }
             let ku = u64::try_from(k).unwrap_or(0);
             k += step;
-            if has_i(rt, o, ku)? {
-                break get_i(rt, o, ku)?;
+            if let Some(v) = present_i(rt, o, ku)? {
+                break v.into_value();
             }
         }
     });
@@ -1133,8 +1133,8 @@ fn shift(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsRe
     }
     let first = get_i(rt, o, 0)?;
     for k in 1..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
+        if let Some(v) = present_i(rt, o, k)? {
+            let v = v.into_value();
             set_i(rt, o, k - 1, v)?;
         } else {
             delete_i(rt, o, k - 1)?;
@@ -1154,8 +1154,8 @@ fn unshift(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
         }
         let mut k = len;
         while k > 0 {
-            if has_i(rt, o, k - 1)? {
-                let v = get_i(rt, o, k - 1)?;
+            if let Some(v) = present_i(rt, o, k - 1)? {
+                let v = v.into_value();
                 set_i(rt, o, k + n - 1, v)?;
             } else {
                 delete_i(rt, o, k + n - 1)?;
@@ -1179,8 +1179,8 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     let a = species_create(rt, o, count)?;
     let mut n = 0;
     for i in k..fin {
-        if has_i(rt, o, i)? {
-            let v = get_i(rt, o, i)?;
+        if let Some(v) = present_i(rt, o, i)? {
+            let v = v.into_value();
             create_i(rt, a, n, v)?;
         }
         n += 1;
@@ -1262,8 +1262,8 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     }
     let mut items = Vec::new();
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            items.push(get_i(rt, o, k)?);
+        if let Some(v) = present_i(rt, o, k)? {
+            items.push(v.into_value());
         }
     }
     let n = items.len() as u64;
@@ -1301,8 +1301,8 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     }
     let a = species_create(rt, o, del)?;
     for k in 0..del {
-        if has_i(rt, o, start + k)? {
-            let v = get_i(rt, o, start + k)?;
+        if let Some(v) = present_i(rt, o, start + k)? {
+            let v = v.into_value();
             create_i(rt, a, k, v)?;
         }
     }
@@ -1310,8 +1310,8 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let ic = items.len() as u64;
     if ic < del {
         for k in start..len - del {
-            if has_i(rt, o, k + del)? {
-                let v = get_i(rt, o, k + del)?;
+            if let Some(v) = present_i(rt, o, k + del)? {
+                let v = v.into_value();
                 set_i(rt, o, k + ic, v)?;
             } else {
                 delete_i(rt, o, k + ic)?;
@@ -1325,8 +1325,8 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     } else if ic > del {
         let mut k = len - del;
         while k > start {
-            if has_i(rt, o, k + del - 1)? {
-                let v = get_i(rt, o, k + del - 1)?;
+            if let Some(v) = present_i(rt, o, k + del - 1)? {
+                let v = v.into_value();
                 set_i(rt, o, k + ic - 1, v)?;
             } else {
                 delete_i(rt, o, k + ic - 1)?;
