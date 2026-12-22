@@ -12,7 +12,6 @@ mod pattern;
 mod stmt;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
@@ -79,10 +78,75 @@ enum ScopeKind {
     EvalOuter,
 }
 
+/// A scope's bindings: a list searched linearly while small (most scopes hold a few names),
+/// with a hash index once it grows (an ordered map would allocate a node per few bindings, and
+/// these are made and dropped for every block and function compiled). Both keep their capacity
+/// when a scope is reused.
+#[derive(Debug, Clone, Default)]
+struct Bindings<'s> {
+    items: Vec<(Name<'s>, Binding)>,
+    index: std::collections::HashMap<&'s str, usize, crate::atoms::UnitsHashBuilder>,
+}
+
+/// Bindings searched linearly up to this many.
+const INDEX_AFTER: usize = 12;
+
+impl<'s> Bindings<'s> {
+    fn find(&self, n: &str) -> Option<usize> {
+        if self.items.len() > INDEX_AFTER {
+            self.index.get(n).copied()
+        } else {
+            self.items.iter().position(|(k, _)| k.0 == n)
+        }
+    }
+
+    fn contains_key(&self, n: &str) -> bool {
+        self.find(n).is_some()
+    }
+
+    fn get(&self, n: &str) -> Option<&Binding> {
+        self.find(n).map(|i| &self.items[i].1)
+    }
+
+    fn get_mut(&mut self, n: &str) -> Option<&mut Binding> {
+        self.find(n).map(|i| &mut self.items[i].1)
+    }
+
+    /// Adds or replaces a binding.
+    fn insert(&mut self, n: Name<'s>, b: Binding) {
+        if let Some(i) = self.find(&n) {
+            self.items[i].1 = b;
+            return;
+        }
+        self.items.push((n, b));
+        let len = self.items.len();
+        if len == INDEX_AFTER + 1 {
+            for (i, (k, _)) in self.items.iter().enumerate() {
+                self.index.insert(k.0, i);
+            }
+        } else if len > INDEX_AFTER + 1 {
+            self.index.insert(n.0, len - 1);
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Binding> {
+        self.items.iter().map(|(_, b)| b)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &Name<'s>> {
+        self.items.iter().map(|(k, _)| k)
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.index.clear();
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Scope<'s> {
     kind: ScopeKind,
-    bindings: BTreeMap<Name<'s>, Binding>,
+    bindings: Bindings<'s>,
     env_names: Vec<(Name<'s>, u8)>,
     has_env: bool,
     /// TDZ checks cannot be elided (switch case blocks).
@@ -90,10 +154,15 @@ struct Scope<'s> {
 }
 
 impl Scope<'_> {
-    const fn new(kind: ScopeKind) -> Self {
+    fn new(kind: ScopeKind) -> Self {
         Self {
             kind,
-            bindings: BTreeMap::new(),
+            bindings: Bindings {
+                items: Vec::new(),
+                index: std::collections::HashMap::with_hasher(
+                    crate::atoms::UnitsHashBuilder::default(),
+                ),
+            },
             env_names: Vec::new(),
             has_env: false,
             no_tdz_elision: false,
@@ -219,6 +288,36 @@ pub struct Compiler<'a, 's> {
     field_name: Option<Name<'s>>,
     /// When compiling a lazily compiled function: how names outside it resolve.
     outer: Option<OuterNames>,
+    /// String constants made so far, by text (literals and names repeat across functions).
+    unit_strs: std::cell::RefCell<
+        std::collections::HashMap<&'s [u16], ConstStr, crate::atoms::UnitsHashBuilder>,
+    >,
+    text_strs: std::cell::RefCell<
+        std::collections::HashMap<&'s str, ConstStr, crate::atoms::UnitsHashBuilder>,
+    >,
+    /// Closed scopes kept for reuse (their binding lists keep their capacity).
+    spare_scopes: Vec<Scope<'s>>,
+    /// Finished functions' growable buffers kept for reuse.
+    spare_buffers: Vec<FnBuffers<'s>>,
+}
+
+/// A function context's growable buffers, reused from one function to the next: compiled code
+/// gets exact-size copies.
+#[derive(Default)]
+struct FnBuffers<'s> {
+    scopes: Vec<Scope<'s>>,
+    instrs: Vec<Instr>,
+    consts: Vec<Const>,
+    handlers: Vec<Handler>,
+    jumps: Vec<Jump<'s>>,
+    positions: Vec<(u32, u32)>,
+}
+
+/// An exact-size copy of `v`'s contents, leaving `v` empty with its capacity.
+fn exact<T>(v: &mut Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(v.len());
+    out.append(v);
+    out
 }
 
 /// A compile-time description of one runtime environment around direct eval code.
@@ -240,13 +339,9 @@ pub fn var_declared_names<'s>(body: &'s [Stmt<'s>]) -> Vec<Name<'s>> {
     names
 }
 
-fn name_str(n: &str) -> ConstStr {
-    ConstStr::from(n)
-}
-
 impl<'a, 's> Compiler<'a, 's> {
     /// Creates a compiler for `source`.
-    pub const fn new(
+    pub fn new(
         atoms: &'a mut Atoms,
         arena: &'s crate::arena::Arena,
         src: &'s str,
@@ -265,6 +360,10 @@ impl<'a, 's> Compiler<'a, 's> {
             self_name: None,
             field_name: None,
             outer: None,
+            unit_strs: std::cell::RefCell::default(),
+            text_strs: std::cell::RefCell::default(),
+            spare_scopes: Vec::new(),
+            spare_buffers: Vec::new(),
         }
     }
 
@@ -277,16 +376,17 @@ impl<'a, 's> Compiler<'a, 's> {
 
     fn push_fn(&mut self, kind: FunctionKind, captures: Captures<'s>, strict: bool) {
         let all = captures.dynamic;
+        let b = self.spare_buffers.pop().unwrap_or_default();
         self.fns.push(FnCtx {
-            scopes: Vec::new(),
-            instrs: Vec::new(),
-            consts: Vec::new(),
-            handlers: Vec::new(),
+            scopes: b.scopes,
+            instrs: b.instrs,
+            consts: b.consts,
+            handlers: b.handlers,
             next_reg: 0,
             max_reg: 0,
             ics: 0,
             env_depth: 0,
-            jumps: Vec::new(),
+            jumps: b.jumps,
             captures,
             all_captured: all,
             kind,
@@ -297,10 +397,70 @@ impl<'a, 's> Compiler<'a, 's> {
             sloppy_eval: false,
             is_eval: false,
             is_module: false,
-            positions: Vec::new(),
+            positions: b.positions,
             in_params: false,
             eval_top_depth: 0,
         });
+    }
+
+    /// The string constant for UTF-16 text from the tree (one per distinct text).
+    fn cstr_units(&self, u: &'s [u16]) -> ConstStr {
+        self.unit_strs
+            .borrow_mut()
+            .entry(u)
+            .or_insert_with(|| ConstStr::from_units(u.to_vec()))
+            .clone()
+    }
+
+    /// The string constant for a name from the tree (one per distinct name).
+    fn cstr(&self, t: &'s str) -> ConstStr {
+        self.text_strs
+            .borrow_mut()
+            .entry(t)
+            .or_insert_with(|| ConstStr::from(t))
+            .clone()
+    }
+
+    /// A scope, reusing a closed one when there is one.
+    fn new_scope(&mut self, kind: ScopeKind) -> Scope<'s> {
+        let Some(mut s) = self.spare_scopes.pop() else {
+            return Scope::new(kind);
+        };
+        s.kind = kind;
+        s.bindings.clear();
+        s.env_names.clear();
+        s.has_env = false;
+        s.no_tdz_elision = false;
+        s
+    }
+
+    /// Keeps a closed scope for reuse.
+    fn recycle_scope(&mut self, s: Scope<'s>) {
+        if self.spare_scopes.len() < 64 {
+            self.spare_scopes.push(s);
+        }
+    }
+
+    /// Keeps a finished function context's buffers for reuse.
+    fn recycle_buffers(&mut self, mut ctx: FnCtx<'s>) {
+        while let Some(s) = ctx.scopes.pop() {
+            self.recycle_scope(s);
+        }
+        ctx.instrs.clear();
+        ctx.consts.clear();
+        ctx.handlers.clear();
+        ctx.jumps.clear();
+        ctx.positions.clear();
+        if self.spare_buffers.len() < 16 {
+            self.spare_buffers.push(FnBuffers {
+                scopes: ctx.scopes,
+                instrs: ctx.instrs,
+                consts: ctx.consts,
+                handlers: ctx.handlers,
+                jumps: ctx.jumps,
+                positions: ctx.positions,
+            });
+        }
     }
 
     fn f(&mut self) -> &mut FnCtx<'s> {
@@ -322,11 +482,14 @@ impl<'a, 's> Compiler<'a, 's> {
         is_class_constructor: bool,
     ) -> Rc<FunctionCode> {
         let mut ctx = self.fns.pop().expect("function context");
-        // Compiled code lives as long as its closures: drop the growth slack.
-        ctx.instrs.shrink_to_fit();
-        ctx.consts.shrink_to_fit();
-        ctx.handlers.shrink_to_fit();
-        ctx.positions.shrink_to_fit();
+        // Compiled code lives as long as its closures: it gets exact-size copies, and the
+        // buffers go back for the next function.
+        let (instrs, consts, handlers, positions) = (
+            exact(&mut ctx.instrs),
+            exact(&mut ctx.consts),
+            exact(&mut ctx.handlers),
+            exact(&mut ctx.positions),
+        );
         let this_mode = if ctx.kind == FunctionKind::Arrow {
             ThisMode::Lexical
         } else if ctx.strict {
@@ -338,10 +501,10 @@ impl<'a, 's> Compiler<'a, 's> {
             .map(|_| Cell::new(crate::bytecode::IcEntry::default()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        Rc::new(FunctionCode {
+        let code = Rc::new(FunctionCode {
             name,
-            instrs: ctx.instrs,
-            consts: ctx.consts,
+            instrs,
+            consts,
             num_regs: ctx.max_reg.max(param_regs),
             length,
             param_regs,
@@ -350,7 +513,7 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: ctx.is_generator,
             strict: ctx.strict,
             this_mode,
-            handlers: ctx.handlers,
+            handlers,
             ics,
             source: Some(self.source.clone()),
             span,
@@ -359,11 +522,13 @@ impl<'a, 's> Compiler<'a, 's> {
             is_class_constructor,
             is_derived: ctx.is_derived,
             is_module: ctx.is_module,
-            positions: ctx.positions,
+            positions,
             param_names: Vec::new(),
             lazy: None,
             slack: crate::bytecode::Slack::default(),
-        })
+        });
+        self.recycle_buffers(ctx);
+        code
     }
 
     // ----- emission -----
@@ -488,7 +653,7 @@ impl<'a, 's> Compiler<'a, 's> {
     /// Opens a scope declaring `names` (name, kind). Captured bindings get environment slots;
     /// the others get fresh registers. Emits `PushEnv` when needed and TDZ initialization.
     fn open_scope(&mut self, kind: ScopeKind, names: &[(Name<'s>, BindKind)], var_scope: bool) {
-        let mut scope = Scope::new(kind);
+        let mut scope = self.new_scope(kind);
         for (n, k) in names {
             if scope.bindings.contains_key(n) {
                 continue;
@@ -556,7 +721,7 @@ impl<'a, 's> Compiler<'a, 's> {
             if b.kind.lexical()
                 && let Loc::Reg(r) = b.loc
             {
-                self.f().instrs.push(Instr::LoadEmpty { dst: r });
+                self.emit(Instr::LoadEmpty { dst: r });
             }
         }
         self.f().scopes.push(scope);
@@ -568,6 +733,7 @@ impl<'a, 's> Compiler<'a, 's> {
             self.emit(Instr::PopEnv);
             self.f().env_depth -= 1;
         }
+        self.recycle_scope(scope);
     }
 
     /// Closes a scope at compile time only (the code path already left it).
@@ -576,6 +742,7 @@ impl<'a, 's> Compiler<'a, 's> {
         if scope.has_env {
             self.f().env_depth -= 1;
         }
+        self.recycle_scope(scope);
     }
 
     fn resolve(&self, name: &str) -> Resolved {
@@ -696,7 +863,7 @@ impl<'a, 's> Compiler<'a, 's> {
         };
         Rc::new(FunctionCode {
             name: name
-                .or_else(|| func.name.as_deref().map(name_str))
+                .or_else(|| func.name.map(|n| self.cstr(n.0)))
                 .unwrap_or_else(ConstStr::empty),
             instrs: Vec::new(),
             consts: Vec::new(),
@@ -1070,7 +1237,7 @@ impl<'a, 's> Compiler<'a, 's> {
         // Outer runtime environments, outermost first.
         self.push_fn(FunctionKind::Normal, Captures::default(), program.strict);
         for e in outer.iter().rev() {
-            let mut s = Scope::new(if e.is_with {
+            let mut s = self.new_scope(if e.is_with {
                 ScopeKind::With
             } else {
                 ScopeKind::EvalOuter
@@ -1291,7 +1458,7 @@ impl<'s> Compiler<'_, 's> {
             }
         }
         // Simple, uncaptured parameters use their argument registers directly.
-        let mut scope = Scope::new(ScopeKind::Function);
+        let mut scope = self.new_scope(ScopeKind::Function);
         let mut pre_bound = Vec::new();
         if simple {
             for (i, (n, _)) in param_names.iter().enumerate() {
@@ -1316,9 +1483,10 @@ impl<'s> Compiler<'_, 's> {
         self.open_scope(ScopeKind::Function, &remaining, true);
         {
             let top = self.f().scopes.last_mut().expect("scope");
-            for (k, v) in scope.bindings {
+            for (k, v) in scope.bindings.items.drain(..) {
                 top.bindings.insert(k, v);
             }
+            self.recycle_scope(scope);
         }
         // Hidden bindings.
         if !is_arrow {
@@ -1493,7 +1661,7 @@ impl<'s> Compiler<'_, 's> {
         )
         .unwrap_or(0);
         let name = name
-            .or_else(|| func.name.as_deref().map(name_str))
+            .or_else(|| func.name.map(|n| self.cstr(n.0)))
             .unwrap_or_else(ConstStr::empty);
         let needs_args = needs_arguments || func.params.iter().any(|p| p.rest);
         let is_ctor = matches!(

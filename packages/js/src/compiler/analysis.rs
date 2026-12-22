@@ -29,6 +29,8 @@ pub struct Analysis<'s> {
     /// The parse's arena, for names that are not in the source (`#private`).
     arena: &'s crate::arena::Arena,
     all_refs: BTreeMap<usize, Rc<Refs>>,
+    /// Name sets kept for reuse (they keep their capacity).
+    spare_sets: Vec<NameSet<'s>>,
 }
 
 /// Hidden names [`Refs`] can hold without pointing into the source.
@@ -99,7 +101,14 @@ impl<'s> Analysis<'s> {
             src,
             arena,
             all_refs: BTreeMap::new(),
+            spare_sets: Vec::new(),
         }
+    }
+
+    /// Forgets the memoized results (kept buffers stay): for an analysis reused across a
+    /// parse, where released tree memory may hold new functions at old addresses.
+    pub fn forget(&mut self) {
+        self.all_refs.clear();
     }
 
     fn key(f: &'s Function<'s>) -> usize {
@@ -133,21 +142,23 @@ impl<'s> Analysis<'s> {
     }
 
     fn compute_refs(&mut self, f: &'s Function<'s>) -> Refs {
+        let names = self.spare_sets.pop().unwrap_or_default();
+        let fresh = self.spare_sets.pop().unwrap_or_default();
         let mut c = Collector {
             analysis: self,
-            names: NameSet::default(),
+            names,
             eval: f.has_direct_eval,
             has_with: false,
         };
         for p in f.params {
             c.pattern(&p.pattern);
         }
-        let param_refs = std::mem::take(&mut c.names);
+        let mut param_refs = std::mem::replace(&mut c.names, fresh);
         c.stmts(f.body);
         let mut names = c.names;
         let eval = c.eval;
         if eval {
-            names.extend(param_refs);
+            names.extend(param_refs.drain());
         } else {
             // Names the function declares itself never refer outward. Parameter expressions see
             // the parameters but not the body's declarations.
@@ -169,7 +180,7 @@ impl<'s> Analysis<'s> {
             for (n, _) in super::stmt::lexical_bindings(f.body) {
                 names.remove(n.0);
             }
-            for n in param_refs {
+            for n in param_refs.drain() {
                 if !params.iter().any(|(p, _)| p.0 == n) {
                     names.insert(n);
                 }
@@ -181,17 +192,24 @@ impl<'s> Analysis<'s> {
                 names.remove(s);
             }
         }
-        self.persist(names, eval)
+        let r = self.persist(&names, eval);
+        for mut set in [names, param_refs] {
+            set.clear();
+            if self.spare_sets.len() < 32 {
+                self.spare_sets.push(set);
+            }
+        }
+        r
     }
 
     /// The names as [`Refs`]: ranges of the source where they are slices of it.
-    fn persist(&self, names: NameSet<'s>, eval: bool) -> Refs {
+    fn persist(&self, names: &NameSet<'s>, eval: bool) -> Refs {
         let base = self.src.as_ptr() as usize;
         let end = base + self.src.len();
         let mut extra = Vec::new();
         let mut out: Vec<RefName> = names
-            .into_iter()
-            .map(|n| {
+            .iter()
+            .map(|&n| {
                 let p = n.as_ptr() as usize;
                 if p >= base && p + n.len() <= end {
                     RefName {

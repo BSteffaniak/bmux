@@ -224,8 +224,12 @@ impl<'a> Parser<'a> {
             return;
         }
         let tree = self.alloc(*f);
-        let refs =
-            crate::compiler::analysis::Analysis::new(self.lx.source(), self.arena).refs(tree);
+        let (src, arena) = (self.lx.source(), self.arena);
+        let analysis = self
+            .analysis
+            .get_or_insert_with(|| crate::compiler::analysis::Analysis::new(src, arena));
+        analysis.forget();
+        let refs = analysis.refs(tree);
         if refs.has_eval() {
             return;
         }
@@ -304,7 +308,7 @@ impl<'a> Parser<'a> {
         self.expect(Punct::LParen)?;
         self.ctx.in_params = true;
         let result = (|| {
-            let mut params = Vec::new();
+            let mut params = self.take_vec();
             while !self.eat(Punct::RParen)? {
                 if self.eat(Punct::Ellipsis)? {
                     let pattern = self.parse_binding_target()?;
@@ -383,7 +387,7 @@ impl<'a> Parser<'a> {
         let allow_dup = simple && kind == FunctionKind::Normal;
         self.check_params(&params, allow_dup, false)?;
         self.expect(Punct::LBrace)?;
-        let mut body = Vec::new();
+        let mut body = self.take_vec();
         let use_strict = self.parse_directives(&mut body)?;
         if use_strict && !simple {
             return self.error(
@@ -478,7 +482,7 @@ impl<'a> Parser<'a> {
             self.ctx.static_block = outer_static_block;
             self.check_params(&params, false, true)?;
             self.ctx.static_block = false;
-            let mut body = Vec::new();
+            let mut body = self.take_vec();
             let expression_body;
             if self.is(Punct::LBrace) {
                 expression_body = false;
@@ -653,7 +657,7 @@ impl<'a> Parser<'a> {
         derived: bool,
     ) -> Result<(Option<&'a Function<'a>>, Vec<ClassMember<'a>>), SyntaxError> {
         let mut constructor = None;
-        let mut members = Vec::new();
+        let mut members = self.take_vec();
         while !self.eat(Punct::RBrace)? {
             if self.eat(Punct::Semicolon)? {
                 continue;
@@ -901,7 +905,7 @@ impl<'a> Parser<'a> {
         let saved = self.enter_function(ctx);
         let result = (|| {
             self.expect(Punct::LBrace)?;
-            let mut body = Vec::new();
+            let mut body = self.take_vec();
             while !self.is(Punct::RBrace) {
                 body.push(self.parse_statement_list_item()?);
             }

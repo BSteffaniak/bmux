@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use super::{BindKind, Binding, CResult, Compiler, Loc, Scope, ScopeKind, stmt};
+use super::{BindKind, Binding, CResult, Compiler, Loc, ScopeKind, stmt};
 use crate::ast::{ExportDecl, FunctionKind, ImportSpec, Name, Program, Stmt};
 use crate::bytecode::{FunctionCode, Instr};
 use crate::module::ModuleInfo;
@@ -86,9 +86,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                     match d {
                         Stmt::Var { decls, .. } => {
                             for dc in *decls {
-                                let mut v = Vec::new();
-                                dc.target.bound_names(&mut v);
-                                bound.extend(v.into_iter().map(|(n, _)| n));
+                                dc.target.each_bound_name(&mut |n, _| bound.push(n));
                             }
                         }
                         Stmt::Function(f) => bound.extend(f.name),
@@ -165,7 +163,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             f.is_module = true;
             f.is_async = program.has_top_level_await;
         }
-        let mut scope = Scope::new(ScopeKind::Function);
+        let mut scope = self.new_scope(ScopeKind::Function);
         scope.has_env = true;
         for (n, k) in &names {
             if scope.bindings.contains_key(n) {

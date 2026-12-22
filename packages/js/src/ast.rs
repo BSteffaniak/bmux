@@ -237,25 +237,30 @@ pub enum Pattern<'a> {
 impl<'a> Pattern<'a> {
     /// Collects bound names in source order.
     pub fn bound_names(&self, out: &mut Vec<(Name<'a>, Span)>) {
+        self.each_bound_name(&mut |n, s| out.push((n, s)));
+    }
+
+    /// Calls `f` with each bound name in source order.
+    pub fn each_bound_name(&self, f: &mut dyn FnMut(Name<'a>, Span)) {
         match self {
-            Self::Ident(n, s) => out.push((*n, *s)),
+            Self::Ident(n, s) => f(*n, *s),
             Self::Object { props, rest, .. } => {
                 for p in *props {
-                    p.value.bound_names(out);
+                    p.value.each_bound_name(f);
                 }
                 if let Some(r) = rest {
-                    r.bound_names(out);
+                    r.each_bound_name(f);
                 }
             }
             Self::Array { elems, rest, .. } => {
                 for p in elems.iter().flatten() {
-                    p.bound_names(out);
+                    p.each_bound_name(f);
                 }
                 if let Some(r) = rest {
-                    r.bound_names(out);
+                    r.each_bound_name(f);
                 }
             }
-            Self::Assign(p, _) => p.bound_names(out),
+            Self::Assign(p, _) => p.each_bound_name(f),
             Self::Expr(_) => {}
         }
     }

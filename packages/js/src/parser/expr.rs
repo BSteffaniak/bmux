@@ -90,8 +90,7 @@ const PROTO: &[u16] = &[0x5F, 0x5F, 0x70, 0x72, 0x6F, 0x74, 0x6F, 0x5F, 0x5F];
 
 /// `s` as UTF-16 in `arena`.
 pub fn str16<'a>(arena: &'a crate::arena::Arena, s: &str) -> Str16<'a> {
-    let units: Vec<u16> = s.encode_utf16().collect();
-    arena.alloc_slice(&units)
+    arena.alloc_utf16(s)
 }
 
 impl<'a> Parser<'a> {
@@ -326,7 +325,7 @@ impl<'a> Parser<'a> {
             return self.error("`await` in async arrow parameters", at);
         }
         self.cover_init_error = None;
-        let mut params = Vec::new();
+        let mut params = self.take_vec();
         let n = items.len();
         for (i, item) in items.into_iter().enumerate() {
             let pattern = self.expr_to_binding_pattern(item.expr)?;
@@ -369,7 +368,7 @@ impl<'a> Parser<'a> {
             | Expr::SuperMember(..) => Ok(Pattern::Expr(self.alloc(expr))),
             Expr::Paren(inner, _) => self.paren_assignment_target(*inner, span),
             Expr::Array(elems, span) if destructure => {
-                let mut out = Vec::new();
+                let mut out = self.take_vec();
                 let mut rest = None;
                 let n = elems.len();
                 for (i, el) in elems.iter().enumerate() {
@@ -398,7 +397,7 @@ impl<'a> Parser<'a> {
                 })
             }
             Expr::Object(props, span) if destructure => {
-                let mut out = Vec::new();
+                let mut out = self.take_vec();
                 let mut rest = None;
                 let n = props.len();
                 for (i, prop) in props.iter().enumerate() {
@@ -517,7 +516,7 @@ impl<'a> Parser<'a> {
                 v,
             ),
             Pattern::Array { elems, rest, span } => {
-                let mut out = Vec::new();
+                let mut out = self.take_vec();
                 for e in elems {
                     out.push(match e {
                         Some(e) => Some(self.pattern_to_binding(*e)?),
@@ -538,7 +537,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Pattern::Object { props, rest, span } => {
-                let mut out = Vec::new();
+                let mut out = self.take_vec();
                 for p in props {
                     out.push(PatProp {
                         key: p.key,
@@ -974,7 +973,7 @@ impl<'a> Parser<'a> {
         let saved = self.ctx.no_in;
         self.ctx.no_in = false;
         let result = (|| {
-            let mut args = Vec::new();
+            let mut args = self.take_vec();
             while !self.eat(Punct::RParen)? {
                 let spread = self.eat(Punct::Ellipsis)?;
                 self.defer_cover = defer;
@@ -1268,7 +1267,7 @@ impl<'a> Parser<'a> {
         let saved = self.ctx.no_in;
         self.ctx.no_in = false;
         let result = (|| {
-            let mut items: Vec<ExprOrSpread<'a>> = Vec::new();
+            let mut items: Vec<ExprOrSpread<'a>> = self.take_vec();
             let mut arrow_only = self.is(Punct::RParen);
             if arrow_only {
                 self.advance()?;
@@ -1330,7 +1329,7 @@ impl<'a> Parser<'a> {
     fn parse_array_literal(&mut self) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
-        let mut elems = Vec::new();
+        let mut elems = self.take_vec();
         let saved = self.ctx.no_in;
         self.ctx.no_in = false;
         let mut trailing_after_spread = false;
@@ -1432,7 +1431,7 @@ impl<'a> Parser<'a> {
     fn parse_object_literal(&mut self) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
-        let mut props = Vec::new();
+        let mut props = self.take_vec();
         let mut has_proto = false;
         let saved = self.ctx.no_in;
         self.ctx.no_in = false;
@@ -1556,9 +1555,9 @@ impl<'a> Parser<'a> {
         &mut self,
         tagged: bool,
     ) -> Result<(&'a TemplateStrings<'a>, Vec<Expr<'a>>), SyntaxError> {
-        let mut cooked = Vec::new();
-        let mut raw = Vec::new();
-        let mut exprs = Vec::new();
+        let mut cooked = self.take_vec();
+        let mut raw = self.take_vec();
+        let mut exprs = self.take_vec();
         loop {
             let TokenKind::Template(part) = &self.tok.kind else {
                 return self.unexpected();
@@ -1601,7 +1600,7 @@ impl<'a> Parser<'a> {
     pub fn parse_binding_target(&mut self) -> Result<Pattern<'a>, SyntaxError> {
         let start = self.start();
         if self.eat(Punct::LBracket)? {
-            let mut elems = Vec::new();
+            let mut elems = self.take_vec();
             let mut rest = None;
             loop {
                 if self.eat(Punct::RBracket)? {
@@ -1632,7 +1631,7 @@ impl<'a> Parser<'a> {
             });
         }
         if self.eat(Punct::LBrace)? {
-            let mut props = Vec::new();
+            let mut props = self.take_vec();
             let mut rest = None;
             while !self.eat(Punct::RBrace)? {
                 if self.eat(Punct::Ellipsis)? {

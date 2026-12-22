@@ -20,9 +20,7 @@ pub fn var_declared_names<'s>(body: &'s [Stmt<'s>], annex_b: bool) -> Vec<Name<'
 }
 
 fn push_pattern<'s>(p: &'s Pattern<'s>, out: &mut Vec<Name<'s>>) {
-    let mut v = Vec::new();
-    p.bound_names(&mut v);
-    out.extend(v.into_iter().map(|(n, _)| n));
+    p.each_bound_name(&mut |n, _| out.push(n));
 }
 
 fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top: bool) {
@@ -168,9 +166,7 @@ fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut Vec<(Name<'s>, BindKind)>) {
                 BindKind::Let
             };
             for d in *decls {
-                let mut v = Vec::new();
-                d.target.bound_names(&mut v);
-                out.extend(v.into_iter().map(|(n, _)| (n, k)));
+                d.target.each_bound_name(&mut |n, _| out.push((n, k)));
             }
         }
         Stmt::Class(c) => {
@@ -434,7 +430,7 @@ impl<'s> Compiler<'_, 's> {
                 self.expr(object, r)?;
                 self.emit(Instr::PushWith { obj: r });
                 self.f().env_depth += 1;
-                let mut scope = super::Scope::new(ScopeKind::With);
+                let mut scope = self.new_scope(ScopeKind::With);
                 scope.has_env = true;
                 self.f().scopes.push(scope);
                 self.free_to(m);
@@ -716,9 +712,7 @@ impl<'s> Compiler<'_, 's> {
                         BindKind::Let
                     };
                     for d in *decls {
-                        let mut v = Vec::new();
-                        d.target.bound_names(&mut v);
-                        lex.extend(v.into_iter().map(|(n, _)| (n, k)));
+                        d.target.each_bound_name(&mut |n, _| lex.push((n, k)));
                     }
                 }
                 self.open_scope(ScopeKind::Block, &lex, false);
@@ -1156,9 +1150,7 @@ impl<'s> Compiler<'_, 's> {
         if let Some(hb) = handler {
             let mut names = Vec::new();
             if let Some(p) = param {
-                let mut v = Vec::new();
-                p.bound_names(&mut v);
-                names.extend(v.into_iter().map(|(n, _)| (n, BindKind::Let)));
+                p.each_bound_name(&mut |n, _| names.push((n, BindKind::Let)));
             }
             self.open_scope(ScopeKind::Block, &names, false);
             if let Some(p) = param {

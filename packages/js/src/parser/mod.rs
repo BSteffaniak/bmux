@@ -258,14 +258,19 @@ pub(crate) enum ScopeKind {
     Module,
 }
 
+/// A set of names in a parser scope. Hashed (in-crate FNV hasher, as for atoms): scopes are
+/// made and dropped for every block and function, an ordered set would allocate a node per few
+/// names, and a hash set keeps its capacity when the scope is reused.
+pub(crate) type NameSet<'a> = std::collections::HashSet<Name<'a>, crate::atoms::UnitsHashBuilder>;
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Scope<'a> {
     pub kind: Option<ScopeKind>,
-    pub lexical: BTreeSet<Name<'a>>,
-    pub vars: BTreeSet<Name<'a>>,
-    pub params: BTreeSet<Name<'a>>,
+    pub lexical: NameSet<'a>,
+    pub vars: NameSet<'a>,
+    pub params: NameSet<'a>,
     /// Sloppy block-level function declarations, which may repeat.
-    pub block_functions: BTreeSet<Name<'a>>,
+    pub block_functions: NameSet<'a>,
     /// Names bound by a simple catch parameter (Annex B lets `var` redeclare them).
     pub simple_catch: bool,
 }
@@ -345,6 +350,53 @@ pub(crate) struct Parser<'a> {
     pub children_mark: usize,
     /// When parsing a function again: its nested lazy functions from the first parse.
     pub skip: Vec<LazyChild>,
+    /// Reused for the bound names of one declaration at a time.
+    pub name_scratch: Vec<(Name<'a>, Span)>,
+    /// Reusable list buffers (see [`Parser::take_vec`]).
+    pub pools: Pools<'a>,
+    /// Closed scopes kept for reuse.
+    pub spare_scopes: Vec<Scope<'a>>,
+    /// The capture analysis for lazy functions (made on first use, its buffers reused).
+    pub analysis: Option<crate::compiler::analysis::Analysis<'a>>,
+}
+
+/// A list element type with a pool of reusable buffers in [`Pools`].
+pub(crate) trait Pooled<'a>: Copy {
+    fn pool<'p>(pools: &'p Pools<'a>) -> &'p std::cell::RefCell<Vec<Vec<Self>>>;
+}
+
+macro_rules! pools {
+    ($($field:ident: $ty:ty),* $(,)?) => {
+        /// Buffers for building the tree's lists: a list is built in a buffer, copied into the
+        /// arena and the buffer reused, so parsing does not allocate per list.
+        #[derive(Default)]
+        pub(crate) struct Pools<'a> {
+            $($field: std::cell::RefCell<Vec<Vec<$ty>>>,)*
+        }
+        $(impl<'a> Pooled<'a> for $ty {
+            fn pool<'p>(pools: &'p Pools<'a>) -> &'p std::cell::RefCell<Vec<Vec<Self>>> {
+                &pools.$field
+            }
+        })*
+    };
+}
+
+pools! {
+    exprs: crate::ast::Expr<'a>,
+    args: crate::ast::ExprOrSpread<'a>,
+    elems: Option<crate::ast::ExprOrSpread<'a>>,
+    stmts: crate::ast::Stmt<'a>,
+    decls: crate::ast::VarDecl<'a>,
+    props: crate::ast::Prop<'a>,
+    params: crate::ast::Param<'a>,
+    pat_props: crate::ast::PatProp<'a>,
+    pat_elems: Option<crate::ast::Pattern<'a>>,
+    cases: crate::ast::SwitchCase<'a>,
+    members: crate::ast::ClassMember<'a>,
+    imports: crate::ast::ImportSpec<'a>,
+    exports: crate::ast::ExportSpec<'a>,
+    cooked: Option<crate::ast::Str16<'a>>,
+    raw: crate::ast::Str16<'a>,
 }
 
 impl<'a> Parser<'a> {
@@ -399,6 +451,10 @@ impl<'a> Parser<'a> {
             lazy_children: Vec::new(),
             children_mark: 0,
             skip: Vec::new(),
+            name_scratch: Vec::new(),
+            pools: Pools::default(),
+            spare_scopes: Vec::new(),
+            analysis: None,
         }
     }
 
@@ -409,10 +465,21 @@ impl<'a> Parser<'a> {
         self.arena.alloc(value)
     }
 
-    /// Moves a list into the arena.
-    #[allow(clippy::needless_pass_by_value)] // Takes the list so callers hand it over.
-    pub fn slice<T: Copy>(&self, items: Vec<T>) -> &'a [T] {
-        self.arena.alloc_slice(&items)
+    /// Moves a list into the arena; the list's buffer goes back to its pool.
+    pub fn slice<T: Pooled<'a>>(&self, mut items: Vec<T>) -> &'a [T] {
+        let out = self.arena.alloc_slice(&items);
+        items.clear();
+        let mut pool = T::pool(&self.pools).borrow_mut();
+        if pool.len() < 32 {
+            pool.push(items);
+        }
+        out
+    }
+
+    /// An empty list, reusing a buffer from its pool (lists end up in the arena through
+    /// [`Self::slice`], which returns the buffer).
+    pub fn take_vec<T: Pooled<'a>>(&self) -> Vec<T> {
+        T::pool(&self.pools).borrow_mut().pop().unwrap_or_default()
     }
 
     /// A name for text that is not a slice of the source.
@@ -529,14 +596,22 @@ impl<'a> Parser<'a> {
     // ----- scope tracking for early errors -----
 
     pub fn push_scope(&mut self, kind: ScopeKind) {
-        self.scopes.push(Scope {
-            kind: Some(kind),
-            ..Scope::default()
-        });
+        let mut scope = self.spare_scopes.pop().unwrap_or_default();
+        scope.kind = Some(kind);
+        self.scopes.push(scope);
     }
 
     pub fn pop_scope(&mut self) {
-        self.scopes.pop();
+        if let Some(mut s) = self.scopes.pop()
+            && self.spare_scopes.len() < 64
+        {
+            s.lexical.clear();
+            s.vars.clear();
+            s.params.clear();
+            s.block_functions.clear();
+            s.simple_catch = false;
+            self.spare_scopes.push(s);
+        }
     }
 
     fn redeclared<T>(&self, name: &str, at: u32) -> Result<T, SyntaxError> {
@@ -739,7 +814,7 @@ impl<'a> Parser<'a> {
         } else {
             ScopeKind::Script
         });
-        let mut body = Vec::new();
+        let mut body = self.take_vec();
         if !module {
             self.parse_directives(&mut body)?;
         }

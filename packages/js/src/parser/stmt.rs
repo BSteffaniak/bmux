@@ -61,7 +61,7 @@ impl<'a> Parser<'a> {
         kind: VarKind,
         require_init: bool,
     ) -> Result<Vec<VarDecl<'a>>, SyntaxError> {
-        let mut decls = Vec::new();
+        let mut decls = self.take_vec();
         loop {
             let start = self.start();
             let target = self.parse_binding_target()?;
@@ -92,8 +92,19 @@ impl<'a> Parser<'a> {
         target: &Pattern<'a>,
         kind: VarKind,
     ) -> Result<(), SyntaxError> {
-        let mut names = Vec::new();
+        let mut names = std::mem::take(&mut self.name_scratch);
+        names.clear();
         target.bound_names(&mut names);
+        let r = self.declare_names(&names, kind);
+        self.name_scratch = names;
+        r
+    }
+
+    fn declare_names(
+        &mut self,
+        names: &[(Name<'a>, crate::lexer::Span)],
+        kind: VarKind,
+    ) -> Result<(), SyntaxError> {
         for (i, (name, span)) in names.iter().enumerate() {
             if kind == VarKind::Var {
                 self.declare_var(name, span.start)?;
@@ -432,7 +443,7 @@ impl<'a> Parser<'a> {
         if new_scope {
             self.push_scope(ScopeKind::Block);
         }
-        let mut body = Vec::new();
+        let mut body = self.take_vec();
         let result = (|| {
             while !self.is(Punct::RBrace) {
                 body.push(self.parse_statement_list_item()?);
@@ -460,7 +471,7 @@ impl<'a> Parser<'a> {
         self.push_scope(ScopeKind::Block);
         self.breakable += 1;
         let result = (|| {
-            let mut cases = Vec::new();
+            let mut cases = self.take_vec();
             let mut seen_default = false;
             while !self.eat(Punct::RBrace)? {
                 let test = if self.eat_kw("default")? {
@@ -474,7 +485,7 @@ impl<'a> Parser<'a> {
                     Some(self.parse_expression()?)
                 };
                 self.expect(Punct::Colon)?;
-                let mut body = Vec::new();
+                let mut body = self.take_vec();
                 while !self.is(Punct::RBrace) && !self.is_kw("case") && !self.is_kw("default") {
                     body.push(self.parse_statement_list_item()?);
                 }
@@ -524,7 +535,7 @@ impl<'a> Parser<'a> {
                 // lexical declaration with the parameter's name is an error.
                 let bstart = self.start();
                 self.expect(Punct::LBrace)?;
-                let mut body = Vec::new();
+                let mut body = self.take_vec();
                 while !self.is(Punct::RBrace) {
                     body.push(self.parse_statement_list_item()?);
                 }
@@ -651,7 +662,7 @@ impl<'a> Parser<'a> {
             }
             // A regular `for (;;)` declaration list (or Annex B `for (var x = 1 in o)`).
             self.declare_pattern(&target, kind)?;
-            let mut decls = Vec::new();
+            let mut decls = self.take_vec();
             let init = if self.eat(Punct::Eq)? {
                 let saved = self.ctx.no_in;
                 self.ctx.no_in = true;
@@ -899,7 +910,7 @@ impl<'a> Parser<'a> {
     fn parse_import(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
-        let mut specifiers = Vec::new();
+        let mut specifiers = self.take_vec();
         if matches!(self.tok.kind, TokenKind::String { .. }) {
             let source = self.module_specifier()?;
             self.skip_import_attributes()?;
@@ -1077,9 +1088,7 @@ impl<'a> Parser<'a> {
             match &stmt {
                 Stmt::Var { decls, .. } => {
                     for d in *decls {
-                        let mut n = Vec::new();
-                        d.target.bound_names(&mut n);
-                        names.extend(n.into_iter().map(|(n, _)| n));
+                        d.target.each_bound_name(&mut |n, _| names.push(n));
                     }
                 }
                 Stmt::Function(f) => names.extend(f.name),

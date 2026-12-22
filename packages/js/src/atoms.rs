@@ -353,8 +353,7 @@ impl Atoms {
 
     /// Interns Rust text.
     pub fn intern_str(&mut self, s: &str) -> Atom {
-        let units: Vec<u16> = s.encode_utf16().collect();
-        self.intern(&units)
+        with_units(s, |units| self.intern(units))
     }
 
     /// A property key for the text of a runtime string: an index when canonical, otherwise a
@@ -368,11 +367,10 @@ impl Atoms {
 
     /// A property key for Rust text.
     pub fn key_str(&mut self, s: &str) -> PropertyKey {
-        let units: Vec<u16> = s.encode_utf16().collect();
-        array_index(&units).map_or_else(
-            || PropertyKey::Atom(self.intern(&units)),
-            PropertyKey::Index,
-        )
+        with_units(s, |units| {
+            array_index(units)
+                .map_or_else(|| PropertyKey::Atom(self.intern(units)), PropertyKey::Index)
+        })
     }
 
     /// Creates a new unique symbol.
@@ -476,6 +474,21 @@ impl Atoms {
     pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// Calls `f` with `s` as UTF-16, converted on the stack when it is short (names usually are).
+fn with_units<R>(s: &str, f: impl FnOnce(&[u16]) -> R) -> R {
+    if s.len() <= 64 {
+        let mut buf = [0_u16; 64];
+        let mut n = 0;
+        for u in s.encode_utf16() {
+            buf[n] = u;
+            n += 1;
+        }
+        return f(&buf[..n]);
+    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    f(&units)
 }
 
 #[cfg(test)]

@@ -158,6 +158,26 @@ impl Arena {
         unsafe { &*p }
     }
 
+    /// `text` as UTF-16 in the arena.
+    pub fn alloc_utf16(&self, text: &str) -> &[u16] {
+        let len = if text.is_ascii() {
+            text.len()
+        } else {
+            text.encode_utf16().count()
+        };
+        if len == 0 {
+            return &[];
+        }
+        let p = self.bump(len * 2, align_of::<u16>()).cast::<u16>();
+        // SAFETY: as in `alloc_slice`: room for `len` units, each written once below.
+        unsafe {
+            for (i, u) in text.encode_utf16().enumerate() {
+                p.as_ptr().add(i).write(u);
+            }
+            std::slice::from_raw_parts(p.as_ptr(), len)
+        }
+    }
+
     /// The current position.
     #[must_use]
     pub const fn mark(&self) -> Mark {

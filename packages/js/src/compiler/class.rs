@@ -172,8 +172,11 @@ impl<'s> Compiler<'_, 's> {
                     } else {
                         let k = self.reg();
                         self.property_key(&mem.key, k)?;
-                        let code =
-                            self.compile_function(f, mem.key.static_name().map(ConstStr::from))?;
+                        let name = match &mem.key {
+                            PropKey::Name(s) => Some(self.cstr_units(s)),
+                            _ => None,
+                        };
+                        let code = self.compile_function(f, name)?;
                         let ci = self.konst(Const::Function(code));
                         let fr = self.reg();
                         self.emit(Instr::NewClosure { dst: fr, idx: ci });
