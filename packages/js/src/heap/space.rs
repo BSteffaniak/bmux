@@ -1898,6 +1898,14 @@ mod tests {
             Slot::LazyBuiltin(7)
         ));
         assert!(matches!(
+            PackedSlot::plain(&Slot::LazyAccessor(u32::MAX)).unpack(),
+            Slot::LazyAccessor(u32::MAX)
+        ));
+        assert!(matches!(
+            PackedSlot::plain(&Slot::LazyAccessor(9)).unpack(),
+            Slot::LazyAccessor(9)
+        ));
+        assert!(matches!(
             PackedSlot::LAZY_PROTOTYPE.unpack(),
             Slot::LazyPrototype
         ));

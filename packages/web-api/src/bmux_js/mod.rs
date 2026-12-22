@@ -681,6 +681,23 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         Ok(self.wrap(v))
     }
 
+    fn define_bound_accessor(
+        &self,
+        target: &BmuxJsValue,
+        key: &str,
+        (get, set): (BoundFn<'js, Self>, BoundFn<'js, Self>),
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<()> {
+        let Value::Object(g) = target.value() else {
+            return Err(JsError::Message("bound accessors go on objects".into()));
+        };
+        let get = self.bound_id(get, state, datum);
+        let set = self.bound_id(set, state, datum);
+        self.with(|rt| rt.define_host_accessor(g, key, get, Some(set), false));
+        Ok(())
+    }
+
     fn define_bound_method(
         &self,
         target: &BmuxJsValue,

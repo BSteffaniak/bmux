@@ -2845,6 +2845,13 @@ impl Runtime {
                         Slot::LazyPrototype | Slot::LazyBuiltin(_) => {
                             Ok(self.materialize_slot(cur, name.into()))
                         }
+                        // Not cached now: the next miss finds the materialized pair.
+                        Slot::LazyAccessor(index) => {
+                            match self.materialize_accessor(cur, name, index) {
+                                (Some(f), _) => self.call(&Value::Object(f), obj, &[]),
+                                (None, _) => Ok(Value::Undefined),
+                            }
+                        }
                     };
                 }
                 let Some(p) = o.proto else {

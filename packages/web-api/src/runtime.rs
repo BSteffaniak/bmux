@@ -365,6 +365,26 @@ pub trait JsRuntime<'js>: Sized + 'js {
             Box::new(move |rt: &Self, call| f(rt, &state, call, datum)),
         )
     }
+    /// Defines accessor `key` of `target` (configurable, not enumerable) whose getter and
+    /// setter are bound functions ([`JsRuntime::new_bound_function`]) of `datum`, named `key`
+    /// (lengths 0 and 1). Engines may create the functions on first access; the property is
+    /// an accessor either way.
+    ///
+    /// # Errors
+    ///
+    /// * The functions cannot be created or defined.
+    fn define_bound_accessor(
+        &self,
+        target: &Self::Value,
+        key: &str,
+        (get, set): (BoundFn<'js, Self>, BoundFn<'js, Self>),
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<()> {
+        let get = self.new_bound_function(key, 0, get, state, datum)?;
+        let set = self.new_bound_function(key, 1, set, state, datum)?;
+        self.define(target, key, Property::accessor(Some(get), Some(set)))
+    }
     /// Defines method `key` of `target` (writable, configurable, non-enumerable) as a bound
     /// function ([`JsRuntime::new_bound_function`]). Engines may create its function object on
     /// first access; the property is a data property either way.

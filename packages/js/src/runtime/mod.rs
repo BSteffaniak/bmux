@@ -84,6 +84,15 @@ pub(crate) enum LazyFn {
     Host(crate::object::HostId),
 }
 
+/// A host accessor pair created on first access (see `Slot::LazyAccessor`).
+#[derive(Clone, Copy)]
+pub(crate) struct LazyAccessor {
+    pub(crate) get: crate::object::HostId,
+    pub(crate) set: Option<crate::object::HostId>,
+    /// The realm whose object holds the slot: the functions are made in that realm.
+    pub(crate) realm: u32,
+}
+
 /// Runtime ids (0 is never used).
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -414,6 +423,8 @@ pub struct Runtime {
     pub(crate) id: u32,
     /// Builtin methods not created yet (`Slot::LazyBuiltin` indexes).
     pub(crate) lazy_builtins: Vec<LazyBuiltin>,
+    /// Host accessor pairs not created yet (`Slot::LazyAccessor` indexes).
+    pub(crate) lazy_accessors: Vec<LazyAccessor>,
     /// Each realm's host data ([`Runtime::set_realm_host_data`]), by realm id.
     pub(crate) realm_host_data: Vec<Option<Rc<dyn std::any::Any>>>,
     /// The interned `typeof` results (see `ops::TYPEOF_NAMES`).
@@ -540,6 +551,7 @@ impl Runtime {
             typeof_atoms,
             lazy_builtins: Vec::with_capacity(512),
             realm_host_data: Vec::new(),
+            lazy_accessors: Vec::new(),
             id: u32::try_from(NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 .unwrap_or(0),
             native_depth: 0,
@@ -812,6 +824,92 @@ impl Runtime {
             crate::object::Slot::LazyBuiltin(index),
             crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
         );
+    }
+
+    /// Defines accessor `key` of `obj` (configurable; `enumerable` as given) with host
+    /// functions `get` and `set` (lengths 0 and 1, named `key`). Their function objects are
+    /// made the first time the property is read, written or described; until then the
+    /// property is an accessor all the same (`in`, the prototype chain and descriptors see
+    /// one).
+    ///
+    /// # Panics
+    ///
+    /// Panics past 2^32 lazy accessors.
+    pub fn define_host_accessor(
+        &mut self,
+        obj: Gc,
+        key: &str,
+        get: crate::object::HostId,
+        set: Option<crate::object::HostId>,
+        enumerable: bool,
+    ) {
+        let attrs = crate::shape::CONFIGURABLE
+            | if enumerable {
+                crate::shape::ENUMERABLE
+            } else {
+                0
+            };
+        let k = self.atoms.key_str(key);
+        let crate::value::PropertyKey::Atom(atom) = k else {
+            let getter = self.create_host_function(key, 0, get).as_object();
+            let setter = set.and_then(|s| self.create_host_function(key, 1, s).as_object());
+            self.define_accessor(obj, k, getter, setter, attrs);
+            return;
+        };
+        let index = u32::try_from(self.lazy_accessors.len()).expect("fewer than 2^32 accessors");
+        self.lazy_accessors.push(LazyAccessor {
+            get,
+            set,
+            realm: self.realm,
+        });
+        if self.heap.obj(obj).slots_full() {
+            self.heap.reserve_slots(obj, 1);
+        }
+        self.heap.put_named(
+            obj,
+            &mut self.shapes,
+            atom,
+            crate::object::Slot::LazyAccessor(index),
+            attrs | crate::shape::ACCESSOR,
+        );
+    }
+
+    /// Creates the functions of `holder`'s lazy accessor `atom` (entry `index`), stores the
+    /// pair in its slot and returns it.
+    pub(crate) fn materialize_accessor(
+        &mut self,
+        holder: Gc,
+        atom: crate::value::Atom,
+        index: u32,
+    ) -> (Option<Gc>, Option<Gc>) {
+        let Some(entry) = self.lazy_accessors.get(index as usize).copied() else {
+            return (None, None);
+        };
+        let Some((_, p)) = self.heap.obj(holder).get_named(&self.shapes, atom) else {
+            return (None, None);
+        };
+        let attrs = p.attrs;
+        let name = self
+            .atoms
+            .string(atom)
+            .map(crate::string::ConstStr::to_rust_string);
+        let name = name.as_deref().unwrap_or("");
+        let (get, set) = self.with_realm(Realm(entry.realm), |rt| {
+            let get = rt.native_fn_with(name, 0, NativeImpl::Id(entry.get), false, Vec::new());
+            // The getter stays reachable from the stack while the setter is made.
+            rt.heap.pin(get);
+            let set = entry
+                .set
+                .map(|s| rt.native_fn_with(name, 1, NativeImpl::Id(s), false, Vec::new()));
+            (get, set)
+        });
+        let slot = crate::object::Slot::Accessor {
+            get: Some(get),
+            set,
+        };
+        self.heap
+            .put_named(holder, &mut self.shapes, atom, slot, attrs);
+        (Some(get), set)
     }
 
     /// Sets the current realm's host data, which host functions by identity read

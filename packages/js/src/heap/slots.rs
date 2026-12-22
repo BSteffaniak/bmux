@@ -24,10 +24,13 @@ use crate::value::{Gc, Val};
 const TAG_SHIFT: u32 = 48;
 /// An accessor: the address of its pair cell's payload (user addresses fit 48 bits).
 const TAG_ACCESSOR: u64 = 0xFFFE << TAG_SHIFT;
-/// A lazy slot: bit 32 clear for `LazyPrototype`, set for `LazyBuiltin` with its index below.
+/// A lazy slot: `LazyPrototype` with bits 32 and 33 clear, `LazyBuiltin` with bit 32 set and
+/// `LazyAccessor` with bit 33 set, either with its index in the low 32 bits (no address, so
+/// relocation leaves them alone).
 const TAG_LAZY: u64 = 0xFFFF << TAG_SHIFT;
 const TAG_MASK: u64 = 0xFFFF << TAG_SHIFT;
 const LAZY_BUILTIN: u64 = 1 << 32;
+const LAZY_ACCESSOR: u64 = 1 << 33;
 
 /// Maps a byte's old address to its new one, for relocating cells' raw internal pointers.
 ///
@@ -64,6 +67,7 @@ impl PackedSlot {
             Slot::Data(v) => Self(v.bits()),
             Slot::LazyPrototype => Self::LAZY_PROTOTYPE,
             Slot::LazyBuiltin(i) => Self(TAG_LAZY | LAZY_BUILTIN | u64::from(*i)),
+            Slot::LazyAccessor(i) => Self(TAG_LAZY | LAZY_ACCESSOR | u64::from(*i)),
             Slot::Accessor { .. } => panic!("an accessor slot needs its pair cell"),
         }
     }
@@ -126,6 +130,11 @@ impl PackedSlot {
                 // (`accessor`): the slot is traced, so the cell lives while the slot does.
                 let [get, set] = unsafe { pair.read() };
                 Slot::Accessor { get, set }
+            }
+            TAG_LAZY if self.0 & LAZY_ACCESSOR != 0 => {
+                #[allow(clippy::cast_possible_truncation)] // The index is the low 32 bits.
+                let i = self.0 as u32;
+                Slot::LazyAccessor(i)
             }
             TAG_LAZY if self.0 & LAZY_BUILTIN == 0 => Slot::LazyPrototype,
             TAG_LAZY => {

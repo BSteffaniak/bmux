@@ -57,6 +57,15 @@ impl PropDesc {
             Slot::Data(v) => Self::data(v.get(), attrs),
             // Forced before descriptors are read (`Runtime::force_lazy_prototype`).
             Slot::LazyPrototype | Slot::LazyBuiltin(_) => Self::data(Value::Undefined, attrs),
+            // Materialized before descriptors are read (`ordinary_get_own_property`).
+            Slot::LazyAccessor(_) => Self {
+                value: None,
+                writable: None,
+                get: Some(Value::Undefined),
+                set: Some(Value::Undefined),
+                enumerable: Some(attrs & ENUMERABLE != 0),
+                configurable: Some(attrs & CONFIGURABLE != 0),
+            },
             Slot::Accessor { get, set } => Self {
                 value: None,
                 writable: None,
@@ -510,6 +519,11 @@ impl Runtime {
         if matches!(p.slot, Slot::LazyBuiltin(_)) {
             let v = self.materialize_slot(g, key);
             return Some(PropDesc::data(v, p.attrs));
+        }
+        if let (Slot::LazyAccessor(index), PropertyKey::Atom(a)) = (&p.slot, key) {
+            let (index, attrs) = (*index, p.attrs);
+            let (get, set) = self.materialize_accessor(g, a, index);
+            return Some(PropDesc::from_slot(&Slot::Accessor { get, set }, attrs));
         }
         Some(PropDesc::from_slot(&p.slot, p.attrs))
     }
@@ -1012,6 +1026,17 @@ impl Runtime {
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
                         Slot::LazyPrototype | Slot::LazyBuiltin(_) => {
                             Ok(self.materialize_slot(cur, key))
+                        }
+                        Slot::LazyAccessor(index) => {
+                            let PropertyKey::Atom(atom) = key else {
+                                return Ok(Value::Undefined);
+                            };
+                            match self.materialize_accessor(cur, atom, index) {
+                                (Some(getter), _) => {
+                                    self.call(&Value::Object(getter), receiver, &[])
+                                }
+                                (None, _) => Ok(Value::Undefined),
+                            }
                         }
                     };
                 }

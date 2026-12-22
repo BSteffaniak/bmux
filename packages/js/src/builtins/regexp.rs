@@ -61,7 +61,7 @@ fn slot_function(slot: &Slot) -> Option<Gc> {
     match slot {
         Slot::Data(v) => v.get().as_object(),
         Slot::Accessor { get, .. } => *get,
-        Slot::LazyPrototype | Slot::LazyBuiltin(_) => None,
+        Slot::LazyPrototype | Slot::LazyBuiltin(_) | Slot::LazyAccessor(_) => None,
     }
 }
 

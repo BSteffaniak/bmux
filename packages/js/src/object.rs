@@ -27,6 +27,12 @@ pub enum Slot {
     /// table. Any observable access creates the function and stores it in the slot (see
     /// `Runtime::materialize_slot`), so it behaves exactly as if it had been created eagerly.
     LazyBuiltin(u32),
+    /// A host accessor pair not created yet: the index of its entry in the runtime's lazy
+    /// accessor table. It holds no heap value; any access that needs the functions (a get, a
+    /// set, a descriptor read) creates them and stores the pair in the slot (see
+    /// `Runtime::materialize_accessor`). Its attributes carry `ACCESSOR` from the start, so
+    /// paths that only test attributes see an accessor.
+    LazyAccessor(u32),
 }
 
 impl Slot {
@@ -35,7 +41,10 @@ impl Slot {
     pub fn value(&self) -> Value {
         match self {
             Self::Data(v) => v.get(),
-            Self::Accessor { .. } | Self::LazyPrototype | Self::LazyBuiltin(_) => Value::Undefined,
+            Self::Accessor { .. }
+            | Self::LazyPrototype
+            | Self::LazyBuiltin(_)
+            | Self::LazyAccessor(_) => Value::Undefined,
         }
     }
 }

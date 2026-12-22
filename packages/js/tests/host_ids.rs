@@ -96,3 +96,72 @@ fn each_realm_reads_its_own_host_data() {
         .unwrap();
     assert_eq!(rt.display_value(&v), "main:1::15,frame:2::15");
 }
+
+#[test]
+fn host_accessors_are_made_on_first_access_and_behave_as_accessors() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_realm_host_data(Rc::new(String::from("main")));
+    let proto = rt.new_object();
+    rt.define_host_accessor(proto, "label", id(3), Some(id(4)), false);
+    rt.define_host_accessor(proto, "other", id(5), None, true);
+    rt.set_global("P", Value::Object(proto));
+    // Feature detection and the prototype chain before anything is made; a getter read
+    // through an object made from the prototype in a loop (inline caches before and after
+    // the pair exists); then the descriptor's shape and a setter call.
+    let v = rt
+        .eval_script(
+            "const o = Object.create(P);
+             const seen = ['label' in o, 'label' in P, Object.keys(P).join('/'),
+               o.hasOwnProperty('label'), P.hasOwnProperty('label')];
+             let reads = [];
+             for (let i = 0; i < 3; i++) reads.push(o.label);
+             const d = Object.getOwnPropertyDescriptor(P, 'label');
+             const e = Object.getOwnPropertyDescriptor(P, 'other');
+             o.label = 'v';
+             o.other = 'ignored';
+             [seen.join(), reads.join('|'), typeof d.get, typeof d.set, d.get.name, d.get.length,
+              d.set.length, 'value' in d, d.enumerable, d.configurable, e.set, e.enumerable,
+              d.get === Object.getOwnPropertyDescriptor(P, 'label').get,
+              o.hasOwnProperty('other')].join()",
+            "accessors.js",
+        )
+        .unwrap();
+    assert_eq!(
+        rt.display_value(&v),
+        "true,true,other,false,true,main:3::15|main:3::15|main:3::15,function,function,\
+         label,0,1,false,false,true,,true,true,false"
+    );
+    rt.collect_garbage();
+    let v = rt
+        .eval_script(
+            "const f = Object.create(P);
+             delete P.other;
+             Object.defineProperty(P, 'label', { get() { return 'mine'; }, configurable: true });
+             [f.label, 'other' in f, f.other].join()",
+            "redefine.js",
+        )
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "mine,false,");
+}
+
+#[test]
+fn a_lazy_accessor_first_described_is_the_one_later_read() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_realm_host_data(Rc::new(String::from("main")));
+    let proto = rt.new_object();
+    rt.define_host_accessor(proto, "label", id(6), Some(id(7)), false);
+    rt.set_global("P", Value::Object(proto));
+    let v = rt
+        .eval_script(
+            "const g = Object.getOwnPropertyDescriptor(P, 'label').get;
+             const o = Object.create(P);
+             [o.label, g.call(o), Object.getOwnPropertyDescriptor(P, 'label').get === g,
+              Object.isFrozen(Object.freeze(P)), o.label].join()",
+            "describe-first.js",
+        )
+        .unwrap();
+    assert_eq!(
+        rt.display_value(&v),
+        "main:6::15,main:6::15,true,true,main:6::15"
+    );
+}

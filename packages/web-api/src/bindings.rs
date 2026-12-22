@@ -715,12 +715,12 @@ fn reflect<'js, R: JsRuntime<'js>>(
             reflected.push((name.to_ascii_lowercase(), boolean));
             u32::try_from(reflected.len() - 1).unwrap_or(u32::MAX)
         };
-        let get = rt.new_bound_function(name, 0, reflect_get::<R>, bound, datum)?;
-        let set = rt.new_bound_function(name, 1, reflect_set::<R>, bound, datum)?;
-        rt.define(
+        rt.define_bound_accessor(
             proto,
             name,
-            crate::runtime::Property::accessor(Some(get), Some(set)),
+            (reflect_get::<R>, reflect_set::<R>),
+            bound,
+            datum,
         )?;
     }
     Ok(())
@@ -999,12 +999,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 kinds.push((pair, kind));
                 u32::try_from(kinds.len() - 1).unwrap_or(u32::MAX)
             };
-            let getter = rt.new_bound_function(&name, 0, delegate_get::<R>, bs, datum)?;
-            let setter = rt.new_bound_function(&name, 1, delegate_set::<R>, bs, datum)?;
-            rt.define(
+            rt.define_bound_accessor(
                 proto,
                 &name,
-                crate::runtime::Property::accessor(Some(getter), Some(setter)),
+                (delegate_get::<R>, delegate_set::<R>),
+                bs,
+                datum,
             )?;
         }
         JsResult::Ok(())
