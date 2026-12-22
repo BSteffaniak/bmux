@@ -1679,7 +1679,7 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 name = "switchy_deflate"
 version = "*"
 verdict = "pure"
-reason = "DEFLATE, zlib and gzip compression and decompression with CRC-32 and Adler-32 (replacing the local bmux_deflate): pure functions of their input and the caller's buffers, with no dependencies; it reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+reason = "DEFLATE, zlib and gzip compression and decompression with CRC-32 and Adler-32 (replacing the local bmux_deflate): pure functions of their input and the caller's buffers, with no dependencies; it reaches no clock, randomness, thread, file, environment or process-wide state of its own, and declares no foreign functions. The checksums have hardware versions (PCLMULQDQ, VPCLMULQDQ and AVX2; aarch64 CRC-32, PMULL and NEON) picked by the CPU's feature set (std's runtime detection, fixed per machine). Both are exact integer functions, and the crate's tests hold every version to the portable one, so which one ran never shows in a result; `simulation/support` also turns on its `simulator` feature, which builds only the portable versions and never asks the CPU."
 
 [[audit]]
 name = "switchy_digest"

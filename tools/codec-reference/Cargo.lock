@@ -203,7 +203,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "switchy_deflate"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#0338d5706270d58e0ea7bbcfadce44a368f2a26e"
 
 [[package]]
 name = "typenum"

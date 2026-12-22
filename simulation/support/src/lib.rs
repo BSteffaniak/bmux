@@ -40,6 +40,10 @@ use switchy_thread::simulator::{Decision, SchedulerSnapshot};
 /// only that build decides it at compile time.
 const _: bmux_cpu_dispatch::Tiers = bmux_cpu_dispatch::active();
 
+/// Simulations built on this crate link `switchy_deflate` through it, with the `simulator`
+/// feature that builds only its portable checksums, so no run depends on the host's CPU.
+const _: fn(&[u8]) -> u32 = switchy_deflate::crc32;
+
 /// How often watched runs send their full state, in real time.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// How often every run sends its heartbeat, in real time.

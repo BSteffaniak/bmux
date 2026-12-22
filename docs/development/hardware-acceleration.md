@@ -309,3 +309,60 @@ and computing the check pattern on each. Live discrete selection was **not run**
 machine's RTX 4070 was in an error state (`nvidia-smi`: "GPU requires reset") and
 its Vulkan driver did not load. Discrete ranking is covered by unit tests over
 adapter lists.
+## HW5: CRC-32 and Adler-32
+
+`switchy_deflate` (in MoosicBox) checksums PNG chunks, zlib and gzip streams and
+WOFF tables with the CPU's vector instructions. It picks the version itself, with
+the standard library's feature detection, once an input is long enough to gain:
+
+| Checksum | Version | From |
+| --- | --- | --- |
+| CRC-32 | x86-64 VPCLMULQDQ folding, 512-bit (AVX-512) or 256-bit (AVX2) | 256 bytes |
+| | x86-64 PCLMULQDQ folding (SSE4.1) | 64 bytes |
+| | aarch64 PMULL folding | 128 bytes |
+| | aarch64 CRC-32 instructions | 8 bytes |
+| Adler-32 | x86-64 AVX2 | 64 bytes |
+| | aarch64 NEON | 64 bytes |
+
+Shorter inputs and other CPUs run the portable code. Every version computes the
+same exact integer function, and the crate's tests hold each to the portable one
+at every length up to 1100 bytes, every alignment, the largest sums and random
+inputs. It does not go through `bmux_cpu_dispatch`, so `BMUX_CPU_TIER` has no
+effect on it.
+
+### Measured
+
+GB/s on a Ryzen 9 7945HX (Zen 4) under a load average of about 50: the best of 60
+runs, repeated twice, the lower result.
+
+| Input | CRC-32 before | PCLMULQDQ | VPCLMULQDQ 256 | VPCLMULQDQ 512 | Adler-32 before | AVX2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64 B | 2.0 | 3.2 | | | 1.9 | 4.8 |
+| 256 B | 2.0 | 7.2 | 9.6 | 9.2 | 4.9 | 15.5 |
+| 1 KiB | 2.0 | 7.1 | 14.3 | 22.9 | 6.3 | 27.8 |
+| 64 KiB | 2.0 | 7.3 | 18.4 | 37.8 | 7.2 | 39.2 |
+| 8 MiB | 1.9 | 9.0 | 19.5 | 38.8 | 7.9 | 38.6 |
+
+The target was 10 GB/s for CRC-32 and twice the speed for Adler-32. A CPU with
+PCLMULQDQ but not VPCLMULQDQ was not measured; that version falls short of 10 GB/s
+on this one.
+
+Whole operations gain less, as the coding dominates. MB/s, before and after
+alternating, the best of 80 runs:
+
+| Data (gzip) | `RunLength` | `Fast` | Decompress | 16 KiB pushes |
+| --- | --- | --- | --- | --- |
+| Image-like rows, 8 MiB | 854 to 1394 | 582 to 744 | 800 to 1251 | 609 to 926 |
+| Source text, 4 MiB | 302 to 358 | 331 to 367 | 310 to 402 | 339 to 465 |
+
+With zlib framing (Adler-32) image rows decompress about 1.1x as fast, and
+compression does not measurably change.
+
+The aarch64 versions pass the same tests under QEMU's user-mode emulation. They
+have not run on hardware, so their speed and thresholds are unmeasured.
+
+### Simulations
+
+`simulation/support` turns on the crate's `simulator` feature, which builds only
+the portable versions. A simulation that links `switchy_deflate` without
+`sim_support` must enable it itself (the consensus ones do not link it).

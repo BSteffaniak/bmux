@@ -14,6 +14,8 @@ bmux_simvar_tui     = { workspace = true }
 bmux_tui            = { workspace = true }
 bmux_tui_components = { workspace = true, features = ["terminal-view"] }
 simvar              = { workspace = true, features = ["random", "thread", "time"] }
+# Linked by the simulations through this crate, so none runs checksum code chosen for the host CPU.
+switchy_deflate     = { workspace = true, features = ["simulator"] }
 switchy_pty         = { workspace = true, features = ["simulator"] }
 switchy_simulation  = { workspace = true }
 switchy_thread      = { workspace = true, features = ["simulator"] }
