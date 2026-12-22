@@ -35,6 +35,11 @@ worker thread) whose `layout(viewport)` produces a `LayoutSnapshot`. Paint it wi
 timers and animation frames. `HtmlEngine::load_response` also takes the
 document's response headers (CSP, `Referrer-Policy`).
 
+Every `Document` call is a round trip to the worker (about 15 µs; a cold TodoMVC run makes
+73, about 1% of its wall time and 0.3% of its cycles). A same-thread mode, where the host
+thread runs the page itself, is a possible future configuration for hosts that want one
+thread per tab; the worker stays the default for isolation and its large stack.
+
 ## Owned stack
 
 | Stage | Crate |
