@@ -11,6 +11,15 @@ use crate::events::{Event, EventHost, EventInit, EventTarget, UiEventData, dispa
 use crate::node::{NodeData, NodeId};
 use crate::style::Invalidation;
 
+/// The host-owned states that make an element relevant to the user wherever it is
+/// (CSS Contain 2 §4.1: top layer; fragment targets are scrolled to).
+const TOP_LAYER_OR_TARGET: ElementState = ElementState(
+    ElementState::MODAL.0
+        | ElementState::FULLSCREEN.0
+        | ElementState::POPOVER_OPEN.0
+        | ElementState::TARGET.0,
+);
+
 /// Host knowledge focus determination needs (rendering, inertness from layout).
 pub trait FocusHooks {
     /// Whether the element is *being rendered* (has a box). Defaults to true.
@@ -180,7 +189,11 @@ impl Dom {
                 } else {
                     data.user_state.0 &= !flag.0;
                 }
-                if data.user_state != before && self.is_connected(n) {
+                let changed = data.user_state != before;
+                if on && flag.intersects(TOP_LAYER_OR_TARGET) {
+                    self.flagged.insert(n);
+                }
+                if changed && self.is_connected(n) {
                     self.invalidations.push(Invalidation::State {
                         node: n,
                         changed: flag,
@@ -340,6 +353,26 @@ impl Dom {
             d.active = element;
         }
         self.set_state_chain(element, ElementState::ACTIVE, true, true);
+    }
+
+    /// The connected elements in the top layer (`:modal`, `:fullscreen`,
+    /// `:popover-open`) or targeted (`:target`), in tree order of their ids.
+    pub fn top_layer_and_targets(&mut self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let flagged = std::mem::take(&mut self.flagged);
+        for n in flagged {
+            if self.is_alive(n)
+                && self
+                    .element_data(n)
+                    .is_some_and(|d| d.user_state.intersects(TOP_LAYER_OR_TARGET))
+            {
+                self.flagged.insert(n);
+                if self.is_connected(n) {
+                    out.push(n);
+                }
+            }
+        }
+        out
     }
 
     /// Set or clear host-owned state flags on one element (`:visited`, `:target`, `:modal`,

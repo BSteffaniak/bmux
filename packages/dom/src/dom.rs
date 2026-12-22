@@ -99,6 +99,9 @@ pub struct Dom {
     pub(crate) order_version: u64,
     pub(crate) activations: Vec<Activation>,
     pub(crate) known: KnownAtoms,
+    /// Elements that had a top-layer or target state set ([`Dom::top_layer_and_targets`]);
+    /// entries whose state was cleared or that were removed are dropped when listed.
+    pub(crate) flagged: std::collections::BTreeSet<NodeId>,
 }
 
 /// Atoms of element names the hot paths compare against.
@@ -173,6 +176,7 @@ impl Dom {
             sheet_version: 0,
             order_version: 0,
             activations: Vec::new(),
+            flagged: std::collections::BTreeSet::new(),
         };
         let document = dom.create_document(true);
         if let NodeData::Document(data) = &mut dom.node_mut(document).data {
