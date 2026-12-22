@@ -1,5 +1,6 @@
 mod ab;
 mod benchmark_manifest;
+mod key_latency;
 mod phase_schema;
 
 /// The no-op service's bindings, generated from `bpdl/perf-noop.bpdl`.
@@ -46,6 +47,7 @@ fn run() -> Result<(), String> {
         "report-faults" => run_report_faults(args),
         "report-json" => run_report_json(args),
         "report-phase-file" => run_report_phase_file(args),
+        "report-key-latency" => run_report_key_latency(args),
         "validate-phase-config" => run_validate_phase_config(args),
         "validate-phase-schema" => run_validate_phase_schema(args),
         "list-benchmarks" => run_list_benchmarks(args),
@@ -74,6 +76,7 @@ fn usage() -> &'static str {
   report-faults --input PATH [--max-runtime-retries N] [--max-runtime-respawns N] [--max-runtime-timeouts N]
   report-json --input PATH --output PATH [threshold flags]
   report-phase-file --input PATH --output PATH --phase NAME --field FIELD [--filter-key KEY --filter-value VALUE] [--max-p99-ms N] [--max-p95-ms N]
+  report-key-latency --input PATH [--input PATH...] --out-json PATH [--scenario NAME]
   validate-phase-config --input PATH --config PATH --output-dir PATH [--tag TAG] [--limit NAME=MS] [--var NAME=VALUE]
   validate-phase-schema --input PATH
   list-benchmarks [--dir PATH]
@@ -166,6 +169,7 @@ fn run_benchmark(args: Vec<String>) -> Result<(), String> {
         "attach-tab-switch" => run_attach_tab_switch_benchmark(&manifest, &options),
         "plugin-hot-path" => run_plugin_hot_path_benchmark(&manifest, &options),
         "tui-runtime-render" => run_tui_runtime_render_benchmark(&manifest, &options),
+        "native-key-latency" => run_native_key_latency_benchmark(&manifest, &options),
         other => Err(format!("unsupported benchmark kind '{other}'")),
     }
 }
@@ -196,6 +200,10 @@ fn parse_benchmark_run_options(args: Vec<String>) -> Result<BenchmarkRunOptions,
             }
             "--bmux-bin" => {
                 options.bmux_bin = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--bench-bin" => {
+                options.bench_bin = args.get(index + 1).cloned();
                 index += 2;
             }
             "--iterations" => {
@@ -322,6 +330,228 @@ fn run_tui_runtime_render_benchmark(
     report_latency_if_needed(&artifact_json, options.max_p99_ms)?;
     write_standard_benchmark_artifact(manifest, options, &artifact_json, &artifact_json)?;
     println!("artifact_json={artifact_json}");
+    Ok(())
+}
+
+/// The echo benchmark scenarios `native-key-latency` runs for `--scenario all`.
+const NATIVE_KEY_LATENCY_SCENARIOS: [&str; 3] = ["plain", "flood", "slow-command"];
+
+/// Keystroke latency through a real daemon and the native attach path: runs the
+/// `native_echo_integration` benchmark (a release build unless `--bench-bin` names
+/// another) once per scenario with latency tracing on, joins its marks into
+/// `key_latency` events and reports them against the manifest.
+fn run_native_key_latency_benchmark(
+    manifest: &BenchmarkManifest,
+    options: &BenchmarkResolvedOptions,
+) -> Result<(), String> {
+    let bench_bin = match &options.bench_bin {
+        Some(path) => path.clone(),
+        None => build_native_echo_benchmark()?,
+    };
+    let scenarios: Vec<&str> = if options.scenario == "all" || options.scenario == "default" {
+        NATIVE_KEY_LATENCY_SCENARIOS.to_vec()
+    } else {
+        options.scenario.split(',').collect()
+    };
+    let sandbox = create_temp_dir("bmux-native-key-latency")?;
+    let mut phase_samples = Vec::new();
+    let mut samples_ms = Vec::new();
+    for scenario in &scenarios {
+        let output = sandbox.join(format!("{scenario}.json"));
+        let status = Command::new(&bench_bin)
+            .args([
+                "native_key_latency_benchmark",
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("BMUX_ECHO_BENCH_SCENARIO", scenario)
+            .env("BMUX_ECHO_BENCH_SAMPLES", options.iterations.to_string())
+            .env("BMUX_ECHO_BENCH_WARMUP", options.warmup.to_string())
+            .env("BMUX_ECHO_BENCH_OUTPUT", &output)
+            .env(PhaseChannel::Latency.env_var(), "1")
+            .env("BMUX_PHASE_TIMING_MODE", "buffered")
+            .stdout(Stdio::null())
+            .status()
+            .map_err(|error| format!("failed running {bench_bin}: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "echo benchmark scenario {scenario} failed: {status}"
+            ));
+        }
+        let result = read_json_file(&output.display().to_string())?;
+        let events = result
+            .get("events")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let derived = key_latency::derive(&events, scenario);
+        let warmup = options.warmup;
+        // Warmup keys are traced too; report only the measured ones.
+        let measured = derived.into_iter().skip(warmup).collect::<Vec<_>>();
+        samples_ms.extend(
+            measured
+                .iter()
+                .filter_map(|event| event.get("key_to_frame_us").and_then(Value::as_f64))
+                .map(|us| us / 1000.0),
+        );
+        println!(
+            "scenario={scenario} keys={} raw_marks={}",
+            measured.len(),
+            events.len()
+        );
+        phase_samples.push(Value::Array(measured));
+    }
+    let sample_json = sandbox.join("sample.json");
+    let payload = json!({
+        "samples_ms": samples_ms,
+        "phase_samples": phase_samples,
+        "scenarios": scenarios,
+        "bench_bin": bench_bin,
+    });
+    fs::write(
+        &sample_json,
+        serde_json::to_vec_pretty(&payload)
+            .map_err(|error| format!("failed encoding sample json: {error}"))?,
+    )
+    .map_err(|error| format!("failed writing sample json: {error}"))?;
+    let sample_path = sample_json.display().to_string();
+    // The manifest's own `[limit]` names: a loosened profile reports them, never fails.
+    let loosened = if options.loosen_slo {
+        ["key_to_pty", "key_to_frame"]
+            .into_iter()
+            .map(|name| (name.to_string(), 1_000_000.0))
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
+    let validation = validate_benchmark_phases_with_limits(
+        &sample_path,
+        options,
+        options.vars.clone(),
+        &loosened,
+    );
+    let artifact_json = options.artifact_json.clone().unwrap_or_else(|| {
+        env::temp_dir()
+            .join("bmux-native-key-latency.json")
+            .display()
+            .to_string()
+    });
+    write_standard_benchmark_artifact(manifest, options, &sample_path, &artifact_json)?;
+    let _ = fs::remove_dir_all(&sandbox);
+    println!("artifact_json={artifact_json}");
+    println!("phase_report_dir={}", options.phase_report_dir);
+    validation
+}
+
+/// Build the release `native_echo_integration` test and return its executable.
+fn build_native_echo_benchmark() -> Result<String, String> {
+    let output = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()))
+        .args([
+            "test",
+            "--release",
+            "-p",
+            "bmux_cli",
+            "--test",
+            "native_echo_integration",
+            "--no-run",
+            "--message-format=json",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("failed building the echo benchmark: {error}"))?;
+    if !output.status.success() {
+        return Err("building the echo benchmark failed".to_string());
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| {
+            message.pointer("/target/name").and_then(Value::as_str)
+                == Some("native_echo_integration")
+        })
+        .find_map(|message| {
+            message
+                .get("executable")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .ok_or_else(|| "cargo reported no echo benchmark executable".to_string())
+}
+
+/// Join latency marks from log files (stderr of a window, client or server, or a JSON
+/// event list) into `key_latency` events, and print their percentiles.
+fn run_report_key_latency(args: Vec<String>) -> Result<(), String> {
+    let mut inputs = Vec::new();
+    let mut out_json = None;
+    let mut scenario = "manual".to_string();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--input" => {
+                inputs.push(require_arg(&args, index, "--input")?.to_string());
+                index += 2;
+            }
+            "--out-json" => {
+                out_json = Some(require_arg(&args, index, "--out-json")?.to_string());
+                index += 2;
+            }
+            "--scenario" => {
+                scenario = require_arg(&args, index, "--scenario")?.to_string();
+                index += 2;
+            }
+            other => return Err(format!("unknown argument for report-key-latency: {other}")),
+        }
+    }
+    if inputs.is_empty() {
+        return Err("report-key-latency requires --input".to_string());
+    }
+    let mut events = Vec::new();
+    for input in &inputs {
+        let text = fs::read_to_string(input)
+            .map_err(|error| format!("failed reading {input}: {error}"))?;
+        events.extend(parse_phase_events_input(&text));
+    }
+    let derived = key_latency::derive(&events, &scenario);
+    let mut fields = BTreeMap::<String, Vec<f64>>::new();
+    for event in &derived {
+        for (key, value) in event.as_object().into_iter().flatten() {
+            if key.starts_with("key_to_")
+                && let Some(value) = value.as_f64()
+            {
+                fields.entry(key.clone()).or_default().push(value / 1000.0);
+            }
+        }
+    }
+    let mut summary = serde_json::Map::new();
+    for (field, samples) in &fields {
+        let stats = compute_latency_stats(samples);
+        println!(
+            "{field} samples={} p50={:.3}ms p95={:.3}ms p99={:.3}ms max={:.3}ms",
+            samples.len(),
+            stats.p50,
+            stats.p95,
+            stats.p99,
+            stats.max
+        );
+        summary.insert(field.clone(), stats_json(stats));
+    }
+    if let Some(out_json) = out_json {
+        let payload = json!({
+            "scenario": scenario,
+            "inputs": inputs,
+            "keys": derived.len(),
+            "latency_ms": summary,
+            "events": derived,
+        });
+        fs::write(
+            &out_json,
+            serde_json::to_vec_pretty(&payload)
+                .map_err(|error| format!("failed encoding key latency: {error}"))?,
+        )
+        .map_err(|error| format!("failed writing {out_json}: {error}"))?;
+    }
     Ok(())
 }
 
@@ -1131,6 +1361,17 @@ fn validate_benchmark_phases_with_vars(
     options: &BenchmarkResolvedOptions,
     vars: BTreeMap<String, String>,
 ) -> Result<(), String> {
+    validate_benchmark_phases_with_limits(input, options, vars, &BTreeMap::new())
+}
+
+/// [`validate_benchmark_phases_with_vars`], with `extra_limits` overriding limits by name
+/// (after the profile's own).
+fn validate_benchmark_phases_with_limits(
+    input: &str,
+    options: &BenchmarkResolvedOptions,
+    vars: BTreeMap<String, String>,
+    extra_limits: &BTreeMap<String, f64>,
+) -> Result<(), String> {
     let mut args = vec![
         "--input".to_string(),
         input.to_string(),
@@ -1143,7 +1384,7 @@ fn validate_benchmark_phases_with_vars(
         args.push("--tag".to_string());
         args.push(tag.clone());
     }
-    for (name, limit) in &options.limits {
+    for (name, limit) in options.limits.iter().chain(extra_limits) {
         args.push("--limit".to_string());
         args.push(format!("{name}={}", format_f64_arg(*limit)));
     }

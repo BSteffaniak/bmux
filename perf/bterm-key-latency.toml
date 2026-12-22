@@ -1,0 +1,367 @@
+# Keystroke latency through a real daemon and the native attach path (no window).
+#
+#   bmux-perf-tools run-benchmark --manifest perf/bterm-key-latency.toml --profile normal
+#
+# Builds the release `native_echo_integration` test (or takes `--bench-bin PATH`), and runs
+# its `native_key_latency_benchmark` once per scenario with latency tracing on
+# (BMUX_LATENCY_TRACE=1, buffered): a raw-mode echo program in one pane, a single native
+# key per sample, each waiting for its echo to reach an accepted retained frame. The
+# runner joins the window/client/server marks into one `key_latency` event per key
+# (see packages/perf-tools/src/key_latency.rs).
+#
+# Scenarios: `plain`; `flood` (a second visible pane writes output as fast as it can);
+# `slow-command` (a second client keeps asking the server for full grid snapshots of the
+# echo pane). `--scenario plain,flood` picks some; the default runs all three.
+#
+# `key_to_present_us` exists only for marks from a real window (bterm with
+# BMUX_LATENCY_TRACE=1; see `bmux-perf-tools report-key-latency`); the echo benchmark has
+# no window, so its reports are empty here.
+#
+# SLOs (release): key -> PTY write p99 < 1 ms, key -> accepted frame p99 < 3 ms. The
+# `normal` profile reports them without failing (report-only until the latency work
+# lands); `enforce` fails the run when a p99 is over.
+
+[benchmark]
+name = "bterm-key-latency"
+kind = "native-key-latency"
+
+[defaults]
+iterations = 96
+warmup = 8
+scenario = "all"
+
+[profiles.normal]
+tags = ["key"]
+loosen_slo = true
+
+[profiles.enforce]
+tags = ["key"]
+
+[profiles.diagnostic]
+tags = ["key", "stages"]
+loosen_slo = true
+
+[limit]
+key_to_pty = 1
+key_to_frame = 3
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_write_us"
+limit = "key_to_pty"
+tags = ["key"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_us"
+limit = "key_to_frame"
+tags = ["key"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_attach_dequeue_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_socket_write_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_server_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_lane_admit_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_input_resolved_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_read_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_built_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_written_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_applied_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_output_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_surface_acquired_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_present_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "plain" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_write_us"
+limit = "key_to_pty"
+tags = ["key"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_us"
+limit = "key_to_frame"
+tags = ["key"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_attach_dequeue_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_socket_write_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_server_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_lane_admit_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_input_resolved_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_read_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_built_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_written_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_applied_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_output_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_surface_acquired_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_present_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "flood" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_write_us"
+limit = "key_to_pty"
+tags = ["key"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_us"
+limit = "key_to_frame"
+tags = ["key"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_attach_dequeue_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_socket_write_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_server_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_lane_admit_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_input_resolved_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_pty_read_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_built_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_written_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_frame_applied_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_output_received_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_surface_acquired_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true
+
+[[reports]]
+phase = "key_latency"
+field = "key_to_present_us"
+tags = ["stages"]
+filter = { key = "scenario", value = "slow-command" }
+allow_empty = true

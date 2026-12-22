@@ -18,6 +18,10 @@ Standard channels:
 - `PhaseChannel::Service` uses `BMUX_SERVICE_PHASE_TIMING` and `[bmux-service-phase-json]`.
 - `PhaseChannel::Ipc` uses `BMUX_IPC_PHASE_TIMING` and `[bmux-ipc-phase-json]`.
 - `PhaseChannel::Storage` uses `BMUX_PLUGIN_STORAGE_PHASE_TIMING` and `[bmux-storage-phase-json]`.
+- `PhaseChannel::Latency` uses `BMUX_LATENCY_TRACE` and `[bmux-latency-phase-json]`: timestamped
+  stage marks (`bmux_perf_telemetry::trace`) of one unit of work across processes, such as a
+  keystroke from window to display. Every mark carries `t_ns` on a clock shared by the
+  machine's processes; `bmux-perf-tools report-key-latency` joins them per key.
 - `BMUX_PHASE_TIMING_MODE=buffered` keeps the same call-site API but batches phase events in memory and flushes them at runtime/benchmark boundaries. Use this for production-faithful diagnostics.
 - `BMUX_PHASE_TIMING_MODE=stderr` or an unset mode writes each event immediately. This is useful for live debugging but can perturb hot-path latency.
 - `BMUX_PHASE_TIMING_FILTER` accepts comma-separated exact phases or prefix globs ending in `*`, for example `service_pipeline.*,service.server_invoke`.
@@ -94,6 +98,8 @@ bmux-perf-tools run-benchmark --manifest perf/codec-payloads.toml --profile norm
 bmux-perf-tools run-benchmark --manifest perf/generic-ipc.toml --profile normal
 bmux-perf-tools run-benchmark --manifest perf/tui-runtime-render.toml --profile normal
 bmux-perf-tools run-benchmark --manifest perf/attach-tab-switch.toml --profile normal --bmux-bin target/debug/bmux
+bmux-perf-tools run-benchmark --manifest perf/bterm-key-latency.toml --profile normal
+bmux-perf-tools report-key-latency --input bterm.stderr --input server.stderr --out-json keys.json
 bmux-perf-tools list-benchmarks --dir perf
 bmux-perf-tools validate-phase-schema --input /tmp/bmux-benchmark.json
 ```
@@ -142,6 +148,7 @@ wrappers for phase collection.
 | Benchmark          | Manifest                       | Runner Kind          | Normal SLO                                              |
 | ------------------ | ------------------------------ | -------------------- | ------------------------------------------------------- |
 | Attach tab switch  | `perf/attach-tab-switch.toml`  | `attach-tab-switch`  | `attach.plugin_command` p99 <= 8ms, retarget p99 <= 8ms |
+| Bterm key latency  | `perf/bterm-key-latency.toml`  | `native-key-latency` | key->PTY p99 < 1ms, key->frame p99 < 3ms (`enforce`)    |
 | Codec payloads     | `perf/codec-payloads.toml`     | `codec-payloads`     | codec payload p99 <= 0.08ms                             |
 | Core services      | `perf/core-services.toml`      | `core-services`      | core service p99 <= 1ms                                 |
 | Generic IPC        | `perf/generic-ipc.toml`        | `generic-ipc`        | ping/invoke p99 <= 5ms                                  |

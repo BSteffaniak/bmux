@@ -78,6 +78,7 @@ pub(crate) struct BenchmarkRunOptions {
     pub(crate) artifact_json: Option<String>,
     pub(crate) phase_report_dir: Option<String>,
     pub(crate) bmux_bin: Option<String>,
+    pub(crate) bench_bin: Option<String>,
     pub(crate) iterations: Option<usize>,
     pub(crate) warmup: Option<usize>,
     pub(crate) scenario: Option<String>,
@@ -99,6 +100,7 @@ pub(crate) struct BenchmarkResolvedOptions {
     pub(crate) artifact_json: Option<String>,
     pub(crate) phase_report_dir: String,
     pub(crate) bmux_bin: Option<String>,
+    pub(crate) bench_bin: Option<String>,
     pub(crate) iterations: usize,
     pub(crate) warmup: usize,
     pub(crate) scenario: String,
@@ -180,6 +182,7 @@ pub(crate) fn resolve_benchmark_options(
         artifact_json: cli.artifact_json,
         phase_report_dir,
         bmux_bin: cli.bmux_bin,
+        bench_bin: cli.bench_bin,
         iterations: cli
             .iterations
             .or(manifest.defaults.iterations)
