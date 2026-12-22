@@ -152,7 +152,7 @@ pub struct Atoms {
     /// Interned strings by content. A hash map, not a `BTreeMap`: every computed property
     /// key and parsed JSON key is looked up here, and ordered lookups cost one full string
     /// comparison per tree level (a tenth of some page profiles).
-    map: std::collections::HashMap<Box<[u16]>, Atom, UnitsHashBuilder>,
+    map: std::collections::HashMap<ConstStr, Atom, UnitsHashBuilder>,
     registry: BTreeMap<Box<[u16]>, Atom>,
     /// The string cell of each string atom that has been used as a value (raw handles, 0 for
     /// none): an atom's cell is its interned string in the heap, a root while the atom lives.
@@ -262,10 +262,10 @@ impl Atoms {
             return a;
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        self.entries
-            .push(Entry::Str(ConstStr::from_units(units.to_vec())));
+        let s = ConstStr::from_slice(units);
+        self.entries.push(Entry::Str(s.clone()));
         self.collectable.push(false);
-        self.map.insert(units.into(), atom);
+        self.map.insert(s, atom);
         atom
     }
 
@@ -283,10 +283,10 @@ impl Atoms {
             return *a;
         }
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        self.entries
-            .push(Entry::Str(ConstStr::from_units(units.to_vec())));
+        let s = ConstStr::from_slice(units);
+        self.entries.push(Entry::Str(s.clone()));
         self.collectable.push(true);
-        self.map.insert(units.into(), atom);
+        self.map.insert(s, atom);
         atom
     }
 

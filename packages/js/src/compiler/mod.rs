@@ -266,6 +266,8 @@ struct FnCtx<'s> {
     is_module: bool,
     /// Register holding the value of a `return` routed through finally blocks.
     positions: Vec<(u32, u32)>,
+    /// String constants' indexes in `consts`, by text.
+    str_consts: std::collections::HashMap<ConstStr, u32, crate::atoms::UnitsHashBuilder>,
 }
 
 /// Compiles a parsed program.
@@ -313,6 +315,7 @@ struct FnBuffers<'s> {
     handlers: Vec<Handler>,
     jumps: Vec<Jump<'s>>,
     positions: Vec<(u32, u32)>,
+    str_consts: std::collections::HashMap<ConstStr, u32, crate::atoms::UnitsHashBuilder>,
 }
 
 /// An exact-size copy of `v`'s contents, leaving `v` empty with its capacity.
@@ -415,6 +418,7 @@ impl<'a, 's> Compiler<'a, 's> {
             is_eval: false,
             is_module: false,
             positions: b.positions,
+            str_consts: b.str_consts,
             in_params: false,
             eval_top_depth: 0,
         });
@@ -468,6 +472,7 @@ impl<'a, 's> Compiler<'a, 's> {
         ctx.handlers.clear();
         ctx.jumps.clear();
         ctx.positions.clear();
+        ctx.str_consts.clear();
         if self.spare_buffers.len() < 16 {
             self.spare_buffers.push(FnBuffers {
                 scopes: ctx.scopes,
@@ -476,6 +481,7 @@ impl<'a, 's> Compiler<'a, 's> {
                 handlers: ctx.handlers,
                 jumps: ctx.jumps,
                 positions: ctx.positions,
+                str_consts: ctx.str_consts,
             });
         }
     }
@@ -622,16 +628,13 @@ impl<'a, 's> Compiler<'a, 's> {
     }
 
     fn str_const(&mut self, s: ConstStr) -> u32 {
-        // Reuse identical string constants.
-        let f = self.fr();
-        for (i, c) in f.consts.iter().enumerate() {
-            if let Const::String(x) = c
-                && *x == s
-            {
-                return u32::try_from(i).unwrap_or(u32::MAX);
-            }
+        // Reuse identical string constants (found by text: a function can have thousands).
+        if let Some(&i) = self.fr().str_consts.get(&s) {
+            return i;
         }
-        self.konst(Const::String(s))
+        let i = self.konst(Const::String(s.clone()));
+        self.f().str_consts.insert(s, i);
+        i
     }
 
     fn atom(&mut self, s: &str) -> u32 {

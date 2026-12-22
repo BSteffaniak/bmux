@@ -37,17 +37,39 @@ pub struct JsBigInt(pub(crate) crate::value::Gc);
 pub struct ConstStr(Rc<ConstData>);
 
 struct ConstData {
-    units: Box<[u16]>,
+    units: Units,
     /// (runtime id, atom) of the last runtime that interned this string; id 0 is none.
     atom: Cell<(u64, u32)>,
+}
+
+/// Code units up to this many are kept inline (names and short literals, most strings a
+/// program has), so such a string is one allocation.
+const INLINE: usize = 12;
+
+enum Units {
+    Inline(u8, [u16; INLINE]),
+    Heap(Box<[u16]>),
+}
+
+impl Units {
+    fn as_slice(&self) -> &[u16] {
+        match self {
+            Self::Inline(n, u) => &u[..usize::from(*n)],
+            Self::Heap(b) => b,
+        }
+    }
 }
 
 impl ConstStr {
     /// Creates a string from code units.
     #[must_use]
     pub fn from_units(units: impl Into<Box<[u16]>>) -> Self {
+        let units: Box<[u16]> = units.into();
+        if units.len() <= INLINE {
+            return Self::from_slice(&units);
+        }
         Self(Rc::new(ConstData {
-            units: units.into(),
+            units: Units::Heap(units),
             atom: Cell::new((0, 0)),
         }))
     }
@@ -55,12 +77,31 @@ impl ConstStr {
     /// Creates a string from borrowed code units.
     #[must_use]
     pub fn from_slice(units: &[u16]) -> Self {
-        Self::from_units(units)
+        let units = if units.len() <= INLINE {
+            let mut buf = [0; INLINE];
+            buf[..units.len()].copy_from_slice(units);
+            Units::Inline(u8::try_from(units.len()).unwrap_or(0), buf)
+        } else {
+            Units::Heap(units.into())
+        };
+        Self(Rc::new(ConstData {
+            units,
+            atom: Cell::new((0, 0)),
+        }))
     }
 
     /// Creates a string from Rust text.
     #[must_use]
     pub fn from_text(s: &str) -> Self {
+        if s.len() <= INLINE {
+            let mut buf = [0; INLINE];
+            let mut n = 0;
+            for u in s.encode_utf16() {
+                buf[n] = u;
+                n += 1;
+            }
+            return Self::from_slice(&buf[..n]);
+        }
         Self::from_units(s.encode_utf16().collect::<Vec<u16>>())
     }
 
@@ -73,19 +114,19 @@ impl ConstStr {
     /// Number of code units.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.units.len()
+        self.0.units.as_slice().len()
     }
 
     /// Whether the string is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.units.is_empty()
+        self.0.units.as_slice().is_empty()
     }
 
     /// The code units.
     #[must_use]
     pub fn units(&self) -> &[u16] {
-        &self.0.units
+        self.0.units.as_slice()
     }
 
     /// Lossy conversion to Rust text (lone surrogates become U+FFFD).
@@ -134,6 +175,18 @@ impl PartialEq for ConstStr {
 }
 
 impl Eq for ConstStr {}
+
+impl std::hash::Hash for ConstStr {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.units().hash(state);
+    }
+}
+
+impl std::borrow::Borrow<[u16]> for ConstStr {
+    fn borrow(&self) -> &[u16] {
+        self.units()
+    }
+}
 
 impl PartialOrd for ConstStr {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
