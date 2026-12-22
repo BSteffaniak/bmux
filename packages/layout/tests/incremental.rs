@@ -335,3 +335,56 @@ fn a_rebuilt_subtree_splits_a_new_orthogonal_flow() {
     });
     assert!(vertical_text);
 }
+
+/// A grid keeps its explicit grid and placement across widths; a child's placement change
+/// (and the grid's own template change) must place again, as a fresh layout does.
+#[test]
+fn grid_placement_changes_place_again() {
+    let (mut source, nodes) = markup::parse(
+        r#"<div><div style="display:grid;grid-template-columns:auto 1fr;gap:4px"><div>key</div><div>value</div><div>more</div></div></div>"#,
+    );
+    let mut layout = LayoutTree::new(&source);
+    let measurer = MonospaceMeasurer::ahem();
+    let at = |width: f32| {
+        Size::new(
+            AvailableSpace::Definite(width),
+            AvailableSpace::Definite(200.0),
+        )
+    };
+    layout.layout(at(200.0), &measurer);
+    // Another width reuses the placement.
+    let wider = layout.layout(at(260.0), &measurer);
+    let fresh = LayoutTree::new(&source).layout(at(260.0), &measurer);
+    assert_eq!(
+        geometry(&wider, &source, &nodes),
+        geometry(&fresh, &source, &nodes)
+    );
+    // The first child moves to the second column of the second row.
+    let grid_style = source.style(nodes[1]).cloned();
+    let moved = style_from_css(
+        grid_style.as_ref(),
+        "display:block;grid-column:2;grid-row:2",
+    );
+    source.set_style(nodes[2], moved.clone());
+    let _ = layout.update_style(nodes[2], &moved);
+    let after = layout.layout(at(200.0), &measurer);
+    let fresh = LayoutTree::new(&source).layout(at(200.0), &measurer);
+    assert_eq!(
+        geometry(&after, &source, &nodes),
+        geometry(&fresh, &source, &nodes)
+    );
+    // The grid gets three columns.
+    let root_style = source.style(nodes[0]).cloned();
+    let three = style_from_css(
+        root_style.as_ref(),
+        "display:grid;grid-template-columns:auto auto 1fr;gap:4px",
+    );
+    source.set_style(nodes[1], three.clone());
+    let _ = layout.update_style(nodes[1], &three);
+    let after = layout.layout(at(230.0), &measurer);
+    let fresh = LayoutTree::new(&source).layout(at(230.0), &measurer);
+    assert_eq!(
+        geometry(&after, &source, &nodes),
+        geometry(&fresh, &source, &nodes)
+    );
+}

@@ -878,24 +878,24 @@ fn resolve_intrinsic(
         (0..items.len())
             .filter(|&i| items[i].contributes.get(axis) && items[i].crosses_flex.get(axis)),
     );
-    let mut batches: Vec<(Range<usize>, bool)> = Vec::new();
-    let mut i = 0;
-    while i < flex_start {
-        let span = items[order[i]].span(axis);
-        let mut j = i;
-        while j < flex_start && items[order[j]].span(axis) == span {
-            j += 1;
-        }
-        batches.push((i..j, false));
-        i = j;
-    }
-    if flex_start < order.len() {
-        batches.push((flex_start..order.len(), true));
-    }
-    for (range, is_flex) in batches {
-        let batch: Vec<usize> = order[range].to_vec();
+    // Batches: items of one span not crossing flexible tracks, by span, then every item
+    // crossing them.
+    let mut next = 0;
+    while next < order.len() {
+        let (range, is_flex) = if next < flex_start {
+            let span = items[order[next]].span(axis);
+            let mut end = next;
+            while end < flex_start && items[order[end]].span(axis) == span {
+                end += 1;
+            }
+            (next..end, false)
+        } else {
+            (flex_start..order.len(), true)
+        };
+        next = range.end;
+        let batch = &order[range];
         if !is_flex && items[batch[0]].span(axis) == 1 {
-            for &ix in &batch {
+            for &ix in batch {
                 let item = &mut items[ix];
                 let ti = item.range(axis).start;
                 let min = tracks[ti].min.clone();
@@ -964,7 +964,7 @@ fn resolve_intrinsic(
         }
 
         // 1. Intrinsic minimums.
-        for &ix in &batch {
+        for &ix in batch {
             let item = &mut items[ix];
             if !item.crosses_intrinsic.get(axis) {
                 continue;
@@ -1024,7 +1024,7 @@ fn resolve_intrinsic(
 
         // 2. Content-based minimums.
         let content_min = |t: &Track| t.min.is_min_or_max_content();
-        for &ix in &batch {
+        for &ix in batch {
             let item = &mut items[ix];
             if !item.spans_matching(axis, tracks, content_min) {
                 continue;
@@ -1060,7 +1060,7 @@ fn resolve_intrinsic(
             |t: &Track| matches!(t.min, Func::Auto) && !matches!(t.max, Func::MinContent);
         let max_content_min = |t: &Track| matches!(t.min, Func::MaxContent);
         if available == AvailableSpace::MaxContent {
-            for &ix in &batch {
+            for &ix in batch {
                 let item = &mut items[ix];
                 if !item.spans_matching(axis, tracks, |t| auto_min(t) || max_content_min(t)) {
                     continue;
@@ -1104,7 +1104,7 @@ fn resolve_intrinsic(
             }
             flush_base(tracks);
         }
-        for &ix in &batch {
+        for &ix in batch {
             let item = &mut items[ix];
             if !item.spans_matching(axis, tracks, max_content_min) {
                 continue;
@@ -1134,7 +1134,7 @@ fn resolve_intrinsic(
         if !is_flex {
             // 5. Intrinsic maximums.
             let intrinsic_max = |t: &Track| t.max.definite(inner).is_none();
-            for &ix in &batch {
+            for &ix in batch {
                 let item = &mut items[ix];
                 if !item.spans_matching(axis, tracks, intrinsic_max) {
                     continue;
@@ -1150,7 +1150,7 @@ fn resolve_intrinsic(
             let max_content_max = |t: &Track| {
                 t.max.is_max_content_alike() || (t.max.uses_percentage() && inner.is_none())
             };
-            for &ix in &batch {
+            for &ix in batch {
                 let item = &mut items[ix];
                 if !item.spans_matching(axis, tracks, max_content_max) {
                     continue;

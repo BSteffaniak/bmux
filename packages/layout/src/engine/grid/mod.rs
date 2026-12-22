@@ -926,6 +926,29 @@ fn subgrid_template(names: &[Vec<Arc<str>>], sizes: &[f32]) -> AxisTemplate {
 }
 
 /// The in-flow children of a grid container placed on its grid.
+/// A grid's explicit grid and its items' placement ([`layout_grid`]).
+#[derive(Debug)]
+pub struct GridPrep {
+    columns: AxisTemplate,
+    rows: AxisTemplate,
+    placed: PlacedChildren,
+    /// The tracks a subgrid adopts from its parent, with the parent's gap, per axis.
+    sub_columns: Option<(AxisTemplate, f32)>,
+    sub_rows: Option<(AxisTemplate, f32)>,
+}
+
+/// Whether a track list repeats to fill the space (`auto-fill` / `auto-fit`).
+fn auto_repeats(template: &GridTemplate<Lp>) -> bool {
+    matches!(template, GridTemplate::Tracks { items, .. } if items.iter().any(|item| matches!(
+        item,
+        TrackListItem::Repeat {
+            count: RepeatCount::AutoFill | RepeatCount::AutoFit,
+            ..
+        }
+    )))
+}
+
+#[derive(Debug)]
 struct PlacedChildren {
     children: Vec<BoxId>,
     absolutes: Vec<BoxId>,
@@ -1184,118 +1207,161 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         ),
     );
 
-    // Explicit grid.
-    let repeat_space =
-        |size: Option<f32>, min: Option<f32>, max: Option<f32>, floor: f32, inset: f32| {
-            size.or(max)
-                .or(min)
-                .map(|v| (clamp_opt(v, min, max).max(floor) - inset).max(0.0))
-        };
-    let mut columns_template = expand_template(
-        &style.reset.grid_template_columns,
-        repeat_space(
-            border_width,
-            own.min.width,
-            own.max.width,
-            pb_sum.width,
-            inset_sum.width,
-        ),
-        &style.reset.column_gap,
-        border_width.or(own.max.width).is_some(),
-    );
-    let mut rows_template = expand_template(
-        &style.reset.grid_template_rows,
-        repeat_space(
-            border_height,
-            own.min.height,
-            own.max.height,
-            pb_sum.height,
-            inset_sum.height,
-        ),
-        &style.reset.row_gap,
-        border_height.or(own.max.height).is_some(),
-    );
-    columns_template.tracks.truncate(MAX_GRID_TRACKS);
-    columns_template.names.truncate(MAX_GRID_TRACKS + 1);
-    rows_template.tracks.truncate(MAX_GRID_TRACKS);
-    rows_template.names.truncate(MAX_GRID_TRACKS + 1);
-    let areas = &style.reset.grid_template_areas;
-    columns_template.areas = template_areas(areas, Axis::Horizontal);
-    rows_template.areas = template_areas(areas, Axis::Vertical);
-    let area_rows = areas.strings.len();
-    #[allow(clippy::cast_possible_truncation)]
-    // Area grids are small.
-    let area_cols = areas.columns as usize;
-    while columns_template.tracks.len() < area_cols {
-        columns_template.tracks.push(TrackSize::default());
-        columns_template.names.push(Vec::new());
-    }
-    while rows_template.tracks.len() < area_rows {
-        rows_template.tracks.push(TrackSize::default());
-        rows_template.names.push(Vec::new());
-    }
-    let auto_columns: Vec<TrackSize<Lp>> = style.reset.grid_auto_columns.to_vec();
-    let auto_rows: Vec<TrackSize<Lp>> = style.reset.grid_auto_rows.to_vec();
+    let auto_columns: &[TrackSize<Lp>] = &style.reset.grid_auto_columns;
+    let auto_rows: &[TrackSize<Lp>] = &style.reset.grid_auto_rows;
+    // The explicit grid and the items' placement depend on the styles of the grid and its
+    // children alone (their width only through `repeat(auto-fill | auto-fit)`, and a
+    // subgrid's on its parent's tracks): kept in the box's cache until it is invalidated.
+    let explicit = || -> GridPrep {
+        // Explicit grid.
+        let repeat_space =
+            |size: Option<f32>, min: Option<f32>, max: Option<f32>, floor: f32, inset: f32| {
+                size.or(max)
+                    .or(min)
+                    .map(|v| (clamp_opt(v, min, max).max(floor) - inset).max(0.0))
+            };
+        let mut columns_template = expand_template(
+            &style.reset.grid_template_columns,
+            repeat_space(
+                border_width,
+                own.min.width,
+                own.max.width,
+                pb_sum.width,
+                inset_sum.width,
+            ),
+            &style.reset.column_gap,
+            border_width.or(own.max.width).is_some(),
+        );
+        let mut rows_template = expand_template(
+            &style.reset.grid_template_rows,
+            repeat_space(
+                border_height,
+                own.min.height,
+                own.max.height,
+                pb_sum.height,
+                inset_sum.height,
+            ),
+            &style.reset.row_gap,
+            border_height.or(own.max.height).is_some(),
+        );
+        columns_template.tracks.truncate(MAX_GRID_TRACKS);
+        columns_template.names.truncate(MAX_GRID_TRACKS + 1);
+        rows_template.tracks.truncate(MAX_GRID_TRACKS);
+        rows_template.names.truncate(MAX_GRID_TRACKS + 1);
+        let areas = &style.reset.grid_template_areas;
+        columns_template.areas = template_areas(areas, Axis::Horizontal);
+        rows_template.areas = template_areas(areas, Axis::Vertical);
+        let area_rows = areas.strings.len();
+        #[allow(clippy::cast_possible_truncation)]
+        // Area grids are small.
+        let area_cols = areas.columns as usize;
+        while columns_template.tracks.len() < area_cols {
+            columns_template.tracks.push(TrackSize::default());
+            columns_template.names.push(Vec::new());
+        }
+        while rows_template.tracks.len() < area_rows {
+            rows_template.tracks.push(TrackSize::default());
+            rows_template.names.push(Vec::new());
+        }
 
-    // A subgrid adopts its parent's tracks in subgridded axes, less its own margin, border
-    // and padding at the edges (CSS Grid 2 §9).
-    let handed = e.subgrids.get(&id).cloned().unwrap_or_default();
-    let own_margin = style.margin_or_zero(input.parent.width);
-    let adopt = |axis: Axis, tracks: Option<&AxisTracks>| -> Option<(AxisTemplate, f32)> {
-        let names = subgrid_names(tree, id, axis)?;
-        let tracks = tracks?;
-        let (start, end) = match axis {
-            Axis::Horizontal if rtl => (own_margin.right + pb.right, own_margin.left + pb.left),
-            Axis::Horizontal => (own_margin.left + pb.left, own_margin.right + pb.right),
-            Axis::Vertical => (own_margin.top + pb.top, own_margin.bottom + pb.bottom),
+        // A subgrid adopts its parent's tracks in subgridded axes, less its own margin, border
+        // and padding at the edges (CSS Grid 2 §9).
+        let handed = e.subgrids.get(&id).cloned().unwrap_or_default();
+        let own_margin = style.margin_or_zero(input.parent.width);
+        let adopt = |axis: Axis, tracks: Option<&AxisTracks>| -> Option<(AxisTemplate, f32)> {
+            let names = subgrid_names(tree, id, axis)?;
+            let tracks = tracks?;
+            let (start, end) = match axis {
+                Axis::Horizontal if rtl => (own_margin.right + pb.right, own_margin.left + pb.left),
+                Axis::Horizontal => (own_margin.left + pb.left, own_margin.right + pb.right),
+                Axis::Vertical => (own_margin.top + pb.top, own_margin.bottom + pb.bottom),
+            };
+            let mut sizes = tracks.sizes.clone();
+            if let Some(first) = sizes.first_mut() {
+                *first -= start;
+            }
+            if let Some(last) = sizes.last_mut() {
+                *last -= end;
+            }
+            Some((subgrid_template(names, &sizes), tracks.gap))
         };
-        let mut sizes = tracks.sizes.clone();
-        if let Some(first) = sizes.first_mut() {
-            *first -= start;
+        let sub_columns = adopt(Axis::Horizontal, handed.columns.as_ref());
+        let sub_rows = adopt(Axis::Vertical, handed.rows.as_ref());
+        if let Some((t, _)) = &sub_columns {
+            columns_template = t.clone();
         }
-        if let Some(last) = sizes.last_mut() {
-            *last -= end;
+        if let Some((t, _)) = &sub_rows {
+            rows_template = t.clone();
         }
-        Some((subgrid_template(names, &sizes), tracks.gap))
+
+        // Items and placement.
+        let PlacedChildren {
+            children,
+            absolutes,
+            areas: mut placed,
+            mut counts,
+            mut offset,
+        } = place_children(tree, id, &columns_template, &rows_template);
+        // Subgrids have no implicit tracks in subgridded axes: clamp into the adopted span.
+        let clamp_span = |(s, e): (usize, usize), off: usize, n: usize| {
+            let s = s.saturating_sub(off).min(n.saturating_sub(1));
+            (s, e.saturating_sub(off).clamp(s + 1, n.max(s + 1)))
+        };
+        if sub_columns.is_some() {
+            let n = columns_template.tracks.len();
+            for area in &mut placed {
+                area.0 = clamp_span(area.0, offset.width, n);
+            }
+            counts.width = n.max(1);
+            offset.width = 0;
+        }
+        if sub_rows.is_some() {
+            let n = rows_template.tracks.len();
+            for area in &mut placed {
+                area.1 = clamp_span(area.1, offset.height, n);
+            }
+            counts.height = n.max(1);
+            offset.height = 0;
+        }
+        GridPrep {
+            columns: columns_template,
+            rows: rows_template,
+            placed: PlacedChildren {
+                children,
+                absolutes,
+                areas: placed,
+                counts,
+                offset,
+            },
+            sub_columns,
+            sub_rows,
+        }
     };
-    let sub_columns = adopt(Axis::Horizontal, handed.columns.as_ref());
-    let sub_rows = adopt(Axis::Vertical, handed.rows.as_ref());
-    if let Some((t, _)) = &sub_columns {
-        columns_template = t.clone();
+    let cacheable = !e.subgrids.contains_key(&id)
+        && subgrid_names(tree, id, Axis::Horizontal).is_none()
+        && subgrid_names(tree, id, Axis::Vertical).is_none()
+        && !auto_repeats(&style.reset.grid_template_columns)
+        && !auto_repeats(&style.reset.grid_template_rows);
+    let cached = if cacheable {
+        e.cache[id.index()].grid.clone()
+    } else {
+        None
+    };
+    let prep = cached.unwrap_or_else(|| Arc::new(explicit()));
+    if cacheable {
+        e.cache[id.index()].grid = Some(Arc::clone(&prep));
     }
-    if let Some((t, _)) = &sub_rows {
-        rows_template = t.clone();
-    }
-
-    // Items and placement.
+    let columns_template = &prep.columns;
+    let rows_template = &prep.rows;
+    let (sub_columns, sub_rows) = (&prep.sub_columns, &prep.sub_rows);
     let PlacedChildren {
         children,
         absolutes,
-        areas: mut placed,
-        mut counts,
-        mut offset,
-    } = place_children(tree, id, &columns_template, &rows_template);
-    // Subgrids have no implicit tracks in subgridded axes: clamp into the adopted span.
-    let clamp_span = |(s, e): (usize, usize), off: usize, n: usize| {
-        let s = s.saturating_sub(off).min(n.saturating_sub(1));
-        (s, e.saturating_sub(off).clamp(s + 1, n.max(s + 1)))
-    };
-    if sub_columns.is_some() {
-        let n = columns_template.tracks.len();
-        for area in &mut placed {
-            area.0 = clamp_span(area.0, offset.width, n);
-        }
-        counts.width = n.max(1);
-        offset.width = 0;
-    }
-    if sub_rows.is_some() {
-        let n = rows_template.tracks.len();
-        for area in &mut placed {
-            area.1 = clamp_span(area.1, offset.height, n);
-        }
-        counts.height = n.max(1);
-        offset.height = 0;
-    }
+        areas: placed,
+        counts,
+        offset,
+    } = &prep.placed;
+    let (counts, offset) = (*counts, *offset);
 
     let subgrid_gap = |own: &Gap<Lp>, parent: Option<f32>| match (own, parent) {
         (Gap::Normal, Some(g)) => Func::Length(Lp::Length(g)),
@@ -1304,16 +1370,16 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let column_gap = subgrid_gap(&style.reset.column_gap, sub_columns.as_ref().map(|s| s.1));
     let row_gap = subgrid_gap(&style.reset.row_gap, sub_rows.as_ref().map(|s| s.1));
     let mut columns = build_axis(
-        &columns_template,
-        &auto_columns,
+        columns_template,
+        auto_columns,
         offset.width,
         counts.width,
         &column_gap,
         |i| placed.iter().any(|(c, _)| c.0 <= i && i < c.1),
     );
     let mut rows = build_axis(
-        &rows_template,
-        &auto_rows,
+        rows_template,
+        auto_rows,
         offset.height,
         counts.height,
         &row_gap,
@@ -1322,7 +1388,7 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
 
     let mut items: Vec<Item> = children
         .iter()
-        .zip(&placed)
+        .zip(placed)
         .map(|(&child, &(column, row))| {
             let cs = &tree.get(child).style;
             let mut item = Item::new(
@@ -1653,19 +1719,19 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
             tracks[2 * l].offset
         }
     };
-    for abs in absolutes {
+    for &abs in absolutes {
         let r = &tree.get(abs).style.reset;
         let col = resolve_abs_lines(
             &r.grid_column_start,
             &r.grid_column_end,
-            &columns_template,
+            columns_template,
             offset.width,
             col_count,
         );
         let row = resolve_abs_lines(
             &r.grid_row_start,
             &r.grid_row_end,
-            &rows_template,
+            rows_template,
             offset.height,
             row_count,
         );

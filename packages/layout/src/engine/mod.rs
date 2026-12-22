@@ -279,6 +279,8 @@ pub struct BoxCache {
     pub groups: groups::GroupRecords,
     /// The intrinsic contributions of each group of children (wide containers).
     pub intrinsic_groups: groups::IntrinsicGroups,
+    /// A grid's explicit grid and placement, which no width changes.
+    grid: Option<Arc<grid::GridPrep>>,
 }
 
 impl BoxCache {
@@ -314,6 +316,7 @@ impl BoxCache {
         self.intrinsic = [None; 2];
         self.inline = None;
         self.lines = [None, None];
+        self.grid = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 }
