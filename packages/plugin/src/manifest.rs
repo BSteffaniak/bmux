@@ -100,6 +100,10 @@ pub struct PluginManifest {
     /// require explicit enablement.
     #[serde(default = "default_true")]
     pub enabled_by_default: bool,
+    /// Whether a running host may replace or remove this plugin. Opt-in: a
+    /// plugin that does not declare it changes only when the host restarts.
+    #[serde(default)]
+    pub live_reload: bool,
     #[serde(default)]
     pub execution_class: PluginExecutionClass,
     #[serde(default)]
@@ -307,7 +311,10 @@ impl PluginManifest {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
-            lifecycle: crate::PluginLifecycle::default(),
+            lifecycle: crate::PluginLifecycle {
+                allow_hot_reload: self.live_reload,
+                ..crate::PluginLifecycle::default()
+            },
             ready_signals: self.ready_signals.clone(),
         };
         declaration.validate()?;
@@ -552,6 +559,21 @@ minimum = "1.5"
 
         let declaration = manifest.to_declaration().expect("declaration should build");
         assert_eq!(declaration.id.as_str(), "test.custom_compat");
+    }
+
+    #[test]
+    fn live_reload_is_refused_unless_declared() {
+        let base = "id = 'test.reload'\nname = 'Reload'\nversion = '0.1.0'\n";
+        let allowed = |text: &str| {
+            PluginManifest::from_toml_str(text)
+                .expect("manifest should parse")
+                .to_declaration()
+                .expect("manifest should validate")
+                .lifecycle
+                .allow_hot_reload
+        };
+        assert!(!allowed(base));
+        assert!(allowed(&format!("{base}live_reload = true\n")));
     }
 
     #[test]

@@ -75,7 +75,9 @@ pub struct PluginLifecycle {
     pub activate_on_startup: bool,
     #[serde(default)]
     pub receive_events: bool,
-    #[serde(default = "default_true")]
+    /// Whether a running host may replace or remove the plugin. Only a plugin
+    /// that declares it is changed without a restart.
+    #[serde(default)]
     pub allow_hot_reload: bool,
 }
 
@@ -294,7 +296,7 @@ impl Default for PluginLifecycle {
         Self {
             activate_on_startup: true,
             receive_events: false,
-            allow_hot_reload: true,
+            allow_hot_reload: false,
         }
     }
 }

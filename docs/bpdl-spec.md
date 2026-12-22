@@ -97,6 +97,7 @@ component_setting
               | "execution" ( "native-fast" | "native-standard" | "interpreter" )
               | "native-abi" string string? | "plugin-api" string string?
               | "provider-priority" integer | "disabled-by-default"
+              | "live-reload"
               | "bundled-only" string ) ";"
 cli_command
            := "cli-command" word string ( ";" | "{" cli_item* "}" )
@@ -865,7 +866,7 @@ Declares the plugin component the package describes: its display `name`
 (required to generate a manifest), `description`, `homepage`, component
 `roles` (default `backend`), `execution` class (default `native-standard`),
 `native-abi`/`plugin-api` version ranges, `provider-priority`,
-`disabled-by-default` and `bundled-only "<reason>"`:
+`disabled-by-default`, `live-reload` and `bundled-only "<reason>"`:
 
 ```bpdl
 component {
@@ -879,6 +880,11 @@ component {
 `bundled-only` records how the implementation may be deployed (it uses host
 facilities plug-rt does not proxy into a dynamic library), not what it
 provides or requires. Removing the constraint is deleting that one line.
+
+`live-reload` says a running host may replace or remove the plugin: its
+deactivation stops all its work, releases what it holds outside the process and
+leaves nothing the next version cannot take over. Without it, a change to the
+plugin waits for a restart.
 
 ### `cli-command`, `cli-help`, `cli-shared-namespace`, `keybinding`
 
@@ -1040,27 +1046,27 @@ Plugin manifests are generated from BPDL alone;
 implementing crate's Cargo version (`Release`). There is no hand-written
 manifest input:
 
-| Key                                                                                                                                                            | Generated from                                                                 |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `id`                                                                                                                                                           | the package id                                                                 |
-| `version`                                                                                                                                                      | the implementing crate's Cargo version (`CARGO_PKG_VERSION`)                   |
-| `name`, `description`, `homepage`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api`, `provider_priority`, `enabled_by_default` | `component { ... }`                                                            |
-| `services`                                                                                                                                                     | `provide` entries (capability, kind, `@reentrant` operations, `@access`)       |
-| `contracts`                                                                                                                                                    | each provided service: wire id, major (`@interface-version`, `@major`, else 1) |
-| `provided_capabilities`                                                                                                                                        | provided services and `provide capability`                                     |
-| `required_capabilities`                                                                                                                                        | `require` entries                                                              |
-| `optional_capabilities`                                                                                                                                        | `require optional` entries                                                     |
-| `provided_features`                                                                                                                                            | `provide feature`                                                              |
-| `ready_signals`                                                                                                                                                | `provide signal`                                                               |
-| `dependencies`                                                                                                                                                 | `require [optional] plugin`                                                    |
-| `event_publications`                                                                                                                                           | `publish`                                                                      |
-| `event_subscriptions`                                                                                                                                          | `subscribe`                                                                    |
-| `commands`                                                                                                                                                     | plugin-level `command` and `cli-command` declarations                          |
-| `owns_namespaces`, `owns_paths`                                                                                                                                | command paths and `cli-shared-namespace`                                       |
-| `cli_help`                                                                                                                                                     | `cli-help`                                                                     |
-| `keybindings`                                                                                                                                                  | `keybinding`                                                                   |
-| `extensions`                                                                                                                                                   | `contribute`                                                                   |
-| `service_schemas`                                                                                                                                              | provided query and command interfaces and the IR of what they reach, see below |
+| Key                                                                                                                                                                           | Generated from                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `id`                                                                                                                                                                          | the package id                                                                 |
+| `version`                                                                                                                                                                     | the implementing crate's Cargo version (`CARGO_PKG_VERSION`)                   |
+| `name`, `description`, `homepage`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api`, `provider_priority`, `enabled_by_default`, `live_reload` | `component { ... }`                                                            |
+| `services`                                                                                                                                                                    | `provide` entries (capability, kind, `@reentrant` operations, `@access`)       |
+| `contracts`                                                                                                                                                                   | each provided service: wire id, major (`@interface-version`, `@major`, else 1) |
+| `provided_capabilities`                                                                                                                                                       | provided services and `provide capability`                                     |
+| `required_capabilities`                                                                                                                                                       | `require` entries                                                              |
+| `optional_capabilities`                                                                                                                                                       | `require optional` entries                                                     |
+| `provided_features`                                                                                                                                                           | `provide feature`                                                              |
+| `ready_signals`                                                                                                                                                               | `provide signal`                                                               |
+| `dependencies`                                                                                                                                                                | `require [optional] plugin`                                                    |
+| `event_publications`                                                                                                                                                          | `publish`                                                                      |
+| `event_subscriptions`                                                                                                                                                         | `subscribe`                                                                    |
+| `commands`                                                                                                                                                                    | plugin-level `command` and `cli-command` declarations                          |
+| `owns_namespaces`, `owns_paths`                                                                                                                                               | command paths and `cli-shared-namespace`                                       |
+| `cli_help`                                                                                                                                                                    | `cli-help`                                                                     |
+| `keybindings`                                                                                                                                                                 | `keybinding`                                                                   |
+| `extensions`                                                                                                                                                                  | `contribute`                                                                   |
+| `service_schemas`                                                                                                                                                             | provided query and command interfaces and the IR of what they reach, see below |
 
 `service_schemas` makes a plugin's contracts reachable at run time by
 callers that hold JSON rather than generated types: `interfaces` names each

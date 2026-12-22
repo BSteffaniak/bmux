@@ -35,6 +35,10 @@ pub struct Component {
     pub provider_priority: Option<u32>,
     /// `disabled-by-default;` — bundled activation is opt-in.
     pub disabled_by_default: bool,
+    /// `live-reload;` — a running host may replace or remove the plugin.
+    /// Declared only by a plugin whose deactivation leaves nothing behind;
+    /// without it, a change to the plugin waits for a restart.
+    pub live_reload: bool,
     /// `bundled-only "<reason>";` — the implementation needs host
     /// facilities plug-rt does not proxy, so it may only be linked into
     /// the host. It is a packaging constraint, not part of any contract.
