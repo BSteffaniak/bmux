@@ -573,6 +573,8 @@ fn run_bmux(src: &str, gc: Option<usize>) -> String {
             ..bmux_js::RuntimeOptions::default()
         });
         rt.set_gc_interval(gc);
+        // Bounds besides steps and heap: wall time (a program the bounds miss is a finding).
+        rt.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
         match rt.eval_script(src, "fuzz.js") {
             Ok(v) => rt.display_value(&v),
             Err(bmux_js::JsError::Terminated(_)) => "<terminated>".to_string(),
@@ -646,6 +648,7 @@ struct Args {
     seed: u64,
     gc: bool,
     mutate: bool,
+    huge: bool,
     out: PathBuf,
     print: Option<u64>,
     count: Option<u64>,
@@ -657,6 +660,7 @@ fn args() -> Args {
         seed: 1,
         gc: false,
         mutate: false,
+        huge: false,
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fuzz"),
         print: None,
         count: None,
@@ -671,6 +675,7 @@ fn args() -> Args {
             "--mode" => {
                 a.gc = next == "gc-stress";
                 a.mutate = next == "bytecode-mutation";
+                a.huge = next == "huge-lengths";
             }
             "--out" => a.out = PathBuf::from(next),
             "--print" => a.print = next.parse().ok(),
@@ -698,6 +703,10 @@ fn main() {
     }
     if a.mutate {
         mutation_main(&a);
+        return;
+    }
+    if a.huge {
+        huge_main(&a);
         return;
     }
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
@@ -744,6 +753,121 @@ fn main() {
         if a.gc { "gc-stress" } else { "differential" }
     );
     assert_eq!(failures, 0, "mismatches written to {}", a.out.display());
+}
+
+/// Script-controlled sizes for `--mode huge-lengths`.
+const HUGE: &[&str] = &[
+    "2 ** 32 - 1",
+    "2 ** 53 - 1",
+    "2 ** 31",
+    "2 ** 30",
+    "2 ** 28",
+    "4294967295",
+];
+
+/// Builtins over an array-like (any of them may run as long as the length says): name and
+/// arguments.
+const ARRAY_OPS: &[(&str, &str)] = &[
+    ("fill", "0"),
+    ("join", ""),
+    ("toString", ""),
+    ("toLocaleString", ""),
+    ("indexOf", "1"),
+    ("lastIndexOf", "1"),
+    ("includes", "1"),
+    ("copyWithin", "0, 1"),
+    ("reverse", ""),
+    ("unshift", "1"),
+    ("shift", ""),
+    ("splice", "0, 1"),
+    ("forEach", "() => {}"),
+    ("every", "() => true"),
+    ("some", "() => false"),
+    ("reduce", "(a) => a, 0"),
+    ("reduceRight", "(a) => a, 0"),
+    ("find", "() => false"),
+    ("filter", "() => false"),
+    ("map", "() => 0"),
+    ("flat", ""),
+    ("flatMap", "(x) => x"),
+    ("sort", ""),
+    ("toSorted", ""),
+    ("toReversed", ""),
+    ("with", "0, 1"),
+    ("toSpliced", "0, 0"),
+    ("slice", ""),
+    ("push", "1"),
+    ("pop", ""),
+    ("concat", "[1]"),
+    ("at", "-1"),
+    ("findLastIndex", "() => false"),
+];
+
+/// A program that hands builtins a huge script-controlled size.
+fn huge_program(seed: u64) -> String {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let n = rng.pick(HUGE);
+    let (op, args) = ARRAY_OPS[rng.below(ARRAY_OPS.len())];
+    let comma_args = if args.is_empty() {
+        String::new()
+    } else {
+        format!(", {args}")
+    };
+    match rng.below(11) {
+        0 => format!("var a = []; a.length = {n}; a.{op}({args}); 0"),
+        1 => format!("Array.prototype.{op}.call({{ length: {n} }}{comma_args}); 0"),
+        2 => format!("Array.from({{ length: {n} }}).length"),
+        3 => format!(
+            "'ab'.{}({n}).length",
+            rng.pick(&["repeat", "padStart", "padEnd"])
+        ),
+        4 => format!("String.fromCharCode.apply(null, {{ length: {n} }}).length"),
+        5 => format!("var a = []; a.length = {n}; JSON.stringify(a).length"),
+        6 => format!("var a = []; a.length = {n}; [...a].length"),
+        7 => format!(
+            "new {}({n}).length",
+            rng.pick(&["Uint8Array", "Float64Array", "Int32Array", "Array"])
+        ),
+        8 => "var s = 'xy'; for (var i = 0; i < 64; i++) s += s; s.length".to_string(),
+        9 => format!("Math.max.apply(null, {{ length: {n} }})"),
+        _ => format!("Array.prototype.join.call({{ length: {n} }}, 'abc').length"),
+    }
+}
+
+/// `--mode huge-lengths`: programs that hand builtins huge script-controlled sizes must end
+/// (any way) within the runtime's bounds: none may hang, run past the deadline or panic.
+fn huge_main(a: &Args) {
+    let deadline = Instant::now() + Duration::from_secs(a.seconds);
+    let limit = a
+        .count
+        .unwrap_or(if a.seconds == 0 { 200 } else { u64::MAX });
+    let (mut runs, mut seed) = (0u64, a.seed);
+    while runs < limit && (a.seconds == 0 || Instant::now() < deadline) {
+        let src = huge_program(seed);
+        let job = src.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
+                max_steps: Some(2_000_000),
+                max_heap_bytes: Some(64 << 20),
+                ..bmux_js::RuntimeOptions::default()
+            });
+            rt.set_deadline(Some(Instant::now() + Duration::from_secs(5)));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rt.eval_script(&job, "huge.js").is_ok()
+            }));
+            let _ = tx.send(outcome.is_ok());
+        });
+        // A hang or a panic ends the run here (a stuck thread cannot be stopped).
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(true) => {}
+            Ok(false) => panic!("seed {seed} panicked: {src}"),
+            Err(_) => panic!("seed {seed} ran past the bounds: {src}"),
+        }
+        seed += 1;
+        runs += 1;
+    }
+    println!("{runs} programs within the bounds (huge-lengths mode)");
 }
 
 /// `--mode bytecode-mutation`: every program's code-cache bytes are damaged (a few random
@@ -805,6 +929,7 @@ fn mutation_main(a: &Args) {
                     max_heap_bytes: Some(64 << 20),
                     ..bmux_js::RuntimeOptions::default()
                 });
+                rt.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
                 rt.eval_script_bytes(&m, &src).is_some()
             });
             match outcome {

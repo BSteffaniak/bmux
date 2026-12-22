@@ -147,7 +147,8 @@ impl DenseVec {
     pub fn push(&mut self, v: Val) {
         let len = self.len();
         if len == self.capacity() {
-            self.reserve_exact((len * 2).max(4));
+            // Array lengths stop at 2^32 - 1 (callers throw before that).
+            self.reserve_exact((len * 2).clamp(4, u32::MAX as usize));
         }
         // SAFETY: `len < cap` after the reservation: the slot is inside the buffer.
         unsafe { self.data().add(len).write(v) };

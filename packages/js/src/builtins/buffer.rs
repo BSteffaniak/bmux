@@ -192,6 +192,8 @@ impl Runtime {
         if len > MAX_BUFFER || max.is_some_and(|m| m > MAX_BUFFER) {
             return self.range_error("Array buffer allocation failed");
         }
+        // The bytes count against the heap bound before they are allocated.
+        self.check_heap_room(usize::try_from(len).unwrap_or(usize::MAX))?;
         let bytes = vec![0u8; usize::try_from(len).unwrap_or(0)];
         self.heap.note_growth(bytes.len());
         Ok(self.new_object_with(

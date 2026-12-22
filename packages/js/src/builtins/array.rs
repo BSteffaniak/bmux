@@ -155,6 +155,9 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&[Val]> {
 }
 
 fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
+    // Every builtin loop over an array-like reads through here or `has_i`: a script-chosen
+    // length cannot run it past the bounds.
+    rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(i)
             .ok()
@@ -167,6 +170,7 @@ fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
 }
 
 fn has_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<bool> {
+    rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(i).is_ok_and(|i| d.get(i).is_some_and(|v| !v.is_empty())));
     }
@@ -610,6 +614,7 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let start = rel(rt, &arg(args, 1), len, 0)?;
     let end = rel(rt, &arg(args, 2), len, len)?;
     for k in start..end {
+        rt.native_tick()?;
         set_i(rt, o, k, v.clone())?;
     }
     Ok(Value::Object(o))
@@ -843,6 +848,7 @@ fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
             if out.len() > (1 << 30) {
                 return rt.range_error("Invalid string length");
             }
+            rt.native_tick_building(out.len() * 2)?;
         }
         Ok(JsStr::from_units(out, &mut rt.heap))
     })();
@@ -886,13 +892,15 @@ fn to_locale_string(
         let mut out = JsStr::empty(&rt.heap);
         for k in 0..len {
             if k > 0 {
-                out = out.concat(JsStr::from_text(",", &mut rt.heap), &mut rt.heap);
+                let comma = JsStr::from_text(",", &mut rt.heap);
+                out = rt.concat_strings(out, comma)?;
             }
             let v = get_i(rt, o, k)?;
             if !v.is_nullish() {
                 let k = rt_atom_tls(rt);
                 let s = rt.invoke(&v, k, &pass)?;
-                out = out.concat(rt.to_string(&s)?, &mut rt.heap);
+                let s = rt.to_string(&s)?;
+                out = rt.concat_strings(out, s)?;
             }
         }
         Ok(Value::String(out))

@@ -1509,6 +1509,7 @@ impl Runtime {
         let len = self.length_of_array_like(arr)?;
         let mut keys = Vec::new();
         for i in 0..len {
+            self.native_tick()?;
             let v = self.get(
                 arr,
                 PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)),
@@ -2074,6 +2075,7 @@ impl Runtime {
         }
         let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
         for i in 0..len {
+            self.native_tick()?;
             let k = index_key(i, &mut self.atoms);
             out.push(self.get(g, k)?);
         }

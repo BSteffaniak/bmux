@@ -495,6 +495,7 @@ fn internalize(rt: &mut Runtime, holder: Gc, key: PropertyKey, reviver: &Value) 
         if is_array_value(rt, &val)? {
             let len = rt.length_of_array_like(o)?;
             for i in 0..len {
+                rt.native_tick()?;
                 let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
                 let nv = internalize(rt, o, k, reviver)?;
                 if nv.is_undefined() {
@@ -817,6 +818,7 @@ impl Stringifier {
         let len = rt.length_of_array_like(g)?;
         out.push(u16::from(b'['));
         for i in 0..len {
+            rt.native_tick_building(out.len() * 2)?;
             self.open_item(out, i == 0);
             // Dense elements of a real array are read directly; holes and anything else go
             // through [[Get]].
@@ -869,6 +871,7 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
         let len = rt.length_of_array_like(r)?;
         let mut list: Vec<PropertyKey> = Vec::new();
         for i in 0..len {
+            rt.native_tick()?;
             let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
             let v = rt.get(r, k)?;
             let item = match &v {

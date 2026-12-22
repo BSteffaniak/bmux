@@ -1390,7 +1390,7 @@ impl Runtime {
                                 if let (BinOp::Add, Value::String(x), Value::String(y)) =
                                     (op, &x, &y)
                                 {
-                                    Val::string(x.concat(y, &mut self.heap))
+                                    Val::string(self.concat_strings(*x, *y)?)
                                 } else {
                                     Val::from(self.binary(op, &x, &y)?)
                                 }
@@ -1433,6 +1433,10 @@ impl Runtime {
                             Value::String(s) => parts.push(s),
                             _ => return self.type_error("Concat operand is not a string"),
                         }
+                    }
+                    let total: usize = parts.iter().map(|&p| self.heap.str_len(p)).sum();
+                    if total > super::MAX_STRING_UNITS {
+                        return self.range_error("Invalid string length");
                     }
                     let s = self.heap.concat_many(&parts);
                     r!(dst) = Val::string(s);
@@ -1542,13 +1546,16 @@ impl Runtime {
                 Instr::ArrayPush { arr, src } => {
                     let v = r!(src).get();
                     if let Some(g) = r!(arr).as_object() {
-                        self.array_push_internal(g, v);
+                        self.array_push_internal(g, v)?;
                     }
                 }
                 Instr::ArrayPushHole { arr } => {
                     if let Some(g) = r!(arr).as_object()
                         && let ObjectKind::Array { length, .. } = &mut self.heap.obj_mut(g).kind
                     {
+                        if *length == u32::MAX {
+                            return self.range_error("Invalid array length");
+                        }
                         *length += 1;
                     }
                 }
@@ -2372,20 +2379,36 @@ impl Runtime {
         self.heap.alloc(o)
     }
 
-    fn array_push_internal(&mut self, g: Gc, v: Value) {
+    fn array_push_internal(&mut self, g: Gc, v: Value) -> JsResult<()> {
         let o = self.heap.obj_mut(g);
         if let ObjectKind::Array { length, .. } = &mut o.kind {
             let i = *length;
+            if i == u32::MAX {
+                return self.range_error("Invalid array length");
+            }
             *length += 1;
             o.put_element(i, Slot::Data(Val::from(v)), crate::shape::WEC);
             self.heap.note_growth(16);
         }
+        Ok(())
     }
 
     fn array_spread(&mut self, g: Gc, v: &Value) -> JsResult<()> {
         let (it, next) = self.get_iterator(v)?;
+        // A spread of a huge (sparse) array runs here, not in the interpreter: it is bounded
+        // like a script's loop. The iterator and its `next` stay pinned across collections.
+        for held in [&it, &next] {
+            if let Value::Object(o) = held {
+                self.heap.pin(*o);
+            }
+        }
+        let mut count = 0u32;
         while let Some(x) = self.iterator_step_value(&it, &next)? {
-            self.array_push_internal(g, x);
+            self.array_push_internal(g, x)?;
+            count = count.wrapping_add(1);
+            if count.is_multiple_of(1024) {
+                self.native_loop_check(1024)?;
+            }
         }
         Ok(())
     }
@@ -3015,7 +3038,7 @@ impl Runtime {
                 if matches!(pa, Value::String(_)) || matches!(pb, Value::String(_)) {
                     let sa = self.to_string(&pa)?;
                     let sb = self.to_string(&pb)?;
-                    return Ok(Value::String(sa.concat(sb, &mut self.heap)));
+                    return Ok(Value::String(self.concat_strings(sa, sb)?));
                 }
                 return self.numeric_op(op, &pa, &pb);
             }

@@ -374,6 +374,8 @@ pub struct Runtime {
     pub(crate) steps_left: u64,
     pub(crate) step_limited: bool,
     pub(crate) max_heap: Option<usize>,
+    /// Iterations of native loops since the last bound check (see [`Runtime::native_tick`]).
+    pub(crate) native_ticks: u32,
     /// Shapes plus atoms right after the last name sweep: the next one waits until they grew
     /// (a sweep walks every live object).
     names_at_sweep: usize,
@@ -433,6 +435,9 @@ pub struct Runtime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Persistent(u64);
 
+/// The longest string, in UTF-16 code units (longer results throw a `RangeError`).
+pub const MAX_STRING_UNITS: usize = 1 << 30;
+
 impl Runtime {
     /// Creates a runtime with a fresh realm.
     #[must_use]
@@ -475,6 +480,7 @@ impl Runtime {
             steps_left: options.max_steps.unwrap_or(u64::MAX),
             step_limited: options.max_steps.is_some(),
             max_heap: options.max_heap_bytes,
+            native_ticks: 0,
             names_at_sweep: 0,
             max_call_depth: options.max_call_depth,
             template_cache: BTreeMap::new(),
@@ -892,6 +898,106 @@ impl Runtime {
     pub(crate) fn safepoint_gc(&mut self) -> JsResult<()> {
         self.heap.pins.truncate(self.pin_base);
         self.maybe_gc()
+    }
+
+    /// One iteration of a native loop whose trip count comes from a script (an array-like's
+    /// length, a repeat count): every 1024 iterations the step budget is charged and the
+    /// interrupt, the deadline and the heap bound are checked. It never collects, so it is
+    /// safe wherever values sit in Rust locals.
+    #[inline]
+    pub(crate) fn native_tick(&mut self) -> JsResult<()> {
+        self.native_ticks = self.native_ticks.wrapping_add(1);
+        if self.native_ticks.is_multiple_of(1024) {
+            self.native_bound(1024, 0)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Runtime::native_tick`] for a loop building `building` bytes off the heap (a string
+    /// being joined or serialized), which count against the heap bound.
+    #[inline]
+    pub(crate) fn native_tick_building(&mut self, building: usize) -> JsResult<()> {
+        self.native_ticks = self.native_ticks.wrapping_add(1);
+        if self.native_ticks.is_multiple_of(1024) {
+            self.native_bound(1024, building)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The checks of [`Runtime::native_tick`]: `steps` charged, the interrupt, the deadline,
+    /// and the heap bound with `extra` bytes more (without collecting).
+    fn native_bound(&mut self, steps: u64, extra: usize) -> JsResult<()> {
+        if self.step_limited {
+            if self.steps_left < steps {
+                self.steps_left = 0;
+                return Err(Throw::Terminate(Termination::StepLimit));
+            }
+            self.steps_left -= steps;
+        }
+        if self.interrupt.get() {
+            self.interrupt.set(false);
+            return Err(Throw::Terminate(Termination::Interrupted));
+        }
+        if self
+            .deadline
+            .get()
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(Throw::Terminate(Termination::Interrupted));
+        }
+        if self
+            .max_heap
+            .is_some_and(|max| self.heap.bytes.saturating_add(extra) > max)
+        {
+            return Err(Throw::Terminate(Termination::HeapLimit));
+        }
+        Ok(())
+    }
+
+    /// Whether `bytes` more fit the heap bound, without collecting (safe wherever values sit in
+    /// Rust locals).
+    pub(crate) fn check_heap_room(&self, bytes: usize) -> JsResult<()> {
+        if self
+            .max_heap
+            .is_some_and(|max| self.heap.bytes.saturating_add(bytes) > max)
+        {
+            return Err(Throw::Terminate(Termination::HeapLimit));
+        }
+        Ok(())
+    }
+
+    /// Whether `bytes` more (an allocation about to be made off the heap's pacing, such as a
+    /// repeated string) fit the heap bound, collecting first when they would not. Every value
+    /// the caller holds must be rooted.
+    pub(crate) fn reserve_heap(&mut self, bytes: usize) -> JsResult<()> {
+        if let Some(max) = self.max_heap
+            && self.heap.bytes.saturating_add(bytes) > max
+        {
+            self.gc();
+            if self.heap.bytes.saturating_add(bytes) > max {
+                return Err(Throw::Terminate(Termination::HeapLimit));
+            }
+        }
+        Ok(())
+    }
+
+    /// Bounds a loop the runtime runs natively (one that may run as long as a script's): charges
+    /// `steps` against the step budget and checks the interrupt, the deadline and the heap
+    /// bound, as the interpreter does every few thousand instructions. Values the loop holds
+    /// outside registers must be pinned (a collection may run).
+    pub(crate) fn native_loop_check(&mut self, steps: u64) -> JsResult<()> {
+        self.maybe_gc()?;
+        self.native_bound(steps, 0)
+    }
+
+    /// `a + b` for strings: a `RangeError` past the longest string (2^30 code units).
+    pub(crate) fn concat_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
+        if self.heap.str_len(a) + self.heap.str_len(b) > MAX_STRING_UNITS {
+            return self.range_error("Invalid string length");
+        }
+        Ok(a.concat(b, &mut self.heap))
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {

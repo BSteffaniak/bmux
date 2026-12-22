@@ -463,6 +463,7 @@ fn construct(
         }
         let g = rt.allocate_typed_array(kind, proto, len as u64)?;
         for i in 0..len {
+            rt.native_tick()?;
             let v = rt.ta_get(src, i);
             rt.ta_put(g, i, &v);
         }
@@ -805,6 +806,7 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         return rt.type_error("typed array is detached or out of bounds");
     };
     for k in start..end.min(new_len) {
+        rt.native_tick()?;
         rt.ta_put(g, k, &v);
     }
     Ok(Value::Object(g))
@@ -819,6 +821,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let t = arg(args, 1);
     let mut kept = Vec::new();
     for k in 0..len {
+        rt.native_tick()?;
         let v = rt.ta_get(g, k);
         if rt
             .call(&f, &t, &[v.clone(), num(k), Value::Object(g)])?
@@ -872,6 +875,7 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let from = from as usize;
         for k in (0..=from).rev() {
+            rt.native_tick()?;
             #[allow(clippy::cast_precision_loss)]
             let valid = rt.ta_valid_index(g, k as f64).is_some();
             if valid && rt.ta_get(g, k).strict_equals(&target, &rt.heap) {
@@ -882,6 +886,7 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
     }
     let start = rel(rt, &arg(args, 1), len, 0)?;
     for k in start..len {
+        rt.native_tick()?;
         let v = rt.ta_get(g, k);
         #[allow(clippy::cast_precision_loss)]
         let hit = if matches!(s, Search::Includes) {
@@ -910,6 +915,7 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     };
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
+        rt.native_tick()?;
         if k > 0 {
             sep.append_to(&mut out, &rt.heap);
         }
@@ -930,6 +936,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     let this_arg = arg(args, 1);
     let a = species_create(rt, g, &[num(len)], Some(len))?;
     for k in 0..len {
+        rt.native_tick()?;
         let v = rt.ta_get(g, k);
         let m = rt.call(&callback, &this_arg, &[v, num(k), Value::Object(g)])?;
         #[allow(clippy::cast_precision_loss)]
@@ -959,6 +966,7 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
         }
     };
     for k in it {
+        rt.native_tick()?;
         let v = rt.ta_get(g, k);
         acc = rt.call(&f, &Value::Undefined, &[acc, v, num(k), Value::Object(g)])?;
     }
@@ -1015,6 +1023,7 @@ fn set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
         return rt.range_error("offset is out of bounds");
     }
     for i in 0..src_len {
+        rt.native_tick()?;
         let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
         let v = rt.get(src, k)?;
         #[allow(clippy::cast_precision_loss)]
@@ -1181,13 +1190,16 @@ fn to_locale_string(
     let mut out = JsStr::empty(&rt.heap);
     let key = rt.atoms.key_str("toLocaleString");
     for k in 0..len {
+        rt.native_tick()?;
         if k > 0 {
-            out = out.concat(JsStr::from_text(",", &mut rt.heap), &mut rt.heap);
+            let comma = JsStr::from_text(",", &mut rt.heap);
+            out = rt.concat_strings(out, comma)?;
         }
         let v = rt.ta_get(g, k);
         if !v.is_nullish() {
             let s = rt.invoke(&v, key, &pass)?;
-            out = out.concat(rt.to_string(&s)?, &mut rt.heap);
+            let s = rt.to_string(&s)?;
+            out = rt.concat_strings(out, s)?;
         }
     }
     Ok(Value::String(out))

@@ -146,6 +146,7 @@ fn raw(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
     let len = rt.length_of_array_like(literals)?;
     let mut out: Vec<u16> = Vec::new();
     for i in 0..len {
+        rt.native_tick()?;
         let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
         let seg = rt.get(literals, k)?;
         rt.to_string(&seg)?.append_to(&mut out, &rt.heap);
@@ -257,7 +258,7 @@ fn concat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let mut s = this_str(rt, this, "concat")?;
     for a in args {
         let t = rt.to_string(a)?;
-        s = s.concat(t, &mut rt.heap);
+        s = rt.concat_strings(s, t)?;
     }
     Ok(Value::String(s))
 }
@@ -532,6 +533,11 @@ fn pad(rt: &mut Runtime, this: &Value, args: &[Value], at_start: bool) -> JsResu
     if max <= len {
         return Ok(Value::String(s));
     }
+    if max > (1 << 30) {
+        return rt.range_error("Invalid string length");
+    }
+    // The result (and its buffer) must fit the heap bound.
+    rt.reserve_heap(usize::try_from(max).unwrap_or(usize::MAX).saturating_mul(4))?;
     let f = arg(args, 1);
     let filler = if f.is_undefined() {
         rt.heap.unit_str(0x20)
@@ -584,6 +590,13 @@ fn repeat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     if n * s.len(&rt.heap) as f64 > f64::from(1u32 << 30) {
         return rt.range_error("Invalid string length");
     }
+    // The result (and its buffer) must fit the heap bound.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    rt.reserve_heap(
+        (n as usize)
+            .saturating_mul(s.len(&rt.heap))
+            .saturating_mul(4),
+    )?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let out = s.units(&rt.heap).repeat(n as usize);
     Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
