@@ -38,8 +38,9 @@ pub struct ConstStr(Rc<ConstData>);
 
 struct ConstData {
     units: Units,
-    /// (runtime id, atom) of the last runtime that interned this string; id 0 is none.
-    atom: Cell<(u64, u32)>,
+    /// (runtime id, atom) of the last runtime that interned this string; id 0 is none. Both
+    /// halves are 32 bits so a string's allocation stays in the 64-byte allocator class.
+    atom: Cell<(u32, u32)>,
 }
 
 /// Code units up to this many are kept inline (names and short literals, most strings a
@@ -147,14 +148,16 @@ impl ConstStr {
 
     /// The atom this string was interned as in runtime `runtime` (see the type docs).
     #[must_use]
-    pub fn cached_atom(&self, runtime: u64) -> Option<crate::value::Atom> {
+    pub fn cached_atom(&self, runtime: u32) -> Option<crate::value::Atom> {
         let (id, atom) = self.0.atom.get();
         (id == runtime && id != 0).then_some(crate::value::Atom(atom))
     }
 
     /// Remembers the atom this string was interned as in runtime `runtime`.
-    pub fn cache_atom(&self, runtime: u64, atom: crate::value::Atom) {
-        self.0.atom.set((runtime, atom.0));
+    pub fn cache_atom(&self, runtime: u32, atom: crate::value::Atom) {
+        if runtime != 0 {
+            self.0.atom.set((runtime, atom.0));
+        }
     }
 }
 
@@ -242,5 +245,14 @@ mod tests {
         s.cache_atom(1, crate::value::Atom(5));
         assert_eq!(s.cached_atom(1), Some(crate::value::Atom(5)));
         assert_eq!(s.cached_atom(2), None);
+        s.cache_atom(0, crate::value::Atom(6));
+        assert_eq!(s.cached_atom(0), None);
+    }
+
+    /// A string's `Rc` allocation (two counts plus its data) stays at 56 bytes, a 64-byte
+    /// `malloc` chunk: the 80-byte class costs a quarter more for every name and literal.
+    #[test]
+    fn const_string_size() {
+        assert_eq!(std::mem::size_of::<ConstData>() + 16, 56);
     }
 }
