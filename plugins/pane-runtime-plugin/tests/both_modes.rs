@@ -100,7 +100,9 @@ async fn contract(mode: Mode) -> author::Result<()> {
             .new_program_session(
                 Some("cat".into()),
                 TerminalProgramOptions {
-                    program: "/bin/cat".into(),
+                    // From PATH: not every system has /bin/cat (NixOS has no /bin
+                    // beyond /bin/sh).
+                    program: cat_on_path(),
                     args: Vec::new(),
                     cwd: None,
                     env: std::collections::BTreeMap::new(),
@@ -124,6 +126,17 @@ async fn contract(mode: Mode) -> author::Result<()> {
     // The host's release phase (`bmux.host.lifecycle/v1`) releases every
     // pane before the plugin deactivates.
     host.shutdown().await
+}
+
+/// The absolute path of `cat` on this system's PATH.
+fn cat_on_path() -> String {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|directory| directory.join("cat"))
+        .find(|candidate| candidate.is_file())
+        .expect("cat is on PATH")
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
