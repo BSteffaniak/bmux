@@ -297,6 +297,15 @@ struct Entry {
     meta: usize,
     /// The paint that last used them.
     used: u32,
+    /// The paint that recorded them.
+    recorded: u32,
+    /// Whether a paint after the one that recorded them used them: until then the paint
+    /// moves text runs into the snapshot instead of copying them, leaving the entry
+    /// `hollow`, when the item replaced one of a fragment painted before (most items of a
+    /// new layout of the whole document show once; items scrolled into view show again).
+    reused: bool,
+    /// The text runs were moved out: a later use records the item again.
+    hollow: bool,
     /// Where the item's anchors came from, when they all come from fragments of the
     /// item's layer: a later paint finds them by shifting instead of snapping again
     /// (see [`Recorded`]).
@@ -374,6 +383,70 @@ fn whole_cells(by: Point, cell: CellSize) -> Option<(i32, i32)> {
 }
 
 impl Entry {
+    /// Record an item's projection at `anchors` in paint `generation` and apply its
+    /// `phase` (paint moves its runs into the snapshot, leaving the entry hollow).
+    fn record(
+        projector: &mut Projector<'_>,
+        item: &DisplayItem,
+        (anchors, local): (Anchors, Option<Recorded>),
+        (generation, phase, movable): (u32, Phase, bool),
+    ) -> Self {
+        let mut ops = Vec::with_capacity(4);
+        projector.record(item, &mut ops);
+        let meta = partition_phases(&mut ops);
+        let mut entry = Self {
+            anchors,
+            ops,
+            meta,
+            used: generation,
+            recorded: generation,
+            reused: !movable,
+            hollow: false,
+            local,
+        };
+        if phase == Phase::Paint && movable {
+            projector.apply_moving(&mut entry.ops[meta..], item.clip(), (0, 0));
+            entry.hollow = true;
+        } else {
+            projector.apply_phase(entry.phase_ops(phase), item.clip(), (0, 0), phase);
+        }
+        entry
+    }
+
+    /// Apply the ops of `phase` again, at `anchors` (which they shift to), in paint
+    /// `generation`; returns the shift they were applied with. A hollow entry records the
+    /// item again; one not reused since its paint moves its runs out.
+    fn replay(
+        &mut self,
+        projector: &mut Projector<'_>,
+        item: &DisplayItem,
+        anchors: Anchors,
+        (generation, phase): (u32, Phase),
+    ) -> (i32, i32) {
+        let mut by = self.anchors.delta(&anchors).unwrap_or_default();
+        if self.recorded != generation {
+            self.reused = true;
+        }
+        if self.hollow && phase == Phase::Paint {
+            // Used again: record it whole, and keep it whole from now on.
+            let mut ops = Vec::with_capacity(self.ops.len());
+            projector.record(item, &mut ops);
+            self.meta = partition_phases(&mut ops);
+            self.ops = ops;
+            self.anchors = anchors;
+            self.hollow = false;
+            by = (0, 0);
+        }
+        self.used = generation;
+        if phase == Phase::Paint && !self.reused {
+            projector.apply_moving(&mut self.ops[self.meta..], item.clip(), by);
+            self.hollow = true;
+        } else {
+            projector.apply_phase(self.phase_ops(phase), item.clip(), by, phase);
+        }
+        by
+    }
+
     /// The ops of one phase.
     fn phase_ops(&self, phase: Phase) -> &[Op] {
         match phase {
@@ -819,6 +892,9 @@ impl CellPainter {
             return 0;
         };
         let cache = &mut self.nodes[index];
+        // Items that replace ones painted before (a relayout rebuilt them) move their runs
+        // into the snapshot on their first paint.
+        let movable = cache.generation != node.generation && !cache.items.is_empty();
         if cache.generation != node.generation || cache.items.len() != node.items.len() {
             self.live -= cache.items.iter().filter(|e| e.is_some()).count();
             cache.generation = node.generation;
@@ -875,26 +951,19 @@ impl CellPainter {
             }
             match (slot.as_mut(), anchors) {
                 (Some(entry), Some(anchors)) if entry.anchors.delta(&anchors).is_some() => {
-                    let by = entry.anchors.delta(&anchors).unwrap_or_default();
-                    entry.used = generation;
                     entry.local = local;
-                    projector.apply_phase(entry.phase_ops(phase), item.clip(), by, phase);
+                    let by = entry.replay(projector, item, anchors, (generation, phase));
                     if let Some(captured) = captured.as_deref_mut() {
                         capture(captured, entry.phase_ops(phase), item.clip(), by);
                     }
                 }
                 (_, anchors) => {
-                    let mut ops = Vec::with_capacity(4);
-                    projector.record(item, &mut ops);
-                    let meta = partition_phases(&mut ops);
-                    let entry = Entry {
-                        anchors: anchors.unwrap_or_default(),
-                        ops,
-                        meta,
-                        used: generation,
-                        local,
-                    };
-                    projector.apply_phase(entry.phase_ops(phase), item.clip(), (0, 0), phase);
+                    let entry = Entry::record(
+                        projector,
+                        item,
+                        (anchors.unwrap_or_default(), local),
+                        (generation, phase, movable),
+                    );
                     if let Some(captured) = captured.as_deref_mut() {
                         capture(captured, entry.phase_ops(phase), item.clip(), (0, 0));
                     }
@@ -1449,6 +1518,65 @@ impl<'a> Projector<'a> {
     fn apply_shifted(&mut self, op: &Op, clip: Option<u32>, (dc, dr): (i32, i32)) {
         let clip = self.clip(clip);
         self.apply(op, clip, dc, dr);
+    }
+
+    /// Apply paint ops moved by `(columns, rows)`, with the item's clip, moving their text
+    /// runs into the snapshot (the ops keep hollow runs).
+    fn apply_moving(&mut self, ops: &mut [Op], clip: Option<u32>, (dc, dr): (i32, i32)) {
+        let clip = self.clip(clip);
+        for op in ops {
+            if let Op::Run {
+                run,
+                link,
+                ellipsis,
+            } = op
+            {
+                // Take the text and clusters; the op keeps an empty run of the same place.
+                let moved = Op::Run {
+                    run: TextRun {
+                        text: std::mem::take(&mut run.text),
+                        clusters: std::mem::take(&mut run.clusters),
+                        ..run.clone()
+                    },
+                    link: *link,
+                    ellipsis: *ellipsis,
+                };
+                self.apply_owned(moved, clip, dc, dr);
+            } else {
+                self.apply(op, clip, dc, dr);
+            }
+        }
+    }
+
+    /// [`Self::apply`] for an op the projection may keep (a text run moves in whole).
+    fn apply_owned(&mut self, op: Op, clip: Option<CellRect>, dc: i32, dr: i32) {
+        let Op::Run {
+            mut run,
+            link,
+            ellipsis,
+        } = op
+        else {
+            self.apply(&op, clip, dc, dr);
+            return;
+        };
+        let origin = shift_point(run.origin, dc, dr);
+        if self.hides(origin.row..origin.row + 1, clip) {
+            return;
+        }
+        run.origin = origin;
+        run.link = self.link(link);
+        run.clip = clip;
+        let index = self.snapshot.runs.len();
+        self.snapshot.runs.push(run);
+        if let Some((context, padding)) = ellipsis {
+            let padding = shift_rect(padding, dc, dr);
+            let clip = clip.map_or(padding, |clip| clip.intersection(&padding));
+            self.ellipsized
+                .entry(context)
+                .or_insert_with(|| (clip, Vec::new()))
+                .1
+                .push(index);
+        }
     }
 
     /// Apply the ops of one phase of an item's projection, moved by `(columns, rows)`, with
