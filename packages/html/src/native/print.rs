@@ -358,7 +358,7 @@ impl NativePage {
     /// Whether a kept page shows `island`.
     pub(super) fn printed_shows(&self, island: IslandId) -> bool {
         self.printed.iter().any(|paint| {
-            paint.list.nodes.iter().flat_map(|node| &node.items).any(
+            paint.list.all_items().any(
                 |item| matches!(item, bmux_paint::DisplayItem::Island(found) if found.island == island),
             )
         })

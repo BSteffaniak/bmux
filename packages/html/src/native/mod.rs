@@ -898,7 +898,7 @@ impl NativePage {
         focused: Option<Id>,
     ) -> Result<Kept, HtmlError> {
         let mut previous = self.laid.take().filter(|laid| laid.cell == cell);
-        if let Some(current) = previous.take_if(|laid| laid.cols != viewport.cols) {
+        if let Some(mut current) = previous.take_if(|laid| laid.cols != viewport.cols) {
             // Another width: go back to the layout kept at this one if it shows what the
             // document shows now, else lay out afresh; keep this one either way (every
             // fragment moves at a new width, so syncing into it saves nothing).
@@ -913,6 +913,10 @@ impl NativePage {
                 other => (None, other),
             };
             previous = fits;
+            if let Some(back) = previous.as_mut() {
+                // What the latest builds derived from the document goes back with it.
+                back.list.reclaim(&mut current.list);
+            }
             // Dropping a whole layout takes a while: done when the page is next idle.
             if let Some(stale) = stale {
                 if self.trash.len() >= 2 {
@@ -1045,8 +1049,8 @@ impl NativePage {
         let mut list = bmux_paint::build_deferred(&tree);
         // The layout kept at the width before (a new width: `place_tree`) painted the same
         // document: what its list derived from it still holds.
-        if clean && let Some(retained) = self.retained.as_ref() {
-            list.inherit(&retained.list);
+        if clean && let Some(retained) = self.retained.as_mut() {
+            list.inherit(&mut retained.list);
         }
         Ok(Kept {
             tree,
@@ -2054,15 +2058,12 @@ fn focus_targets<'a>(
     tree: &FragmentTree,
 ) -> impl Iterator<Item = NodeId> + 'a {
     list.meta_order(tree).iter().flat_map(move |&index| {
-        list.nodes[index]
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                bmux_paint::DisplayItem::Box(item) if item.focus.is_some() && !item.generated => {
-                    Some(item.node)
-                }
-                _ => None,
-            })
+        list.items_of(index).iter().filter_map(|item| match item {
+            bmux_paint::DisplayItem::Box(item) if item.focus.is_some() && !item.generated => {
+                Some(item.node)
+            }
+            _ => None,
+        })
     })
 }
 
@@ -2896,7 +2897,7 @@ impl Page for NativePage {
                 .ok_or_else(missing);
         }
         if !self.laid.as_ref().is_some_and(|laid| {
-            laid.list.nodes.iter().flat_map(|node| &node.items).any(|item| {
+            laid.list.all_items().any(|item| {
                     matches!(item, bmux_paint::DisplayItem::Island(found) if found.island == island)
                 })
         }) && !self.printed_shows(island)
@@ -4035,6 +4036,127 @@ mod tests {
             .into_iter()
             .find(|&child| page.kind(child) == Some(NodeKind::Text))
             .expect("text")
+    }
+
+    /// A deterministic generator (xorshift) for the randomized reuse tests.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % (bound.max(1) as u64)).unwrap_or(0)
+        }
+    }
+
+    /// The display list (every item built) and cell projection the latest layout reused
+    /// across widths, scrolls and changes are what a fresh build and a fresh painter give:
+    /// items keep what the document derived while it holds, and the painter's cached
+    /// projections (replayed, recorded again in place, packed) paint what a new one does.
+    #[test]
+    fn reused_items_and_projections_match_fresh_ones() {
+        let mut body = String::from(
+            "<style>.on { font-weight: bold } .wide { padding-left: 4em } \
+             .hidden { display: none } .dark p { color: blue }</style><div id=pane style='height:6em;overflow:auto'>",
+        );
+        for index in 0..24 {
+            let _ = write!(
+                body,
+                "<p id=q{index}>Pane {index} <a href='#p{index}'>to {index}</a></p>"
+            );
+        }
+        body.push_str(
+            "</div><table><tr><td>a</td><td style='border:1px solid'>b</td></tr></table>",
+        );
+        for index in 0..60 {
+            let _ = write!(
+                body,
+                "<h2 id=h{index}>Heading {index}</h2><p id=p{index}>Paragraph {index} with \
+                 <a href='#h{index}'>a link</a> and <b id=b{index}>bold</b> text that wraps \
+                 across the line.</p>"
+            );
+        }
+        let source = format!("<!DOCTYPE html><html id=root><body>{body}</body></html>");
+        for seed in [
+            0x9e37_79b9_7f4a_7c15_u64,
+            0x2545_f491_4f6c_dd1d,
+            0x1234_5678_9abc_def1,
+        ] {
+            let mut page = page(&source);
+            let mut rng = Rng(seed);
+            let mut cols = 80;
+            let mut log = Vec::new();
+            for step in 0..60 {
+                match rng.below(9) {
+                    0..=2 => {
+                        cols = [44, 60, 80, 100][rng.below(4)];
+                        log.push(format!("width {cols}"));
+                    }
+                    3 | 4 => {
+                        let (id, y) = (["root", "pane"][rng.below(2)], rng.below(40) * 16);
+                        let node = element(&page, id);
+                        page.set_scroll_offset(node, 0.0, f64::from(u32::try_from(y).unwrap_or(0)));
+                        log.push(format!("scroll {id} to {y}"));
+                    }
+                    5 => {
+                        let id = format!("p{}", rng.below(60));
+                        let class = ["", "on", "wide", "hidden"][rng.below(4)];
+                        let node = element(&page, &id);
+                        page.set_attribute(node, "class", class).expect("class");
+                        log.push(format!("class {class} on {id}"));
+                    }
+                    6 => {
+                        let id = format!("b{}", rng.below(60));
+                        let node = element(&page, &id);
+                        let text = text_child(&page, node);
+                        page.set_text_content(text, "much longer bold text")
+                            .expect("text");
+                        log.push(format!("text of {id}"));
+                    }
+                    7 => {
+                        // Every paragraph repaints: most cached items and projections go.
+                        let class = ["", "dark"][rng.below(2)];
+                        let node = element(&page, "root");
+                        page.set_attribute(node, "class", class).expect("class");
+                        log.push(format!("class {class} on the root"));
+                    }
+                    _ => {
+                        let id = format!("h{}", rng.below(60));
+                        let node = element(&page, &id);
+                        page.set_attribute(node, "href", "#x").expect("attribute");
+                        log.push(format!("attribute on {id}"));
+                    }
+                }
+                let _ = page.relayout(Viewport::new(cols, 20)).expect("layout");
+                let laid = page.laid.take().expect("laid out");
+                let source = page.paint_source();
+                let mut list = laid.list.clone();
+                bmux_paint::realize_all(&mut list, &laid.tree, &source);
+                let fresh = bmux_paint::build(&laid.tree, &source);
+                let cell = laid.cell;
+                let what = || format!("seed {seed:#x} step {step}:\n{}", log.join("\n"));
+                assert_eq!(
+                    bmux_paint::cells::project(&list, &laid.tree, cell).snapshot,
+                    bmux_paint::cells::project(&fresh, &laid.tree, cell).snapshot,
+                    "items: {}",
+                    what()
+                );
+                let expected = bmux_paint::cells::CellPainter::new()
+                    .paint(&laid.list, &laid.tree, cell)
+                    .snapshot;
+                let mut painter = laid.painter.clone();
+                for paint in 0..2 {
+                    assert_eq!(
+                        painter.paint(&laid.list, &laid.tree, cell).snapshot,
+                        expected,
+                        "paint {paint}: {}",
+                        what()
+                    );
+                }
+                page.laid = Some(laid);
+            }
+        }
     }
 
     #[test]

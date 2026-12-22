@@ -415,9 +415,11 @@ pub fn all_node_rects(
 #[derive(Debug, Clone)]
 struct Entry {
     anchors: Anchors,
-    /// The ops, metadata ops first (`meta` of them), each phase in recording order.
-    ops: Vec<Op>,
-    meta: usize,
+    /// The ops (`len` of them from `start` in [`Arena::ops`]), metadata ops first (`meta`
+    /// of them), each phase in recording order.
+    start: u32,
+    len: u32,
+    meta: u32,
     /// The paint that last used them.
     used: u32,
     /// The paint that recorded them.
@@ -505,21 +507,32 @@ fn whole_cells(by: Point, cell: CellSize) -> Option<(i32, i32)> {
     Some((whole(by.x, cell.width)?, whole(by.y, cell.height)?))
 }
 
+/// Record `item`'s ops at the end of `ops`: where they start, how many there are and how
+/// many of them (first) are metadata.
+fn record_ops(projector: &Projector<'_>, item: &DisplayItem, ops: &mut Vec<Op>) -> (u32, u32, u32) {
+    let start = ops.len();
+    projector.record(item, ops);
+    let meta = partition_phases(&mut ops[start..]);
+    let index = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    (index(start), index(ops.len() - start), index(meta))
+}
+
 impl Entry {
-    /// Record an item's projection at `anchors` in paint `generation` and apply its
-    /// `phase` (paint moves its runs into the snapshot, leaving the entry hollow).
+    /// Record an item's projection at `anchors` in paint `generation` (its ops at the end
+    /// of `arena`'s) and apply its `phase` (paint moves its runs into the snapshot, leaving
+    /// the entry hollow).
     fn record(
         projector: &mut Projector<'_>,
+        arena: &mut Arena,
         item: &DisplayItem,
         (anchors, local): (Anchors, Option<Recorded>),
         (generation, phase, movable): (u32, Phase, bool),
     ) -> Self {
-        let mut ops = Vec::with_capacity(4);
-        projector.record(item, &mut ops);
-        let meta = partition_phases(&mut ops);
+        let (start, len, meta) = record_ops(projector, item, &mut arena.ops);
         let mut entry = Self {
             anchors,
-            ops,
+            start,
+            len,
             meta,
             used: generation,
             recorded: generation,
@@ -528,10 +541,10 @@ impl Entry {
             local,
         };
         if phase == Phase::Paint && movable {
-            projector.apply_moving(&mut entry.ops[meta..], item.clip(), (0, 0));
+            projector.apply_moving(arena.paint_ops_mut(&entry), item.clip(), (0, 0));
             entry.hollow = true;
         } else {
-            projector.apply_phase(entry.phase_ops(phase), item.clip(), (0, 0), phase);
+            projector.apply_phase(arena.phase_ops(&entry, phase), item.clip(), (0, 0), phase);
         }
         entry
     }
@@ -542,6 +555,7 @@ impl Entry {
     fn replay(
         &mut self,
         projector: &mut Projector<'_>,
+        arena: &mut Arena,
         item: &DisplayItem,
         anchors: Anchors,
         (generation, phase): (u32, Phase),
@@ -552,30 +566,119 @@ impl Entry {
         }
         if self.hollow && phase == Phase::Paint {
             // Used again: record it whole, and keep it whole from now on.
-            let mut ops = Vec::with_capacity(self.ops.len());
-            projector.record(item, &mut ops);
-            self.meta = partition_phases(&mut ops);
-            self.ops = ops;
+            let (start, len, meta) = record_ops(projector, item, &mut arena.ops);
+            let old = (self.start, self.len);
+            (self.start, self.len, self.meta) = (start, len, meta);
+            arena.settle(self, Some(old));
             self.anchors = anchors;
             self.hollow = false;
             by = (0, 0);
         }
         self.used = generation;
         if phase == Phase::Paint && !self.reused {
-            projector.apply_moving(&mut self.ops[self.meta..], item.clip(), by);
+            projector.apply_moving(arena.paint_ops_mut(self), item.clip(), by);
             self.hollow = true;
         } else {
-            projector.apply_phase(self.phase_ops(phase), item.clip(), by, phase);
+            projector.apply_phase(arena.phase_ops(self, phase), item.clip(), by, phase);
         }
         by
     }
 
-    /// The ops of one phase.
-    fn phase_ops(&self, phase: Phase) -> &[Op] {
+    const fn range(&self) -> Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
+}
+
+/// The painter's cached projections: every fragment's entries (a range of `entries` each)
+/// and every entry's ops (a range of `ops`), so caching a fragment's projection allocates
+/// nothing of its own. Ranges replaced by longer ones are left dead (their ops emptied)
+/// until [`CellPainter::compact`] packs the live ones.
+#[derive(Debug, Clone, Default)]
+struct Arena {
+    entries: Vec<Option<Entry>>,
+    ops: Vec<Op>,
+    /// Entries and ops in no live range.
+    dead_entries: usize,
+    dead_ops: usize,
+}
+
+/// What a dead op slot holds: nothing to drop.
+const DEAD: Op = Op::NodeRect(CellRect {
+    col: 0,
+    row: 0,
+    width: 0,
+    height: 0,
+});
+
+impl Arena {
+    /// The ops of one phase of an entry.
+    fn phase_ops(&self, entry: &Entry, phase: Phase) -> &[Op] {
+        let ops = &self.ops[entry.range()];
         match phase {
-            Phase::Metadata => &self.ops[..self.meta],
-            Phase::Paint => &self.ops[self.meta..],
+            Phase::Metadata => &ops[..entry.meta as usize],
+            Phase::Paint => &ops[entry.meta as usize..],
         }
+    }
+
+    /// An entry's paint ops.
+    fn paint_ops_mut(&mut self, entry: &Entry) -> &mut [Op] {
+        let range = entry.range();
+        &mut self.ops[range.start + entry.meta as usize..range.end]
+    }
+
+    /// Ops recorded last (at the end) for `entry`, which replace the ops at `old` (start,
+    /// length), if any: moved into `old`'s place when they fit, else left at the end with
+    /// `old` dead.
+    fn settle(&mut self, entry: &mut Entry, old: Option<(u32, u32)>) {
+        let Some((start, len)) = old else {
+            return;
+        };
+        let (at, old_len) = (start as usize, len as usize);
+        if entry.len <= len {
+            let fresh = entry.range();
+            for (offset, index) in fresh.clone().enumerate() {
+                self.ops.swap(at + offset, index);
+            }
+            self.ops.truncate(fresh.start);
+            for op in &mut self.ops[at + entry.len as usize..at + old_len] {
+                *op = DEAD;
+            }
+            self.dead_ops += old_len - entry.len as usize;
+            entry.start = start;
+        } else {
+            self.release(start, len);
+        }
+    }
+
+    /// Empty a fragment's entries and give it room for `len` of them; returns how many
+    /// entries it dropped.
+    fn refit(&mut self, cache: &mut NodeCache, len: usize) -> usize {
+        let mut dropped = 0;
+        for at in cache.range() {
+            if let Some(entry) = self.entries[at].take() {
+                self.release(entry.start, entry.len);
+                dropped += 1;
+            }
+        }
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        if len <= cache.len {
+            self.dead_entries += (cache.len - len) as usize;
+        } else {
+            self.dead_entries += cache.len as usize;
+            cache.start = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+            self.entries.resize(self.entries.len() + len as usize, None);
+        }
+        cache.len = len;
+        dropped
+    }
+
+    /// Mark the ops at (start, length) dead.
+    fn release(&mut self, start: u32, len: u32) {
+        let range = start as usize..(start + len) as usize;
+        for op in &mut self.ops[range] {
+            *op = DEAD;
+        }
+        self.dead_ops += len as usize;
     }
 }
 
@@ -588,11 +691,19 @@ fn partition_phases(ops: &mut [Op]) -> usize {
         .count()
 }
 
-/// The cached items of one fragment, for one generation of its display items.
-#[derive(Debug, Clone, Default)]
+/// The cached items of one fragment, for one generation of its display items: `len`
+/// entries from `start` in [`Arena::entries`].
+#[derive(Debug, Clone, Copy, Default)]
 struct NodeCache {
     generation: u32,
-    items: Vec<Option<Entry>>,
+    start: u32,
+    len: u32,
+}
+
+impl NodeCache {
+    const fn range(self) -> Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
 }
 
 /// A cell projection that keeps what it projected.
@@ -609,6 +720,7 @@ struct NodeCache {
 #[derive(Debug, Clone, Default)]
 pub struct CellPainter {
     nodes: Vec<NodeCache>,
+    arena: Arena,
     cell: Option<CellSize>,
     generation: u32,
     live: usize,
@@ -743,6 +855,22 @@ struct Captured<'a> {
     min: (i32, i32),
 }
 
+impl Captured<'_> {
+    /// Note an item's anchors, when it shifts with its fragment's subtree (else it keeps
+    /// the subtree's ops from shifting).
+    fn note(&mut self, anchors: Option<Anchors>) {
+        match anchors {
+            Some(anchors) => {
+                let cols = &anchors.cols[..usize::from(anchors.ncols)];
+                let rows = &anchors.rows[..usize::from(anchors.nrows)];
+                let low = |values: &[i32]| values.iter().copied().min().unwrap_or(i32::MAX);
+                self.min = (self.min.0.min(low(cols)), self.min.1.min(low(rows)));
+            }
+            None => self.uniform = false,
+        }
+    }
+}
+
 /// Marked nodes: by slot, with a set for nodes without one.
 #[derive(Debug, Clone, Default)]
 struct Marks {
@@ -780,6 +908,7 @@ impl CellPainter {
     /// Forget everything projected.
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.arena = Arena::default();
         self.live = 0;
     }
 
@@ -825,9 +954,8 @@ impl CellPainter {
         marked: &[usize],
     ) -> Projected {
         if self.cell != Some(cell) {
-            self.nodes.clear();
+            self.clear();
             self.cell = Some(cell);
-            self.live = 0;
         }
         if self.nodes.len() < list.nodes.len() {
             self.nodes.resize_with(list.nodes.len(), NodeCache::default);
@@ -890,6 +1018,7 @@ impl CellPainter {
         if self.live > KEEP.max(4 * visited) {
             self.evict(generation);
         }
+        self.compact();
         Projected {
             snapshot: projector.snapshot,
             marks,
@@ -1021,24 +1150,23 @@ impl CellPainter {
             return 0;
         };
         let cache = &mut self.nodes[index];
+        let arena = &mut self.arena;
         // Items that replace ones painted before (a relayout rebuilt them), and every item
         // of a painter's first paint (a new layout's), move their runs into the snapshot on
         // their first paint.
-        let movable =
-            (cache.generation != node.generation && !cache.items.is_empty()) || self.first;
-        if cache.generation != node.generation || cache.items.len() != node.items.len() {
-            self.live -= cache.items.iter().filter(|e| e.is_some()).count();
+        let movable = (cache.generation != node.generation && cache.len != 0) || self.first;
+        if cache.generation != node.generation || cache.len as usize != node.at.len() {
+            self.live -= arena.refit(cache, node.at.len());
             cache.generation = node.generation;
-            cache.items.clear();
-            cache.items.resize(node.items.len(), None);
         }
+        let first = cache.start as usize;
         let mut visited = 0;
-        for (at, item) in node.items.iter().enumerate() {
+        for (at, item) in list.items_of(index).iter().enumerate() {
             if phase == Phase::Metadata && !crate::build::adds_metadata(item) {
                 continue;
             }
             visited += 1;
-            let slot = &mut cache.items[at];
+            let mut slot = arena.entries[first + at].take();
             let placement = projector.placement(item.layer());
             let known = slot
                 .as_ref()
@@ -1069,67 +1197,100 @@ impl CellPainter {
             if let Some(captured) = captured.as_deref_mut() {
                 // An item shifts with its fragment's subtree when its positions all come
                 // from its layer, the fragment's.
-                match anchors.filter(|_| local.is_some() && Some(item.layer()) == fragment_layer) {
-                    Some(anchors) => {
-                        let cols = &anchors.cols[..usize::from(anchors.ncols)];
-                        let rows = &anchors.rows[..usize::from(anchors.nrows)];
-                        let low = |values: &[i32]| values.iter().copied().min().unwrap_or(i32::MAX);
-                        captured.min =
-                            (captured.min.0.min(low(cols)), captured.min.1.min(low(rows)));
-                    }
-                    None => captured.uniform = false,
-                }
+                captured.note(
+                    anchors.filter(|_| local.is_some() && Some(item.layer()) == fragment_layer),
+                );
             }
             match (slot.as_mut(), anchors) {
                 (Some(entry), Some(anchors)) if entry.anchors.delta(&anchors).is_some() => {
                     entry.local = local;
-                    let by = entry.replay(projector, item, anchors, (generation, phase));
+                    let by = entry.replay(projector, arena, item, anchors, (generation, phase));
                     if let Some(captured) = captured.as_deref_mut() {
-                        capture(captured, entry.phase_ops(phase), item.clip(), by);
+                        capture(captured, arena.phase_ops(entry, phase), item.clip(), by);
                     }
                 }
                 (_, anchors) => {
-                    let entry = Entry::record(
+                    let mut entry = Entry::record(
                         projector,
+                        arena,
                         item,
                         (anchors.unwrap_or_default(), local),
                         (generation, phase, movable),
                     );
                     if let Some(captured) = captured.as_deref_mut() {
-                        capture(captured, entry.phase_ops(phase), item.clip(), (0, 0));
+                        capture(
+                            captured,
+                            arena.phase_ops(&entry, phase),
+                            item.clip(),
+                            (0, 0),
+                        );
                     }
-                    match anchors {
-                        Some(_) => {
-                            if slot.is_none() {
-                                self.live += 1;
-                            }
-                            *slot = Some(entry);
+                    let old = slot.take().map(|old| (old.start, old.len));
+                    if anchors.is_some() {
+                        if old.is_none() {
+                            self.live += 1;
                         }
-                        None => {
-                            if slot.take().is_some() {
-                                self.live -= 1;
-                            }
+                        arena.settle(&mut entry, old);
+                        slot = Some(entry);
+                    } else {
+                        // Not kept: its ops were the last recorded.
+                        arena.ops.truncate(entry.start as usize);
+                        if let Some((start, len)) = old {
+                            arena.release(start, len);
+                            self.live -= 1;
                         }
                     }
                 }
             }
+            arena.entries[first + at] = slot;
         }
         visited
     }
 
     /// Drop the projections the latest paints did not use.
     fn evict(&mut self, generation: u32) {
-        for node in &mut self.nodes {
-            for slot in &mut node.items {
-                if slot
-                    .as_ref()
-                    .is_some_and(|entry| generation.wrapping_sub(entry.used) > 4)
-                {
-                    *slot = None;
-                    self.live -= 1;
-                }
+        let arena = &mut self.arena;
+        for at in 0..arena.entries.len() {
+            if let Some(entry) =
+                arena.entries[at].take_if(|entry| generation.wrapping_sub(entry.used) > 4)
+            {
+                arena.release(entry.start, entry.len);
+                self.live -= 1;
             }
         }
+    }
+
+    /// Pack the live entries and ops when dead ranges hold most of the arena.
+    fn compact(&mut self) {
+        let arena = &mut self.arena;
+        let wasteful = |dead: usize, len: usize| 2 * dead > len;
+        if !wasteful(arena.dead_ops, arena.ops.len())
+            && !wasteful(arena.dead_entries, arena.entries.len())
+        {
+            return;
+        }
+        let mut entries = Vec::with_capacity(arena.entries.len() - arena.dead_entries);
+        let mut ops = Vec::with_capacity(arena.ops.len() - arena.dead_ops);
+        let index = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        for node in &mut self.nodes {
+            let range = node.range();
+            node.start = index(entries.len());
+            for at in range {
+                let mut slot = arena.entries[at].take();
+                if let Some(entry) = slot.as_mut() {
+                    let from = entry.range();
+                    entry.start = index(ops.len());
+                    ops.extend(from.map(|op| std::mem::replace(&mut arena.ops[op], DEAD)));
+                }
+                entries.push(slot);
+            }
+        }
+        *arena = Arena {
+            entries,
+            ops,
+            dead_entries: 0,
+            dead_ops: 0,
+        };
     }
 }
 
@@ -1497,9 +1658,7 @@ impl<'a> Projector<'a> {
     /// A fragment's items.
     fn items(&self, index: usize) -> &'a [DisplayItem] {
         let list: &'a DisplayList = self.list;
-        list.nodes
-            .get(index)
-            .map_or(&[][..], |node| node.items.as_slice())
+        list.items_of(index)
     }
 
     /// Whether a painted item spanning `rows` is left out under `clip`.
@@ -2136,14 +2295,17 @@ impl<'a> Projector<'a> {
         let capacity = slice.len();
         let mut col = start_col;
         let mut pending: Option<Pending> = None;
-        // Most text makes one run.
-        let mut runs: Vec<Pending> = Vec::new();
+        let link = if item.marker { None } else { item.link };
+        let ellipsis = item.ellipsis.then(|| (item.context, to_cells(padding)));
+        // Each run's ops as it ends (most text makes one run).
+        let emit =
+            |run: Pending, ops: &mut Vec<Op>| self.text_run(item, run, row, (link, ellipsis), ops);
         while let Some((byte, grapheme)) = next() {
             let source = item.range.start + byte..item.range.start + byte + grapheme.len();
             if grapheme == "\t" {
                 let tab = 8 - (col - i64::from(context_left)).rem_euclid(8);
                 if let Some(run) = pending.take() {
-                    runs.push(run);
+                    emit(run, ops);
                 }
                 col += tab;
                 continue;
@@ -2164,7 +2326,7 @@ impl<'a> Projector<'a> {
             };
             if skip {
                 if let Some(run) = pending.take() {
-                    runs.push(run);
+                    emit(run, ops);
                 }
                 if !(grapheme == "\u{AD}" || grapheme == "\n") {
                     col += i64::from(width);
@@ -2177,64 +2339,72 @@ impl<'a> Projector<'a> {
             col += i64::from(width);
         }
         if let Some(run) = pending.take() {
-            runs.push(run);
+            emit(run, ops);
         }
-        let link = if item.marker { None } else { item.link };
-        let ellipsis = item.ellipsis.then(|| (item.context, to_cells(padding)));
-        for run in runs {
-            let text_run = TextRun {
-                node: item.node,
-                context: item.context,
-                origin: CellPoint::new(run.col, row),
-                text: run.text,
-                clusters: run.clusters,
-                source: if item.marker {
-                    0..0
-                } else {
-                    run.source_start..run.source_end
-                },
-                style: item.style,
-                background: item.background,
-                link: None,
-                kind: if item.marker {
-                    TextRunKind::Marker
-                } else {
-                    TextRunKind::Content
-                },
-                clip: None,
-            };
-            if item.marker {
-                ops.push(Op::Run {
-                    run: text_run,
-                    link: item.link,
-                    ellipsis: None,
-                });
-                continue;
-            }
-            let rect = text_run.rect();
-            if let Some(link) = link {
-                ops.push(Op::LinkRect {
-                    link,
-                    slot: self.link_slot(link),
-                    rect,
-                    focus: true,
-                });
-            }
-            for (node, name) in &item.anchors {
-                ops.push(Op::Anchor {
-                    node: *node,
-                    slot: self.slot(*node),
-                    name: name.clone(),
-                    rect,
-                });
-            }
-            ops.push(Op::NodeRect(rect));
+    }
+
+    /// The ops of one run of a text item on `row`, with the item's link (none for markers)
+    /// and ellipsizing block.
+    fn text_run(
+        &self,
+        item: &TextItem,
+        run: Pending,
+        row: u32,
+        (link, ellipsis): (Option<u32>, Option<(NodeId, CellRect)>),
+        ops: &mut Vec<Op>,
+    ) {
+        let text_run = TextRun {
+            node: item.node,
+            context: item.context,
+            origin: CellPoint::new(run.col, row),
+            text: run.text,
+            clusters: run.clusters,
+            source: if item.marker {
+                0..0
+            } else {
+                run.source_start..run.source_end
+            },
+            style: item.style,
+            background: item.background,
+            link: None,
+            kind: if item.marker {
+                TextRunKind::Marker
+            } else {
+                TextRunKind::Content
+            },
+            clip: None,
+        };
+        if item.marker {
             ops.push(Op::Run {
                 run: text_run,
+                link: item.link,
+                ellipsis: None,
+            });
+            return;
+        }
+        let rect = text_run.rect();
+        if let Some(link) = link {
+            ops.push(Op::LinkRect {
                 link,
-                ellipsis,
+                slot: self.link_slot(link),
+                rect,
+                focus: true,
             });
         }
+        for (node, name) in &item.anchors {
+            ops.push(Op::Anchor {
+                node: *node,
+                slot: self.slot(*node),
+                name: name.clone(),
+                rect,
+            });
+        }
+        ops.push(Op::NodeRect(rect));
+        ops.push(Op::Run {
+            run: text_run,
+            link,
+            ellipsis,
+        });
     }
 
     /// A form control's (or placeholder's) generated text, cut to its content box.

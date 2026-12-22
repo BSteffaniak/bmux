@@ -198,9 +198,11 @@ fn update_with(
     // is rebuilt, gains it or goes.
     let mut meta_moved = false;
     for &index in &changes.freed {
+        if index < list.nodes.len() {
+            list.clear_items(index);
+        }
         if let Some(node) = list.nodes.get_mut(index) {
             meta_moved |= node.meta_below;
-            node.items.clear();
             node.stale = false;
             node.meta = false;
             node.meta_below = false;
@@ -240,6 +242,8 @@ fn update_with(
         elements: std::mem::take(&mut memo.elements),
     };
     let mut metas = std::mem::take(&mut memo.meta);
+    builder.list.reserve_items(rebuild.len());
+    let mut items = Vec::new();
     for &index in &rebuild {
         builder.out.clear();
         // A provisionally placed box paints nothing until a layout places it.
@@ -247,7 +251,7 @@ fn update_with(
         if placed.is_some() {
             builder.fragment(index);
         }
-        let items = std::mem::take(&mut builder.out);
+        std::mem::swap(&mut items, &mut builder.out);
         let meta = items.iter().any(adds_metadata);
         let key = placed.and_then(item_key);
         if let Some(key) = key {
@@ -256,10 +260,10 @@ fn update_with(
         for item in &items {
             builder.slots_of(item);
         }
+        builder.list.set_items(index, &mut items);
         let node = &mut builder.list.nodes[index];
         meta_moved |= node.meta != meta;
         node.stale = false;
-        node.items = items;
         node.meta = meta;
         node.hint = crate::list::MetaHint(key.map(|key| (key, memo.generation, meta)));
         node.generation = node.generation.wrapping_add(1);
@@ -273,6 +277,7 @@ fn update_with(
     if meta_moved {
         list.meta_order.reset();
     }
+    list.compact();
 }
 
 /// The deferred part of [`update_with`]: the fragments it would rebuild become stale.
@@ -289,9 +294,9 @@ fn defer(
     }
     // Deferred: the items wait for `realize`; until then the fragments may hold metadata.
     for &index in rebuild {
+        list.clear_items(index);
         let node = &mut list.nodes[index];
         meta_moved |= !node.meta;
-        node.items.clear();
         node.stale = true;
         node.meta = true;
         node.generation = node.generation.wrapping_add(1);
@@ -306,12 +311,14 @@ fn defer(
             node.subtree = node.subtree.wrapping_add(1);
         }
         list.meta_order.reset();
+        list.compact();
         return;
     }
     meta_moved |= refresh_meta_below(list, tree, rebuild, &changes.freed);
     if meta_moved {
         list.meta_order.reset();
     }
+    list.compact();
 }
 
 /// The fragments with metadata items in tree order, found through the fragments with
@@ -483,9 +490,14 @@ pub struct Memo {
     elements: BTreeMap<NodeKey, Arc<ElementShared>>,
     /// Whether the items of a key's fragments add metadata (focus targets, anchors, links).
     meta: BTreeMap<NodeKey, bool>,
-    /// Bumped by every [`Self::clear`]: what was noted at another generation is stale.
-    generation: u64,
+    /// Set by every [`Self::clear`] to a value no memo had before (memos move between
+    /// lists, [`DisplayList::inherit`]): what was noted at another generation is stale.
+    /// Zero: never cleared (holds nothing).
+    pub(crate) generation: u64,
 }
+
+/// The source of [`Memo::generation`]s: unique across memos.
+static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl PartialEq for Memo {
     /// Memos are caches: lists that hold the same items are equal whatever they keep.
@@ -497,7 +509,7 @@ impl PartialEq for Memo {
 impl Memo {
     fn clear(&mut self) {
         self.epoch = None;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.runs.clear();
         self.links.clear();
         self.elements.clear();

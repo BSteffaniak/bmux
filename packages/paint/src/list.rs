@@ -18,10 +18,17 @@ use bmux_html_models::{
 use bmux_layout::geom::Rect;
 
 /// A document's display list.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct DisplayList {
-    /// Items by fragment index.
+    /// What each fragment (by index) paints: its items ([`Self::items_of`]) and what was
+    /// derived from them.
     pub nodes: Vec<NodeItems>,
+    /// Every fragment's items, each fragment's a range of them ([`NodeItems::at`]), so
+    /// building a fragment's items allocates nothing of its own. Ranges replaced by longer
+    /// ones are left dead until [`Self::compact`] packs the live ones.
+    items: Vec<DisplayItem>,
+    /// Items in no fragment's range.
+    dead: usize,
     /// Link targets text and islands refer to (by index).
     pub links: Vec<Link>,
     /// The document's scrollable size in CSS px.
@@ -41,7 +48,77 @@ pub struct DisplayList {
     pub(crate) memo: crate::build::Memo,
 }
 
+impl PartialEq for DisplayList {
+    /// Lists are equal when every fragment paints the same items, wherever they are kept.
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+            && (0..self.nodes.len()).all(|index| self.items_of(index) == other.items_of(index))
+            && self.links == other.links
+            && self.width.to_bits() == other.width.to_bits()
+            && self.height.to_bits() == other.height.to_bits()
+            && self.slots == other.slots
+            && self.link_index == other.link_index
+    }
+}
+
 impl DisplayList {
+    /// The items fragment `index` paints, in paint order.
+    #[must_use]
+    pub fn items_of(&self, index: usize) -> &[DisplayItem] {
+        self.nodes
+            .get(index)
+            .map_or(&[][..], |node| &self.items[node.at.range()])
+    }
+
+    /// Every fragment's items, by fragment index (not in paint order: [`Self::items`]).
+    pub fn all_items(&self) -> impl Iterator<Item = &DisplayItem> {
+        self.nodes
+            .iter()
+            .flat_map(|node| &self.items[node.at.range()])
+    }
+
+    /// Room for `count` more items (a new tree's).
+    pub(crate) fn reserve_items(&mut self, count: usize) {
+        self.items.reserve(count);
+    }
+
+    /// Make the items of fragment `index` those of `items` (drained): the fragment's old
+    /// range (if any) goes dead, the items go at the end.
+    pub(crate) fn set_items(&mut self, index: usize, items: &mut Vec<DisplayItem>) {
+        self.clear_items(index);
+        let start = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        self.items.append(items);
+        self.nodes[index].at = ItemsAt { start, len };
+    }
+
+    /// Drop the items of fragment `index`.
+    pub(crate) fn clear_items(&mut self, index: usize) {
+        let node = &mut self.nodes[index];
+        self.dead += node.at.len as usize;
+        node.at.len = 0;
+    }
+
+    /// Pack the live items when dead ranges hold most of the list's.
+    pub(crate) fn compact(&mut self) {
+        if 2 * self.dead <= self.items.len() {
+            return;
+        }
+        let mut items = Vec::with_capacity(self.items.len() - self.dead);
+        let mut old = std::mem::take(&mut self.items);
+        for node in &mut self.nodes {
+            let range = node.at.range();
+            node.at.start = u32::try_from(items.len()).unwrap_or(u32::MAX);
+            items.extend(
+                old[range]
+                    .iter_mut()
+                    .map(|item| std::mem::replace(item, VACANT)),
+            );
+        }
+        self.items = items;
+        self.dead = 0;
+    }
+
     /// The fragments of `tree` (the tree this list was built from) with metadata items
     /// (focus targets, anchors, links), in tree order: projections add the document's
     /// metadata from these in this order.
@@ -55,12 +132,29 @@ impl DisplayList {
     /// Start from what `previous` (a list of the same document, before a new layout of it
     /// at another size) derived from the document: its links and what its builds kept
     /// ([`crate::PaintSource::memo_epoch`]), so building this list reads geometry alone
-    /// where nothing else changed. `previous` stays as it was.
-    pub fn inherit(&mut self, previous: &Self) {
+    /// where nothing else changed. `previous` keeps its items and links; what its builds
+    /// kept moves here (see [`Self::reclaim`]).
+    pub fn inherit(&mut self, previous: &mut Self) {
         if self.links.is_empty() {
             self.links.clone_from(&previous.links);
             self.link_index.clone_from(&previous.link_index);
-            self.memo.clone_from(&previous.memo);
+            self.memo = std::mem::take(&mut previous.memo);
+        }
+    }
+
+    /// Take back what the builds of `latest` (a list that inherited from this one, or from
+    /// one this list reclaimed from, and so painted the same document) kept since, when its
+    /// links extend this list's: going back to this list's layout keeps what `latest`
+    /// derived. Otherwise this list keeps its own.
+    pub fn reclaim(&mut self, latest: &mut Self) {
+        let extends = latest.links.len() >= self.links.len()
+            && latest.links[..self.links.len()] == self.links[..];
+        if extends && latest.memo.generation != 0 {
+            if latest.links.len() > self.links.len() {
+                self.links.clone_from(&latest.links);
+                self.link_index.clone_from(&latest.link_index);
+            }
+            std::mem::swap(&mut self.memo, &mut latest.memo);
         }
     }
 }
@@ -96,13 +190,60 @@ impl PartialEq for MetaOrder {
     }
 }
 
+/// A dead item slot: nothing to drop.
+const VACANT: DisplayItem = DisplayItem::Outline(OutlineItem {
+    fragment: 0,
+    node: NodeId(0),
+    rect: Rect::ZERO,
+    width: 0.0,
+    offset: 0.0,
+    line: LineStyle::Solid,
+    color: None,
+    focus_ring: false,
+    clip: None,
+    layer: 0,
+    opacity: 0.0,
+});
+
+/// Where a fragment's items are kept in its list ([`DisplayList::items_of`] reads them).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ItemsAt {
+    start: u32,
+    len: u32,
+}
+
+impl ItemsAt {
+    const fn range(self) -> Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
+
+    /// How many items the fragment has.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether the fragment has no items.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+impl PartialEq for ItemsAt {
+    /// Where items are kept says nothing about them: lists compare the items themselves.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// One fragment's items.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 // Independent per-fragment states, read on every paint.
 pub struct NodeItems {
-    /// The items, in paint order.
-    pub items: Vec<DisplayItem>,
+    /// Where its items, in paint order, are kept ([`DisplayList::items_of`]).
+    pub at: ItemsAt,
     /// Bumped whenever the items are rebuilt.
     pub generation: u32,
     /// Whether an item adds snapshot metadata wherever it is (focus targets, anchors,
@@ -143,13 +284,9 @@ impl DisplayList {
         &'a self,
         tree: &bmux_layout::tree::FragmentTree,
     ) -> impl Iterator<Item = (usize, &'a DisplayItem)> {
-        tree.paint_order().into_iter().flat_map(move |index| {
-            self.nodes
-                .get(index)
-                .map_or(&[][..], |node| node.items.as_slice())
-                .iter()
-                .map(move |item| (index, item))
-        })
+        tree.paint_order()
+            .into_iter()
+            .flat_map(move |index| self.items_of(index).iter().map(move |item| (index, item)))
     }
 
     /// The link at `index` (into [`Self::links`]).
