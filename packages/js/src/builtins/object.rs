@@ -730,35 +730,35 @@ pub fn to_string(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let builtin = match this {
-        Value::Undefined => return Ok(Value::string_in("[object Undefined]", &mut rt.heap)),
-        Value::Null => return Ok(Value::string_in("[object Null]", &mut rt.heap)),
+        Value::Undefined => "[object Undefined]",
+        Value::Null => "[object Null]",
         _ => {
             let o = rt.to_object(this)?;
             let tag_base = match &rt.heap.obj(o).kind {
-                ObjectKind::Array { .. } => "Array",
-                ObjectKind::Arguments { .. } => "Arguments",
+                ObjectKind::Array { .. } => "[object Array]",
+                ObjectKind::Arguments { .. } => "[object Arguments]",
                 ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => {
-                    "Function"
+                    "[object Function]"
                 }
-                ObjectKind::Error(_) => "Error",
-                ObjectKind::Boolean(_) => "Boolean",
-                ObjectKind::Number(_) => "Number",
-                ObjectKind::String(_) => "String",
-                ObjectKind::Date(_) => "Date",
-                ObjectKind::RegExp(_) => "RegExp",
+                ObjectKind::Error(_) => "[object Error]",
+                ObjectKind::Boolean(_) => "[object Boolean]",
+                ObjectKind::Number(_) => "[object Number]",
+                ObjectKind::String(_) => "[object String]",
+                ObjectKind::Date(_) => "[object Date]",
+                ObjectKind::RegExp(_) => "[object RegExp]",
                 ObjectKind::Proxy(p) => {
                     let p = *p;
                     if let Some(t) = p.target
                         && is_array_value(rt, &Value::Object(t))?
                     {
-                        "Array"
+                        "[object Array]"
                     } else if p.callable {
-                        "Function"
+                        "[object Function]"
                     } else {
-                        "Object"
+                        "[object Object]"
                     }
                 }
-                _ => "Object",
+                _ => "[object Object]",
             };
             let tag = rt.get(o, symbols::TO_STRING_TAG.into())?;
             if let Value::String(s) = tag {
@@ -770,10 +770,9 @@ pub fn to_string(
             tag_base
         }
     };
-    Ok(Value::string_in(
-        format!("[object {builtin}]"),
-        &mut rt.heap,
-    ))
+    // The few results are atoms' shared strings rather than a new string per call.
+    let a = rt.atoms.intern_str(builtin);
+    Ok(Value::String(rt.atom_string(a)))
 }
 
 /// `IsArray` (sees through proxies).

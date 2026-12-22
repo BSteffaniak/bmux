@@ -975,6 +975,26 @@ impl Runtime {
     ///
     /// * A proxy trap throws.
     pub fn has_own_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<bool> {
+        // Ordinary storage answers without a descriptor (a lazy slot is present as it is).
+        let o = self.heap.obj(g);
+        let ordinary = !matches!(
+            (&o.kind, key),
+            (
+                ObjectKind::Proxy(_)
+                    | ObjectKind::String(_)
+                    | ObjectKind::Arguments { env: Some(_), .. }
+                    | ObjectKind::Namespace(_)
+                    | ObjectKind::TypedArray(_),
+                _,
+            ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
+        );
+        if ordinary {
+            match o.get_own(&self.shapes, key) {
+                None => return Ok(false),
+                Some(p) if !matches!(&p.slot, Slot::Data(v) if v.is_empty()) => return Ok(true),
+                Some(_) => {}
+            }
+        }
         Ok(self.get_own_property(g, key)?.is_some())
     }
 
