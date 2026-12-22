@@ -89,6 +89,9 @@ pub const CALL: crate::object::NativeFnPtr = call;
 /// place.
 pub const APPLY: crate::object::NativeFnPtr = apply;
 
+/// `Function.prototype[@@hasInstance]`, which `instanceof` runs inline when it finds it.
+pub const HAS_INSTANCE: crate::object::NativeFnPtr = has_instance;
+
 fn call(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     if !rt.is_callable(this) {
         return rt.type_error("Function.prototype.call called on non-function");

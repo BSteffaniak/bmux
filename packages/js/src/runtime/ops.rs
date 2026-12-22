@@ -2149,6 +2149,14 @@ impl Runtime {
             return self.type_error("right-hand side of 'instanceof' is not an object");
         }
         if let Some(h) = self.get_method(c, symbols::HAS_INSTANCE.into())? {
+            // The default `Function.prototype[@@hasInstance]` is `OrdinaryHasInstance`.
+            if let Value::Object(hg) = &h
+                && let ObjectKind::Native(n) = &self.heap.obj(*hg).kind
+                && matches!(n.imp, crate::object::NativeImpl::Builtin(f)
+                    if std::ptr::fn_addr_eq(f, crate::builtins::function::HAS_INSTANCE))
+            {
+                return self.ordinary_has_instance(c, o);
+            }
             let r = self.call(&h, c, std::slice::from_ref(o))?;
             return Ok(r.truthy(&self.heap));
         }

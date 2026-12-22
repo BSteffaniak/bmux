@@ -1536,6 +1536,19 @@ impl Runtime {
                             r!(dst) = v;
                             break 'body;
                         }
+                        // A cached getter that is bytecode runs in this loop.
+                        if let Some(f) = self.cached_bytecode_getter(g, e, Atom(name)) {
+                            self.push_closure_frame(
+                                f,
+                                Value::Object(g),
+                                &[],
+                                Value::Undefined,
+                                Ret::Reg(dst),
+                                false,
+                            )?;
+                            reload!();
+                            break 'body;
+                        }
                     }
                     let o = r!(obj).get();
                     let v = self.get_prop_ic(&o, Atom(name), ic, &code)?;
@@ -1925,6 +1938,25 @@ impl Runtime {
                         .iter()
                         .map(Val::get)
                         .collect();
+                    // A bytecode parent constructor runs in this loop: its frame returns the
+                    // object into `dst`, as `super_call_op` would.
+                    if let Value::Object(f) = active
+                        && let Some(p) = self.get_prototype_of(f)?
+                        && let ObjectKind::Function(c) = &self.heap.obj(p).kind
+                        && c.code.is_constructor()
+                    {
+                        let slots = c.code.slack.slots.get();
+                        let this = if c.code.is_derived {
+                            Value::Empty
+                        } else {
+                            let op = self.intrinsics.object_prototype;
+                            let proto = self.proto_from_ctor(Some(&nt), op)?;
+                            Value::Object(self.new_instance(proto, slots))
+                        };
+                        self.push_closure_frame(p, this, &argv, nt, Ret::Reg(dst), true)?;
+                        reload!();
+                        break 'body;
+                    }
                     let v = self.super_call_op(&active, &nt, &argv)?;
                     r!(dst) = Val::from(v);
                 }
@@ -2412,6 +2444,34 @@ impl Runtime {
             _ => {}
         }
         None
+    }
+
+    /// The getter that inline cache entry `e` names for receiver `g`, when it still applies
+    /// and the getter is a plain bytecode function (so its frame can run in the loop).
+    fn cached_bytecode_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
+        let recv = self.heap.obj(g);
+        if e.kind != IcKind::Getter || recv.shape().map(|s| s + 1) != Some(e.shape) {
+            return None;
+        }
+        let holder = if e.holder == 0 {
+            recv
+        } else if e.epoch == self.shapes.epoch() && proto_key(recv.proto) == e.proto {
+            self.heap.obj(Gc::new(e.holder - 1))
+        } else {
+            return None;
+        };
+        let Some(Slot::Accessor { get: Some(f), .. }) = holder
+            .slot_at(e.slot)
+            .or_else(|| holder.dict_slot_at(e.slot, name))
+        else {
+            return None;
+        };
+        match &self.heap.obj(f).kind {
+            ObjectKind::Function(c) if !c.code.is_class_constructor && c.realm == self.realm => {
+                Some(f)
+            }
+            _ => None,
+        }
     }
 
     /// The inline cache miss path of a named get: looks the property up and records the
