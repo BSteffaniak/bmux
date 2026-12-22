@@ -481,6 +481,7 @@ impl<'a, 's> Compiler<'a, 's> {
             source: Some(source.clone()),
             name: script_name,
             from_cache: false,
+            checked: std::cell::OnceCell::new(),
         });
         Self::in_script(atoms, arena, src, source, script)
     }

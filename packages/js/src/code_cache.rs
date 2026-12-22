@@ -575,7 +575,14 @@ fn finish(
     w.u32(VERSION);
     w.bool(info.is_some());
     w.text(code.script_name());
+    let top = w.out.len();
     w.function(code);
+    // A top level loaded from checked shared bytes is written from what was checked.
+    if code.lazy.is_none()
+        && let Some(checked) = code.script.checked.get()
+    {
+        w.checked.push((top, Arc::clone(checked)));
+    }
     if let Some(info) = info {
         w.module_info(info);
     }
@@ -1263,11 +1270,13 @@ fn load(
                 source: Some(Arc::clone(source)),
                 name: name.clone(),
                 from_cache: true,
+                checked: std::cell::OnceCell::new(),
             }),
             bare: Rc::new(crate::bytecode::Script {
                 source: None,
                 name,
                 from_cache: true,
+                checked: std::cell::OnceCell::new(),
             }),
             bodies: share.then(|| bodies_of(blob)),
         }),
@@ -1280,6 +1289,9 @@ fn load(
         return None;
     }
     let checked = l.checked.take()?;
+    if Rc::ptr_eq(&code.script, &l.origin.script) {
+        let _ = code.script.checked.set(Arc::clone(&checked));
+    }
     let info = if module { Some(l.module_info()?) } else { None };
     // The environments the code reaches outside itself: none around a script, the module
     // environment (sized by the record) around a module.
@@ -1521,11 +1533,67 @@ mod tests {
         let b = deserialize_shared(&second, &mut fresh, &source).unwrap();
         let (fb, again) = first_cached(&b).unwrap().decode().unwrap();
         assert!(Arc::ptr_eq(&checked, &again));
+        // So is the top level.
+        assert!(Arc::ptr_eq(
+            a.script.checked.get().unwrap(),
+            b.script.checked.get().unwrap()
+        ));
         assert!(crate::bytecode::verify::verify(&fb).is_ok());
         // Bytes a cache copied are checked again (their buffer is not the one written).
         let copy: Arc<[u8]> = second.to_vec().into();
         let c = deserialize_shared(&copy, &mut fresh, &source).unwrap();
         let (_, own) = first_cached(&c).unwrap().decode().unwrap();
         assert!(!Arc::ptr_eq(&checked, &own));
+    }
+
+    /// Every placeholder's body in `f`'s tree, decoded (with theirs) where it decodes.
+    fn decode_all(f: &FunctionCode, out: &mut usize) {
+        for c in &f.consts {
+            let g = match c {
+                Const::Function(g) => g,
+                Const::Class(c) => &c.constructor,
+                _ => continue,
+            };
+            if let Some(body) = g.lazy.as_ref().and_then(|l| l.cached.as_ref())
+                && let Some((d, _)) = body.decode()
+            {
+                *out += 1;
+                decode_all(&d, out);
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_bytes_are_rejected_or_decode() {
+        // Single-byte damage everywhere in a varied script: loading and decoding never panic
+        // (debug builds also check one-pass environment needs against the full analysis).
+        let src = "var o = { a: 1, get b() { return this.a; } }; \
+                   function f(a, b = 2, ...r) { let s = 0; for (let i = 0; i < a; i++) { \
+                   s += i * b; if (s > 9) break; } try { g(); } catch (e) { s = e; } \
+                   finally { s++; } return [s, ...r, `t${a}`]; } \
+                   function* g() { yield* [1, 2]; switch (o.a) { case 1: return 3; \
+                   default: throw new TypeError('x'); } } \
+                   class C extends Object { #p = 1; static s = 2; m(x) { return super.toString() + \
+                   this.#p + x?.y ?? 0; } } \
+                   async function h(p) { for await (const v of p) { with ({}) {} } return await p; } \
+                   f(3, 4, 5); new C().m(1); o.b";
+        let bytes = compiled(src);
+        let source: Arc<str> = Arc::from(src);
+        let (mut accepted, mut decoded) = (0, 0);
+        for at in 0..bytes.len() {
+            for x in [0u8, 1, 0x7F, 0x80, 0xFF] {
+                let mut damaged = bytes.to_vec();
+                if damaged[at] == x {
+                    continue;
+                }
+                damaged[at] = x;
+                let mut atoms = Atoms::new();
+                if let Some(code) = deserialize(&damaged, &mut atoms, &source) {
+                    accepted += 1;
+                    decode_all(&code, &mut decoded);
+                }
+            }
+        }
+        assert!(accepted > 0 && decoded > 0);
     }
 }

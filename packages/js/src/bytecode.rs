@@ -2350,6 +2350,9 @@ pub struct Script {
     /// The code came from bytes (a code cache), so what is compiled later from its
     /// placeholders is verified before it runs (their recorded data may be damaged).
     pub from_cache: bool,
+    /// For a script or module loaded from shared code-cache bytes: what its own body (the
+    /// top level) was checked to be, so writing it again carries that over.
+    pub checked: std::cell::OnceCell<std::sync::Arc<crate::code_cache::Checked>>,
 }
 
 impl FunctionCode {
