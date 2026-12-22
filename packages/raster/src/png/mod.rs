@@ -6,7 +6,7 @@ mod decode;
 mod encode;
 #[cfg(test)]
 mod encode_tests;
-mod filter;
+pub(crate) mod filter;
 mod reduce;
 #[cfg(test)]
 mod tests;

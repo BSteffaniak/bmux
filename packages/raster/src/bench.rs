@@ -3,7 +3,7 @@
 
 use std::hint::black_box;
 
-use bmux_cpu_dispatch::testing::{report_header, report_throughput};
+use bmux_cpu_dispatch::testing::report_header;
 
 use crate::png::Compression;
 use crate::{Raster, decode, png};
@@ -15,6 +15,13 @@ const MAX_ALLOC: u64 = 1 << 30;
 
 fn decoded(bytes: &[u8]) -> Raster {
     decode(bytes, u32::MAX, u32::MAX, MAX_ALLOC).unwrap()
+}
+
+/// Time `work` unless `BENCH_FILTER` is set and not part of `label`.
+fn report_throughput(label: &str, bytes: usize, work: impl FnMut()) {
+    if std::env::var("BENCH_FILTER").map_or(true, |filter| label.contains(&filter)) {
+        bmux_cpu_dispatch::testing::report_throughput(label, bytes, work);
+    }
 }
 
 fn bench_decode(label: &str, bytes: &[u8]) {
@@ -48,6 +55,30 @@ fn bench_kernels() {
             });
             let label = format!("PNG decode ({setting}), {name} {width}x{height}");
             bench_decode(&label, &encode());
+        }
+    }
+    let mut seed = 0x1234_5678_u32;
+    let filtered: Vec<u8> = (0..12 << 10)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed.to_le_bytes()[0] & 7
+        })
+        .collect();
+    for (name, bpp) in [("RGB", 3), ("RGBA", 4)] {
+        for (filter, kind) in [(1, "Sub"), (2, "Up"), (3, "Average"), (4, "Paeth")] {
+            let (mut prev, mut row) = (filtered.clone(), filtered.clone());
+            report_throughput(
+                &format!("PNG unfilter {kind} {name}, 1024 rows of 12 KiB"),
+                filtered.len() << 10,
+                || {
+                    for _ in 0..1024 {
+                        png::filter::unfilter(filter, bpp, &filtered, &prev, &mut row).unwrap();
+                        std::mem::swap(&mut prev, &mut row);
+                    }
+                },
+            );
         }
     }
     bench_decode("JPEG decode 4:2:0, landscape 1280x960", PHOTO_JPEG);

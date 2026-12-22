@@ -20,7 +20,9 @@ pub(crate) fn unfilter(
         1 | 3 | 4 => match bpp {
             1 => unfilter_pixels::<1>(filter, row, prev, out),
             2 => unfilter_pixels::<2>(filter, row, prev, out),
+            3 if filter == 4 => unfilter_paeth_rgb(row, prev, out),
             3 => unfilter_pixels::<3>(filter, row, prev, out),
+            4 if filter == 4 => unfilter_paeth_rgba(row, prev, out),
             4 => unfilter_pixels::<4>(filter, row, prev, out),
             6 => unfilter_pixels::<6>(filter, row, prev, out),
             _ => unfilter_pixels::<8>(filter, row, prev, out),
@@ -28,6 +30,74 @@ pub(crate) fn unfilter(
         _ => return Err("invalid PNG filter type"),
     }
     Ok(())
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Sse41 = paeth_sse41::unfilter_rgb];
+    fn unfilter_paeth_rgb(row: &[u8], prev: &[u8], out: &mut [u8]) {
+        unfilter_pixels::<3>(4, row, prev, out);
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Sse41 = paeth_sse41::unfilter_rgba];
+    fn unfilter_paeth_rgba(row: &[u8], prev: &[u8], out: &mut [u8]) {
+        unfilter_pixels::<4>(4, row, prev, out);
+    }
+}
+
+/// Undoing Paeth with a pixel's bytes side by side in a register. Each pixel needs the one
+/// before it, so wider registers would not help; Sub and Average gain nothing from this.
+#[cfg(target_arch = "x86_64")]
+mod paeth_sse41 {
+    use std::arch::x86_64::{
+        __m128i, _mm_abs_epi16, _mm_add_epi8, _mm_add_epi16, _mm_blendv_epi8, _mm_cmpeq_epi16,
+        _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_min_epi16, _mm_packus_epi16,
+        _mm_setzero_si128, _mm_sub_epi16,
+    };
+
+    #[target_feature(enable = "sse4.1")]
+    pub(super) fn unfilter_rgb(row: &[u8], prev: &[u8], out: &mut [u8]) {
+        unfilter::<3>(row, prev, out);
+    }
+
+    #[target_feature(enable = "sse4.1")]
+    pub(super) fn unfilter_rgba(row: &[u8], prev: &[u8], out: &mut [u8]) {
+        unfilter::<4>(row, prev, out);
+    }
+
+    #[target_feature(enable = "sse4.1")]
+    #[inline]
+    fn unfilter<const BPP: usize>(row: &[u8], prev: &[u8], out: &mut [u8]) {
+        let (row, prev) = (row.as_chunks::<BPP>().0, prev.as_chunks::<BPP>().0);
+        let mut left = _mm_setzero_si128();
+        let mut up_left = _mm_setzero_si128();
+        for ((r, p), o) in row.iter().zip(prev).zip(out.as_chunks_mut::<BPP>().0) {
+            let up = load(p);
+            let along = _mm_sub_epi16(up, up_left);
+            let down = _mm_sub_epi16(left, up_left);
+            let from_left = _mm_abs_epi16(along);
+            let from_up = _mm_abs_epi16(down);
+            let from_up_left = _mm_abs_epi16(_mm_add_epi16(along, down));
+            let least = _mm_min_epi16(from_left, _mm_min_epi16(from_up, from_up_left));
+            let predicted = _mm_blendv_epi8(up_left, up, _mm_cmpeq_epi16(least, from_up));
+            let predicted = _mm_blendv_epi8(predicted, left, _mm_cmpeq_epi16(least, from_left));
+            // The bytes wrap on their own; the high ones stay zero.
+            left = _mm_add_epi8(load(r), predicted);
+            up_left = up;
+            let bytes = _mm_cvtsi128_si32(_mm_packus_epi16(left, left)).to_le_bytes();
+            o.copy_from_slice(&bytes[..BPP]);
+        }
+    }
+
+    /// A pixel's bytes in 16-bit lanes, wide enough for the predictor's differences.
+    #[target_feature(enable = "sse4.1")]
+    #[inline]
+    fn load<const BPP: usize>(pixel: &[u8; BPP]) -> __m128i {
+        let mut bytes = [0; 4];
+        bytes[..BPP].copy_from_slice(pixel);
+        _mm_cvtepu8_epi16(_mm_cvtsi32_si128(i32::from_le_bytes(bytes)))
+    }
 }
 
 /// Sub, Average and Paeth, one pixel of `BPP` bytes at a time with its neighbors in
@@ -517,6 +587,39 @@ mod tests {
                 assert_eq!(cost(&filtered), least, "bpp {bpp} width {width}");
             }
         }
+    }
+
+    #[test]
+    fn every_tier_unfilters_alike() {
+        let mut seed = 0x2545_f491_u32;
+        let mut noise = |len: usize, mask: u8| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8 & mask
+                })
+                .collect()
+        };
+        let mut inputs = Vec::new();
+        for bpp in [1, 2, 3, 4, 6, 8] {
+            for pixels in [1, 2, 5, 4096] {
+                // Full-range differences, and small ones that tie.
+                for mask in [255, 3] {
+                    let (row, prev) = (noise(pixels * bpp, mask), noise(pixels * bpp, mask));
+                    inputs.extend((0..=4).map(|filter| (filter, bpp, row.clone(), prev.clone())));
+                }
+            }
+        }
+        assert_tiers_equal(
+            |(filter, bpp, row, prev)| {
+                let mut out = vec![0; row.len()];
+                unfilter(*filter, *bpp, row, prev, &mut out).unwrap();
+                out
+            },
+            inputs,
+        );
     }
 
     /// Every tier filters alike and costs what it wrote, over Paeth inputs with every `a` and
