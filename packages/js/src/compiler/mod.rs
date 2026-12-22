@@ -698,13 +698,14 @@ impl<'a, 's> Compiler<'a, 's> {
         } else {
             ThisMode::Sloppy
         };
+        let num_regs = place_undefined_register(&mut ctx.instrs, ctx.max_reg.max(param_regs));
         let enc = crate::bytecode::encode::encode(&mut ctx.instrs, &ctx.handlers, &ctx.positions);
         let code = Rc::new(FunctionCode {
             name,
             code: enc.code,
             names: enc.names,
             consts: consts.into_boxed_slice(),
-            num_regs: ctx.max_reg.max(param_regs),
+            num_regs,
             length,
             param_regs,
             kind: ctx.kind,
@@ -2020,4 +2021,25 @@ impl<'s> Compiler<'_, 's> {
             }
         }
     }
+}
+
+/// The `this` operand of a call whose receiver is `undefined` (a plain call `f(...)`) until
+/// the function is finished: it becomes a register past every other one, which nothing
+/// writes, so it holds the `undefined` a frame's registers start with. Such calls then need
+/// no `LoadUndef` (and the dispatch loop no test). Only `Call` and `CallSpread` read it.
+pub(super) const UNDEFINED_REG: Reg = Reg::MAX - 1;
+
+/// Points the calls' undefined `this` at the function's undefined register; returns the
+/// register count, one more when that register is used.
+fn place_undefined_register(instrs: &mut [Instr], num_regs: u16) -> u16 {
+    let mut used = false;
+    for i in instrs {
+        if let Instr::Call { this, .. } | Instr::CallSpread { this, .. } = i
+            && *this == UNDEFINED_REG
+        {
+            *this = num_regs;
+            used = true;
+        }
+    }
+    num_regs + u16::from(used)
 }

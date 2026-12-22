@@ -789,7 +789,7 @@ impl<'s> Compiler<'_, 's> {
     }
 
     /// Evaluates a callee and its `this` value. Either may be a local's own register when the
-    /// call's arguments (`later`) cannot assign it.
+    /// call's arguments (`later`) cannot assign it; an `undefined` `this` is `UNDEFINED_REG`.
     fn callee_and_this(
         &mut self,
         callee: &'s Expr<'s>,
@@ -818,12 +818,10 @@ impl<'s> Compiler<'_, 's> {
         if matches!(callee, Expr::Ident(..))
             && let Some(f) = self.stable_local(callee, later)
         {
-            let this = self.reg();
-            self.emit(Instr::LoadUndef { dst: this });
-            return Ok((f, this));
+            return Ok((f, super::UNDEFINED_REG));
         }
         let f = self.regs(2);
-        let this = f + 1;
+        let mut this = f + 1;
         match callee {
             Expr::Member {
                 object,
@@ -855,7 +853,7 @@ impl<'s> Compiler<'_, 's> {
                     self.emit(Instr::GetNameCall { dst: f, name });
                 } else {
                     self.load_name(n, f);
-                    self.emit(Instr::LoadUndef { dst: this });
+                    this = super::UNDEFINED_REG;
                 }
             }
             Expr::Paren(inner, _)
@@ -891,7 +889,7 @@ impl<'s> Compiler<'_, 's> {
             }
             _ => {
                 self.expr(callee, f)?;
-                self.emit(Instr::LoadUndef { dst: this });
+                this = super::UNDEFINED_REG;
             }
         }
         Ok((f, this))
