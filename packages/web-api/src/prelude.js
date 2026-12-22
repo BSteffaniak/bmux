@@ -49,13 +49,15 @@
   // Replace `node`'s children with the fragment `text` parses to (`innerHTML`, after its
   // Trusted Types check).
   function setInnerHTML(node, text) {
-    const removed = node.childNodes;
+    // Wrappers for the old children only when an observer records them.
+    const removedIds = H.children(node[ID]);
+    const removed = observers.length ? removedIds.map(wrap) : null;
     htmlFragmentInto(node, text);
     // Scripts the fragment parser creates are "already started": they never run, not
     // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
     markScriptsStarted(node[ID]);
-    mutated(node, "childList", { removedNodes: removed, addedNodes: node.childNodes });
-    for (const n of removed) repin(n[ID]);
+    if (removed) mutated(node, "childList", { removedNodes: removed, addedNodes: node.childNodes });
+    repinRemoved(removedIds);
   }
   // Store a value that already passed its Trusted Types check.
   function withoutTrustedTypes(body) {
@@ -226,6 +228,30 @@
     const node = ref.deref();
     if (!node) { listened.delete(id); return; }
     if (hasHandlers(node) && H.connected(id)) pinned.add(node); else pinned.delete(node);
+  }
+
+  // The children `ids` were removed: release the ones nothing wraps (no wrapper's
+  // finalizer will), and unpin the listened wrappers among them (one pass).
+  function repinRemoved(ids) {
+    for (const id of ids) {
+      const kind = H.kind(id);
+      if (kind === 3 || kind === 8) {
+        // A character node has no subtree: unwrapped, nothing refers to it.
+        const ref = listened.get(id);
+        if (ref) repinOne(id, ref);
+        else if (!alive(id)) H.release(id);
+        continue;
+      }
+      if (listened.size > 0) {
+        const ref = listened.get(id);
+        if (ref) repinOne(id, ref);
+        for (const n of H.subtree(id)) {
+          const inner = listened.get(n);
+          if (inner) repinOne(n, inner);
+        }
+      }
+      if (!alive(id)) releaseIfUnreferenced(id);
+    }
   }
 
   // The subtree at `id` was connected or disconnected: repin the listened wrappers in it
@@ -833,14 +859,16 @@
         mutated(this, "characterData", { oldValue: old });
         return;
       }
-      const removed = this.childNodes;
+      // Wrappers for the old children only when an observer records them.
+      const removedIds = H.children(this[ID]);
+      const removed = observers.length ? removedIds.map(wrap) : null;
       if (text === "") {
-        for (const c of removed) H.remove(c[ID]);
+        for (const c of removedIds) H.remove(c);
       } else {
         H.setText(this[ID], text);
       }
-      mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
-      for (const n of removed) repin(n[ID]);
+      if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
+      repinRemoved(removedIds);
     }
     get nodeValue() { const k = H.kind(this[ID]); return k === 3 || k === 8 ? H.text(this[ID]) : null; }
     set nodeValue(v) { const k = H.kind(this[ID]); if (k === 3 || k === 8) this.textContent = v; }
@@ -1207,10 +1235,14 @@
     setAttribute(k, v) {
       k = String(k);
       if (ttRequired) v = S().trustedAttribute(H.tag(this[ID]), H.ns(this[ID]), k, v);
-      const old = this.getAttribute(k);
+      // The old value only matters to observers and custom elements.
+      const recorded = observers.length > 0 || this[CE];
+      const old = recorded ? this.getAttribute(k) : null;
       H.setAttr(this[ID], k, String(v));
-      mutated(this, "attributes", { attributeName: k, oldValue: old });
-      if (this[CE]) attributeChanged(this, k.toLowerCase(), old, String(v));
+      if (recorded) {
+        mutated(this, "attributes", { attributeName: k, oldValue: old });
+        if (this[CE]) attributeChanged(this, k.toLowerCase(), old, String(v));
+      }
     }
     setAttributeNS(ns, k, v) { const colon = String(k).indexOf(":"); this.setAttribute(colon >= 0 && ns !== "http://www.w3.org/1999/xlink" && ns !== "http://www.w3.org/XML/1998/namespace" ? String(k).slice(colon + 1) : k, v); }
     removeAttribute(k) {
@@ -1250,11 +1282,12 @@
       // Inline (hot: frameworks decode entities through it): the Trusted Types check only
       // when a policy requires it.
       const text = v === null || v === undefined ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
-      const removed = this.childNodes;
+      const removedIds = H.children(this[ID]);
+      const removed = observers.length ? removedIds.map(wrap) : null;
       htmlFragmentInto(this, text);
       markScriptsStarted(this[ID]);
-      mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
-      for (const n of removed) repin(n[ID]);
+      if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
+      repinRemoved(removedIds);
     }
     get outerHTML() { return serializeNode(this); }
     set outerHTML(v) {

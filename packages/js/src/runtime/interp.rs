@@ -189,7 +189,14 @@ impl Runtime {
         }
         // Instructions until the next periodic check (every instruction under a step limit,
         // which also counts down the step budget).
-        let slice: u32 = if self.step_limited { 1 } else { 1 << 12 };
+        // A script profile samples every 64 instructions.
+        let slice: u32 = if self.step_limited {
+            1
+        } else if self.script_profile.is_some() {
+            1 << 6
+        } else {
+            1 << 12
+        };
         let mut budget = slice;
         let mut tick: u32 = 0;
         loop {

@@ -693,8 +693,8 @@ impl Runtime {
         self.step_limited = steps.is_some();
     }
 
-    /// Count where scripts spend their instructions: one sample per 4096 instructions, for
-    /// the function running then. `false` stops counting and drops the counts.
+    /// Count where scripts spend their instructions: one sample per 64 instructions, for the
+    /// function running then (the interrupt and deadline checks run as often meanwhile). `false` stops counting and drops the counts.
     pub fn set_script_profile(&mut self, on: bool) {
         self.script_profile = on.then(BTreeMap::new);
     }

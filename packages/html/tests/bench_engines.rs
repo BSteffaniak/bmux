@@ -223,7 +223,7 @@ mod gates {
         );
     }
 
-    /// Where a workload's scripts spend their instructions (`bmux_js` samples one in 4096
+    /// Where a workload's scripts spend their instructions (`bmux_js` samples one in 64
     /// instructions by script): the web platform's own JavaScript (`bmux:` scripts, the
     /// bridge's JavaScript half) against the page's. Prints a table.
     pub fn scripts(name: &str, runs: usize) {
@@ -245,7 +245,7 @@ mod gates {
             };
             let count = count.parse::<u64>().unwrap_or(0);
             *by_script.entry(script.to_string()).or_default() += count;
-            if script.starts_with("bmux:") {
+            if script.starts_with("bmux:") && script != "bmux:evaluate" {
                 let function = fields.next().unwrap_or("");
                 *by_function
                     .entry(format!("{script} {function}"))
@@ -255,7 +255,7 @@ mod gates {
         let total = by_script.values().sum::<u64>().max(1);
         let platform: u64 = by_script
             .iter()
-            .filter(|(script, _)| script.starts_with("bmux:") || script.as_str() == "eval")
+            .filter(|(script, _)| script.starts_with("bmux:") && script.as_str() != "bmux:evaluate")
             .map(|(_, n)| n)
             .sum();
         #[allow(clippy::cast_precision_loss)] // Sample counts.
