@@ -115,14 +115,13 @@ fn jpeg(bytes: &[u8], limits: Limits, layout: Layout) -> Result<Samples, String>
     decoder.decode_into(&mut rgba[..len / usize::from(output_channels) * channels])?;
     // Expand in place, backwards so unread samples are never overwritten.
     if channels != usize::from(output_channels) {
-        for i in (0..len / 4).rev() {
-            let off = i * channels;
-            let first = rgba[off];
-            let pixel = match channels {
-                1 => [first, first, first, 255],
-                _ => [first, rgba[off + 1], rgba[off + 2], 255],
-            };
-            rgba[i * 4..i * 4 + 4].copy_from_slice(&pixel);
+        if channels == 1 {
+            for i in (0..len / 4).rev() {
+                let gray = rgba[i];
+                rgba[i * 4..i * 4 + 4].copy_from_slice(&[gray, gray, gray, 255]);
+            }
+        } else {
+            expand_rgb(&mut rgba);
         }
     }
     Ok(Samples {
@@ -131,6 +130,33 @@ fn jpeg(bytes: &[u8], limits: Limits, layout: Layout) -> Result<Samples, String>
         channels: output_channels,
         bytes: rgba,
     })
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Ssse3];
+    /// Give the RGB pixels at the start of `pixels` an opaque alpha, filling it.
+    fn expand_rgb(pixels: &mut [u8]) {
+        const BLOCK: usize = 16;
+        let count = pixels.len() / 4;
+        let blocks = count / BLOCK;
+        for i in (blocks * BLOCK..count).rev() {
+            let rgb = [pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2]];
+            pixels[i * 4..i * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        for block in (0..blocks).rev() {
+            let from = block * BLOCK * 3;
+            let mut rgb = [0; BLOCK * 3];
+            rgb.copy_from_slice(&pixels[from..from + BLOCK * 3]);
+            let mut rgba = [255; BLOCK * 4];
+            for i in 0..BLOCK {
+                rgba[i * 4] = rgb[i * 3];
+                rgba[i * 4 + 1] = rgb[i * 3 + 1];
+                rgba[i * 4 + 2] = rgb[i * 3 + 2];
+            }
+            let to = block * BLOCK * 4;
+            pixels[to..to + BLOCK * 4].copy_from_slice(&rgba);
+        }
+    }
 }
 
 fn gif(bytes: &[u8], limits: Limits) -> Result<Samples, String> {

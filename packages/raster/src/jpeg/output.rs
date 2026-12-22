@@ -247,48 +247,54 @@ fn row(samples: &[i16], stride: usize, r: usize) -> Result<&[i16], String> {
         .ok_or_else(corrupt)
 }
 
-/// Double the width: each output pair weights its nearest input 3:1.
-fn horizontal(input: &[i16], output: &mut [i16]) {
-    let n = input.len();
-    if n < 3 || output.len() != 2 * n {
-        return;
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Ssse3];
+    /// Double the width: each output pair weights its nearest input 3:1.
+    fn horizontal(input: &[i16], output: &mut [i16]) {
+        let n = input.len();
+        if n < 3 || output.len() != 2 * n {
+            return;
+        }
+        output[0] = input[0];
+        output[1] = (input[0] * 3 + input[1] + 2) >> 2;
+        for (pair, window) in output[2..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(input.windows(3))
+        {
+            let near = 3 * window[1] + 2;
+            pair[0] = (near + window[0]) >> 2;
+            pair[1] = (near + window[2]) >> 2;
+        }
+        output[2 * n - 2] = (3 * input[n - 1] + input[n - 2] + 2) >> 2;
+        output[2 * n - 1] = input[n - 1];
     }
-    output[0] = input[0];
-    output[1] = (input[0] * 3 + input[1] + 2) >> 2;
-    for (pair, window) in output[2..]
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .zip(input.windows(3))
-    {
-        let near = 3 * window[1] + 2;
-        pair[0] = (near + window[0]) >> 2;
-        pair[1] = (near + window[2]) >> 2;
-    }
-    output[2 * n - 2] = (3 * input[n - 1] + input[n - 2] + 2) >> 2;
-    output[2 * n - 1] = input[n - 1];
 }
 
-/// Double the height: rows above and below `input`, weighting it 3:1.
-fn vertical_filter(
-    input: &[i16],
-    up: &[i16],
-    down: &[i16],
-    _scratch: &mut [i16],
-    output: &mut [i16],
-) -> Result<(), String> {
-    let n = input.len();
-    if up.len() != n || down.len() != n || output.len() != 2 * n {
-        return Err(corrupt());
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Ssse3];
+    /// Double the height: rows above and below `input`, weighting it 3:1.
+    fn vertical_filter(
+        input: &[i16],
+        up: &[i16],
+        down: &[i16],
+        _scratch: &mut [i16],
+        output: &mut [i16],
+    ) -> Result<(), String> {
+        let n = input.len();
+        if up.len() != n || down.len() != n || output.len() != 2 * n {
+            return Err(corrupt());
+        }
+        let (top, bottom) = output.split_at_mut(n);
+        for ((t, &x), &u) in top.iter_mut().zip(input).zip(up) {
+            *t = (3 * x + 2 + u) >> 2;
+        }
+        for ((b, &x), &d) in bottom.iter_mut().zip(input).zip(down) {
+            *b = (3 * x + 2 + d) >> 2;
+        }
+        Ok(())
     }
-    let (top, bottom) = output.split_at_mut(n);
-    for ((t, &x), &u) in top.iter_mut().zip(input).zip(up) {
-        *t = (3 * x + 2 + u) >> 2;
-    }
-    for ((b, &x), &d) in bottom.iter_mut().zip(input).zip(down) {
-        *b = (3 * x + 2 + d) >> 2;
-    }
-    Ok(())
 }
 
 fn hv_filter(
@@ -396,40 +402,43 @@ fn convert(
     Ok(())
 }
 
-/// BT.601 full-range YCbCr to RGB in 14-bit fixed point.
-fn ycbcr_row(planes: &[&[i16]; MAX_COMPONENTS], out: &mut [u8], width: usize) {
-    let (Some(y), Some(cb), Some(cr), Some(out)) = (
-        planes[0].get(..width),
-        planes[1].get(..width),
-        planes[2].get(..width),
-        out.get_mut(..width * 3),
-    ) else {
-        return;
-    };
-    // Sixteen pixels at a time vectorize; the tail goes one by one.
-    const LANES: usize = 16;
-    let (pixels, tail) = out.as_chunks_mut::<{ 3 * LANES }>();
-    let (y, y_tail) = y.as_chunks::<LANES>();
-    let (cb, cb_tail) = cb.as_chunks::<LANES>();
-    let (cr, cr_tail) = cr.as_chunks::<LANES>();
-    for (px, ((y, cb), cr)) in pixels.iter_mut().zip(y.iter().zip(cb).zip(cr)) {
-        // Interleaved stores of whole lanes vectorize (as st3 on aarch64).
-        for i in 0..LANES {
-            let [r, g, b] = ycbcr(y[i], cb[i], cr[i]);
-            px[3 * i] = r;
-            px[3 * i + 1] = g;
-            px[3 * i + 2] = b;
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Ssse3];
+    /// BT.601 full-range YCbCr to RGB in 14-bit fixed point.
+    fn ycbcr_row(planes: &[&[i16]; MAX_COMPONENTS], out: &mut [u8], width: usize) {
+        let (Some(y), Some(cb), Some(cr), Some(out)) = (
+            planes[0].get(..width),
+            planes[1].get(..width),
+            planes[2].get(..width),
+            out.get_mut(..width * 3),
+        ) else {
+            return;
+        };
+        // Sixteen pixels at a time vectorize; the tail goes one by one.
+        const LANES: usize = 16;
+        let (pixels, tail) = out.as_chunks_mut::<{ 3 * LANES }>();
+        let (y, y_tail) = y.as_chunks::<LANES>();
+        let (cb, cb_tail) = cb.as_chunks::<LANES>();
+        let (cr, cr_tail) = cr.as_chunks::<LANES>();
+        for (px, ((y, cb), cr)) in pixels.iter_mut().zip(y.iter().zip(cb).zip(cr)) {
+            // Interleaved stores of whole lanes vectorize (as st3 on aarch64).
+            for i in 0..LANES {
+                let [r, g, b] = ycbcr(y[i], cb[i], cr[i]);
+                px[3 * i] = r;
+                px[3 * i + 1] = g;
+                px[3 * i + 2] = b;
+            }
         }
-    }
-    for (((px, &y), &cb), &cr) in tail
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(y_tail)
-        .zip(cb_tail)
-        .zip(cr_tail)
-    {
-        *px = ycbcr(y, cb, cr);
+        for (((px, &y), &cb), &cr) in tail
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(y_tail)
+            .zip(cb_tail)
+            .zip(cr_tail)
+        {
+            *px = ycbcr(y, cb, cr);
+        }
     }
 }
 

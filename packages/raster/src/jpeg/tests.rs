@@ -1,4 +1,5 @@
 use super::*;
+use bmux_cpu_dispatch::testing::for_each_tier;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -58,7 +59,7 @@ fn outcome(bytes: &[u8]) -> String {
 
 /// Every fixture and its recorded corruptions decode exactly as zune-jpeg 0.5.15
 /// did for bmux (frozen by `tools/codec-reference`): same dimensions, channels and
-/// samples, and the same accepted/rejected split.
+/// samples, and the same accepted/rejected split, on every CPU tier.
 #[test]
 fn matches_frozen_reference_outputs() {
     let expected = std::fs::read_to_string(fixtures().join("expected.tsv")).unwrap();
@@ -75,7 +76,13 @@ fn matches_frozen_reference_outputs() {
             "-" => bytes,
             index => mutate(&bytes, index.parse().unwrap()),
         };
-        assert_eq!(outcome(&bytes), record, "{name} mutation {mutation}");
+        for_each_tier(|tier| {
+            assert_eq!(
+                outcome(&bytes),
+                record,
+                "{name} mutation {mutation}, {tier}"
+            );
+        });
         checked += 1;
     }
     assert!(checked > 2000);

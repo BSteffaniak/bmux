@@ -6,6 +6,8 @@
 //! Each pass transforms eight independent lanes at once (columns, then rows of
 //! the transposed result), which the compiler turns into vector code.
 
+use crate::lanes::transpose4;
+
 /// Rounding for the first (column) pass's `>> 10`.
 const COLUMN_BIAS: i32 = 512;
 /// Rounding and the +128 level shift for the second (row) pass's `>> 17`.
@@ -52,21 +54,6 @@ fn pass(s: &Matrix, out: &mut Matrix, bias: i32, shift: u32) {
         out[6][i] = x1.wrapping_sub(o2) >> shift;
         out[7][i] = x0.wrapping_sub(o3) >> shift;
     }
-}
-
-/// Transpose four rows of four, in the interleaving steps vector units provide.
-#[inline(always)]
-fn transpose4(a: [i32; 4], b: [i32; 4], c: [i32; 4], d: [i32; 4]) -> [[i32; 4]; 4] {
-    let ab_even = [a[0], b[0], a[2], b[2]];
-    let ab_odd = [a[1], b[1], a[3], b[3]];
-    let cd_even = [c[0], d[0], c[2], d[2]];
-    let cd_odd = [c[1], d[1], c[3], d[3]];
-    [
-        [ab_even[0], ab_even[1], cd_even[0], cd_even[1]],
-        [ab_odd[0], ab_odd[1], cd_odd[0], cd_odd[1]],
-        [ab_even[2], ab_even[3], cd_even[2], cd_even[3]],
-        [ab_odd[2], ab_odd[3], cd_odd[2], cd_odd[3]],
-    ]
 }
 
 #[inline(always)]
@@ -134,97 +121,101 @@ pub(super) fn dc_only(block: &[i32; 64], out: &mut [i16], stride: usize) -> Opti
     Some(())
 }
 
-/// The full 8x8 transform (falls back to the DC shortcut when it applies).
-#[inline]
-pub(super) fn full(block: &[i32; 64], out: &mut [i16], stride: usize) {
-    // OR-ing every AC term (no early exit) vectorizes.
-    if block[1..].iter().fold(0, |any, &c| any | c) == 0 {
-        // The reference writes the rows that fit here.
-        let value = dc_value(block[0]);
-        for r in 0..8 {
-            if let Some(target) = out.get_mut(r * stride..r * stride + 8) {
-                target.fill(value);
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// The full 8x8 transform (falls back to the DC shortcut when it applies).
+    pub(super) fn full(block: &[i32; 64], out: &mut [i16], stride: usize) {
+        // OR-ing every AC term (no early exit) vectorizes.
+        if block[1..].iter().fold(0, |any, &c| any | c) == 0 {
+            // The reference writes the rows that fit here.
+            let value = dc_value(block[0]);
+            for r in 0..8 {
+                if let Some(target) = out.get_mut(r * stride..r * stride + 8) {
+                    target.fill(value);
+                }
             }
+            return;
         }
-        return;
+        let mut rows: Matrix = [[0; 8]; 8];
+        for (row, source) in rows.iter_mut().zip(block.as_chunks::<8>().0) {
+            row.copy_from_slice(source);
+        }
+        // Columns (lane = column), then rows (lane = row, after transposing).
+        let mut columns = [[0; 8]; 8];
+        pass(&rows, &mut columns, COLUMN_BIAS, 10);
+        let mut result = [[0; 8]; 8];
+        pass(&transpose(&columns), &mut result, ROW_BIAS, 17);
+        store(&transpose(&result), out, stride);
     }
-    let mut rows: Matrix = [[0; 8]; 8];
-    for (row, source) in rows.iter_mut().zip(block.as_chunks::<8>().0) {
-        row.copy_from_slice(source);
-    }
-    // Columns (lane = column), then rows (lane = row, after transposing).
-    let mut columns = [[0; 8]; 8];
-    pass(&rows, &mut columns, COLUMN_BIAS, 10);
-    let mut result = [[0; 8]; 8];
-    pass(&transpose(&columns), &mut result, ROW_BIAS, 17);
-    store(&transpose(&result), out, stride);
 }
 
-/// The transform when only the top-left 4x4 coefficients can be non-zero.
-#[inline]
-pub(super) fn four_by_four(block: &[i32; 64], out: &mut [i16], stride: usize) {
-    let mut columns: Matrix = [[0; 8]; 8];
-    for c in 0..4 {
-        let i0 = (block[c] << 12).wrapping_add(COLUMN_BIAS);
-        let i2 = block[16 + c];
-        let p1 = i2.wrapping_mul(2217);
-        let p3 = i2.wrapping_mul(5352);
-        let (x0, x1, x2, x3) = (
-            i0.wrapping_add(p3),
-            i0.wrapping_add(p1),
-            i0.wrapping_sub(p1),
-            i0.wrapping_sub(p3),
-        );
-        let (i4, i3) = (block[24 + c], block[8 + c]);
-        let p5 = i4.wrapping_add(i3).wrapping_mul(4816);
-        let p1 = p5.wrapping_add(i3.wrapping_mul(-3685));
-        let p2 = p5.wrapping_add(i4.wrapping_mul(-10497));
-        let t3 = p5.wrapping_add(i3.wrapping_mul(867));
-        let t2 = p5.wrapping_add(i4.wrapping_mul(-5945));
-        let t1 = p2.wrapping_add(i3.wrapping_mul(-1597));
-        let t0 = p1.wrapping_add(i4.wrapping_mul(-8034));
-        let values = [
-            x0.wrapping_add(t3),
-            x1.wrapping_add(t2),
-            x2.wrapping_add(t1),
-            x3.wrapping_add(t0),
-            x3.wrapping_sub(t0),
-            x2.wrapping_sub(t1),
-            x1.wrapping_sub(t2),
-            x0.wrapping_sub(t3),
-        ];
-        for (r, value) in values.into_iter().enumerate() {
-            columns[r][c] = value >> 10;
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// The transform when only the top-left 4x4 coefficients can be non-zero.
+    pub(super) fn four_by_four(block: &[i32; 64], out: &mut [i16], stride: usize) {
+        let mut columns: Matrix = [[0; 8]; 8];
+        for c in 0..4 {
+            let i0 = (block[c] << 12).wrapping_add(COLUMN_BIAS);
+            let i2 = block[16 + c];
+            let p1 = i2.wrapping_mul(2217);
+            let p3 = i2.wrapping_mul(5352);
+            let (x0, x1, x2, x3) = (
+                i0.wrapping_add(p3),
+                i0.wrapping_add(p1),
+                i0.wrapping_sub(p1),
+                i0.wrapping_sub(p3),
+            );
+            let (i4, i3) = (block[24 + c], block[8 + c]);
+            let p5 = i4.wrapping_add(i3).wrapping_mul(4816);
+            let p1 = p5.wrapping_add(i3.wrapping_mul(-3685));
+            let p2 = p5.wrapping_add(i4.wrapping_mul(-10497));
+            let t3 = p5.wrapping_add(i3.wrapping_mul(867));
+            let t2 = p5.wrapping_add(i4.wrapping_mul(-5945));
+            let t1 = p2.wrapping_add(i3.wrapping_mul(-1597));
+            let t0 = p1.wrapping_add(i4.wrapping_mul(-8034));
+            let values = [
+                x0.wrapping_add(t3),
+                x1.wrapping_add(t2),
+                x2.wrapping_add(t1),
+                x3.wrapping_add(t0),
+                x3.wrapping_sub(t0),
+                x2.wrapping_sub(t1),
+                x1.wrapping_sub(t2),
+                x0.wrapping_sub(t3),
+            ];
+            for (r, value) in values.into_iter().enumerate() {
+                columns[r][c] = value >> 10;
+            }
         }
+        let mut rows: Matrix = [[0; 8]; 8];
+        for (row, s) in rows.iter_mut().zip(&columns) {
+            let t0 = (s[0] << 12).wrapping_add(ROW_BIAS);
+            let t2 = s[2].wrapping_mul(2217);
+            let t3 = s[2].wrapping_mul(5352);
+            let (x0, x3, x1, x2) = (
+                t0.wrapping_add(t3),
+                t0.wrapping_sub(t3),
+                t0.wrapping_add(t2),
+                t0.wrapping_sub(t2),
+            );
+            let p5 = s[3].wrapping_add(s[1]).wrapping_mul(4816);
+            let p1 = p5.wrapping_add(s[1].wrapping_mul(-3685));
+            let p2 = p5.wrapping_add(s[3].wrapping_mul(-10497));
+            let t3 = p5.wrapping_add(s[1].wrapping_mul(867));
+            let t2 = p5.wrapping_add(s[3].wrapping_mul(-5945));
+            let t1 = p2.wrapping_add(s[1].wrapping_mul(-1597));
+            let t0 = p1.wrapping_add(s[3].wrapping_mul(-8034));
+            *row = [
+                x0.wrapping_add(t3) >> 17,
+                x1.wrapping_add(t2) >> 17,
+                x2.wrapping_add(t1) >> 17,
+                x3.wrapping_add(t0) >> 17,
+                x3.wrapping_sub(t0) >> 17,
+                x2.wrapping_sub(t1) >> 17,
+                x1.wrapping_sub(t2) >> 17,
+                x0.wrapping_sub(t3) >> 17,
+            ];
+        }
+        store(&rows, out, stride);
     }
-    let mut rows: Matrix = [[0; 8]; 8];
-    for (row, s) in rows.iter_mut().zip(&columns) {
-        let t0 = (s[0] << 12).wrapping_add(ROW_BIAS);
-        let t2 = s[2].wrapping_mul(2217);
-        let t3 = s[2].wrapping_mul(5352);
-        let (x0, x3, x1, x2) = (
-            t0.wrapping_add(t3),
-            t0.wrapping_sub(t3),
-            t0.wrapping_add(t2),
-            t0.wrapping_sub(t2),
-        );
-        let p5 = s[3].wrapping_add(s[1]).wrapping_mul(4816);
-        let p1 = p5.wrapping_add(s[1].wrapping_mul(-3685));
-        let p2 = p5.wrapping_add(s[3].wrapping_mul(-10497));
-        let t3 = p5.wrapping_add(s[1].wrapping_mul(867));
-        let t2 = p5.wrapping_add(s[3].wrapping_mul(-5945));
-        let t1 = p2.wrapping_add(s[1].wrapping_mul(-1597));
-        let t0 = p1.wrapping_add(s[3].wrapping_mul(-8034));
-        *row = [
-            x0.wrapping_add(t3) >> 17,
-            x1.wrapping_add(t2) >> 17,
-            x2.wrapping_add(t1) >> 17,
-            x3.wrapping_add(t0) >> 17,
-            x3.wrapping_sub(t0) >> 17,
-            x2.wrapping_sub(t1) >> 17,
-            x1.wrapping_sub(t2) >> 17,
-            x0.wrapping_sub(t3) >> 17,
-        ];
-    }
-    store(&rows, out, stride);
 }

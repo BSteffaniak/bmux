@@ -1,3 +1,5 @@
+use bmux_cpu_dispatch::testing::for_each_tier;
+
 use super::{decode_other, transcode_other};
 
 // Color types recorded from DynamicImage::write_to(Png) in image 0.25.10; byte lengths
@@ -119,4 +121,23 @@ fn over_long_rle8_runs_advance_past_the_row_like_the_reference() {
     assert!(decode_other(&rle8_bmp(2, 3, &[12, 1, 0, 2, 0, 2, 0, 1]), 2, 3, 24).is_err());
     // Absolute spans that cross the scanline are still rejected.
     assert!(decode_other(&rle8_bmp(2, 2, &[0, 3, 1, 1, 1, 0, 0, 1]), 2, 2, 16).is_err());
+}
+
+#[test]
+fn rgb_expands_in_place_on_every_tier() {
+    for pixels in [0, 1, 15, 16, 17, 32, 1000] {
+        let mut packed: Vec<u8> = (0..pixels * 3).map(|i| (i * 7 + i / 256) as u8).collect();
+        let expected: Vec<u8> = packed
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        packed.resize(pixels * 4, 9);
+        for_each_tier(|tier| {
+            let mut bytes = packed.clone();
+            super::expand_rgb(&mut bytes);
+            assert!(bytes == expected, "{tier}, {pixels} pixels");
+        });
+    }
 }

@@ -3,13 +3,14 @@
 //! exact fixed-point arithmetic.
 
 use super::predict::BPS;
+use crate::lanes::transpose4;
 
-#[inline]
+#[inline(always)]
 const fn mul1(a: i32) -> i32 {
     (a.wrapping_mul(20091) >> 16).wrapping_add(a)
 }
 
-#[inline]
+#[inline(always)]
 const fn mul2(a: i32) -> i32 {
     a.wrapping_mul(35468) >> 16
 }
@@ -42,35 +43,40 @@ pub(super) fn inverse_wht(input: &[i16; 16], coeffs: &mut [i16]) {
     }
 }
 
-/// Add the inverse DCT of `input` to the 4x4 block at `buf[at..]`.
-pub(super) fn add_inverse_dct(input: &[i16], buf: &mut [u8], at: usize) {
-    let mut tmp = [0i32; 16];
+/// One 1-D inverse DCT of four lanes: input `k` of lane `i` is `s[k][i]`, output `k` goes to
+/// `[k][i]`.
+#[inline(always)]
+fn pass(s: &[[i32; 4]; 4], bias: i32) -> [[i32; 4]; 4] {
+    let mut out = [[0; 4]; 4];
     for i in 0..4 {
-        let (i0, i4, i8, i12) = (
-            i32::from(input[i]),
-            i32::from(input[4 + i]),
-            i32::from(input[8 + i]),
-            i32::from(input[12 + i]),
-        );
-        let a = i0 + i8;
-        let b = i0 - i8;
-        let c = mul2(i4) - mul1(i12);
-        let d = mul1(i4) + mul2(i12);
-        tmp[i * 4] = a + d;
-        tmp[i * 4 + 1] = b + c;
-        tmp[i * 4 + 2] = b - c;
-        tmp[i * 4 + 3] = a - d;
+        let a = s[0][i] + bias + s[2][i];
+        let b = s[0][i] + bias - s[2][i];
+        let c = mul2(s[1][i]) - mul1(s[3][i]);
+        let d = mul1(s[1][i]) + mul2(s[3][i]);
+        out[0][i] = a + d;
+        out[1][i] = b + c;
+        out[2][i] = b - c;
+        out[3][i] = a - d;
     }
-    for i in 0..4 {
-        let dc = tmp[i] + 4;
-        let a = dc + tmp[8 + i];
-        let b = dc - tmp[8 + i];
-        let c = mul2(tmp[4 + i]) - mul1(tmp[12 + i]);
-        let d = mul1(tmp[4 + i]) + mul2(tmp[12 + i]);
-        let row = at + i * BPS;
-        for (x, v) in [a + d, b + c, b - c, a - d].into_iter().enumerate() {
-            let p = &mut buf[row + x];
-            *p = (i32::from(*p) + (v >> 3)).clamp(0, 255) as u8;
+    out
+}
+
+/// Add the inverse DCT of `input` to the 4x4 block at `buf[at..]`.
+#[inline(always)] // Compiled for the tier of `reconstruct`.
+pub(super) fn add_inverse_dct(input: &[i16; 16], buf: &mut [u8], at: usize) {
+    let mut rows = [[0; 4]; 4];
+    for (row, input) in rows.iter_mut().zip(input.as_chunks::<4>().0) {
+        *row = input.map(i32::from);
+    }
+    // Columns (lane = column), then rows (lane = row, after transposing).
+    let [a, b, c, d] = pass(&rows, 0);
+    let [a, b, c, d] = pass(&transpose4(a, b, c, d), 4);
+    for (i, row) in transpose4(a, b, c, d).iter().enumerate() {
+        let start = at + i * BPS;
+        let pixels: &mut [u8; 4] = (&mut buf[start..start + 4]).try_into().expect("four");
+        let predicted = pixels.map(i32::from);
+        for x in 0..4 {
+            pixels[x] = (predicted[x] + (row[x] >> 3)).clamp(0, 255) as u8;
         }
     }
 }

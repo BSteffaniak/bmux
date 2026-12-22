@@ -17,9 +17,14 @@ fn decoded(bytes: &[u8]) -> Raster {
     decode(bytes, u32::MAX, u32::MAX, MAX_ALLOC).unwrap()
 }
 
-/// Time `work` unless `BENCH_FILTER` is set and not part of `label`.
+/// Whether `BENCH_FILTER` is unset or part of `label`.
+fn wanted(label: &str) -> bool {
+    std::env::var("BENCH_FILTER").map_or(true, |filter| label.contains(&filter))
+}
+
+/// Time `work` if it is [`wanted`].
 fn report_throughput(label: &str, bytes: usize, work: impl FnMut()) {
-    if std::env::var("BENCH_FILTER").map_or(true, |filter| label.contains(&filter)) {
+    if wanted(label) {
         bmux_cpu_dispatch::testing::report_throughput(label, bytes, work);
     }
 }
@@ -54,7 +59,9 @@ fn bench_kernels() {
                 black_box(encode());
             });
             let label = format!("PNG decode ({setting}), {name} {width}x{height}");
-            bench_decode(&label, &encode());
+            if wanted(&label) {
+                bench_decode(&label, &encode());
+            }
         }
     }
     let mut seed = 0x1234_5678_u32;

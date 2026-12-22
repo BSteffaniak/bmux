@@ -1,4 +1,5 @@
 use super::{Body, Chunk, decode, decode_image};
+use bmux_cpu_dispatch::testing::for_each_tier;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -46,10 +47,12 @@ fn matches_dwebp_exactly() {
     let rows = expected();
     assert!(rows.len() >= 70);
     for (name, w, h, want) in rows {
-        let raster = decode(&fixture(&name), MAX_EDGE, MAX_EDGE, MAX_ALLOC)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!((raster.width, raster.height), (w, h), "{name}");
-        assert_eq!(digest(&raster.rgba), want, "{name}");
+        for_each_tier(|tier| {
+            let raster = decode(&fixture(&name), MAX_EDGE, MAX_EDGE, MAX_ALLOC)
+                .unwrap_or_else(|e| panic!("{name}, {tier}: {e}"));
+            assert_eq!((raster.width, raster.height), (w, h), "{name}, {tier}");
+            assert_eq!(digest(&raster.rgba), want, "{name}, {tier}");
+        });
     }
 }
 

@@ -615,36 +615,39 @@ const fn edge_mode(mode: u8, mb_x: usize, mb_y: usize) -> u8 {
     }
 }
 
-fn reconstruct(
-    work: &mut [u8; WORK_SIZE],
-    modes: &Modes,
-    coeffs: &[i16; 384],
-    mb_x: usize,
-    mb_y: usize,
-) {
-    let add = |work: &mut [u8; WORK_SIZE], block: usize, at: usize| {
-        let c = &coeffs[block * 16..block * 16 + 16];
-        if c.iter().any(|&v| v != 0) {
-            idct::add_inverse_dct(c, work, at);
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    fn reconstruct(
+        work: &mut [u8; WORK_SIZE],
+        modes: &Modes,
+        coeffs: &[i16; 384],
+        mb_x: usize,
+        mb_y: usize,
+    ) {
+        let add = |work: &mut [u8; WORK_SIZE], block: usize, at: usize| {
+            let c = &coeffs.as_chunks::<16>().0[block];
+            if c.iter().any(|&v| v != 0) {
+                idct::add_inverse_dct(c, work, at);
+            }
+        };
+        if modes.is_i4x4 {
+            for n in 0..16 {
+                let at = Y_OFF + (n / 4) * 4 * BPS + (n % 4) * 4;
+                predict::predict4(work, at, modes.luma[n]);
+                add(work, n, at);
+            }
+        } else {
+            predict::predict_block(work, Y_OFF, 16, edge_mode(modes.luma[0], mb_x, mb_y));
+            for n in 0..16 {
+                add(work, n, Y_OFF + (n / 4) * 4 * BPS + (n % 4) * 4);
+            }
         }
-    };
-    if modes.is_i4x4 {
-        for n in 0..16 {
-            let at = Y_OFF + (n / 4) * 4 * BPS + (n % 4) * 4;
-            predict::predict4(work, at, modes.luma[n]);
-            add(work, n, at);
-        }
-    } else {
-        predict::predict_block(work, Y_OFF, 16, edge_mode(modes.luma[0], mb_x, mb_y));
-        for n in 0..16 {
-            add(work, n, Y_OFF + (n / 4) * 4 * BPS + (n % 4) * 4);
-        }
-    }
-    let chroma = edge_mode(modes.chroma, mb_x, mb_y);
-    for (off, base) in [(U_OFF, 16), (V_OFF, 20)] {
-        predict::predict_block(work, off, 8, chroma);
-        for n in 0..4 {
-            add(work, base + n, off + (n / 2) * 4 * BPS + (n % 2) * 4);
+        let chroma = edge_mode(modes.chroma, mb_x, mb_y);
+        for (off, base) in [(U_OFF, 16), (V_OFF, 20)] {
+            predict::predict_block(work, off, 8, chroma);
+            for n in 0..4 {
+                add(work, base + n, off + (n / 2) * 4 * BPS + (n % 2) * 4);
+            }
         }
     }
 }
