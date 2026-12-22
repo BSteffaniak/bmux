@@ -426,6 +426,36 @@ fn multicol_inside_pages_continues_in_new_columns() {
     assert_eq!(boxes(&pages[1], nodes[7]), vec![(0.0, 0.0, 50.0, 30.0)]);
 }
 
+/// Each column set of a multi-column container with a spanner fills rows of its columns to
+/// each page's end, and the spanner breaks as a box does.
+#[test]
+fn column_sets_around_a_spanner_fill_rows_per_page() {
+    let mut markup = String::from(r#"<div style="columns:2;column-gap:0">"#);
+    for _ in 0..6 {
+        markup.push_str(r#"<div style="height:30px"></div>"#);
+    }
+    markup.push_str(r#"<div style="column-span:all;height:20px"></div>"#);
+    for _ in 0..12 {
+        markup.push_str(r#"<div style="height:30px"></div>"#);
+    }
+    markup.push_str("</div>");
+    let (pages, nodes) = pages(&markup, PAGE);
+    assert_eq!(pages.len(), 4);
+    // The first set balances on page 1; the spanner moves whole to page 2 (a break before it
+    // fits).
+    assert_eq!(boxes(&pages[0], nodes[4]), vec![(50.0, 0.0, 50.0, 30.0)]);
+    assert!(boxes(&pages[0], nodes[7]).is_empty());
+    assert_eq!(boxes(&pages[1], nodes[7]), vec![(0.0, 0.0, 100.0, 20.0)]);
+    // The second set fills rows of two and three blocks per column on pages 2 and 3, and
+    // balances the rest on page 4.
+    assert_eq!(boxes(&pages[1], nodes[8]), vec![(0.0, 20.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[1], nodes[10]), vec![(50.0, 20.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[2], nodes[12]), vec![(0.0, 0.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[2], nodes[15]), vec![(50.0, 0.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[3], nodes[18]), vec![(0.0, 0.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[3], nodes[19]), vec![(50.0, 0.0, 50.0, 30.0)]);
+}
+
 /// Fixed boxes repeat on every page (CSS 2.1 §9.6.1).
 #[test]
 fn fixed_boxes_repeat_on_every_page() {
@@ -680,7 +710,7 @@ fn fixed_boxes_sit_against_each_page() {
 /// context.
 fn spanner_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
     for _ in 0..=rng.below(4) {
-        match rng.below(if depth > 2 { 2 } else { 5 }) {
+        match rng.below(if depth > 2 { 2 } else { 8 }) {
             0 => {
                 push(
                     out,
@@ -705,6 +735,27 @@ fn spanner_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
                 out.push_str(r#"<div style="float:left;width:20px">"#);
                 random_words(rng, 4, word, out);
                 out.push_str("</div>");
+            }
+            // Monolithic content, parallel flows and forced breaks (images small enough that a
+            // first-child chain fits the shortest page).
+            3 => push(
+                out,
+                format_args!(
+                    r#"<div><img width="20" height="{}"></div>"#,
+                    rng.below(30) + 5
+                ),
+            ),
+            4 => {
+                out.push_str(r#"<div style="display:flex"><div style="width:25px">"#);
+                random_words(rng, 6, word, out);
+                out.push_str(r#"</div><div style="width:25px;line-height:20px">"#);
+                random_words(rng, 4, word, out);
+                out.push_str("</div></div>");
+            }
+            5 => {
+                out.push_str(r#"<p style="break-before:page">"#);
+                random_words(rng, 6, word, out);
+                out.push_str("</p>");
             }
             _ => {
                 push(
@@ -731,18 +782,31 @@ fn nested_spanners_keep_every_word_once() {
     let mut rng = Rng(0x5a_a4e5);
     for _ in 0..documents(300) {
         let mut word = 0;
-        let mut markup = String::from(
-            r#"<div style="font-size:10px;line-height:10px"><div style="columns:2;column-gap:0">"#,
-        );
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        // Content before and after the container, so it starts and ends anywhere on a page.
+        let leading = rng.below(2) == 0;
+        if leading {
+            markup.push_str("<p>");
+            random_words(&mut rng, 12, &mut word, &mut markup);
+            markup.push_str("</p>");
+        }
+        markup.push_str(r#"<div style="columns:2;column-gap:0">"#);
         spanner_flow(&mut rng, 0, &mut word, &mut markup);
-        markup.push_str("</div></div>");
+        markup.push_str("</div>");
+        if rng.below(2) == 0 {
+            markup.push_str("<p>");
+            random_words(&mut rng, 12, &mut word, &mut markup);
+            markup.push_str("</p>");
+        }
+        markup.push_str("</div>");
         let mut expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
         expected.sort();
-        for height in [10_000.0, 100.0] {
-            let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+        for height in [10_000.0, 100.0, 80.0] {
+            let (pages, nodes) = pages_with(&markup, &mut |_| PageSpec {
                 size: Size::new(PAGE.width, height),
                 margins: Sides::ZERO,
             });
+            let multicol = nodes[if leading { 2 } else { 1 }];
             let mut found = words(&pages);
             found.sort();
             assert_eq!(found, expected, "{height}\n{markup}");
@@ -753,9 +817,38 @@ fn nested_spanners_keep_every_word_once() {
                         "page {index}: a line at {y} ({h} tall)\n{markup}"
                     );
                 }
+                // No row of columns runs past the container (more columns than it has).
+                for x in column_starts(&page.fragment, multicol) {
+                    assert!(
+                        x < PAGE.width - 0.01,
+                        "page {index}: a column at x {x}\n{markup}"
+                    );
+                }
             }
         }
     }
+}
+
+/// Where the in-flow column content of multi-column container `node` on `page` starts
+/// along the inline axis (page coordinates).
+fn column_starts(page: &Fragment, node: NodeKey) -> Vec<f32> {
+    fn walk(f: &Fragment, x: f32, node: NodeKey, out: &mut Vec<f32>) {
+        if f.node == Some(node) {
+            out.extend(
+                f.children
+                    .iter()
+                    .filter(|c| !c.fragment.flags.float && !c.fragment.flags.out_of_flow)
+                    .map(|c| x + c.offset.x),
+            );
+            return;
+        }
+        for c in &f.children {
+            walk(&c.fragment, x + c.offset.x, node, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(page, 0.0, node, &mut out);
+    out
 }
 
 /// How many random documents a randomized test checks: `default`, or

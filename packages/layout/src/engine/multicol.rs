@@ -308,13 +308,17 @@ pub fn layout_multicol(
         }
     }
     let single_segment = segments.len() == 1;
+    // Inside an outer fragmentation, keep the column sets' content and the spanners for it
+    // (CSS Multi-column 1 §8): each set fills rows of columns per outer fragmentainer.
+    let keep = e.fragmenting && cb.mode == super::Mode::Layout;
+    let mut parts: Vec<fragmentation::ColumnPart> = Vec::new();
     let mut out = FlowOut::default();
     let mut rules = Vec::new();
     let mut top = 0.0;
     for segment in segments {
         match segment {
             Segment::Spanner(child) => {
-                top += spanner(e, child, span_cb, top, &mut out);
+                top += spanner(e, child, span_cb, top, &mut out, keep.then_some(&mut parts));
             }
             Segment::Columns(children) => {
                 let mut bfc = Bfc::default();
@@ -352,22 +356,15 @@ pub fn layout_multicol(
                     cache: &*e.cache,
                 };
                 let mut sets = Vec::with_capacity(spanners.len() + 1);
-                let mut kept = None;
                 if spanners.is_empty() {
-                    let (set, flow) = fill(
+                    sets.push(fill(
                         &cols,
                         items,
                         total,
                         &info,
                         single_segment,
                         std::mem::take(&mut part.hoisted),
-                    );
-                    sets.push(set);
-                    // Inside an outer fragmentation, keep the column content for it (CSS
-                    // Multi-column 1 §8): it fills rows of columns per outer fragmentainer.
-                    if outer && single_segment && cb.mode == super::Mode::Layout {
-                        kept = Some(flow);
-                    }
+                    ));
                 } else {
                     let end = total.max(fragmentation::content_end(&items));
                     let mut hoisted = std::mem::take(&mut part.hoisted);
@@ -389,27 +386,11 @@ pub fn layout_multicol(
                             .into_iter()
                             .map(|h| h.translated(Point::new(0.0, -from)))
                             .collect();
-                        let (set, _) = fill(&cols, set_items, to - from, &info, false, here);
-                        sets.push(set);
+                        sets.push(fill(&cols, set_items, to - from, &info, false, here));
                         from = to;
                     }
                 }
                 drop(fragmenting);
-                if let Some(flow) = kept {
-                    e.cache[id.index()].columns = Some(Arc::new(fragmentation::ColumnFlow {
-                        items: flow.items,
-                        points: flow.points,
-                        end: flow.end,
-                        index: flow.index,
-                        count: n,
-                        width: w,
-                        gap,
-                        content_width: cb.width,
-                        rtl: cols.rtl,
-                        rule: cols.rule,
-                        balance: cols.fill != ColumnFill::Auto,
-                    }));
-                }
                 // Baselines stay in the first column.
                 if out.first_baseline.is_none() {
                     out.first_baseline = part.first_baseline.map(|v| v + top);
@@ -417,9 +398,11 @@ pub fn layout_multicol(
                 if let Some(last) = part.last_baseline {
                     out.last_baseline = Some(last + top);
                 }
-                for (index, set) in sets.into_iter().enumerate() {
+                for (index, (set, flow)) in sets.into_iter().enumerate() {
                     if index > 0 {
-                        top += spanner(e, spanners[index - 1].id, span_cb, top, &mut out);
+                        let child = spanners[index - 1].id;
+                        top +=
+                            spanner(e, child, span_cb, top, &mut out, keep.then_some(&mut parts));
                     }
                     let offset = Point::new(0.0, top);
                     out.children
@@ -427,10 +410,39 @@ pub fn layout_multicol(
                     out.hoisted
                         .extend(set.hoisted.into_iter().map(|h| h.translated(offset)));
                     rules.extend(set.rules.into_iter().map(|r| r.translate(offset)));
+                    if keep && (set.height > EPSILON || !flow.items.is_empty()) {
+                        parts.push(fragmentation::ColumnPart::Set(Box::new(
+                            fragmentation::ColumnSet {
+                                top,
+                                height: set.height,
+                                items: flow.items,
+                                points: flow.points,
+                                end: flow.end,
+                                index: flow.index,
+                                // A set before a spanner balances.
+                                balance: true,
+                            },
+                        )));
+                    }
                     top += set.height;
                 }
             }
         }
+    }
+    if keep {
+        // The last set balances as `column-fill` says when nothing follows it.
+        if let Some(fragmentation::ColumnPart::Set(set)) = parts.last_mut() {
+            set.balance = cols.fill != ColumnFill::Auto;
+        }
+        e.cache[id.index()].columns = Some(Arc::new(fragmentation::ColumnFlow {
+            parts,
+            count: n,
+            width: w,
+            gap,
+            content_width: cb.width,
+            rtl: cols.rtl,
+            rule: cols.rule,
+        }));
     }
     MulticolOut {
         inner: out,
@@ -439,12 +451,25 @@ pub fn layout_multicol(
     }
 }
 
-/// Lays out spanner `child` across the columns at `top` into `out`; its height.
-fn spanner(e: &mut Engine<'_>, child: BoxId, span_cb: FlowCb, top: f32, out: &mut FlowOut) -> f32 {
+/// Lays out spanner `child` across the columns at `top` into `out` (and, when kept, its
+/// fragments into `parts`); its height.
+fn spanner(
+    e: &mut Engine<'_>,
+    child: BoxId,
+    span_cb: FlowCb,
+    top: f32,
+    out: &mut FlowOut,
+    parts: Option<&mut Vec<fragmentation::ColumnPart>>,
+) -> f32 {
     let mut bfc = Bfc::default();
     let mut part = FlowOut::default();
     layout_spanner(e, child, &mut bfc, span_cb, &mut part);
     let end = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+    if let Some(parts) = parts {
+        parts.extend(part.children.iter().map(|(at, fragment)| {
+            fragmentation::ColumnPart::Spanner(Point::new(at.x, at.y + top), Arc::clone(fragment))
+        }));
+    }
     merge(out, part, Point::new(0.0, top));
     end
 }

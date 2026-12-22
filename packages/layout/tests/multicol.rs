@@ -227,3 +227,28 @@ fn a_multicol_in_columns_fills_each_outer_column() {
     assert_xywh(doc.xywh(8), (50.0, 0.0, 25.0, 30.0));
     assert_xywh(doc.xywh(11), (75.0, 0.0, 25.0, 30.0));
 }
+
+/// A multi-column container with a spanner in another one's columns fills each outer column
+/// with rows of its column sets, the spanner between them (§8).
+#[test]
+fn column_sets_in_outer_columns_fill_each_outer_column() {
+    let mut markup = String::from(
+        r#"<div style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div style="columns:2;column-gap:0">"#,
+    );
+    for _ in 0..6 {
+        markup.push_str(r#"<div style="height:20px"></div>"#);
+    }
+    markup.push_str(r#"<div style="column-span:all;height:10px"></div>"#);
+    for _ in 0..6 {
+        markup.push_str(r#"<div style="height:20px"></div>"#);
+    }
+    markup.push_str("</div></div>");
+    let doc = layout(&markup, 400.0);
+    // The first set balances in the first outer column, the spanner spans the inner
+    // container below it, and the second set fills the rest of that column with a row before
+    // going on in the second.
+    assert_xywh(doc.xywh(8), (0.0, 60.0, 50.0, 10.0));
+    assert_xywh(doc.xywh(9), (0.0, 70.0, 25.0, 20.0));
+    assert_xywh(doc.xywh(10), (25.0, 70.0, 25.0, 20.0));
+    assert_xywh(doc.xywh(11), (50.0, 0.0, 25.0, 20.0));
+}

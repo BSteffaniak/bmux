@@ -138,14 +138,22 @@ is written for this engine (no Taffy dependency).
      (its ancestors go on to hold it). `fit` plans each fragmentainer with the room the
      lag takes, cutting it and planning again when lagging content would overflow it.
    - Nested fragmentation (CSS Multi-column 1 §8): a multi-column container inside a
-     fragmented flow (pages, or another one's columns) keeps its unbroken column content
-     (`ColumnFlow`, in its `BoxCache` entry, only while laid out for a fragmentation:
-     pagination uses caches of its own when the document has multi-column containers).
-     It may break anywhere in its content box (a span point, `BreakPoint::span`) as long as
-     its first row of columns holds their first piece; each outer fragmentainer then holds
-     a row of its columns as tall as the room left, planned again from where the previous
-     row ended (`Resume`, carried in `Carry`), and the last row balances. Only containers
-     with one column set (no spanner) do this; others are cut as laid out.
+     fragmented flow (pages, or another one's columns) keeps its column sets' unbroken
+     content and its spanners (`ColumnFlow` of `ColumnPart`s, in its `BoxCache` entry, only
+     while laid out for a fragmentation: pagination uses caches of its own when the document
+     has multi-column containers). Each set may break anywhere in its range (a span point,
+     `BreakPoint::span`) as long as its first row of columns holds their first piece;
+     spanners break between and inside as boxes do. Each outer fragmentainer then holds the
+     container's parts one after another from where the previous one left them
+     (`ColumnsResume`, carried in `Carry`; a spanner going on keeps what lags in it there):
+     a set holds the rest of its content balanced when it fits a row of its columns, and
+     otherwise a row as tall as the room left; a set or spanner whose first piece overflows
+     the room after other parts goes to the next fragmentainer. Columns may hold less than
+     they laid out (rows end at break points), so a container may go on past its laid-out
+     end: it takes the room down to the fragmentainer's own end (`Slice::limit`), planning
+     reserves the room it grows by for what follows, and when nothing can break earlier it
+     takes the fragmentainer alone. Content going on past the content's end ends the
+     fragmentainer there so another follows.
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its
