@@ -49,6 +49,9 @@ const ATTACH_TOKEN_TTL: Duration = Duration::from_secs(10);
 const EVENT_PUSH_CHANNEL_CAPACITY: usize = 256;
 const CONTROL_FRAME_CHANNEL_CAPACITY: usize = 32;
 const BULK_FRAME_CHANNEL_CAPACITY: usize = 16;
+/// How many control frames in a row a connection's writer sends before a
+/// waiting bulk frame gets a turn (see `write_queued_frames`).
+const CONTROL_FRAMES_PER_BULK_TURN: usize = 8;
 
 const RETAINED_RECIPIENT_LIMIT: usize = 4096;
 const RETAINED_KIND_LIMIT: usize = 64;
@@ -4423,8 +4426,23 @@ async fn write_queued_frames(
 ) {
     let mut control_open = true;
     let mut bulk_open = true;
+    // Control frames go first, but a steady stream of them (replies to a
+    // client sending many requests) must not hold back bulk frames (the
+    // streamed output a client is waiting to show): after a run of control
+    // frames, a waiting bulk frame takes one turn.
+    let mut control_run = 0_usize;
     while control_open || bulk_open {
-        let (frame, lane) = switchy_async::select! {
+        let bulk_turn = if bulk_open && control_run >= CONTROL_FRAMES_PER_BULK_TURN {
+            control_run = 0;
+            // Empty or closed: the select below sees which.
+            bulk_frames.try_recv().ok().map(|frame| (frame, "bulk"))
+        } else {
+            None
+        };
+        let (frame, lane) = if let Some(turn) = bulk_turn {
+            turn
+        } else {
+            switchy_async::select! {
             biased;
             received = control_frames.recv(), if control_open => {
                 if let Some(frame) = received {
@@ -4442,7 +4460,13 @@ async fn write_queued_frames(
                     continue;
                 }
             }
+            }
         };
+        if lane == "control" {
+            control_run += 1;
+        } else {
+            control_run = 0;
+        }
         // A timeout may leave a partial frame on the wire. Close the transport
         // and discard both queues; never resume or retry this frame.
         match switchy_async::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
@@ -7189,6 +7213,60 @@ mod tests {
                 (EnvelopeKind::Event, 103),
             ]
         );
+        drop((peer, listener));
+        remove_private_socket(&path).unwrap();
+    }
+
+    /// A long run of control frames lets a waiting bulk frame through after
+    /// every [`CONTROL_FRAMES_PER_BULK_TURN`] of them, so streamed output is
+    /// never starved by replies.
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn write_queued_frames_gives_bulk_a_turn_in_a_long_control_run() {
+        let path = private_socket_path();
+        let endpoint = IpcEndpoint::UnixSocket(path.clone());
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let mut peer = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let stream: ErasedIpcStream = listener.accept().await.unwrap().into();
+        let (_reader, writer) = stream.into_split();
+        let control_count = CONTROL_FRAMES_PER_BULK_TURN * 2 + 2;
+        let (control_tx, control_rx) = mpsc::channel(control_count);
+        let (bulk_tx, bulk_rx) = mpsc::channel(4);
+        for id in 100..102_u64 {
+            let envelope = Envelope::new(id, EnvelopeKind::Event, Vec::new());
+            bulk_tx
+                .try_send(bmux_ipc::frame::encode_frame(&envelope).unwrap())
+                .unwrap();
+        }
+        for id in 1..=u64::try_from(control_count).unwrap() {
+            let envelope = Envelope::new(id, EnvelopeKind::Response, Vec::new());
+            control_tx
+                .try_send(bmux_ipc::frame::encode_frame(&envelope).unwrap())
+                .unwrap();
+        }
+        drop(control_tx);
+        drop(bulk_tx);
+        let writer_task = switchy_async::task::spawn(async move {
+            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(2)).await;
+        });
+        let mut received = Vec::new();
+        for _ in 0..control_count + 2 {
+            let envelope =
+                switchy_async::time::timeout(Duration::from_secs(2), peer.recv_envelope())
+                    .await
+                    .expect("expected queued frame")
+                    .unwrap();
+            received.push(envelope.request_id);
+        }
+        writer_task.await.unwrap();
+        let run = CONTROL_FRAMES_PER_BULK_TURN;
+        let first_bulk = received.iter().position(|id| *id == 100).unwrap();
+        let second_bulk = received.iter().position(|id| *id == 101).unwrap();
+        assert_eq!(first_bulk, run, "{received:?}");
+        assert_eq!(second_bulk, 2 * run + 1, "{received:?}");
+        // Each lane keeps its own order.
+        let control: Vec<u64> = received.iter().copied().filter(|id| *id < 100).collect();
+        assert!(control.windows(2).all(|pair| pair[0] < pair[1]), "{received:?}");
         drop((peer, listener));
         remove_private_socket(&path).unwrap();
     }
