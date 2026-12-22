@@ -415,6 +415,20 @@ if functions in it were compiled since, so a warm load starts with what the prev
 compiled. `bmux_web_api`'s `BmuxJsEngine` keeps a process-wide LRU (sources of 16 KiB and more,
 192 MiB at most) shared in shape with its QuickJS bytecode cache.
 
+Bytes loaded from a cache's shared buffer (`deserialize_shared`, which `eval_script` and module
+loading use) are checked once per process, not once per runtime: a body's checks depend on its
+bytes alone, so the process keeps, per buffer (by address, held weakly so the address cannot be
+reused while the entry lives) and body offset, what each body was checked to be (the verifier's
+verdict, the environments its code reaches around its closures, its instruction and position
+bytes). Later loads in any runtime decode only what is theirs (names as their own atoms,
+constants, nested placeholders), compare the name table's length and every constant's kind
+with what was checked, and run the same instruction bytes (`Body.code` and `Positions` are
+`Arc<[u8]>`). Bytes that fail a check are never recorded, and the bytecode-mutation fuzzer loads
+every damaged buffer both on its own and as a cache's in two runtimes. The verifier's linear pass
+also finds the environment needs of code that pushes no environment of its own (most
+functions); only the rest get the path-by-path scope analysis. Names stay per runtime (only the
+prelude's would all be frozen-base atoms), so page scripts share their code too.
+
 ## Bytecode (Track J2)
 
 The compiler emits the in-memory `Instr` enum through `emit` / `here` / `patch` /
