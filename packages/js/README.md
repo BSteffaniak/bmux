@@ -538,7 +538,20 @@ loop borrowing its code without a reference count (closures -1%, navier-stokes +
 code layout) and, in milestone 1, fast paths expanded for both operand widths.
 
 Not done yet from the track: quickening of calls and arithmetic, protectors
-(milestone 2), further superinstructions, the int32 tag decision and leaner frames (milestone 3).
+(milestone 2), further superinstructions and leaner frames (milestone 3).
+
+The int32 tag (small integers as their own `Val` tag, as QuickJS and V8 have) was measured
+and not adopted for now. The instructions it could save are the number-to-integer
+conversions: `ToInt32` for bitwise operators and the `f64` to `u32` check of element keys.
+They are 5.9% of crypto (248 M of `to_int32`, 171 M of key checks in 7.1 G), 2.9% of
+navier-stokes (key checks), 1.1% of arrays, 0.7% of richards and none of raytrace
+(callgrind, per source line). An integer tag still checks and extracts, so about half of
+that would go: about 3% on crypto and 1.5% on navier-stokes. Meanwhile every numeric fast
+path would gain an integer-or-double dispatch and overflow-checked integer forms, which
+costs the double-heavy workloads (navier-stokes, raytrace), and every `Val::as_number`
+user would change. Revisit if bitwise-heavy code becomes a target; compressed integer
+element storage gets most of the element-key benefit without a tag.
+
 
 ## Measurement (Track J0)
 
