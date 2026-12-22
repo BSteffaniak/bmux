@@ -648,8 +648,16 @@ million (`night-pixels`).
 
 ## HW2: 2D raster, codecs and terminal float kernels
 
-Times are of the fastest run, single-threaded, on the machine of HW0's baselines,
-before and after measured in turn.
+Every kernel gives the same bits on every tier, and the same as before it was
+changed. Besides the tests that compare tiers, 1,524 pictures of the resvg suite
+and 105 canvas drawings were rendered by both builds, on each tier: not one byte
+differs.
+
+Measured on the machine of HW0's baselines, shared as it was then (load average 35
+to 60), the build of `ae513c79c` and the new one in turn, single-threaded unless it
+says otherwise. "Before" is baseline x86-64. Cycles are user cycles per run
+(`perf stat -e cycles:u`), the fewest of three rounds; times are the fastest run of
+three rounds. Differences under 10% mean nothing.
 
 ### PNG encoding
 
@@ -691,3 +699,91 @@ What to know about it:
 
 `tools/codec-reference` keeps the crate, outside this workspace, to repeat the
 comparison: `cargo run --release --bin png -- bench FILE...`.
+
+### Decoding
+
+| Million cycles | Before | Portable | SSE4.1 | AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG 4:2:0, landscape 1280x960 | 35.8 | 30.5 | 27.0 | 26.4 |
+| WebP lossy, landscape 1280x960 | 94.2 | 86.3 | 77.8 | 80.2 |
+| PNG unfilter Paeth, RGB and RGBA, 24 MiB | 134.4 | 135.7 | 84.6 | 85.9 |
+
+By profile, JPEG's upsampling and colour conversion take half the cycles they did
+and WebP's colour conversion a fifth. JPEG's 8x8 inverse transform gained only 1.3
+times: its 32-bit arithmetic, which the reference decoder's exact output needs, was
+vector code before. What remains is mostly entropy decoding (28% of a JPEG, over
+half of a WebP), one symbol after another.
+
+Dropped: hand-written Sub and Average unfilters, which were slower than the
+portable loops, and AVX2 for Paeth, which has no more pixels side by side to use it
+on.
+
+### Resampling
+
+| Lanczos3 3840x2160 to 960x540 | Before | Portable | SSE4.1 | AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| Million cycles, one thread | 280.2 | 147.1 | 102.9 | 66.3 |
+| ms, one thread | 68.7 | 42.8 | 33.3 | 19.5 |
+| ms, up to 8 threads | | 8.8 | 7.2 | 5.1 |
+
+The vertical pass goes down the picture a cache line of each row at a time. The
+feature `threads` (which `bmux_image` enables) splits it into bands of rows on
+`switchy_thread`, for work worth it; a cancelled resize still stops between bands. Eight
+threads made it 3.8 times faster with AVX2, on a machine whose cores were all busy;
+how it scales on an idle one is not measured.
+
+### Filling, compositing and blurring
+
+| Million cycles, 1000x1000 circle | Before | Portable | SSE4.1 | AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| coverage of the path | 20.2 | 5.1 | 4.2 | 2.9 |
+| fill, solid | 54.0 | 8.1 | 6.2 | 3.9 |
+| fill, linear gradient | 116.6 | 45.9 | 48.2 | 22.8 |
+| fill, radial gradient | 180.2 | 87.1 | 92.2 | 46.0 |
+| fill, solid, multiply | 161.8 | 127.3 | 132.1 | 88.5 |
+| fill, solid, luminosity | 224.0 | 151.4 | 141.6 | 78.9 |
+| 2,000 circles of 10x10, path to pixels | 81.7 | 70.4 | 63.5 | 54.9 |
+
+Small shapes gain least: their edges are most of them, and are walked one crossing
+at a time.
+
+| ms, 1000x600 | Before | Portable | SSE4.1 | AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| canvas fill solid | 18.0 | 4.8 | 5.1 | 3.3 |
+| canvas fill solid, multiply | 38.9 | 25.3 | 24.4 | 16.6 |
+| canvas fill linear gradient | 32.9 | 18.6 | 18.0 | 9.2 |
+| canvas fill radial gradient | 36.5 | 34.9 | 26.1 | 12.1 |
+| canvas scaled image from 256x256 | 57.3 | 46.8 | 35.3 | 14.8 |
+| canvas blur 1.5 px | 162.3 | 135.8 | 126.3 | 7.7 |
+| canvas blur 8 px | 28.6 | 9.6 | 9.4 | 7.6 |
+| SVG linear gradient | 25.6 | 7.9 | 8.4 | 3.6 |
+| SVG pattern | 53.6 | 14.6 | 10.8 | 11.2 |
+| SVG group opacity | 22.4 | 4.6 | 3.8 | 2.6 |
+| SVG blend multiply | 42.1 | 23.5 | 22.5 | 10.3 |
+| SVG blur 6 | 70.5 | 25.0 | 18.9 | 18.6 |
+| SVG blur 1.4 | 248.3 | 187.4 | 183.4 | 33.1 |
+| SVG color matrix | 61.5 | 39.6 | 39.2 | 20.9 |
+
+What to know to write another:
+
+- `path::composite::fill_mask_with` takes a `Shader`. Implement it for a struct with
+  `#[inline(always)]` on `color`: a closure is a shader too, but the compiler may
+  leave its body outside the kernel, where `mul_add` stays a call.
+- `std::array::from_fn` and `Option::map_or` with a large closure stay outside the
+  same way. Look at the profile for functions that should not be there.
+- `as` casts from floats to integers check for overflow and NaN, which keeps many
+  loops from vectorizing. `path::round_positive` rounds without them.
+- `path::blur` blurs floats and bytes, rows and columns, four lines side by side.
+
+### Terminal float kernels
+
+| ms | Before | Portable | AVX2 |
+| --- | ---: | ---: | ---: |
+| 60,000 subcell strokes | 12.1 | 12.1 | 7.7 |
+| 6,000 subcell curves | 4.5 | 4.4 | 3.8 |
+| unproject 200x60 cells, affine | 0.087 | 0.085 | 0.032 |
+| unproject 200x60 cells, projective | 0.127 | 0.122 | 0.032 |
+
+Translated and scaled projections take the same time as before.
+
+Path stroking was left alone: it computes points segment by segment, not in rows.
