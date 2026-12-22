@@ -11,6 +11,7 @@ mod from_async;
 pub mod function;
 mod global;
 mod iterator;
+pub use iterator::create_array_iterator;
 mod iterator_helpers;
 pub mod json;
 mod math;

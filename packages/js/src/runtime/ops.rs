@@ -2156,10 +2156,10 @@ impl Runtime {
         }
         let fp = self.heap.obj(self.intrinsics.function_prototype);
         let (_, hi) = fp.get_named(&self.shapes, symbols::HAS_INSTANCE)?;
-        let Slot::Data(h) = hi.slot else {
+        let Slot::Data(handler) = hi.slot else {
             return None;
         };
-        let hg = h.get().as_object()?;
+        let hg = handler.get().as_object()?;
         if !matches!(&self.heap.obj(hg).kind, ObjectKind::Native(n)
             if matches!(n.imp, crate::object::NativeImpl::Builtin(f)
                 if std::ptr::fn_addr_eq(f, crate::builtins::function::HAS_INSTANCE)))
@@ -2167,10 +2167,10 @@ impl Runtime {
             return None;
         }
         let (_, pp) = co.get_named(&self.shapes, names::PROTOTYPE)?;
-        let Slot::Data(p) = pp.slot else {
+        let Slot::Data(proto_value) = pp.slot else {
             return None;
         };
-        let p = p.get().as_object()?;
+        let proto = proto_value.get().as_object()?;
         let Value::Object(og) = o else {
             return Some(false);
         };
@@ -2182,7 +2182,7 @@ impl Runtime {
             }
             match ob.proto {
                 None => return Some(false),
-                Some(x) if x == p => return Some(true),
+                Some(x) if x == proto => return Some(true),
                 Some(x) => og = x,
             }
         }

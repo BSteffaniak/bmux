@@ -4532,6 +4532,9 @@ impl Runtime {
     ///
     /// * The value is not iterable.
     pub fn get_iterator(&mut self, o: &Value) -> JsResult<(Value, Value)> {
+        if let Some(r) = self.plain_array_iterator(o) {
+            return Ok(r);
+        }
         let Some(m) = self.get_method(o, symbols::ITERATOR.into())? else {
             let s = self.display_iterable_name(o);
             return self.type_error(&format!("{s} is not iterable"));
@@ -4542,6 +4545,41 @@ impl Runtime {
         }
         let next = self.get_v(&it, names::NEXT.into())?;
         Ok((it, next))
+    }
+
+    /// `GetIterator` of an array whose iteration nobody changed: `Array.prototype[@@iterator]`
+    /// is still `Array.prototype.values`, the array has no own `@@iterator`, and the array
+    /// iterators' `next` is the built-in one. The iterator is made directly, without calling
+    /// the method or looking `next` up generically.
+    fn plain_array_iterator(&mut self, o: &Value) -> Option<(Value, Value)> {
+        let Value::Object(g) = o else {
+            return None;
+        };
+        let ap = self.intrinsics.array_prototype;
+        let arr = self.heap.obj(*g);
+        if !matches!(arr.kind, ObjectKind::Array { .. })
+            || arr.proto != Some(ap)
+            || arr.get_named(&self.shapes, symbols::ITERATOR).is_some()
+        {
+            return None;
+        }
+        let data = |obj: &Object, key: Atom| match obj.get_named(&self.shapes, key) {
+            Some((_, p)) => match p.slot {
+                Slot::Data(v) => v.get().as_object(),
+                _ => None,
+            },
+            None => None,
+        };
+        if data(self.heap.obj(ap), symbols::ITERATOR) != Some(self.intrinsics.array_values) {
+            return None;
+        }
+        let aip = self.heap.obj(self.intrinsics.array_iterator_prototype);
+        let next = self.intrinsics.array_iterator_next;
+        if data(aip, names::NEXT) != Some(next) {
+            return None;
+        }
+        let it = crate::builtins::create_array_iterator(self, *g, IterKind::Values);
+        Some((it, Value::Object(next)))
     }
 
     fn display_iterable_name(&mut self, o: &Value) -> String {
