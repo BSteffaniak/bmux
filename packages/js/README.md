@@ -518,6 +518,7 @@ Each step's J0 numbers (one cold run; the page row is react-todomvc, pauses are 
 | 1. variable-size cells | 842.5 | 642 769 | 14 256 | 2 450 / 100 216 (2.8x / 2.5x) | 2.8–3.5 / 10.5–11.7 |
 | 1b. cage (master moved: react 869.7 M before this step) | 856.4 | 642 369 | 14 908 | 2 238 / 97 144 (2.5x / 2.5x) | 2.9 / 13.4 |
 | 2. strings and `BigInt`s as cells (master moved: react 826.1 M before this step) | 795.3 | 642 841 | 15 188 | 1 847 / 95 228 (2.3x / 2.4x) | 3.0–4.2 / 10.1–13.6 |
+| 3–5 so far: lazy builtins, inline slots, lazy sweeping, exact-size environments and kind payloads, literal sizing, 80-byte object cells (master moved: react 522.2 M before the lazy-sweep commit) | 518.4 | 377 719 | 16 860 | 1 817 / 69 260 (1.2x / 1.7x) | 0.9–1.5 / 3.9–4.3 |
 
 Step 1 replaces the arena of 88-byte enum cells with the cell space described under "Memory:
 lazy compilation and layout". It is the foundation, not a win by itself: objects and
@@ -600,6 +601,29 @@ pages; instructions fell 9% on hooks and 0.3–1.7% on the pages. `arguments` ob
 them (or has a direct `eval`). Array literals without a spread reserve their element count up front
 (`NewArray`'s capacity), instead of growing from empty by doubling: splay's allocator calls fell
 46% and its peak from 82.8 to 76.4 MB.
+
+Step 5 so far shrinks the object cell from 88 to 80 bytes: a slot vector no longer stores its
+slots cell's handle (a flag in its capacity says the slots are a slots cell's payload, and the
+collector finds the cell from the pointer), so it is a pointer and two 32-bit counts. A class
+constructor's fields and private methods moved behind one optional box, so the closure in every
+function object's cell is 32 bytes smaller (a function cell is 160 bytes instead of 224):
+mermaid's peak fell from 94.8 to 89.5 MB and chart.js's from 33.0 to 31.8 MB. Tried and not
+kept: 16-byte dense element vectors (a 64-byte object) bought nothing with the current size
+classes (a 72-byte cell rounds up to 80) and cost 0.3–2% instructions.
+
+Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
+objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K
+arrays (96-byte cells plus 80-byte element buffers from `malloc`, 11 MB); QuickJS holds about
+the same live data, so its 40 MB peak against our 69 MB is collection headroom: collections run
+when as many bytes were allocated as survived, and the survivor estimate (`object_size`, 24
+bytes a slot and 16 an element) overstates splay's live size by half (55 MB estimated against
+36 MB in cells and buffers), so the heap grows to about twice the real live size. Exact
+accounting and pacing are step 7; one-byte strings and 8-byte slots would take another 5 MB off
+the live size. On the pages the cell space is small: at the end of react-todomvc the cage holds
+2.0 MB resident (1.4 MB live), vue 2.0 MB, d3 1.9 MB, chart.js 3.7 MB, virtual-list 12.1 MB,
+mermaid 13.4 MB. React's 16.9 MB peak against QuickJS's 12.3 MB is therefore not the cell heap
+(at most 2 MB of it): it is compiled code, parse and compile transients and other `malloc`
+memory, the same place the allocator calls go (see the DHAT breakdown below).
 
 Whether 3b's inline slots worsened pauses (a run read median 3.7 / max 12.9 ms after 3b,
 against 2.2 / 9.4 before): no. Interleaved runs of the binary before 3b, after 3b and with lazy
