@@ -239,6 +239,125 @@ pub fn project_metadata(list: &DisplayList, tree: &FragmentTree, cell: CellSize)
     }
 }
 
+/// Project the items of `fragments` (of `tree`, in paint order, with their items built),
+/// hidden or not, and with `metadata` the whole document's metadata as
+/// [`project_metadata`] gives it.
+///
+/// Whole-document queries that need part of what the document paints (the text that may
+/// hold a match, list markers, a band of rows) project only that part.
+#[must_use]
+pub fn project_fragments(
+    list: &DisplayList,
+    tree: &FragmentTree,
+    cell: CellSize,
+    fragments: &[usize],
+    metadata: bool,
+) -> Projected {
+    let mut projector = Projector::new(list, tree, cell);
+    projector.cull = false;
+    let mut ops = Vec::new();
+    if metadata {
+        for &index in list.meta_order(tree) {
+            for item in projector.items(index) {
+                if crate::build::adds_metadata(item) {
+                    ops.clear();
+                    projector.record(item, &mut ops);
+                    projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Metadata);
+                }
+            }
+        }
+    }
+    for &index in fragments {
+        for item in projector.items(index) {
+            ops.clear();
+            projector.record(item, &mut ops);
+            projector.apply_phase(&ops, item.clip(), (0, 0), Phase::Paint);
+        }
+    }
+    projector.finish();
+    Projected {
+        snapshot: projector.snapshot,
+        marks: Vec::new(),
+    }
+}
+
+/// The fragments of `tree` whose subtrees reach the document rows `top` to `bottom`.
+///
+/// Rows are CSS px with the layers where the tree's scroll offsets put them, clips
+/// ignored; the fragments come in paint order: what a band of the whole document paints.
+#[must_use]
+pub fn fragments_on_rows(tree: &FragmentTree, (top, bottom): (f32, f32)) -> Vec<usize> {
+    let mut filter = Rows { tree, top, bottom };
+    let mut out = Vec::new();
+    tree.visit_paint_filtered(&mut filter, &mut |index| out.push(index));
+    out
+}
+
+/// `fragments` of `tree` in paint order, walking only the subtrees that hold them.
+#[must_use]
+pub fn in_paint_order(tree: &FragmentTree, fragments: &[usize]) -> Vec<usize> {
+    // 1: wanted; 2: holds a wanted fragment below.
+    let mut marks = vec![0_u8; tree.capacity()];
+    for &index in fragments {
+        let Some(mark) = marks.get_mut(index) else {
+            continue;
+        };
+        *mark |= 1;
+        let mut at = tree.holder(index);
+        while let Some(holder) = at {
+            let Some(mark) = marks.get_mut(holder) else {
+                break;
+            };
+            if *mark & 2 != 0 {
+                break;
+            }
+            *mark |= 2;
+            at = tree.holder(holder);
+        }
+    }
+    let mut out = Vec::with_capacity(fragments.len());
+    tree.visit_paint(
+        &mut |index| marks.get(index).is_some_and(|&mark| mark != 0),
+        &mut |index| {
+            if marks.get(index).is_some_and(|&mark| mark & 1 != 0) {
+                out.push(index);
+            }
+        },
+    );
+    out
+}
+
+/// The paint walk filter of [`fragments_on_rows`].
+struct Rows<'a> {
+    tree: &'a FragmentTree,
+    top: f32,
+    bottom: f32,
+}
+
+impl bmux_layout::tree::PaintFilter for Rows<'_> {
+    fn keep(&mut self, index: usize) -> bool {
+        let tree = self.tree;
+        // Scroll containers' content overflows their subtrees' bounds (they clip it).
+        tree.holds_scrollers(index)
+            || (tree.scroll_state().viewport != Point::ZERO && tree.holds_fixed(index))
+            || tree.get(index).is_none_or(|flat| {
+                let bounds = tree
+                    .bounds(index)
+                    .translate(tree.layer_offset(flat.layer).total());
+                bounds.y <= self.bottom && bounds.bottom() >= self.top
+            })
+    }
+
+    fn region(&mut self, index: usize) -> Option<(f32, f32)> {
+        if self.tree.scroll_state().viewport != Point::ZERO || self.tree.holds_scrollers(index) {
+            return None;
+        }
+        let layer = self.tree.child_layer(index);
+        let y = self.tree.layer_offset(layer).total().y;
+        Some((self.top - y, self.bottom - y))
+    }
+}
+
 /// The cell rectangles `node` paints, in paint order: its element boxes and its text runs
 /// (what hit tests and node rectangles use).
 #[must_use]

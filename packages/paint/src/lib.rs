@@ -19,12 +19,16 @@
 mod build;
 pub mod cells;
 mod list;
+pub mod query;
 #[cfg(feature = "raster")]
 pub mod raster;
 mod source;
 pub mod style;
 
-pub use build::{build, build_deferred, has_stale, realize, realize_all, update, update_deferred};
+pub use build::{
+    build, build_deferred, has_stale, realize, realize_all, realize_metadata, update,
+    update_deferred,
+};
 pub use list::{
     BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
     NodeItems, OutlineItem, TextItem,

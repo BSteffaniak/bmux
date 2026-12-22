@@ -129,6 +129,51 @@ pub fn realize_all(list: &mut DisplayList, tree: &FragmentTree, source: &dyn Pai
     realize(list, tree, source, &stale);
 }
 
+/// Build the items of the stale fragments that may add metadata (focus targets, anchors,
+/// links): whole-document metadata queries read only those.
+///
+/// A fragment whose key's items were built while the source's
+/// [`PaintSource::memo_epoch`] held, and added no metadata, stays stale (it adds none at
+/// any position), as do fragments that build no items; every other stale fragment is
+/// built.
+pub fn realize_metadata(list: &mut DisplayList, tree: &FragmentTree, source: &dyn PaintSource) {
+    let epoch = source.memo_epoch();
+    let known = epoch.is_some() && list.memo.epoch == epoch;
+    let (metas, generation) = (&list.memo.meta, list.memo.generation);
+    let stale: Vec<usize> = list
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.stale)
+        .filter_map(|(index, node)| {
+            let flat = tree.get(index)?;
+            // Fragments that build no items (lines, inline boxes, groups, anonymous boxes)
+            // add nothing either.
+            let key = item_key(flat)?;
+            let skip = known
+                && match node.hint.0 {
+                    // The slot's last build, of the same key under this memo.
+                    Some((built, at, meta)) if built == key && at == generation => !meta,
+                    _ => metas.get(&key) == Some(&false),
+                };
+            (!skip).then_some(index)
+        })
+        .collect();
+    realize(list, tree, source, &stale);
+}
+
+/// The key under which [`Memo::meta`] notes whether a fragment's items add metadata: that
+/// depends on the document alone (the key's element or text node, its style and its
+/// ancestors), not on where the fragment is, for the fragments that build items.
+fn item_key(flat: &FlatFragment) -> Option<NodeKey> {
+    matches!(
+        flat.fragment.kind,
+        FragmentKind::Box | FragmentKind::Text(_)
+    )
+    .then(|| flat.node())
+    .flatten()
+}
+
 /// Whether any fragment's items are not built yet.
 #[must_use]
 pub fn has_stale(list: &DisplayList) -> bool {
@@ -174,34 +219,7 @@ fn update_with(
     rebuild.sort_unstable();
     rebuild.dedup();
     let Some(source) = source else {
-        if !dirty.is_empty() {
-            list.memo.clear();
-        }
-        // Deferred: the items wait for `realize`; until then the fragments may hold metadata.
-        for &index in &rebuild {
-            let node = &mut list.nodes[index];
-            meta_moved |= !node.meta;
-            node.items.clear();
-            node.stale = true;
-            node.meta = true;
-            node.generation = node.generation.wrapping_add(1);
-        }
-        if changes.freed.is_empty() && rebuild.len() == tree.fragments().count() {
-            // Every fragment (a new tree): all may hold metadata, in one pass.
-            for (index, flat) in tree.fragments() {
-                let node = &mut list.nodes[index];
-                node.meta_below = true;
-                node.meta_children.clear();
-                node.meta_all = !flat.children.is_empty();
-                node.subtree = node.subtree.wrapping_add(1);
-            }
-            list.meta_order.reset();
-            return;
-        }
-        meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
-        if meta_moved {
-            list.meta_order.reset();
-        }
+        defer(list, tree, changes, dirty, &rebuild, meta_moved);
         return;
     };
     let epoch = source.memo_epoch();
@@ -220,14 +238,20 @@ fn update_with(
         runs: std::mem::take(&mut memo.runs),
         elements: std::mem::take(&mut memo.elements),
     };
+    let mut metas = std::mem::take(&mut memo.meta);
     for &index in &rebuild {
         builder.out.clear();
         // A provisionally placed box paints nothing until a layout places it.
-        if !tree.get(index).is_some_and(|flat| flat.provisional) {
+        let placed = tree.get(index).filter(|flat| !flat.provisional);
+        if placed.is_some() {
             builder.fragment(index);
         }
         let items = std::mem::take(&mut builder.out);
         let meta = items.iter().any(adds_metadata);
+        let key = placed.and_then(item_key);
+        if let Some(key) = key {
+            metas.insert(key, meta);
+        }
         for item in &items {
             builder.slots_of(item);
         }
@@ -236,13 +260,54 @@ fn update_with(
         node.stale = false;
         node.items = items;
         node.meta = meta;
+        node.hint = crate::list::MetaHint(key.map(|key| (key, memo.generation, meta)));
         node.generation = node.generation.wrapping_add(1);
     }
     memo.links = std::mem::take(&mut builder.links);
     memo.runs = std::mem::take(&mut builder.runs);
     memo.elements = std::mem::take(&mut builder.elements);
+    memo.meta = metas;
     list.memo = memo;
     meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
+    if meta_moved {
+        list.meta_order.reset();
+    }
+}
+
+/// The deferred part of [`update_with`]: the fragments it would rebuild become stale.
+fn defer(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    changes: &TreeChanges,
+    dirty: &[usize],
+    rebuild: &[usize],
+    mut meta_moved: bool,
+) {
+    if !dirty.is_empty() {
+        list.memo.clear();
+    }
+    // Deferred: the items wait for `realize`; until then the fragments may hold metadata.
+    for &index in rebuild {
+        let node = &mut list.nodes[index];
+        meta_moved |= !node.meta;
+        node.items.clear();
+        node.stale = true;
+        node.meta = true;
+        node.generation = node.generation.wrapping_add(1);
+    }
+    if changes.freed.is_empty() && rebuild.len() == tree.fragments().count() {
+        // Every fragment (a new tree): all may hold metadata, in one pass.
+        for (index, flat) in tree.fragments() {
+            let node = &mut list.nodes[index];
+            node.meta_below = true;
+            node.meta_children.clear();
+            node.meta_all = !flat.children.is_empty();
+            node.subtree = node.subtree.wrapping_add(1);
+        }
+        list.meta_order.reset();
+        return;
+    }
+    meta_moved |= refresh_meta_below(list, tree, rebuild, &changes.freed);
     if meta_moved {
         list.meta_order.reset();
     }
@@ -415,6 +480,10 @@ pub struct Memo {
     runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
     links: BTreeMap<NodeKey, Option<u32>>,
     elements: BTreeMap<NodeKey, Arc<ElementShared>>,
+    /// Whether the items of a key's fragments add metadata (focus targets, anchors, links).
+    meta: BTreeMap<NodeKey, bool>,
+    /// Bumped by every [`Self::clear`]: what was noted at another generation is stale.
+    generation: u64,
 }
 
 impl PartialEq for Memo {
@@ -427,9 +496,11 @@ impl PartialEq for Memo {
 impl Memo {
     fn clear(&mut self) {
         self.epoch = None;
+        self.generation = self.generation.wrapping_add(1);
         self.runs.clear();
         self.links.clear();
         self.elements.clear();
+        self.meta.clear();
     }
 }
 

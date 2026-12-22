@@ -1034,6 +1034,17 @@ impl FragmentTree {
         self.fragments[index].below.fixed
     }
 
+    /// Whether a fragment's subtree holds a scroll container (whose content, in a layer of
+    /// its own, lies outside the subtree's bounds where it overflows the scrollport).
+    ///
+    /// # Panics
+    ///
+    /// When `index` is out of range.
+    #[must_use]
+    pub fn holds_scrollers(&self, index: usize) -> bool {
+        self.fragments[index].below.scrollers
+    }
+
     /// The layer a fragment's children move with (a scroll container's content layer, else
     /// its own).
     ///

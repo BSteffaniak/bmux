@@ -121,6 +121,20 @@ pub struct NodeItems {
     /// Whether the items are not built yet ([`crate::update_deferred`]): `items` is empty
     /// and `meta` is assumed until [`crate::realize`] builds them.
     pub stale: bool,
+    /// Whether the items last built here added metadata, for the key and memo they were
+    /// built with: while those hold, a stale fragment of the same key adds the same.
+    pub(crate) hint: MetaHint,
+}
+
+/// [`NodeItems::hint`]: (key, memo generation, metadata) of the slot's last build.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetaHint(pub Option<(bmux_layout::input::NodeKey, u64, bool)>);
+
+impl PartialEq for MetaHint {
+    /// A cache: items that are the same are equal whatever it remembers.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl DisplayList {

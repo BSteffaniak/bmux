@@ -60,8 +60,12 @@ build reads geometry alone.
   link and focus geometry, with clips applied on replay) and shifts them by whole cells
   while its layer scrolls, so a scroll step projects only newly exposed items (or items
   touching the canvas's top or left edge, where projection clamps, or depending on another
-  layer). `cells::project_all` projects the whole document, hidden items included, for
-  whole-document queries.
+  layer). `cells::project_all` projects the whole document, hidden items included, and
+  `cells::project_fragments` only some fragments of it (a band of rows from
+  `cells::fragments_on_rows`, the text fragments `query::TextIndex` picks for a
+  search or for list markers), for whole-document queries; `realize_metadata`
+  builds only the stale fragments whose items may add metadata (it remembers, per
+  key, which do).
 * **Pixel raster** (`raster::rasterize`, feature `raster`): draws the list into a
   `bmux_raster` `Pixmap` with the shared anti-aliased path rasterizer: backgrounds (rounded
   corners), solid / double / dashed / dotted borders, `bmux_fonts` glyphs of the bundled
