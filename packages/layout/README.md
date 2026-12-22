@@ -170,6 +170,15 @@ change does not reach:
   clears its ancestors' caches; each ancestor also notes which child the change came
   through (`engine::groups::ChildLog`), so a container can tell which of its children
   changed without looking at each.
+- **Lines.** An inline formatting context keeps its prepared content (collected text,
+  segments and break opportunities, which do not depend on the width) and its lines at the
+  last two widths, reused wherever the context starts when no float is around. A context
+  laid out as one start-aligned, left-to-right line (no atomic inlines, floats,
+  out-of-flow boxes, or edges and indent that depend on the width) is reused at any width
+  its content fits, with a line box of the new width: at a new width only the contexts
+  that wrap break lines again (`tests/line_cache.rs` compares random widths with fresh
+  layouts). Line breaking's working lists are reused from one context to the next, and a
+  line's text pieces merge into the fragment being built in place.
 - **Block flow.** A block container's children are flowed against the records of the last
   flow in the same containing block (`engine::block::Flow`): a child whose cache epoch is
   unchanged and that neither saw nor placed floats, starting and ending outside a

@@ -267,3 +267,86 @@ fn cached_lines_match_a_fresh_layout_in_grouped_wide_containers() {
         fuzz(0x94d0_49bb_1331_11eb ^ seed, (320, 10), 16);
     }
 }
+
+/// A short context, often one line: start, end, centred or justified, left to right or
+/// right to left, with a percentage indent or inline padding sometimes.
+fn short_context(rng: &mut Rng) -> String {
+    let align = ["left", "start", "right", "center", "justify", "end"][rng.below(6)];
+    let mut style = format!("text-align:{align}");
+    if rng.chance(15) {
+        style.push_str(";direction:rtl");
+    }
+    if rng.chance(15) {
+        style.push_str(&format!(";text-indent:{}%", rng.below(20)));
+    } else if rng.chance(15) {
+        style.push_str(&format!(";text-indent:{}px", rng.below(20)));
+    }
+    if rng.chance(10) {
+        style.push_str(";white-space:nowrap");
+    }
+    let mut out = format!(r#"<p style="{style}">"#);
+    out.push_str(&words(rng, 6));
+    if rng.chance(30) {
+        let padding = if rng.chance(50) {
+            format!("{}%", rng.below(10))
+        } else {
+            format!("{}px", rng.below(10))
+        };
+        let _ = write!(
+            out,
+            r#" <span style="padding:0 {padding}">{}</span>"#,
+            words(rng, 3)
+        );
+    }
+    out.push_str("</p>");
+    out
+}
+
+/// Every line box's rectangle, in order.
+fn lines(tree: &FragmentTree) -> Vec<String> {
+    tree.fragments()
+        .filter(|(_, flat)| {
+            matches!(
+                flat.fragment.kind,
+                bmux_layout::fragment::FragmentKind::Line { .. }
+            )
+        })
+        .map(|(index, _)| format!("{:?}", tree.rect(index)))
+        .collect()
+}
+
+/// One-line contexts laid out at one width are reused at others they fit: every width,
+/// wider or narrower, must give what a fresh layout gives, line boxes included.
+#[test]
+fn lines_reused_at_other_widths_match_a_fresh_layout() {
+    let measurer = MonospaceMeasurer::ahem();
+    let mut reused = 0;
+    for seed in 1..=24 {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ seed);
+        let mut markup_text = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        for _ in 0..40 {
+            markup_text.push_str(&short_context(&mut rng));
+        }
+        markup_text.push_str("</div>");
+        let (source, nodes) = markup::parse(&markup_text);
+        let mut layout = LayoutTree::new(&source);
+        for step in 0..12 {
+            #[allow(clippy::cast_precision_loss)]
+            // Small widths.
+            let width = (20 + rng.below(300)) as f32;
+            layout.reset_stats();
+            let incremental = layout.layout(viewport(width), &measurer);
+            if step > 0 {
+                reused += layout.stats().cache_hits;
+            }
+            let fresh = LayoutTree::new(&source).layout(viewport(width), &measurer);
+            let got = (geometry(&incremental, &nodes), lines(&incremental));
+            let want = (geometry(&fresh, &nodes), lines(&fresh));
+            assert!(
+                got == want,
+                "seed {seed}, step {step} at width {width}:\n{markup_text}"
+            );
+        }
+    }
+    assert!(reused > 0, "lines were reused at other widths");
+}

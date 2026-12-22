@@ -390,7 +390,7 @@ pub fn lines_cached(cache: &BoxCache, width: f32) -> bool {
         .lines
         .iter()
         .flatten()
-        .any(|(key, _)| key.width == width.to_bits())
+        .any(|(key, lines)| key.width == width.to_bits() || lines.fits(width))
 }
 
 /// The prepared content `cache` holds that applies at containing-block `width`.
@@ -430,11 +430,7 @@ pub fn warm(
             };
             let mut out = FlowOut::default();
             let last_visible_top = layout_lines(e, container, &prepared, &mut bfc, cb, &mut out);
-            CachedLines {
-                out,
-                last_visible_top,
-                end: bfc.pos,
-            }
+            CachedLines::new(e, (container, &prepared), out, last_visible_top, bfc.pos)
         });
     Warmed {
         container,
@@ -924,6 +920,39 @@ pub fn layout_inline_content(
                     || (cached_key.height == key.height && (cached_key.layout || !key.layout)))
         })
         .map(|(_, lines)| Arc::clone(lines));
+    // One line laid out at another width that fits this one lays out the same, in a line
+    // box of this width.
+    let resized = || {
+        e.cache[container.index()]
+            .lines
+            .iter()
+            .flatten()
+            .find(|(_, lines)| !atomics && lines.fits(cb.width))
+            .map(|(_, lines)| Arc::clone(lines))
+    };
+    if cacheable
+        && cached.is_none()
+        && let Some(lines) = resized()
+        && let [(point, line)] = lines.out.children.as_slice()
+    {
+        e.stats.cache_hits += 1;
+        let mut line = Fragment::clone(line);
+        line.size.width = cb.width;
+        line.compute_overflow();
+        if let Some(last_top) = lines.last_visible_top {
+            bfc.commit();
+            bfc.pos = base.y + lines.end;
+            bfc.floats.raise_ceiling(base.y + last_top);
+        }
+        out.children.push((*point + base, Arc::new(line)));
+        if out.first_baseline.is_none() {
+            out.first_baseline = lines.out.first_baseline.map(|b| b + base.y);
+        }
+        if let Some(last) = lines.out.last_baseline {
+            out.last_baseline = Some(last + base.y);
+        }
+        return;
+    }
     if cacheable && let Some(lines) = cached {
         e.stats.cache_hits += 1;
         if let Some(last_top) = lines.last_visible_top {
@@ -977,11 +1006,13 @@ pub fn layout_inline_content(
     }
     own.first_baseline = own.first_baseline.map(|b| b - base.y);
     own.last_baseline = own.last_baseline.map(|b| b - base.y);
-    let lines = CachedLines {
-        out: own,
-        last_visible_top: last_visible_top.map(|top| top - base.y),
-        end: bfc.pos - base.y,
-    };
+    let lines = CachedLines::new(
+        e,
+        (container, &prepared),
+        own,
+        last_visible_top.map(|top| top - base.y),
+        bfc.pos - base.y,
+    );
     // Two entries (a flex or grid container may size its items at another width than it
     // lays them out at), the latest first; an entry for the same size is replaced.
     let entries = &mut e.cache[container.index()].lines;
@@ -1012,6 +1043,73 @@ pub struct CachedLines {
     last_visible_top: Option<f32>,
     /// The block position after the last line.
     end: f32,
+    /// The right edge of the content when the lines are one line that lays out the same
+    /// in any containing block at least that wide ([`single_line`]).
+    single: Option<f32>,
+}
+
+impl CachedLines {
+    fn new(
+        e: &Engine<'_>,
+        (container, prepared): (BoxId, &Prepared),
+        out: FlowOut,
+        last_visible_top: Option<f32>,
+        end: f32,
+    ) -> Self {
+        let single = single_line(e, container, prepared, &out);
+        Self {
+            out,
+            last_visible_top,
+            end,
+            single,
+        }
+    }
+
+    /// Whether the lines are one line that a containing block `width` wide lays out the
+    /// same (but for the line box's width).
+    fn fits(&self, width: f32) -> bool {
+        self.single.is_some_and(|right| right <= width + EPSILON)
+    }
+}
+
+/// The right edge of the content of lines laid out in `out`, when they are one line that
+/// any containing block at least that wide lays out the same but for the line box's
+/// width: one line, start aligned, left to right, with no atomic inlines, floats or
+/// out-of-flow boxes, inline edges and indent that do not depend on the width. Greedy
+/// line breaking puts all of the content on one line wherever it fits, and nothing on
+/// such a line moves with the line's width.
+fn single_line(
+    e: &Engine<'_>,
+    container: BoxId,
+    prepared: &Prepared,
+    out: &FlowOut,
+) -> Option<f32> {
+    let [(_, line)] = out.children.as_slice() else {
+        return None;
+    };
+    let style = &e.tree.get(container).style;
+    let indent = &style.inherited.text_indent;
+    let fixed_indent =
+        (resolve_lp_or_zero(indent, Some(0.0)) - resolve_lp_or_zero(indent, Some(1.0e4))).abs()
+            < EPSILON;
+    let start = matches!(
+        effective_align(style, true),
+        TextAlign::Start | TextAlign::Left
+    );
+    (matches!(line.kind, FragmentKind::Line { .. })
+        && out.hoisted.is_empty()
+        && !prepared.has_floats
+        && !prepared.basis_dependent
+        && !prepared.has_atomics()
+        && !style.is_rtl()
+        && fixed_indent
+        && start)
+        .then(|| {
+            line.children
+                .iter()
+                .map(|child| child.offset.x + child.fragment.size.width)
+                .fold(0.0, f32::max)
+        })
 }
 
 /// Lays out the lines of a context into `out`. Returns the top of the last line that took
