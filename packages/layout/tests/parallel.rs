@@ -144,3 +144,61 @@ fn parallel_layout_matches_one_thread_at_every_width() {
         "{ahead} hits with lines laid out ahead, {own} without"
     );
 }
+
+/// Vertical documents lay out on one thread and whole: a host's window of rows bounds the
+/// inline axis there, not the block axis, so neither progressive stops nor lines broken
+/// ahead (laid out in the horizontal frame) apply; panes in vertical frames lay out whole.
+#[test]
+fn vertical_documents_lay_out_whole_on_one_thread() {
+    let vertical = page().replacen(
+        "<div style=\"padding:0 2%\">",
+        "<div style=\"padding:0 2%;writing-mode:vertical-rl\">",
+        1,
+    );
+    let (source, _) = markup::parse(&vertical);
+    let measurer = MonospaceMeasurer::default();
+    let pool = Arc::new(Pool {
+        threads: 4,
+        jobs: AtomicUsize::new(0),
+    });
+    let mut parallel = LayoutTree::new(&source);
+    parallel.set_parallel(Some(Parallel {
+        pool: pool.clone(),
+        min_jobs: 1,
+    }));
+    parallel.set_progressive_stop(Some(50.0));
+    parallel.set_progressive_panes(Some(bmux_layout::tree::ScrollState::default()));
+    let mut whole = LayoutTree::new(&source);
+    for width in [400.0, 250.0] {
+        let a = parallel.layout(viewport(width), &measurer);
+        assert!(
+            !parallel.partial(),
+            "no progressive stop in a vertical document"
+        );
+        let b = whole.layout(viewport(width), &measurer);
+        assert_eq!(dump(&a), dump(&b), "at {width}px");
+    }
+    assert_eq!(pool.jobs.load(Ordering::Relaxed), 0, "nothing ran ahead");
+    // A horizontal document with a vertical pane (an orthogonal flow): the root stops,
+    // the pane's own flow does not, and what the stop keeps matches the whole layout.
+    let mut lines = String::new();
+    for index in 0..200 {
+        let _ = write!(lines, "<p>{index} word word word</p>");
+    }
+    let mixed = format!(
+        r#"<div><div style="writing-mode:vertical-rl;height:120px"><div style="overflow:auto;width:80px;height:100px">{lines}</div></div>{lines}</div>"#
+    );
+    let (source, nodes) = markup::parse(&mixed);
+    let mut stopped = LayoutTree::new(&source);
+    stopped.set_progressive_stop(Some(150.0));
+    stopped.set_progressive_panes(Some(bmux_layout::tree::ScrollState::default()));
+    let a = stopped.layout(viewport(400.0), &measurer);
+    assert!(stopped.partial(), "the horizontal root stops");
+    let b = LayoutTree::new(&source).layout(viewport(400.0), &measurer);
+    let pane = nodes[2];
+    assert_eq!(
+        a.scroll_range(pane),
+        b.scroll_range(pane),
+        "the pane lays out whole"
+    );
+}

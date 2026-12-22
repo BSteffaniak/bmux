@@ -810,11 +810,13 @@ impl LayoutTree {
                 subgrids: std::collections::BTreeMap::new(),
                 viewport,
                 resume,
-                stop: self.stop,
+                // A host's window of rows bounds the block axis of horizontal documents
+                // only: vertical ones lay out whole.
+                stop: self.stop.filter(|_| !mode.is_vertical()),
                 progressive: false,
                 partial: false,
                 stopped: 0,
-                panes: self.panes.as_ref(),
+                panes: self.panes.as_ref().filter(|_| !mode.is_vertical()),
                 skips: &self.skips,
                 // Vertical writing modes and resumed content lay out on this thread.
                 parallel: self

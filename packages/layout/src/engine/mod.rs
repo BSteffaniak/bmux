@@ -417,7 +417,12 @@ impl Engine<'_> {
     fn pane_stop(&self, id: BoxId, input: &Input) -> Option<f32> {
         let panes = self.panes?;
         let b = self.tree.get(id);
-        if !b.style.is_scroll_container() || self.tree.root() == Some(id) {
+        // Offsets are physical: a pane laid out in a vertical frame (an orthogonal flow's)
+        // has its block axis across them.
+        if !b.style.is_scroll_container()
+            || self.tree.root() == Some(id)
+            || self.tree.frame_of(id).is_vertical()
+        {
             return None;
         }
         let height = input.known.height?;
