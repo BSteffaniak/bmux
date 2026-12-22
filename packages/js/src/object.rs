@@ -86,15 +86,7 @@ impl Dict {
     }
 }
 
-/// Indexed-property storage.
-#[derive(Debug, Clone)]
-pub enum Elements {
-    /// Dense values with default attributes (writable, enumerable, configurable);
-    /// [`Val::EMPTY`] holes.
-    Dense(Vec<Val>),
-    /// Sparse or attribute-carrying elements.
-    Sparse(Box<BTreeMap<u32, (Slot, Attrs)>>),
-}
+pub use crate::heap::{DenseVec, Elements, ElemsMut, ElemsRef};
 
 /// Dense arrays grow up to this many holes past the end before switching to sparse storage.
 const MAX_DENSE_GAP: u32 = 1024;
@@ -845,7 +837,7 @@ impl Object {
             proto,
             meta: Meta(META_EXTENSIBLE | shape::ROOT),
             props: Props::Shaped(crate::heap::SlotVec::EMPTY),
-            elements: Elements::Dense(Vec::new()),
+            elements: Elements::EMPTY,
             kind,
         }
     }
@@ -1127,7 +1119,7 @@ impl Object {
     /// Releases spare capacity of the element storage (survivors of a collection rarely keep
     /// growing; property slots are sized from the allocation site instead).
     pub fn trim(&mut self) {
-        if let Elements::Dense(v) = &mut self.elements
+        if let Some(v) = self.elements.dense_mut()
             && v.capacity() > v.len()
         {
             v.shrink_to_fit();
@@ -1202,14 +1194,14 @@ impl Object {
     /// Finds an own indexed property.
     #[must_use]
     pub fn get_element(&self, i: u32) -> Option<OwnProperty> {
-        match &self.elements {
-            Elements::Dense(v) => v.get(i as usize).and_then(|e| {
+        match self.elements.view() {
+            ElemsRef::Dense(v) => v.get(i as usize).and_then(|e| {
                 (!e.is_empty()).then(|| OwnProperty {
                     slot: Slot::Data(e.clone()),
                     attrs: WEC,
                 })
             }),
-            Elements::Sparse(m) => m.get(&i).map(|(s, a)| OwnProperty {
+            ElemsRef::Sparse(m) => m.get(&i).map(|(s, a)| OwnProperty {
                 slot: s.clone(),
                 attrs: *a,
             }),
@@ -1217,20 +1209,24 @@ impl Object {
     }
 
     fn make_sparse(&mut self) {
-        if let Elements::Dense(v) = &mut self.elements {
+        if let Some(v) = self.elements.dense_mut() {
             let mut m = BTreeMap::new();
-            for (i, e) in std::mem::take(v).into_iter().enumerate() {
+            for (i, e) in std::mem::replace(v, DenseVec::EMPTY)
+                .iter()
+                .cloned()
+                .enumerate()
+            {
                 if !e.is_empty() {
                     m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(e), WEC));
                 }
             }
-            self.elements = Elements::Sparse(Box::new(m));
+            self.elements = Elements::sparse(Box::new(m));
         }
     }
 
     /// Adds or replaces an own indexed property.
     pub fn put_element(&mut self, i: u32, slot: Slot, attrs: Attrs) {
-        if let Elements::Dense(v) = &mut self.elements {
+        if let Some(v) = self.elements.dense_mut() {
             if attrs == WEC
                 && let Slot::Data(val) = &slot
             {
@@ -1247,7 +1243,7 @@ impl Object {
             }
             self.make_sparse();
         }
-        if let Elements::Sparse(m) = &mut self.elements {
+        if let Some(m) = self.elements.sparse_mut() {
             m.insert(i, (slot, attrs));
         }
     }
@@ -1256,21 +1252,22 @@ impl Object {
     /// Element slots in use (dense length or sparse entries), for heap accounting.
     #[must_use]
     pub fn element_slots(&self) -> usize {
-        match &self.elements {
-            Elements::Dense(v) => v.len(),
-            Elements::Sparse(m) => m.len() * 4,
+        match self.elements.view() {
+            ElemsRef::Dense(v) => v.len(),
+            ElemsRef::Sparse(m) => m.len() * 4,
         }
     }
 
     pub fn try_put_dense(&mut self, i: u32, v: Val) -> bool {
-        if let Elements::Dense(vec) = &mut self.elements {
+        let extensible = self.meta.is(META_EXTENSIBLE);
+        if let Some(vec) = self.elements.dense_mut() {
             let idx = i as usize;
             if idx < vec.len() {
-                if !vec[idx].is_empty() || self.meta.is(META_EXTENSIBLE) {
+                if !vec[idx].is_empty() || extensible {
                     vec[idx] = v;
                     return true;
                 }
-            } else if idx == vec.len() && self.meta.is(META_EXTENSIBLE) {
+            } else if idx == vec.len() && extensible {
                 vec.push(v);
                 return true;
             }
@@ -1280,8 +1277,8 @@ impl Object {
 
     /// Removes an own indexed property.
     pub fn remove_element(&mut self, i: u32) -> bool {
-        match &mut self.elements {
-            Elements::Dense(v) => {
+        match self.elements.view_mut() {
+            ElemsMut::Dense(v) => {
                 let idx = i as usize;
                 if idx < v.len() && !v[idx].is_empty() {
                     v[idx] = Val::EMPTY;
@@ -1295,21 +1292,21 @@ impl Object {
                     false
                 }
             }
-            Elements::Sparse(m) => m.remove(&i).is_some(),
+            ElemsMut::Sparse(m) => m.remove(&i).is_some(),
         }
     }
 
     /// Own index keys in ascending order.
     #[must_use]
     pub fn element_keys(&self) -> Vec<u32> {
-        match &self.elements {
-            Elements::Dense(v) => v
+        match self.elements.view() {
+            ElemsRef::Dense(v) => v
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| !e.is_empty())
                 .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
                 .collect(),
-            Elements::Sparse(m) => m.keys().copied().collect(),
+            ElemsRef::Sparse(m) => m.keys().copied().collect(),
         }
     }
 
@@ -1321,13 +1318,13 @@ impl Object {
     /// Truncates elements at or above `len` (array length shrinking); returns the first index
     /// that could not be deleted (non-configurable), if any.
     pub fn truncate_elements(&mut self, len: u32) -> Option<u32> {
-        match &mut self.elements {
-            Elements::Dense(v) => {
+        match self.elements.view_mut() {
+            ElemsMut::Dense(v) => {
                 if (len as usize) < v.len() {
                     v.truncate(len as usize);
                 }
             }
-            Elements::Sparse(m) => {
+            ElemsMut::Sparse(m) => {
                 let keys: Vec<u32> = m.range(len..).rev().map(|(k, _)| *k).collect();
                 for k in keys {
                     if m.get(&k).is_some_and(|(_, a)| a & shape::CONFIGURABLE == 0) {
@@ -1342,10 +1339,10 @@ impl Object {
 
     /// Dense element vector, if the elements are dense.
     #[must_use]
-    pub const fn dense(&self) -> Option<&Vec<Val>> {
-        match &self.elements {
-            Elements::Dense(v) => Some(v),
-            Elements::Sparse(_) => None,
+    pub const fn dense(&self) -> Option<&[Val]> {
+        match self.elements.view() {
+            ElemsRef::Dense(v) => Some(v.as_slice()),
+            ElemsRef::Sparse(_) => None,
         }
     }
     /// Generic own property lookup for any key.

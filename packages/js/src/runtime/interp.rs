@@ -1173,8 +1173,9 @@ impl Runtime {
                         },
                     );
                     if cap > 0 {
-                        o.elements =
-                            crate::object::Elements::Dense(Vec::with_capacity(usize::from(cap)));
+                        o.elements = crate::object::Elements::dense(
+                            crate::heap::DenseVec::with_capacity(usize::from(cap)),
+                        );
                     }
                     let g = self.heap.alloc(o);
                     r!(dst) = Val::from(Value::Object(g));
@@ -1944,7 +1945,7 @@ impl Runtime {
                 length_writable: true,
             },
         );
-        o.elements = crate::object::Elements::Dense(values.into_iter().map(Val::from).collect());
+        o.elements = crate::object::Elements::dense(crate::heap::DenseVec::from_values(values));
         self.heap.alloc(o)
     }
 
@@ -2323,7 +2324,7 @@ impl Runtime {
         if !ok_kind {
             return false;
         }
-        let crate::object::Elements::Dense(d) = &mut o.elements else {
+        let Some(d) = o.elements.dense_mut() else {
             return false;
         };
         let idx = i as usize;
@@ -2342,7 +2343,7 @@ impl Runtime {
             return false;
         }
         let o = self.heap.obj_mut(g);
-        if let crate::object::Elements::Dense(d) = &mut o.elements {
+        if let Some(d) = o.elements.dense_mut() {
             if idx == d.len() {
                 d.push(value);
             } else {
@@ -2365,7 +2366,7 @@ impl Runtime {
         while let Some(p) = proto {
             let o = self.heap.obj(p);
             if !matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
-                || !o.dense().is_some_and(Vec::is_empty)
+                || !o.dense().is_some_and(<[Val]>::is_empty)
             {
                 return false;
             }
@@ -3808,7 +3809,7 @@ impl Runtime {
     fn freeze_array(&mut self, g: Gc) {
         let o = self.heap.obj_mut(g);
         o.ensure_sparse();
-        if let crate::object::Elements::Sparse(m) = &mut o.elements {
+        if let Some(m) = o.elements.sparse_mut() {
             for (_, a) in m.values_mut() {
                 *a = ENUMERABLE;
             }
@@ -3859,7 +3860,8 @@ impl Runtime {
                 map: Box::new(map),
             },
         );
-        o.elements = crate::object::Elements::Dense(args.into_iter().map(Val::from).collect());
+        o.elements =
+            crate::object::Elements::dense(crate::heap::DenseVec::from_values(args.into_vec()));
         let g = self.heap.alloc(o);
         self.define_value(
             g,

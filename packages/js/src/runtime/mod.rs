@@ -534,7 +534,7 @@ impl Runtime {
                 length_writable: true,
             },
         );
-        o.elements = crate::object::Elements::Dense(values.into_iter().map(Val::from).collect());
+        o.elements = crate::object::Elements::dense(crate::heap::DenseVec::from_values(values));
         self.alloc(o)
     }
 

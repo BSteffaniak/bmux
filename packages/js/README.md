@@ -356,11 +356,12 @@ of it as the heap grows. A `Gc` is the cell's offset from the cage base in 8-byt
 dereference is `base + gc * 8`, with no table lookup and no bounds check. Each cell is an 8-byte
 header (a kind word, which later becomes the shape, and a flags word with the mark bit, or the
 next free cell while the cell is free) followed by its payload, rounded to 8 bytes: an object
-cell is 80 bytes before its inline slots (the hidden class and the extensible / prototype flags
-share one word, a slot vector is a pointer and two 32-bit counts with no cell handle, sparse
-elements and rare object kinds are boxed, common kind payloads follow the inline slots) and an
+cell is 56 bytes before its inline slots (the hidden class and the extensible / prototype /
+private flags share one word, a slot vector is a pointer and two 32-bit counts with no cell
+handle, element storage is one tagged word, private elements live in a heap side table, rare
+object kinds are boxed, common kind payloads follow the inline slots) and an
 environment cell 56 before its bindings. Size classes run in steps
-of 8 bytes to 64 and four steps per doubling to 2 KiB; each region holds one class back to back,
+of 8 bytes to 128 and four steps per doubling to 2 KiB; each region holds one class back to back,
 and larger cells get a span of whole regions. Allocation pops the class's free list (threaded
 through free cells' headers) or bumps through the class's current region; a new region comes
 from the class's pool of empty committed regions, then from its decommitted regions, then from
@@ -652,6 +653,17 @@ copy the heap keeps (and counts for pacing) until the next collection. Peaks: sp
 regexp −4.8%, markdown −1.5%, json +2.9%, string-ops +2.1%, array-functional +1.8%, splay
 +1.0% (the narrowing check on creation); the pages −0.1 to −1.4% instructions and −1 to −8%
 allocator calls.
+
+Smaller object cells: the object is 48 bytes instead of 72. Element storage is one tagged word
+(`heap::Elements`): zero for none, a `DenseVec` buffer that keeps its length and capacity in its
+own head, or a boxed sparse map; code reads it through the `ElemsRef` / `ElemsMut` views. An
+array made from a Rust `Vec<Value>` converts that buffer in place (a `Value` is twice a `Val`,
+so the head and the values fit where the values were). Private elements live in a heap side
+table keyed by the object (a meta bit says an object has some; entries go when their object
+dies, in the weak pass before its cell can be reused). Size classes step by 8 bytes up to 128,
+one property slot. Peaks: splay 48.2 → 39.2 MB (QuickJS 39.8), json 27.8 → 26.5 MB,
+array-functional 12.9 → 10.9 MB, mermaid 87.7 → 86.2 MB; instructions within +1.2% except
+classes +2.4% (private fields go through the side table's hash map; allocator calls −11.8%).
 
 Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
 objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K

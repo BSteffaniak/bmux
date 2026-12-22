@@ -1586,9 +1586,9 @@ mod tests {
 
     #[test]
     fn cells_stay_small() {
-        // An object cell is the 8-byte header plus a 64-byte object; growing it costs every
+        // An object cell is the 8-byte header plus a 48-byte object; growing it costs every
         // object on every page.
-        assert_eq!(super::cell_bytes_of::<Object>(), 72);
+        assert_eq!(super::cell_bytes_of::<Object>(), 56);
         // Host objects keep their internal slot inline in the kind.
         assert_eq!(std::mem::size_of::<crate::object::ObjectKind>(), 16);
         assert_eq!(super::cell_bytes_of::<Env>(), 56);

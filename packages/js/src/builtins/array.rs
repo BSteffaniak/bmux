@@ -128,7 +128,7 @@ fn key(rt: &mut Runtime, i: u64) -> PropertyKey {
 /// prototype chain is the intrinsic `Array.prototype` and `Object.prototype` with no indexed
 /// properties. Element reads and writes on it need no prototype lookups: a hole reads as
 /// `undefined` and is absent.
-fn plain_dense(rt: &Runtime, o: Gc) -> Option<&Vec<Val>> {
+fn plain_dense(rt: &Runtime, o: Gc) -> Option<&[Val]> {
     let obj = rt.heap.obj(o);
     if !matches!(
         obj.kind,
@@ -142,11 +142,13 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&Vec<Val>> {
         return None;
     }
     let ap = rt.heap.obj(rt.intrinsics.array_prototype);
-    if !ap.dense().is_some_and(Vec::is_empty) || ap.proto != Some(rt.intrinsics.object_prototype) {
+    if !ap.dense().is_some_and(<[Val]>::is_empty)
+        || ap.proto != Some(rt.intrinsics.object_prototype)
+    {
         return None;
     }
     let op = rt.heap.obj(rt.intrinsics.object_prototype);
-    if !op.dense().is_some_and(Vec::is_empty) || op.proto.is_some() {
+    if !op.dense().is_some_and(<[Val]>::is_empty) || op.proto.is_some() {
         return None;
     }
     obj.dense()
@@ -176,7 +178,7 @@ fn set_i(rt: &mut Runtime, o: Gc, i: u64, v: Value) -> JsResult<()> {
     if let Some(d) = plain_dense(rt, o)
         && usize::try_from(i).is_ok_and(|i| i < d.len())
     {
-        if let crate::object::Elements::Dense(d) = &mut rt.heap.obj_mut(o).elements {
+        if let Some(d) = rt.heap.obj_mut(o).elements.dense_mut() {
             d[usize::try_from(i).unwrap_or(0)] = Val::from(v);
         }
         return Ok(());
@@ -1018,7 +1020,7 @@ fn reverse(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> Js
 /// Sets a plain array's length after a fast-path edit of its dense elements.
 fn set_plain_len(rt: &mut Runtime, o: Gc, n: u32) {
     let obj = rt.heap.obj_mut(o);
-    if let crate::object::Elements::Dense(d) = &mut obj.elements {
+    if let Some(d) = obj.elements.dense_mut() {
         d.truncate(n as usize);
         while d.last().is_some_and(Val::is_empty) {
             d.pop();
@@ -1035,8 +1037,8 @@ fn shift(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsRe
         && let ObjectKind::Array { length, .. } = rt.heap.obj(*g).kind
         && length > 0
     {
-        let first = match &mut rt.heap.obj_mut(*g).elements {
-            crate::object::Elements::Dense(d) if !d.is_empty() => d.remove(0),
+        let first = match rt.heap.obj_mut(*g).elements.dense_mut() {
+            Some(d) if !d.is_empty() => d.remove(0),
             _ => Val::EMPTY,
         };
         set_plain_len(rt, *g, length - 1);

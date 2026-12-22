@@ -8,10 +8,12 @@
 //! leaves room for incremental marking (the worklist is explicit) and generations (cells
 //! could be segregated by age).
 
+mod elements;
 mod slots;
 mod space;
 mod strings;
 
+pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Sparse};
 pub use slots::{CellBox, EnvSlots, PackedSlot, SlotVec};
 use std::collections::BTreeMap;
 
@@ -21,7 +23,7 @@ use space::Space;
 pub use space::{SpaceOptions, StrUnits};
 
 use crate::object::{
-    Elements, GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
+    GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
     ReactionHandler, Slot,
 };
 use crate::value::{Atom, Gc, Value};
@@ -178,9 +180,9 @@ fn external_size(o: &Object) -> usize {
         Props::Shaped(_) => 0,
         Props::Dict(d) => 64 + d.capacity() * 48,
     };
-    let elems = match &o.elements {
-        Elements::Dense(v) => v.capacity() * 8,
-        Elements::Sparse(m) => m.len() * 64,
+    let elems = match o.elements.view() {
+        ElemsRef::Dense(v) => 8 + v.capacity() * 8,
+        ElemsRef::Sparse(m) => m.len() * 64,
     };
     let kind = match &o.kind {
         ObjectKind::Map(m)
@@ -651,11 +653,11 @@ impl Heap {
                     }
                 }
             }
-            match &o.elements {
-                Elements::Dense(v) => {
+            match o.elements.view() {
+                ElemsRef::Dense(v) => {
                     refs.extend(v.iter().filter_map(crate::value::Val::as_cell));
                 }
-                Elements::Sparse(m) => {
+                ElemsRef::Sparse(m) => {
                     for (s, _) in m.values() {
                         Self::trace_slot(refs, s);
                     }

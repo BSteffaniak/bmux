@@ -2,7 +2,7 @@
 
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
-use crate::object::{Elements, ObjectKind, Slot};
+use crate::object::{ObjectKind, Slot};
 use crate::shape::{ACCESSOR, Attrs, CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
@@ -1176,7 +1176,7 @@ impl Runtime {
                     }
                 }
                 (ObjectKind::Array { .. } | ObjectKind::Ordinary, PropertyKey::Index(i)) => {
-                    if let Elements::Dense(vec) = &o.elements
+                    if let Some(vec) = o.elements.dense_vec()
                         && (i as usize) < vec.len()
                         && !vec[i as usize].is_empty()
                     {
