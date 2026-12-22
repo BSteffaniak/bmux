@@ -490,7 +490,6 @@ fn generate_tz_data() {
         .enumerate()
         .map(|(i, n)| (n.as_str(), i))
         .collect();
-    writeln!(out, "/// Every zone and link name, sorted, with its zone index.\npub static NAMES: &[(&str, u16)] = &[").unwrap();
     let mut all: Vec<(String, usize)> = names
         .iter()
         .map(|n| ((*n).clone(), index[n.as_str()]))
@@ -507,33 +506,79 @@ fn generate_tz_data() {
     }
     all.sort();
     all.dedup_by(|a, b| a.0 == b.0);
+    // Strings live in byte strings and every table is plain numbers, so the data needs no
+    // load-time relocations (a `&str` or a slice per entry would need one each).
+    let text: String = all.iter().map(|(n, _)| n.as_str()).collect();
+    byte_string(
+        &mut out,
+        "Every zone and link name, sorted, in one string.",
+        "NAME_TEXT",
+        &text,
+    );
+    writeln!(
+        out,
+        "/// `(end, zone)`: where each name ends in [`NAME_TEXT`] (it starts where the previous\n\
+         /// one ends) and its zone index.\npub static NAMES: [(u16, u16); {}] = [",
+        all.len()
+    )
+    .unwrap();
+    let mut end = 0;
     for (n, i) in &all {
-        writeln!(out, "    ({n:?}, {i}),").unwrap();
+        end += n.len();
+        writeln!(out, "    ({end}, {i}), // {n}").unwrap();
     }
-    out.push_str("];\n\n/// Zone names (not links), sorted.\npub static PRIMARY: &[&str] = &[\n");
-    for n in &names {
-        writeln!(out, "    {n:?},").unwrap();
-    }
-    out.push_str("];\n\n/// Zone data in `PRIMARY` order.\npub static ZONES: &[ZoneData] = &[\n");
-    for n in &names {
-        let c = compile(&db, &db.zones[*n]);
-        write!(out, "    // {n}\n    ZoneData {{ types: &[").unwrap();
+    let position: BTreeMap<&str, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(k, (n, _))| (n.as_str(), k))
+        .collect();
+    writeln!(
+        out,
+        "];\n\n/// Zone names (not links), sorted, as indexes into [`NAMES`].\n\
+         pub static PRIMARY: [u16; {}] = [",
+        names.len()
+    )
+    .unwrap();
+    numbers(
+        &mut out,
+        names.iter().map(|n| position[n.as_str()].to_string()),
+    );
+    out.push_str("];\n\n");
+    let compiled: Vec<Compiled> = names.iter().map(|n| compile(&db, &db.zones[*n])).collect();
+    // Abbreviations, deduplicated, in first-use order.
+    let mut abbrs: Vec<String> = Vec::new();
+    let mut abbr = |a: &str| -> usize {
+        if let Some(i) = abbrs.iter().position(|x| x == a) {
+            i
+        } else {
+            abbrs.push(a.to_string());
+            abbrs.len() - 1
+        }
+    };
+    let mut types = Vec::new();
+    let mut times = Vec::new();
+    let mut kinds = Vec::new();
+    let mut zones = String::new();
+    for (n, c) in names.iter().zip(&compiled) {
+        write!(
+            zones,
+            "    // {n}\n    ZoneData {{ types: ({}, {}), initial: {}, times: ({}, {}), footer: ",
+            types.len(),
+            c.types.len(),
+            c.initial,
+            times.len(),
+            c.times.len()
+        )
+        .unwrap();
         for (o, d, a) in &c.types {
-            write!(out, "({o}, {d}, {a:?}), ").unwrap();
+            types.push(format!("({o}, {d}, {})", abbr(a)));
         }
-        write!(out, "], initial: {}, times: &[", c.initial).unwrap();
-        for t in &c.times {
-            write!(out, "{t}, ").unwrap();
-        }
-        out.push_str("], kinds: &[");
-        for k in &c.kinds {
-            write!(out, "{k}, ").unwrap();
-        }
-        out.push_str("], footer: ");
+        times.extend(c.times.iter().map(i64::to_string));
+        kinds.extend(c.kinds.iter().map(usize::to_string));
         match &c.footer {
-            None => out.push_str("None"),
+            None => zones.push_str("None"),
             Some((std, rules, from)) => {
-                write!(out, "Some(Footer {{ std: {std}, rules: [").unwrap();
+                write!(zones, "Some(Footer {{ std: {std}, rules: [").unwrap();
                 for (r, a) in rules {
                     let kind = match r.kind {
                         Kind::Wall => "Wall",
@@ -541,20 +586,73 @@ fn generate_tz_data() {
                         Kind::Universal => "Universal",
                     };
                     write!(
-                        out,
-                        "RuleSpec {{ month: {}, day: {}, time: {}, kind: TimeKind::{kind}, save: {}, abbr: {a:?} }}, ",
+                        zones,
+                        "RuleSpec {{ month: {}, day: {}, time: {}, kind: TimeKind::{kind}, save: {}, abbr: {} }}, ",
                         r.month,
                         day_spec(r.day),
                         r.time,
-                        r.save
+                        r.save,
+                        abbr(a)
                     )
                     .unwrap();
                 }
-                write!(out, "], from_year: {from} }})").unwrap();
+                write!(zones, "], from_year: {from} }})").unwrap();
             }
         }
-        out.push_str(" },\n");
+        zones.push_str(" },\n");
     }
+    let abbr_text: String = abbrs.concat();
+    byte_string(
+        &mut out,
+        "Every abbreviation, in one string.",
+        "ABBR_TEXT",
+        &abbr_text,
+    );
+    writeln!(
+        out,
+        "/// Where each abbreviation ends in [`ABBR_TEXT`] (it starts where the previous one ends).\n\
+         pub static ABBR_ENDS: [u16; {}] = [",
+        abbrs.len()
+    )
+    .unwrap();
+    let mut end = 0;
+    numbers(
+        &mut out,
+        abbrs.iter().map(|a| {
+            end += a.len();
+            end.to_string()
+        }),
+    );
+    writeln!(
+        out,
+        "];\n\n/// Every zone's offset types: (total offset in seconds, daylight saving, abbreviation).\n\
+         pub static TYPES: [(i32, bool, u16); {}] = [",
+        types.len()
+    )
+    .unwrap();
+    numbers(&mut out, types.into_iter());
+    writeln!(
+        out,
+        "];\n\n/// Every zone's transition instants (seconds since the epoch, ascending per zone).\n\
+         pub static TIMES: [i64; {}] = [",
+        times.len()
+    )
+    .unwrap();
+    numbers(&mut out, times.into_iter());
+    writeln!(
+        out,
+        "];\n\n/// The type after each transition of [`TIMES`].\npub static KINDS: [u16; {}] = [",
+        kinds.len()
+    )
+    .unwrap();
+    numbers(&mut out, kinds.into_iter());
+    writeln!(
+        out,
+        "];\n\n/// Zone data in name order (see [`PRIMARY`]).\npub static ZONES: [ZoneData; {}] = [",
+        names.len()
+    )
+    .unwrap();
+    out.push_str(&zones);
     out.push_str("];\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/intl/tz_data.rs");
     std::fs::write(path, out).unwrap();
@@ -638,4 +736,37 @@ fn check_against_host() {
         println!("  {b}");
     }
     assert!(bad.is_empty());
+}
+
+/// Writes `pub static {name}: [u8; N]` holding `text`, wrapped with backslash-newlines.
+fn byte_string(out: &mut String, doc: &str, name: &str, text: &str) {
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(88)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    writeln!(
+        out,
+        "/// {doc}\npub static {name}: [u8; {}] = *b\"\\\n    {}\";\n",
+        text.len(),
+        lines.join("\\\n    ")
+    )
+    .unwrap();
+}
+
+/// Writes `items` as array elements, several per line.
+fn numbers(out: &mut String, items: impl Iterator<Item = String>) {
+    let mut line = String::from("   ");
+    for item in items {
+        if line.len() + item.len() > 96 {
+            out.push_str(&line);
+            out.push('\n');
+            line = String::from("   ");
+        }
+        write!(line, " {item},").unwrap();
+    }
+    if line.len() > 3 {
+        out.push_str(&line);
+        out.push('\n');
+    }
 }

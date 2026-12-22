@@ -42,8 +42,8 @@ pub struct RuleSpec {
     pub kind: TimeKind,
     /// The daylight saving amount in seconds after this transition.
     pub save: i32,
-    /// The abbreviation after this transition.
-    pub abbr: &'static str,
+    /// The abbreviation after this transition (an index into the abbreviation table).
+    pub abbr: u16,
 }
 
 /// The final rules of a zone: its standard offset and the two yearly transitions.
@@ -57,17 +57,16 @@ pub struct Footer {
     pub from_year: i32,
 }
 
-/// A zone's compiled data.
+/// A zone's compiled data: ranges of the shared tables in `tz_data` (plain numbers, so the
+/// tables need no load-time relocations).
 #[derive(Debug)]
 pub struct ZoneData {
-    /// Offset types: (total offset in seconds, daylight saving, abbreviation).
-    pub types: &'static [(i32, bool, &'static str)],
+    /// Its offset types: (start, count) in `tz_data::TYPES`.
+    pub types: (u16, u16),
     /// The type before the first transition.
     pub initial: u16,
-    /// Transition instants in seconds since the epoch, ascending.
-    pub times: &'static [i64],
-    /// The type after each transition.
-    pub kinds: &'static [u16],
+    /// Its transitions: (start, count) in `tz_data::TIMES` and `tz_data::KINDS`.
+    pub times: (u32, u32),
     /// Rules for instants after the last transition.
     pub footer: Option<Footer>,
 }
@@ -125,6 +124,71 @@ pub fn rule_day(year: i64, month: u8, day: DaySpec) -> i64 {
     }
 }
 
+impl ZoneData {
+    /// Offset types: (total offset in seconds, daylight saving, abbreviation index).
+    fn types(&self) -> &'static [(i32, bool, u16)] {
+        #[cfg(feature = "intl-tzdb")]
+        {
+            let (start, len) = (usize::from(self.types.0), usize::from(self.types.1));
+            &super::tz_data::TYPES[start..start + len]
+        }
+        #[cfg(not(feature = "intl-tzdb"))]
+        {
+            &[]
+        }
+    }
+
+    /// Transition instants in seconds since the epoch, ascending, and the type after each.
+    fn transitions(&self) -> (&'static [i64], &'static [u16]) {
+        #[cfg(feature = "intl-tzdb")]
+        {
+            let (start, len) = (self.times.0 as usize, self.times.1 as usize);
+            (
+                &super::tz_data::TIMES[start..start + len],
+                &super::tz_data::KINDS[start..start + len],
+            )
+        }
+        #[cfg(not(feature = "intl-tzdb"))]
+        {
+            (&[], &[])
+        }
+    }
+}
+
+/// Abbreviation `i` of the abbreviation table.
+fn abbr(i: u16) -> &'static str {
+    #[cfg(feature = "intl-tzdb")]
+    {
+        let i = usize::from(i);
+        let ends = &super::tz_data::ABBR_ENDS;
+        let start = if i == 0 { 0 } else { usize::from(ends[i - 1]) };
+        ends.get(i)
+            .and_then(|&end| {
+                std::str::from_utf8(&super::tz_data::ABBR_TEXT[start..usize::from(end)]).ok()
+            })
+            .unwrap_or("")
+    }
+    #[cfg(not(feature = "intl-tzdb"))]
+    {
+        let _ = i;
+        ""
+    }
+}
+
+/// Name `i` of the zone and link name table, and its zone index.
+#[cfg(feature = "intl-tzdb")]
+fn zone_name(i: usize) -> (&'static str, u16) {
+    let names = &super::tz_data::NAMES;
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(names[i - 1].0)
+    };
+    let (end, zone) = names[i];
+    let text = &super::tz_data::NAME_TEXT[start..usize::from(end)];
+    (std::str::from_utf8(text).unwrap_or(""), zone)
+}
+
 impl Footer {
     /// The instant (seconds) of `rule`'s transition in `year`, when the save before it is
     /// `prev_save`.
@@ -154,7 +218,7 @@ impl Footer {
                 cur = r;
             }
         }
-        (self.std + cur.save, cur.save != 0, cur.abbr)
+        (self.std + cur.save, cur.save != 0, abbr(cur.abbr))
     }
 }
 
@@ -166,20 +230,20 @@ impl Zone {
             Self::Fixed(o) => return (*o, false, ""),
             Self::Named(z) => *z,
         };
-        let i = z.times.partition_point(|&x| x <= t);
+        let (times, kinds) = z.transitions();
+        let i = times.partition_point(|&x| x <= t);
         // The footer's rules cover the years from `from_year` (explicit transitions cover the
         // ones before).
-        if i == z.times.len()
+        if i == times.len()
             && let Some(f) = &z.footer
             && t >= days_from_civil(i64::from(f.from_year), 1, 1) * 86_400 - 86_400
         {
             return f.offset(t);
         }
-        let ty = if i == 0 { z.initial } else { z.kinds[i - 1] };
-        z.types
+        let ty = if i == 0 { z.initial } else { kinds[i - 1] };
+        z.types()
             .get(usize::from(ty))
-            .copied()
-            .unwrap_or((0, false, ""))
+            .map_or((0, false, ""), |&(o, d, a)| (o, d, abbr(a)))
     }
 
     /// The offset to subtract from local time `local` (seconds) to get an instant
@@ -235,10 +299,11 @@ pub fn lookup(name: &str) -> Option<(String, Zone)> {
 
 #[cfg(feature = "intl-tzdb")]
 fn named(name: &str) -> Option<(String, Zone)> {
-    let names = super::tz_data::NAMES;
-    let (n, idx) = names.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
-    let z = super::tz_data::ZONES.get(usize::from(*idx))?;
-    Some(((*n).to_string(), Zone::Named(z)))
+    let (n, idx) = (0..super::tz_data::NAMES.len())
+        .map(zone_name)
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+    let z = super::tz_data::ZONES.get(usize::from(idx))?;
+    Some((n.to_string(), Zone::Named(z)))
 }
 
 #[cfg(not(feature = "intl-tzdb"))]
@@ -252,7 +317,11 @@ pub fn available() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     #[cfg(feature = "intl-tzdb")]
     {
-        v.extend(super::tz_data::PRIMARY.iter().map(|s| (*s).to_string()));
+        v.extend(
+            super::tz_data::PRIMARY
+                .iter()
+                .map(|&i| zone_name(usize::from(i)).0.to_string()),
+        );
     }
     for h in 1..=12 {
         v.push(format!("Etc/GMT+{h}"));
@@ -331,5 +400,25 @@ mod tests {
         assert_eq!(rule_day(2024, 3, DaySpec::OnOrAfter(0, 8)), 19_792);
         // 2024-10-27 is the last Sunday of October.
         assert_eq!(rule_day(2024, 10, DaySpec::Last(0)), 20_023);
+    }
+
+    /// Names, offsets and abbreviations read back from the packed tables, before the last
+    /// transition and from the yearly rules after it.
+    #[cfg(feature = "intl-tzdb")]
+    #[test]
+    fn zones_read_back() {
+        let (name, zone) = super::lookup("america/new_york").unwrap();
+        assert_eq!(name, "America/New_York");
+        // 1950-07-01 (a transition in the table) and 2040-07-01 / 2040-01-01 (the rules).
+        assert_eq!(zone.offset_at(-615_772_800), (-14_400, true, "EDT"));
+        assert_eq!(zone.offset_at(2_224_713_600), (-14_400, true, "EDT"));
+        assert_eq!(zone.offset_at(2_208_988_800), (-18_000, false, "EST"));
+        let (_, tokyo) = super::lookup("Asia/Tokyo").unwrap();
+        assert_eq!(tokyo.offset_at(0), (32_400, false, "JST"));
+        // A link resolves to its zone.
+        assert_eq!(super::lookup("US/Eastern").unwrap().0, "US/Eastern");
+        let all = super::available();
+        assert!(all.iter().any(|z| z == "Europe/London") && all.iter().all(|z| !z.is_empty()));
+        assert_eq!(crate::intl::tz_data::NAMES.len(), 597);
     }
 }
