@@ -13,9 +13,10 @@ use crate::bytecode::{
 use crate::heap::MAX_INLINE_SLOTS;
 use crate::heap::{Env, EnvSlots};
 use crate::object::{
-    Closure, FieldRecord, ForInData, IterKind, NativeImpl, Object, ObjectKind, PrivateElement, Slot,
+    Closure, FieldRecord, ForInData, IterKind, NativeImpl, Object, ObjectKind, OwnProperty,
+    PrivateElement, Slot,
 };
-use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
+use crate::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, PRIVATE, WEC, WRITABLE};
 use crate::string::{ConstStr, JsStr};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
@@ -1792,7 +1793,8 @@ impl Runtime {
                     let Value::Symbol(a) = n else {
                         return self.type_error("invalid private name");
                     };
-                    r!(dst) = Val::from(Value::Bool(self.heap.private_index(g, a).is_some()));
+                    let has = self.heap.obj(g).get_private(&self.shapes, a).is_some();
+                    r!(dst) = Val::from(Value::Bool(has));
                 }
                 Instr::NewPrivateName { dst, desc } => {
                     let d = match &code.consts[desc as usize] {
@@ -4228,18 +4230,48 @@ impl Runtime {
         Ok(())
     }
 
+    /// The `private_slots` / `private_adds` entry for `shape` and private name `name`.
+    const fn private_cache_index(shape: u32, name: Atom) -> usize {
+        (shape ^ name.0.wrapping_mul(0x9E37_79B9).rotate_left(5)) as usize
+            % super::PRIVATE_CACHE_SIZE
+    }
+
+    /// Object `o`'s private element `n` (a private name): its object, name, slot index (when
+    /// its properties are shaped) and property.
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-    fn private_lookup(&mut self, o: &Value, n: &Value) -> JsResult<(Gc, Atom, usize)> {
+    fn private_lookup(
+        &mut self,
+        o: &Value,
+        n: &Value,
+    ) -> JsResult<(Gc, Atom, Option<u32>, OwnProperty)> {
         let Value::Object(g) = o else {
             return self.type_error("cannot read private member from a non-object");
         };
         let Value::Symbol(a) = n else {
             return self.type_error("invalid private name");
         };
-        if let Some(i) = self.heap.private_index(*g, *a) {
-            Ok((*g, *a, i))
+        let (g, a) = (*g, *a);
+        let obj = self.heap.obj(g);
+        let shape = obj.shape();
+        if let Some(shape) = shape {
+            let e = self.private_slots[Self::private_cache_index(shape, a)];
+            if e[0] == shape + 1
+                && e[1] == a.0
+                && let Some(slot) = obj.slot_at(e[2])
+            {
+                #[allow(clippy::cast_possible_truncation)] // Stored from an `Attrs`.
+                let attrs = e[3] as u8;
+                return Ok((g, a, Some(e[2]), OwnProperty { slot, attrs }));
+            }
+        }
+        if let Some((i, p)) = obj.get_private(&self.shapes, a) {
+            if let Some(shape) = shape {
+                self.private_slots[Self::private_cache_index(shape, a)] =
+                    [shape + 1, a.0, i, u32::from(p.attrs)];
+            }
+            Ok((g, a, shape.map(|_| i), p))
         } else {
-            let d = self.atoms.debug_name(*a);
+            let d = self.atoms.debug_name(a);
             self.type_error(&format!(
                 "cannot access private member {d} on an object whose class did not declare it"
             ))
@@ -4248,31 +4280,31 @@ impl Runtime {
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     fn private_get(&mut self, o: &Value, n: &Value) -> JsResult<Value> {
-        let (g, _, i) = self.private_lookup(o, n)?;
-        match self.heap.privates(g)[i].1.clone() {
-            PrivateElement::Field(v) => Ok(v),
-            PrivateElement::Method(m) => Ok(Value::Object(m)),
-            PrivateElement::Accessor { get: Some(f), .. } => self.call(&Value::Object(f), o, &[]),
-            PrivateElement::Accessor { get: None, .. } => {
-                self.type_error("private accessor has no getter")
-            }
+        let (_, _, _, p) = self.private_lookup(o, n)?;
+        match p.slot {
+            Slot::Accessor { get: Some(f), .. } => self.call(&Value::Object(f), o, &[]),
+            Slot::Accessor { get: None, .. } => self.type_error("private accessor has no getter"),
+            slot => Ok(slot.value()),
         }
     }
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     fn private_set(&mut self, o: &Value, n: &Value, v: Value) -> JsResult<()> {
-        let (g, _, i) = self.private_lookup(o, n)?;
-        match self.heap.privates(g)[i].1.clone() {
-            PrivateElement::Field(_) => {
-                self.heap.privates_mut(g)[i].1 = PrivateElement::Field(v);
-                Ok(())
-            }
-            PrivateElement::Method(_) => self.type_error("private method is not writable"),
-            PrivateElement::Accessor { set: Some(f), .. } => {
+        let (g, a, i, p) = self.private_lookup(o, n)?;
+        match p.slot {
+            Slot::Accessor { set: Some(f), .. } => {
                 self.call(&Value::Object(f), o, &[v]).map(|_| ())
             }
-            PrivateElement::Accessor { set: None, .. } => {
-                self.type_error("private accessor has no setter")
+            Slot::Accessor { set: None, .. } => self.type_error("private accessor has no setter"),
+            _ if p.attrs & WRITABLE == 0 => self.type_error("private method is not writable"),
+            _ => {
+                let v = Val::from(v);
+                let obj = self.heap.obj_mut_storing(g, &v);
+                match i {
+                    Some(i) => obj.set_slot_at(i, v),
+                    None => obj.replace_named(&self.shapes, a, Slot::Data(v)),
+                }
+                Ok(())
             }
         }
     }
@@ -4285,11 +4317,51 @@ impl Runtime {
         let Value::Symbol(a) = n else {
             return self.type_error("invalid private name");
         };
-        if self.heap.private_index(*g, *a).is_some() {
+        let (g, a) = (*g, *a);
+        // A field added to a shaped object with a shape seen before: the cached transition
+        // (which also shows the object lacks the name).
+        // Prototypes take the slow path, which starts a new prototype epoch.
+        if let PrivateElement::Field(v) = &e
+            && !self.heap.obj(g).is_proto()
+            && let Some(shape) = self.heap.obj(g).shape()
+        {
+            let at = Self::private_cache_index(shape, a);
+            let c = self.private_adds[at];
+            if c[0] == shape + 1 && c[1] == a.0 && self.shapes.is_live(c[2]) {
+                if self.heap.obj(g).slots_full() {
+                    self.heap.reserve_slots(g, 1);
+                }
+                let v = Val::from(v);
+                let obj = self.heap.obj_mut_storing(g, &v);
+                obj.set_has_private();
+                obj.push_slot(c[2], v);
+                return Ok(());
+            }
+        }
+        if self.heap.obj(g).get_private(&self.shapes, a).is_some() {
             return self.type_error("cannot initialize private member twice on the same object");
         }
-        self.heap.push_private(*g, (*a, e));
+        let field = matches!(e, PrivateElement::Field(_));
+        let before = self.heap.obj(g).shape();
+        self.put_private(g, a, e);
+        if field && let (Some(from), Some(to)) = (before, self.heap.obj(g).shape()) {
+            self.private_adds[Self::private_cache_index(from, a)] = [from + 1, a.0, to, 0];
+        }
         Ok(())
+    }
+
+    /// Adds (or replaces) private element `name` of object `g` as a named property with the
+    /// `PRIVATE` attribute, whether or not the object is extensible.
+    fn put_private(&mut self, g: Gc, name: Atom, e: PrivateElement) {
+        let (slot, attrs) = match e {
+            PrivateElement::Field(v) => (Slot::Data(Val::from(v)), PRIVATE | WRITABLE),
+            PrivateElement::Method(m) => (Slot::Data(Val::object(m)), PRIVATE),
+            PrivateElement::Accessor { get, set } => {
+                (Slot::Accessor { get, set }, PRIVATE | ACCESSOR)
+            }
+        };
+        self.heap.obj_mut(g).set_has_private();
+        self.heap.put_named(g, &mut self.shapes, name, slot, attrs);
     }
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
@@ -4310,13 +4382,39 @@ impl Runtime {
         let name = format!("{prefix}{d}");
         let name = Value::string_in(&name, &mut self.heap);
         self.define_value(*fg, names::NAME.into(), name, CONFIGURABLE);
-        let list: &mut Vec<(Atom, PrivateElement)> = if is_static {
-            self.heap.privates_mut(*cg)
-        } else {
-            match &mut self.heap.obj_mut(*cg).kind {
-                ObjectKind::Function(cl) => &mut cl.class_mut().private_methods,
-                _ => return,
-            }
+        if is_static {
+            // Static private methods and accessors go straight onto the constructor; a getter
+            // and a setter with the same name merge into one accessor.
+            let existing = self
+                .heap
+                .obj(*cg)
+                .get_private(&self.shapes, *a)
+                .map(|(_, p)| p.slot);
+            let e = match (kind, existing) {
+                (0, _) => PrivateElement::Method(*fg),
+                (1, Some(Slot::Accessor { set, .. })) => PrivateElement::Accessor {
+                    get: Some(*fg),
+                    set,
+                },
+                (1, _) => PrivateElement::Accessor {
+                    get: Some(*fg),
+                    set: None,
+                },
+                (_, Some(Slot::Accessor { get, .. })) => PrivateElement::Accessor {
+                    get,
+                    set: Some(*fg),
+                },
+                _ => PrivateElement::Accessor {
+                    get: None,
+                    set: Some(*fg),
+                },
+            };
+            self.put_private(*cg, *a, e);
+            return;
+        }
+        let list = match &mut self.heap.obj_mut(*cg).kind {
+            ObjectKind::Function(cl) => &mut cl.class_mut().private_methods,
+            _ => return,
         };
         let existing = list.iter().position(|(x, _)| x == a);
         match (kind, existing) {

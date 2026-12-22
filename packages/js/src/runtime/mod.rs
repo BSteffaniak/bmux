@@ -151,6 +151,9 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
+/// Entries in each of [`Runtime::private_slots`] and [`Runtime::private_adds`].
+pub(crate) const PRIVATE_CACHE_SIZE: usize = 32;
+
 /// Entries in [`Runtime::key_cache`].
 const KEY_CACHE_SIZE: usize = 64;
 
@@ -415,6 +418,13 @@ pub struct Runtime {
     pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
     /// Stores into `lookup_cache` since it last grew.
     pub(crate) lookup_stores: u32,
+    /// Private element slots by shape and private name (see `Runtime::private_lookup`):
+    /// `[shape + 1, name, slot, attributes]`. Shape ids are never reused, so an entry stays
+    /// valid for as long as objects have its shape.
+    pub(crate) private_slots: [[u32; 4]; PRIVATE_CACHE_SIZE],
+    /// Private field additions by shape and private name (see `Runtime::private_define`):
+    /// `[shape + 1, name, next shape, 0]`, used while the next shape is live.
+    pub(crate) private_adds: [[u32; 4]; PRIVATE_CACHE_SIZE],
     /// Property keys made from string cells (see `key_js`), cleared by each collection.
     pub(crate) key_cache: [Option<(u32, PropertyKey)>; KEY_CACHE_SIZE],
     /// The shapes `make_closure` gives functions without and with a `prototype` (shape + 1;
@@ -524,6 +534,8 @@ impl Runtime {
             instanceof_cache: Default::default(),
             lookup_stores: 0,
             key_cache: [None; KEY_CACHE_SIZE],
+            private_slots: [[0; 4]; PRIVATE_CACHE_SIZE],
+            private_adds: [[0; 4]; PRIVATE_CACHE_SIZE],
             closure_shapes: [0; 2],
             persistent: BTreeMap::new(),
             next_persistent: 0,

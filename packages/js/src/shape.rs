@@ -16,6 +16,11 @@ pub const ENUMERABLE: Attrs = 2;
 pub const CONFIGURABLE: Attrs = 4;
 /// The property is an accessor.
 pub const ACCESSOR: Attrs = 8;
+/// The property is a private element, keyed by its private name.
+///
+/// It is never an own property key (key enumeration skips it), never enumerable or
+/// configurable, and it can be added to a non-extensible object.
+pub const PRIVATE: Attrs = 16;
 /// Writable, enumerable and configurable data property.
 pub const WEC: Attrs = WRITABLE | ENUMERABLE | CONFIGURABLE;
 

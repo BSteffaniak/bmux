@@ -824,7 +824,7 @@ struct Meta(u32);
 
 const META_EXTENSIBLE: u32 = 1 << 31;
 const META_PROTO: u32 = 1 << 30;
-/// The object has private elements (in the heap's side table, see `Heap::privates`).
+/// The object has private elements (named properties with the `PRIVATE` attribute).
 const META_PRIVATE: u32 = 1 << 29;
 const META_SHAPE: u32 = META_PRIVATE - 1;
 
@@ -918,7 +918,7 @@ impl Object {
             && matches!(self.props, Props::Shaped(_)))
     }
 
-    /// Whether the object has private elements (kept in the heap, see `Heap::privates`).
+    /// Whether the object has private elements (named properties with the `PRIVATE` attribute).
     #[must_use]
     pub const fn has_private(&self) -> bool {
         self.meta.is(META_PRIVATE)
@@ -1223,10 +1223,10 @@ impl Object {
         false
     }
 
-    /// Own named keys in insertion order.
+    /// Own named keys in insertion order (private elements are not property keys).
     #[must_use]
     pub fn named_keys(&self, shapes: &Shapes) -> Vec<(Atom, Attrs)> {
-        match &self.props {
+        let mut keys = match &self.props {
             Props::Shaped(_) => shapes.keys(self.meta.shape()),
             Props::Dict(d) => d
                 .entries
@@ -1234,7 +1234,22 @@ impl Object {
                 .flatten()
                 .map(|(k, _, a)| (*k, *a))
                 .collect(),
+        };
+        if self.has_private() {
+            keys.retain(|&(_, a)| a & shape::PRIVATE == 0);
         }
+        keys
+    }
+
+    /// Own private element `name` (a private name's atom): its index, as for `get_named`, and
+    /// the property.
+    #[must_use]
+    pub fn get_private(&self, shapes: &Shapes, name: Atom) -> Option<(u32, OwnProperty)> {
+        if !self.has_private() {
+            return None;
+        }
+        self.get_named(shapes, name)
+            .filter(|(_, p)| p.attrs & shape::PRIVATE != 0)
     }
 
     /// Finds an own indexed property.

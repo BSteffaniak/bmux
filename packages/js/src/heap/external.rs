@@ -1,8 +1,8 @@
 //! Memory that scripts size outside the cell heap, counted against the heap bound and for
 //! collection pacing.
 //!
-//! Element buffers, sparse elements, dictionary properties, `Map` / `Set` tables, private
-//! elements and atoms are `malloc`ed outside the cage, by code that has no access to the heap
+//! Element buffers, sparse elements, dictionary properties, `Map` / `Set` tables and atoms are
+//! `malloc`ed outside the cage (private elements are shaped slots, in the cage), by code that has no access to the heap
 //! (an [`Object`](crate::object::Object)'s own methods). Each growth notes its bytes here, in a
 //! per-thread counter, and the heap adds them to its allocation volume and live estimate until
 //! the next collection, which measures the survivors' storage again

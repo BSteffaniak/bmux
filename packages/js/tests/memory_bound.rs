@@ -1,6 +1,7 @@
 //! The heap bound counts the memory scripts size outside the cell heap: dense element buffers,
-//! sparse elements, `ArrayBuffer` stores, `Map` / `Set` tables, dictionary properties and
-//! private-element tables. A script hoarding any of them stops at the bound promptly (not at
+//! sparse elements, `ArrayBuffer` stores, `Map` / `Set` tables and dictionary properties;
+//! private elements are slots in the cell heap. A script hoarding any of them stops at the
+//! bound promptly (not at
 //! a turn or step budget), with the process's resident set near the bound.
 
 use std::time::{Duration, Instant};

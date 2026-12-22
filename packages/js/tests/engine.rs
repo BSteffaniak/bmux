@@ -885,3 +885,98 @@ fn builtin_callbacks_bind_and_call_like_ordinary_calls() {
         "36|cba|1,2,3|8,4,18/4,9/15/2/9,4,2/-1,-2|1a2!,2b2!,zz1|0,1,4|2,3",
     );
 }
+
+/// Private elements are named properties with a private attribute: no key enumeration sees
+/// them, freezing and sealing leave them alone, and they can be added to an object that is
+/// not extensible.
+#[test]
+fn private_elements_are_invisible_to_key_enumeration() {
+    check(
+        "class A {
+           #f = 1; #g = 2; pub = 3;
+           #m() { return 'm'; }
+           get #acc() { return this.#f; } set #acc(v) { this.#f = v; }
+           static #s = 's'; static #sm() { return 'sm'; }
+           static get #sa() { return A.#s; } static set #sa(v) { A.#s = v; }
+           static read() { A.#sa = A.#sa + '!'; return A.#sa + A.#sm(); }
+           bump() { this.#acc = this.#acc + 10; return this.#f + this.#g + this.#m(); }
+         }
+         var a = new A();
+         var forIn = []; for (var k in a) forIn.push(k);
+         var spread = { ...a };
+         var p = new Proxy(a, {});
+         [Reflect.ownKeys(a).length, Object.getOwnPropertySymbols(a).length,
+          Object.getOwnPropertyNames(a).join(), forIn.join(), JSON.stringify(a),
+          Object.keys(spread).join(), Object.entries(Object.assign({}, a)).join(),
+          Reflect.ownKeys(p).join(), Object.getOwnPropertySymbols(A).length,
+          Reflect.ownKeys(A).filter((k) => typeof k === 'symbol').length,
+          a.bump(), A.read()].join('|')",
+        "1|0|pub|pub|{\"pub\":3}|pub|pub,3|pub|0|0|13m|s!sm",
+    );
+    // Frozen, sealed and non-extensible objects keep writable private fields, and gain new
+    // ones through a constructor that returns them.
+    check(
+        "class B { #x = 1; set(v) { this.#x = v; return this.#x; } static has(o) { return #x in o; } }
+         var b = new B();
+         Object.freeze(b);
+         var frozen = [Object.isFrozen(b), b.set(5), Reflect.ownKeys(b).length];
+         class Base { constructor(o) { return o; } }
+         class Stamp extends Base { #tag = 'stamped'; static tag(o) { return o.#tag; } }
+         var target = Object.preventExtensions({ q: 1 });
+         new Stamp(target);
+         var sealed = Object.seal({ r: 2 });
+         new Stamp(sealed);
+         var twice;
+         try { new Stamp(target); } catch (e) { twice = e instanceof TypeError; }
+         [frozen.join(), Stamp.tag(target), Stamp.tag(sealed), Object.isSealed(sealed),
+          Object.keys(target).join(), Reflect.ownKeys(sealed).join(), twice,
+          B.has(b), B.has({})].join('|')",
+        "true,5,0|stamped|stamped|true|q|r|true|true|false",
+    );
+    // Dictionary mode (after a delete), many private fields (a shape table), method and
+    // accessor errors, and brand checks.
+    check(
+        "class C {
+           #a = 1; #b = 2; #c = 3; #d = 4; #e = 5; #f = 6; #g = 7; #h = 8; #i = 9; #j = 10;
+           x = 1; y = 2;
+           sum() { return this.#a + this.#b + this.#c + this.#d + this.#e + this.#f + this.#g
+             + this.#h + this.#i + this.#j; }
+           #m() {}
+           get #ro() { return 1; }
+           tryWrite() { try { this.#m = 1; } catch (e) { return e.constructor.name; } }
+           tryRo() { try { this.#ro = 1; } catch (e) { return e.constructor.name; } }
+           static peek(o) { try { return o.#a; } catch (e) { return e.constructor.name; } }
+         }
+         var c = new C();
+         delete c.x;
+         c.z = 3;
+         [c.sum(), Object.keys(c).join(), Reflect.ownKeys(c).length, JSON.stringify(c),
+          c.tryWrite(), c.tryRo(), C.peek(c), C.peek({}), C.peek(new Proxy(c, {}))].join('|')",
+        "55|y,z|2|{\"y\":2,\"z\":3}|TypeError|TypeError|1|TypeError|TypeError",
+    );
+}
+
+/// Private element lookups and field additions are cached by shape and private name: each
+/// evaluation of a class body has its own names, an object used as a prototype can hold
+/// private elements, and they are never inherited through the prototype chain.
+#[test]
+fn private_element_caches_distinguish_names_and_objects() {
+    check(
+        "function make() { return class { #v = 1; static get(o) { return o.#v; }
+                                           static set(o, x) { o.#v = x; } }; }
+         var K1 = make(), K2 = make();
+         var a = new K1(), b = new K1(), s = 0;
+         for (var i = 0; i < 5; i++) { K1.set(a, i); s += K1.get(a) + K1.get(b); }
+         var other;
+         try { K2.get(a); } catch (e) { other = e instanceof TypeError; }
+         class P { constructor(o) { return o; } }
+         class Q extends P { #z = 5; static z(o) { return o.#z; } }
+         var proto = { m: 1 };
+         var child = Object.create(proto);
+         new Q(proto);
+         var inherited;
+         try { Q.z(child); } catch (e) { inherited = e instanceof TypeError; }
+         [s, other, Q.z(proto), inherited, child.m, Object.keys(proto).join()].join('|')",
+        "15|true|5|true|1|m",
+    );
+}

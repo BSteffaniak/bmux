@@ -478,6 +478,7 @@ pub fn plain_keys(rt: &Runtime, g: Gc) -> Option<(ShapeId, Vec<(PropertyKey, u32
             out.push((PropertyKey::Index(i), u32::MAX));
         }
     }
+    // Private elements are symbol-keyed and not enumerable: skipped with the symbols.
     for (slot, (a, attrs)) in rt.shapes.keys(shape).into_iter().enumerate() {
         if attrs & ENUMERABLE != 0 && !rt.atoms.is_symbol(a) {
             out.push((
