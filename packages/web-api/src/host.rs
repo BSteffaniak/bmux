@@ -333,6 +333,17 @@ pub trait WebHost {
     fn resolve(&self, href: &str) -> String;
     /// A script asked to navigate to another document.
     fn navigate(&self, href: &str);
+    /// A script asked for a new top-level browsing context (`window.open` with a target no
+    /// frame of the page has): `href` (empty for `about:blank`) under the name `target`
+    /// (`_blank` for none), with no `opener` when `noopener`. Returns whether the host
+    /// opened one; the default navigates this document instead, as before.
+    fn open_window(&self, href: &str, target: &str, noopener: bool) -> bool {
+        let _ = (target, noopener);
+        if !href.is_empty() {
+            self.navigate(href);
+        }
+        false
+    }
     /// The document of the browsing context `element` (an `<iframe>`) hosts: its `srcdoc`,
     /// or its `src` fetched under the page policy, or `about:blank`. Called once per frame,
     /// when a script first reaches it or the document finishes loading. `None` when the host

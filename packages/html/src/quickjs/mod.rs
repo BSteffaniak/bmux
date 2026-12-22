@@ -172,7 +172,8 @@ pub struct PageHost {
     /// The origins of the documents this one is framed in, nearest first (empty for a
     /// top-level document).
     pub ancestors: Vec<String>,
-    pub activations: RefCell<Vec<Activation>>,
+    /// What the page asked the host for (shared with its frames).
+    pub activations: Rc<RefCell<Vec<Activation>>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
     pub storage: RefCell<BTreeMap<String, String>>,
     pub images: RefCell<Images>,
@@ -543,6 +544,19 @@ impl WebHost for PageHost {
         console.push(message);
     }
 
+    fn open_window(&self, href: &str, target: &str, noopener: bool) -> bool {
+        self.activations.borrow_mut().push(Activation::OpenWindow {
+            href: if href.is_empty() {
+                String::new()
+            } else {
+                self.assets.resolve_href(href)
+            },
+            target: target.to_string(),
+            noopener,
+        });
+        true
+    }
+
     fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
         let pages = self.frame_pages.as_ref()?;
         let (srcdoc, src, sandbox) = {
@@ -654,7 +668,7 @@ impl WebHost for PageHost {
                 serialized_origin(&url)
             },
             ancestors,
-            activations: RefCell::new(Vec::new()),
+            activations: Rc::clone(&self.activations),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(BTreeMap::new()),
             images: RefCell::new(Images::default()),
@@ -1185,7 +1199,7 @@ impl QuickJs {
             frame_pages,
             origin,
             ancestors: Vec::new(),
-            activations: RefCell::new(Vec::new()),
+            activations: Rc::new(RefCell::new(Vec::new())),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),
             images: RefCell::new(Images::default()),

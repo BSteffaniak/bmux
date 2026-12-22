@@ -72,6 +72,14 @@ fn describe(activation: &Activation) -> String {
             )
         }
         Activation::Navigate { href } => format!("navigate: {href}"),
+        Activation::OpenWindow {
+            href,
+            target,
+            noopener,
+        } => format!(
+            "open {target}: {href}{}",
+            if *noopener { " (noopener)" } else { "" }
+        ),
         Activation::HostMessage {
             bridge,
             method,

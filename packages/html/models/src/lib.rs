@@ -855,6 +855,19 @@ pub enum Activation {
         /// The URL, resolved against the document base when possible.
         href: String,
     },
+    /// A link with a `target` other than this document (`_blank`, or a name no frame of
+    /// the page has), or `window.open`, asked for a new top-level browsing context: a
+    /// new tab. The document does not open it; the host decides.
+    OpenWindow {
+        /// The URL, resolved against the document base when possible (empty: `about:blank`).
+        href: String,
+        /// The target name (`_blank` for an unnamed one); a host may reuse the tab it
+        /// opened under the same name.
+        target: String,
+        /// The new context gets no `opener` (`noopener` / `noreferrer`, and `_blank` links
+        /// by default).
+        noopener: bool,
+    },
     /// A script called a method of a host bridge object.
     HostMessage {
         /// The bridge's global name (for example `bridge` for

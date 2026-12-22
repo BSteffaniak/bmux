@@ -227,6 +227,15 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn window_open_navigates_a_frame_by_name() {
+                let document = load(r#"<body><iframe name=side srcdoc="<i>x</i>"></iframe></body>"#);
+                assert_eq!(
+                    eval(&document, "{ const w = window.open('child.html', 'side'); [w === frames[0], w.childValue].join() }"),
+                    "true,42"
+                );
+            }
+
+            #[test]
             fn each_frame_has_its_own_content_security_policy() {
                 let document = load(
                     r#"<body><iframe id=f srcdoc="<html><head><meta http-equiv=Content-Security-Policy content=&quot;script-src 'unsafe-inline'&quot;></head><body><script>try { eval('1'); window.evalRan = true; } catch (e) { window.evalRan = e.name; }</script></body></html>"></iframe></body>"#,

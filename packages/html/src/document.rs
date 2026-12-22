@@ -1511,8 +1511,34 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
     }
     match tag.as_deref() {
         Some("a") => {
-            let href = hosted.page.borrow().attribute(node, "href");
+            let (href, target, rel) = {
+                let page = hosted.page.borrow();
+                (
+                    page.attribute(node, "href"),
+                    page.attribute(node, "target"),
+                    page.attribute(node, "rel"),
+                )
+            };
             if let Some(href) = href {
+                let target = target.map(|t| t.trim().to_string()).unwrap_or_default();
+                if !matches!(
+                    target.to_ascii_lowercase().as_str(),
+                    "" | "_self" | "_parent" | "_top"
+                ) {
+                    // Another browsing context: a new tab (the host decides).
+                    let rel = rel.unwrap_or_default().to_ascii_lowercase();
+                    let noopener = target.eq_ignore_ascii_case("_blank")
+                        && !rel.split_ascii_whitespace().any(|r| r == "opener")
+                        || rel
+                            .split_ascii_whitespace()
+                            .any(|r| r == "noopener" || r == "noreferrer");
+                    hosted.activations.push(Activation::OpenWindow {
+                        href: hosted.assets.resolve_href(&href),
+                        target,
+                        noopener,
+                    });
+                    return;
+                }
                 hosted.activations.push(Activation::Link {
                     node,
                     href: hosted.assets.resolve_href(&href),

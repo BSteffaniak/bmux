@@ -836,6 +836,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("formSerialize", |s, rt, a| JsResult::Ok(form_serialize(
         &a.strings(0)?
     )));
+    // `window.open` for a new top-level context.
+    native!("openWindow", |s, rt, a| {
+        let href = a.string(0)?;
+        let href = if href.is_empty() {
+            href
+        } else {
+            s.resolve(&href)
+        };
+        JsResult::Ok(s.host.open_window(&href, &a.string(1)?, a.boolean(2)))
+    });
     native!("navigate", |s, rt, a| {
         let href = s.resolve(&a.string(0)?);
         if s.frame.parent.is_some() {

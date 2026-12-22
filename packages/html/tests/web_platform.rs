@@ -78,6 +78,48 @@ macro_rules! web_platform_suite {
             }
 
             #[test]
+            fn window_open_and_blank_links_ask_the_host_for_new_tabs() {
+                let document = load(
+                    r#"<body><a id=blank href="next.html" target="_blank">new</a>
+                    <a id=named href="next.html" target="docs" rel="opener">named</a>
+                    <script>window.opened = [
+                      window.open('popup.html') !== null,
+                      window.open('popup.html', 'w2', 'noopener') === null,
+                      window.open('', '_blank').closed,
+                    ];</script></body>"#,
+                );
+                assert_eq!(eval(&document, "opened.join()"), "true,true,false");
+                let opens = |activations: Vec<Activation>| {
+                    activations
+                        .into_iter()
+                        .filter_map(|a| match a {
+                            Activation::OpenWindow { href, target, noopener } => {
+                                Some(format!("{href}|{target}|{noopener}"))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    opens(document.take_activations().unwrap()),
+                    [
+                        "https://app.test/site/popup.html|_blank|false",
+                        "https://app.test/site/popup.html|w2|true",
+                        "|_blank|false",
+                    ]
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "blank") })
+                    .unwrap();
+                assert_eq!(opens(outcome.activations), ["https://app.test/site/next.html|_blank|true"]);
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "named") })
+                    .unwrap();
+                assert_eq!(opens(outcome.activations), ["https://app.test/site/next.html|docs|false"]);
+            }
+
+            #[test]
             fn scripts_run_in_parser_order_with_async_defer_and_modules() {
                 let document = load(
                     r#"<!doctype html><html><head><script>

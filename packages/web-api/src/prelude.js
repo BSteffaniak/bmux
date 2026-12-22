@@ -3187,7 +3187,34 @@
   G.stop = function () {};
   // A native, so it knows which realm (frame) called it: the message's source and origin.
   G.postMessage = H.postMessage;
-  G.open = function (url) { if (url) H.navigate(String(url)); return null; };
+  // `window.open(url, target, features)`: `_self` / `_parent` / `_top`, or a frame of this
+  // page named `target`, navigate that context; anything else asks the host for a new
+  // top-level context (a tab). The window of a new context lives in another page: without
+  // `noopener` the result is a stand-in that reports it open.
+  G.open = function (url, target, features) {
+    url = url === undefined || url === null ? "" : String(url);
+    target = target === undefined || target === null || String(target) === "" ? "_blank" : String(target);
+    const flags = String(features === undefined ? "" : features).toLowerCase().split(/[\s,]+/).map((f) => f.split("=")[0]);
+    const noopener = flags.includes("noopener") || flags.includes("noreferrer");
+    const named = target.toLowerCase();
+    const go = (w) => { if (url) w.location.href = url; return noopener ? null : w; };
+    if (named === "_self") return go(G);
+    if (named === "_parent") return go(G.parent);
+    if (named === "_top") return go(G.top);
+    if (named !== "_blank") {
+      for (const frame of G.document.querySelectorAll("iframe")) {
+        if (frame.getAttribute("name") === target) {
+          const w = frame.contentWindow;
+          if (url && w) w.location.href = new URL(url, locationHref).href;
+          return noopener ? null : frame.contentWindow;
+        }
+      }
+    }
+    H.openWindow(url, target, noopener);
+    if (noopener) return null;
+    let closed = false;
+    return { get closed() { return closed; }, close() { closed = true; }, focus() {}, blur() {}, postMessage() {}, opener: G, location: { href: url || "about:blank" } };
+  };
   G.close = function () {};
   G.alert = function (msg) { H.log(1, "alert: " + String(msg)); };
   G.confirm = function (msg) { H.log(1, "confirm: " + String(msg)); return false; };
