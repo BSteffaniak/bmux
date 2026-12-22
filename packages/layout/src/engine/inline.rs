@@ -859,6 +859,22 @@ fn vertical_shift(
     }
 }
 
+/// The working lists of one line ([`layout_lines`]), reused from line to line.
+#[derive(Default)]
+struct LineScratch {
+    placed: Vec<Placed>,
+    abs_here: Vec<(usize, f32)>,
+    boxes: Vec<LineBox>,
+    stack: Vec<usize>,
+    box_of_item: Vec<(usize, usize)>,
+    placed_box: Vec<usize>,
+    rel: Vec<f32>,
+    root_of: Vec<usize>,
+    extents: Vec<(f32, f32)>,
+    shifts: Vec<f32>,
+    grown: Vec<f32>,
+}
+
 struct LineState {
     cursor: usize,
     /// Byte offset into the text piece at `cursor` (emergency breaks).
@@ -1028,13 +1044,16 @@ fn layout_lines(
     };
     let mut deferred_floats: Vec<usize> = Vec::new();
     let pieces = &prepared.pieces;
+    // Each line's working lists, kept across lines (their allocations are reused).
+    let mut scratch = LineScratch::default();
     while state.cursor < pieces.len() {
         let line_top_guess = bfc.current();
         let (mut left, mut right) =
             bfc.floats
                 .available(line_top_guess, strut_height, cb.x, cb.x + cb.width);
         let line_indent = if state.first_line { indent } else { 0.0 };
-        let mut placed: Vec<Placed> = Vec::new();
+        let mut placed: Vec<Placed> = std::mem::take(&mut scratch.placed);
+        placed.clear();
         let mut width = line_indent;
         let mut has_content = false;
         let mut visible = false;
@@ -1042,7 +1061,8 @@ fn layout_lines(
         let mut forced = false;
         let line_start_cursor = (state.cursor, state.offset);
         let open_at_start = state.open.clone();
-        let mut abs_here: Vec<(usize, f32)> = Vec::new();
+        let mut abs_here: Vec<(usize, f32)> = std::mem::take(&mut scratch.abs_here);
+        abs_here.clear();
         while state.cursor < pieces.len() {
             let piece = pieces[state.cursor];
             let avail = right - left;
@@ -1277,7 +1297,9 @@ fn layout_lines(
         }
 
         // Vertical alignment.
-        let mut boxes: Vec<LineBox> = vec![LineBox {
+        let mut boxes: Vec<LineBox> = std::mem::take(&mut scratch.boxes);
+        boxes.clear();
+        boxes.push(LineBox {
             box_id: None,
             parent: None,
             bounds: root_bounds,
@@ -1289,9 +1311,12 @@ fn layout_lines(
             end_x: content_width,
             first: true,
             last: true,
-        }];
-        let mut stack: Vec<usize> = vec![0];
-        let mut box_of_item: Vec<(usize, usize)> = Vec::new();
+        });
+        let mut stack: Vec<usize> = std::mem::take(&mut scratch.stack);
+        stack.clear();
+        stack.push(0);
+        let mut box_of_item: Vec<(usize, usize)> = std::mem::take(&mut scratch.box_of_item);
+        box_of_item.clear();
         let open_box = |boxes: &mut Vec<LineBox>,
                         stack: &mut Vec<usize>,
                         item: usize,
@@ -1334,7 +1359,9 @@ fn layout_lines(
             box_of_item.push((item, index));
         }
         // Atomic inlines are leaves with their own bounds.
-        let mut placed_box: Vec<usize> = vec![usize::MAX; placed.len()];
+        let mut placed_box: Vec<usize> = std::mem::take(&mut scratch.placed_box);
+        placed_box.clear();
+        placed_box.resize(placed.len(), usize::MAX);
         for (pi, p) in placed.iter().enumerate() {
             match p {
                 Placed::Open { item, x } => {
@@ -1400,8 +1427,12 @@ fn layout_lines(
         }
         // Baselines relative to the alignment root (root or a top/bottom aligned ancestor).
         let count = boxes.len();
-        let mut rel = vec![0.0f32; count];
-        let mut root_of = vec![0usize; count];
+        let mut rel = std::mem::take(&mut scratch.rel);
+        rel.clear();
+        rel.resize(count, 0.0f32);
+        let mut root_of = std::mem::take(&mut scratch.root_of);
+        root_of.clear();
+        root_of.resize(count, 0usize);
         for i in 1..count {
             let parent = boxes[i].parent.unwrap_or(0);
             if boxes[i].edge.is_some() {
@@ -1414,7 +1445,9 @@ fn layout_lines(
         }
         let mut top = f32::INFINITY;
         let mut bottom = f32::NEG_INFINITY;
-        let mut extents: Vec<(f32, f32)> = vec![(f32::INFINITY, f32::NEG_INFINITY); count];
+        let mut extents: Vec<(f32, f32)> = std::mem::take(&mut scratch.extents);
+        extents.clear();
+        extents.resize(count, (f32::INFINITY, f32::NEG_INFINITY));
         for i in 0..count {
             let r = root_of[i];
             let t = rel[i] + boxes[i].bounds.top;
@@ -1513,8 +1546,12 @@ fn layout_lines(
         let line_x0 = left - cb.x + offset;
 
         // Justification shifts every piece by the expansion before it.
-        let mut shifts: Vec<f32> = Vec::with_capacity(placed.len());
-        let mut grown: Vec<f32> = Vec::with_capacity(placed.len());
+        let mut shifts: Vec<f32> = std::mem::take(&mut scratch.shifts);
+        shifts.clear();
+        shifts.reserve(placed.len());
+        let mut grown: Vec<f32> = std::mem::take(&mut scratch.grown);
+        grown.clear();
+        grown.reserve(placed.len());
         let mut acc = 0.0;
         for p in &placed {
             shifts.push(acc);
@@ -1720,7 +1757,19 @@ fn layout_lines(
             out.children
                 .push((Point::new(cb.x, line_top), Arc::new(line)));
         }
-        let _ = abs_here;
+        scratch = LineScratch {
+            placed,
+            abs_here,
+            boxes,
+            stack,
+            box_of_item,
+            placed_box,
+            rel,
+            root_of,
+            extents,
+            shifts,
+            grown,
+        };
         state.first_line = false;
         // Floats that did not fit go below the line.
         for item in std::mem::take(&mut deferred_floats) {
