@@ -20,6 +20,17 @@ use crate::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, PRIVATE, WEC, WRITABLE};
 use crate::string::{ConstStr, JsStr};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
+// The dispatch loop starts on a 64-byte boundary, whatever code the linker puts before it: its
+// own text section, aligned by this directive. Without it, an unrelated change elsewhere in
+// the crate moved `exec` by 16 bytes and changed the cycles of whole workloads by 10-15% (its
+// instructions unchanged). Rust has no stable function alignment attribute yet.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+std::arch::global_asm!(
+    ".pushsection .text.bmux_js_exec,\"ax\",@progbits",
+    ".p2align 6",
+    ".popsection"
+);
+
 /// What [`Runtime::exec`] does after [`Runtime::exec_slow`].
 enum Flow {
     /// Continue with the same frame at its stored `pc`.
@@ -180,6 +191,10 @@ impl Runtime {
         clippy::cognitive_complexity,
         clippy::float_cmp
     )] // The dispatch loop.
+    #[cfg_attr(
+        all(target_arch = "x86_64", target_os = "linux"),
+        unsafe(link_section = ".text.bmux_js_exec")
+    )]
     fn exec(&mut self, entry: usize) -> JsResult<Value> {
         self.sync_realm();
         let mut fi = self.frames.len() - 1;
