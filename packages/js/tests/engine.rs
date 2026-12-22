@@ -463,6 +463,12 @@ fn pow_and_to_precision_round_correctly() {
 /// Regressions found by the differential fuzzer (`bmux_web_api`'s `fuzz_differential`).
 #[test]
 fn fuzz_regressions() {
+    // `flat(Infinity)` on a self-containing array stops with a RangeError (it recursed on the Rust
+    // stack until the process aborted; found by the bytecode-mutation fuzzer).
+    check(
+        "var a = [1]; a.push(a); try { a.flat(Infinity); 'no' } catch (e) { e.constructor.name }",
+        "RangeError",
+    );
     // A huge exponent: only 0, 1 and -1 have a result.
     check("0n ** 2n ** 64n", "0");
     check("(-1n) ** (2n ** 64n + 1n)", "-1");

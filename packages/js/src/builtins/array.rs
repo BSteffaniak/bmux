@@ -670,16 +670,24 @@ fn find_last_index(
     find_generic(rt, this, args, true, true)
 }
 
+/// How deep `flat` recurses into nested arrays (as deep as native calls may nest).
+const FLAT_NESTING_LIMIT: u32 = 400;
+
+/// Where `FlattenIntoArray` writes: the target array and its next index.
+struct FlatTarget {
+    array: Gc,
+    next: u64,
+}
+
 fn flatten_into(
     rt: &mut Runtime,
-    target: Gc,
+    out: &mut FlatTarget,
     source: Gc,
     source_len: u64,
-    start: u64,
     depth: f64,
     mapper: Option<(&Value, &Value)>,
-) -> JsResult<u64> {
-    let mut t = start;
+    level: u32,
+) -> JsResult<()> {
     for k in 0..source_len {
         if !has_i(rt, source, k)? {
             continue;
@@ -691,16 +699,21 @@ fn flatten_into(
         if depth > 0.0 && is_array_value(rt, &el)? {
             let Value::Object(eg) = el else { continue };
             let l = rt.length_of_array_like(eg)?;
-            t = flatten_into(rt, target, eg, l, t, depth - 1.0, None)?;
+            // Each level recurses on the Rust stack: a deep (or self-containing) array under
+            // `flat(Infinity)` stops with the call-depth error instead of overflowing it.
+            if level >= FLAT_NESTING_LIMIT {
+                return rt.range_error("Maximum call stack size exceeded");
+            }
+            flatten_into(rt, out, eg, l, depth - 1.0, None, level + 1)?;
         } else {
-            if t >= MAX_SAFE {
+            if out.next >= MAX_SAFE {
                 return rt.type_error("array too long");
             }
-            create_i(rt, target, t, el)?;
-            t += 1;
+            create_i(rt, out.array, out.next, el)?;
+            out.next += 1;
         }
     }
-    Ok(t)
+    Ok(())
 }
 
 fn flat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -712,7 +725,15 @@ fn flat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         rt.to_integer(&d)?.max(0.0)
     };
     let a = species_create(rt, o, 0)?;
-    flatten_into(rt, a, o, len, 0, depth, None)?;
+    flatten_into(
+        rt,
+        &mut FlatTarget { array: a, next: 0 },
+        o,
+        len,
+        depth,
+        None,
+        0,
+    )?;
     Ok(Value::Object(a))
 }
 
@@ -720,7 +741,15 @@ fn flat_map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let (o, len) = this_obj(rt, this)?;
     let (f, t) = callback(rt, args, "Array.prototype.flatMap")?;
     let a = species_create(rt, o, 0)?;
-    flatten_into(rt, a, o, len, 0, 1.0, Some((&f, &t)))?;
+    flatten_into(
+        rt,
+        &mut FlatTarget { array: a, next: 0 },
+        o,
+        len,
+        1.0,
+        Some((&f, &t)),
+        0,
+    )?;
     Ok(Value::Object(a))
 }
 

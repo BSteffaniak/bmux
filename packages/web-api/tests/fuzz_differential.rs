@@ -751,6 +751,14 @@ fn main() {
 fn mutation_main(a: &Args) {
     let strict = std::env::args().any(|x| x == "--strict");
     let trace = std::env::args().any(|x| x == "--trace");
+    // `--only SEED K`: just that damaged load.
+    let argv: Vec<String> = std::env::args().collect();
+    let only = argv.iter().position(|x| x == "--only").and_then(|i| {
+        Some((
+            argv.get(i + 1)?.parse::<u64>().ok()?,
+            argv.get(i + 2)?.parse::<u64>().ok()?,
+        ))
+    });
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
     let limit = a
         .count
@@ -786,6 +794,9 @@ fn mutation_main(a: &Args) {
                     1 => m[at] ^= 1 << rng.below(8),
                     _ => m[at] = m[at].wrapping_add(if rng.below(2) == 0 { 1 } else { 255 }),
                 }
+            }
+            if only.is_some_and(|(s, o)| s != seed || o != k) {
+                continue;
             }
             loads += 1;
             let outcome = std::panic::catch_unwind(|| {
