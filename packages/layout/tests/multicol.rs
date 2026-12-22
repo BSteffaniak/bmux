@@ -118,3 +118,37 @@ fn a_sliced_box_keeps_its_decorations_on_the_uncut_edges() {
     assert_xywh(rects[0], (0.0, 0.0, 30.0, 25.0));
     assert_xywh(rects[1], (40.0, 0.0, 30.0, 20.0));
 }
+
+/// An absolutely positioned box's static position is in the column holding it.
+#[test]
+#[ignore = "F7: static positions stay in the first column"]
+fn a_static_position_lands_in_its_column() {
+    let doc = layout(
+        r#"<div style="columns:2;column-fill:auto;height:100px;width:100px;column-gap:0"><div style="height:150px"></div><div style="position:absolute;width:10px;height:10px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (50.0, 50.0, 10.0, 10.0));
+}
+
+/// A spanner deeper in the container's formatting context spans too (§6).
+#[test]
+#[ignore = "F8: only direct children span"]
+fn a_nested_spanner_spans() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px"><div><div style="height:20px"></div><div style="column-span:all;height:10px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (0.0, 10.0, 100.0, 10.0));
+}
+
+/// Balanced columns are no taller than the container's `max-height`; the rest overflows into
+/// more columns (§7).
+#[test]
+#[ignore = "F9: balancing ignores max-height"]
+fn balanced_columns_respect_max_height() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px;max-height:50px"><div style="height:50px"></div><div style="height:50px"></div><div style="height:50px"></div><div style="height:50px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (100.0, 0.0, 50.0, 50.0));
+}

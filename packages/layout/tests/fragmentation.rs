@@ -346,3 +346,101 @@ fn pages_of_another_width_lay_the_content_out_again() {
     assert_eq!(block[0].2, 100.0, "{block:?}");
     assert_eq!(block[0].3, 20.0, "{block:?}");
 }
+
+/// Line fragments' `(y, height)` on `page` (page coordinates).
+fn lines(page: &Fragment) -> Vec<(f32, f32)> {
+    fn walk(f: &Fragment, y: f32, out: &mut Vec<(f32, f32)>) {
+        if matches!(f.kind, FragmentKind::Line { .. }) {
+            out.push((y, f.size.height));
+            return;
+        }
+        for c in &f.children {
+            walk(&c.fragment, y + c.offset.y, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(page, 0.0, &mut out);
+    out
+}
+
+/// `break-after` on a last child propagates to its parent's end (CSS Fragmentation 3 §3.1).
+#[test]
+#[ignore = "F1: break-after on a last child does not propagate yet"]
+fn a_break_after_on_a_last_child_propagates() {
+    let (pages, nodes) = pages(
+        r#"<div><div><div style="height:10px;break-after:page"></div></div><div style="height:10px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[1], nodes[3]), vec![(0.0, 0.0, 100.0, 10.0)]);
+}
+
+/// Margins adjoining an unforced break are truncated (§5.2): the box after the break starts
+/// at the next page's top.
+#[test]
+#[ignore = "F2: a break between siblings is one offset, not the gap between them"]
+fn an_unforced_break_truncates_the_margin() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="height:80px"></div><div style="margin-top:30px;height:40px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(boxes(&pages[1], nodes[2]), vec![(0.0, 0.0, 100.0, 40.0)]);
+}
+
+/// A float taller than a page breaks between its lines.
+#[test]
+#[ignore = "F3: floats have no break points"]
+fn a_tall_float_breaks_between_its_lines() {
+    let (pages, _) = pages(
+        r#"<div><div style="float:left;width:100px;font-size:10px;line-height:30px">a a a a a a a a</div></div>"#,
+        PAGE,
+    );
+    assert!(pages.len() >= 2, "{} pages", pages.len());
+    let first = lines(&pages[0]);
+    assert!(first.iter().all(|(y, h)| y + h <= 100.01), "{first:?}");
+}
+
+/// Table cells in a row are parallel flows: each breaks between its own lines.
+#[test]
+#[ignore = "F4: a table row taller than a page does not break; parallel flows share one offset"]
+fn cells_in_a_row_break_between_their_own_lines() {
+    let (pages, _) = pages(
+        r#"<table><tr><td style="font-size:10px;line-height:30px;width:40px">a a a a a</td><td style="font-size:10px;line-height:20px;width:40px">b b b b b b b b</td></tr></table>"#,
+        PAGE,
+    );
+    assert!(pages.len() >= 2, "{} pages", pages.len());
+    for page in &pages {
+        let lines = lines(page);
+        assert!(lines.iter().all(|(y, h)| y + h <= 100.01), "{lines:?}");
+    }
+}
+
+/// A multi-column container on pages fills rows of columns to each page's end (CSS
+/// Multi-column 1 §8, nested fragmentation), balancing only the last.
+#[test]
+#[ignore = "F5: multicol inside pages is balanced whole, then cut"]
+fn multicol_inside_pages_continues_in_new_columns() {
+    let mut markup = String::from(r#"<div style="columns:2;column-gap:0">"#);
+    for _ in 0..12 {
+        markup.push_str(r#"<div style="height:30px"></div>"#);
+    }
+    markup.push_str("</div>");
+    let (pages, nodes) = pages(&markup, PAGE);
+    assert_eq!(pages.len(), 2);
+    assert_eq!(boxes(&pages[0], nodes[4]), vec![(50.0, 0.0, 50.0, 30.0)]);
+    assert_eq!(boxes(&pages[1], nodes[7]), vec![(0.0, 0.0, 50.0, 30.0)]);
+}
+
+/// Fixed boxes repeat on every page (CSS 2.1 §9.6.1).
+#[test]
+#[ignore = "F6: fixed boxes are not repeated on pages"]
+fn fixed_boxes_repeat_on_every_page() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="position:fixed;top:0;left:0;width:10px;height:10px"></div><div style="height:250px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 3);
+    for page in &pages {
+        assert_eq!(boxes(page, nodes[1]), vec![(0.0, 0.0, 10.0, 10.0)]);
+    }
+}

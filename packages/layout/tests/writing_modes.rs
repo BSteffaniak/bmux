@@ -108,3 +108,87 @@ fn an_orthogonal_flex_container_keeps_its_formatting() {
     assert_xywh(doc.xywh(2), (0.0, 0.0, 5.0, 20.0));
     assert_xywh(doc.xywh(3), (0.0, 20.0, 5.0, 30.0));
 }
+
+/// A box whose block flow runs the other way than its parent's (`vertical-lr` in
+/// `vertical-rl`) stacks its children in its own direction (an independent formatting
+/// context, CSS Writing Modes 3 §3.2).
+#[test]
+#[ignore = "W1: parallel but opposite frames lay out in the parent's direction"]
+fn vertical_lr_inside_vertical_rl_flips_its_block_flow() {
+    let doc = layout(
+        r#"<div style="writing-mode:vertical-rl;height:100px;width:100px"><div style="writing-mode:vertical-lr"><div style="width:20px"></div><div style="width:30px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(1), (350.0, 0.0, 50.0, 100.0));
+    assert_xywh(doc.xywh(2), (350.0, 0.0, 20.0, 100.0));
+    assert_xywh(doc.xywh(3), (370.0, 0.0, 30.0, 100.0));
+}
+
+/// An inline box with another writing mode than its parent becomes an inline-block (§3.2).
+#[test]
+#[ignore = "W2: orthogonal inlines are not inline-blocks"]
+fn an_orthogonal_inline_becomes_an_inline_block() {
+    let doc = layout(
+        r#"<div><span style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</span></div>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(1);
+    assert_eq!((w, h), (10.0, 50.0));
+}
+
+/// A table cell can be an orthogonal flow root (rotated headers).
+#[test]
+#[ignore = "W3: table cells are never orthogonal roots"]
+fn an_orthogonal_table_cell() {
+    let doc = layout(
+        r#"<table><tr><td style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</td></tr></table>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(2);
+    assert_eq!((w, h), (10.0, 50.0));
+}
+
+/// The static position of an absolutely positioned box in an orthogonal flow is in the
+/// flow's frame, mapped to the parent's.
+#[test]
+#[ignore = "W4: static positions in orthogonal flows are not rotated"]
+fn a_static_position_in_an_orthogonal_flow_is_rotated() {
+    let doc = layout(
+        r#"<div><div style="writing-mode:vertical-rl;height:100px;width:50px"><div style="width:20px"></div><div style="position:absolute;width:5px;height:5px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (25.0, 0.0, 5.0, 5.0));
+}
+
+/// The fallback size of an orthogonal flow (§7.3.1) is bounded by its containing block's
+/// `max-height`...
+#[test]
+#[ignore = "W5: the fallback size ignores max sizes"]
+fn the_orthogonal_fallback_takes_the_containing_blocks_max_size() {
+    let doc = layout(
+        r#"<div style="max-height:30px"><div style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</div></div>"#,
+        400.0,
+    );
+    assert_eq!(doc.xywh(1).3, 30.0);
+}
+
+/// ... and by the nearest fixed-size scrollport.
+#[test]
+#[ignore = "W5: the fallback size ignores scrollports"]
+fn the_orthogonal_fallback_takes_a_fixed_scrollport() {
+    let doc = layout(
+        r#"<div style="height:30px;overflow:auto"><div><div style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</div></div></div>"#,
+        400.0,
+    );
+    assert_eq!(doc.xywh(2).3, 30.0);
+}
+
+/// Multi-column layout in a vertical document runs its columns along the inline axis.
+#[test]
+fn vertical_multicol_runs_columns_down_the_inline_axis() {
+    let doc = layout(
+        r#"<div style="writing-mode:vertical-rl;height:100px;width:100px;columns:2;column-gap:0"><div style="width:30px"></div><div style="width:30px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (370.0, 50.0, 30.0, 50.0));
+}
