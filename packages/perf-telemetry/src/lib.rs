@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+pub mod trace;
+
 const TIMING_MODE_ENV: &str = "BMUX_PHASE_TIMING_MODE";
 const BUFFERED_ENV: &str = "BMUX_PHASE_TIMING_BUFFERED";
 const FILTER_ENV: &str = "BMUX_PHASE_TIMING_FILTER";
@@ -29,14 +31,18 @@ pub enum PhaseChannel {
     Service,
     Ipc,
     Storage,
+    /// Timestamped stage marks of one unit of work across threads and processes
+    /// (see [`trace`]), such as a keystroke's path from window to display.
+    Latency,
 }
 
-pub const ALL_PHASE_CHANNELS: [PhaseChannel; 5] = [
+pub const ALL_PHASE_CHANNELS: [PhaseChannel; 6] = [
     PhaseChannel::Plugin,
     PhaseChannel::Attach,
     PhaseChannel::Service,
     PhaseChannel::Ipc,
     PhaseChannel::Storage,
+    PhaseChannel::Latency,
 ];
 
 impl PhaseChannel {
@@ -47,6 +53,7 @@ impl PhaseChannel {
             Self::Service => 1 << 2,
             Self::Ipc => 1 << 3,
             Self::Storage => 1 << 4,
+            Self::Latency => 1 << 5,
         }
     }
 
@@ -58,6 +65,7 @@ impl PhaseChannel {
             Self::Service => "[bmux-service-phase-json]",
             Self::Ipc => "[bmux-ipc-phase-json]",
             Self::Storage => "[bmux-storage-phase-json]",
+            Self::Latency => "[bmux-latency-phase-json]",
         }
     }
 
@@ -69,6 +77,7 @@ impl PhaseChannel {
             Self::Service => "BMUX_SERVICE_PHASE_TIMING",
             Self::Ipc => "BMUX_IPC_PHASE_TIMING",
             Self::Storage => "BMUX_PLUGIN_STORAGE_PHASE_TIMING",
+            Self::Latency => "BMUX_LATENCY_TRACE",
         }
     }
 
@@ -161,6 +170,31 @@ pub fn flush() {
     for event in events {
         write_phase_event(event.channel, &event.payload);
     }
+}
+
+/// Take the buffered events of `channel` (in buffered mode), leaving the rest buffered.
+///
+/// For a process that reports its own events itself (a benchmark writing them to a file)
+/// rather than to stderr at its flush. Empty outside buffered mode, where events were
+/// already written.
+#[must_use]
+pub fn take_buffered(channel: PhaseChannel) -> Vec<Value> {
+    let Some(buffer) = PHASE_BUFFER.get() else {
+        return Vec::new();
+    };
+    let Ok(mut guard) = buffer.lock() else {
+        return Vec::new();
+    };
+    let mut taken = Vec::new();
+    guard.retain(|event| {
+        if event.channel == channel {
+            taken.push(event.payload.clone());
+            false
+        } else {
+            true
+        }
+    });
+    taken
 }
 
 fn buffered_mode_enabled() -> bool {
