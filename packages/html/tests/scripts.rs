@@ -565,6 +565,44 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn replaced_children_are_freed_unless_a_wrapper_keeps_them() {
+                let document = load(r#"<body><ul id="list"></ul><script>
+                    const list = document.getElementById('list');
+                    window.ids = [];
+                    for (let i = 0; i < 20; i++) {
+                        const li = document.createElement('li');
+                        li.textContent = 'row ' + i;
+                        list.appendChild(li);
+                        ids.push(__bmux.nodeId(li), __bmux.nodeId(li.firstChild));
+                    }
+                    window.kept = document.createElement('b');
+                    kept.appendChild(document.createTextNode('kept'));
+                    list.appendChild(kept);
+                    window.keptIds = [__bmux.nodeId(kept), __bmux.nodeId(kept.firstChild)].join(',');
+                    list.textContent = 'cleared';
+                </script></body>"#);
+                let parse = |text: String| -> Vec<u64> {
+                    text.split(',').map(|id| id.parse().unwrap()).collect()
+                };
+                let ids = parse(eval(&document, "ids.join(',')"));
+                let kept = parse(eval(&document, "keptIds"));
+                document.collect_garbage().unwrap();
+                let (freed, alive) = document
+                    .with_page(move |hosted| {
+                        let page = hosted.page.borrow();
+                        let live = |id: &u64| page.kind(bmux_html::models::NodeId(*id)).is_some();
+                        (ids.iter().filter(|id| !live(id)).count(), kept.iter().all(live))
+                    })
+                    .unwrap();
+                assert_eq!(freed, 40, "replaced children survived collection");
+                assert!(alive, "a wrapper's subtree was freed");
+                assert_eq!(
+                    eval(&document, "[list.firstChild.data, kept.parentNode, kept.textContent].join()"),
+                    "cleared,,kept"
+                );
+            }
+
+            #[test]
             fn handler_properties_outlive_their_wrappers() {
                 let document = load(r#"<body><p id="out">idle</p><button id="b">Go</button>
                 <script>

@@ -174,6 +174,32 @@ impl<'js, R: JsRuntime<'js>, T: ToJs<'js, R>> ToJs<'js, R> for Vec<T> {
     }
 }
 
+/// A script value a native returns as is.
+pub struct Js<V>(pub V);
+
+impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for Js<R::Value> {
+    fn to_js(self, _rt: &R) -> JsResult<R::Value> {
+        Ok(self.0)
+    }
+}
+
+/// The wrapper table key of `node` in `state`'s realm (realms number their nodes alike).
+#[must_use]
+pub fn wrapper_key(state: &State, node: NodeId) -> u64 {
+    (u64::from(state.frame.realm.0) << 53) | node.0
+}
+
+/// The realm and node of a wrapper table key.
+#[must_use]
+pub const fn wrapper_node(key: u64) -> (crate::runtime::RealmId, NodeId) {
+    #[allow(clippy::cast_possible_truncation)]
+    // Keys hold a `u32` realm above 53 node bits.
+    (
+        crate::runtime::RealmId((key >> 53) as u32),
+        NodeId(key & ((1 << 53) - 1)),
+    )
+}
+
 /// Bytes a native returns as a `Uint8Array`.
 struct Bytes(Vec<u8>);
 
@@ -443,6 +469,32 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         }};
     }
 
+    // ---- wrappers ----
+    native!("wrapperTable", |s, rt, a| JsResult::Ok(
+        rt.has_wrapper_table()
+    ));
+    // The wrapper of a node, unless none is alive.
+    native!("wrapper", |s, rt, a| {
+        JsResult::Ok(
+            a.node(0)?
+                .and_then(|n| rt.wrapper(wrapper_key(&s, n)))
+                .map(Js),
+        )
+    });
+    native!("setWrapper", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            rt.set_wrapper(wrapper_key(&s, n), &a.value(1));
+        }
+        JsResult::Ok(())
+    });
+    // A host object for node `id` with prototype `proto` (undefined without host objects).
+    native!("hostObject", |s, rt, a| {
+        let Some(n) = a.node(1)? else {
+            return Ok(None);
+        };
+        JsResult::Ok(rt.new_host_object(&a.value(0), n.0).map(Js))
+    });
+
     // ---- tree ----
     native!("document", |s, rt, a| JsResult::Ok(number(
         s.host.document()
@@ -507,6 +559,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
     native!("release", |s, rt, a| {
         if let Some(n) = a.node(0)? {
+            s.bindings.forget_tree(s.host.as_ref(), n);
             s.host.release(n);
         }
         JsResult::Ok(())
@@ -576,7 +629,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
     native!("setAttr", |s, rt, a| {
         let name = a.string(1)?;
-        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "\"'>/=".contains(c)) {
+        if !crate::bindings::valid_attribute_name(&name) {
             return Err(rt.throw_dom_exception("InvalidCharacterError", "invalid attribute name"));
         }
         let Some(n) = a.node(0)? else {
@@ -585,6 +638,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         s.host
             .set_attribute(n, &name, &a.string(2)?)
             .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+    });
+    // The nodes among `ids` that carry attribute `name`.
+    native!("withAttr", |s, rt, a| {
+        let name = a.string(1)?;
+        let ids = a.numbers(0)?;
+        JsResult::Ok(
+            ids.into_iter()
+                .filter(|&id| node(id).is_some_and(|n| s.host.attribute(n, &name).is_some()))
+                .collect::<Vec<f64>>(),
+        )
     });
     native!("removeAttr", |s, rt, a| {
         if let Some(n) = a.node(0)? {
@@ -1136,5 +1199,6 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
 
     rt.set(&table, "compileHooked", rt.boolean(state.compile_hooked))?;
     crate::frames::install(rt, state, &table)?;
+    crate::bindings::install(rt, state, &table)?;
     rt.set(&rt.global(), "__host", table)
 }

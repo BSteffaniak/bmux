@@ -42,6 +42,7 @@
   function refreshEvalGuard() {
     cspActive = H.trustedTypes("csp") === "true";
     ttRequired = cspActive && H.trustedTypes("required") === "true";
+    syncSlow();
     if (!cspActive) return;
     if (H.compileHooked === true) H.trustedTypes("hook");
     else S().guard();
@@ -136,6 +137,16 @@
   // ---------- wrappers ----------
   // Shadow roots by id: their wrappers carry the mode, host and adopted sheets.
   const shadowRoots = new Map();
+  // The engine's weak wrapper table when it has one (and host object wrappers that carry
+  // their node), else WeakRefs and a FinalizationRegistry here.
+  const NATIVE_WRAPPERS = H.wrapperTable();
+  const NODE_WRAPPER = Symbol("nodeWrapper");
+  // The native bindings of the hot DOM surface (bindings.rs), with host object wrappers.
+  const B = NATIVE_WRAPPERS ? H.bind : null;
+  // The script paths the bindings defer to whenever script state matters.
+  function syncSlow() {
+    if (B) B.slow(observers.length > 0 || ttRequired || ceDefinitions.size > 0);
+  }
   const cache = new Map(); // id -> WeakRef(wrapper)
   const pinned = new Set(); // connected wrappers with listeners
   const listened = new Map(); // id -> WeakRef to a wrapper that has listeners
@@ -145,9 +156,24 @@
     releaseIfUnreferenced(id);
   });
 
-  function alive(id) {
+  function cached(id) {
+    if (NATIVE_WRAPPERS) return H.wrapper(id);
     const entry = cache.get(id);
-    return entry !== undefined && entry.deref() !== undefined;
+    return entry && entry.deref();
+  }
+  // Records the wrapper of a node (the engine's table, or a WeakRef that finalizes it).
+  function remember(id, obj) {
+    if (NATIVE_WRAPPERS) { H.setWrapper(id, obj); return; }
+    cache.set(id, new WeakRef(obj));
+    registry.register(obj, id);
+  }
+  // Collections freed the wrappers of `ids` (the engine's table): release what nothing wraps.
+  function releaseWrappers(ids) {
+    for (const id of ids) releaseIfUnreferenced(id);
+  }
+
+  function alive(id) {
+    return cached(id) !== undefined;
   }
 
   function releaseIfUnreferenced(id) {
@@ -162,13 +188,12 @@
 
   function wrap(id) {
     if (id === null || id === undefined || id < 0) return null;
+    const hit = NATIVE_WRAPPERS ? H.wrapper(id) : cached(id);
+    if (hit) return hit;
     const shadow = shadowRoots.get(id);
     if (shadow) return shadow;
     const instance = ceInstances.get(id);
     if (instance) return instance;
-    const entry = cache.get(id);
-    const hit = entry && entry.deref();
-    if (hit) return hit;
     const kind = H.kind(id);
     if (kind < 0) return null;
     let obj;
@@ -177,8 +202,7 @@
     else if (kind === 8) obj = new Comment(id);
     else if (kind === 1) obj = createElementWrapper(id);
     else obj = new Node(id);
-    cache.set(id, new WeakRef(obj));
-    registry.register(obj, id);
+    remember(id, obj);
     return obj;
   }
 
@@ -191,7 +215,7 @@
     const obj = new (cls || HTMLElement)(id);
     const definition = ceDefinitions.get(tag);
     if (definition) {
-      cache.set(id, new WeakRef(obj));
+      if (NATIVE_WRAPPERS) H.setWrapper(id, obj); else cache.set(id, new WeakRef(obj));
       upgradeElement(obj, definition);
     }
     return obj;
@@ -219,14 +243,22 @@
   }
 
   function listen(node) {
-    if (!listened.has(node[ID])) listened.set(node[ID], new WeakRef(node));
-    pinIfListened(node);
+    if (!listened.has(node[ID])) {
+      listened.set(node[ID], new WeakRef(node));
+      if (B) B.listened(node[ID], true);
+    }
+    // It was just given a handler.
+    if (!pinned.has(node) && H.connected(node[ID])) pinned.add(node);
   }
 
   // A listened wrapper is pinned while connected.
   function repinOne(id, ref) {
     const node = ref.deref();
-    if (!node) { listened.delete(id); return; }
+    if (!node) {
+      listened.delete(id);
+      if (B) B.listened(id, false);
+      return;
+    }
     if (hasHandlers(node) && H.connected(id)) pinned.add(node); else pinned.delete(node);
   }
 
@@ -325,13 +357,13 @@
       if (opts.attributeOldValue || opts.attributeFilter) opts.attributes = true;
       if (opts.characterDataOldValue) opts.characterData = true;
       this._targets.set(target, opts);
-      if (!observers.includes(this)) observers.push(this);
+      if (!observers.includes(this)) { observers.push(this); syncSlow(); }
     }
     disconnect() {
       this._targets.clear();
       this._records = [];
       const i = observers.indexOf(this);
-      if (i >= 0) observers.splice(i, 1);
+      if (i >= 0) { observers.splice(i, 1); syncSlow(); }
     }
     takeRecords() {
       return this._records.splice(0);
@@ -368,7 +400,10 @@
     }
     stopPropagation() { this._stop = true; }
     stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
-    composedPath() { return this._path ? this._path.slice() : []; }
+    composedPath() {
+      if (this._pathIds) { this._path = this._pathIds.map(unhosted); this._pathIds = null; }
+      return this._path ? this._path.slice() : [];
+    }
     initEvent(type, bubbles, cancelable) {
       this.type = String(type);
       this.bubbles = !!bubbles;
@@ -583,6 +618,19 @@
   const hostedId = (target) => (target === G ? -2 : target[ID]);
   const unhosted = (id) => (id === -2 ? G : wrap(id));
 
+  // An event handler registers with the document as a listener the first time an event of
+  // its type reaches its node.
+  function registerHandler(node, type) {
+    if (!node || typeof handlerOf(node, type) !== "function") return;
+    if (!node[HREG]) Object.defineProperty(node, HREG, { value: new Set(), configurable: true });
+    if (node[HREG].has(type)) return;
+    node[HREG].add(type);
+    H.listen(hostedId(node), type, 0, false, false, undefined);
+    if (B && node !== G) B.registered(node[ID], type);
+  }
+
+  // The event types whose handler properties the platform defines on nodes.
+  const HANDLER_TYPES = new Set();
   // A dispatch through the document: it builds the path and hands out listeners one at a
   // time; event handler attributes and properties register as listeners the first time
   // an event of their type reaches their node.
@@ -592,15 +640,25 @@
     const begun = H.dispatchBegin(hostedId(target), ev.type, ev.bubbles, ev.cancelable, ev.composed, ev.isTrusted, related);
     if (!begun) return true;
     const handle = begun[0];
-    const path = begun.slice(1).map(unhosted);
-    ev._path = path;
+    const ids = begun.slice(1);
+    // The path's wrappers only when the page asks for it (`composedPath`).
+    ev._path = null;
+    ev._pathIds = ids;
     ev.target = target;
-    for (const node of path) {
-      if (!node || typeof handlerOf(node, ev.type) !== "function") continue;
-      if (!node[HREG]) Object.defineProperty(node, HREG, { value: new Set(), configurable: true });
-      if (node[HREG].has(ev.type)) continue;
-      node[HREG].add(ev.type);
-      H.listen(hostedId(node), ev.type, 0, false, false, undefined);
+    // Event handlers register on first use. Only nodes with a live wrapper can have handler
+    // properties; the rest only handler attributes, which the document finds in one pass.
+    const type = ev.type;
+    const onType = "on" + type;
+    if (B) {
+      for (const id of B.handlerPath(ids, type, HANDLER_TYPES.has(type))) registerHandler(unhosted(id), type);
+    } else {
+      const withAttr = H.withAttr(ids, onType);
+      for (const id of ids) {
+        let node = id === -2 ? G : cached(id) || shadowRoots.get(id);
+        const property = node && ((node[HS] && node[HS].has(type)) || Object.prototype.hasOwnProperty.call(node, onType));
+        if (!property && (withAttr.length === 0 || !withAttr.includes(id))) continue;
+        registerHandler(node || wrap(id), type);
+      }
     }
     for (;;) {
       const step = H.dispatchNext(handle, ev._stop, ev._stopNow, ev.defaultPrevented);
@@ -638,6 +696,7 @@
     const path = [];
     for (let n = target; n; n = eventParent(n, ev)) path.push(n);
     ev._path = path;
+    ev._pathIds = null;
     for (let i = path.length - 1; i > 0 && !ev._stop; i--) invoke(path[i], ev, CAPTURING);
     if (!ev._stop) invoke(path[0], ev, AT_TARGET);
     if (ev.bubbles) for (let i = 1; i < path.length && !ev._stop; i++) invoke(path[i], ev, BUBBLING);
@@ -663,29 +722,39 @@
   const EventTargetMethods = {
     addEventListener(type, fn, options) {
       if (!fn) return;
-      const capture = typeof options === "boolean" ? options : !!(options && options.capture);
-      const once = !!(options && typeof options === "object" && options.once);
-      const passive = !!(options && typeof options === "object" && options.passive);
-      if (!this[LS]) Object.defineProperty(this, LS, { value: new Map(), configurable: true });
-      let all = this[LS].get(type);
-      if (!all) this[LS].set(type, (all = []));
-      if (all.some((l) => l.fn === fn && l.capture === capture)) return;
-      const l = { fn, capture, once, passive, removed: false };
+      let capture = false, once = false, passive = false, explicit = false, signal = null;
+      if (typeof options === "boolean") capture = options;
+      else if (options && typeof options === "object") {
+        capture = !!options.capture;
+        once = !!options.once;
+        passive = !!options.passive;
+        explicit = "passive" in options;
+        signal = options.signal;
+      } else capture = !!(options && options.capture);
+      let ls = this[LS];
+      if (!ls) {
+        Object.defineProperty(this, LS, { value: new Map(), configurable: true });
+        ls = this[LS];
+      }
+      let all = ls.get(type);
+      if (!all) ls.set(type, (all = []));
+      for (let i = 0; i < all.length; i++) if (all[i].fn === fn && all[i].capture === capture) return;
+      const l = { fn, capture, once, passive, removed: false, id: 0, hosted: false };
       all.push(l);
-      if (HOSTED && (this === G || this[ID] !== undefined)) {
+      const id = this[ID];
+      if (HOSTED && (this === G || id !== undefined)) {
         l.id = nextListener++;
         l.hosted = true;
-        if (!this[LSID]) Object.defineProperty(this, LSID, { value: new Map(), configurable: true });
-        this[LSID].set(l.id, l);
-        const explicit = options && typeof options === "object" && "passive" in options;
-        H.listen(hostedId(this), type, l.id, capture, once, explicit ? passive : undefined);
+        let byId = this[LSID];
+        if (!byId) {
+          Object.defineProperty(this, LSID, { value: new Map(), configurable: true });
+          byId = this[LSID];
+        }
+        byId.set(l.id, l);
+        H.listen(id === undefined ? -2 : id, type, l.id, capture, once, explicit ? passive : undefined);
       }
-      if (options && typeof options === "object" && options.signal) {
-        options.signal.addEventListener("abort", () => removeListener(this, type, l));
-      }
-      if (this[ID] !== undefined) {
-        listen(this);
-      }
+      if (signal) signal.addEventListener("abort", () => removeListener(this, type, l));
+      if (id !== undefined) listen(this);
     },
     removeEventListener(type, fn, options) {
       const capture = typeof options === "boolean" ? options : !!(options && options.capture);
@@ -701,7 +770,12 @@
     },
   };
 
-  class EventTarget {}
+  class EventTarget {
+    // Node wrappers are the engine's host objects (holding their node) when it has them.
+    constructor(token = undefined, id = undefined) {
+      if (token === NODE_WRAPPER && NATIVE_WRAPPERS) return H.hostObject(new.target.prototype, id);
+    }
+  }
   Object.assign(EventTarget.prototype, EventTargetMethods);
 
   class AbortSignal extends EventTarget {
@@ -816,7 +890,7 @@
 
   class Node extends EventTarget {
     constructor(id) {
-      super();
+      super(NODE_WRAPPER, id);
       Object.defineProperty(this, ID, { value: id });
     }
     get nodeType() { const k = H.kind(this[ID]); return k < 0 ? 1 : k; }
@@ -1182,6 +1256,7 @@
     "select", "submit", "toggle", "transitionend", "wheel",
   ];
   for (const type of HANDLER_EVENTS) {
+    HANDLER_TYPES.add(type);
     Object.defineProperty(Node.prototype, "on" + type, {
       configurable: true,
       enumerable: false,
@@ -1193,6 +1268,7 @@
         if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
         this[HS].set(type, typeof fn === "function" ? fn : null);
         if (typeof fn === "function") {
+          if (B) B.handler(this[ID], type);
           listen(this);
         } else if (!hasHandlers(this)) {
           pinned.delete(this);
@@ -1362,6 +1438,7 @@
       const id = H.attachShadow(this[ID], init.mode);
       const root = new ShadowRoot(id, this, init.mode);
       shadowRoots.set(id, root);
+      if (NATIVE_WRAPPERS) H.setWrapper(id, root);
       return root;
     }
     get shadowRoot() {
@@ -1390,8 +1467,7 @@
         }
         const nodeId = H.create(definition.name);
         super(nodeId);
-        cache.set(nodeId, new WeakRef(this));
-        registry.register(this, nodeId);
+        remember(nodeId, this);
         this[CE] = definition;
         return;
       }
@@ -4608,6 +4684,7 @@
       const observed = ctor.observedAttributes ? Array.from(ctor.observedAttributes, (a) => String(a).toLowerCase()) : [];
       const definition = { name, ctor, observed, extends: options && options.extends ? String(options.extends) : null };
       ceDefinitions.set(name, definition);
+      syncSlow();
       ceByConstructor.set(ctor, definition);
       for (const id of H.qsa(G.document[ID], name)) {
         const el = wrap(id);
@@ -4804,7 +4881,40 @@
     return true;
   }
 
+  // ---------- native bindings ----------
+  // The bound members replace the script ones, which stay as their slow paths.
+  const scripts = {};
+  if (B) {
+    const accessor = (proto, name) => {
+      const d = Object.getOwnPropertyDescriptor(proto, name);
+      const get = B[name + ".get"];
+      const set = B[name + ".set"];
+      if (get) scripts[name + ".get"] = d.get;
+      if (set) scripts[name + ".set"] = d.set;
+      Object.defineProperty(proto, name, { get: get || d.get, set: set || d.set, enumerable: d.enumerable, configurable: true });
+    };
+    const method = (proto, name) => {
+      scripts[name] = proto[name];
+      Object.defineProperty(proto, name, { value: B[name], writable: true, enumerable: false, configurable: true });
+    };
+    accessor(Node.prototype, "textContent");
+    accessor(Node.prototype, "nodeValue");
+    accessor(CharacterData.prototype, "data");
+    for (const name of ["getAttribute", "hasAttribute", "setAttribute", "removeAttribute"]) method(Element.prototype, name);
+    accessor(Element.prototype, "className");
+    accessor(Element.prototype, "id");
+    for (const name of ["parentNode", "parentElement", "firstChild", "lastChild", "nextSibling", "previousSibling", "isConnected"]) accessor(Node.prototype, name);
+    for (const name of ["nextElementSibling", "previousElementSibling"]) {
+      accessor(Element.prototype, name);
+      accessor(CharacterData.prototype, name);
+    }
+    for (const name of ["firstElementChild", "lastElementChild", "childElementCount"]) accessor(Element.prototype, name);
+  }
+
   const engine = {
+    scripts,
+    repinRemoved,
+    wrap,
     // `postMessage` to this window: the message is cloned into this realm now and delivered
     // in a task (frames.rs checked the target origin).
     receiveMessage(message, origin, source) {
@@ -4910,7 +5020,7 @@
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
     refreshEvalGuard,
     compileStrings,
-    wrapperCount() { return cache.size; },
+    releaseWrappers: hostEntry(releaseWrappers),
   };
   Object.defineProperty(G, "__bmux", { value: Object.freeze(engine), enumerable: false, configurable: false, writable: false });
 })(globalThis);

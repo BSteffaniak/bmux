@@ -125,6 +125,21 @@ retargeting, phases and passive defaults. Event handler attributes and
 properties register as listeners the first time an event of their type reaches
 their node. Other hosts keep the prelude's own listener lists.
 
+## Native bindings
+
+With an engine that has host objects and a weak wrapper table (`JsRuntime::has_wrapper_table`:
+`bmux_js`), node wrappers are host objects holding their node, the wrapper cache is the
+engine's table (freed wrappers are reported after each turn and their detached nodes
+released, with no `WeakRef` or `FinalizationRegistry` per wrapper), and the hot DOM surface is
+native (`src/bindings.rs`, one table): `textContent`, `nodeValue`, `data`, the tree getters
+(`parentNode`, `parentElement`, `firstChild` / `lastChild`, siblings, element children and
+`childElementCount`, `isConnected`), `getAttribute` / `hasAttribute` / `setAttribute` /
+`removeAttribute`, `className` and `id`, and the event handler scan of a hosted dispatch. Each
+binding calls the prelude's script implementation whenever script state matters (a mutation
+observer observes, Trusted Types are enforced, custom elements are defined, or the receiver is
+not a node wrapper), so both always agree. Other engines (QuickJS) keep the script
+implementations and wrapper cache.
+
 ## Frames
 
 Each `<iframe>` with a browsing context (`WebHost::open_frame`: its `srcdoc`, `about:blank`,

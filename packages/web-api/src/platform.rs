@@ -60,6 +60,8 @@ pub struct State {
     pub compile_active: Rc<std::cell::Cell<bool>>,
     /// The browsing context: its realm, origin, parent and child frames.
     pub frame: crate::frames::FrameInfo,
+    /// What the native DOM bindings know of the prelude's state.
+    pub bindings: crate::bindings::Bindings,
 }
 
 impl State {
@@ -629,6 +631,7 @@ impl<E: JsEngine> WebPlatform<E> {
         )) as Rc<dyn crate::runtime::ModuleLoader>);
         let frame = crate::frames::FrameInfo::top(frames, &host.resolve(""));
         let state = Rc::new(State {
+            bindings: crate::bindings::Bindings::default(),
             host,
             fault: Rc::new(RefCell::new(None)),
             modules,
@@ -735,6 +738,9 @@ impl<E: JsEngine> WebPlatform<E> {
                 if let Err(error) = notified {
                     report_exception(rt, &state, error);
                 }
+            }
+            if let Err(error) = crate::frames::release_wrappers(rt, &state) {
+                report_exception(rt, &state, error);
             }
             (result, failures)
         });

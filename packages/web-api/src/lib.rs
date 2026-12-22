@@ -25,6 +25,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+mod bindings;
 #[cfg(feature = "bmux_js")]
 pub mod bmux_js;
 #[cfg(any(feature = "quickjs", feature = "bmux_js"))]

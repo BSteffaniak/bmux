@@ -207,6 +207,39 @@ impl FrameInfo {
     }
 }
 
+/// Releases the nodes whose wrappers collections freed from the engine's wrapper table (and
+/// nothing else wraps), each in its own frame's realm.
+///
+/// # Errors
+///
+/// * A realm's release throws.
+pub fn release_wrappers<'js, R: JsRuntime<'js>>(rt: &R, state: &State) -> JsResult<()> {
+    let freed = rt.take_freed_wrappers();
+    if freed.is_empty() {
+        return Ok(());
+    }
+    let mut by_realm: BTreeMap<u32, Vec<R::Value>> = BTreeMap::new();
+    for key in freed {
+        let (realm, node) = natives::wrapper_node(key);
+        by_realm
+            .entry(realm.0)
+            .or_default()
+            .push(rt.number(number(node)));
+    }
+    for (realm, ids) in by_realm {
+        let realm = RealmId(realm);
+        // A removed frame's nodes went with its document.
+        if realm != state.frame.realm && state.frame.frames.by_realm(realm).is_none() {
+            continue;
+        }
+        let ids = rt.new_array(ids)?;
+        in_realm(rt, realm, || {
+            platform::engine_call(rt, "releaseWrappers", vec![ids])
+        })?;
+    }
+    Ok(())
+}
+
 fn same_origin(a: &State, b: &State) -> bool {
     a.frame.origin == b.frame.origin
 }
@@ -276,6 +309,7 @@ fn new_state(
     let host = Rc::clone(&document.host);
     let inherits_base = document.url.starts_with("about:");
     let state = Rc::new(State {
+        bindings: crate::bindings::Bindings::default(),
         modules: Rc::new(crate::modules::PageModules::new(Rc::clone(&document.host))),
         fault: Rc::clone(&parent.fault),
         // `srcdoc` and `about:blank` documents report their own URL and resolve against their

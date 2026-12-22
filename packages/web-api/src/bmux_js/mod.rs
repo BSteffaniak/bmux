@@ -867,7 +867,40 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     fn caller_realm(&self) -> RealmId {
         RealmId(self.with(|rt| rt.caller_realm().index()))
     }
+
+    fn has_wrapper_table(&self) -> bool {
+        true
+    }
+
+    fn new_host_object(&self, proto: &BmuxJsValue, data: u64) -> Option<BmuxJsValue> {
+        let proto = proto.value();
+        let v = self.with(|rt| rt.new_host_object(Some(&proto), HOST_NODE, data));
+        Some(self.wrap(v))
+    }
+
+    fn host_data(&self, value: &BmuxJsValue) -> Option<u64> {
+        match self.with(|rt| rt.host_object(&value.value())) {
+            Some((HOST_NODE, data)) => Some(data),
+            _ => None,
+        }
+    }
+
+    fn wrapper(&self, key: u64) -> Option<BmuxJsValue> {
+        self.with(|rt| rt.host_wrapper(key)).map(|v| self.wrap(v))
+    }
+
+    fn set_wrapper(&self, key: u64, value: &BmuxJsValue) {
+        let value = value.value();
+        self.with(|rt| rt.set_host_wrapper(key, &value));
+    }
+
+    fn take_freed_wrappers(&self) -> Vec<u64> {
+        self.with(Runtime::take_freed_host_keys)
+    }
 }
+
+/// The host object class of DOM wrappers.
+const HOST_NODE: u32 = 1;
 
 /// The process-wide cache of compiled `bmux_js` scripts.
 fn code_cache() -> &'static crate::code_cache::CodeCache {

@@ -61,6 +61,13 @@ bytes, a turn deadline (`set_deadline` / `deadline_handle`), and `set_gc_interva
 stress runs. Values returned to the host otherwise stay rooted only until the next top-level
 entry point.
 
+Host objects and the wrapper table: `Runtime::new_host_object(proto, class, data)` makes an
+ordinary object whose internal slot (`host_object` reads it) holds the embedder's `u64` (a DOM
+wrapper's node), inline in the object cell. `set_host_wrapper(key, object)` /
+`host_wrapper(key)` keep an object weakly under a `u64` key: each collection drops the entries
+whose objects died (before the lazy sweep) and `take_freed_host_keys` reports their keys, so
+the embedder can release what they named without a `FinalizationRegistry` per object.
+
 Realms: `Runtime::create_realm` makes another realm (an iframe's browsing context) with its own
 intrinsics, global object and global lexical bindings, sharing the heap, atoms, shapes, code
 caches and job queue. `with_realm(realm, |rt| ...)` runs host code (installing globals,

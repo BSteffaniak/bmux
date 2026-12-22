@@ -449,6 +449,42 @@ pub trait JsRuntime<'js>: Sized {
     fn caller_realm(&self) -> RealmId {
         self.current_realm()
     }
+
+    /// Whether the engine has host objects ([`JsRuntime::new_host_object`]) and a weak
+    /// wrapper table ([`JsRuntime::wrapper`]); without them the platform keeps its wrappers
+    /// in script (`WeakRef`s and a `FinalizationRegistry`).
+    fn has_wrapper_table(&self) -> bool {
+        false
+    }
+
+    /// A host object with prototype `proto` whose internal slot holds `data` (a DOM
+    /// wrapper's node), or `None` when the engine has none.
+    fn new_host_object(&self, proto: &Self::Value, data: u64) -> Option<Self::Value> {
+        let _ = (proto, data);
+        None
+    }
+
+    /// The internal slot of a host object made by [`JsRuntime::new_host_object`].
+    fn host_data(&self, value: &Self::Value) -> Option<u64> {
+        let _ = value;
+        None
+    }
+
+    /// The object the weak wrapper table holds under `key`, unless a collection freed it.
+    fn wrapper(&self, key: u64) -> Option<Self::Value> {
+        let _ = key;
+        None
+    }
+
+    /// Holds `value` weakly under `key` in the wrapper table (a non-object removes it).
+    fn set_wrapper(&self, key: u64, value: &Self::Value) {
+        let _ = (key, value);
+    }
+
+    /// The keys whose objects collections freed from the wrapper table since the last call.
+    fn take_freed_wrappers(&self) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 /// Resolves and loads module scripts for an engine.
