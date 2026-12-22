@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bmux_gpu::policy::{AdapterSelector, Backend, Consumer, Layer, Settings, gpu_request};
-use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, wgpu};
-use bmux_raster3d_gpu::AutoBackend;
+use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, Unavailable, wgpu};
+use bmux_raster3d_gpu::{AutoBackend, GpuBackend};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
 use bmux_tui_components::raster3d::{
@@ -97,6 +97,11 @@ fn the_cpu_setting_never_looks_for_a_gpu() {
     backend.render(&scene(1), &FRAME).expect("drawn");
     assert!(!backend.info().gpu);
     assert_eq!(backend.report().why, "backend = \"cpu\"");
+    let checked = GpuBackend::checked(shared, &settings(Backend::Cpu));
+    assert!(
+        matches!(checked, Err(Unavailable::GivenUp(_))),
+        "{checked:?}"
+    );
     assert_eq!(shared.health(), bmux_gpu::Health::Unused);
 }
 
@@ -182,6 +187,11 @@ fn a_failed_check_keeps_the_cpu() {
     shared
         .self_check("raster3d", &context, |_| Err("wrong colours".into()))
         .expect_err("failed");
+    let checked = GpuBackend::checked(shared, &settings(Backend::Gpu));
+    assert!(
+        matches!(checked, Err(Unavailable::CheckFailed(_))),
+        "{checked:?}"
+    );
     let mut backend = auto(shared, Backend::Gpu);
     assert!(backend.settle(LONG));
     backend.render(&scene(1), &FRAME).expect("drawn");
@@ -212,4 +222,13 @@ fn frames_given_up_and_unknown_ones_are_unknown() {
         backend.collect(tickets[8], Wait::Poll).unwrap_err(),
         RenderError::UnknownTicket
     );
+}
+
+#[test]
+fn the_gpu_or_nothing_is_ready_at_once() {
+    if support::skipped() {
+        return;
+    }
+    let mut gpu = GpuBackend::checked(shared(), &settings(Backend::Gpu)).expect("a GPU");
+    assert!(gpu.render(&scene(1), &FRAME).is_ok());
 }

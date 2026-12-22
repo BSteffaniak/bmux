@@ -430,6 +430,21 @@ fn cpu(threads: Option<NonZeroUsize>, simd: Option<Limit>) -> CpuBackend {
     cpu
 }
 
+impl GpuBackend {
+    /// A backend on `shared`'s GPU as `settings` (those of [`Consumer::Raster3d`]) say, checked:
+    /// for callers that want the GPU or nothing. Unlike [`AutoBackend`], this waits for the
+    /// driver, the shaders and the check.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, or none now.
+    pub fn checked(shared: &SharedGpu, settings: &Settings) -> Result<Self, Unavailable> {
+        let request = gpu_request(Consumer::Raster3d, settings)
+            .ok_or_else(|| Unavailable::GivenUp("backend = \"cpu\"".to_owned()))?;
+        prepared(shared, &request, false).map(|gpu| *gpu)
+    }
+}
+
 /// A backend on `shared`'s GPU, checked; once more if it is tried `again`, as a device may stop
 /// working without being lost.
 fn prepared(
