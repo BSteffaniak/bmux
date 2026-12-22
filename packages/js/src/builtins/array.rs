@@ -331,7 +331,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
             };
             let mv = if mapping {
                 match rt.call_callback(&mut mapper, &[Val::from(v), num_v(k)]) {
-                    Ok(x) => x,
+                    Ok(x) => x.into_value(),
                     Err(e) => {
                         let _ = rt.iterator_close(&it);
                         return Err(e);
@@ -359,6 +359,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         let v = get_i(rt, src, k)?;
         let mv = if mapping {
             rt.call_callback(&mut mapper, &[Val::from(v), num_v(k)])?
+                .into_value()
         } else {
             v
         };
@@ -597,7 +598,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     for k in 0..len {
         if let Some(v) = present_i(rt, o, k)? {
             let m = rt.call_callback(&mut f, &[v, num_v(k), Val::object(o)])?;
-            create_i(rt, a, k, m)?;
+            create_i(rt, a, k, m.into_value())?;
         }
     }
     Ok(Value::Object(a))
@@ -738,7 +739,9 @@ fn flatten_into(
         }
         let mut el = get_i(rt, source, k)?;
         if let Some(f) = mapper.as_deref_mut() {
-            el = rt.call_callback(f, &[Val::from(el), num_v(k), Val::object(source)])?;
+            el = rt
+                .call_callback(f, &[Val::from(el), num_v(k), Val::object(source)])?
+                .into_value();
         }
         if depth > 0.0 && is_array_value(rt, &el)? {
             let Value::Object(eg) = el else { continue };
@@ -1019,7 +1022,7 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
     let mut k: i128 = if right { i128::from(len) - 1 } else { 0 };
     let step: i128 = if right { -1 } else { 1 };
     let in_range = |k: i128| k >= 0 && k < i128::from(len);
-    let mut acc = if args.len() > 1 {
+    let mut acc = Val::from(if args.len() > 1 {
         args[1].clone()
     } else {
         loop {
@@ -1032,15 +1035,15 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
                 break get_i(rt, o, ku)?;
             }
         }
-    };
+    });
     while in_range(k) {
         let ku = u64::try_from(k).unwrap_or(0);
         if let Some(v) = present_i(rt, o, ku)? {
-            acc = rt.call_callback(&mut f, &[Val::from(acc), v, num_v(ku), Val::object(o)])?;
+            acc = rt.call_callback(&mut f, &[acc, v, num_v(ku), Val::object(o)])?;
         }
         k += step;
     }
-    Ok(acc)
+    Ok(acc.into_value())
 }
 
 fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -1203,7 +1206,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
         }
         if let Some(cmp) = cmp {
             let r = rt.call_callback(cmp, &[Val::from(a), Val::from(b)])?;
-            let n = rt.to_number(&r)?;
+            let n = rt.to_number(&r.into_value())?;
             return Ok(if n < 0.0 {
                 Ordering::Less
             } else if n > 0.0 {

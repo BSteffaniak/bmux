@@ -329,6 +329,18 @@ impl Runtime {
         r
     }
 
+    /// [`Runtime::run_rooted`] with the result as a `Val`.
+    fn run_rooted_val(&mut self) -> JsResult<Val> {
+        let r = self.run_val(None);
+        if self.in_native
+            && let Ok(v) = &r
+            && let Some(g) = v.as_object()
+        {
+            self.scratch.push(Value::Object(g));
+        }
+        r
+    }
+
     /// Constructs with `new`.
     ///
     /// # Errors
@@ -805,7 +817,7 @@ impl Runtime {
     ///
     /// The caller roots the arguments (they come from the object being iterated, or are
     /// numbers) and `cb`'s function and receiver (the built-in's own arguments).
-    pub(crate) fn call_callback(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Value> {
+    pub(crate) fn call_callback(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Val> {
         let Some(t) = &cb.target else {
             return self.call_callback_slow(cb, args);
         };
@@ -858,12 +870,12 @@ impl Runtime {
                 realm: t.realm,
             }
         );
-        self.run_rooted()
+        self.run_rooted_val()
     }
 
     #[cold]
     #[inline(never)]
-    fn call_callback_slow(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Value> {
+    fn call_callback_slow(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Val> {
         // Built-ins pass at most four arguments: no list is allocated.
         let mut buf: [Value; 4] = [const { Value::Undefined }; 4];
         let r = if args.len() <= buf.len() {
@@ -879,7 +891,7 @@ impl Runtime {
             // The first call compiled it.
             self.resolve_callback(cb);
         }
-        r
+        r.map(Val::from)
     }
 
     pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {

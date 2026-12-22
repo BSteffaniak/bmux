@@ -625,6 +625,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     for (k, v) in values.into_iter().enumerate() {
         let v = if mapping {
             rt.call_callback(&mut mapper, &[Val::from(v), Val::from(num(k))])?
+                .into_value()
         } else {
             v
         };
@@ -947,7 +948,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
         let v = rt.ta_get(g, k);
         let m = rt.call_callback(&mut cb, &[Val::from(v), Val::from(num(k)), Val::object(g)])?;
         #[allow(clippy::cast_precision_loss)]
-        rt.ta_set_element(a, k as f64, &m)?;
+        rt.ta_set_element(a, k as f64, &m.into_value())?;
     }
     Ok(Value::Object(a))
 }
@@ -976,15 +977,17 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
     for k in it {
         rt.native_tick()?;
         let v = rt.ta_get(g, k);
-        acc = rt.call_callback(
-            &mut f,
-            &[
-                Val::from(acc),
-                Val::from(v),
-                Val::from(num(k)),
-                Val::object(g),
-            ],
-        )?;
+        acc = rt
+            .call_callback(
+                &mut f,
+                &[
+                    Val::from(acc),
+                    Val::from(v),
+                    Val::from(num(k)),
+                    Val::object(g),
+                ],
+            )?
+            .into_value();
     }
     Ok(acc)
 }
@@ -1137,7 +1140,7 @@ fn sorted_values(rt: &mut Runtime, mut values: Vec<Value>, cmp: &Value) -> JsRes
             let (mut l, mut r) = (lo, mid);
             while l < mid && r < hi {
                 let c = rt.call_callback(&mut cmp, &[Val::from(&src[r]), Val::from(&src[l])])?;
-                let c = rt.to_number(&c)?;
+                let c = rt.to_number(&c.into_value())?;
                 if c < 0.0 {
                     dst.push(src[r].clone());
                     r += 1;

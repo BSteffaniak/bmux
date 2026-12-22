@@ -78,7 +78,13 @@ impl Runtime {
     }
 
     /// Runs the frame stack until the entry frame (the current top) returns.
+    #[inline]
     pub(crate) fn run(&mut self, initial_throw: Option<Value>) -> JsResult<Value> {
+        self.run_val(initial_throw).map(Val::into_value)
+    }
+
+    /// [`Runtime::run`] with the result as it was in the returning frame's register.
+    pub(crate) fn run_val(&mut self, initial_throw: Option<Value>) -> JsResult<Val> {
         let entry = self.frames.len();
         // The pushed entry frame may run in another realm; the caller's realm is current again
         // afterwards.
@@ -92,7 +98,7 @@ impl Runtime {
         let result = loop {
             if let Some(exc) = pending.take() {
                 match self.unwind(exc, entry) {
-                    Ok(Some(v)) => break Ok(v),
+                    Ok(Some(v)) => break Ok(Val::from(v)),
                     Ok(None) => {}
                     Err(e) => break Err(e),
                 }
@@ -115,9 +121,12 @@ impl Runtime {
             // A top-level activation ended: what it made is reachable from the heap or from its
             // result, so only the result (or the thrown value) stays pinned for the host.
             self.heap.pins.truncate(self.pin_base);
-            if let Ok(v) | Err(Throw::Value(v)) = &result
-                && let Some(g) = v.as_cell()
-            {
+            let cell = match &result {
+                Ok(v) => v.as_cell(),
+                Err(Throw::Value(v)) => v.as_cell(),
+                Err(_) => None,
+            };
+            if let Some(g) = cell {
                 self.heap.pins.push(g);
             }
         }
@@ -219,7 +228,7 @@ impl Runtime {
         ),
         unsafe(link_section = "__TEXT,__bmux_js_exec,regular,pure_instructions")
     )]
-    fn exec(&mut self, entry: usize) -> JsResult<Value> {
+    fn exec(&mut self, entry: usize) -> JsResult<Val> {
         self.sync_realm();
         let mut fi = self.frames.len() - 1;
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
@@ -347,7 +356,7 @@ impl Runtime {
                     match self.exec_slow($instr, pc, entry)? {
                         Flow::Next => next = self.frames[fi].pc,
                         Flow::Reload => reload!(),
-                        Flow::Done(v) => return Ok(v),
+                        Flow::Done(v) => return Ok(Val::from(v)),
                     }
                     // Makes `slow!()` diverge so it can stand in for a value.
                     #[allow(clippy::needless_continue)]
@@ -914,7 +923,7 @@ impl Runtime {
                             && frame.async_promise.is_none()
                             && !self.gc_due_fast()
                         {
-                            let v = r!(src).get();
+                            let v = r!(src).clone();
                             self.pop_frame();
                             return Ok(v);
                         }
