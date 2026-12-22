@@ -153,7 +153,9 @@ engine crates, with no third-party engine code (`src/native/`):
   viewport's cell size, then `snap_to_cells`.
 * **Generated content and replaced elements.** `::marker` (bullets and list
   ordinals honouring `start`, `reversed`, `value` and the counter style),
-  `::before` / `::after` (strings, `attr()`, quotes, `counter(list-item)`),
+  `::before` / `::after` (strings, `attr()`, nested quotes with `quotes`,
+  `counter()` / `counters()` with `counter-reset` / `-increment` / `-set`, scoped
+  by style containment; `list-item` keeps HTML's ordinals),
   closed `<details>` showing only their summary, images (decoded by
   `bmux_raster`, SVG images sized from their root), inline SVG, canvas, video /
   iframe (without a frame document) / embed / object placeholders, and form controls with intrinsic
@@ -286,6 +288,30 @@ Host contract: lay the document out again whenever a dispatch, tick or
 the view by `unconsumed_scroll`; show `reveal`. `bmux_html_view`'s
 `HtmlViewState::scroll_request` applies an unconsumed request to a view.
 `tests/native_scroll.rs` replicates the bmux.dev docs shell.
+
+### Progressive frames and `content-visibility`
+
+With a root window (`set_root_window`), a layout stops the root's flow below the
+window and its margin, and `content-visibility: auto` contents off the window
+skip layout (CSS Contain 2 §4). What a frame shows is always right:
+
+* Contents are relevant to the user, and lay out, when near the window, focused,
+  selected, in the top layer, `:target`, or being revealed (`keep_relevant`, from
+  `reveal_target`, `reveal_match` and `scrollIntoView`) until the window moves on.
+  A layout whose skips changed lays out again (up to three passes) before it
+  returns.
+* Whole-document queries (find, focus navigation, anchors, links, full snapshots)
+  lay skipped `auto` contents out first; `hidden` contents stay out of all of them.
+  `tests/whole_document.rs` checks every such query against an unwindowed page.
+* Last remembered sizes (CSS Sizing 4 §6.4) are taken from every layout that laid
+  an element with `contain-intrinsic-size: auto …` out with its contents, and
+  dropped once it no longer says `auto`, so skipping never moves what follows.
+* `contentvisibilityautostatechange` fires after layouts with the net change since
+  the last one.
+* Absolutely positioned boxes placed against a containing block cut short by the
+  stop (a `bottom` inset, percentages of its height) are not painted or hit until
+  the layout that places them (`FragmentFlags::provisional`); vertical documents
+  lay out whole.
 
 ### Frames
 

@@ -128,6 +128,24 @@ is written for this engine (no Taffy dependency).
 layout, or rebuild) and invalidates only the box and its ancestors; `update_text` and
 `mark_dirty` do the same. `stats()` reports layouts vs cache hits.
 
+## Containment, progressive layout and skipped contents
+
+- `StyleExt::containment` gives `contain`'s flags with layout, style and paint
+  containment for `content-visibility: auto` / `hidden` (CSS Contain 2 §4): such boxes
+  are independent formatting contexts, start stacking contexts, hold positioned
+  descendants, and clip their contents to the padding box (as `contain: paint` does).
+  Skipped contents (`LayoutTree::set_skipped_contents`, `hidden` always) add size
+  containment at `contain-intrinsic-size`, preferring the remembered size for `auto`.
+- `set_progressive_stop` stops the root's flow (`set_progressive_panes` a pane's) and
+  marks absolutely positioned boxes placed against a containing block cut short there
+  `FragmentFlags::provisional`; `FragmentTree` walks (paint order, hit tests) skip
+  them. Vertical documents ignore both stops (a window of rows bounds their inline
+  axis), and panes in vertical frames never stop.
+- Parallel line breaking forks the measurer per worker; forked `TextEngineMeasurer`s
+  read a shared snapshot of the origin's shaped words and hand back what they shaped
+  (`TextMeasurer::learned` / `adopt`). `tests/line_cache.rs` fuzzes cached-line reuse
+  (plain, float-heavy and grouped wide containers) against fresh layouts.
+
 ## Incremental layout
 
 A relayout costs what changed, not the size of the document. Each stage keeps what the
