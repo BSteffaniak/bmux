@@ -971,10 +971,18 @@ What remains, in order of expected effect:
   about 0.35x / 0.38x / 0.24x QuickJS) and 8 / 15 / 227 thousand allocator calls (84, 80 and
   82% fewer), and the page gates to 20 to 23% fewer instructions and 52 to 60% fewer allocator
   calls (react 174 K calls, from 380 K before the work). Peak memory on the pages is about 16.5
-  MB for react against QuickJS's 12.3 MB. What remains: a tree-free preparse (lazy bodies are
+  MB for react against QuickJS's 12.3 MB. Then one interning path (the compiler's short strings
+  are the runtime's atom strings, so a name is copied once per runtime, not once per compilation
+  and again when loaded) and front-end buffers kept between parses (the lexer's scratch, the
+  parser's scopes, lists and pools, and the compiler's per-function buffers and name lists live
+  in the runtime's arena between the parses that use it, moved across lifetimes by an in-place
+  collect of the emptied vectors) took react's cold run from 140 848 to 104 839 allocator calls
+  and mermaid's from 729 731 to 498 937 (the front end made about 56 K of
+  react's calls before). What remains: a tree-free preparse (lazy bodies are
   still built, in the arena, before being dropped); collecting references while parsing (capture
-  analysis walks each lazily compiled function's body once more); one interning path from
-  identifier names to atoms; the single-pass register allocator; fewer persistent allocations
+  analysis walks each lazily compiled function's body once more); the single-pass register
+  allocator; a validation-only parse in `switchy_regex` (validating a literal builds its syntax
+  tree, about nine allocations each); fewer persistent allocations
   per function (code, constants, lazy data and outward references are separate allocations);
   and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
   to the double-double path only near a rounding boundary, Ziv style).
