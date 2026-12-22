@@ -325,7 +325,7 @@ struct FnBuffers<'s> {
 }
 
 /// An exact-size copy of `v`'s contents, leaving `v` empty with its capacity.
-impl<'s> Scope<'s> {
+impl Scope<'_> {
     /// The same buffers, emptied, for a compilation with another lifetime.
     fn relife<'b>(self) -> Scope<'b> {
         Scope {
@@ -341,7 +341,7 @@ impl<'s> Scope<'s> {
     }
 }
 
-impl<'s> FnBuffers<'s> {
+impl FnBuffers<'_> {
     /// The same buffers, emptied, for a compilation with another lifetime.
     fn relife<'b>(mut self) -> FnBuffers<'b> {
         self.instrs.clear();
@@ -376,7 +376,7 @@ pub(crate) struct Parts<'s> {
     analysis: Option<analysis::Parts>,
 }
 
-impl<'s> Parts<'s> {
+impl Parts<'_> {
     /// The same buffers, emptied, for a compilation with another lifetime.
     fn relife<'b>(self) -> Parts<'b> {
         let mut chain_exits = self.chain_exits;
@@ -387,7 +387,11 @@ impl<'s> Parts<'s> {
             fns: crate::arena::recycle(self.fns),
             chain_exits,
             spare_scopes: self.spare_scopes.into_iter().map(Scope::relife).collect(),
-            spare_buffers: self.spare_buffers.into_iter().map(FnBuffers::relife).collect(),
+            spare_buffers: self
+                .spare_buffers
+                .into_iter()
+                .map(FnBuffers::relife)
+                .collect(),
             spare_binds: self
                 .spare_binds
                 .into_iter()
@@ -399,7 +403,11 @@ impl<'s> Parts<'s> {
                 .into_iter()
                 .map(crate::arena::recycle)
                 .collect(),
-            spare_names: self.spare_names.into_iter().map(crate::arena::recycle).collect(),
+            spare_names: self
+                .spare_names
+                .into_iter()
+                .map(crate::arena::recycle)
+                .collect(),
             spare_fn_refs: self
                 .spare_fn_refs
                 .into_iter()

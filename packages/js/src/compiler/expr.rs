@@ -148,7 +148,7 @@ impl<'s> Compiler<'_, 's> {
             let r = base + u16::try_from(i).unwrap_or(u16::MAX);
             match part {
                 TemplatePart::Text(t) => {
-                    let c = self.str_const_of_units(*t);
+                    let c = self.str_const_of_units(t);
                     self.emit(Instr::LoadConst { dst: r, idx: c });
                 }
                 TemplatePart::Expr(x, op) => {

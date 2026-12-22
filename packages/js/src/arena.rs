@@ -131,7 +131,9 @@ pub(crate) struct Spare {
 /// test checks that it does); otherwise this costs one allocation later, nothing worse.
 pub(crate) fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
     v.clear();
-    v.into_iter().map(|_| -> U { unreachable!("the vector is empty") }).collect()
+    v.into_iter()
+        .map(|_| -> U { unreachable!("the vector is empty") })
+        .collect()
 }
 
 impl std::fmt::Debug for Arena {

@@ -285,10 +285,12 @@ impl<'a> Parser<'a> {
                         self.arrow_cover = other;
                         let mut v = self.take_vec();
                         match *inner {
-                            Expr::Seq(items, _) => v.extend(items.iter().map(|expr| ExprOrSpread {
-                                expr: *expr,
-                                spread: false,
-                            })),
+                            Expr::Seq(items, _) => {
+                                v.extend(items.iter().map(|expr| ExprOrSpread {
+                                    expr: *expr,
+                                    spread: false,
+                                }));
+                            }
                             e => v.push(ExprOrSpread {
                                 expr: e,
                                 spread: false,
@@ -308,11 +310,9 @@ impl<'a> Parser<'a> {
                 && self.async_arrow_cover == Some(start)
                 && matches!(callee, Expr::Ident(n, _) if &**n == "async") =>
             {
-                {
-                    let mut v = self.take_vec();
-                    v.extend_from_slice(args);
-                    (v, true)
-                }
+                let mut v = self.take_vec();
+                v.extend_from_slice(args);
+                (v, true)
             }
             _ => return self.unexpected(),
         };

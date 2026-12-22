@@ -296,7 +296,6 @@ pub enum PropKey<'a> {
     Private(Name<'a>),
 }
 
-
 /// Function parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct Param<'a> {

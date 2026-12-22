@@ -271,7 +271,9 @@ impl<'a> Lexer<'a> {
             module,
             arena,
             // Shared with every lexer of the arena (each uses it one token at a time).
-            scratch: std::rc::Rc::clone(arena.spare().lexer.get_or_insert_with(std::rc::Rc::default)),
+            scratch: std::rc::Rc::clone(
+                arena.spare().lexer.get_or_insert_with(std::rc::Rc::default),
+            ),
         }
     }
 

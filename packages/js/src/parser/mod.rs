@@ -305,7 +305,7 @@ impl<'a> NameSet<'a> {
     }
 }
 
-impl<'a> Scope<'a> {
+impl Scope<'_> {
     fn relife<'b>(self) -> Scope<'b> {
         Scope {
             kind: None,
@@ -336,7 +336,7 @@ pub(crate) struct Parts<'a> {
     analysis: Option<crate::compiler::analysis::Parts>,
 }
 
-impl<'a> Parts<'a> {
+impl Parts<'_> {
     /// The same buffers, emptied, for a parse with another lifetime.
     fn relife<'b>(self) -> Parts<'b> {
         use crate::arena::recycle;
@@ -474,7 +474,7 @@ impl Drop for Parser<'_> {
     fn drop(&mut self) {
         let mut spare_scopes = std::mem::take(&mut self.spare_scopes);
         // Open scopes (a parse that failed) are kept too.
-        spare_scopes.extend(self.scopes.drain(..));
+        spare_scopes.append(&mut self.scopes);
         let parts = Parts {
             scopes: std::mem::take(&mut self.scopes),
             labels: std::mem::take(&mut self.labels),
@@ -575,7 +575,13 @@ impl<'a> Parser<'a> {
             class_field: options.in_class_field,
             ..Ctx::default()
         };
-        let parts = lx.arena().spare().parser.take().unwrap_or_default().relife();
+        let parts = lx
+            .arena()
+            .spare()
+            .parser
+            .take()
+            .unwrap_or_default()
+            .relife();
         let mut fn_flags = parts.fn_flags;
         fn_flags.push(FnFlags::default());
         Self {

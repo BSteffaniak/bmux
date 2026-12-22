@@ -800,9 +800,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // Field.
-            if key_is("constructor")
-                || (is_static && key_is("prototype"))
-            {
+            if key_is("constructor") || (is_static && key_is("prototype")) {
                 return self.error("invalid field name", key_start);
             }
             if let PropKey::Private(n) = &key {
