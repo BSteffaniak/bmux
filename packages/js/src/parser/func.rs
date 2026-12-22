@@ -133,6 +133,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        self.fn_expr = Some(start);
         let f =
             self.parse_function_rest(start, name, FunctionKind::Normal, is_async, is_generator)?;
         Ok(Expr::Function(f))
@@ -186,6 +187,10 @@ impl<'a> Parser<'a> {
         is_generator: bool,
         lazy_ok: bool,
     ) -> Result<&'a Function<'a>, SyntaxError> {
+        // A function expression called at once (or a factory passed to one) is compiled with
+        // its caller instead of lazily, so it is not parsed twice.
+        let expr_start = self.fn_expr.take();
+        let eager_arg = expr_start.is_some() && self.eager_fn == expr_start;
         let offset = self.tok.span.start;
         if let Some(f) = self.skip_lazy(offset)? {
             return Ok(f);
@@ -200,13 +205,42 @@ impl<'a> Parser<'a> {
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval;
         f.uses_arguments = flags.uses_arguments;
-        if lazy_ok && let Some(pending) = self.make_lazy(&mut f, offset, outer, false, &flags) {
+        let eager = expr_start.is_some_and(|s| eager_arg || self.invoked(s));
+        if lazy_ok
+            && !eager
+            && let Some(pending) = self.make_lazy(&mut f, offset, outer, false, &flags)
+        {
             // Its record and references are outside the arena, so the body can go first.
             self.release_body(mark, private_refs, flags.refs_start)?;
             self.finish_lazy(&mut f, &pending);
         }
         self.attach_parsed(&mut f, &flags);
         Ok(self.register_lazy(f))
+    }
+
+    /// Whether the function expression that starts at `start` and just closed is called at
+    /// once: `function () {...}(...)`, or parenthesized and followed by `(`, `.call(` or
+    /// `.apply(`. A heuristic (as in other engines): a wrong guess only costs compiling a
+    /// function before it is called, or parsing it twice.
+    fn invoked(&self, start: u32) -> bool {
+        if self.is(Punct::LParen) {
+            return true;
+        }
+        if !self.is(Punct::RParen) {
+            return false;
+        }
+        let src = self.lx.source().as_bytes();
+        let before = src[..start as usize]
+            .iter()
+            .rev()
+            .find(|b| !b.is_ascii_whitespace());
+        if before != Some(&b'(') {
+            return false;
+        }
+        let after = src.get(self.tok.span.end as usize..).unwrap_or_default();
+        let skip = after.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        let after = &after[skip..];
+        after.starts_with(b"(") || after.starts_with(b".call(") || after.starts_with(b".apply(")
     }
 
     /// Drops the tree of a lazy function's body (everything the arena got since `mark`): the

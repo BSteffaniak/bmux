@@ -138,3 +138,45 @@ fn early_errors() {
     err("({a: 1} = 1)");
     err("({a}) => { 'use strict'; }");
 }
+
+/// Whether the function named `name` in `src` is left to compile lazily.
+fn is_lazy(src: &str, name: &str) -> bool {
+    let program = parse(
+        src,
+        ParseOptions {
+            lazy: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    let tree = format!("{program:?}");
+    let at = tree
+        .find(&format!("Function {{ name: Some(\"{name}\")"))
+        .unwrap_or_else(|| panic!("no function {name}"));
+    // A lazy function has no parameters or body, and its own `lazy` field comes next.
+    let rest = &tree[at..];
+    rest.starts_with(&format!(
+        "Function {{ name: Some(\"{name}\"), params: [], body: [], kind"
+    )) && rest[rest.find("lazy: ").unwrap() + 6..].starts_with("Some")
+}
+
+#[test]
+fn functions_called_at_once_compile_with_their_caller() {
+    // Called at once: parenthesized, `!function`, a factory passed to one, `.call`.
+    let umd = "(function wrapper(a, b) { b() })(this, function factory() { \
+               var x = function later() {}; (function inner() {})(); })";
+    assert!(!is_lazy(umd, "wrapper"));
+    assert!(!is_lazy(umd, "factory"));
+    assert!(is_lazy(umd, "later"));
+    assert!(!is_lazy(umd, "inner"));
+    let bang = "!function bang(t, e) { e() }(this, function made() {})";
+    assert!(!is_lazy(bang, "bang"));
+    assert!(!is_lazy(bang, "made"));
+    assert!(!is_lazy("var Vue = function vue(e) {}({})", "vue"));
+    assert!(!is_lazy("(function called() {}).call(this)", "called"));
+    // Not called at once.
+    assert!(is_lazy("var f = function kept() {}; f()", "kept"));
+    assert!(is_lazy("g(function callback() {})", "callback"));
+    assert!(is_lazy("(function held() {}); h()", "held"));
+    assert!(is_lazy("function declared() {} (1)", "declared"));
+}

@@ -487,6 +487,15 @@ pub(crate) struct Parser<'a> {
     pub export_locals: Vec<(Name<'a>, u32)>,
     /// The function being parsed again for lazy compilation (its offset): it is kept whole.
     pub reparse_offset: Option<u32>,
+    /// The start of the function expression whose parameters come next (see
+    /// [`Parser::invoked`]).
+    pub fn_expr: Option<u32>,
+    /// The start of the call whose arguments come next when its callee is a function
+    /// expression.
+    pub eager_args: Option<u32>,
+    /// The start of the argument being parsed of such a call: a function expression there is
+    /// compiled with its caller (a UMD factory), not lazily.
+    pub eager_fn: Option<u32>,
     /// Where the skip records of the function just closed's nested functions start in the
     /// arena's skip buffer.
     pub children_mark: usize,
@@ -506,6 +515,18 @@ pub(crate) struct Parser<'a> {
     pub spare_analysis: Option<crate::compiler::analysis::Parts>,
 }
 
+/// A buffer to keep for the next parse, unless one big parse grew it (a bundle's reference
+/// log reaches megabytes): the next parse, usually a function's, would not need it, and keeping
+/// it would hold the memory while the big parse's code compiles.
+fn modest<T>(v: Vec<T>) -> Vec<T> {
+    const KEEP_BYTES: usize = 64 * 1024;
+    if v.capacity().saturating_mul(std::mem::size_of::<T>()) > KEEP_BYTES {
+        Vec::new()
+    } else {
+        v
+    }
+}
+
 impl Drop for Parser<'_> {
     /// Gives the parser's buffers back to the arena for the next parse.
     fn drop(&mut self) {
@@ -518,13 +539,13 @@ impl Drop for Parser<'_> {
             private_scopes: std::mem::take(&mut self.private_scopes),
             fn_flags: std::mem::take(&mut self.fn_flags),
             direct_evals: std::mem::take(&mut self.direct_evals),
-            ref_log: std::mem::take(&mut self.ref_log),
-            inner_log: std::mem::take(&mut self.inner_log),
-            names_scratch: std::mem::take(&mut self.names_scratch),
-            names_out: std::mem::take(&mut self.names_out),
-            source_names: std::mem::take(&mut self.source_names),
-            ref_dedupe: std::mem::take(&mut self.ref_dedupe),
-            ref_seen: std::mem::take(&mut self.ref_seen),
+            ref_log: modest(std::mem::take(&mut self.ref_log)),
+            inner_log: modest(std::mem::take(&mut self.inner_log)),
+            names_scratch: modest(std::mem::take(&mut self.names_scratch)),
+            names_out: modest(std::mem::take(&mut self.names_out)),
+            source_names: modest(std::mem::take(&mut self.source_names)),
+            ref_dedupe: modest(std::mem::take(&mut self.ref_dedupe)),
+            ref_seen: modest(std::mem::take(&mut self.ref_seen)),
             array_trailing_comma: std::mem::take(&mut self.array_trailing_comma),
             export_locals: std::mem::take(&mut self.export_locals),
             skip: std::mem::take(&mut self.skip),
@@ -660,6 +681,9 @@ impl<'a> Parser<'a> {
             exported: BTreeSet::new(),
             export_locals: parts.export_locals,
             reparse_offset: None,
+            fn_expr: None,
+            eager_args: None,
+            eager_fn: None,
             children_mark: 0,
             skip: parts.skip,
             extra_names: Vec::new(),

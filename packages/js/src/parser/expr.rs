@@ -903,6 +903,7 @@ impl<'a> Parser<'a> {
                 let saved_await = self.await_ident_pos.take();
                 let saved_yield = self.yield_await_pos.take();
                 let saved_cover = self.cover_init_error.take();
+                self.eager_args = matches!(expr.unparen(), Expr::Function(_)).then_some(start);
                 let args = self.parse_arguments_deferred(is_async_cover)?;
                 if is_async_cover && self.is(Punct::Arrow) {
                     self.async_arrow_cover = Some(start);
@@ -977,12 +978,15 @@ impl<'a> Parser<'a> {
         self.expect(Punct::LParen)?;
         let saved = self.ctx.no_in;
         self.ctx.no_in = false;
+        let eager = self.eager_args.take().is_some();
         let result = (|| {
             let mut args = self.take_vec();
             while !self.eat(Punct::RParen)? {
                 let spread = self.eat(Punct::Ellipsis)?;
                 self.defer_cover = defer;
+                self.eager_fn = (eager && !spread).then(|| self.start());
                 let expr = self.parse_assignment()?;
+                self.eager_fn = None;
                 args.push(ExprOrSpread { expr, spread });
                 if !self.eat(Punct::Comma)? {
                     self.expect(Punct::RParen)?;
