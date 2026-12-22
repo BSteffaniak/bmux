@@ -748,6 +748,25 @@ pub struct CellPainter {
 #[derive(Debug, Clone, Default)]
 struct MetaCache {
     spans: BTreeMap<usize, Span>,
+    /// Scratch for a fragment's own ops while a pass records them.
+    own: Vec<MetaOp>,
+    /// Scratch for the pieces of the fragments on the pass's path (each fragment's on top
+    /// of its ancestors').
+    pieces: Vec<Piece>,
+}
+
+impl MetaCache {
+    /// The pieces pushed since `base` (of `count` ops), as one span's: copied into one
+    /// piece when a small subtree has many.
+    fn take_pieces(&mut self, base: usize, count: usize) -> Arc<[Piece]> {
+        if self.pieces.len() - base > PIECES && count <= COMPACT_OPS {
+            let one = compact(&self.pieces[base..]);
+            self.pieces.truncate(base);
+            Arc::new([one])
+        } else {
+            self.pieces.drain(base..).collect()
+        }
+    }
 }
 
 /// One metadata op as applied: with its item's clip and the shift it was applied with.
@@ -1060,7 +1079,8 @@ impl CellPainter {
             *visited += span.count;
             return (span, (dc, dr));
         }
-        let mut own = Vec::new();
+        let mut own = std::mem::take(&mut self.meta.own);
+        own.clear();
         let mut captured = Captured {
             ops: &mut own,
             uniform: true,
@@ -1077,14 +1097,14 @@ impl CellPainter {
         let (mut uniform, mut min) = (captured.uniform, captured.min);
         let mut complete = true;
         let mut count = own.len();
-        let mut pieces = Vec::new();
+        let base = self.meta.pieces.len();
         if !own.is_empty() {
-            pieces.push(Piece {
-                ops: own.into(),
-                dc: 0,
-                dr: 0,
-            });
+            #[allow(clippy::iter_with_drain)]
+            // Drained, not consumed: the scratch keeps its buffer for the next fragment.
+            let ops: Arc<[MetaOp]> = own.drain(..).collect();
+            self.meta.pieces.push(Piece { ops, dc: 0, dr: 0 });
         }
+        self.meta.own = own;
         let children = flat.map_or(&[][..], |flat| flat.children.as_slice());
         for &child in node.meta_children(children) {
             // What the clips leave out (with their descendants) adds no metadata.
@@ -1107,18 +1127,18 @@ impl CellPainter {
                 min.1.min(bump(span.min.1, dr)),
             );
             count += span.count;
-            pieces.extend(span.pieces.iter().map(|piece| Piece {
-                ops: Arc::clone(&piece.ops),
-                dc: piece.dc + dc,
-                dr: piece.dr + dr,
-            }));
+            self.meta
+                .pieces
+                .extend(span.pieces.iter().map(|piece| Piece {
+                    ops: Arc::clone(&piece.ops),
+                    dc: piece.dc + dc,
+                    dr: piece.dr + dr,
+                }));
             self.meta.spans.insert(child, span);
         }
-        if pieces.len() > PIECES && count <= COMPACT_OPS {
-            pieces = vec![compact(&pieces)];
-        }
+        let pieces = self.meta.take_pieces(base, count);
         let span = Span {
-            pieces: pieces.into(),
+            pieces,
             complete,
             count,
             subtree: node.subtree,
@@ -1589,6 +1609,8 @@ struct Projector<'a> {
     tables: Vec<(NodeId, usize, CellRect, Option<CellRect>, Borders)>,
     /// Clipping blocks that end clipped lines in an ellipsis: their clip and runs.
     ellipsized: BTreeMap<NodeId, (CellRect, Vec<usize>)>,
+    /// The latest [`Self::context_cells`] answer, by fragment.
+    last_context: std::cell::Cell<Option<(usize, (Snapped, Snapped))>>,
 }
 
 impl<'a> Projector<'a> {
@@ -1613,6 +1635,7 @@ impl<'a> Projector<'a> {
             gridded: BTreeSet::new(),
             tables: Vec::new(),
             ellipsized: BTreeMap::new(),
+            last_context: std::cell::Cell::new(None),
         }
     }
 
@@ -1769,13 +1792,21 @@ impl<'a> Projector<'a> {
 
     /// A text context's content box and padding box, snapped to document cells.
     fn context_cells(&self, fragment: usize) -> Option<(Snapped, Snapped)> {
+        // The lines of a block's text ask in turn: keep the last answer.
+        if let Some((last, cells)) = self.last_context.get()
+            && last == fragment
+        {
+            return Some(cells);
+        }
         let flat = self.tree.get(fragment)?;
         let padding = self.tree.local(fragment).deflate(&flat.fragment.border);
         let content = padding.deflate(&flat.fragment.padding);
-        Some((
+        let cells = (
             self.snapped(flat.layer, content),
             self.snapped(flat.layer, padding),
-        ))
+        );
+        self.last_context.set(Some((fragment, cells)));
+        Some(cells)
     }
 
     /// The column and row a thin box's line would take (see [`Self::thin_bar`]).
