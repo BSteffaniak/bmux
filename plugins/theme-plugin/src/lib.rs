@@ -6274,7 +6274,7 @@ mod tests {
         assert_eq!(components["pulse.border"]["script"].as_str(), Some("pulse"));
         assert_eq!(
             components["pulse.border"]["animation"]["hz"].as_integer(),
-            Some(30)
+            Some(12)
         );
         assert_eq!(
             components["pulse.border"]["settings"]["color-source"].as_str(),
