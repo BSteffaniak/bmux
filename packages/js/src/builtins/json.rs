@@ -466,7 +466,7 @@ const fn new_parser<U>(s: &[U]) -> Parser<'_, U> {
 /// The enumerable string keys of an ordinary object in property order, each with its slot
 /// index when it is a named property of the object's current shape (`u32::MAX` for
 /// elements); `None` for objects whose keys need the generic algorithm.
-fn plain_keys(rt: &Runtime, g: Gc) -> Option<(ShapeId, Vec<(PropertyKey, u32)>)> {
+pub fn plain_keys(rt: &Runtime, g: Gc) -> Option<(ShapeId, Vec<(PropertyKey, u32)>)> {
     let o = rt.heap.obj(g);
     if g == rt.intrinsics.global || !matches!(o.kind, ObjectKind::Ordinary) {
         return None;

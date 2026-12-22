@@ -630,3 +630,33 @@ fn call_apply_and_bound_functions_run_their_bytecode_targets_in_place() {
         "object,,,0|object,2,,1|object,1,2,3|5|object,1,2,2|object,,,0|object,9,,1|object,1,2,2|get0|TypeError|ok"
     );
 }
+
+#[test]
+fn object_keys_values_and_entries_keep_property_order_and_attributes() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let v = rt
+        .eval_script(
+            r#"
+            var o = { b: 1, 2: 'two', a: 2, 1: 'one' };
+            o[Symbol('s')] = 3;
+            Object.defineProperty(o, 'hidden', { value: 4, enumerable: false });
+            var g = { x: 1, get y() { delete this.z; return 2; }, z: 3 };
+            var d = { p: 1, q: 2, r: 3 }; delete d.q;
+            [
+                Object.keys(o).join(),
+                Object.values(o).join(),
+                Object.entries(o).map(e => e.join(':')).join(),
+                Object.values(g).join(),
+                Object.entries(d).join(),
+                Object.keys('ab').join(),
+            ].join('|');
+            "#,
+            "t.js",
+        )
+        .unwrap();
+    let Value::String(s) = v else { panic!("{v:?}") };
+    assert_eq!(
+        rt.string_text(s),
+        "1,2,b,a|one,two,1,2|1:one,2:two,b:1,a:2|1,2|p,1,r,3|0,1"
+    );
+}

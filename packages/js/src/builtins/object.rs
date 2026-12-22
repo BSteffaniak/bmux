@@ -2,7 +2,7 @@
 
 use super::{arg, make_ctor};
 use crate::atoms::{names, symbols};
-use crate::object::ObjectKind;
+use crate::object::{ObjectKind, Slot};
 use crate::runtime::Runtime;
 use crate::runtime::ops::PropDesc;
 use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
@@ -170,7 +170,45 @@ enum Kind {
     Entries,
 }
 
+/// `EnumerableOwnProperties` of an ordinary shaped object read straight from its elements
+/// and slots: its keys always, its values when every enumerable string-keyed property is a
+/// data property (then no script runs, so nothing changes while they are read). `None` for
+/// any other object.
+fn plain_enumerable(rt: &mut Runtime, o: Gc, kind: Kind) -> Option<Vec<Value>> {
+    let (_, keys) = super::json::plain_keys(rt, o)?;
+    let mut values = Vec::new();
+    if !matches!(kind, Kind::Keys) {
+        let obj = rt.heap.obj(o);
+        values.reserve(keys.len());
+        for &(k, slot) in &keys {
+            let found = match k {
+                PropertyKey::Index(i) if slot == u32::MAX => obj.get_element(i)?.slot,
+                _ => obj.slot_at(slot)?.clone(),
+            };
+            let Slot::Data(v) = found else {
+                return None;
+            };
+            values.push(v.get());
+        }
+    }
+    Some(match kind {
+        Kind::Values => values,
+        Kind::Keys => keys.into_iter().map(|(k, _)| rt.key_to_value(k)).collect(),
+        Kind::Entries => keys
+            .into_iter()
+            .zip(values)
+            .map(|((k, _), v)| {
+                let kv = rt.key_to_value(k);
+                Value::Object(rt.new_array(vec![kv, v]))
+            })
+            .collect(),
+    })
+}
+
 fn enumerable_own(rt: &mut Runtime, o: Gc, kind: Kind) -> JsResult<Vec<Value>> {
+    if let Some(out) = plain_enumerable(rt, o, kind) {
+        return Ok(out);
+    }
     let keys = rt.own_property_keys(o)?;
     let mut out = Vec::new();
     for k in keys {

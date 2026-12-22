@@ -12,7 +12,7 @@ pub mod function;
 mod global;
 mod iterator;
 mod iterator_helpers;
-mod json;
+pub mod json;
 mod math;
 mod number;
 mod object;
