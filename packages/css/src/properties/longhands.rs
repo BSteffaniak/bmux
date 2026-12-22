@@ -195,14 +195,35 @@ macro_rules! properties {
             /// The number of longhands.
             pub const COUNT: usize = Self::ALL.len();
 
+            /// Every property name, in declaration order, in one string (a `match` returning
+            /// each name compiles to a table of string pointers, one relocation per name).
+            const NAMES: &'static str = concat!($($iname,)* $($rname,)* $($lname,)*);
+
+            /// Where each name ends in [`LonghandId::NAMES`] (it starts where the previous one
+            /// ends).
+            const NAME_ENDS: [u16; Self::COUNT] = {
+                let lens = [$($iname.len(),)* $($rname.len(),)* $($lname.len(),)*];
+                let mut ends = [0_u16; Self::COUNT];
+                let mut end = 0;
+                let mut i = 0;
+                while i < lens.len() {
+                    end += lens[i];
+                    #[allow(clippy::cast_possible_truncation)] // A few thousand bytes.
+                    {
+                        ends[i] = end as u16;
+                    }
+                    i += 1;
+                }
+                ends
+            };
+
             /// The property name.
             #[must_use]
             pub const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$iv => $iname,)*
-                    $(Self::$rv => $rname,)*
-                    $(Self::$lv => $lname,)*
-                }
+                let i = self as usize;
+                let start = if i == 0 { 0 } else { Self::NAME_ENDS[i - 1] as usize };
+                let end = Self::NAME_ENDS[i] as usize;
+                Self::NAMES.split_at(end).0.split_at(start).1
             }
 
             /// The longhand for a (lowercase) property name.
