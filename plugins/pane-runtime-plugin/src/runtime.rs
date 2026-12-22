@@ -6900,6 +6900,16 @@ fn split_layout_rect(rect: LayoutRect, ratio: f32, vertical: bool) -> (LayoutRec
     }
 }
 
+/// Whether `pane_id` is a leaf of `node`.
+fn layout_has_leaf(node: &PaneLayoutNode, pane_id: Uuid) -> bool {
+    match node {
+        PaneLayoutNode::Leaf { pane_id: leaf } => *leaf == pane_id,
+        PaneLayoutNode::Split { first, second, .. } => {
+            layout_has_leaf(first, pane_id) || layout_has_leaf(second, pane_id)
+        }
+    }
+}
+
 fn collect_layout_rects(
     node: &PaneLayoutNode,
     rect: LayoutRect,
@@ -10913,6 +10923,57 @@ impl SessionRuntimeManager {
         Ok(panes)
     }
 
+    /// Whether `client_id`'s scene of `session_id` shows `pane_id` as a
+    /// visible surface that accepts input: what
+    /// [`Self::build_attach_scene_for_client`] would say, decided without
+    /// building (and allocating) the scene, so the keystroke path can ask it
+    /// for every key.
+    fn pane_takes_input_for_client(
+        &self,
+        session_id: SessionId,
+        client_id: ClientId,
+        pane_id: Uuid,
+    ) -> Result<bool, SessionRuntimeError> {
+        let session = self
+            .runtimes
+            .get(&session_id)
+            .ok_or(SessionRuntimeError::NotFound)?;
+        let tiled = match session.zoomed_pane_id {
+            Some(zoomed) if session.panes.contains_key(&zoomed) => zoomed == pane_id,
+            _ => session
+                .layout_root
+                .as_ref()
+                .is_some_and(|root| layout_has_leaf(root, pane_id)),
+        };
+        if tiled {
+            return Ok(true);
+        }
+        // Read only when a floating surface shows the pane.
+        let mut context_id = None;
+        let mut context_id = || {
+            *context_id.get_or_insert_with(|| self.host.current_context_id_for_session(session_id))
+        };
+        let mut floating_takes_input = |owner_session_id: SessionId, runtime: &SessionRuntimeHandle| {
+            runtime.floating_surfaces.iter().any(|surface| {
+                surface.pane_id == pane_id
+                    && surface.visible
+                    && surface.accepts_input
+                    && floating_surface_visible_for_attach(
+                        owner_session_id,
+                        session_id,
+                        runtime,
+                        surface,
+                        client_id,
+                        context_id(),
+                    )
+            })
+        };
+        Ok(floating_takes_input(session_id, session)
+            || self.runtimes.iter().any(|(owner_session_id, runtime)| {
+                *owner_session_id != session_id && floating_takes_input(*owner_session_id, runtime)
+            }))
+    }
+
     fn build_attach_scene_for_client(
         &self,
         session_id: SessionId,
@@ -13049,13 +13110,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                         m.viewport_settings.typing_hold,
                     )
                 });
-                let scene = m
-                    .build_attach_scene_for_client(session_id, client_id)
-                    .ok()?;
                 // A pane the client shows, or one its owner shares (embedded content).
-                let shown = scene.surfaces.iter().any(|surface| {
-                    surface.visible && surface.accepts_input && surface.pane_id == Some(pane_id)
-                });
+                let shown = m
+                    .pane_takes_input_for_client(session_id, client_id, pane_id)
+                    .ok()?;
                 let shared = !shown && host.input_shared(pane_id);
                 (shown || shared)
                     .then(|| m.pane_session_for_attach(session_id, pane_id))?
@@ -20086,6 +20144,81 @@ exit 7"#
             accepts_input: true,
             cursor_owner: false,
         }
+    }
+
+    /// The keystroke path's visibility check agrees with the scene it stands
+    /// for: across tiled, zoomed and floating panes of every scope, hidden or
+    /// not taking input, in the client's session and in others.
+    #[test]
+    fn pane_input_visibility_matches_the_client_scene() {
+        let attach_session_id = SessionId(crate::ids::new_uuid());
+        let other_session_id = SessionId(crate::ids::new_uuid());
+        let client_id = ClientId(crate::ids::new_uuid());
+        let other_client = ClientId(crate::ids::new_uuid());
+        let ids: Vec<Uuid> = (0..10).map(|_| crate::ids::new_uuid()).collect();
+        let surface = |pane_id, scope, visible, accepts_input| FloatingSurfaceRuntime {
+            visible,
+            accepts_input,
+            ..floating_surface(pane_id, scope)
+        };
+        let build = |zoomed: Option<Uuid>| {
+            let mut attach = runtime_with_panes(&ids[..6]);
+            attach.layout_root = Some(PaneLayoutNode::Split {
+                direction: PaneSplitDirection::Vertical,
+                ratio: 0.5,
+                first: Box::new(PaneLayoutNode::Leaf { pane_id: ids[0] }),
+                second: Box::new(PaneLayoutNode::Leaf { pane_id: ids[1] }),
+            });
+            attach.zoomed_pane_id = zoomed;
+            attach.floating_surfaces = vec![
+                surface(ids[2], FloatingPaneScope::PerSession, true, true),
+                surface(ids[3], FloatingPaneScope::PerSession, false, true),
+                surface(ids[4], FloatingPaneScope::PerSession, true, false),
+                FloatingSurfaceRuntime {
+                    anchor_pane_id: Some(ids[0]),
+                    ..surface(ids[5], FloatingPaneScope::PerPane, true, true)
+                },
+            ];
+            let mut other = runtime_with_panes(&ids[6..]);
+            other.floating_surfaces = vec![
+                surface(ids[6], FloatingPaneScope::ServerGlobal, true, true),
+                FloatingSurfaceRuntime {
+                    client_id: Some(other_client),
+                    ..surface(ids[7], FloatingPaneScope::ClientGlobal, true, true)
+                },
+                surface(ids[8], FloatingPaneScope::PerSession, true, true),
+                surface(ids[9], FloatingPaneScope::PerWindow, true, true),
+            ];
+            let mut manager = manager_with_runtime(attach_session_id, attach);
+            manager.runtimes.insert(other_session_id, other);
+            manager
+        };
+        for zoomed in [None, Some(ids[1]), Some(crate::ids::new_uuid())] {
+            let manager = build(zoomed);
+            for client in [client_id, other_client] {
+                let scene = manager
+                    .build_attach_scene_for_client(attach_session_id, client)
+                    .unwrap();
+                for pane_id in ids.iter().copied().chain([crate::ids::new_uuid()]) {
+                    let shown = scene.surfaces.iter().any(|surface| {
+                        surface.visible && surface.accepts_input && surface.pane_id == Some(pane_id)
+                    });
+                    assert_eq!(
+                        manager
+                            .pane_takes_input_for_client(attach_session_id, client, pane_id)
+                            .unwrap(),
+                        shown,
+                        "pane {pane_id} (index {:?}), zoomed {zoomed:?}",
+                        ids.iter().position(|id| *id == pane_id)
+                    );
+                }
+            }
+        }
+        assert!(
+            build(None)
+                .pane_takes_input_for_client(SessionId(crate::ids::new_uuid()), client_id, ids[0])
+                .is_err()
+        );
     }
 
     #[switchy_async::test]
