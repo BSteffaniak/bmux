@@ -642,6 +642,23 @@ of J1 can remove the last group of these; the J1 exit target of under 20 K alloc
 cold react run is out of J1's reach without an allocation-free front end (interned identifier
 tokens, an arena syntax tree) and code caching or realm snapshots (J2, J5).
 
+### Track J3 progress
+
+Runtime paths and the embedding API, against master before the track (J0 instructions;
+pages' allocator calls in parentheses): string-ops -18% (0.96x QuickJS's instructions),
+crypto -12.6%, navier-stokes -9.3%, array-functional -7.8%, regexp -7.2%, arrays -6.4%,
+closures -5.8%; pages virtual-list -8.1% (-19.5%), chart.js -5.3% (-13.2%), react -2.1%
+(-2.1%). The steps: native calls from the interpreter with their arguments in the caller's
+registers, string conversions of strings as identities, `call` / `apply` / bound functions
+running their bytecode target in place, fast returns from frames entered from Rust, handle
+scopes for host values (above), `Object.keys` / `values` / `entries` and `CreateDataProperty` /
+`HasProperty` without descriptors on ordinary objects.
+
+Left out, as API cleanliness of low measured value: builtins taking `&[Val]` instead of
+`&[Value]` and `Val` throughout the runtime's support paths (the argument conversion left is a
+few instructions per argument; native calls are 0.8% of a cold react run), and pre-interned
+`Atom` names in the embedding API (the DOM bridge is under 0.1% of a cold react run).
+
 ## Switch gate status
 
 Measured on the development machine (32 cores shared with other jobs, so absolute times vary by
