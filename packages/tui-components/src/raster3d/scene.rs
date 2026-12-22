@@ -119,6 +119,12 @@ impl SceneList {
         &self.finish
     }
 
+    /// Draws it has room for.
+    #[cfg(test)]
+    pub(super) const fn draws_capacity(&self) -> usize {
+        self.draws.capacity()
+    }
+
     /// Empty it, keeping its allocations.
     fn reset(&mut self, cells: Size, pixels: Size, view: Option<&View>, environment: Environment) {
         self.draws.clear();
@@ -167,6 +173,8 @@ pub struct Recorder {
     scene: Arc<SceneList>,
     /// Lists recorded before. A backend may still hold them.
     spare: Vec<Arc<SceneList>>,
+    /// Draws each list has room for from the start.
+    capacity: usize,
 }
 
 /// The most lists a [`Recorder`] keeps besides the one it records: two views a frame, each with
@@ -178,6 +186,16 @@ impl Recorder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A recorder whose lists have room for `draws` draws from the start, so that none grows in
+    /// the middle of an animation until it has more.
+    #[must_use]
+    pub fn with_capacity(draws: usize) -> Self {
+        Self {
+            capacity: draws,
+            ..Self::default()
+        }
     }
 
     /// Start a frame seen through `view`, forgetting what was recorded.
@@ -213,7 +231,10 @@ impl Recorder {
                 self.spare.push(last);
             }
         }
-        self.scene_mut().reset(cells, pixels, view, *environment);
+        let capacity = self.capacity;
+        let scene = self.scene_mut();
+        scene.reset(cells, pixels, view, *environment);
+        scene.draws.reserve(capacity);
     }
 
     /// The list being recorded, a copy of its own if [`Self::finish`] gave it away.

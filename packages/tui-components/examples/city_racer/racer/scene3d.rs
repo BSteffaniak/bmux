@@ -342,7 +342,7 @@ impl Scene3d {
             wheel: wheel_mesh().into(),
             gates,
             skid: skid.into(),
-            recorder: Recorder::new(),
+            recorder: Recorder::with_capacity(1024),
             backend: Box::new(CpuBackend::new()),
             surfaces: SurfaceRaster::new()
                 .with_style(SurfaceStyle::DEFAULT.text(TextMode::Legible { tolerance: 0.35 })),

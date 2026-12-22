@@ -261,3 +261,20 @@ fn recorded_scenes_do_not_change_once_given_away() {
     first.record(&mut recorder);
     assert_eq!(Arc::as_ptr(&recorder.finish()), address);
 }
+
+/// Each list of a recorder with a capacity has room for its draws before the first, and keeps
+/// it when recorded into again.
+#[test]
+fn a_capacity_makes_room_before_the_first_draw() {
+    let mut recorder = Recorder::with_capacity(100);
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        recorder.begin_blank(Size::new(4, 2), [1, 2], &Environment::DEFAULT);
+        let scene = recorder.finish();
+        assert!(scene.draws_capacity() >= 100);
+        held.push(scene);
+        if held.len() > 2 {
+            held.remove(0);
+        }
+    }
+}
