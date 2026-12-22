@@ -820,3 +820,68 @@ fn break_out_of_try_inside_catch_verifies() {
         n + ':' + i";
     assert_eq!(eval(src), "1:1");
 }
+
+/// Built-ins that call a function per element (array and typed-array iteration methods,
+/// `Array.from`, `Map` / `Set` `forEach`, sort comparators) resolve a plain bytecode callback
+/// once and push its frame directly; every other kind of callback, and every receiver that
+/// needs binding per call, behaves as an ordinary call.
+#[test]
+fn builtin_callbacks_bind_and_call_like_ordinary_calls() {
+    // A sloppy callback boxes a primitive receiver afresh for every call; a strict one sees
+    // it unboxed; an arrow sees the enclosing `this`; a nullish receiver is the global object.
+    check(
+        "var seen = [];
+         [1, 2].forEach(function () { seen.push(this); }, 'x');
+         var boxed = typeof seen[0] === 'object' && seen[0] !== seen[1] && seen[0] == 'x';
+         var strict = [];
+         [1].forEach(function () { 'use strict'; strict.push(this); }, 7);
+         var arrow = (function () { var r; [1].forEach(() => { r = this; }); return r; }).call('o');
+         var global = [1].map(function () { return this === globalThis; })[0];
+         [boxed, strict[0] === 7, arrow == 'o', global].join()",
+        "true,true,true,true",
+    );
+    // Functions that need their actual arguments, generators, async functions, bound
+    // functions, natives, proxies and class constructors.
+    check(
+        "var a = [5, 6].map(function () { return arguments.length + ':' + arguments[0]; });
+         var g = [1].map(function* (x) { yield x * 2; })[0].next().value;
+         var p = [1].map(async (x) => x)[0] instanceof Promise;
+         var b = [1, 2].map(function (x) { return x + this.k; }.bind({ k: 10 }));
+         var n = ['1', '2'].map(Number);
+         var px = [3].map(new Proxy((x) => x + 1, {}));
+         var c;
+         try { [1].forEach(class {}); } catch (e) { c = e instanceof TypeError; }
+         [a.join(), g, p, b.join(), n.join(), px[0], c].join('|')",
+        "3:5,3:6|2|true|11,12|1,2|4|true",
+    );
+    // A callback that is compiled on its first call, throws, mutates the array, or recurses
+    // through the same built-in.
+    check(
+        "var lazy = [1, 2, 3].filter(function (x) { return x % 2; }).join();
+         var thrown;
+         try { [1, 2].forEach((x) => { if (x === 2) throw new Error('at ' + x); }); }
+         catch (e) { thrown = e.message; }
+         var arr = [1, 2, 3], visited = [];
+         arr.forEach((x) => { visited.push(x); if (x === 1) { arr.pop(); arr[5] = 9; } });
+         function depth(n) { return n === 0 ? 0 : [n - 1].map(depth)[0] + 1; }
+         [lazy, thrown, visited.join(), depth(5)].join('|')",
+        "1,3|at 2|1,2|5",
+    );
+    // Reductions, sort comparators, typed arrays, collections and Array.from.
+    check(
+        "var r = [1, 2, 3, 4].reduce((acc, x, i, a) => acc + x * i + a.length, 0);
+         var rr = ['a', 'b', 'c'].reduceRight((acc, x) => acc + x);
+         var s = [3, 1, 2].sort((x, y) => x - y).join();
+         var ta = new Int8Array([4, 2, 9]);
+         var t = [ta.map((x) => x * 2).join(), ta.filter((x) => x > 3).join(),
+                  ta.reduce((a, x) => a + x), ta.findIndex((x) => x === 9),
+                  ta.slice().sort((x, y) => y - x).join(), Int8Array.from([1, 2], (x) => -x).join()];
+         var m = [];
+         new Map([[1, 'a'], [2, 'b']]).forEach(function (v, k, map) { m.push(k + v + map.size + this.q); }, { q: '!' });
+         new Set(['z']).forEach((v, k, set) => m.push(v + k + set.size));
+         var f = Array.from({ length: 3 }, (v, i) => i * i).join();
+         var fi = Array.from(new Set([1, 2]), function (v) { return v + this.d; }, { d: 1 }).join();
+         [r, rr, s, t.join('/'), m.join(), f, fi].join('|')",
+        "36|cba|1,2,3|8,4,18/4,9/15/2/9,4,2/-1,-2|1a2!,2b2!,zz1|0,1,4|2,3",
+    );
+}

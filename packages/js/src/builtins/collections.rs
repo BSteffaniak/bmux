@@ -5,7 +5,7 @@ use crate::atoms::{names, symbols};
 use crate::object::{IterKind, MapData, MapKey, ObjectKind};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, WRITABLE};
-use crate::value::{Gc, JsResult, Value};
+use crate::value::{Gc, JsResult, Val, Value};
 
 #[allow(clippy::too_many_lines)] // A flat list of definitions / one arm per case.
 pub(super) fn install(rt: &mut Runtime) {
@@ -318,7 +318,8 @@ fn for_each_generic(rt: &mut Runtime, this: &Value, args: &[Value], kind: Coll) 
     if !rt.is_callable(&f) {
         return rt.type_error("forEach callback is not a function");
     }
-    let t = arg(args, 1);
+    let mut cb = rt.callback(&f, &arg(args, 1));
+    let receiver = Val::from(this);
     let mut i = 0;
     loop {
         let entry = {
@@ -331,9 +332,10 @@ fn for_each_generic(rt: &mut Runtime, this: &Value, args: &[Value], kind: Coll) 
         i += 1;
         if let Some((k, v)) = entry {
             if kind == Coll::Set {
-                rt.call(&f, &t, &[k.clone(), k, this.clone()])?;
+                let k = Val::from(k);
+                rt.call_callback(&mut cb, &[k.clone(), k, receiver.clone()])?;
             } else {
-                rt.call(&f, &t, &[v, k, this.clone()])?;
+                rt.call_callback(&mut cb, &[Val::from(v), Val::from(k), receiver.clone()])?;
             }
         }
     }

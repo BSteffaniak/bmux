@@ -25,6 +25,27 @@ pub enum Suspend {
     Await,
 }
 
+/// A function a built-in calls many times with the same receiver (made by
+/// [`Runtime::callback`], called with [`Runtime::call_callback`]). When it is a plain bytecode
+/// function, its code, environment and bound `this` are looked up once, and each call writes
+/// the `Val` arguments straight into the new frame's registers: no `Runtime::call` dispatch,
+/// no `Value` conversions, no receiver binding per call.
+pub struct Callback {
+    f: Value,
+    this: Value,
+    target: Option<CallbackTarget>,
+    /// Whether `target` is final (a lazily compiled function is resolved after its first call).
+    resolved: bool,
+}
+
+struct CallbackTarget {
+    callee: Gc,
+    code: Rc<FunctionCode>,
+    env: Option<Gc>,
+    this: Val,
+    realm: u32,
+}
+
 /// Pushes a frame onto `$rt.frames` by writing each field into its slot. Building a `Frame`
 /// value and moving it in made the compiler assemble the frame on the stack with narrow
 /// stores and copy it with wide loads, which stalled on store forwarding (most of a call's
@@ -723,6 +744,133 @@ impl Runtime {
             .map(Val::get)
             .collect();
         self.call(f, this, &list)
+    }
+
+    /// A callback that a built-in calls once per element (array iteration methods, a sort
+    /// comparator), resolved for repeated calls: see [`Callback`].
+    pub(crate) fn callback(&self, f: &Value, this: &Value) -> Callback {
+        let mut cb = Callback {
+            f: f.clone(),
+            this: this.clone(),
+            target: None,
+            resolved: false,
+        };
+        self.resolve_callback(&mut cb);
+        cb
+    }
+
+    /// Sets `cb.target` when its function is a compiled, synchronous bytecode function of the
+    /// current realm (not a class constructor) whose `this` binding needs no conversion.
+    fn resolve_callback(&self, cb: &mut Callback) {
+        let Value::Object(g) = cb.f else {
+            cb.resolved = true;
+            return;
+        };
+        let ObjectKind::Function(c) = &self.heap.obj(g).kind else {
+            cb.resolved = true;
+            return;
+        };
+        let code = match &c.code.lazy {
+            None => c.code.clone(),
+            Some(lazy) => match lazy.compiled.get() {
+                Some(compiled) => compiled.clone(),
+                // Compiled on its first call (a syntax error belongs to that call).
+                None => return,
+            },
+        };
+        cb.resolved = true;
+        if code.is_class_constructor || code.is_async || c.realm != self.realm {
+            return;
+        }
+        let this = match (code.this_mode, &cb.this) {
+            (ThisMode::Lexical, _) => Val::UNDEFINED,
+            (ThisMode::Strict, t) | (ThisMode::Sloppy, t @ Value::Object(_)) => Val::from(t),
+            (ThisMode::Sloppy, Value::Undefined | Value::Null) => {
+                Val::object(self.intrinsics.global)
+            }
+            // A primitive receiver is boxed afresh for every call.
+            _ => return,
+        };
+        cb.target = Some(CallbackTarget {
+            callee: g,
+            env: c.env,
+            realm: c.realm,
+            code,
+            this,
+        });
+    }
+
+    /// Calls `cb` with `args`. A resolved bytecode callback gets its frame pushed straight
+    /// from the arguments; anything else goes through [`Runtime::call`].
+    ///
+    /// The caller roots the arguments (they come from the object being iterated, or are
+    /// numbers) and `cb`'s function and receiver (the built-in's own arguments).
+    pub(crate) fn call_callback(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Value> {
+        let Some(t) = &cb.target else {
+            return self.call_callback_slow(cb, args);
+        };
+        if t.realm != self.realm {
+            return self.call_callback_slow(cb, args);
+        }
+        if self.frames.len() >= self.max_call_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let code = t.code.clone();
+        let saved = if code.needs_args() {
+            self.stack.extend_from_slice(args);
+            args.len()
+        } else {
+            0
+        };
+        let base = self.stack.len();
+        let regs = code.num_regs() as usize;
+        let n = args.len().min(code.param_regs() as usize).min(regs);
+        self.stack.reserve(regs);
+        // SAFETY: `reserve` made room for `regs` more values, the first `n` are written from
+        // the arguments and the rest with `undefined` before the length covers them (`Val`
+        // has no drop glue).
+        unsafe {
+            let p = self.stack.as_mut_ptr().add(base);
+            for (i, a) in args[..n].iter().enumerate() {
+                p.add(i).write(a.clone());
+            }
+            for i in n..regs {
+                p.add(i).write(Val::UNDEFINED);
+            }
+            self.stack.set_len(base + regs);
+        }
+        push_frame!(
+            self,
+            Frame {
+                code: code,
+                pc: 0,
+                base: base,
+                env: t.env,
+                env_depth: 0,
+                this: t.this.clone(),
+                callee: Some(t.callee),
+                new_target: Val::UNDEFINED,
+                argc: u32::try_from(saved).unwrap_or(u32::MAX),
+                ret: Ret::Native,
+                coroutine: None,
+                async_promise: None,
+                construct: false,
+                realm: t.realm,
+            }
+        );
+        self.run_rooted()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn call_callback_slow(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Value> {
+        let list: Vec<Value> = args.iter().map(Val::get).collect();
+        let r = self.call(&cb.f, &cb.this, &list);
+        if !cb.resolved {
+            // The first call compiled it.
+            self.resolve_callback(cb);
+        }
+        r
     }
 
     pub(crate) fn bind_this(&mut self, code: &FunctionCode, this: Value) -> Value {

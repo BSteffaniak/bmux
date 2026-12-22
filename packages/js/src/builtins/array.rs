@@ -5,8 +5,8 @@ use super::object::is_array_value;
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{IterKind, ObjectKind};
-use crate::runtime::Runtime;
 use crate::runtime::ops::{PropDesc, index_key};
+use crate::runtime::{Callback, Runtime};
 use crate::shape::{CONFIGURABLE, WEC, WRITABLE};
 use crate::string::JsStr;
 use crate::value::Val;
@@ -305,6 +305,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     if mapping && !rt.is_callable(&mapfn) {
         return rt.type_error("Array.from: mapper is not a function");
     }
+    let mut mapper = rt.callback(&mapfn, &this_arg);
     let using_iter = rt.get_method(&items, symbols::ITERATOR.into())?;
     if let Some(m) = using_iter {
         let a = if rt.is_constructor(this) {
@@ -329,7 +330,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
                 return Ok(Value::Object(a));
             };
             let mv = if mapping {
-                match rt.call(&mapfn, &this_arg, &[v, num(k)]) {
+                match rt.call_callback(&mut mapper, &[Val::from(v), num_v(k)]) {
                     Ok(x) => x,
                     Err(e) => {
                         let _ = rt.iterator_close(&it);
@@ -357,7 +358,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     for k in 0..len {
         let v = get_i(rt, src, k)?;
         let mv = if mapping {
-            rt.call(&mapfn, &this_arg, &[v, num(k)])?
+            rt.call_callback(&mut mapper, &[Val::from(v), num_v(k)])?
         } else {
             v
         };
@@ -518,26 +519,45 @@ fn values(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsR
     Ok(create_array_iterator(rt, o, IterKind::Values))
 }
 
-fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<(Value, Value)> {
+fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<Callback> {
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
         return rt.type_error(&format!("{what}: callback is not a function"));
     }
-    Ok((f, arg(args, 1)))
+    Ok(rt.callback(&f, &arg(args, 1)))
+}
+
+/// Element `k` of `o` when it is present (`HasProperty`, then `Get`).
+fn present_i(rt: &mut Runtime, o: Gc, k: u64) -> JsResult<Option<Val>> {
+    if let Some(d) = plain_dense(rt, o) {
+        return Ok(usize::try_from(k)
+            .ok()
+            .and_then(|i| d.get(i))
+            .filter(|v| !v.is_empty())
+            .cloned());
+    }
+    if !has_i(rt, o, k)? {
+        return Ok(None);
+    }
+    get_i(rt, o, k).map(|v| Some(Val::from(v)))
+}
+
+/// A number argument for a callback.
+#[allow(clippy::cast_precision_loss)] // Indices are below 2^53.
+const fn num_v(i: u64) -> Val {
+    Val::number(i as f64)
 }
 
 fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.every")?;
+    let mut f = callback(rt, args, "Array.prototype.every")?;
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
-            if !rt
-                .call(&f, &t, &[v, num(k), Value::Object(o)])?
+        if let Some(v) = present_i(rt, o, k)?
+            && !rt
+                .call_callback(&mut f, &[v, num_v(k), Val::object(o)])?
                 .truthy(&rt.heap)
-            {
-                return Ok(Value::Bool(false));
-            }
+        {
+            return Ok(Value::Bool(false));
         }
     }
     Ok(Value::Bool(true))
@@ -545,16 +565,14 @@ fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
 
 fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.some")?;
+    let mut f = callback(rt, args, "Array.prototype.some")?;
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
-            if rt
-                .call(&f, &t, &[v, num(k), Value::Object(o)])?
+        if let Some(v) = present_i(rt, o, k)?
+            && rt
+                .call_callback(&mut f, &[v, num_v(k), Val::object(o)])?
                 .truthy(&rt.heap)
-            {
-                return Ok(Value::Bool(true));
-            }
+        {
+            return Ok(Value::Bool(true));
         }
     }
     Ok(Value::Bool(false))
@@ -562,11 +580,10 @@ fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
 
 fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.forEach")?;
+    let mut f = callback(rt, args, "Array.prototype.forEach")?;
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
-            rt.call(&f, &t, &[v, num(k), Value::Object(o)])?;
+        if let Some(v) = present_i(rt, o, k)? {
+            rt.call_callback(&mut f, &[v, num_v(k), Val::object(o)])?;
         }
     }
     Ok(Value::Undefined)
@@ -575,12 +592,11 @@ fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.map")?;
+    let mut f = callback(rt, args, "Array.prototype.map")?;
     let a = species_create(rt, o, len)?;
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
-            let m = rt.call(&f, &t, &[v, num(k), Value::Object(o)])?;
+        if let Some(v) = present_i(rt, o, k)? {
+            let m = rt.call_callback(&mut f, &[v, num_v(k), Val::object(o)])?;
             create_i(rt, a, k, m)?;
         }
     }
@@ -590,19 +606,17 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.filter")?;
+    let mut f = callback(rt, args, "Array.prototype.filter")?;
     let a = species_create(rt, o, 0)?;
     let mut to = 0;
     for k in 0..len {
-        if has_i(rt, o, k)? {
-            let v = get_i(rt, o, k)?;
-            if rt
-                .call(&f, &t, &[v.clone(), num(k), Value::Object(o)])?
+        if let Some(v) = present_i(rt, o, k)?
+            && rt
+                .call_callback(&mut f, &[v.clone(), num_v(k), Val::object(o)])?
                 .truthy(&rt.heap)
-            {
-                create_i(rt, a, to, v)?;
-                to += 1;
-            }
+        {
+            create_i(rt, a, to, v.into_value())?;
+            to += 1;
         }
     }
     Ok(Value::Object(a))
@@ -654,13 +668,13 @@ fn find_generic(
     want_index: bool,
 ) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.find")?;
+    let mut f = callback(rt, args, "Array.prototype.find")?;
     let mut k: i128 = if reverse { i128::from(len) - 1 } else { 0 };
     while (reverse && k >= 0) || (!reverse && k < i128::from(len)) {
         let ku = u64::try_from(k).unwrap_or(0);
         let v = get_i(rt, o, ku)?;
         if rt
-            .call(&f, &t, &[v.clone(), num(ku), Value::Object(o)])?
+            .call_callback(&mut f, &[Val::from(&v), num_v(ku), Val::object(o)])?
             .truthy(&rt.heap)
         {
             return Ok(if want_index { num(ku) } else { v });
@@ -715,7 +729,7 @@ fn flatten_into(
     source: Gc,
     source_len: u64,
     depth: f64,
-    mapper: Option<(&Value, &Value)>,
+    mut mapper: Option<&mut Callback>,
     level: u32,
 ) -> JsResult<()> {
     for k in 0..source_len {
@@ -723,8 +737,8 @@ fn flatten_into(
             continue;
         }
         let mut el = get_i(rt, source, k)?;
-        if let Some((f, this)) = mapper {
-            el = rt.call(f, this, &[el, num(k), Value::Object(source)])?;
+        if let Some(f) = mapper.as_deref_mut() {
+            el = rt.call_callback(f, &[Val::from(el), num_v(k), Val::object(source)])?;
         }
         if depth > 0.0 && is_array_value(rt, &el)? {
             let Value::Object(eg) = el else { continue };
@@ -769,7 +783,7 @@ fn flat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
 
 fn flat_map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let (f, t) = callback(rt, args, "Array.prototype.flatMap")?;
+    let mut f = callback(rt, args, "Array.prototype.flatMap")?;
     let a = species_create(rt, o, 0)?;
     flatten_into(
         rt,
@@ -777,7 +791,7 @@ fn flat_map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
         o,
         len,
         1.0,
-        Some((&f, &t)),
+        Some(&mut f),
         0,
     )?;
     Ok(Value::Object(a))
@@ -1001,6 +1015,7 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
     if !rt.is_callable(&f) {
         return rt.type_error("reduce: callback is not a function");
     }
+    let mut f = rt.callback(&f, &Value::Undefined);
     let mut k: i128 = if right { i128::from(len) - 1 } else { 0 };
     let step: i128 = if right { -1 } else { 1 };
     let in_range = |k: i128| k >= 0 && k < i128::from(len);
@@ -1020,9 +1035,8 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
     };
     while in_range(k) {
         let ku = u64::try_from(k).unwrap_or(0);
-        if has_i(rt, o, ku)? {
-            let v = get_i(rt, o, ku)?;
-            acc = rt.call(&f, &Value::Undefined, &[acc, v, num(ku), Value::Object(o)])?;
+        if let Some(v) = present_i(rt, o, ku)? {
+            acc = rt.call_callback(&mut f, &[Val::from(acc), v, num_v(ku), Val::object(o)])?;
         }
         k += step;
     }
@@ -1178,7 +1192,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
         rt: &mut Runtime,
         a: &Value,
         b: &Value,
-        cmp: &Value,
+        cmp: &mut Option<Callback>,
     ) -> JsResult<std::cmp::Ordering> {
         use std::cmp::Ordering;
         match (a.is_undefined(), b.is_undefined()) {
@@ -1187,8 +1201,8 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
             (false, true) => return Ok(Ordering::Less),
             _ => {}
         }
-        if !cmp.is_undefined() {
-            let r = rt.call(cmp, &Value::Undefined, &[a.clone(), b.clone()])?;
+        if let Some(cmp) = cmp {
+            let r = rt.call_callback(cmp, &[Val::from(a), Val::from(b)])?;
             let n = rt.to_number(&r)?;
             return Ok(if n < 0.0 {
                 Ordering::Less
@@ -1203,6 +1217,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
         Ok(rt.heap.str_cmp(sa, sb))
     }
     // Bottom-up merge sort: comparisons may call user code and throw.
+    let mut cmp = (!cmp.is_undefined()).then(|| rt.callback(cmp, &Value::Undefined));
     let n = items.len();
     let mut src = items;
     let mut width = 1;
@@ -1214,7 +1229,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
             let hi = (i + 2 * width).min(n);
             let (mut l, mut r) = (i, mid);
             while l < mid && r < hi {
-                if compare(rt, &src[r], &src[l], cmp)? == std::cmp::Ordering::Less {
+                if compare(rt, &src[r], &src[l], &mut cmp)? == std::cmp::Ordering::Less {
                     dst.push(src[r].clone());
                     r += 1;
                 } else {

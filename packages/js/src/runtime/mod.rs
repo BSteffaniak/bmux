@@ -8,6 +8,7 @@ mod module;
 pub(crate) mod ops;
 pub(crate) mod realm;
 
+pub(crate) use call::Callback;
 pub(crate) use call::native_data;
 pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind};
 pub use interp::js_pow;

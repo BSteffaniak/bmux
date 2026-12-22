@@ -8,7 +8,7 @@ use crate::object::{IterKind, ObjectKind, TaKind, TypedArrayData};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, WRITABLE};
 use crate::string::JsStr;
-use crate::value::{Gc, JsResult, PropertyKey, Value};
+use crate::value::{Gc, JsResult, PropertyKey, Val, Value};
 
 #[allow(clippy::cast_precision_loss)]
 const fn num(n: usize) -> Value {
@@ -621,9 +621,10 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         rt.list_from_array_like(&source)?
     };
     let g = create_from_ctor(rt, this, &[num(values.len())], Some(values.len()))?;
+    let mut mapper = rt.callback(&mapfn, &this_arg);
     for (k, v) in values.into_iter().enumerate() {
         let v = if mapping {
-            rt.call(&mapfn, &this_arg, &[v, num(k)])?
+            rt.call_callback(&mut mapper, &[Val::from(v), Val::from(num(k))])?
         } else {
             v
         };
@@ -779,13 +780,13 @@ fn predicate(rt: &mut Runtime, this: &Value, args: &[Value], pred: Pred) -> JsRe
     if !rt.is_callable(&callback) {
         return rt.type_error("callback is not a function");
     }
-    let this_arg = arg(args, 1);
+    let mut cb = rt.callback(&callback, &arg(args, 1));
     let reverse = matches!(pred, Pred::FindLast | Pred::FindLastIndex);
     for step in 0..len {
         let k = if reverse { len - 1 - step } else { step };
         let v = rt.ta_get(g, k);
         let r = rt
-            .call(&callback, &this_arg, &[v.clone(), num(k), Value::Object(g)])?
+            .call_callback(&mut cb, &[Val::from(&v), Val::from(num(k)), Val::object(g)])?
             .truthy(&rt.heap);
         match pred {
             Pred::Every if !r => return Ok(Value::Bool(false)),
@@ -824,13 +825,13 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     if !rt.is_callable(&f) {
         return rt.type_error("callback is not a function");
     }
-    let t = arg(args, 1);
+    let mut cb = rt.callback(&f, &arg(args, 1));
     let mut kept = Vec::new();
     for k in 0..len {
         rt.native_tick()?;
         let v = rt.ta_get(g, k);
         if rt
-            .call(&f, &t, &[v.clone(), num(k), Value::Object(g)])?
+            .call_callback(&mut cb, &[Val::from(&v), Val::from(num(k)), Val::object(g)])?
             .truthy(&rt.heap)
         {
             kept.push(v);
@@ -939,12 +940,12 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     if !rt.is_callable(&callback) {
         return rt.type_error("callback is not a function");
     }
-    let this_arg = arg(args, 1);
+    let mut cb = rt.callback(&callback, &arg(args, 1));
     let a = species_create(rt, g, &[num(len)], Some(len))?;
     for k in 0..len {
         rt.native_tick()?;
         let v = rt.ta_get(g, k);
-        let m = rt.call(&callback, &this_arg, &[v, num(k), Value::Object(g)])?;
+        let m = rt.call_callback(&mut cb, &[Val::from(v), Val::from(num(k)), Val::object(g)])?;
         #[allow(clippy::cast_precision_loss)]
         rt.ta_set_element(a, k as f64, &m)?;
     }
@@ -957,6 +958,7 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
     if !rt.is_callable(&f) {
         return rt.type_error("callback is not a function");
     }
+    let mut f = rt.callback(&f, &Value::Undefined);
     let order: Vec<usize> = if right {
         (0..len).rev().collect()
     } else {
@@ -974,7 +976,15 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
     for k in it {
         rt.native_tick()?;
         let v = rt.ta_get(g, k);
-        acc = rt.call(&f, &Value::Undefined, &[acc, v, num(k), Value::Object(g)])?;
+        acc = rt.call_callback(
+            &mut f,
+            &[
+                Val::from(acc),
+                Val::from(v),
+                Val::from(num(k)),
+                Val::object(g),
+            ],
+        )?;
     }
     Ok(acc)
 }
@@ -1114,6 +1124,7 @@ fn sorted_values(rt: &mut Runtime, mut values: Vec<Value>, cmp: &Value) -> JsRes
         return Ok(values);
     }
     // Stable merge sort; the comparator may throw.
+    let mut cmp = rt.callback(cmp, &Value::Undefined);
     let count = values.len();
     let mut src = values;
     let mut width = 1;
@@ -1125,7 +1136,7 @@ fn sorted_values(rt: &mut Runtime, mut values: Vec<Value>, cmp: &Value) -> JsRes
             let hi = (lo + 2 * width).min(count);
             let (mut l, mut r) = (lo, mid);
             while l < mid && r < hi {
-                let c = rt.call(cmp, &Value::Undefined, &[src[r].clone(), src[l].clone()])?;
+                let c = rt.call_callback(&mut cmp, &[Val::from(&src[r]), Val::from(&src[l])])?;
                 let c = rt.to_number(&c)?;
                 if c < 0.0 {
                     dst.push(src[r].clone());
