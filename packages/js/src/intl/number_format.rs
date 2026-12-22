@@ -354,9 +354,8 @@ fn well_formed_unit(s: &str) -> bool {
 /// `CurrencyDigits`.
 fn currency_digits(code: &str) -> u32 {
     data::supplemental::CURRENCY_DIGITS
-        .binary_search_by(|(k, _)| (*k).cmp(code))
-        .ok()
-        .and_then(|i| data::supplemental::CURRENCY_DIGITS[i].1.parse().ok())
+        .lookup(code)
+        .and_then(|digits| digits.parse().ok())
         .unwrap_or(2)
 }
 

@@ -258,22 +258,18 @@ fn keywords(subtags: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     (attrs, kws)
 }
 
-fn lookup<'a>(table: &'a [(&str, &str)], key: &str) -> Option<&'a str> {
-    table
-        .binary_search_by(|(k, _)| (*k).cmp(key))
-        .ok()
-        .map(|i| table[i].1)
+fn lookup(table: &super::data::Pairs, key: &str) -> Option<&'static str> {
+    table.lookup(key)
 }
 
 /// Language alias rules whose key starts with `lang` (exactly, or followed by `-`).
 fn alias_rules(lang: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let table = supplemental::LANGUAGE_ALIASES;
-    let start = table.partition_point(|(k, _)| *k < lang);
-    table[start..]
-        .iter()
+    let table = &supplemental::LANGUAGE_ALIASES;
+    let start = table.partition_point(|k| k < lang);
+    (start..table.len())
+        .map(|i| table.get(i))
         .take_while(move |(k, _)| k.starts_with(lang))
         .filter(move |(k, _)| k.len() == lang.len() || k.as_bytes()[lang.len()] == b'-')
-        .copied()
 }
 
 /// Applies the best matching language alias rule (UTS #35 Annex C); whether one applied.
@@ -342,12 +338,12 @@ fn canonicalize_language_id(t: &mut LanguageTag) {
         t.variants.sort();
         apply_language_rule(t);
         if let Some(s) = &t.script
-            && let Some(r) = lookup(supplemental::SCRIPT_ALIASES, s)
+            && let Some(r) = lookup(&supplemental::SCRIPT_ALIASES, s)
         {
             t.script = Some(title(r));
         }
         if let Some(region) = t.region.clone()
-            && let Some(r) = lookup(supplemental::TERRITORY_ALIASES, &region)
+            && let Some(r) = lookup(&supplemental::TERRITORY_ALIASES, &region)
         {
             let options: Vec<&str> = r.split_whitespace().collect();
             let pick = if options.len() > 1 {
@@ -355,8 +351,8 @@ fn canonicalize_language_id(t: &mut LanguageTag) {
                     .script
                     .as_ref()
                     .map_or_else(|| t.language.clone(), |s| format!("{}-{s}", t.language));
-                lookup(supplemental::LIKELY_REGIONS, &key)
-                    .or_else(|| lookup(supplemental::LIKELY_REGIONS, &t.language))
+                lookup(&supplemental::LIKELY_REGIONS, &key)
+                    .or_else(|| lookup(&supplemental::LIKELY_REGIONS, &t.language))
                     .filter(|l| options.contains(l))
                     .unwrap_or(options[0])
             } else {
@@ -368,7 +364,7 @@ fn canonicalize_language_id(t: &mut LanguageTag) {
             .variants
             .iter()
             .map(|v| {
-                lookup(supplemental::VARIANT_ALIASES, v).map_or_else(|| v.clone(), str::to_string)
+                lookup(&supplemental::VARIANT_ALIASES, v).map_or_else(|| v.clone(), str::to_string)
             })
             .collect();
         t.variants.sort();
@@ -381,13 +377,13 @@ fn canonicalize_language_id(t: &mut LanguageTag) {
 
 fn canonical_keyword_value(ext: char, key: &str, value: &str) -> String {
     let full = format!("{ext}-{key}-{value}");
-    let value = lookup(supplemental::KEYWORD_VALUE_ALIASES, &full).unwrap_or(value);
+    let value = lookup(&supplemental::KEYWORD_VALUE_ALIASES, &full).unwrap_or(value);
     if value == "true" && ext == 'u' {
         return String::new();
     }
     if ext == 'u'
         && (key == "rg" || key == "sd")
-        && let Some(r) = lookup(supplemental::SUBDIVISION_ALIASES, value)
+        && let Some(r) = lookup(&supplemental::SUBDIVISION_ALIASES, value)
     {
         {
             let first = r.split_whitespace().next().unwrap_or(r);

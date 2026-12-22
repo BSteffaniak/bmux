@@ -325,9 +325,7 @@ pub(crate) fn is_known_language(tag: &str) -> bool {
     let lang = tag.split('-').next().unwrap_or("");
     is_available(tag)
         || (!tag.contains('-')
-            && data::supplemental::LIKELY_REGIONS
-                .binary_search_by(|(k, _)| (*k).cmp(lang))
-                .is_ok())
+            && data::supplemental::LIKELY_REGIONS.binary_search(lang).is_ok())
 }
 
 /// `BestAvailableLocale` over an availability predicate.
@@ -499,10 +497,7 @@ pub(crate) fn extension_value_option(
 /// Numbering systems with simple digit mappings: the digits for `nu`.
 #[must_use]
 pub fn numbering_digits(nu: &str) -> Option<&'static str> {
-    data::supplemental::NUMBERING_SYSTEMS
-        .binary_search_by(|(k, _)| (*k).cmp(nu))
-        .ok()
-        .map(|i| data::supplemental::NUMBERING_SYSTEMS[i].1)
+    data::supplemental::NUMBERING_SYSTEMS.lookup(nu)
 }
 
 fn array_of(rt: &mut Runtime, items: Vec<String>) -> Value {
@@ -582,7 +577,7 @@ fn supported_values_of(
             .collect(),
         "numberingSystem" => data::supplemental::NUMBERING_SYSTEMS
             .iter()
-            .map(|(k, _)| (*k).to_string())
+            .map(|(k, _)| k.to_string())
             .collect(),
         "timeZone" => tz::available(),
         "unit" => number_format::SANCTIONED_UNITS

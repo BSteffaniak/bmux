@@ -7,6 +7,95 @@ mod en;
 mod locales;
 pub mod supplemental;
 
+/// A sorted table of string pairs, packed into one string.
+///
+/// Every key and value sits in one string, with the byte offset where each ends. A
+/// `&[(&str, &str)]` costs 32 bytes and two load-time relocations per
+/// entry (the loader writes every pointer of a position-independent executable's tables when
+/// it starts); this costs 8 bytes and none.
+#[derive(Debug)]
+pub struct Pairs {
+    text: &'static str,
+    /// `ends[2 * i]` ends key `i`, `ends[2 * i + 1]` its value (and starts key `i + 1`).
+    ends: &'static [u32],
+}
+
+impl Pairs {
+    /// A table over `text` split at `ends` (generated code only).
+    #[must_use]
+    pub const fn new(text: &'static str, ends: &'static [u32]) -> Self {
+        Self { text, ends }
+    }
+
+    /// Number of pairs.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.ends.len() / 2
+    }
+
+    /// Whether the table is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    const fn at(&self, i: usize) -> usize {
+        self.ends[i] as usize
+    }
+
+    /// Key `i`.
+    #[must_use]
+    pub fn key(&self, i: usize) -> &'static str {
+        let start = if i == 0 { 0 } else { self.at(2 * i - 1) };
+        &self.text[start..self.at(2 * i)]
+    }
+
+    /// Pair `i`.
+    #[must_use]
+    pub fn get(&self, i: usize) -> (&'static str, &'static str) {
+        (self.key(i), &self.text[self.at(2 * i)..self.at(2 * i + 1)])
+    }
+
+    /// The pairs in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// The first index whose key fails `pred` (keys are sorted; see `slice::partition_point`).
+    pub fn partition_point(&self, pred: impl Fn(&str) -> bool) -> usize {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if pred(self.key(mid)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// The index of `key`, or where it would go (see `slice::binary_search`).
+    ///
+    /// # Errors
+    ///
+    /// `Err(index)` when `key` is not in the table.
+    pub fn binary_search(&self, key: &str) -> Result<usize, usize> {
+        let i = self.partition_point(|k| k < key);
+        if i < self.len() && self.key(i) == key {
+            Ok(i)
+        } else {
+            Err(i)
+        }
+    }
+
+    /// The value for `key`.
+    #[must_use]
+    pub fn lookup(&self, key: &str) -> Option<&'static str> {
+        self.binary_search(key).ok().map(|i| self.get(i).1)
+    }
+}
+
 /// Plural-category keyed strings: (category, text).
 pub type Plural = &'static [(&'static str, &'static str)];
 
