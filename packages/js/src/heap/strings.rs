@@ -384,7 +384,11 @@ impl Heap {
     #[must_use]
     pub fn to_rust_string(&self, s: JsStr) -> String {
         match self.str_units(s) {
-            StrUnits::Latin1(bytes) => bytes.iter().map(|&b| char::from(b)).collect(),
+            // ASCII text is its own UTF-8 (copied as a block rather than char by char).
+            StrUnits::Latin1(bytes) => match bytes.is_ascii().then(|| std::str::from_utf8(bytes)) {
+                Some(Ok(text)) => text.to_owned(),
+                _ => bytes.iter().map(|&b| char::from(b)).collect(),
+            },
             StrUnits::Utf16(units) => String::from_utf16_lossy(units),
         }
     }

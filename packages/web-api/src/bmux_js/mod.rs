@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use bmux_js::host::{HostProperty, LocalSlot, RootTable, Rooted, SettledState};
-use bmux_js::value::Termination;
+use bmux_js::value::{PropertyKey, Termination};
 use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
 pub use bmux_js::bytecode::stats as code_stats;
@@ -584,12 +584,11 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         };
         let len = self.with(|rt| rt.length_of_array_like(g));
         let len = self.lift(len)?;
-        let mut out = Vec::new();
-        for i in 0..len.min(u64::from(u32::MAX)) {
-            let item = self.with(|rt| {
-                let k = rt.key(&i.to_string());
-                rt.get(g, k)
-            });
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let mut out = Vec::with_capacity(len.min(1024) as usize);
+        // Indices below `u32::MAX` are array indices: keys without interning.
+        for i in 0..len {
+            let item = self.with(|rt| rt.get(g, PropertyKey::Index(i)));
             out.push(self.wrap(self.lift(item)?));
         }
         Ok(out)
