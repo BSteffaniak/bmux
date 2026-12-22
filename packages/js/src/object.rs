@@ -792,8 +792,6 @@ pub struct Object {
     pub elements: Elements,
     /// Exotic behavior and internal slots.
     pub kind: ObjectKind,
-    /// Private elements (class private fields, methods, accessors).
-    pub private: PrivateElements,
 }
 
 /// An object's hidden class (while its properties are shaped) and two flags, packed into one
@@ -803,7 +801,9 @@ struct Meta(u32);
 
 const META_EXTENSIBLE: u32 = 1 << 31;
 const META_PROTO: u32 = 1 << 30;
-const META_SHAPE: u32 = META_PROTO - 1;
+/// The object has private elements (in the heap's side table, see `Heap::privates`).
+const META_PRIVATE: u32 = 1 << 29;
+const META_SHAPE: u32 = META_PRIVATE - 1;
 
 impl Meta {
     const fn shape(self) -> ShapeId {
@@ -828,32 +828,6 @@ impl Meta {
     }
 }
 
-/// An object's private elements, allocated only for objects that have some (most never do).
-#[derive(Debug, Clone, Default)]
-#[allow(clippy::box_collection)] // One pointer in every object instead of a 24-byte Vec.
-pub struct PrivateElements(Option<Box<Vec<(Atom, PrivateElement)>>>);
-
-impl PrivateElements {
-    /// The elements as a growable list (allocated on first use).
-    pub fn vec_mut(&mut self) -> &mut Vec<(Atom, PrivateElement)> {
-        self.0.get_or_insert_with(Box::default)
-    }
-}
-
-impl std::ops::Deref for PrivateElements {
-    type Target = [(Atom, PrivateElement)];
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_deref().map_or(&[], Vec::as_slice)
-    }
-}
-
-impl std::ops::DerefMut for PrivateElements {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.vec_mut()
-    }
-}
-
 /// A property found on an object.
 #[derive(Debug, Clone)]
 pub struct OwnProperty {
@@ -873,7 +847,6 @@ impl Object {
             props: Props::Shaped(crate::heap::SlotVec::EMPTY),
             elements: Elements::Dense(Vec::new()),
             kind,
-            private: PrivateElements(None),
         }
     }
 
@@ -910,6 +883,17 @@ impl Object {
     /// Flags the object as used as a prototype.
     pub const fn set_is_proto(&mut self) {
         self.meta.set(META_PROTO, true);
+    }
+
+    /// Whether the object has private elements (kept in the heap, see `Heap::privates`).
+    #[must_use]
+    pub const fn has_private(&self) -> bool {
+        self.meta.is(META_PRIVATE)
+    }
+
+    /// Records that the object has private elements.
+    pub(crate) const fn set_has_private(&mut self) {
+        self.meta.set(META_PRIVATE, true);
     }
 
     /// Whether the object is callable.
@@ -1364,13 +1348,6 @@ impl Object {
             Elements::Sparse(_) => None,
         }
     }
-
-    /// Finds a private element.
-    #[must_use]
-    pub fn private_index(&self, name: Atom) -> Option<usize> {
-        self.private.iter().position(|(n, _)| *n == name)
-    }
-
     /// Generic own property lookup for any key.
     #[must_use]
     pub fn get_own(&self, shapes: &Shapes, key: PropertyKey) -> Option<OwnProperty> {

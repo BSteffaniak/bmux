@@ -1379,7 +1379,7 @@ impl Runtime {
                     let Value::Symbol(a) = n else {
                         return self.type_error("invalid private name");
                     };
-                    r!(dst) = Val::from(Value::Bool(self.heap.obj(g).private_index(a).is_some()));
+                    r!(dst) = Val::from(Value::Bool(self.heap.private_index(g, a).is_some()));
                 }
                 Instr::NewPrivateName { dst, desc } => {
                     let d = match &code.consts[desc as usize] {
@@ -3438,7 +3438,7 @@ impl Runtime {
             PropertyKey::Atom(a) if self.atoms.is_symbol(a) => match self.atoms.description(a) {
                 Some(d) => {
                     let s = d.to_rust_string();
-                    if self.heap.obj(f).private.is_empty() && s.starts_with('#') {
+                    if !self.heap.obj(f).has_private() && s.starts_with('#') {
                         s
                     } else {
                         format!("[{s}]")
@@ -3560,7 +3560,7 @@ impl Runtime {
         let Value::Symbol(a) = n else {
             return self.type_error("invalid private name");
         };
-        if let Some(i) = self.heap.obj(*g).private_index(*a) {
+        if let Some(i) = self.heap.private_index(*g, *a) {
             Ok((*g, *a, i))
         } else {
             let d = self.atoms.debug_name(*a);
@@ -3573,7 +3573,7 @@ impl Runtime {
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     fn private_get(&mut self, o: &Value, n: &Value) -> JsResult<Value> {
         let (g, _, i) = self.private_lookup(o, n)?;
-        match self.heap.obj(g).private[i].1.clone() {
+        match self.heap.privates(g)[i].1.clone() {
             PrivateElement::Field(v) => Ok(v),
             PrivateElement::Method(m) => Ok(Value::Object(m)),
             PrivateElement::Accessor { get: Some(f), .. } => self.call(&Value::Object(f), o, &[]),
@@ -3586,9 +3586,9 @@ impl Runtime {
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     fn private_set(&mut self, o: &Value, n: &Value, v: Value) -> JsResult<()> {
         let (g, _, i) = self.private_lookup(o, n)?;
-        match self.heap.obj(g).private[i].1.clone() {
+        match self.heap.privates(g)[i].1.clone() {
             PrivateElement::Field(_) => {
-                self.heap.obj_mut(g).private[i].1 = PrivateElement::Field(v);
+                self.heap.privates_mut(g)[i].1 = PrivateElement::Field(v);
                 Ok(())
             }
             PrivateElement::Method(_) => self.type_error("private method is not writable"),
@@ -3609,10 +3609,10 @@ impl Runtime {
         let Value::Symbol(a) = n else {
             return self.type_error("invalid private name");
         };
-        if self.heap.obj(*g).private_index(*a).is_some() {
+        if self.heap.private_index(*g, *a).is_some() {
             return self.type_error("cannot initialize private member twice on the same object");
         }
-        self.heap.obj_mut(*g).private.vec_mut().push((*a, e));
+        self.heap.privates_mut(*g).push((*a, e));
         Ok(())
     }
 
@@ -3635,7 +3635,7 @@ impl Runtime {
         let name = Value::string_in(&name, &mut self.heap);
         self.define_value(*fg, names::NAME.into(), name, CONFIGURABLE);
         let list: &mut Vec<(Atom, PrivateElement)> = if is_static {
-            self.heap.obj_mut(*cg).private.vec_mut()
+            self.heap.privates_mut(*cg)
         } else {
             match &mut self.heap.obj_mut(*cg).kind {
                 ObjectKind::Function(cl) => &mut cl.class_mut().private_methods,

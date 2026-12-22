@@ -85,6 +85,12 @@ pub struct Heap {
     widened: std::cell::RefCell<std::collections::BTreeMap<u32, Box<[u16]>>>,
     /// Bytes of `widened` copies made since the last collection (pacing).
     widened_bytes: std::cell::Cell<usize>,
+    /// Objects' private elements, by the object's raw handle (most objects have none, so they
+    /// live outside the object cell); an entry goes when its object dies. A hash map, not a
+    /// `BTreeMap`: every private field access looks the object up here (a tree lookup cost
+    /// classes-heavy code 8% of its instructions).
+    privates:
+        std::collections::HashMap<u32, Vec<(Atom, PrivateElement)>, crate::atoms::UnitsHashBuilder>,
     /// The weak containers marked in this collection (processed after marking).
     weak_seen: Vec<Gc>,
     /// The embedder's weak table: key to object, cleared of dead objects by each
@@ -203,6 +209,7 @@ impl Heap {
             marked: 0,
             freed_before: 0,
             weak_seen: Vec::new(),
+            privates: std::collections::HashMap::default(),
             widened: std::cell::RefCell::default(),
             widened_bytes: std::cell::Cell::new(0),
             host_weak: BTreeMap::new(),
@@ -275,6 +282,28 @@ impl Heap {
             self.pin(g);
         }
         g
+    }
+
+    /// Object `g`'s private elements.
+    #[must_use]
+    pub fn privates(&self, g: Gc) -> &[(Atom, PrivateElement)] {
+        if self.obj(g).has_private() {
+            self.privates.get(&g.raw()).map_or(&[], Vec::as_slice)
+        } else {
+            &[]
+        }
+    }
+
+    /// Object `g`'s private elements, to change or add to.
+    pub fn privates_mut(&mut self, g: Gc) -> &mut Vec<(Atom, PrivateElement)> {
+        self.obj_mut(g).set_has_private();
+        self.privates.entry(g.raw()).or_default()
+    }
+
+    /// The index of object `g`'s private element `name`.
+    #[must_use]
+    pub fn private_index(&self, g: Gc, name: Atom) -> Option<usize> {
+        self.privates(g).iter().position(|(n, _)| *n == name)
     }
 
     /// Allocates an object whose kind payload lives in its own cell (`wrap` makes the kind;
@@ -632,7 +661,12 @@ impl Heap {
                     }
                 }
             }
-            for (_, p) in o.private.iter() {
+            let privates = if o.has_private() {
+                self.privates.get(&g.raw()).map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            };
+            for (_, p) in privates {
                 match p {
                     PrivateElement::Field(v) => Self::push_value(refs, v),
                     PrivateElement::Method(m) => refs.push(*m),
@@ -830,6 +864,10 @@ impl Heap {
                 live
             });
         }
+        // Dead objects' private elements go before their cells can be reused.
+        let space = &self.space;
+        self.privates
+            .retain(|&raw, _| space.is_marked(Gc::from_raw(raw)));
         let weak = std::mem::take(&mut self.weak_seen);
         for g in weak {
             let dead =

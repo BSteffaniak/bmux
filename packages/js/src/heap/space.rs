@@ -212,11 +212,12 @@ struct Header {
 
 const HEADER: usize = std::mem::size_of::<Header>();
 
-/// Cell sizes in bytes (header included), one per size class: steps of 8 to 64, then four
-/// steps per doubling up to 2 KiB. Larger cells get a span of their own.
-const CLASSES: [u32; 27] = [
-    16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768,
-    896, 1024, 1280, 1536, 1792, 2048,
+/// Cell sizes in bytes (header included), one per size class: steps of 8 to 128 (object cells
+/// grow by one 8-byte slot at a time), then four steps per doubling up to 2 KiB. Larger cells
+/// get a span of their own.
+const CLASSES: [u32; 31] = [
+    16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 160, 192, 224, 256, 320, 384,
+    448, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048,
 ];
 const MAX_CLASS_BYTES: usize = 2048;
 
@@ -230,7 +231,7 @@ const CLASS_OF_GRANULES: [u8; MAX_CLASS_BYTES / GRANULE + 1] = {
         while (CLASSES[class] as usize) < bytes {
             class += 1;
         }
-        #[allow(clippy::cast_possible_truncation)] // 27 classes.
+        #[allow(clippy::cast_possible_truncation)] // 31 classes.
         {
             table[granules] = class as u8;
         }
@@ -502,7 +503,7 @@ impl State {
                 r
             }
             _ => {
-                #[allow(clippy::cast_possible_truncation)] // 27 classes.
+                #[allow(clippy::cast_possible_truncation)] // 31 classes.
                 let r = self.class_region(class as u8);
                 self.bump_region[class] = Some(r);
                 r
@@ -1585,9 +1586,9 @@ mod tests {
 
     #[test]
     fn cells_stay_small() {
-        // An object cell is the 8-byte header plus a 72-byte object; growing it costs every
+        // An object cell is the 8-byte header plus a 64-byte object; growing it costs every
         // object on every page.
-        assert_eq!(super::cell_bytes_of::<Object>(), 80);
+        assert_eq!(super::cell_bytes_of::<Object>(), 72);
         // Host objects keep their internal slot inline in the kind.
         assert_eq!(std::mem::size_of::<crate::object::ObjectKind>(), 16);
         assert_eq!(super::cell_bytes_of::<Env>(), 56);
