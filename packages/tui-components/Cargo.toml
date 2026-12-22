@@ -213,6 +213,7 @@ required-features = [
 bmux_arrange = { workspace = true, optional = true }
 bmux_cell_geometry = { workspace = true, optional = true }
 bmux_color = { workspace = true }
+bmux_cpu_dispatch = { workspace = true, optional = true }
 bmux_keyboard = { workspace = true, optional = true }
 bmux_terminal_grid = { workspace = true, optional = true }
 bmux_text_edit = { workspace = true, features = [
@@ -263,6 +264,7 @@ fail-on-warnings = [
     "bmux_arrange?/fail-on-warnings",
     "bmux_cell_geometry?/fail-on-warnings",
     "bmux_color/fail-on-warnings",
+    "bmux_cpu_dispatch?/fail-on-warnings",
     "bmux_keyboard?/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_text_edit?/fail-on-warnings",
@@ -337,7 +339,7 @@ virtual-list = ["scroll-view", "resident-window"]
 # Components on planes placed in 3D, drawn in perspective.
 world = ["dep:libm", "keyboard-input"]
 # Solid 3D scenes: a z-buffered triangle rasterizer painted as half blocks.
-raster3d = ["world"]
+raster3d = ["dep:bmux_cpu_dispatch", "world"]
 
 # Private dependency capability shared by keyboard-interactive controls.
 keyboard-input = ["dep:bmux_keyboard"]

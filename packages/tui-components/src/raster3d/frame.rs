@@ -9,6 +9,8 @@ use bmux_tui::image::{
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::{Color, Style};
 
+use super::fill::Target;
+
 /// `color` as the buffer holds it: a `u32` whose bytes from the lowest are red, green, blue and
 /// `255`, an opaque RGBA pixel's.
 #[inline]
@@ -139,21 +141,18 @@ impl FrameBuffer {
         (&mut self.color, &mut self.depth, &mut self.tags)
     }
 
-    /// The colours (packed) and depths of row `y`; empty outside.
-    pub(super) fn row(&self, y: u16) -> (&[u32], &[f64]) {
-        let width = usize::from(self.width);
-        let start = usize::from(y) * width;
-        (
-            self.color.get(start..start + width).unwrap_or_default(),
-            self.depth.get(start..start + width).unwrap_or_default(),
-        )
-    }
-
-    /// The tags of row `y`; empty outside.
-    pub(super) fn row_tags(&self, y: u16) -> &[u32] {
-        let width = usize::from(self.width);
-        let start = usize::from(y) * width;
-        self.tags.get(start..start + width).unwrap_or_default()
+    /// The whole buffer to draw into; `None` when it has no pixels.
+    pub(super) fn target(&mut self) -> Option<Target<'_>> {
+        (self.width > 0 && self.height > 0).then_some(Target {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+            stride: usize::from(self.width),
+            color: &mut self.color,
+            depth: &mut self.depth,
+            tags: &mut self.tags,
+        })
     }
 
     /// FNV-1a over the size and every pixel's colour and depth bits: equal buffers have equal
@@ -366,17 +365,27 @@ impl ColorHold {
             return pixels;
         }
         let index = usize::from(row) * usize::from(self.cells.width) + usize::from(column);
-        let close = |a: Rgb, b: Rgb| {
-            a.r.abs_diff(b.r) <= self.threshold
-                && a.g.abs_diff(b.g) <= self.threshold
-                && a.b.abs_diff(b.b) <= self.threshold
-        };
-        match self.shown[index] {
-            Some(shown) if close(shown[0], pixels[0]) && close(shown[1], pixels[1]) => shown,
-            _ => {
-                self.shown[index] = Some(pixels);
-                pixels
-            }
+        held(&mut self.shown[index], self.threshold, pixels)
+    }
+
+    /// What each cell showed, row by row, for [`held`].
+    pub(super) fn cells_mut(&mut self) -> &mut [Option<[Rgb; 2]>] {
+        &mut self.shown
+    }
+}
+
+/// [`ColorHold::hold`] of the cell that showed `shown`.
+pub(super) fn held(shown: &mut Option<[Rgb; 2]>, threshold: u8, pixels: [Rgb; 2]) -> [Rgb; 2] {
+    let close = |a: Rgb, b: Rgb| {
+        a.r.abs_diff(b.r) <= threshold
+            && a.g.abs_diff(b.g) <= threshold
+            && a.b.abs_diff(b.b) <= threshold
+    };
+    match *shown {
+        Some(shown) if close(shown[0], pixels[0]) && close(shown[1], pixels[1]) => shown,
+        _ => {
+            *shown = Some(pixels);
+            pixels
         }
     }
 }

@@ -265,6 +265,9 @@ fn racer_times() {
     println!("| scenario | tier | min ms/frame | median ms/frame | p99 ms/frame |");
     println!("| --- | --- | ---: | ---: | ---: |");
     for (name, presenter) in SCENARIOS {
+        if !bmux_bench::metrics::selected(name) {
+            continue;
+        }
         let mut times = Vec::new();
         for _ in 0..3 {
             times.extend(run_once(name, presenter).draw_times);

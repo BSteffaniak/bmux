@@ -4,8 +4,9 @@ use std::mem::size_of_val;
 use std::sync::Arc;
 
 use super::{
-    Affine, Containment, Environment, FrameBuffer, Instance, Mesh, Rasterizer, Rgb, Setup, Shading,
-    Transformed, Vec3, View, face_normal, transform_normal,
+    Affine, Containment, Environment, FrameBuffer, Geometry, Instance, Light, Mesh, Rasterizer,
+    Rgb, Setup, Shading, Transformed, Vec3, View, face_cross, map, prepare_triangle,
+    transform_normal,
 };
 
 /// World-space geometry for [`Rasterizer::draw_prepared`].
@@ -50,7 +51,8 @@ impl PreparedMesh {
             .triangles()
             .iter()
             .map(|triangle| {
-                face_normal(triangle.indices.map(|i| positions[i as usize]), mirrored)
+                face_cross(triangle.indices.map(|i| positions[i as usize]), mirrored)
+                    .normalized()
                     .unwrap_or(Vec3::ZERO)
             })
             .collect();
@@ -119,52 +121,76 @@ impl Rasterizer {
         prepared: &PreparedMesh,
         tint: Option<Rgb>,
     ) {
-        if frame.pixels() != view.pixels() {
-            frame.resize_pixels(view.pixels());
-            frame.clear(environment.sky);
-        }
+        Self::fit(frame, view, environment);
+        self.geometry.clear();
+        self.geometry.reserve(prepared.faces.len());
+        prepared_prims(&mut self.geometry, view, environment, prepared, tint);
+        self.fill(frame, None);
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Prepare the triangles of `prepared` in `tint`.
+    fn prepared_prims(
+        geometry: &mut Geometry,
+        view: &View,
+        environment: &Environment,
+        prepared: &PreparedMesh,
+        tint: Option<Rgb>,
+    ) {
         let Some((center, radius)) = prepared.sphere else {
             return;
         };
         let containment = view.sphere_test(center, radius);
         if containment == Containment::Outside {
-            self.stats.instances_culled += 1;
+            geometry.stats.instances_culled += 1;
             return;
         }
-        self.stats.instances_drawn += 1;
-        self.transformed.clear();
-        self.transformed
-            .extend(
-                prepared
-                    .positions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &world)| Transformed {
-                        world,
-                        camera: view.to_camera(world),
-                        normal: prepared.normals.get(i).copied().flatten(),
-                    }),
-            );
+        geometry.stats.instances_drawn += 1;
+        geometry.transformed.clear();
+        geometry
+            .transformed
+            .extend(prepared.positions.iter().enumerate().map(|(i, &world)| Transformed {
+                world,
+                camera: view.to_camera(world),
+                normal: prepared.normals.get(i).copied().flatten(),
+            }));
         // Shared vertices pay for the six exact plane tests once per view rather
         // than once per incident triangle. No outcodes survive a change of view.
-        self.outcodes.clear();
+        let mut outcodes = std::mem::take(&mut geometry.outcodes);
+        outcodes.clear();
         if containment == Containment::Crossing {
-            self.outcodes.extend(self.transformed.iter().map(|v| {
+            outcodes.extend(geometry.transformed.iter().map(|v| {
                 view.planes().iter().fold(0_u8, |mask, plane| {
                     (mask << 1) | u8::from(plane.distance(v.camera) < 0.0)
                 })
             }));
         }
         let mesh = &prepared.mesh;
-        // The stored normals already account for mirrored winding.
-        let setup = Setup::new(view, environment, mesh.material(), tint, containment, 1.0);
-        for (triangle, normal) in mesh.triangles().iter().zip(&prepared.faces) {
-            self.stats.triangles_submitted += 1;
-            if !self.triangle::<true>(frame, view, &setup, mesh, triangle, |_| {
-                (*normal != Vec3::ZERO).then_some(*normal)
-            }) {
-                self.stats.triangles_culled += 1;
+        let material = mesh.material();
+        let setup = Setup::new(view, &Light::new(environment), material, tint, 1.0);
+        for (triangle, &normal) in mesh.triangles().iter().zip(&prepared.faces) {
+            geometry.stats.triangles_submitted += 1;
+            // The stored normals are units and already account for mirrored winding.
+            let face = |_: &[Transformed; 3], seen: Vec3| {
+                let back = normal.dot(seen) >= 0.0;
+                if normal == Vec3::ZERO || (back && material.cull_back_faces) {
+                    return None;
+                }
+                Some((if back { -normal } else { normal }, back))
+            };
+            let crosses = |indices: [usize; 3], _: [[f64; 3]; 3]| {
+                if containment == Containment::Inside {
+                    return Some(false);
+                }
+                let [a, b, c] = map(indices, |index| outcodes[index]);
+                (a & b & c == 0).then_some(a | b | c != 0)
+            };
+            if !prepare_triangle(geometry, view, &setup, mesh, triangle, face, crosses) {
+                geometry.stats.triangles_culled += 1;
             }
         }
+        geometry.outcodes = outcodes;
     }
 }

@@ -2,10 +2,18 @@
 //! between two points: rain, trails) and point lights added to a drawn frame through its
 //! depth buffer.
 
+// The light's kernels are compiled with the features of the tier that runs them, which only
+// inlining into the dispatched one does (see `bmux_cpu_dispatch`'s documentation).
+#![allow(clippy::inline_always)]
+
 use bmux_color::Rgb;
 
-use super::frame::{FrameBuffer, pack, unpack};
-use super::raster::{Rasterizer, screen_door};
+use super::fill::{
+    BLOCK, Bounds, Disc, Look, Prim, Stroke, StrokeEnd, Target, array, brighten, map, mask,
+    rounded, select,
+};
+use super::frame::{FrameBuffer, pack};
+use super::raster::{Geometry, Rasterizer};
 use super::view::{Environment, View};
 use crate::world::Vec3;
 
@@ -154,15 +162,6 @@ impl Streak {
     }
 }
 
-/// A projected streak end: pixel position, `1 / z` and half its width in pixels.
-#[derive(Debug, Clone, Copy)]
-struct StreakEnd {
-    x: f64,
-    y: f64,
-    inverse: f64,
-    half: f64,
-}
-
 /// A cone a [`PointLight`] shines into.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
@@ -249,6 +248,7 @@ impl PointLight {
 
 /// A projected sprite's pixel range along one axis: pixels whose centres lie within `radius`
 /// of `center`, or the one containing `center` when none does; `None` when outside `0..size`.
+#[inline(always)]
 fn span(center: f64, radius: f64, size: u16) -> Option<(u16, u16)> {
     let (first, last) = (
         (center - radius - 0.5).ceil(),
@@ -270,6 +270,7 @@ fn span(center: f64, radius: f64, size: u16) -> Option<(u16, u16)> {
 }
 
 /// `t` eased from `0` at `low` to `1` at `high` (a smoothstep).
+#[inline(always)]
 fn smooth(low: f64, high: f64, t: f64) -> f64 {
     if high <= low {
         return if t >= high { 1.0 } else { 0.0 };
@@ -291,82 +292,10 @@ impl Rasterizer {
         environment: &Environment,
         sprite: &Sprite,
     ) {
-        if frame.pixels() != view.pixels() {
-            frame.resize_pixels(view.pixels());
-            frame.clear(environment.sky);
-        }
-        let [right, up, depth] = view.to_camera(sprite.center);
-        let camera = view.camera();
-        let size = if sprite.size.is_finite() {
-            sprite.size.max(0.0)
-        } else {
-            0.0
-        };
-        let in_view =
-            right.is_finite() && up.is_finite() && depth >= camera.near && depth <= camera.far;
-        if !in_view || sprite.coverage.is_nan() || sprite.coverage <= 0.0 {
-            self.stats.instances_culled += 1;
-            return;
-        }
-        let lens = view.lens();
-        let inverse = 1.0 / depth;
-        let (x, y) = (
-            (lens.fx * right).mul_add(inverse, lens.cx),
-            (-lens.fy * up).mul_add(inverse, lens.cy),
-        );
-        let pixels = frame.pixels();
-        let least = if sprite.min_pixels.is_finite() {
-            sprite.min_pixels.max(0.0) * 0.5
-        } else {
-            0.0
-        };
-        let (radius_x, radius_y) = (
-            (size * 0.5 * lens.fx * inverse).max(least),
-            (size * 0.5 * lens.fy * inverse).max(least),
-        );
-        let (Some((x0, x1)), Some((y0, y1))) = (
-            span(x, radius_x, pixels.width),
-            span(y, radius_y, pixels.height),
-        ) else {
-            self.stats.instances_culled += 1;
-            return;
-        };
-        self.stats.instances_drawn += 1;
-        let width = usize::from(pixels.width);
-        // A disc keeps the pixels whose centres lie within it (always the one under its
-        // centre, so a small one stays a dot).
-        let round = sprite.round && x1 > x0 && y1 > y0;
-        for py in y0..=y1 {
-            for px in x0..=x1 {
-                if round {
-                    let (dx, dy) = (
-                        (f64::from(px) + 0.5 - x) / radius_x.max(0.5),
-                        (f64::from(py) + 0.5 - y) / radius_y.max(0.5),
-                    );
-                    if dx.mul_add(dx, dy * dy) > 1.0 {
-                        continue;
-                    }
-                }
-                if !screen_door(px, py, sprite.coverage) {
-                    continue;
-                }
-                let index = usize::from(py) * width + usize::from(px);
-                let Some(stored) = frame.depth.get_mut(index) else {
-                    continue;
-                };
-                if inverse <= *stored {
-                    continue;
-                }
-                *stored = inverse;
-                if let Some(pixel) = frame.color.get_mut(index) {
-                    *pixel = pack(sprite.color);
-                }
-                if let Some(tag) = frame.tags.get_mut(index) {
-                    *tag = sprite.tag;
-                }
-                self.stats.pixels_written += 1;
-            }
-        }
+        Self::fit(frame, view, environment);
+        self.geometry.clear();
+        prepare_sprite(&mut self.geometry, view, sprite);
+        self.fill(frame, None);
     }
 
     /// Draw `streak` into `frame` with a depth test along it (see [`Streak`]). The part of it
@@ -382,82 +311,10 @@ impl Rasterizer {
         environment: &Environment,
         streak: &Streak,
     ) {
-        if frame.pixels() != view.pixels() {
-            frame.resize_pixels(view.pixels());
-            frame.clear(environment.sky);
-        }
-        let Some((tail, head)) = streak_ends(view, streak) else {
-            self.stats.instances_culled += 1;
-            return;
-        };
-        let pixels = frame.pixels();
-        let reach = tail.half.max(head.half);
-        let (Some((x0, x1)), Some((y0, y1))) = (
-            span(
-                f64::midpoint(tail.x.min(head.x), tail.x.max(head.x)),
-                (tail.x - head.x).abs().mul_add(0.5, reach),
-                pixels.width,
-            ),
-            span(
-                f64::midpoint(tail.y.min(head.y), tail.y.max(head.y)),
-                (tail.y - head.y).abs().mul_add(0.5, reach),
-                pixels.height,
-            ),
-        ) else {
-            self.stats.instances_culled += 1;
-            return;
-        };
-        self.stats.instances_drawn += 1;
-        let (dx, dy) = (head.x - tail.x, head.y - tail.y);
-        let length = dx.mul_add(dx, dy * dy);
-        let width = usize::from(pixels.width);
-        let colors =
-            [streak.tail, streak.color].map(|color| [color.r, color.g, color.b].map(f64::from));
-        // The pixel under the head is always drawn, so a streak never vanishes.
-        let head_pixel = (head.x.floor(), head.y.floor());
-        for py in y0..=y1 {
-            let cy = f64::from(py) + 0.5;
-            for px in x0..=x1 {
-                let cx = f64::from(px) + 0.5;
-                // Where along the stroke the pixel's centre lies nearest, `0` at the tail.
-                let t = if length > 0.0 {
-                    ((cx - tail.x).mul_add(dx, (cy - tail.y) * dy) / length).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                let (nx, ny) = (dx.mul_add(t, tail.x), dy.mul_add(t, tail.y));
-                let half = (head.half - tail.half).mul_add(t, tail.half);
-                let (ex, ey) = (cx - nx, cy - ny);
-                let inside = ex.mul_add(ex, ey * ey) <= half * half
-                    || (f64::from(px), f64::from(py)) == head_pixel;
-                if !inside || !screen_door(px, py, streak.coverage) {
-                    continue;
-                }
-                let inverse = (head.inverse - tail.inverse).mul_add(t, tail.inverse);
-                let index = usize::from(py) * width + usize::from(px);
-                let Some(stored) = frame.depth.get_mut(index) else {
-                    continue;
-                };
-                if inverse <= *stored {
-                    continue;
-                }
-                *stored = inverse;
-                if let Some(pixel) = frame.color.get_mut(index) {
-                    let channel = |k: usize| {
-                        let value = (colors[1][k] - colors[0][k]).mul_add(t, colors[0][k]);
-                        // Between two channels' values.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                        let byte = value.round().clamp(0.0, 255.0) as u8;
-                        byte
-                    };
-                    *pixel = pack(Rgb::new(channel(0), channel(1), channel(2)));
-                }
-                if let Some(tag) = frame.tags.get_mut(index) {
-                    *tag = streak.tag;
-                }
-                self.stats.pixels_written += 1;
-            }
-        }
+        Self::fit(frame, view, environment);
+        self.geometry.clear();
+        prepare_streak(&mut self.geometry, view, streak);
+        self.fill(frame, None);
     }
 
     /// Add `lights` to every covered pixel of `frame` within their reach, from the position
@@ -488,70 +345,194 @@ impl Rasterizer {
         environment: &Environment,
         lights: &[PointLight],
     ) {
-        if frame.pixels() != view.pixels() || lights.is_empty() {
+        if frame.pixels() != view.pixels() {
             return;
         }
-        let ambient = if environment.ambient.is_finite() {
-            environment.ambient.max(0.05)
-        } else {
-            1.0
-        };
-        let scratch = &mut self.lighting;
-        scratch.prepared.clear();
-        scratch
-            .prepared
-            .extend(lights.iter().filter_map(|light| prepare(view, light)));
-        if scratch.prepared.is_empty() {
-            return;
-        }
-        let pixels = frame.pixels();
-        let lens = view.lens();
-        scratch.rays_x.clear();
-        scratch
-            .rays_x
-            .extend((0..pixels.width).map(|px| (f64::from(px) + 0.5 - lens.cx) / lens.fx));
-        scratch.rays_y.clear();
-        scratch
-            .rays_y
-            .extend((0..pixels.height).map(|py| -(f64::from(py) + 0.5 - lens.cy) / lens.fy));
-        let tile = u16::try_from(LIGHT_TILE).unwrap_or(u16::MAX);
-        for top in (0..pixels.height).step_by(LIGHT_TILE) {
-            let bottom = top.saturating_add(tile - 1).min(pixels.height - 1);
-            for left in (0..pixels.width).step_by(LIGHT_TILE) {
-                let right = left.saturating_add(tile - 1).min(pixels.width - 1);
-                light_tile(scratch, frame, (left, right, top, bottom), ambient);
-            }
+        let LightScratch { lights: all, tile } = &mut self.lighting;
+        if all.prepare(view, environment, lights)
+            && let Some(mut target) = frame.target()
+        {
+            light_window(all, tile, &mut target);
         }
     }
+}
+
+/// Prepare `sprite`.
+#[inline(always)]
+pub(super) fn prepare_sprite(geometry: &mut Geometry, view: &View, sprite: &Sprite) {
+    let [right, up, depth] = view.to_camera(sprite.center);
+    let camera = view.camera();
+    let size = if sprite.size.is_finite() {
+        sprite.size.max(0.0)
+    } else {
+        0.0
+    };
+    let in_view =
+        right.is_finite() && up.is_finite() && depth >= camera.near && depth <= camera.far;
+    if !in_view || sprite.coverage.is_nan() || sprite.coverage <= 0.0 {
+        geometry.stats.instances_culled += 1;
+        return;
+    }
+    let lens = view.lens();
+    let inverse = 1.0 / depth;
+    let (x, y) = (
+        (lens.fx * right).mul_add(inverse, lens.cx),
+        (-lens.fy * up).mul_add(inverse, lens.cy),
+    );
+    let pixels = view.pixels();
+    let least = if sprite.min_pixels.is_finite() {
+        sprite.min_pixels.max(0.0) * 0.5
+    } else {
+        0.0
+    };
+    let (radius_x, radius_y) = (
+        (size * 0.5 * lens.fx * inverse).max(least),
+        (size * 0.5 * lens.fy * inverse).max(least),
+    );
+    let (Some((x0, x1)), Some((y0, y1))) = (
+        span(x, radius_x, pixels.width),
+        span(y, radius_y, pixels.height),
+    ) else {
+        geometry.stats.instances_culled += 1;
+        return;
+    };
+    geometry.stats.instances_drawn += 1;
+    let disc = Disc {
+        x,
+        y,
+        radius_x,
+        radius_y,
+        inverse,
+        // A disc keeps the pixels whose centres lie within it (always the one under its
+        // centre, so a small one stays a dot).
+        round: sprite.round && x1 > x0 && y1 > y0,
+        coverage: sprite.coverage,
+        tag: sprite.tag,
+    };
+    let bounds = Bounds { x0, x1, y0, y1 };
+    geometry.push(Prim::other(bounds, pack(sprite.color)), Look::Disc(disc));
+}
+
+/// Prepare `streak`.
+#[inline(always)]
+pub(super) fn prepare_streak(geometry: &mut Geometry, view: &View, streak: &Streak) {
+    let Some((tail, head)) = streak_ends(view, streak) else {
+        geometry.stats.instances_culled += 1;
+        return;
+    };
+    let pixels = view.pixels();
+    let reach = tail.half.max(head.half);
+    let (Some((x0, x1)), Some((y0, y1))) = (
+        span(
+            f64::midpoint(tail.x.min(head.x), tail.x.max(head.x)),
+            (tail.x - head.x).abs().mul_add(0.5, reach),
+            pixels.width,
+        ),
+        span(
+            f64::midpoint(tail.y.min(head.y), tail.y.max(head.y)),
+            (tail.y - head.y).abs().mul_add(0.5, reach),
+            pixels.height,
+        ),
+    ) else {
+        geometry.stats.instances_culled += 1;
+        return;
+    };
+    geometry.stats.instances_drawn += 1;
+    let stroke = Stroke {
+        tail,
+        head,
+        colors: [streak.tail, streak.color].map(|color| [color.r, color.g, color.b].map(f64::from)),
+        coverage: streak.coverage,
+        tag: streak.tag,
+    };
+    let bounds = Bounds { x0, x1, y0, y1 };
+    geometry.push(Prim::other(bounds, 0), Look::Stroke(stroke));
 }
 
 /// Pixels per side of the square tiles [`Rasterizer::light`] visits the buffer in.
 pub const LIGHT_TILE: usize = 16;
 
-/// [`Rasterizer::light`]'s scratch: the lights in camera space, the rays through each pixel
-/// column and row, and one tile's depths, sums and lights.
-#[derive(Debug, Clone)]
+/// [`Rasterizer::light`]'s scratch.
+#[derive(Debug, Clone, Default)]
 pub(super) struct LightScratch {
-    prepared: Vec<Prepared>,
-    rays_x: Vec<f64>,
-    rays_y: Vec<f64>,
-    binned: Vec<usize>,
-    depth: [f64; LIGHT_TILE * LIGHT_TILE],
-    sums: [[f64; LIGHT_TILE * LIGHT_TILE]; 3],
-}
-
-impl Default for LightScratch {
-    fn default() -> Self {
-        Self::new()
-    }
+    lights: Lights,
+    tile: LightTile,
 }
 
 impl LightScratch {
     pub(super) const fn new() -> Self {
         Self {
+            lights: Lights::new(),
+            tile: LightTile::new(),
+        }
+    }
+}
+
+/// A frame's lights in camera space, and the rays through each pixel column and row.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Lights {
+    prepared: Vec<Prepared>,
+    rays_x: Vec<f64>,
+    rays_y: Vec<f64>,
+    ambient: f64,
+}
+
+impl Lights {
+    const fn new() -> Self {
+        Self {
             prepared: Vec::new(),
             rays_x: Vec::new(),
             rays_y: Vec::new(),
+            ambient: 1.0,
+        }
+    }
+
+    /// Take the `lights` of a frame seen through `view`; whether any may light it.
+    pub(super) fn prepare(
+        &mut self,
+        view: &View,
+        environment: &Environment,
+        lights: &[PointLight],
+    ) -> bool {
+        self.prepared.clear();
+        self.prepared
+            .extend(lights.iter().filter_map(|light| prepare(view, light)));
+        if self.prepared.is_empty() {
+            return false;
+        }
+        self.ambient = if environment.ambient.is_finite() {
+            environment.ambient.max(0.05)
+        } else {
+            1.0
+        };
+        let (pixels, lens) = (view.pixels(), view.lens());
+        self.rays_x.clear();
+        self.rays_x
+            .extend((0..pixels.width).map(|px| (f64::from(px) + 0.5 - lens.cx) / lens.fx));
+        self.rays_y.clear();
+        self.rays_y
+            .extend((0..pixels.height).map(|py| -(f64::from(py) + 0.5 - lens.cy) / lens.fy));
+        true
+    }
+}
+
+/// One tile's lights, depths and sums.
+#[derive(Debug, Clone)]
+pub(super) struct LightTile {
+    binned: Vec<usize>,
+    depth: [f64; LIGHT_TILE * LIGHT_TILE],
+    sums: [[f64; LIGHT_TILE * LIGHT_TILE]; 3],
+}
+
+impl Default for LightTile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LightTile {
+    const fn new() -> Self {
+        Self {
             binned: Vec::new(),
             depth: [0.0; LIGHT_TILE * LIGHT_TILE],
             sums: [[0.0; LIGHT_TILE * LIGHT_TILE]; 3],
@@ -559,8 +540,20 @@ impl LightScratch {
     }
 }
 
-/// The most bands whose strengths [`Rasterizer::light`] looks up in a table.
-const STEPS: usize = 16;
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Light the pixels of `target`, whose top left lies at a multiple of [`LIGHT_TILE`].
+    pub(super) fn light_window(lights: &Lights, tile: &mut LightTile, target: &mut Target<'_>) {
+        let side = u16::try_from(LIGHT_TILE).unwrap_or(u16::MAX);
+        for top in (0..target.height).step_by(LIGHT_TILE) {
+            let bottom = top.saturating_add(side - 1).min(target.height - 1);
+            for left in (0..target.width).step_by(LIGHT_TILE) {
+                let right = left.saturating_add(side - 1).min(target.width - 1);
+                light_tile(lights, tile, target, (left, right, top, bottom));
+            }
+        }
+    }
+}
 
 /// A light in camera space, with what bounds it.
 #[derive(Debug, Clone, Copy)]
@@ -570,9 +563,6 @@ struct Prepared {
     spot: Option<(Vec3, f64, f64)>,
     scale: [f64; 3],
     bands: u32,
-    /// `n / bands` for every whole `n` up to [`STEPS`] (the strengths a banded light rounds
-    /// to, looked up rather than divided for each pixel).
-    steps: [f64; STEPS + 1],
     /// The pixels it can light (`x0, x1, y0, y1`, inclusive).
     rect: (u16, u16, u16, u16),
     /// A sphere holding every point it can light (its own, or the one around its cone).
@@ -645,20 +635,12 @@ fn prepare(view: &View, light: &PointLight) -> Option<Prepared> {
     }
     let scale = [light.color.r, light.color.g, light.color.b]
         .map(|channel| light.intensity * f64::from(channel) / 255.0);
-    let levels = f64::from(light.bands);
-    let steps = std::array::from_fn(|n| {
-        // At most `STEPS`.
-        #[allow(clippy::cast_precision_loss)]
-        let n = n as f64;
-        n / levels
-    });
     Some(Prepared {
         center,
         reach: radius * radius,
         spot,
         scale,
         bands: light.bands,
-        steps,
         rect,
         bound,
     })
@@ -676,21 +658,22 @@ fn box_distance(point: [f64; 3], low: [f64; 3], high: [f64; 3]) -> f64 {
     sum
 }
 
-/// Light the tile `(x0, x1, y0, y1)` (inclusive) of `frame` with the scratch's lights.
+/// Light the pixels `(left, right, top, bottom)` (inclusive) of `target`, a tile of them.
+#[inline(always)]
 fn light_tile(
-    scratch: &mut LightScratch,
-    frame: &mut FrameBuffer,
-    (x0, x1, y0, y1): (u16, u16, u16, u16),
-    ambient: f64,
+    lights: &Lights,
+    tile: &mut LightTile,
+    target: &mut Target<'_>,
+    (left, right, top, bottom): (u16, u16, u16, u16),
 ) {
-    let LightScratch {
-        prepared,
-        rays_x,
-        rays_y,
+    let LightTile {
         binned,
         depth,
         sums,
-    } = scratch;
+    } = tile;
+    let prepared = &lights.prepared;
+    let (x0, x1) = (target.x + left, target.x + right);
+    let (y0, y1) = (target.y + top, target.y + bottom);
     binned.clear();
     binned.extend(prepared.iter().enumerate().filter_map(|(index, light)| {
         let (lx0, lx1, ly0, ly1) = light.rect;
@@ -699,28 +682,26 @@ fn light_tile(
     if binned.is_empty() {
         return;
     }
-    let width = usize::from(frame.pixels().width);
-    let columns = usize::from(x1 - x0) + 1;
+    let columns = usize::from(right - left) + 1;
     // Each covered pixel's depth, once; the sky's is 0.
     let (mut near, mut far) = (f64::INFINITY, 0.0_f64);
-    for py in y0..=y1 {
-        let row = usize::from(py) * width;
-        let local = usize::from(py - y0) * LIGHT_TILE;
-        let inverse = &frame.depth[row + usize::from(x0)..=row + usize::from(x1)];
-        for (out, &inverse) in depth[local..local + columns].iter_mut().zip(inverse) {
-            *out = if inverse > 0.0 {
-                let z = 1.0 / inverse;
-                near = near.min(z);
-                far = far.max(z);
-                z
-            } else {
-                0.0
-            };
+    for (py, out) in (top..=bottom).zip(depth.as_chunks_mut::<LIGHT_TILE>().0) {
+        let start = usize::from(py) * target.stride + usize::from(left);
+        let inverse = &target.depth[start..start + columns];
+        for (out, &inverse) in out.iter_mut().zip(inverse) {
+            let covered = mask(inverse > 0.0);
+            let z = 1.0 / inverse;
+            let (low, high) = (select(covered, z, f64::INFINITY), select(covered, z, 0.0));
+            *out = high;
+            near = select(mask(low < near), low, near);
+            far = select(mask(high > far), high, far);
         }
+        out[columns..].fill(0.0);
     }
     if far <= 0.0 {
         return;
     }
+    let (rays_x, rays_y) = (&lights.rays_x, &lights.rays_y);
     // The box every covered pixel's position lies in: `x = ray · z` is extreme at the corners.
     let corners = |low: f64, high: f64| {
         let values = [low * near, low * far, high * near, high * far];
@@ -729,19 +710,18 @@ fn light_tile(
             values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         )
     };
-    let (left, right) = corners(rays_x[usize::from(x0)], rays_x[usize::from(x1)]);
+    let (west, east) = corners(rays_x[usize::from(x0)], rays_x[usize::from(x1)]);
     let (down, up) = corners(rays_y[usize::from(y1)], rays_y[usize::from(y0)]);
-    let low = [left, down, near];
-    let high = [right, up, far];
+    let low = [west, down, near];
+    let high = [east, up, far];
     binned.retain(|&index| {
-        let light = &prepared[index];
-        let (center, radius) = light.bound;
+        let (center, radius) = prepared[index].bound;
         box_distance(center, low, high) < radius * radius
     });
     if binned.is_empty() {
         return;
     }
-    let used = usize::from(y1 - y0) * LIGHT_TILE + columns;
+    let used = (usize::from(bottom - top) + 1) * LIGHT_TILE;
     for channel in sums.iter_mut() {
         channel[..used].fill(0.0);
     }
@@ -757,27 +737,45 @@ fn light_tile(
                 light,
                 &rays,
                 rays_y[usize::from(py)],
-                &depth[local..local + LIGHT_TILE],
+                &depth.as_chunks::<LIGHT_TILE>().0[local / LIGHT_TILE],
                 lanes,
                 sums,
                 local,
             );
         }
     }
-    for py in y0..=y1 {
-        let row = usize::from(py) * width;
-        let local = usize::from(py - y0) * LIGHT_TILE;
-        let colors = &mut frame.color[row + usize::from(x0)..=row + usize::from(x1)];
-        for (lane, (pixel, &z)) in colors
-            .iter_mut()
-            .zip(&depth[local..local + columns])
-            .enumerate()
-        {
-            let sum = [0, 1, 2].map(|channel| sums[channel][local + lane]);
-            if z <= 0.0 || sum.iter().all(|value| *value <= 0.0) {
-                continue;
-            }
-            *pixel = pack(brightened(unpack(*pixel), &sum, ambient));
+    let rows = (left, right, top, bottom);
+    show_light(sums, lights.ambient, target, rows);
+}
+
+/// Brighten the pixels `(left, right, top, bottom)` of `target` by a tile's `sums`.
+#[inline(always)]
+fn show_light(
+    sums: &[[f64; LIGHT_TILE * LIGHT_TILE]; 3],
+    ambient: f64,
+    target: &mut Target<'_>,
+    (left, right, top, bottom): (u16, u16, u16, u16),
+) {
+    let columns = usize::from(right - left) + 1;
+    for (row, py) in (top..=bottom).enumerate() {
+        let start = usize::from(py) * target.stride + usize::from(left);
+        let colors = &mut target.color[start..start + columns];
+        // What nothing covers got no light, and no light changes nothing.
+        let sums = |block: usize| {
+            map([0, 1, 2], |channel: usize| {
+                sums[channel].as_chunks::<BLOCK>().0[row * LIGHT_TILE / BLOCK + block]
+            })
+        };
+        let (blocks, rest) = colors.as_chunks_mut::<BLOCK>();
+        let last = blocks.len();
+        for (block, colors) in blocks.iter_mut().enumerate() {
+            brighten(colors, sums(block), ambient);
+        }
+        if !rest.is_empty() {
+            let mut colors = [0; BLOCK];
+            colors[..rest.len()].copy_from_slice(rest);
+            brighten(&mut colors, sums(last), ambient);
+            rest.copy_from_slice(&colors[..rest.len()]);
         }
     }
 }
@@ -791,53 +789,25 @@ fn light_tile(
 /// `light_naive` does in tests): a pixel at least `radius` away in depth is at least
 /// `radius` away, so the distance test alone decides.
 #[allow(clippy::too_many_arguments)] // One row: the light, its rays and depths, and the sums.
-#[inline]
+#[inline(always)]
 fn light_row(
     light: &Prepared,
     rays: &[f64; LIGHT_TILE],
     ray_y: f64,
-    depth: &[f64],
+    depth: &[f64; LIGHT_TILE],
     (first, last): (usize, usize),
     sums: &mut [[f64; LIGHT_TILE * LIGHT_TILE]; 3],
     offset: usize,
 ) {
-    let center = light.center;
-    let reach = light.reach;
-    let levels = f64::from(light.bands);
-    let mut ks = [0.0; LIGHT_TILE];
-    for (lane, (k, (&z, &ray_x))) in ks.iter_mut().zip(depth.iter().zip(rays)).enumerate() {
-        let delta = Vec3::new(
-            ray_x.mul_add(z, -center[0]),
-            ray_y.mul_add(z, -center[1]),
-            z - center[2],
-        );
-        let distance = delta.dot(delta);
-        let falloff = 1.0 - distance / reach;
-        let mut value = falloff * falloff;
-        if let Some((axis, inner, outer)) = light.spot {
-            let length = distance.sqrt();
-            let cosine = if length > 0.0 {
-                delta.dot(axis) / length
-            } else {
-                1.0
-            };
-            value *= smooth(outer, inner, cosine);
-        }
-        if light.bands > 0 {
-            let level = (value * levels).round();
-            // A lit pixel's strength is at most 1, so its level at most the bands; anything
-            // else here is masked below.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let index = (level as usize).min(STEPS);
-            value = if light.bands as usize <= STEPS {
-                light.steps[index]
-            } else {
-                level / levels
-            };
-        }
-        let inside = z > 0.0 && distance < reach && lane >= first && lane <= last;
-        *k = if inside && value > 0.0 { value } else { 0.0 };
-    }
+    // Which kind of light it is, once for all its pixels.
+    let ks = match (light.spot, light.bands > 0) {
+        (None, false) => strengths(light, rays, ray_y, depth, |_, _| 1.0, |value| value),
+        (None, true) => strengths(light, rays, ray_y, depth, |_, _| 1.0, banded(light.bands)),
+        (Some(spot), false) => strengths(light, rays, ray_y, depth, cone(spot), |value| value),
+        (Some(spot), true) => strengths(light, rays, ray_y, depth, cone(spot), banded(light.bands)),
+    };
+    let ks: [f64; LIGHT_TILE] =
+        array(|lane| select(mask(lane >= first) & mask(lane <= last), ks[lane], 0.0));
     for (channel, scale) in sums.iter_mut().zip(light.scale) {
         for (sum, k) in channel[offset..offset + LIGHT_TILE].iter_mut().zip(ks) {
             *sum = k.mul_add(scale, *sum);
@@ -845,7 +815,54 @@ fn light_row(
     }
 }
 
+/// A strength rounded to one of `bands` levels. (One at most 1; anything else is masked.)
+#[inline(always)]
+fn banded(bands: u32) -> impl Fn(f64) -> f64 {
+    let levels = f64::from(bands);
+    move |value| rounded(value * levels) / levels
+}
+
+/// How much of a spot's light goes along `delta` (`distance` long, squared).
+#[inline(always)]
+fn cone((axis, inner, outer): (Vec3, f64, f64)) -> impl Fn(Vec3, f64) -> f64 {
+    move |delta, distance| {
+        let length = distance.sqrt();
+        let cosine = select(mask(length > 0.0), delta.dot(axis) / length, 1.0);
+        smooth(outer, inner, cosine)
+    }
+}
+
+/// How strongly `light` lights each pixel of a row: `edge` of its falloff, through `round`.
+#[inline(always)]
+fn strengths(
+    light: &Prepared,
+    rays: &[f64; LIGHT_TILE],
+    ray_y: f64,
+    depth: &[f64; LIGHT_TILE],
+    edge: impl Fn(Vec3, f64) -> f64,
+    round: impl Fn(f64) -> f64,
+) -> [f64; LIGHT_TILE] {
+    let center = light.center;
+    array(|lane| {
+        let z = depth[lane];
+        let delta = Vec3::new(
+            rays[lane].mul_add(z, -center[0]),
+            ray_y.mul_add(z, -center[1]),
+            z - center[2],
+        );
+        let distance = delta.dot(delta);
+        let falloff = 1.0 - distance / light.reach;
+        let value = round(falloff * falloff * edge(delta, distance));
+        select(
+            mask(z > 0.0) & mask(distance < light.reach) & mask(value > 0.0),
+            value,
+            0.0,
+        )
+    })
+}
+
 /// `pixel` brightened by the light `sum` gathered over `ambient`.
+#[cfg(test)]
 fn brightened(pixel: Rgb, sum: &[f64; 3], ambient: f64) -> Rgb {
     let lit = |channel: u8, sum: f64| {
         let value = f64::from(channel) * (sum / ambient + 1.0);
@@ -863,7 +880,8 @@ fn brightened(pixel: Rgb, sum: &[f64; 3], ambient: f64) -> Rgb {
 
 /// A streak's two ends projected, cut to the near and far planes; `None` when nothing of it
 /// lies between them or it is not finite.
-fn streak_ends(view: &View, streak: &Streak) -> Option<(StreakEnd, StreakEnd)> {
+#[inline(always)]
+fn streak_ends(view: &View, streak: &Streak) -> Option<(StrokeEnd, StrokeEnd)> {
     if streak.coverage.is_nan() || streak.coverage <= 0.0 {
         return None;
     }
@@ -888,7 +906,7 @@ fn streak_ends(view: &View, streak: &Streak) -> Option<(StreakEnd, StreakEnd)> {
             (a_out, _) => {
                 let (from, to) = if a_out { (b, a) } else { (a, b) };
                 let t = (limit - from[2]) / (to[2] - from[2]);
-                let cut = std::array::from_fn(|k| (to[k] - from[k]).mul_add(t, from[k]));
+                let cut = array(|k| (to[k] - from[k]).mul_add(t, from[k]));
                 if a_out {
                     a = cut;
                 } else {
@@ -910,7 +928,7 @@ fn streak_ends(view: &View, streak: &Streak) -> Option<(StreakEnd, StreakEnd)> {
     };
     let project = |[right, up, depth]: [f64; 3]| {
         let inverse = 1.0 / depth;
-        StreakEnd {
+        StrokeEnd {
             x: (lens.fx * right).mul_add(inverse, lens.cx),
             y: (-lens.fy * up).mul_add(inverse, lens.cy),
             inverse,
@@ -984,7 +1002,7 @@ pub(super) fn light_naive(
         if inverse <= 0.0 || sum.iter().all(|value| *value <= 0.0) {
             continue;
         }
-        *pixel = pack(brightened(unpack(*pixel), sum, ambient));
+        *pixel = pack(brightened(super::frame::unpack(*pixel), sum, ambient));
     }
 }
 

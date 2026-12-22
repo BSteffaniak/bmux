@@ -201,3 +201,36 @@ fn prepared_terrain_cost() {
         prepared.geometry_bytes()
     );
 }
+
+/// Once a mesh was drawn, however little of it showed, showing the rest needs no more room.
+#[test]
+fn a_mesh_that_comes_into_view_grows_nothing() {
+    let mesh = terrain(24);
+    let view = |eye: Vec3, target: Vec3| {
+        let camera = Camera::new(eye, target).clip(0.5, 200.0);
+        View::new(&camera, CELLS, 2.0).expect("a view")
+    };
+    // At a corner of the ground, looking out; then above all of it.
+    let little = view(Vec3::new(23.0, 2.0, 23.0), Vec3::new(40.0, 2.0, 40.0));
+    let all = view(Vec3::new(0.0, 60.0, 1.0), Vec3::ZERO);
+    let environment = Environment::DEFAULT;
+    let instance = Instance::new(Affine::IDENTITY);
+    let prepared = PreparedMesh::new(Arc::clone(&mesh), Affine::IDENTITY);
+    for retained in [false, true] {
+        let mut raster = Rasterizer::new();
+        let mut frame = FrameBuffer::new();
+        let mut draw = |view: &View| {
+            raster.begin(&mut frame, view, &environment);
+            if retained {
+                raster.draw_prepared(&mut frame, view, &environment, &prepared, None);
+            } else {
+                raster.draw(&mut frame, view, &environment, &mesh, &instance);
+            }
+            (raster.stats().triangles_rasterized, raster.geometry.room())
+        };
+        let (few, room) = draw(&little);
+        let (many, after) = draw(&all);
+        assert!(few * 4 < many, "{few} then {many}");
+        assert_eq!(room, after, "retained: {retained}");
+    }
+}

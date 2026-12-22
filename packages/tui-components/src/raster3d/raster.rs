@@ -1,21 +1,25 @@
-//! Drawing meshes into a [`FrameBuffer`]: transform, cull, light, clip, project and fill.
+//! Drawing meshes into a [`FrameBuffer`]: transform, cull, light, clip and project into prims,
+//! which [`fill`] draws.
+
+// The steps of one triangle are compiled with the features of the tier that prepares it, which
+// only inlining into the dispatched kernels does (see `bmux_cpu_dispatch`'s documentation).
+#![allow(clippy::inline_always)]
 
 use bmux_color::Rgb;
+use bmux_tui::geometry::Size;
 
-use super::frame::{FrameBuffer, pack, unpack};
+use super::effects::{LightScratch, prepare_sprite, prepare_streak};
+use super::fill::{self, Look, Prim, TexturedLook, array, map, packed_color};
+use super::frame::FrameBuffer;
 use super::mesh::{Material, Mesh, Shading, Triangle};
-use super::texture::{Texture, TextureMaterial, TexturedQuad, Wrap};
+use super::scene::Draw;
+use super::texture::{Texture, TextureMaterial, TexturedQuad};
 use super::transform::{Affine, transform_normal};
 use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
 
 mod prepared;
 pub use prepared::PreparedMesh;
-
-/// Sub-pixel precision of projected vertices: 1/256 pixel.
-const SUBPIXEL_BITS: u32 = 8;
-const SUBPIXEL: f64 = 256.0;
-const HALF_PIXEL: i64 = 128;
 
 /// The most vertices a triangle clipped by six planes can have.
 const MAX_CLIPPED: usize = 9;
@@ -75,6 +79,18 @@ pub struct RasterStats {
     pub pixels_written: u64,
 }
 
+impl RasterStats {
+    const NONE: Self = Self {
+        instances_drawn: 0,
+        instances_culled: 0,
+        triangles_submitted: 0,
+        triangles_culled: 0,
+        triangles_clipped: 0,
+        triangles_rasterized: 0,
+        pixels_written: 0,
+    };
+}
+
 /// A vertex of a drawn instance: world and camera positions and its normal.
 #[derive(Debug, Clone, Copy)]
 struct Transformed {
@@ -107,33 +123,29 @@ struct Setup {
     tint: Option<[f64; 3]>,
     eye: Vec3,
     material: Material,
-    containment: Containment,
     /// The share of pixels kept (screen-door transparency), `1` for all.
     coverage: f64,
 }
 
 impl Setup {
+    #[inline(always)]
     fn new(
         view: &View,
-        environment: &Environment,
+        light: &Light,
         material: Material,
         tint: Option<Rgb>,
-        containment: Containment,
         coverage: f64,
     ) -> Self {
-        let emissive = if material.emissive.is_finite() {
-            material.emissive.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         Self {
-            light: Light::new(environment),
-            emissive,
-            tint: tint
-                .map(|tint| [tint.r, tint.g, tint.b].map(|channel| f64::from(channel) / 255.0)),
+            light: *light,
+            emissive: share(material.emissive),
+            tint: tint.map(|tint| {
+                map([tint.r, tint.g, tint.b], |channel| {
+                    f64::from(channel) / 255.0
+                })
+            }),
             eye: view.camera().eye,
             material,
-            containment,
             coverage: if coverage.is_nan() {
                 0.0
             } else {
@@ -143,9 +155,11 @@ impl Setup {
     }
 }
 
-fn face_normal([a, b, c]: [Vec3; 3], mirrored: bool) -> Option<Vec3> {
+/// The normal, of no particular length, of the triangle `a, b, c` in world space.
+#[inline(always)]
+fn face_cross([a, b, c]: [Vec3; 3], mirrored: bool) -> Vec3 {
     let cross = (b - a).cross(c - a);
-    (if mirrored { -cross } else { cross }).normalized()
+    if mirrored { -cross } else { cross }
 }
 
 /// The light of a frame, prepared once.
@@ -169,12 +183,13 @@ impl Light {
         };
         Self {
             toward,
-            color: [c.r, c.g, c.b].map(|channel| f64::from(channel) / 255.0),
+            color: map([c.r, c.g, c.b], |channel| f64::from(channel) / 255.0),
             ambient,
         }
     }
 
     /// `base` (0–255) lit along `normal`, glowing by `emissive`.
+    #[inline(always)]
     fn shade(&self, base: [f64; 3], normal: Vec3, emissive: f64) -> [f64; 3] {
         let diffuse = normal.dot(self.toward).max(0.0);
         let direct = (1.0 - self.ambient) * diffuse;
@@ -188,18 +203,62 @@ impl Light {
     }
 }
 
-/// Caller-owned scratch, reused across frames.
-///
-/// Vertex scratch grows to the largest mesh drawn. Prepared meshes crossing the
-/// frustum also use one byte per vertex for plane tests, reused up to the largest
-/// such mesh.
+/// What was drawn, projected and ready to fill, in order.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Geometry {
+    transformed: Vec<Transformed>,
+    /// Which frustum planes each vertex of a prepared mesh lies outside of.
+    outcodes: Vec<u8>,
+    pub(super) prims: Vec<Prim>,
+    pub(super) looks: Vec<Look>,
+    pub(super) stats: RasterStats,
+}
+
+impl Geometry {
+    const fn new() -> Self {
+        Self {
+            transformed: Vec::new(),
+            outcodes: Vec::new(),
+            prims: Vec::new(),
+            looks: Vec::new(),
+            stats: RasterStats::NONE,
+        }
+    }
+
+    /// Have room for a mesh of `triangles`, whichever of them turn out visible: a mesh that
+    /// shows more of itself as the view moves then grows nothing.
+    fn reserve(&mut self, triangles: usize) {
+        // Some room for the triangles that clipping splits, which are few at a time.
+        let prims = triangles + 64;
+        self.prims.reserve(prims);
+        self.looks.reserve(prims);
+    }
+
+    /// How many prims and looks fit without growing.
+    #[cfg(test)]
+    pub(super) const fn room(&self) -> [usize; 2] {
+        [self.prims.capacity(), self.looks.capacity()]
+    }
+
+    /// Forget everything prepared; the statistics stay.
+    pub(super) fn clear(&mut self) {
+        self.prims.clear();
+        self.looks.clear();
+    }
+
+    /// Add `prim` with `look`.
+    pub(super) fn push(&mut self, prim: Prim, look: Look) {
+        self.prims.push(prim.looking(&mut self.looks, look));
+    }
+}
+
+/// Caller-owned scratch, reused across frames: after the largest mesh has been drawn once,
+/// drawing allocates nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Rasterizer {
-    transformed: Vec<Transformed>,
-    outcodes: Vec<u8>,
+    pub(super) geometry: Geometry,
     /// [`Self::light`]'s scratch.
-    pub(super) lighting: super::effects::LightScratch,
-    pub(super) stats: RasterStats,
+    pub(super) lighting: LightScratch,
 }
 
 impl Rasterizer {
@@ -207,37 +266,40 @@ impl Rasterizer {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            transformed: Vec::new(),
-            outcodes: Vec::new(),
-            lighting: super::effects::LightScratch::new(),
-            stats: RasterStats {
-                instances_drawn: 0,
-                instances_culled: 0,
-                triangles_submitted: 0,
-                triangles_culled: 0,
-                triangles_clipped: 0,
-                triangles_rasterized: 0,
-                pixels_written: 0,
-            },
+            geometry: Geometry::new(),
+            lighting: LightScratch::new(),
         }
     }
 
-    /// What was drawn since the last [`Self::begin`].
+    /// The statistics since the last [`Self::begin`].
     #[must_use]
     pub const fn stats(&self) -> RasterStats {
-        self.stats
+        self.geometry.stats
     }
 
-    /// Start a frame: size `frame` for the view, clear it to the sky and reset the statistics.
+    /// Start a frame: size `frame` to `view`'s pixels, clear it to the environment's sky and
+    /// reset the statistics.
     pub fn begin(&mut self, frame: &mut FrameBuffer, view: &View, environment: &Environment) {
         frame.resize_pixels(view.pixels());
         frame.clear(environment.sky);
-        self.stats = RasterStats::default();
+        self.geometry.stats = RasterStats::NONE;
     }
 
-    /// Reset the statistics alone, for a frame with nothing to draw.
-    pub(super) fn reset_stats(&mut self) {
-        self.stats = RasterStats::default();
+    /// Make `frame` fit `view`, losing what it held if it did not.
+    pub(super) fn fit(frame: &mut FrameBuffer, view: &View, environment: &Environment) {
+        if frame.pixels() != view.pixels() {
+            frame.resize_pixels(view.pixels());
+            frame.clear(environment.sky);
+        }
+    }
+
+    /// Fill what was prepared into `frame`; `texture` is the texture of every prim with one.
+    pub(super) fn fill(&mut self, frame: &mut FrameBuffer, texture: Option<&Texture>) {
+        let Geometry { prims, looks, .. } = &self.geometry;
+        if let Some(mut target) = frame.target() {
+            let written = fill::draw(&mut target, prims, looks, 0..prims.len(), |_| texture);
+            self.geometry.stats.pixels_written += written;
+        }
     }
 
     /// Draw `mesh` through `instance` into `frame`. The instance is culled whole when its
@@ -274,184 +336,18 @@ impl Rasterizer {
         instance: &Instance,
         coverage: f64,
     ) {
-        if frame.pixels() != view.pixels() {
-            frame.resize_pixels(view.pixels());
-            frame.clear(environment.sky);
-        }
-        let Some((center, radius)) = mesh.bounding_sphere() else {
-            return;
-        };
-        let affine = &instance.transform;
-        let containment = view.sphere_test(affine.apply(center), radius * affine.stretch());
-        if containment == Containment::Outside {
-            self.stats.instances_culled += 1;
-            return;
-        }
-        self.stats.instances_drawn += 1;
-        let material = mesh.material();
-        let gouraud = material.shading == Shading::Gouraud;
-        let normals = gouraud.then(|| affine.normal_matrix());
-        self.transformed.clear();
-        self.transformed
-            .extend(mesh.vertices().iter().map(|vertex| {
-                let world = affine.apply(vertex.position);
-                Transformed {
-                    world,
-                    camera: view.to_camera(world),
-                    normal: normals
-                        .as_ref()
-                        .zip(vertex.normal)
-                        .and_then(|(matrix, normal)| transform_normal(matrix, normal)),
-                }
-            }));
-        let mirrored = affine.determinant() < 0.0;
-        let setup = Setup::new(
+        Self::fit(frame, view, environment);
+        self.geometry.clear();
+        self.geometry.reserve(mesh.triangles().len());
+        mesh_prims(
+            &mut self.geometry,
             view,
             environment,
-            material,
-            instance.tint,
-            containment,
+            mesh,
+            instance,
             coverage,
         );
-        if setup.coverage <= 0.0 {
-            return;
-        }
-        for triangle in mesh.triangles() {
-            self.stats.triangles_submitted += 1;
-            if !self.triangle::<false>(frame, view, &setup, mesh, triangle, |points| {
-                face_normal(points, mirrored)
-            }) {
-                self.stats.triangles_culled += 1;
-            }
-        }
-    }
-
-    /// Project a clipped convex polygon and fill it as a fan.
-    fn fill_polygon(
-        &mut self,
-        frame: &mut FrameBuffer,
-        view: &View,
-        polygon: &[ClipVertex],
-        flat: Option<Rgb>,
-        coverage: f64,
-    ) {
-        let screen = project_polygon(view, polygon);
-        for index in 1..polygon.len().saturating_sub(1) {
-            self.stats.triangles_rasterized += 1;
-            self.stats.pixels_written += fill(
-                frame,
-                [screen[0], screen[index], screen[index + 1]],
-                flat,
-                coverage,
-            );
-        }
-    }
-
-    /// Cull, light, clip and fill one triangle of the instance being drawn; false when it was
-    /// culled.
-    fn triangle<const PREPARED: bool>(
-        &mut self,
-        frame: &mut FrameBuffer,
-        view: &View,
-        setup: &Setup,
-        mesh: &Mesh,
-        triangle: &Triangle,
-        normal_for: impl FnOnce([Vec3; 3]) -> Option<Vec3>,
-    ) -> bool {
-        let indices = triangle
-            .indices
-            .map(|index| usize::try_from(index).unwrap_or(usize::MAX));
-        let (Some(&first), Some(&second), Some(&third)) = (
-            self.transformed.get(indices[0]),
-            self.transformed.get(indices[1]),
-            self.transformed.get(indices[2]),
-        ) else {
-            return false;
-        };
-        let corners = [first, second, third];
-        if !corners.iter().all(|corner| {
-            corner.world.is_finite() && corner.camera.iter().all(|value| value.is_finite())
-        }) {
-            return false;
-        }
-        let Some(mut normal) = normal_for(corners.map(|corner| corner.world)) else {
-            return false;
-        };
-        let back = normal.dot(first.world - setup.eye) >= 0.0;
-        if back {
-            if setup.material.cull_back_faces {
-                return false;
-            }
-            normal = -normal;
-        }
-        let crossing = if setup.containment == Containment::Inside {
-            false
-        } else if PREPARED {
-            let [a, b, c] = indices.map(|i| self.outcodes[i]);
-            if a & b & c != 0 {
-                return false;
-            }
-            a | b | c != 0
-        } else {
-            let mut crossing = false;
-            for plane in view.planes() {
-                let outside = corners
-                    .iter()
-                    .filter(|corner| plane.distance(corner.camera) < 0.0)
-                    .count();
-                if outside == 3 {
-                    return false;
-                }
-                crossing |= outside > 0;
-            }
-            crossing
-        };
-        let colors: [[f64; 3]; 3] = std::array::from_fn(|corner| {
-            let base = triangle
-                .color
-                .or_else(|| {
-                    mesh.vertices()
-                        .get(indices[corner])
-                        .map(|vertex| vertex.color)
-                })
-                .unwrap_or(Rgb::BLACK);
-            let mut base = [base.r, base.g, base.b].map(f64::from);
-            if let Some(tint) = setup.tint {
-                for (channel, tint) in base.iter_mut().zip(tint) {
-                    *channel *= tint;
-                }
-            }
-            match setup.material.shading {
-                Shading::Unlit => base,
-                Shading::Flat => setup.light.shade(base, normal, setup.emissive),
-                Shading::Gouraud => {
-                    let vertex_normal = corners[corner]
-                        .normal
-                        .map_or(normal, |vertex| if back { -vertex } else { vertex });
-                    setup.light.shade(base, vertex_normal, setup.emissive)
-                }
-            }
-        });
-        let mut polygon = [ClipVertex::default(); MAX_CLIPPED];
-        for (out, (corner, color)) in polygon.iter_mut().zip(corners.iter().zip(colors)) {
-            *out = ClipVertex {
-                position: corner.camera,
-                color,
-            };
-        }
-        let mut count = 3;
-        if crossing {
-            self.stats.triangles_clipped += 1;
-            count = clip_polygon(&mut polygon, count, view.planes());
-            if count < 3 {
-                return false;
-            }
-        }
-        // Identical corner colours (flat shading of one colour) skip per-pixel interpolation.
-        let bits = colors.map(|color| color.map(f64::to_bits));
-        let flat = (bits[0] == bits[1] && bits[1] == bits[2]).then(|| to_rgb(colors[0]));
-        self.fill_polygon(frame, view, &polygon[..count], flat, setup.coverage);
-        true
+        self.fill(frame, None);
     }
 
     /// Draw `texture` on `quad` into `frame` with a depth test, writing `tag` into every pixel
@@ -480,140 +376,33 @@ impl Rasterizer {
         material: &TextureMaterial,
         tag: u32,
     ) {
-        if frame.pixels() != view.pixels() {
-            frame.resize_pixels(view.pixels());
-            frame.clear(environment.sky);
-        }
-        let corners = quad.corners;
-        if !corners.iter().all(|corner| corner.is_finite()) || texture.size().width == 0 {
-            return;
-        }
-        let center = corners
-            .iter()
-            .fold(Vec3::ZERO, |sum, corner| sum.add_scaled(*corner, 0.25));
-        let radius = corners
-            .iter()
-            .map(|corner| (*corner - center).length())
-            .fold(0.0, f64::max);
-        let containment = view.sphere_test(center, radius);
-        if containment == Containment::Outside {
-            self.stats.instances_culled += 1;
-            return;
-        }
-        self.stats.instances_drawn += 1;
-        let setup = QuadSetup {
-            light: Light::new(environment),
-            emissive: if material.emissive.is_finite() {
-                material.emissive.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            bias: if material.depth_bias.is_finite() {
-                material.depth_bias.max(0.0)
-            } else {
-                0.0
-            },
-            eye: view.camera().eye,
-            camera: corners.map(|corner| view.to_camera(corner)),
-            containment,
-        };
-        for indices in [[0, 1, 2], [0, 2, 3]] {
-            self.stats.triangles_submitted += 1;
-            if !self.textured_triangle(frame, view, quad, texture, material, &setup, indices, tag) {
-                self.stats.triangles_culled += 1;
-            }
-        }
-    }
-
-    /// Cull, light, clip and fill one triangle of a textured quad; false when it was culled.
-    #[allow(clippy::too_many_arguments)] // One triangle of one draw_textured call.
-    fn textured_triangle(
-        &mut self,
-        frame: &mut FrameBuffer,
-        view: &View,
-        quad: &TexturedQuad,
-        texture: &Texture,
-        material: &TextureMaterial,
-        setup: &QuadSetup,
-        indices: [usize; 3],
-        tag: u32,
-    ) -> bool {
-        let [first, second, third] = indices.map(|index| quad.corners[index]);
-        // Front faces turn clockwise as seen (top-left, top-right, bottom-right).
-        let Some(mut normal) = (third - first).cross(second - first).normalized() else {
-            return false;
-        };
-        if normal.dot(first - setup.eye) >= 0.0 {
-            if !material.two_sided {
-                return false;
-            }
-            normal = -normal;
-        }
-        let factor = match material.shading {
-            Shading::Unlit => [1.0; 3],
-            Shading::Flat | Shading::Gouraud => setup.light.shade([1.0; 3], normal, setup.emissive),
-        };
-        let camera = &setup.camera;
-        let mut polygon = [ClipVertex::default(); MAX_CLIPPED];
-        for (out, index) in polygon.iter_mut().zip(indices) {
-            let uv = quad.uv[index];
-            *out = ClipVertex {
-                position: camera[index],
-                color: [uv[0], uv[1], 0.0],
-            };
-        }
-        let mut crossing = false;
-        if setup.containment != Containment::Inside {
-            for plane in view.planes() {
-                let outside = indices
-                    .iter()
-                    .filter(|&&index| plane.distance(camera[index]) < 0.0)
-                    .count();
-                if outside == 3 {
-                    return false;
-                }
-                crossing |= outside > 0;
-            }
-        }
-        let mut count = 3;
-        if crossing {
-            self.stats.triangles_clipped += 1;
-            count = clip_polygon(&mut polygon, count, view.planes());
-            if count < 3 {
-                return false;
-            }
-        }
-        let screen = project_polygon(view, &polygon[..count]);
-        for index in 1..count - 1 {
-            let vertices = [screen[0], screen[index], screen[index + 1]];
-            let fill = TexturedFill {
-                texture,
-                wrap: material.wrap,
-                factor,
-                scale: 1.0 + setup.bias,
-                // Two coplanar triangles snapped differently disagree about `1 / z` by up to its
-                // change over a fraction of a pixel; a biased quad clears that too.
-                offset: if setup.bias > 0.0 {
-                    depth_slope(&vertices) / 64.0
-                } else {
-                    0.0
-                },
+        Self::fit(frame, view, environment);
+        self.geometry.clear();
+        quad_prims(
+            &mut self.geometry,
+            view,
+            environment,
+            &QuadPrims {
+                quad,
+                size: texture.size(),
+                material,
+                texture: 0,
                 tag,
-            };
-            self.stats.triangles_rasterized += 1;
-            self.stats.pixels_written += fill_textured(frame, vertices, &fill);
-        }
-        true
+            },
+        );
+        self.fill(frame, Some(texture));
     }
 
     /// Finish a frame: mix every covered pixel toward the sky by the environment's fog at its
     /// depth (once per pixel, whatever was drawn over it).
     pub fn finish(&mut self, frame: &mut FrameBuffer, environment: &Environment) {
-        apply_fog(frame, environment);
+        let FrameBuffer { color, depth, .. } = frame;
+        fill::fog(color, depth, environment.fog, environment.sky);
     }
 }
 
 /// Project a clipped polygon: pixel positions, `1 / z`, and attributes over `z`.
+#[inline(always)]
 fn project_polygon(view: &View, polygon: &[ClipVertex]) -> [ScreenVertex; MAX_CLIPPED] {
     let lens = view.lens();
     let mut screen = [ScreenVertex::default(); MAX_CLIPPED];
@@ -625,7 +414,7 @@ fn project_polygon(view: &View, polygon: &[ClipVertex]) -> [ScreenVertex; MAX_CL
             x: (lens.fx * right).mul_add(inverse, lens.cx),
             y: (-lens.fy * up).mul_add(inverse, lens.cy),
             inverse_depth: inverse,
-            color: vertex.color.map(|channel| channel * inverse),
+            color: map(vertex.color, |channel| channel * inverse),
         };
     }
     screen
@@ -633,6 +422,7 @@ fn project_polygon(view: &View, polygon: &[ClipVertex]) -> [ScreenVertex; MAX_CL
 
 /// How fast `1 / z` changes across a projected triangle: the sum of its gradient's absolute
 /// components, per pixel (`0` for a degenerate triangle).
+#[inline(always)]
 fn depth_slope(vertices: &[ScreenVertex; 3]) -> f64 {
     let [a, b, c] = vertices;
     let (dx1, dy1, di1) = (b.x - a.x, b.y - a.y, b.inverse_depth - a.inverse_depth);
@@ -647,131 +437,402 @@ fn depth_slope(vertices: &[ScreenVertex; 3]) -> f64 {
     if slope.is_finite() { slope } else { 0.0 }
 }
 
-/// What both triangles of a textured quad share.
-struct QuadSetup {
-    light: Light,
-    emissive: f64,
-    /// The material's depth bias, sanitized.
-    bias: f64,
-    eye: Vec3,
-    /// The corners in camera space.
-    camera: [[f64; 3]; 4],
-    containment: Containment,
+/// Whether the front of a triangle with the (unscaled) normal `cross` faces away from an eye
+/// that sees its first corner along `seen`: `None` when the products cannot tell for certain.
+///
+/// It is the sign of the unit normal's dot product with `seen`, without the square root and the
+/// division that make it a unit. Scaling moves each of the three products by a few roundings,
+/// so a sum far larger than those has the same sign either way.
+#[inline(always)]
+fn faces_away(cross: Vec3, seen: Vec3) -> Option<bool> {
+    let sum = cross.dot(seen);
+    let size = (cross.x * seen.x).abs() + (cross.y * seen.y).abs() + (cross.z * seen.z).abs();
+    // Too small and the products may have lost bits; too large, or NaN, and it is not finite.
+    (size > 1e-280 && size.is_finite() && sum.abs() > size * 1e-12).then_some(sum >= 0.0)
 }
 
-/// What every pixel of a textured triangle shares.
-struct TexturedFill<'t> {
-    texture: &'t Texture,
-    wrap: Wrap,
-    /// The light per channel, multiplied into each texel.
-    factor: [f64; 3],
-    /// The factor `1 / z` is multiplied by for the depth test, and what is added after.
-    scale: f64,
-    offset: f64,
-    tag: u32,
+/// The unit normal a triangle is lit with, turned toward the eye, and whether it shows its
+/// back; `None` when it is culled: of no size, not finite, or a back that is not drawn.
+#[inline(always)]
+pub(super) fn facing(cross: Vec3, seen: Vec3, cull_back_faces: bool) -> Option<(Vec3, bool)> {
+    let away = faces_away(cross, seen);
+    if cull_back_faces && away == Some(true) {
+        return None;
+    }
+    let normal = cross.normalized()?;
+    let back = away.unwrap_or_else(|| normal.dot(seen) >= 0.0);
+    if back && cull_back_faces {
+        return None;
+    }
+    Some((if back { -normal } else { normal }, back))
 }
 
-/// Fill a projected triangle whose attributes are texture coordinates `(u, v)` with its
-/// texels, with a depth test; transparent texels write nothing. Returns the pixels written.
-fn fill_textured(
-    frame: &mut FrameBuffer,
-    vertices: [ScreenVertex; 3],
-    fill: &TexturedFill<'_>,
-) -> u64 {
-    let Some(triangle) = FixedTriangle::snap(vertices.map(|vertex| [vertex.x, vertex.y])) else {
-        return 0;
+/// Whether the triangle `corners` (in camera space) crosses a frustum plane; `None` when it
+/// lies wholly outside one.
+#[inline(always)]
+fn crossing(view: &View, containment: Containment, corners: [[f64; 3]; 3]) -> Option<bool> {
+    if containment == Containment::Inside {
+        return Some(false);
+    }
+    let mut crossing = false;
+    for plane in view.planes() {
+        let outside = map(corners, |corner| u8::from(plane.distance(corner) < 0.0));
+        let outside = outside[0] + outside[1] + outside[2];
+        if outside == 3 {
+            return None;
+        }
+        crossing |= outside > 0;
+    }
+    Some(crossing)
+}
+
+/// `value` in `[0, 1]`, or `0` if it is not finite.
+const fn share(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Prepare `mesh` through `instance`, keeping `coverage` of its pixels.
+    pub(super) fn mesh_prims(
+        geometry: &mut Geometry,
+        view: &View,
+        environment: &Environment,
+        mesh: &Mesh,
+        instance: &Instance,
+        coverage: f64,
+    ) {
+        prepare_mesh(geometry, view, &Light::new(environment), mesh, instance, coverage);
+    }
+}
+
+#[inline(always)]
+fn prepare_mesh(
+    geometry: &mut Geometry,
+    view: &View,
+    light: &Light,
+    mesh: &Mesh,
+    instance: &Instance,
+    coverage: f64,
+) {
+    let Some((center, radius)) = mesh.bounding_sphere() else {
+        return;
     };
-    let size = frame.pixels();
-    let width = usize::from(size.width);
-    let mut written = 0;
-    let depth = vertices.map(|vertex| vertex.inverse_depth);
-    let uv = vertices.map(|vertex| [vertex.color[0], vertex.color[1]]);
-    let FrameBuffer {
-        color: frame_color,
-        depth: frame_depth,
-        tags: frame_tags,
-        ..
-    } = frame;
-    cover(triangle, size.width, size.height, |x, y, weights, area| {
-        #[allow(clippy::cast_precision_loss)] // Weights and areas are far below 2^52.
-        let (w0, w1, w2, scale) = (
-            weights[0] as f64,
-            weights[1] as f64,
-            weights[2] as f64,
-            1.0 / area as f64,
-        );
-        let inverse = w0.mul_add(depth[0], w1.mul_add(depth[1], w2 * depth[2])) * scale;
-        let biased = inverse.mul_add(fill.scale, fill.offset);
-        let index = usize::from(y) * width + usize::from(x);
-        let Some(stored) = frame_depth.get_mut(index) else {
-            return;
-        };
-        if biased <= *stored {
-            return;
-        }
-        let z = 1.0 / inverse;
-        let [u, v] = [0, 1].map(|axis| {
-            w0.mul_add(uv[0][axis], w1.mul_add(uv[1][axis], w2 * uv[2][axis])) * scale * z
-        });
-        let Some(texel) = fill.texture.sample(u, v, fill.wrap) else {
-            return;
-        };
-        *stored = biased;
-        let color = to_rgb([
-            f64::from(texel.r) * fill.factor[0],
-            f64::from(texel.g) * fill.factor[1],
-            f64::from(texel.b) * fill.factor[2],
-        ]);
-        if let Some(pixel) = frame_color.get_mut(index) {
-            *pixel = pack(color);
-        }
-        if let Some(pixel_tag) = frame_tags.get_mut(index) {
-            *pixel_tag = fill.tag;
-        }
-        written += 1;
-    });
-    written
-}
-
-/// Mix every covered pixel toward the sky by the fog at its depth.
-fn apply_fog(frame: &mut FrameBuffer, environment: &Environment) {
-    let fog = environment.fog;
-    if fog == super::view::Fog::None {
+    let affine = &instance.transform;
+    let containment = view.sphere_test(affine.apply(center), radius * affine.stretch());
+    if containment == Containment::Outside {
+        geometry.stats.instances_culled += 1;
         return;
     }
-    let sky = [environment.sky.r, environment.sky.g, environment.sky.b].map(f64::from);
-    for (color, &inverse) in frame.color.iter_mut().zip(&frame.depth) {
-        if inverse <= 0.0 {
-            continue;
+    geometry.stats.instances_drawn += 1;
+    let material = mesh.material();
+    let setup = Setup::new(view, light, material, instance.tint, coverage);
+    if setup.coverage <= 0.0 {
+        return;
+    }
+    let normals = (material.shading == Shading::Gouraud).then(|| affine.normal_matrix());
+    geometry.transformed.clear();
+    geometry
+        .transformed
+        .extend(mesh.vertices().iter().map(|vertex| {
+            let world = affine.apply(vertex.position);
+            Transformed {
+                world,
+                camera: view.to_camera(world),
+                normal: normals
+                    .as_ref()
+                    .zip(vertex.normal)
+                    .and_then(|(matrix, normal)| transform_normal(matrix, normal)),
+            }
+        }));
+    let mirrored = affine.determinant() < 0.0;
+    for triangle in mesh.triangles() {
+        geometry.stats.triangles_submitted += 1;
+        // The world-space face normal; a mirroring transform reverses the winding.
+        let face = |corners: &[Transformed; 3], seen: Vec3| {
+            facing(
+                face_cross(map(*corners, |corner| corner.world), mirrored),
+                seen,
+                material.cull_back_faces,
+            )
+        };
+        let crosses = |_: [usize; 3], camera| crossing(view, containment, camera);
+        if !prepare_triangle(geometry, view, &setup, mesh, triangle, face, crosses) {
+            geometry.stats.triangles_culled += 1;
         }
-        let amount = fog.amount(1.0 / inverse);
-        if amount <= 0.0 {
-            continue;
-        }
-        let base = unpack(*color);
-        let base = [base.r, base.g, base.b].map(f64::from);
-        let mut mixed = [0.0; 3];
-        for ((out, base), sky) in mixed.iter_mut().zip(base).zip(sky) {
-            *out = (sky - base).mul_add(amount, base);
-        }
-        *color = pack(to_rgb(mixed));
     }
 }
 
-/// A colour of channels 0–255 (clamped, rounded) as [`Rgb`].
-fn to_rgb(color: [f64; 3]) -> Rgb {
-    let channel = |value: f64| {
-        let value = if value.is_nan() {
-            0.0
-        } else {
-            value.clamp(0.0, 255.0)
-        };
-        // In range after the clamp.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let byte = value.round() as u8;
-        byte
+/// Cull, light, clip and project one triangle of the instance being drawn; false when it was
+/// culled. `face` is what [`facing`] says of it from where the eye sees its first corner, and
+/// `crosses` what [`crossing`] says.
+#[inline(always)]
+fn prepare_triangle(
+    geometry: &mut Geometry,
+    view: &View,
+    setup: &Setup,
+    mesh: &Mesh,
+    triangle: &Triangle,
+    face: impl FnOnce(&[Transformed; 3], Vec3) -> Option<(Vec3, bool)>,
+    crosses: impl FnOnce([usize; 3], [[f64; 3]; 3]) -> Option<bool>,
+) -> bool {
+    let indices = map(triangle.indices, |index| {
+        usize::try_from(index).unwrap_or(usize::MAX)
+    });
+    let transformed = &geometry.transformed;
+    let (Some(&first), Some(&second), Some(&third)) = (
+        transformed.get(indices[0]),
+        transformed.get(indices[1]),
+        transformed.get(indices[2]),
+    ) else {
+        return false;
     };
-    Rgb::new(channel(color[0]), channel(color[1]), channel(color[2]))
+    let corners = [first, second, third];
+    if !corners.iter().all(|corner| {
+        corner.world.is_finite() && corner.camera.iter().all(|value| value.is_finite())
+    }) {
+        return false;
+    }
+    let Some((normal, back)) = face(&corners, first.world - setup.eye) else {
+        return false;
+    };
+    let camera = map(corners, |corner| corner.camera);
+    let Some(crossing) = crosses(indices, camera) else {
+        return false;
+    };
+    let shade = |base: Rgb, corner: Option<usize>| {
+        let mut base = map([base.r, base.g, base.b], f64::from);
+        if let Some(tint) = setup.tint {
+            for (channel, tint) in base.iter_mut().zip(tint) {
+                *channel *= tint;
+            }
+        }
+        if setup.material.shading == Shading::Unlit {
+            return base;
+        }
+        let normal = corner
+            .and_then(|corner| corners[corner].normal)
+            .map_or(normal, |vertex| if back { -vertex } else { vertex });
+        setup.light.shade(base, normal, setup.emissive)
+    };
+    let gouraud = setup.material.shading == Shading::Gouraud;
+    let colors = match triangle.color {
+        // One colour under one light.
+        Some(face) if !gouraud => [shade(face, None); 3],
+        face => array(|corner| {
+            let vertex = mesh.vertices().get(indices[corner]);
+            let base = face
+                .or_else(|| vertex.map(|vertex| vertex.color))
+                .unwrap_or(Rgb::BLACK);
+            shade(base, gouraud.then_some(corner))
+        }),
+    };
+    // Identical corner colours (flat shading of one colour) skip per-pixel interpolation.
+    let bits = map(colors, |color: [f64; 3]| map(color, f64::to_bits));
+    let flat = (bits[0] == bits[1] && bits[1] == bits[2]).then(|| packed_color(colors[0]));
+    let mut polygon = [ClipVertex::default(); MAX_CLIPPED];
+    for (out, (position, color)) in polygon.iter_mut().zip(camera.into_iter().zip(colors)) {
+        *out = ClipVertex { position, color };
+    }
+    let mut count = 3;
+    if crossing {
+        geometry.stats.triangles_clipped += 1;
+        count = clip_polygon(&mut polygon, count, view.planes());
+        if count < 3 {
+            return false;
+        }
+    }
+    let screen = project_polygon(view, &polygon[..count]);
+    let size = [view.pixels().width, view.pixels().height];
+    let coverage = setup.coverage;
+    for index in 1..count - 1 {
+        geometry.stats.triangles_rasterized += 1;
+        let vertices = [screen[0], screen[index], screen[index + 1]];
+        let points = map(vertices, |vertex| [vertex.x, vertex.y]);
+        let Some(prim) = Prim::triangle(points, map(vertices, |v| v.inverse_depth), size) else {
+            continue;
+        };
+        match flat {
+            Some(color) if coverage >= 1.0 => geometry.prims.push(prim.colored(color)),
+            Some(color) => geometry.push(prim.colored(color), Look::Dithered { coverage }),
+            None => geometry.push(
+                prim,
+                Look::Blended {
+                    colors: map(vertices, |vertex| vertex.color),
+                    coverage,
+                },
+            ),
+        }
+    }
+    true
+}
+
+/// A textured quad to prepare.
+#[derive(Clone, Copy)]
+pub(super) struct QuadPrims<'q> {
+    pub quad: &'q TexturedQuad,
+    pub material: &'q TextureMaterial,
+    /// The texture's size, and its number for [`fill::draw`].
+    pub size: Size,
+    pub texture: u32,
+    pub tag: u32,
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Prepare the quad `draw`.
+    pub(super) fn quad_prims(
+        geometry: &mut Geometry,
+        view: &View,
+        environment: &Environment,
+        draw: &QuadPrims<'_>,
+    ) {
+        prepare_quad(geometry, view, &Light::new(environment), draw);
+    }
+}
+
+#[inline(always)]
+fn prepare_quad(geometry: &mut Geometry, view: &View, light: &Light, draw: &QuadPrims<'_>) {
+    let corners = draw.quad.corners;
+    if !corners.iter().all(|corner| corner.is_finite()) || draw.size.width == 0 {
+        return;
+    }
+    let center = corners
+        .iter()
+        .fold(Vec3::ZERO, |sum, corner| sum.add_scaled(*corner, 0.25));
+    let radius = corners
+        .iter()
+        .map(|corner| (*corner - center).length())
+        .fold(0.0, f64::max);
+    let containment = view.sphere_test(center, radius);
+    if containment == Containment::Outside {
+        geometry.stats.instances_culled += 1;
+        return;
+    }
+    geometry.stats.instances_drawn += 1;
+    let camera = map(corners, |corner| view.to_camera(corner));
+    for indices in [[0, 1, 2], [0, 2, 3]] {
+        geometry.stats.triangles_submitted += 1;
+        if !prepare_half(geometry, view, light, draw, containment, &camera, indices) {
+            geometry.stats.triangles_culled += 1;
+        }
+    }
+}
+
+/// Cull, light, clip and project the triangle `indices` of a quad with corners at `camera`
+/// in camera space; false when it was culled.
+#[inline(always)]
+fn prepare_half(
+    geometry: &mut Geometry,
+    view: &View,
+    light: &Light,
+    draw: &QuadPrims<'_>,
+    containment: Containment,
+    camera: &[[f64; 3]; 4],
+    indices: [usize; 3],
+) -> bool {
+    let material = draw.material;
+    let [first, second, third] = map(indices, |index| draw.quad.corners[index]);
+    // Front faces turn clockwise as seen (top-left, top-right, bottom-right).
+    let cross = (third - first).cross(second - first);
+    let seen = first - view.camera().eye;
+    let Some((normal, _)) = facing(cross, seen, !material.two_sided) else {
+        return false;
+    };
+    let factor = match material.shading {
+        Shading::Unlit => [1.0; 3],
+        Shading::Flat | Shading::Gouraud => light.shade([1.0; 3], normal, share(material.emissive)),
+    };
+    let Some(crossing) = crossing(view, containment, map(indices, |index| camera[index])) else {
+        return false;
+    };
+    let mut polygon = [ClipVertex::default(); MAX_CLIPPED];
+    for (out, index) in polygon.iter_mut().zip(indices) {
+        let uv = draw.quad.uv[index];
+        *out = ClipVertex {
+            position: camera[index],
+            color: [uv[0], uv[1], 0.0],
+        };
+    }
+    let mut count = 3;
+    if crossing {
+        geometry.stats.triangles_clipped += 1;
+        count = clip_polygon(&mut polygon, count, view.planes());
+        if count < 3 {
+            return false;
+        }
+    }
+    let bias = if material.depth_bias.is_finite() {
+        material.depth_bias.max(0.0)
+    } else {
+        0.0
+    };
+    let screen = project_polygon(view, &polygon[..count]);
+    let size = [view.pixels().width, view.pixels().height];
+    for index in 1..count - 1 {
+        geometry.stats.triangles_rasterized += 1;
+        let vertices = [screen[0], screen[index], screen[index + 1]];
+        let points = map(vertices, |vertex| [vertex.x, vertex.y]);
+        let Some(prim) = Prim::triangle(points, map(vertices, |v| v.inverse_depth), size) else {
+            continue;
+        };
+        let look = TexturedLook {
+            texture: draw.texture,
+            uv: map(vertices, |vertex| [vertex.color[0], vertex.color[1]]),
+            wrap: material.wrap,
+            factor,
+            scale: 1.0 + bias,
+            // Two coplanar triangles snapped differently disagree about `1 / z` by up to its
+            // change over a fraction of a pixel; a biased quad clears that too.
+            offset: if bias > 0.0 {
+                depth_slope(&vertices) / 64.0
+            } else {
+                0.0
+            },
+            tag: draw.tag,
+        };
+        geometry.push(prim, Look::Textured(look));
+    }
+    true
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Prepare recorded `draws`, the first of them the frame's `first`th: a prim's texture is
+    /// that of the draw of its number.
+    pub(super) fn scene_prims(
+        geometry: &mut Geometry,
+        view: &View,
+        environment: &Environment,
+        draws: &[Draw],
+        first: usize,
+    ) {
+        let light = Light::new(environment);
+        for (index, draw) in (first..).zip(draws) {
+            match draw {
+                Draw::Mesh(draw) => {
+                    let (mesh, instance) = (&draw.mesh, &draw.instance);
+                    prepare_mesh(geometry, view, &light, mesh, instance, draw.coverage);
+                }
+                Draw::Quad(draw) => {
+                    let quad = QuadPrims {
+                        quad: &draw.quad,
+                        material: &draw.material,
+                        size: draw.texture.size(),
+                        texture: u32::try_from(index).unwrap_or(u32::MAX),
+                        tag: draw.tag,
+                    };
+                    prepare_quad(geometry, view, &light, &quad);
+                }
+                Draw::Sprite(sprite) => prepare_sprite(geometry, view, sprite),
+                Draw::Streak(streak) => prepare_streak(geometry, view, streak),
+            }
+        }
+    }
 }
 
 /// The order key of a camera-space point: its coordinates' total order, lexicographically.
@@ -785,6 +846,7 @@ fn before(a: &[f64; 3], b: &[f64; 3]) -> bool {
 
 /// The point where `plane` cuts the segment `a b`, computed from its endpoints in a canonical
 /// order so two triangles sharing the edge compute the same point.
+#[inline(always)]
 fn intersect(plane: &Plane, a: &ClipVertex, b: &ClipVertex) -> ClipVertex {
     let (from, to) = if before(&a.position, &b.position) {
         (a, b)
@@ -801,13 +863,14 @@ fn intersect(plane: &Plane, a: &ClipVertex, b: &ClipVertex) -> ClipVertex {
     };
     let lerp = |x: f64, y: f64| (y - x).mul_add(t, x);
     ClipVertex {
-        position: std::array::from_fn(|i| lerp(from.position[i], to.position[i])),
-        color: std::array::from_fn(|i| lerp(from.color[i], to.color[i])),
+        position: array(|i| lerp(from.position[i], to.position[i])),
+        color: array(|i| lerp(from.color[i], to.color[i])),
     }
 }
 
 /// Clip the convex polygon `polygon[..count]` by every plane (Sutherland–Hodgman), in place;
 /// returns the new count.
+#[inline(always)]
 fn clip_polygon(
     polygon: &mut [ClipVertex; MAX_CLIPPED],
     count: usize,
@@ -845,221 +908,4 @@ fn clip_polygon(
         count = written;
     }
     count
-}
-
-/// A projected triangle in fixed point: pixel positions in 1/256 pixel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FixedTriangle {
-    pub(super) x: [i64; 3],
-    pub(super) y: [i64; 3],
-}
-
-impl FixedTriangle {
-    /// Snap pixel positions to the fixed-point grid; `None` for a non-finite or far-out point.
-    pub(super) fn snap(points: [[f64; 2]; 3]) -> Option<Self> {
-        // Far beyond any guard band, small enough that edge values never overflow.
-        let limit = f64::from(1_u32 << 26);
-        let snap = |value: f64| {
-            let scaled = (value * SUBPIXEL).round();
-            // Bounded by the check just made.
-            #[allow(clippy::cast_possible_truncation)]
-            (scaled.is_finite() && scaled.abs() < limit).then_some(scaled as i64)
-        };
-        let mut x = [0; 3];
-        let mut y = [0; 3];
-        for (index, point) in points.iter().enumerate() {
-            x[index] = snap(point[0])?;
-            y[index] = snap(point[1])?;
-        }
-        Some(Self { x, y })
-    }
-
-    /// Twice the signed area, in square subpixels: positive when the triangle turns clockwise on
-    /// screen (`y` down).
-    pub(super) const fn area(&self) -> i64 {
-        (self.x[1] - self.x[0]) * (self.y[2] - self.y[0])
-            - (self.y[1] - self.y[0]) * (self.x[2] - self.x[0])
-    }
-}
-
-/// Visit every pixel of a `width × height` buffer whose centre the triangle covers under the
-/// top-left rule, with the three edge values there (each vertex's barycentric weight times
-/// the doubled area, in the order of the vertices) and the doubled area. Either winding is
-/// accepted; a zero-area triangle covers nothing.
-pub(super) fn cover(
-    triangle: FixedTriangle,
-    width: u16,
-    height: u16,
-    mut visit: impl FnMut(u16, u16, [i64; 3], i64),
-) {
-    let mut t = triangle;
-    let mut area = t.area();
-    if area == 0 || width == 0 || height == 0 {
-        return;
-    }
-    // Make the winding positive; remember to report weights in the caller's vertex order.
-    let swapped = area < 0;
-    if swapped {
-        t.x.swap(1, 2);
-        t.y.swap(1, 2);
-        area = -area;
-    }
-    let min_x = t.x.iter().copied().min().unwrap_or(0);
-    let max_x = t.x.iter().copied().max().unwrap_or(0);
-    let min_y = t.y.iter().copied().min().unwrap_or(0);
-    let max_y = t.y.iter().copied().max().unwrap_or(0);
-    let unit = 1_i64 << SUBPIXEL_BITS;
-    // Pixels whose centres p · 256 + 128 lie within the bounds.
-    let first = |min: i64| (min - HALF_PIXEL + unit - 1).div_euclid(unit).max(0);
-    let last = |max: i64, size: u16| (max - HALF_PIXEL).div_euclid(unit).min(i64::from(size) - 1);
-    let (x0, x1) = (first(min_x), last(max_x, width));
-    let (y0, y1) = (first(min_y), last(max_y, height));
-    if x0 > x1 || y0 > y1 {
-        return;
-    }
-    // Edge `i` runs from vertex `i + 1` to vertex `i + 2` (opposite vertex `i`), so its value
-    // is vertex `i`'s weight. E(p) = (bx − ax)(py − ay) − (by − ay)(px − ax).
-    let mut step_x = [0_i64; 3];
-    let mut step_y = [0_i64; 3];
-    let mut row = [0_i64; 3];
-    let mut bias = [0_i64; 3];
-    let start_x = x0 * unit + HALF_PIXEL;
-    let start_y = y0 * unit + HALF_PIXEL;
-    for edge in 0..3 {
-        let (a, b) = ((edge + 1) % 3, (edge + 2) % 3);
-        let (dx, dy) = (t.x[b] - t.x[a], t.y[b] - t.y[a]);
-        step_x[edge] = -dy * unit;
-        step_y[edge] = dx * unit;
-        row[edge] = dx * (start_y - t.y[a]) - dy * (start_x - t.x[a]);
-        // Top edge: horizontal, going right; left edge: going up (clockwise on a `y`-down
-        // screen). Other edges own no pixel centre exactly on them.
-        let top_left = (dy == 0 && dx > 0) || dy < 0;
-        bias[edge] = i64::from(!top_left);
-    }
-    let columns = x1 - x0;
-    for py in y0..=y1 {
-        // The columns of this row inside all three edges, solved from each edge's value at
-        // the row's first pixel and its step (exact integer arithmetic, so the same pixels
-        // the per-pixel test takes), instead of testing every pixel of the bounding box.
-        let (mut from, mut to) = (0, columns);
-        for edge in 0..3 {
-            let (value, step) = (row[edge] - bias[edge], step_x[edge]);
-            match step.cmp(&0) {
-                std::cmp::Ordering::Greater => {
-                    from = from
-                        .max((-value).div_euclid(step) + i64::from((-value).rem_euclid(step) != 0));
-                }
-                std::cmp::Ordering::Less => to = to.min(value.div_euclid(-step)),
-                std::cmp::Ordering::Equal if value < 0 => to = -1,
-                std::cmp::Ordering::Equal => {}
-            }
-        }
-        if from <= to {
-            let mut values: [i64; 3] = std::array::from_fn(|edge| row[edge] + from * step_x[edge]);
-            for px in x0 + from..=x0 + to {
-                let weights = if swapped {
-                    [values[0], values[2], values[1]]
-                } else {
-                    values
-                };
-                // Inside the buffer: px < width and py < height.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                visit(px as u16, py as u16, weights, area);
-                for (value, step) in values.iter_mut().zip(step_x) {
-                    *value += step;
-                }
-            }
-        }
-        for (value, step) in row.iter_mut().zip(step_y) {
-            *value += step;
-        }
-    }
-}
-
-/// Whether pixel `(x, y)` is kept at `coverage` (screen-door transparency): its threshold in
-/// the 4 × 4 Bayer pattern, `(level + 0.5) / 16`, lies below the coverage. Every pixel is kept
-/// at `1` and none at `0`.
-pub(super) fn screen_door(x: u16, y: u16, coverage: f64) -> bool {
-    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    coverage >= 1.0
-        || (f64::from(BAYER[usize::from(y % 4)][usize::from(x % 4)]) + 0.5) / 16.0 < coverage
-}
-
-/// Fill a projected triangle with a depth test, keeping `coverage` of its pixels
-/// ([`screen_door`]); returns the pixels written.
-fn fill(
-    frame: &mut FrameBuffer,
-    vertices: [ScreenVertex; 3],
-    flat: Option<Rgb>,
-    coverage: f64,
-) -> u64 {
-    // An opaque draw (nearly every one) is filled without the per-pixel test, which cost about
-    // a tenth of the city racer's draw at 8 x 16 pixels per cell.
-    if coverage >= 1.0 {
-        fill_kept(frame, vertices, flat, |_, _| true)
-    } else {
-        fill_kept(frame, vertices, flat, |x, y| screen_door(x, y, coverage))
-    }
-}
-
-/// [`fill`], keeping the pixels `keep` keeps.
-fn fill_kept(
-    frame: &mut FrameBuffer,
-    vertices: [ScreenVertex; 3],
-    flat: Option<Rgb>,
-    keep: impl Fn(u16, u16) -> bool,
-) -> u64 {
-    let Some(triangle) = FixedTriangle::snap(vertices.map(|vertex| [vertex.x, vertex.y])) else {
-        return 0;
-    };
-    let size = frame.pixels();
-    let width = usize::from(size.width);
-    let mut written = 0;
-    let depth = vertices.map(|vertex| vertex.inverse_depth);
-    let colors = vertices.map(|vertex| vertex.color);
-    let FrameBuffer {
-        color: frame_color,
-        depth: frame_depth,
-        tags: frame_tags,
-        ..
-    } = frame;
-    cover(triangle, size.width, size.height, |x, y, weights, area| {
-        #[allow(clippy::cast_precision_loss)] // Weights and areas are far below 2^52.
-        let (w0, w1, w2, scale) = (
-            weights[0] as f64,
-            weights[1] as f64,
-            weights[2] as f64,
-            1.0 / area as f64,
-        );
-        if !keep(x, y) {
-            return;
-        }
-        let inverse = w0.mul_add(depth[0], w1.mul_add(depth[1], w2 * depth[2])) * scale;
-        let index = usize::from(y) * width + usize::from(x);
-        let Some(stored) = frame_depth.get_mut(index) else {
-            return;
-        };
-        if inverse <= *stored {
-            return;
-        }
-        *stored = inverse;
-        let color = flat.unwrap_or_else(|| {
-            let z = 1.0 / inverse;
-            to_rgb(std::array::from_fn(|channel| {
-                w0.mul_add(
-                    colors[0][channel],
-                    w1.mul_add(colors[1][channel], w2 * colors[2][channel]),
-                ) * scale
-                    * z
-            }))
-        });
-        if let Some(pixel) = frame_color.get_mut(index) {
-            *pixel = pack(color);
-        }
-        if let Some(tag) = frame_tags.get_mut(index) {
-            *tag = 0;
-        }
-        written += 1;
-    });
-    written
 }

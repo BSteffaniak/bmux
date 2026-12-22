@@ -3,7 +3,8 @@ mod prepared;
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 
-use super::raster::{FixedTriangle, cover};
+use super::fill::{FixedTriangle, byte, covered as cover};
+use super::raster::facing;
 use super::*;
 use crate::world::{Camera, Vec3, direction};
 
@@ -127,8 +128,7 @@ fn shared_edges_are_painted_exactly_once() {
                     if random.next().is_multiple_of(2) {
                         triangle.swap(1, 2);
                     }
-                    let fixed = FixedTriangle::snap(triangle).expect("snapped");
-                    cover(fixed, width, height, |x, y, _, _| {
+                    cover(triangle, width, height, |x, y| {
                         counts[usize::from(y) * usize::from(width) + usize::from(x)] += 1;
                     });
                 }
@@ -156,12 +156,9 @@ fn a_fan_around_a_pixel_centre_covers_each_pixel_once() {
     let mut counts = vec![0_u32; 400];
     for index in 0..ring.len() {
         let triangle = [center, ring[index], ring[(index + 1) % ring.len()]];
-        cover(
-            FixedTriangle::snap(triangle).expect("snapped"),
-            width,
-            height,
-            |x, y, _, _| counts[usize::from(y) * 20 + usize::from(x)] += 1,
-        );
+        cover(triangle, width, height, |x, y| {
+            counts[usize::from(y) * 20 + usize::from(x)] += 1;
+        });
     }
     assert!(counts.iter().all(|count| *count <= 1), "{counts:?}");
     assert_eq!(counts[10 * 20 + 10], 1, "the shared centre is painted once");
@@ -175,12 +172,7 @@ fn degenerate_triangles_cover_nothing() {
         [[0.0, 2.5], [10.0, 2.5], [5.0, 2.5]],
     ] {
         let mut covered = 0;
-        cover(
-            FixedTriangle::snap(triangle).expect("snapped"),
-            12,
-            12,
-            |_, _, _, _| covered += 1,
-        );
+        cover(triangle, 12, 12, |_, _| covered += 1);
         assert_eq!(covered, 0, "{triangle:?}");
     }
     assert!(FixedTriangle::snap([[f64::NAN, 0.0], [1.0, 1.0], [2.0, 0.0]]).is_none());
@@ -1237,4 +1229,121 @@ fn held_paints_skip_small_changes() {
     assert_ne!(paint(&frame, &mut hold), first);
     let mut fresh = ColorHold::new(3);
     assert_eq!(paint(&frame, &mut hold), paint(&frame, &mut fresh));
+}
+
+/// The back-face test on the raw cross product accepts, turns and rejects exactly the triangles
+/// that normalizing first does: random ones, nearly edge-on and edge-on ones, ones of no size,
+/// huge, tiny and not finite ones.
+#[test]
+fn back_faces_are_those_of_the_normalized_test() {
+    let normalized = |cross: Vec3, seen: Vec3, cull: bool| {
+        let normal = cross.normalized()?;
+        let back = normal.dot(seen) >= 0.0;
+        if back && cull {
+            return None;
+        }
+        Some((if back { -normal } else { normal }, back))
+    };
+    let bits = |facing: Option<(Vec3, bool)>| {
+        facing.map(|(normal, back)| ([normal.x, normal.y, normal.z].map(f64::to_bits), back))
+    };
+    let mut counts = [0_u32; 3];
+    let mut check = |cross: Vec3, seen: Vec3| {
+        for cull in [false, true] {
+            let expected = normalized(cross, seen, cull);
+            assert_eq!(
+                bits(facing(cross, seen, cull)),
+                bits(expected),
+                "{cross:?} seen along {seen:?}, culling {cull}"
+            );
+            counts[expected.map_or(0, |(_, back)| 1 + usize::from(back))] += 1;
+        }
+    };
+    let mut random = Seeded(7);
+    let mut vector = |size: f64| {
+        Vec3::new(
+            random.range(-size, size),
+            random.range(-size, size),
+            random.range(-size, size),
+        )
+    };
+    let scales = [1.0, 1e-3, 1e3, 1e-150, 1e-160, 1e-310, 1e150, 1e160, 1e300];
+    for round in 0..20_000 {
+        let (cross, seen) = (vector(1.0), vector(1.0));
+        let scale = scales[round % scales.len()];
+        let other = scales[round / scales.len() % scales.len()];
+        check(cross.scale(scale), seen.scale(other));
+        // Edge-on but for rounding, and a few last bits to either side.
+        let along = cross.cross(seen);
+        check(cross.scale(scale), along.scale(other));
+        let nudge = f64::from(i32::try_from(round % 9).expect("few") - 4) * 1e-16;
+        check(
+            cross.scale(scale),
+            (along + cross.scale(nudge)).scale(other),
+        );
+    }
+    let odd = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    for &x in &odd {
+        for &y in &odd {
+            for &z in &odd {
+                let vector = Vec3::new(x, y, z);
+                check(vector, Vec3::new(1.0, -2.0, 0.5));
+                check(vector, Vec3::new(0.0, 0.0, 0.0));
+                check(vector, vector);
+                check(Vec3::new(1.0, -2.0, 0.5), vector);
+                check(Vec3::new(0.0, 0.0, 0.0), vector);
+            }
+        }
+    }
+    assert!(counts.iter().all(|&count| count > 1000), "{counts:?}");
+}
+
+/// Rounding a channel is clamping it and [`f64::round`], next to every half and whole number.
+#[test]
+fn channels_round_as_the_standard_library_does() {
+    let reference = |value: f64| {
+        if value > 0.0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped.
+            let byte = value.min(255.0).round() as u32;
+            byte
+        } else {
+            0
+        }
+    };
+    for step in -10..=530 {
+        let mut value = f64::from(step) * 0.5;
+        for _ in 0..4 {
+            value = value.next_down();
+        }
+        for _ in 0..9 {
+            assert_eq!(byte(value), reference(value), "{value:?}");
+            value = value.next_up();
+        }
+    }
+    let mut random = Seeded(3);
+    for _ in 0..100_000 {
+        let value = random.range(-20.0, 280.0);
+        assert_eq!(byte(value), reference(value), "{value:?}");
+    }
+    for value in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        1e300,
+        -1e300,
+        5e-324,
+    ] {
+        assert_eq!(byte(value), reference(value), "{value:?}");
+    }
 }

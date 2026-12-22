@@ -3,6 +3,7 @@
 //! must give these bits.
 
 use bmux_color::Rgb;
+use bmux_cpu_dispatch::testing::for_each_tier;
 use bmux_tui::geometry::Size;
 
 use super::*;
@@ -406,4 +407,21 @@ pub(super) fn backend_digests(backend: &mut dyn RenderBackend) -> [u64; 4] {
 fn recorded_scenes_keep_the_digests_of_the_reference() {
     let digests = backend_digests(&mut CpuBackend::new());
     assert_eq!(digests, GOLDEN, "{digests:#018x?}");
+}
+
+#[test]
+fn every_tier_gives_the_digests_of_the_reference() {
+    let mut raster = Rasterizer::new();
+    let mut frame = FrameBuffer::new();
+    for_each_tier(|tier| {
+        let digests = SIZES.map(|(cells, density)| {
+            (0..SEEDS).fold(0xcbf2_9ce4_8422_2325, |hash, seed| {
+                scene(seed, cells, density).rasterize(&mut raster, &mut frame);
+                fold(hash, &frame, raster.stats())
+            })
+        });
+        assert_eq!(digests, GOLDEN, "direct, {tier:?}: {digests:#018x?}");
+        let digests = backend_digests(&mut CpuBackend::new());
+        assert_eq!(digests, GOLDEN, "recorded, {tier:?}: {digests:#018x?}");
+    });
 }

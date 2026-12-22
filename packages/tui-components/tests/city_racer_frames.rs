@@ -230,6 +230,14 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
 /// blue bytes, after the sky, the speed lines and the palette's contrast).
 #[test]
 fn drawn_frames_keep_the_digests_of_the_reference() {
+    bmux_cpu_dispatch::testing::for_each_tier(|tier| {
+        let digests = drawn_frames();
+        assert_eq!(digests, REFERENCE_FRAMES, "{tier:?}: {digests:#018x?}");
+    });
+}
+
+/// Each game's name and the digests of its frame, its dense frame and the image shown.
+fn drawn_frames() -> Vec<(&'static str, u64, u64, u64)> {
     use bmux_tui::damage::Damage;
     use bmux_tui::image::{ImagePayload, ImagePixelFormat};
     use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
@@ -272,42 +280,45 @@ fn drawn_frames_keep_the_digests_of_the_reference() {
         ("fast", fast(Access::default())),
         ("fast, high contrast", fast(contrast)),
     ];
-    let digests = games.into_iter().map(|(name, mut game)| {
-        let mut state = PresentationState::new(AREA);
-        state.set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
-        let racer = &mut game.racer;
-        let prepared = state
-            .prepare(Damage::Full, |cx| racer.render(cx, AREA))
-            .expect("a frame");
-        let payload = prepared
-            .image_scene()
-            .placements()
-            .next()
-            .map(|placement| placement.payload.clone());
-        let Some(ImagePayload::Pixels { bytes, format, .. }) = payload else {
-            panic!("{name}: no image");
-        };
-        let channels = if format == ImagePixelFormat::Rgb8 {
-            3
-        } else {
-            4
-        };
-        let shown = bytes
-            .chunks_exact(channels)
-            .flat_map(|pixel| &pixel[..3])
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-            });
-        let scene = game.racer.scene();
-        (
-            name,
-            scene.frame().expect("a kept frame").digest(),
-            scene.pixel_frame().expect("a kept frame").digest(),
-            shown,
-        )
-    });
-    let digests: Vec<_> = digests.collect();
-    assert_eq!(digests, REFERENCE_FRAMES, "{digests:#018x?}");
+    games
+        .into_iter()
+        .map(|(name, mut game)| {
+            let mut state = PresentationState::new(AREA);
+            state.set_picture_capabilities(PictureCapabilities::native(
+                NativeProjections::Projective,
+            ));
+            let racer = &mut game.racer;
+            let prepared = state
+                .prepare(Damage::Full, |cx| racer.render(cx, AREA))
+                .expect("a frame");
+            let payload = prepared
+                .image_scene()
+                .placements()
+                .next()
+                .map(|placement| placement.payload.clone());
+            let Some(ImagePayload::Pixels { bytes, format, .. }) = payload else {
+                panic!("{name}: no image");
+            };
+            let channels = if format == ImagePixelFormat::Rgb8 {
+                3
+            } else {
+                4
+            };
+            let shown = bytes
+                .chunks_exact(channels)
+                .flat_map(|pixel| &pixel[..3])
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            let scene = game.racer.scene();
+            (
+                name,
+                scene.frame().expect("a kept frame").digest(),
+                scene.pixel_frame().expect("a kept frame").digest(),
+                shown,
+            )
+        })
+        .collect()
 }
 
 /// What [`drawn_frames_keep_the_digests_of_the_reference`] pins.

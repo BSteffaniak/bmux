@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use bmux_tui::geometry::Size;
-use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+use bmux_tui::image::ImagePayload;
 
 use super::backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
-use super::frame::{ColorHold, FrameBuffer, unpack};
-use super::output::{CellEncoding, CellFrame, CellOptions, RasterCell, RenderSpec, Rendered};
-use super::raster::Rasterizer;
-use super::scene::{Draw, SceneList};
+use super::frame::{ColorHold, FrameBuffer};
+use super::output::{CellFrame, RenderSpec, Rendered};
+use super::scene::SceneList;
+use super::tiles::{Outputs, Tiles};
 
 /// Uncollected frames kept before the oldest is dropped.
 const MAX_WAITING: usize = 8;
@@ -26,15 +26,11 @@ const MAX_SPARE: usize = 4;
 /// [`collect`](RenderBackend::collect) never answers "not yet".
 #[derive(Debug, Default)]
 pub struct CpuBackend {
-    raster: Rasterizer,
+    tiles: Tiles,
     submitted: u64,
     waiting: VecDeque<Waiting>,
     /// What the last frame of each stream that holds colours showed.
     holds: BTreeMap<u32, ColorHold>,
-    /// Drawn into when the caller did not ask for the pixels.
-    scratch: FrameBuffer,
-    /// Rows on their way out.
-    rows: Vec<u32>,
     frames: Spares<FrameBuffer>,
     cells: Spares<CellFrame>,
     images: Spares<[u8]>,
@@ -62,45 +58,46 @@ impl CpuBackend {
 
     /// Draw `scene` and make what `spec` asks for.
     fn draw(&mut self, scene: &SceneList, spec: &RenderSpec) -> Rendered {
-        let mut kept = spec
+        let size = scene.pixels();
+        let mut frame = spec
             .frame
             .then(|| self.frames.take(|_| true).unwrap_or_default());
-        let frame = kept
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .unwrap_or(&mut self.scratch);
-        rasterize(&mut self.raster, scene, frame);
-        let mut rendered = Rendered::new(self.raster.stats());
-        if let Some(options) = spec.cells {
-            let mut cells = self.cells.take(|_| true).unwrap_or_default();
-            if let Some(cells) = Arc::get_mut(&mut cells) {
-                let hold = (options.hold > 0).then(|| {
-                    let hold = self.holds.entry(spec.stream).or_default();
-                    if hold.threshold() != options.hold {
-                        *hold = ColorHold::new(options.hold);
-                    }
-                    hold.resize(scene.cells());
-                    hold
-                });
-                to_cells(scene, frame, options, hold, &mut self.rows, cells);
-            }
-            self.cells.keep(&cells);
-            rendered = rendered.with_cells(cells);
-            if options.hold == 0 {
-                self.holds.remove(&spec.stream);
-            }
-        }
-        if let Some(format) = spec.image {
-            let size = scene.pixels();
+        let mut cells = spec
+            .cells
+            .map(|_| self.cells.take(|_| true).unwrap_or_default());
+        let mut image = spec.image.map(|format| {
             let length =
                 usize::from(size.width) * usize::from(size.height) * format.bytes_per_pixel();
-            let mut bytes = self
-                .images
+            self.images
                 .take(|bytes| bytes.len() == length)
-                .unwrap_or_else(|| std::iter::repeat_n(0, length).collect());
-            if let Some(bytes) = Arc::get_mut(&mut bytes) {
-                to_image(scene, frame, format, &mut self.rows, bytes);
-            }
+                .unwrap_or_else(|| std::iter::repeat_n(0, length).collect())
+        });
+        let hold = spec
+            .cells
+            .filter(|options| options.hold > 0)
+            .map(|options| {
+                let hold = self.holds.entry(spec.stream).or_default();
+                if hold.threshold() != options.hold {
+                    *hold = ColorHold::new(options.hold);
+                }
+                hold.resize(scene.cells());
+                hold
+            });
+        let outputs = Outputs {
+            frame: frame.as_mut().and_then(Arc::get_mut),
+            cells: cells.as_mut().and_then(Arc::get_mut).zip(spec.cells),
+            hold,
+            image: image.as_mut().and_then(Arc::get_mut).zip(spec.image),
+        };
+        let mut rendered = Rendered::new(self.tiles.draw(scene, outputs));
+        if spec.cells.is_some_and(|options| options.hold == 0) {
+            self.holds.remove(&spec.stream);
+        }
+        if let Some(cells) = cells {
+            self.cells.keep(&cells);
+            rendered = rendered.with_cells(cells);
+        }
+        if let Some((bytes, format)) = image.zip(spec.image) {
             self.images.keep(&bytes);
             rendered = rendered.with_image(ImagePayload::Pixels {
                 bytes,
@@ -109,7 +106,7 @@ impl CpuBackend {
                 format,
             });
         }
-        if let Some(frame) = kept {
+        if let Some(frame) = frame {
             self.frames.keep(&frame);
             rendered = rendered.with_frame(frame);
         }
@@ -173,115 +170,6 @@ impl RenderBackend for CpuBackend {
         match self.waiting.remove(position).map(|waiting| waiting.state) {
             Some(State::Drawn(rendered)) => Ok(Some(rendered)),
             _ => Err(RenderError::UnknownTicket),
-        }
-    }
-}
-
-/// Draw everything of `scene` but its finish into `frame`.
-fn rasterize(raster: &mut Rasterizer, scene: &SceneList, frame: &mut FrameBuffer) {
-    let environment = scene.environment();
-    let Some(view) = scene.view() else {
-        frame.resize_pixels(scene.pixels());
-        frame.clear(environment.sky);
-        raster.reset_stats();
-        return;
-    };
-    raster.begin(frame, view, environment);
-    for draw in scene.draws() {
-        match draw {
-            Draw::Mesh(draw) => {
-                let (mesh, instance) = (&draw.mesh, &draw.instance);
-                raster.draw_dithered(frame, view, environment, mesh, instance, draw.coverage);
-            }
-            Draw::Quad(draw) => raster.draw_textured(
-                frame,
-                view,
-                environment,
-                &draw.quad,
-                &draw.texture,
-                &draw.material,
-                draw.tag,
-            ),
-            Draw::Sprite(sprite) => raster.draw_sprite(frame, view, environment, sprite),
-            Draw::Streak(streak) => raster.draw_streak(frame, view, environment, streak),
-        }
-    }
-    raster.light(frame, view, environment, scene.lights());
-    raster.finish(frame, environment);
-}
-
-/// Add the finished colours of row `y` of `frame` to `out`.
-fn finish_row(scene: &SceneList, frame: &FrameBuffer, y: u16, out: &mut Vec<u32>) {
-    let (colors, depth) = frame.row(y);
-    let start = out.len();
-    out.extend_from_slice(colors);
-    scene
-        .finish()
-        .apply(frame.pixels(), y, 0, &mut out[start..], depth);
-}
-
-/// `frame` finished and encoded into `cells`, through `hold`. `rows` is scratch.
-fn to_cells(
-    scene: &SceneList,
-    frame: &FrameBuffer,
-    options: CellOptions,
-    mut hold: Option<&mut ColorHold>,
-    rows: &mut Vec<u32>,
-    cells: &mut CellFrame,
-) {
-    let size = scene.cells();
-    let width = usize::from(size.width).max(1);
-    let out = cells.reset(size, options.encoding);
-    match options.encoding {
-        CellEncoding::HalfBlocks => {}
-    }
-    for (y, out) in (0_u16..).zip(out.chunks_exact_mut(width)) {
-        let (upper_y, lower_y) = (y * 2, y * 2 + 1);
-        rows.clear();
-        finish_row(scene, frame, upper_y, rows);
-        finish_row(scene, frame, lower_y, rows);
-        let (upper, lower) = rows.split_at(width);
-        let tags = frame.row_tags(upper_y).iter().zip(frame.row_tags(lower_y));
-        for (((x, cell), (&upper, &lower)), (&upper_tag, &lower_tag)) in
-            (0_u16..).zip(out).zip(upper.iter().zip(lower)).zip(tags)
-        {
-            let mut colors = [unpack(upper), unpack(lower)];
-            if let Some(hold) = hold.as_deref_mut() {
-                colors = hold.hold(x, y, colors);
-            }
-            let foreground = options.paint.color(colors[0], x, upper_y);
-            let background = options.paint.color(colors[1], x, lower_y);
-            *cell = RasterCell {
-                pattern: u8::from(foreground != background),
-                foreground,
-                background,
-                tags: [upper_tag, lower_tag],
-            };
-        }
-    }
-}
-
-/// `frame` finished into `bytes` in `format`. `row` is scratch.
-fn to_image(
-    scene: &SceneList,
-    frame: &FrameBuffer,
-    format: ImagePixelFormat,
-    row: &mut Vec<u32>,
-    bytes: &mut [u8],
-) {
-    let stride = (usize::from(frame.pixels().width) * format.bytes_per_pixel()).max(1);
-    for (y, out) in (0_u16..).zip(bytes.chunks_exact_mut(stride)) {
-        row.clear();
-        finish_row(scene, frame, y, row);
-        if format.bytes_per_pixel() == 4 {
-            for (out, color) in out.as_chunks_mut::<4>().0.iter_mut().zip(&*row) {
-                *out = color.to_le_bytes();
-            }
-        } else {
-            for (out, color) in out.as_chunks_mut::<3>().0.iter_mut().zip(&*row) {
-                let [red, green, blue, _] = color.to_le_bytes();
-                *out = [red, green, blue];
-            }
         }
     }
 }

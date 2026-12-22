@@ -117,6 +117,7 @@ mod asset;
 mod backend;
 mod cpu;
 mod effects;
+mod fill;
 mod finish;
 mod frame;
 mod grid;
@@ -126,6 +127,7 @@ mod raster;
 mod scene;
 mod surfaces;
 mod texture;
+mod tiles;
 mod transform;
 mod view;
 
