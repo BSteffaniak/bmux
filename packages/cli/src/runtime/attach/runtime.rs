@@ -959,6 +959,34 @@ impl NativeAttachHost {
         + Sync
         + 'static,
     ) -> Result<(NativeAttachHandle, Self)> {
+        Self::channel_with_receipts(columns, rows, viewport_generation, move |prepared, receipt| {
+            delivery(prepared)?;
+            receipt.presented();
+            Ok(())
+        })
+    }
+
+    /// Construct a bounded native attachment whose presenter outputs frames on its own
+    /// thread. The delivery callback only admits the frame (into a latest-wins mailbox,
+    /// say) and returns, so the attachment goes on forwarding input while the frame is
+    /// drawn; the presenter settles the receipt once it has actually shown the frame
+    /// (or not). Pointer, zoom and accessibility input addressed to a frame is accepted
+    /// only once that frame's receipt is settled as presented.
+    ///
+    /// # Errors
+    /// Rejects an empty execution-cell viewport.
+    pub fn channel_with_receipts(
+        columns: u16,
+        rows: u16,
+        viewport_generation: u64,
+        mut delivery: impl FnMut(
+            bmux_frontend_runtime::presentation::PreparedDelivery,
+            bmux_frontend_runtime::presentation::PresentationReceipt,
+        ) -> Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(NativeAttachHandle, Self)> {
         bmux_error::ensure!(
             columns > 0 && rows > 0,
             "native attach viewport must be nonempty"
@@ -970,6 +998,7 @@ impl NativeAttachHost {
             Arc::new(std::sync::atomic::AtomicU64::new(viewport_generation));
         let zoom = Arc::new(Mutex::new(super::pane_zoom_native::CommittedZoom::default()));
         let zoom_delivery = zoom.clone();
+        let zoom_presented = zoom.clone();
         Ok((
             NativeAttachHandle(
                 sender,
@@ -987,9 +1016,9 @@ impl NativeAttachHost {
                 events,
                 observer: Some({
                     let mut publisher =
-                        super::observer::AttachObserverPublisher::for_prepared_delivery(
+                        super::observer::AttachObserverPublisher::for_prepared_delivery_with_receipts(
                             viewport_generation,
-                            move |prepared| {
+                            move |prepared, settlement| {
                                 let revision = prepared.identity.revision;
                                 bmux_plugin_sdk::perf_telemetry::trace::mark(
                                     "attach.published",
@@ -997,15 +1026,17 @@ impl NativeAttachHost {
                                         fields.insert("revision".into(), revision.into());
                                     },
                                 );
-                                delivery(prepared).map_err(|error| {
+                                delivery(prepared, settlement).map_err(|error| {
                                     bmux_error::Error::new(super::observer::PresentationRejected(
                                         error.to_string(),
                                     ))
-                                })?;
-                                receipt.store(revision, std::sync::atomic::Ordering::Release);
-                                Ok(())
+                                })
                             },
                         );
+                    publisher.set_presented_hook(move |identity| {
+                        receipt.store(identity.revision, std::sync::atomic::Ordering::Release);
+                        super::pane_zoom_native::presented(&zoom_presented, identity);
+                    });
                     publisher.pane_zoom_shared = Some(zoom_delivery);
                     publisher
                 }),
@@ -1282,11 +1313,10 @@ fn native_identity_is_current<T: AttachHost + ?Sized>(
         && identity.attached_id == view.attached_id
         && host.viewport_generation() == Some(identity.viewport_generation)
         && host.accepted_revision() == identity.revision
-        && view
-            .observer
-            .as_ref()
-            .and_then(super::observer::AttachObserverPublisher::committed_prepared_identity)
-            == Some(identity)
+        && view.observer.as_ref().is_some_and(|observer| {
+            observer.committed_prepared_identity() == Some(identity)
+                && observer.presentation_settled()
+        })
 }
 
 // Run at reducer dequeue, not enqueue: both external and internally expanded

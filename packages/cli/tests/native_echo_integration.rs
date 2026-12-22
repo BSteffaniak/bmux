@@ -93,6 +93,9 @@ enum Scenario {
         samples: usize,
         warmup: usize,
         paste: bool,
+        /// Settle no presentation receipt, as a window still drawing would not: keys must
+        /// still reach the program and later frames the presenter.
+        withhold_receipts: bool,
     },
     /// Held keys, with or without the program asking for releases.
     HeldKeys { push_flags: bool },
@@ -150,6 +153,16 @@ impl Scenario {
 
     const fn paste(self) -> bool {
         matches!(self, Self::Echo { paste: true, .. })
+    }
+
+    const fn withhold_receipts(self) -> bool {
+        matches!(
+            self,
+            Self::Echo {
+                withhold_receipts: true,
+                ..
+            }
+        )
     }
 
     const fn ready_marker(self) -> &'static str {
@@ -913,8 +926,21 @@ async fn exercise_attached(
         retained: None,
         evidence,
     };
-    let (handle, mut host) =
-        NativeAttachHost::channel(80, 24, 1, move |delivery| sink.accept(delivery))?;
+    let (handle, mut host) = if scenario.withhold_receipts() {
+        // Frames are admitted but never reported shown, as by a window whose frames are
+        // still being drawn: the attachment must not wait for them.
+        let mut held = std::collections::VecDeque::new();
+        NativeAttachHost::channel_with_receipts(80, 24, 1, move |delivery, receipt| {
+            sink.accept(delivery)?;
+            if held.len() == 64 {
+                held.pop_front();
+            }
+            held.push_back(receipt);
+            Ok(())
+        })?
+    } else {
+        NativeAttachHost::channel(80, 24, 1, move |delivery| sink.accept(delivery))?
+    };
     if resize_at_startup {
         for viewport_generation in [2, 3] {
             handle.try_send(NativeAttachEvent::Resize {
@@ -953,6 +979,7 @@ async fn exercise_attached(
                 samples,
                 warmup,
                 paste,
+                ..
             } => {
                 echo_controller(
                     &handle,
@@ -1054,6 +1081,7 @@ fn run(samples: usize, warmup: usize) -> Result<Vec<u64>> {
                 samples,
                 warmup,
                 paste: false,
+                withhold_receipts: false,
             },
             false,
         )
@@ -1117,6 +1145,7 @@ fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
                 samples: 2,
                 warmup: 0,
                 paste: false,
+                withhold_receipts: false,
             },
             true,
         )
@@ -1135,6 +1164,7 @@ fn native_clipboard_paste_reaches_pty_without_outer_capture() -> Result<()> {
                 samples: 1,
                 warmup: 0,
                 paste: true,
+                withhold_receipts: false,
             },
             false,
         )
@@ -1161,6 +1191,27 @@ fn held_keys_reach_a_legacy_program_without_releases() -> Result<()> {
     support::on_owned_runtime(2, |runtime| {
         exercise(runtime, Scenario::HeldKeys { push_flags: false }, false)
     })?;
+    Ok(())
+}
+
+/// Keys reach the program, and its echo the presenter, while no frame's output has been
+/// reported: delivery to an asynchronous presenter never holds the attachment.
+#[test]
+fn native_key_echo_reaches_the_presenter_while_receipts_are_outstanding() -> Result<()> {
+    let _guard = NATIVE_RUNTIME.lock().unwrap();
+    let samples = support::on_owned_runtime(2, |runtime| {
+        exercise(
+            runtime,
+            Scenario::Echo {
+                samples: 3,
+                warmup: 0,
+                paste: false,
+                withhold_receipts: true,
+            },
+            false,
+        )
+    })?;
+    ensure!(samples.len() == 3, "missing echo samples without receipts");
     Ok(())
 }
 

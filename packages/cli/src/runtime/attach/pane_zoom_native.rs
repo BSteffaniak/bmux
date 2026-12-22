@@ -52,8 +52,55 @@ pub(super) struct CommittedZoom {
     pub focused: Option<Uuid>,
     pub progress_revision: u64,
     pub max_scale_millis: Option<u16>,
+    /// Targets of a delivered frame whose presenter has not reported it shown yet: they
+    /// replace the committed ones once it does ([`presented`]).
+    pub staged: Option<Box<StagedZoom>>,
 }
 pub(super) type SharedZoom = Arc<Mutex<CommittedZoom>>;
+
+/// One delivered frame's zoom targets, kept until that frame is presented.
+pub(super) struct StagedZoom {
+    identity: PresentationIdentity,
+    graph: RetainedCompositor,
+    targets: BTreeMap<Uuid, NativePaneZoomTarget>,
+    focused: Option<Uuid>,
+}
+
+impl CommittedZoom {
+    /// Make `staged` the committed targets.
+    fn install(&mut self, staged: StagedZoom) {
+        let max_scale_millis = self.max_scale_millis;
+        let progress_revision = self.progress_revision.saturating_add(1);
+        let mut targets = staged.targets;
+        for target in targets.values_mut() {
+            target.max_scale_millis = max_scale_millis.unwrap_or(8000);
+        }
+        *self = Self {
+            max_scale_millis,
+            progress_revision,
+            identity: Some(staged.identity),
+            graph: staged.graph,
+            targets,
+            focused: staged.focused,
+            staged: None,
+        };
+    }
+}
+
+/// The frame `identity` was presented: its staged targets become the committed ones.
+pub(super) fn presented(shared: &SharedZoom, identity: PresentationIdentity) {
+    let Ok(mut shared) = shared.lock() else {
+        return;
+    };
+    match shared.staged.take() {
+        Some(staged) if staged.identity == identity => shared.install(*staged),
+        // A newer frame's targets wait for that frame.
+        Some(staged) if staged.identity.revision > identity.revision => {
+            shared.staged = Some(staged);
+        }
+        _ => {}
+    }
+}
 
 impl CommittedZoom {
     pub fn target(&self, point: Option<[f64; 2]>) -> Option<NativePaneZoomTarget> {
@@ -1038,10 +1085,14 @@ pub(super) fn commit(view: &mut AttachViewState, layout: &bmux_client::AttachLay
     let Some(shared) = &view.pane_zoom.shared else {
         return;
     };
-    let Some(identity) = view
-        .observer
-        .as_ref()
-        .and_then(super::observer::AttachObserverPublisher::committed_prepared_identity)
+    let Some(observer) = view.observer.as_ref() else {
+        return;
+    };
+    // The targets belong to the frame just delivered; they are committed once its
+    // presenter reports it shown (at once for a synchronous presenter).
+    let Some(identity) = observer
+        .latest_prepared_identity()
+        .or_else(|| observer.committed_prepared_identity())
     else {
         return;
     };
@@ -1073,29 +1124,29 @@ pub(super) fn commit(view: &mut AttachViewState, layout: &bmux_client::AttachLay
             },
         );
     }
+    let staged = StagedZoom {
+        identity,
+        graph: view.retained_compositor.clone(),
+        targets,
+        focused: layout
+            .scene
+            .surfaces
+            .iter()
+            .find(|surface| {
+                surface.visible
+                    && surface.cursor_owner
+                    && surface.pane_id == Some(layout.focused_pane_id)
+            })
+            .map(|surface| surface.id),
+    };
     if let Ok(mut shared) = shared.lock() {
-        let max_scale_millis = shared.max_scale_millis;
-        let progress_revision = shared.progress_revision.saturating_add(1);
-        for target in targets.values_mut() {
-            target.max_scale_millis = max_scale_millis.unwrap_or(8000);
+        // Decided under the zoom lock: a presenter settling the frame meanwhile either
+        // committed it before this check, or finds the staged targets after it.
+        if observer.committed_prepared_identity() == Some(identity) {
+            shared.install(staged);
+        } else {
+            shared.staged = Some(Box::new(staged));
         }
-        *shared = CommittedZoom {
-            max_scale_millis,
-            progress_revision,
-            identity: Some(identity),
-            graph: view.retained_compositor.clone(),
-            targets,
-            focused: layout
-                .scene
-                .surfaces
-                .iter()
-                .find(|surface| {
-                    surface.visible
-                        && surface.cursor_owner
-                        && surface.pane_id == Some(layout.focused_pane_id)
-                })
-                .map(|surface| surface.id),
-        };
     }
 }
 

@@ -63,9 +63,19 @@ impl AttachSnapshot {
 type RejectionHandler = dyn FnMut(Option<&str>) + Send + Sync;
 
 type SnapshotDelivery = dyn FnMut(&AttachSnapshot) -> bmux_error::Result<()> + Send + Sync;
-type PreparedOutput = dyn FnMut(bmux_frontend_runtime::presentation::PreparedDelivery) -> bmux_error::Result<()>
+/// Hands one prepared delivery to its presenter with the receipt it settles after output.
+type PreparedOutput = dyn FnMut(
+        bmux_frontend_runtime::presentation::PreparedDelivery,
+        bmux_frontend_runtime::presentation::PresentationReceipt,
+    ) -> bmux_error::Result<()>
     + Send
     + Sync;
+
+/// Called (on the presenter's thread) when a delivery's output is settled as presented.
+pub(super) type PresentedHook =
+    dyn Fn(bmux_frontend_runtime::presentation::PresentationIdentity) + Send + Sync;
+
+type SharedAuthority = Arc<std::sync::Mutex<bmux_frontend_runtime::presentation::PresentationAuthority>>;
 
 /// Single publisher, owned and dropped by one attach view.
 pub struct AttachObserverPublisher {
@@ -78,7 +88,9 @@ pub struct AttachObserverPublisher {
     delivery: Option<Box<SnapshotDelivery>>,
     prepared_delivery: Option<(u64, Box<PreparedOutput>)>,
     prepared_revision: u64,
-    prepared_authority: Option<bmux_frontend_runtime::presentation::PresentationAuthority>,
+    /// Shared with the receipts handed out: a presenter settles them on its own thread.
+    prepared_authority: Option<SharedAuthority>,
+    presented_hook: Option<Arc<PresentedHook>>,
     capture_interval: Option<std::time::Duration>,
     last_capture: Option<std::time::Instant>,
     /// What the frames' presenter draws besides cells, declared by its owner. The attach view
@@ -131,6 +143,7 @@ pub fn attach_observer_channel() -> (AttachObserverPublisher, AttachObserver) {
             prepared_delivery: None,
             prepared_revision: 0,
             prepared_authority: None,
+            presented_hook: None,
             capture_interval: None,
             last_capture: None,
             picture_capabilities: bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY,
@@ -186,11 +199,31 @@ impl AttachObserverPublisher {
         self.sender.borrow().clone()
     }
 
+    /// Construct an asynchronous owned-output adapter without a browser observer: the
+    /// callback admits the delivery (returning at once) and settles its receipt after
+    /// actual output. Interaction authority moves only on a `presented` settlement.
+    #[must_use]
+    pub fn for_prepared_delivery_with_receipts(
+        viewport_generation: u64,
+        delivery: impl FnMut(
+            bmux_frontend_runtime::presentation::PreparedDelivery,
+            bmux_frontend_runtime::presentation::PresentationReceipt,
+        ) -> bmux_error::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let (mut publisher, _) = attach_observer_channel();
+        publisher.set_prepared_delivery_with_receipts(viewport_generation, delivery);
+        publisher
+    }
+
     /// Construct a direct owned-output adapter without a browser observer.
     ///
     /// The receiver is intentionally absent: the callback accepts the complete
     /// canonical prepared scene synchronously. Returning success for queued work
     /// would incorrectly promote interaction authority before native output.
+    #[cfg(test)]
     #[must_use]
     pub fn for_prepared_delivery(
         viewport_generation: u64,
@@ -211,6 +244,7 @@ impl AttachObserverPublisher {
     /// Reinstall on viewport generation changes. The native owner must validate
     /// identity, generation and latest revision at actual output acceptance
     /// (for example with `PresentationAuthority`), not merely at enqueue time.
+    #[cfg(test)]
     pub fn set_prepared_delivery(
         &mut self,
         viewport_generation: u64,
@@ -221,8 +255,41 @@ impl AttachObserverPublisher {
         + Sync
         + 'static,
     ) {
+        let mut delivery = delivery;
+        self.set_prepared_delivery_with_receipts(viewport_generation, move |prepared, receipt| {
+            delivery(prepared)?;
+            receipt.presented();
+            Ok(())
+        });
+    }
+
+    /// [`Self::set_prepared_delivery`] for an asynchronous presenter: `delivery` admits
+    /// the frame and returns; the presenter settles the receipt after actual output.
+    pub fn set_prepared_delivery_with_receipts(
+        &mut self,
+        viewport_generation: u64,
+        delivery: impl FnMut(
+            bmux_frontend_runtime::presentation::PreparedDelivery,
+            bmux_frontend_runtime::presentation::PresentationReceipt,
+        ) -> bmux_error::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) {
         self.delivery = None;
         self.prepared_delivery = Some((viewport_generation, Box::new(delivery)));
+    }
+
+    /// Run `hook` (on the presenter's thread) each time a delivery is settled as presented
+    /// and becomes the committed scene.
+    pub(super) fn set_presented_hook(
+        &mut self,
+        hook: impl Fn(bmux_frontend_runtime::presentation::PresentationIdentity)
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.presented_hook = Some(Arc::new(hook));
     }
     /// Declare what the presenter of the delivered frames draws besides cells (a GPU window
     /// draws projected pictures itself). The attach view prepares its frames for exactly these
@@ -315,9 +382,38 @@ impl AttachObserverPublisher {
         let (generation, _) = self.prepared_delivery.as_ref()?;
         self.prepared_authority
             .as_ref()?
+            .lock()
+            .ok()?
             .committed()
             .filter(|delivery| delivery.identity.viewport_generation == *generation)
             .map(|delivery| delivery.identity)
+    }
+
+    /// Identity of the last direct delivery handed to the presenter for the active
+    /// binding, settled or not.
+    #[must_use]
+    pub fn latest_prepared_identity(
+        &self,
+    ) -> Option<bmux_frontend_runtime::presentation::PresentationIdentity> {
+        let (generation, _) = self.prepared_delivery.as_ref()?;
+        self.prepared_authority
+            .as_ref()?
+            .lock()
+            .ok()?
+            .latest_identity()
+            .filter(|identity| identity.viewport_generation == *generation)
+    }
+
+    /// Whether the committed scene is the last one handed to the presenter: no newer
+    /// delivery awaits its receipt. Input addressed to the committed scene is
+    /// interpreted against the latest retained graph, so it is current only then.
+    #[must_use]
+    pub fn presentation_settled(&self) -> bool {
+        self.prepared_authority.as_ref().is_none_or(|authority| {
+            authority
+                .lock()
+                .is_ok_and(|authority| authority.settled())
+        })
     }
 
     /// Install synchronous bounded host admission/delivery before frame commit.
@@ -363,28 +459,34 @@ impl AttachObserverPublisher {
             // incoming transport frame. The UI independently validates its live
             // viewport before acknowledging output.
             let authority = self.prepared_authority.get_or_insert_with(|| {
-                PresentationAuthority::new(
+                Arc::new(std::sync::Mutex::new(PresentationAuthority::new(
                     self.epoch,
                     attached_id,
                     *viewport_generation,
                     prepared.buffer().area(),
-                )
+                )))
             });
-            authority.rebind(
-                self.epoch,
-                attached_id,
-                *viewport_generation,
-                prepared.buffer().area(),
+            {
+                let mut authority = authority
+                    .lock()
+                    .map_err(|_| bmux_error::err!("presentation authority poisoned"))?;
+                authority.rebind(
+                    self.epoch,
+                    attached_id,
+                    *viewport_generation,
+                    prepared.buffer().area(),
+                );
+                authority.stage(&candidate)?;
+                authority.admit(&candidate)?;
+            }
+            let receipt = presentation_receipt(
+                candidate.identity,
+                Arc::clone(authority),
+                self.presented_hook.clone(),
             );
-            authority.stage(&candidate)?;
-            authority
-                .present_with_grid_fragments(candidate, |accepted| delivery(accepted.clone()))
-                .map_err(|error| match error {
-                    bmux_frontend_runtime::presentation::DeliveryError::Rejected(reason) => {
-                        bmux_error::Error::new(reason)
-                    }
-                    bmux_frontend_runtime::presentation::DeliveryError::Output(error) => error,
-                })?;
+            // The presenter settles the receipt (maybe later, on its own thread);
+            // only a presented settlement commits interaction authority.
+            delivery(candidate, receipt)?;
         }
         let snapshot = Arc::new(AttachSnapshot {
             epoch: self.epoch,
@@ -403,6 +505,25 @@ impl AttachObserverPublisher {
         self.report_rejection(None);
         Ok(())
     }
+}
+
+/// The receipt for one admitted delivery: settling it presented commits it in `authority`
+/// and then runs `hook`. The authority's lock is released before the hook runs.
+fn presentation_receipt(
+    identity: bmux_frontend_runtime::presentation::PresentationIdentity,
+    authority: SharedAuthority,
+    hook: Option<Arc<PresentedHook>>,
+) -> bmux_frontend_runtime::presentation::PresentationReceipt {
+    use bmux_frontend_runtime::presentation::{PresentationOutcome, PresentationReceipt};
+    PresentationReceipt::new(identity, move |outcome| {
+        let presented = outcome == PresentationOutcome::Presented;
+        let committed = authority
+            .lock()
+            .is_ok_and(|mut authority| authority.settle(identity, presented));
+        if committed && let Some(hook) = hook {
+            hook(identity);
+        }
+    })
 }
 
 fn surface_provenance(
@@ -1033,6 +1154,8 @@ mod tests {
                 .prepared_authority
                 .as_ref()
                 .unwrap()
+                .lock()
+                .unwrap()
                 .committed()
                 .unwrap()
                 .prepared,
@@ -1186,6 +1309,58 @@ mod tests {
         assert_eq!(observer.latest().unwrap().revision, 2);
         publisher.set_prepared_viewport_generation(8).unwrap();
         assert!(publisher.set_prepared_viewport_generation(7).is_err());
+    }
+
+    #[test]
+    fn asynchronous_delivery_commits_authority_only_on_presented_receipt() {
+        use std::sync::Mutex;
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let holder = Arc::clone(&held);
+        let hooked = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&hooked);
+        let mut publisher =
+            AttachObserverPublisher::for_prepared_delivery_with_receipts(1, move |_, receipt| {
+                holder.lock().unwrap().push(receipt);
+                Ok(())
+            });
+        publisher.set_presented_hook(move |identity| hook.lock().unwrap().push(identity.revision));
+        let prepared = PresentationState::new(Rect::new(0, 0, 2, 1))
+            .prepare(Damage::Full, |_| {})
+            .unwrap();
+        let graph = RetainedCompositor::new();
+        let target = Uuid::new_v4();
+        let ends = std::collections::BTreeMap::new();
+        // Admission returns at once; nothing is committed until a receipt says so.
+        for _ in 0..3 {
+            publisher
+                .publish(target, prepared.clone(), &graph, &ends, None)
+                .unwrap();
+        }
+        assert_eq!(publisher.committed_prepared_identity(), None);
+        assert_eq!(publisher.latest_prepared_identity().unwrap().revision, 3);
+        assert!(!publisher.presentation_settled());
+        let mut receipts = std::mem::take(&mut *held.lock().unwrap());
+        let third = receipts.pop().unwrap();
+        let second = receipts.pop().unwrap();
+        let first = receipts.pop().unwrap();
+        // The first was shown while the others were on their way.
+        first.presented();
+        assert_eq!(publisher.committed_prepared_identity().unwrap().revision, 1);
+        assert!(!publisher.presentation_settled());
+        second.superseded();
+        assert!(!publisher.presentation_settled());
+        third.presented();
+        assert_eq!(publisher.committed_prepared_identity().unwrap().revision, 3);
+        assert!(publisher.presentation_settled());
+        assert_eq!(*hooked.lock().unwrap(), [1, 3]);
+        // A failed frame leaves the committed one current.
+        publisher
+            .publish(target, prepared, &graph, &ends, None)
+            .unwrap();
+        held.lock().unwrap().pop().unwrap().failed("surface lost");
+        assert_eq!(publisher.committed_prepared_identity().unwrap().revision, 3);
+        assert!(publisher.presentation_settled());
+        assert_eq!(*hooked.lock().unwrap(), [1, 3]);
     }
 
     #[test]
