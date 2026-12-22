@@ -298,6 +298,13 @@ the mailbox, lifetime), `queue_ns` (admission until the main thread took the fra
 `output_ns` (the main thread's render and present). Before this path the attach thread was
 blocked for `queue_ns + output_ns` of every frame; now admission costs it microseconds.
 
+Observed on a real window (`scripts/perf-bterm-keys.py`, release build, Xvfb and lavapipe,
+60 keys, machine load average about 40): the main thread took a frame about 0.2 ms (p50)
+after the attachment published it, and drawing and presenting it took about 9 ms (p50)
+more. Those 9 ms per frame are what the attach thread used to wait for before reading the
+next key; it now reads keys throughout. (Absolute key-to-present times in that run were
+dominated by the loaded machine's PTY echo, outside this path.)
+
 ## Fractional zoom acceptance and measurement
 
 Whole-window zoom changes logical typography, then rerasterizes at the current
