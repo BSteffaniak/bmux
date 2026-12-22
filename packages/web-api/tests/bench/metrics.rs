@@ -340,13 +340,18 @@ pub fn run_child(args: &[&str]) -> String {
     stdout
 }
 
-/// `(symbol, samples)` from `perf report --sort symbol --stdio -q -n` output.
+/// `(symbol, weight)` from `perf report --sort symbol --stdio -q` output: samples with `-n`, or
+/// the cycles they stand for with `-F period,sym`.
 pub fn parse_report(report: &str) -> Vec<(String, u64)> {
     report
         .lines()
         .filter_map(|line| {
-            let (_, rest) = line.trim().split_once('%')?;
-            let rest = rest.trim_start();
+            // `Overhead Samples Symbol` (`-n`) or `Period Symbol` (`-F period,sym`).
+            let line = line.trim();
+            let rest = line
+                .split_once('%')
+                .map_or(line, |(_, rest)| rest)
+                .trim_start();
             let (count, symbol) = rest.split_once(char::is_whitespace)?;
             let count = count.parse().ok()?;
             let symbol = symbol

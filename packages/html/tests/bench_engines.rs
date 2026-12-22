@@ -295,7 +295,12 @@ mod gates {
                     "symbol",
                     "--stdio",
                     "-q",
-                    "-n",
+                    // Weighted by the cycles each sample stands for: with `-F max` perf
+                    // adapts each thread's sampling period, so a thread that mostly waits
+                    // (the host's, during a handoff) gets many short-period samples and
+                    // counting samples overstates it many times over.
+                    "-F",
+                    "period,sym",
                     "-i",
                 ])
                 .arg(&data)
@@ -314,14 +319,17 @@ mod gates {
                 "(no bmux symbols in the profile: build with `--profile profiling`, which keeps them)"
             );
         }
-        println!("| subsystem ({ENGINE}, {name}, {runs} cold runs, {total} samples) | self time |");
+        println!(
+            "| subsystem ({ENGINE}, {name}, {runs} cold runs, {:.0} M user cycles) | self time |",
+            total as f64 / 1e6
+        );
         println!("| --- | ---: |");
         for (group, percent) in metrics::group_profile(&samples) {
             println!("| {group} | {percent:.1}% |");
         }
         println!("\ntop symbols:");
         for (symbol, count) in samples.iter().take(30) {
-            #[allow(clippy::cast_precision_loss)] // Sample counts far below 2^52.
+            #[allow(clippy::cast_precision_loss)] // Cycle counts far below 2^52.
             let percent = *count as f64 * 100.0 / total.max(1) as f64;
             println!("{percent:6.2}%  {symbol}");
         }
