@@ -176,6 +176,9 @@ pub enum StyleChange {
     Rebuild,
 }
 
+/// Layouts the trash ([`LayoutTree::collect_garbage`]) is kept for at most.
+const TRASH_LAYOUTS: u32 = 3;
+
 /// The layout state of one document.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
@@ -199,6 +202,10 @@ pub struct LayoutTree {
     partial: bool,
     /// The pool parallel layout runs on ([`Self::set_parallel`]).
     parallel: Option<Parallel>,
+    /// Results layouts replaced, dropped by [`Self::collect_garbage`].
+    trash: engine::Trash,
+    /// Layouts since the trash was last emptied.
+    trash_age: u32,
 }
 
 impl LayoutTree {
@@ -225,6 +232,8 @@ impl LayoutTree {
             skips: ContentSkips::default(),
             partial: false,
             parallel: None,
+            trash: engine::Trash::default(),
+            trash_age: 0,
         }
     }
 
@@ -267,6 +276,20 @@ impl LayoutTree {
         for node in changed {
             self.mark_dirty(node);
         }
+    }
+
+    /// Drop what layouts replaced (old cached layouts and flow records): layouts keep it
+    /// for the host to drop when idle, since freeing a subtree costs about what building it
+    /// did. Layouts drop it themselves after a few layouts without this.
+    pub fn collect_garbage(&mut self) {
+        self.trash = engine::Trash::default();
+        self.trash_age = 0;
+    }
+
+    /// How many replaced layout results wait for [`Self::collect_garbage`].
+    #[must_use]
+    pub const fn garbage(&self) -> usize {
+        self.trash.len()
     }
 
     /// The skipped contents last set ([`Self::set_skipped_contents`]).
@@ -800,6 +823,11 @@ impl LayoutTree {
         } else {
             viewport
         };
+        // A host that never collects the trash: drop it every few layouts.
+        self.trash_age += 1;
+        if self.trash_age > TRASH_LAYOUTS {
+            self.collect_garbage();
+        }
         {
             let mut engine = Engine {
                 tree: &self.boxes,
@@ -824,9 +852,11 @@ impl LayoutTree {
                     .as_ref()
                     .filter(|_| resume.is_none() && !mode.is_vertical()),
                 ahead: false,
+                trash: std::mem::take(&mut self.trash),
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;
+            self.trash = std::mem::take(&mut engine.trash);
             document
         }
     }

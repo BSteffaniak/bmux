@@ -445,7 +445,7 @@ pub fn warm(
 }
 
 /// Stores lines laid out ahead in their container's cache, where the flow finds them.
-pub fn store_warmed(cache: &mut BoxCache, warmed: Warmed) {
+pub fn store_warmed(cache: &mut BoxCache, warmed: Warmed, trash: &mut super::Trash) {
     let width = warmed.width.to_bits();
     if cache
         .inline
@@ -466,7 +466,7 @@ pub fn store_warmed(cache: &mut BoxCache, warmed: Warmed) {
         layout: true,
     };
     cache.lines.swap(0, 1);
-    cache.lines[0] = Some((key, Arc::new(lines)));
+    trash.lines(cache.lines[0].replace((key, Arc::new(lines))));
 }
 
 /// The prepared content of a context with bidi levels, from the box's cache when it was
@@ -960,7 +960,8 @@ pub fn layout_inline_content(
     if !same {
         entries.swap(0, 1);
     }
-    entries[0] = Some((key, Arc::new(lines)));
+    let old = entries[0].replace((key, Arc::new(lines)));
+    e.trash.lines(old);
     out.children.extend(own.children);
     out.hoisted.extend(own.hoisted);
     if out.first_baseline.is_none() {

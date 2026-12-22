@@ -381,13 +381,12 @@ impl Entry {
 }
 
 /// Order `ops` metadata first (stable within each phase); returns how many are metadata.
-fn partition_phases(ops: &mut Vec<Op>) -> usize {
-    let (meta, paint): (Vec<Op>, Vec<Op>) =
-        ops.drain(..).partition(|op| op.phase() == Phase::Metadata);
-    let count = meta.len();
-    ops.extend(meta);
-    ops.extend(paint);
-    count
+fn partition_phases(ops: &mut [Op]) -> usize {
+    // Stable, in place: an item has a handful of ops.
+    ops.sort_by_key(|op| op.phase() != Phase::Metadata);
+    ops.iter()
+        .take_while(|op| op.phase() == Phase::Metadata)
+        .count()
 }
 
 /// The cached items of one fragment, for one generation of its display items.
@@ -819,7 +818,8 @@ impl CellPainter {
         if cache.generation != node.generation || cache.items.len() != node.items.len() {
             self.live -= cache.items.iter().filter(|e| e.is_some()).count();
             cache.generation = node.generation;
-            cache.items = vec![None; node.items.len()];
+            cache.items.clear();
+            cache.items.resize(node.items.len(), None);
         }
         let mut visited = 0;
         for (at, item) in node.items.iter().enumerate() {

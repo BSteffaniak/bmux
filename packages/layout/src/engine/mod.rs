@@ -198,6 +198,63 @@ impl CacheKey {
 
 const CACHE_ENTRIES: usize = 8;
 
+/// Layout results a layout replaced, dropped later ([`crate::LayoutTree::collect_garbage`])
+/// instead of in the layout: freeing an old subtree of fragments costs about as much as
+/// building it, and is better spent when the host is idle.
+#[derive(Debug, Default)]
+pub struct Trash {
+    items: Vec<Garbage>,
+}
+
+impl Clone for Trash {
+    /// A copy of a layout state starts with nothing to drop.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// One replaced layout result.
+#[derive(Debug)]
+#[allow(dead_code)]
+// Held only to be dropped later.
+enum Garbage {
+    Output(Output),
+    Lines(Arc<inline::CachedLines>),
+    Flows(Vec<Arc<block::ChildFlow>>),
+    Runs(groups::Runs),
+}
+
+impl Trash {
+    pub(crate) fn output(&mut self, output: Output) {
+        if output.fragment.is_some() {
+            self.items.push(Garbage::Output(output));
+        }
+    }
+
+    pub(crate) fn lines(&mut self, lines: Option<(inline::InlineKey, Arc<inline::CachedLines>)>) {
+        if let Some((_, lines)) = lines {
+            self.items.push(Garbage::Lines(lines));
+        }
+    }
+
+    pub(crate) fn flows(&mut self, flows: Vec<Arc<block::ChildFlow>>) {
+        if !flows.is_empty() {
+            self.items.push(Garbage::Flows(flows));
+        }
+    }
+
+    pub(crate) fn runs(&mut self, runs: groups::Runs) {
+        if !runs.is_empty() {
+            self.items.push(Garbage::Runs(runs));
+        }
+    }
+
+    /// How many results wait to be dropped.
+    pub(crate) const fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
 /// Per-box layout cache.
 #[derive(Debug, Clone, Default)]
 pub struct BoxCache {
@@ -237,15 +294,15 @@ impl BoxCache {
         self.entries.last().map(|(_, out)| out)
     }
 
-    fn store(&mut self, key: CacheKey, output: Output) {
+    fn store(&mut self, key: CacheKey, output: Output, trash: &mut Trash) {
         if let Some(entry) = self.entries.iter_mut().find(|(k, _)| *k == key) {
             if entry.1.fragment.is_none() || output.fragment.is_some() {
-                entry.1 = output;
+                trash.output(std::mem::replace(&mut entry.1, output));
             }
             return;
         }
         if self.entries.len() >= CACHE_ENTRIES {
-            self.entries.remove(0);
+            trash.output(self.entries.remove(0).1);
         }
         self.entries.push((key, output));
     }
@@ -300,6 +357,8 @@ pub struct Engine<'a> {
     pub parallel: Option<&'a crate::Parallel>,
     /// Whether the flow being laid out is inside one whose lines were broken ahead.
     pub ahead: bool,
+    /// What this layout replaced, to drop later.
+    pub trash: Trash,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -325,7 +384,7 @@ impl Engine<'_> {
             // Skipped contents: a size-contained box with nothing inside, whatever its
             // display.
             let output = block::layout_independent_block(self, id, input);
-            self.cache[id.index()].store(key, output.clone());
+            self.cache[id.index()].store(key, output.clone(), &mut self.trash);
             return output;
         }
         // Only the root's own block flow, and that of scroll containers with a definite
@@ -366,7 +425,7 @@ impl Engine<'_> {
             self.partial = outer.2;
         }
         if self.stopped == stopped {
-            self.cache[id.index()].store(key, output.clone());
+            self.cache[id.index()].store(key, output.clone(), &mut self.trash);
         }
         output
     }

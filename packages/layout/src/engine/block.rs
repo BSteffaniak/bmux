@@ -499,10 +499,12 @@ impl FlowRecords {
             .map(|(_, records)| records.as_slice())
     }
 
-    fn put(&mut self, key: FlowKey, records: Vec<Arc<ChildFlow>>) {
-        self.records.retain(|(k, _)| *k != key);
+    fn put(&mut self, key: FlowKey, records: Vec<Arc<ChildFlow>>, trash: &mut super::Trash) {
+        if let Some(at) = self.records.iter().position(|(k, _)| *k == key) {
+            trash.flows(self.records.remove(at).1);
+        }
         if self.records.len() >= FLOW_RECORDS {
-            self.records.remove(0);
+            trash.flows(self.records.remove(0).1);
         }
         self.records.push((key, records));
     }
@@ -699,7 +701,7 @@ pub fn layout_flow_children(
     let children = &tree.get(container).children;
     let records = flow_children(e, children, (old, exact), bfc, cb, out);
     let mut kept = previous;
-    kept.put(key, records);
+    kept.put(key, records, &mut e.trash);
     e.cache[container.index()].flows = kept;
 }
 

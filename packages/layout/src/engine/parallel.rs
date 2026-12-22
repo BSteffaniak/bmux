@@ -130,6 +130,7 @@ pub fn warm_lines(e: &mut Engine<'_>, parallel: &Parallel, container: BoxId, wid
                             skips,
                             parallel: None,
                             ahead: true,
+                            trash: super::Trash::default(),
                         };
                         for (id, width, prepared) in jobs {
                             out.push(inline::warm(&mut worker, *id, *width, prepared.clone()));
@@ -154,6 +155,6 @@ pub fn warm_lines(e: &mut Engine<'_>, parallel: &Parallel, container: BoxId, wid
     }
     for warmed in results.into_iter().flatten() {
         let id = warmed.container();
-        inline::store_warmed(&mut e.cache[id.index()], warmed);
+        inline::store_warmed(&mut e.cache[id.index()], warmed, &mut e.trash);
     }
 }

@@ -288,7 +288,7 @@ pub struct FlowPayload {
 }
 
 /// The records of one flow's runs.
-type Runs = Vec<Run<FlowPayload>>;
+pub(super) type Runs = Vec<Run<FlowPayload>>;
 
 /// The group records of a container for the last few containing blocks, each with the
 /// container's child list stamp.
@@ -320,10 +320,12 @@ impl GroupRecords {
             .map(|(_, stamp, records)| (records.as_slice(), *stamp))
     }
 
-    fn put(&mut self, key: FlowKey, stamp: u64, records: Runs) {
-        self.records.retain(|(k, _, _)| *k != key);
+    fn put(&mut self, key: FlowKey, stamp: u64, records: Runs, trash: &mut super::Trash) {
+        if let Some(at) = self.records.iter().position(|(k, _, _)| *k == key) {
+            trash.runs(self.records.remove(at).2);
+        }
         if self.records.len() >= FLOW_RECORDS {
-            self.records.remove(0);
+            trash.runs(self.records.remove(0).2);
         }
         self.records.push((key, stamp, records));
     }
@@ -423,7 +425,7 @@ pub fn layout_flow_groups(
         records.push(run);
     }
     let mut kept = previous;
-    kept.put(key, container_box.stamp(), records);
+    kept.put(key, container_box.stamp(), records, &mut e.trash);
     e.cache[container.index()].groups = kept;
 }
 

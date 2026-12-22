@@ -2776,6 +2776,9 @@ impl Page for NativePage {
 
     fn tick(&mut self, _now: Duration) -> Dirty {
         self.trash.clear();
+        if let Some(boxes) = self.boxes.as_mut() {
+            boxes.collect_garbage();
+        }
         if self.needs_layout() {
             Dirty::LAYOUT
         } else if self.scroll_dirty {
