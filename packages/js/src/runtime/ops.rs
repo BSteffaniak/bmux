@@ -130,7 +130,7 @@ impl Runtime {
         // The function object is made on first observable access (see `materialize_slot`).
         let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
         self.lazy_builtins.push(crate::runtime::LazyBuiltin {
-            f,
+            f: crate::runtime::LazyFn::Builtin(f),
             length,
             realm: self.realm,
         });

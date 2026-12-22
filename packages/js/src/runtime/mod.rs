@@ -69,10 +69,19 @@ impl Default for RuntimeOptions {
 /// the slot that refers to it, so it is not kept here (every document holds some 400).
 #[derive(Clone, Copy)]
 pub(crate) struct LazyBuiltin {
-    pub(crate) f: crate::object::NativeFnPtr,
+    pub(crate) f: LazyFn,
     pub(crate) length: u32,
     /// The realm whose object holds the slot: the function is made in that realm.
     pub(crate) realm: u32,
+}
+
+/// What a lazy builtin slot creates.
+#[derive(Clone, Copy)]
+pub(crate) enum LazyFn {
+    /// A builtin function pointer.
+    Builtin(crate::object::NativeFnPtr),
+    /// A host function by identity.
+    Host(crate::object::HostId),
 }
 
 /// Runtime ids (0 is never used).
@@ -405,6 +414,8 @@ pub struct Runtime {
     pub(crate) id: u32,
     /// Builtin methods not created yet (`Slot::LazyBuiltin` indexes).
     pub(crate) lazy_builtins: Vec<LazyBuiltin>,
+    /// Each realm's host data ([`Runtime::set_realm_host_data`]), by realm id.
+    pub(crate) realm_host_data: Vec<Option<Rc<dyn std::any::Any>>>,
     /// The interned `typeof` results (see `ops::TYPEOF_NAMES`).
     pub(crate) typeof_atoms: [Atom; 8],
     pub(crate) native_depth: u32,
@@ -528,6 +539,7 @@ impl Runtime {
             pin_base: 0,
             typeof_atoms,
             lazy_builtins: Vec::with_capacity(512),
+            realm_host_data: Vec::new(),
             id: u32::try_from(NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 .unwrap_or(0),
             native_depth: 0,
@@ -739,6 +751,83 @@ impl Runtime {
             Value::Object(fun),
             crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
         );
+    }
+
+    /// Creates a host function by identity (see [`crate::object::HostId`]).
+    pub fn create_host_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        id: crate::object::HostId,
+    ) -> Value {
+        Value::Object(self.native_fn_with(name, length, NativeImpl::Id(id), false, Vec::new()))
+    }
+
+    /// Defines a method of `obj` (writable, configurable, non-enumerable) whose function is
+    /// the host function `id`, named `key`. Its function object is made on first access to
+    /// the property, which is a data property all along.
+    ///
+    /// # Panics
+    ///
+    /// Panics past 2^32 lazy methods.
+    pub fn define_host_method(
+        &mut self,
+        obj: Gc,
+        key: &str,
+        length: u32,
+        id: crate::object::HostId,
+    ) {
+        if obj == self.intrinsics.global {
+            let f = self.create_host_function(key, length, id);
+            let k = self.atoms.key_str(key);
+            self.define_value(
+                obj,
+                k,
+                f,
+                crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+            );
+            return;
+        }
+        let k = self.atoms.key_str(key);
+        let crate::value::PropertyKey::Atom(atom) = k else {
+            let f = self.create_host_function(key, length, id);
+            self.define_value(
+                obj,
+                k,
+                f,
+                crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+            );
+            return;
+        };
+        let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
+        self.lazy_builtins.push(LazyBuiltin {
+            f: LazyFn::Host(id),
+            length,
+            realm: self.realm,
+        });
+        self.heap.put_named(
+            obj,
+            &mut self.shapes,
+            atom,
+            crate::object::Slot::LazyBuiltin(index),
+            crate::shape::WRITABLE | crate::shape::CONFIGURABLE,
+        );
+    }
+
+    /// Sets the current realm's host data, which host functions by identity read
+    /// ([`Runtime::realm_host_data`]) while they run in that realm.
+    pub fn set_realm_host_data(&mut self, data: Rc<dyn std::any::Any>) {
+        let realm = self.realm as usize;
+        if self.realm_host_data.len() <= realm {
+            self.realm_host_data.resize(realm + 1, None);
+        }
+        self.realm_host_data[realm] = Some(data);
+    }
+
+    /// The current realm's host data ([`Runtime::set_realm_host_data`]).
+    #[must_use]
+    pub fn realm_host_data(&self) -> Option<&Rc<dyn std::any::Any>> {
+        self.realm_host_data.get(self.realm as usize)?.as_ref()
     }
 
     /// Creates a host function value.

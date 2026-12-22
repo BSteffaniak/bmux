@@ -4117,9 +4117,20 @@ impl Runtime {
                     .map(crate::string::ConstStr::to_rust_string)
                     .unwrap_or_default();
                 // Made in the realm that owns the holder, whichever realm touches it.
-                let fun = self.with_realm(Realm(entry.realm), |rt| {
-                    rt.native_fn(&name, entry.length, entry.f, false)
-                });
+                let fun = match entry.f {
+                    super::LazyFn::Builtin(f) => self.with_realm(Realm(entry.realm), |rt| {
+                        rt.native_fn(&name, entry.length, f, false)
+                    }),
+                    super::LazyFn::Host(id) => self.with_realm(Realm(entry.realm), |rt| {
+                        rt.native_fn_with(
+                            &name,
+                            entry.length,
+                            NativeImpl::Id(id),
+                            false,
+                            Vec::new(),
+                        )
+                    }),
+                };
                 let o = self.heap.obj_mut(holder);
                 o.replace_named(&self.shapes, atom, Slot::Data(Val::object(fun)));
                 Value::Object(fun)

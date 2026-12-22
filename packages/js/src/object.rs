@@ -119,6 +119,26 @@ pub type NativeFnPtr =
 /// A host closure.
 pub type HostFn = Rc<dyn Fn(&mut crate::Runtime, &Value, &[Value]) -> crate::JsResult<Value>>;
 
+/// A host function by identity ([`HostId::call`]): `(runtime, key, datum, this, args)`.
+pub type HostIdFn = fn(&mut crate::Runtime, usize, u32, &Value, &[Value]) -> crate::JsResult<Value>;
+
+/// A host function without a closure.
+///
+/// It is a function pointer, a key the host gives it (opaque to the engine, such as the
+/// host's own function pointer) and a small datum (such as an index into a name table). The
+/// state it reads lives with its realm
+/// ([`crate::Runtime::set_realm_host_data`]), so functions like it can be created on first
+/// access ([`crate::Runtime::define_host_method`]) and share no per-function allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct HostId {
+    /// The entry point.
+    pub call: HostIdFn,
+    /// Passed to `call`.
+    pub key: usize,
+    /// Passed to `call`.
+    pub datum: u32,
+}
+
 /// How a native function is implemented.
 #[derive(Clone)]
 pub enum NativeImpl {
@@ -128,6 +148,8 @@ pub enum NativeImpl {
     Host(HostFn),
     /// A host constructor closure (sees `new.target`).
     HostCtor(crate::host::HostConstructor),
+    /// A host function by identity.
+    Id(HostId),
 }
 
 impl std::fmt::Debug for NativeImpl {
@@ -136,6 +158,7 @@ impl std::fmt::Debug for NativeImpl {
             Self::Builtin(_) => f.write_str("Builtin"),
             Self::Host(_) => f.write_str("Host"),
             Self::HostCtor(_) => f.write_str("HostCtor"),
+            Self::Id(_) => f.write_str("Id"),
         }
     }
 }

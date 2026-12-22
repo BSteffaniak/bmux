@@ -174,6 +174,7 @@ impl Runtime {
         let r = match imp {
             NativeImpl::Builtin(f) => f(self, this, args, new_target),
             NativeImpl::Host(f) => f(self, this, args),
+            NativeImpl::Id(h) => (h.call)(self, h.key, h.datum, this, args),
             NativeImpl::HostCtor(f) => f(self, this, args, new_target),
         };
         if let Some(caller) = saved_caller {
@@ -313,6 +314,7 @@ impl Runtime {
         match imp {
             NativeImpl::Builtin(f) => f(rt, this, args, None),
             NativeImpl::Host(f) => f(rt, this, args),
+            NativeImpl::Id(h) => (h.call)(rt, h.key, h.datum, this, args),
             NativeImpl::HostCtor(f) => f(rt, this, args, None),
         }
     }

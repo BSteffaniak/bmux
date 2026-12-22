@@ -40,7 +40,7 @@ fn replace(rt: &mut Runtime, obj: Gc, name: &'static str, f: crate::object::Nati
         },
     ) && let crate::object::Slot::LazyBuiltin(i) = p.slot
     {
-        rt.lazy_builtins[i as usize].f = f;
+        rt.lazy_builtins[i as usize].f = crate::runtime::LazyFn::Builtin(f);
         return;
     }
     if let Some((_, p)) = rt.heap.obj(obj).get_named(
