@@ -6189,6 +6189,7 @@ dependencies = [
  "bmux_tui",
  "libc",
  "memchr",
+ "proptest",
  "serde",
  "switchy_deflate",
  "switchy_uuid",

@@ -29,4 +29,16 @@ fn bench_kernels() {
     report_throughput("base64 decode, 8 MiB", bytes.len(), || {
         black_box(base64_decode(black_box(&coded)));
     });
+    // MIME's lines, and a byte to skip in every group.
+    for (label, every) in [("76-character lines", 76), ("a skip in each group", 4)] {
+        let lines: Vec<u8> = coded.chunks(every).collect::<Vec<_>>().join(&b'\n');
+        assert_eq!(base64_decode(&lines), bytes);
+        report_throughput(
+            &format!("base64 decode, {label}, 8 MiB"),
+            bytes.len(),
+            || {
+                black_box(base64_decode(black_box(&lines)));
+            },
+        );
+    }
 }
