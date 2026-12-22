@@ -180,7 +180,7 @@ impl<'a> Parser<'a> {
                 {
                     return self.error("keyword must not contain escapes", span.start);
                 }
-                self.check_identifier(&name, span.start, true)?;
+                self.check_identifier(name.0, span.start, true)?;
                 self.advance()?;
                 let params = vec![Param {
                     pattern: Pattern::Ident(name, span),
@@ -1006,6 +1006,8 @@ impl<'a> Parser<'a> {
             if !self.ctx.new_target {
                 return self.error("`new.target` outside of a function", start);
             }
+            self.ref_log
+                .push((start, crate::compiler::analysis::NEW_TARGET));
             self.advance()?;
             return Ok(Expr::NewTarget(self.span_from(start)));
         }
@@ -1080,11 +1082,20 @@ impl<'a> Parser<'a> {
                     start,
                 );
             }
+            {
+                use crate::compiler::analysis::{CALLEE, NEW_TARGET, THIS};
+                self.ref_log
+                    .extend([(start, THIS), (start, NEW_TARGET), (start, CALLEE)]);
+            }
             let args = self.parse_arguments()?;
             return Ok(Expr::SuperCall(self.slice(args), self.span_from(start)));
         }
         if !self.ctx.super_prop {
             return self.error("`super` is only valid in methods", start);
+        }
+        {
+            use crate::compiler::analysis::{HOME, THIS};
+            self.ref_log.extend([(start, HOME), (start, THIS)]);
         }
         if self.eat(Punct::Dot)? {
             let TokenKind::Identifier { name, .. } = &self.tok.kind else {
@@ -1221,6 +1232,7 @@ impl<'a> Parser<'a> {
                 if !escaped {
                     match name_s.as_ref() {
                         "this" => {
+                            self.ref_log.push((span.start, crate::compiler::analysis::THIS));
                             self.advance()?;
                             return Ok(Expr::This(span));
                         }
@@ -1254,7 +1266,7 @@ impl<'a> Parser<'a> {
                 {
                     return self.error("keyword must not contain escapes", start);
                 }
-                self.check_identifier(&name_s, start, false)?;
+                self.check_identifier(name_s.0, start, false)?;
                 self.advance()?;
                 if &*name_s == "eval"
                     && self.is(Punct::LParen)
@@ -1433,6 +1445,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::PrivateName(n) => {
                 let n: Name<'a> = self.name_str(n);
+                let at = self.start();
+                self.log_private(&n, at);
                 self.advance()?;
                 (PropKey::Private(n), None)
             }
@@ -1541,7 +1555,7 @@ impl<'a> Parser<'a> {
         if self.is_reserved_word(&name) && &*name != "yield" && &*name != "await" {
             return self.error(format!("unexpected reserved word `{name}`"), key_start);
         }
-        self.check_identifier(&name, key_start, false)?;
+        self.check_identifier(name.0, key_start, false)?;
         let span = self.span_from(key_start);
         let ident_expr = Expr::Ident(name, span);
         if self.is(Punct::Eq) {
@@ -1666,7 +1680,7 @@ impl<'a> Parser<'a> {
                     if escaped && self.is_reserved_word(&name) {
                         return self.error("keyword must not contain escapes", key_start);
                     }
-                    self.check_identifier(&name, key_start, true)?;
+                    self.check_identifier(name.0, key_start, true)?;
                     let target = Pattern::Ident(name, self.span_from(key_start));
                     if self.eat(Punct::Eq)? {
                         let v = self.parse_assignment()?;
@@ -1705,7 +1719,22 @@ impl<'a> Parser<'a> {
     }
 
     /// Records a private name reference for checking at the end of the class body.
+    /// Logs `#name` (at `at`) as a referenced name (see [`Parser::ref_log`]).
+    pub(crate) fn log_private(&mut self, name: &Name<'a>, at: u32) {
+        let src = self.lx.source();
+        let i = at as usize;
+        let text: &'a str = if src.as_bytes().get(i) == Some(&b'#')
+            && src.get(i + 1..i + 1 + name.len()) == Some(name.0)
+        {
+            &src[i..=i + name.len()]
+        } else {
+            self.arena.alloc_str(&format!("#{name}"))
+        };
+        self.ref_log.push((at, text));
+    }
+
     pub fn reference_private(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {
+        self.log_private(name, at);
         match self.private_scopes.last_mut() {
             Some(scope) => {
                 scope.referenced.push((*name, at));

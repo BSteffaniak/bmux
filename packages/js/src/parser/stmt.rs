@@ -202,6 +202,9 @@ impl<'a> Parser<'a> {
                     if self.ctx.strict {
                         return self.error("`with` in strict mode", start);
                     }
+                    if let Some(f) = self.fn_flags.last_mut() {
+                        f.dynamic = true;
+                    }
                     self.advance()?;
                     self.expect(Punct::LParen)?;
                     let object = self.parse_expression()?;
@@ -945,7 +948,7 @@ impl<'a> Parser<'a> {
                     if is_string {
                         return self.unexpected();
                     }
-                    self.check_identifier(&imported, at, true)?;
+                    self.check_identifier(imported.0, at, true)?;
                     self.declare_lexical(&imported, at)?;
                     imported
                 };

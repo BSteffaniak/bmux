@@ -326,6 +326,13 @@ pub(crate) struct Parts<'a> {
     private_scopes: Vec<PrivateScope<'a>>,
     fn_flags: Vec<FnFlags>,
     direct_evals: Vec<u32>,
+    ref_log: Vec<(u32, &'a str)>,
+    inner_log: Vec<(u32, &'a str)>,
+    names_scratch: Vec<&'a str>,
+    names_out: Vec<&'a str>,
+    source_names: Vec<crate::bytecode::SourceName>,
+    ref_dedupe: Vec<u32>,
+    ref_seen: Vec<u8>,
     array_trailing_comma: Vec<u32>,
     export_locals: Vec<(Name<'a>, u32)>,
     lazy_children: Vec<LazyChild>,
@@ -358,6 +365,13 @@ impl Parts<'_> {
             private_scopes: recycle(private_scopes),
             fn_flags,
             direct_evals,
+            ref_log: recycle(self.ref_log),
+            inner_log: recycle(self.inner_log),
+            names_scratch: recycle(self.names_scratch),
+            names_out: recycle(self.names_out),
+            source_names: self.source_names,
+            ref_dedupe: self.ref_dedupe,
+            ref_seen: self.ref_seen,
             array_trailing_comma,
             export_locals: recycle(self.export_locals),
             lazy_children,
@@ -409,6 +423,15 @@ pub(crate) struct Label<'a> {
 pub(crate) struct FnFlags {
     pub has_direct_eval: bool,
     pub uses_arguments: bool,
+    /// The function or a nested one has a direct `eval` or a `with` statement: its references
+    /// are not narrowed to outward ones (see [`Parser::ref_log`]).
+    pub dynamic: bool,
+    /// Where the body's references start in [`Parser::ref_log`] (after the parameters').
+    pub body_mark: usize,
+    /// Where the function's outward references start in [`Parser::ref_log`] once it is closed.
+    pub refs_start: usize,
+    /// Where its nested functions' outward references start in [`Parser::inner_log`].
+    pub inner_start: usize,
 }
 
 pub(crate) struct Parser<'a> {
@@ -427,6 +450,23 @@ pub(crate) struct Parser<'a> {
     /// Offsets of direct `eval(` calls, in source order (an arrow function's parameters are
     /// parsed before it is known to be one, so their evals are found by position).
     pub direct_evals: Vec<u32>,
+    /// Every name referenced or bound so far, with its offset, in source order: identifiers,
+    /// the hidden names `this`, `new.target` and `super` use, and `#private` names. A closed
+    /// function's entries are replaced by its outward references (with its offset), so an
+    /// open function's entries are its references, and its nested functions' outward ones
+    /// (the capture analysis's `Refs`, collected while parsing).
+    pub ref_log: Vec<(u32, &'a str)>,
+    /// The outward references of closed functions whose enclosing function is still open
+    /// (entries as in [`Self::ref_log`]): an open function's captures.
+    pub inner_log: Vec<(u32, &'a str)>,
+    /// The captures of the function just closed, and a scratch list of names.
+    pub names_scratch: Vec<&'a str>,
+    pub names_out: Vec<&'a str>,
+    /// Scratch for a lazy function's `Refs`.
+    pub source_names: Vec<crate::bytecode::SourceName>,
+    /// Scratch for closing a function's references: a probe table and per-name flags.
+    pub ref_dedupe: Vec<u32>,
+    pub ref_seen: Vec<u8>,
     /// Offset of the first `CoverInitializedName` (`{a = 1}`) not yet reinterpreted as a pattern.
     pub cover_init_error: Option<u32>,
     /// Offset of the first `yield` or `await` expression seen (for arrow parameter checks).
@@ -481,6 +521,13 @@ impl Drop for Parser<'_> {
             private_scopes: std::mem::take(&mut self.private_scopes),
             fn_flags: std::mem::take(&mut self.fn_flags),
             direct_evals: std::mem::take(&mut self.direct_evals),
+            ref_log: std::mem::take(&mut self.ref_log),
+            inner_log: std::mem::take(&mut self.inner_log),
+            names_scratch: std::mem::take(&mut self.names_scratch),
+            names_out: std::mem::take(&mut self.names_out),
+            source_names: std::mem::take(&mut self.source_names),
+            ref_dedupe: std::mem::take(&mut self.ref_dedupe),
+            ref_seen: std::mem::take(&mut self.ref_seen),
             array_trailing_comma: std::mem::take(&mut self.array_trailing_comma),
             export_locals: std::mem::take(&mut self.export_locals),
             lazy_children: std::mem::take(&mut self.lazy_children),
@@ -597,6 +644,13 @@ impl<'a> Parser<'a> {
             private_scopes: parts.private_scopes,
             fn_flags,
             direct_evals: parts.direct_evals,
+            ref_log: parts.ref_log,
+            inner_log: parts.inner_log,
+            names_scratch: parts.names_scratch,
+            names_out: parts.names_out,
+            source_names: parts.source_names,
+            ref_dedupe: parts.ref_dedupe,
+            ref_seen: parts.ref_seen,
             cover_init_error: None,
             yield_await_pos: None,
             await_ident_pos: None,
@@ -913,10 +967,11 @@ impl<'a> Parser<'a> {
     /// Validates an identifier reference or binding name in the current context.
     pub fn check_identifier(
         &mut self,
-        name: &str,
+        name: &'a str,
         at: u32,
         binding: bool,
     ) -> Result<(), SyntaxError> {
+        self.ref_log.push((at, name));
         match name {
             "yield" => {
                 if self.ctx.yield_kw || self.ctx.strict {
@@ -972,7 +1027,7 @@ impl<'a> Parser<'a> {
         };
         let name: Name<'a> = *name;
         let span = self.tok.span;
-        self.check_identifier(&name, span.start, true)?;
+        self.check_identifier(name.0, span.start, true)?;
         self.advance()?;
         Ok((name, span))
     }
@@ -1007,6 +1062,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.check_private_references_top()?;
+        let parsed = self.program_parsed();
         self.pop_scope();
         Ok(Program {
             body: self.slice(body),
@@ -1014,7 +1070,25 @@ impl<'a> Parser<'a> {
             strict: self.ctx.strict,
             has_top_level_await: self.has_top_level_await,
             span: Span::new(0, u32::try_from(self.source().len()).unwrap_or(u32::MAX)),
+            parsed,
         })
+    }
+
+    /// The script's captures (its functions' outward references), unless it has `eval` or
+    /// `with`.
+    fn program_parsed(&mut self) -> Option<&'a crate::ast::ParsedRefs<'a>> {
+        let top = self.fn_flags.last().copied().unwrap_or_default();
+        let all = FnFlags {
+            inner_start: 0,
+            dynamic: true,
+            ..FnFlags::default()
+        };
+        self.close_inner(&all, false, 0);
+        if top.dynamic || top.has_direct_eval {
+            return None;
+        }
+        let inner = self.arena.alloc_slice(&self.names_scratch);
+        Some(self.alloc(crate::ast::ParsedRefs { outward: &[], inner }))
     }
 
     fn check_private_references_top(&self) -> Result<(), SyntaxError> {

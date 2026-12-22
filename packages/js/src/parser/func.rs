@@ -34,17 +34,31 @@ impl<'a> Parser<'a> {
         self.ctx = ctx;
         self.breakable = 0;
         self.iteration = 0;
-        self.fn_flags.push(FnFlags::default());
+        let mark = self.ref_log.len();
+        self.fn_flags.push(FnFlags {
+            body_mark: mark,
+            refs_start: mark,
+            inner_start: self.inner_log.len(),
+            ..FnFlags::default()
+        });
         self.push_scope(ScopeKind::Function);
         saved
     }
 
-    fn leave_function(&mut self, saved: Saved<'a>, is_arrow: bool) -> FnFlags {
+    /// Closes a function; `start` is an arrow function's start (its parameters were parsed
+    /// before it was known to be one).
+    fn leave_function(&mut self, saved: Saved<'a>, is_arrow: bool, start: u32) -> FnFlags {
+        let mut flags = self.fn_flags.last().copied().unwrap_or_default();
+        flags.refs_start = self.close_refs(&flags, is_arrow, start);
+        self.close_inner(&flags, is_arrow, start);
         self.pop_scope();
-        let flags = self.fn_flags.pop().unwrap_or_default();
-        if is_arrow && let Some(parent) = self.fn_flags.last_mut() {
-            parent.has_direct_eval |= flags.has_direct_eval;
-            parent.uses_arguments |= flags.uses_arguments;
+        self.fn_flags.pop();
+        if let Some(parent) = self.fn_flags.last_mut() {
+            parent.dynamic |= flags.dynamic || flags.has_direct_eval;
+            if is_arrow {
+                parent.has_direct_eval |= flags.has_direct_eval;
+                parent.uses_arguments |= flags.uses_arguments;
+            }
         }
         self.ctx = saved.ctx;
         self.labels = saved.labels;
@@ -101,7 +115,7 @@ impl<'a> Parser<'a> {
             self.ctx.yield_kw = is_generator;
             self.ctx.await_kw = is_async || self.ctx.module;
             self.ctx.static_block = false;
-            let r = self.check_identifier(&name, span.start, true);
+            let r = self.check_identifier(name.0, span.start, true);
             self.ctx = saved;
             r?;
             self.advance()?;
@@ -172,16 +186,17 @@ impl<'a> Parser<'a> {
         let private_refs = self.private_scopes.last().map_or(0, |p| p.referenced.len());
         let saved = self.enter_function(ctx);
         let result = self.parse_params_and_body(start, name, kind, is_async, is_generator);
-        let flags = self.leave_function(saved, false);
+        let flags = self.leave_function(saved, false, 0);
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval;
         f.uses_arguments = flags.uses_arguments;
         if lazy_ok {
-            self.make_lazy(&mut f, offset, outer, false);
+            self.make_lazy(&mut f, offset, outer, false, &flags);
             if f.lazy.is_some() {
-                self.release_body(mark, private_refs)?;
+                self.release_body(mark, private_refs, flags.refs_start)?;
             }
         }
+        self.attach_parsed(&mut f, &flags);
         Ok(self.register_lazy(f))
     }
 
@@ -193,6 +208,7 @@ impl<'a> Parser<'a> {
         &mut self,
         mark: crate::arena::Mark,
         private_refs: usize,
+        refs_start: usize,
     ) -> Result<(), SyntaxError> {
         let src = self.lx.source();
         let (base, end) = (src.as_ptr() as usize, src.as_ptr() as usize + src.len());
@@ -200,6 +216,16 @@ impl<'a> Parser<'a> {
             let p = n.as_ptr() as usize;
             p >= base && p + n.len() <= end
         };
+        // Its outward references stay logged for the enclosing function: each must be a slice
+        // of the source or a static name, not text in the arena being released.
+        let is_static =
+            |n: &str| crate::bytecode::STATIC_NAMES.iter().any(|s| s.as_ptr() == n.as_ptr());
+        if self.ref_log[refs_start.min(self.ref_log.len())..]
+            .iter()
+            .any(|(_, n)| !in_source(&Name(n)) && !is_static(n))
+        {
+            return Ok(());
+        }
         if let Some(p) = self.private_scopes.last()
             && p.referenced[private_refs.min(p.referenced.len())..]
                 .iter()
@@ -208,8 +234,8 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         // SAFETY: nothing allocated since `mark` is referenced any more: the body's nodes were
-        // dropped from `f`, its lazy data (`Rc`s) and names that stay (private references,
-        // checked above) are outside the arena, the parser's scopes for the body were popped,
+        // dropped from `f`, its lazy data (`Rc`s) and names that stay (private references and
+        // logged references, checked above) are outside the arena, the parser's scopes for the body were popped,
         // and the lookahead token (which may hold decoded text) is scanned again below.
         unsafe { self.arena.release(mark) };
         self.lx.seek(self.prev_end as usize);
@@ -217,23 +243,177 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Replaces the closing function's entries in the reference log with its outward
+    /// references (what the capture analysis's `Refs` hold): its names, minus those it
+    /// declares (parameter expressions see only the parameters), minus a non-arrow function's
+    /// hidden names. A function with `eval` or `with` keeps every entry. Returns where its
+    /// entries start.
+    fn close_refs(&mut self, flags: &FnFlags, is_arrow: bool, start: u32) -> usize {
+        let len = self.ref_log.len();
+        let begin = if is_arrow {
+            // The parameters were logged in the enclosing function, from `start` on.
+            let mut i = flags.body_mark.min(len);
+            while i > 0 && self.ref_log[i - 1].0 >= start {
+                i -= 1;
+            }
+            i
+        } else {
+            flags.refs_start.min(len)
+        };
+        if flags.dynamic || flags.has_direct_eval {
+            return begin;
+        }
+        let body = flags.body_mark.clamp(begin, len);
+        let Some(scope) = self.scopes.last() else {
+            return begin;
+        };
+        let at = self.ref_log.get(begin).map_or(start, |e| e.0);
+        let declared = |n: &'a str, in_body: bool| {
+            let name = Name(n);
+            scope.params.contains(&name)
+                || (in_body && (scope.vars.contains(&name) || scope.lexical.contains(&name)))
+                || (!is_arrow && crate::bytecode::STATIC_NAMES.contains(&n))
+        };
+        // Each distinct name once (a probe table of kept entries, keyed by a hash of the
+        // text), with where it occurs: bit 0 in the parameters, bit 1 in the body.
+        let mut size = 16;
+        while size < 2 * (len - begin) {
+            size *= 2;
+        }
+        let mut table = std::mem::take(&mut self.ref_dedupe);
+        table.clear();
+        table.resize(size, u32::MAX);
+        let mut seen = std::mem::take(&mut self.ref_seen);
+        seen.clear();
+        let mut w = begin;
+        for r in begin..len {
+            let n = self.ref_log[r].1;
+            let bit = if r >= body { 2 } else { 1 };
+            let mut h = n.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            loop {
+                #[allow(clippy::cast_possible_truncation)] // Masked to the table size.
+                let slot = (h as usize) & (size - 1);
+                match table[slot] {
+                    u32::MAX => {
+                        table[slot] = u32::try_from(w - begin).unwrap_or(u32::MAX - 1);
+                        self.ref_log[w] = (at, n);
+                        seen.push(bit);
+                        w += 1;
+                        break;
+                    }
+                    k if self.ref_log[begin + k as usize].1 == n => {
+                        seen[k as usize] |= bit;
+                        break;
+                    }
+                    _ => h = h.wrapping_add(1),
+                }
+            }
+        }
+        let mut kept = begin;
+        for r in begin..w {
+            let (n, bits) = (self.ref_log[r].1, seen[r - begin]);
+            let outward =
+                (bits & 1 != 0 && !declared(n, false)) || (bits & 2 != 0 && !declared(n, true));
+            if outward {
+                self.ref_log[kept] = self.ref_log[r];
+                kept += 1;
+            }
+        }
+        self.ref_log.truncate(kept);
+        self.ref_dedupe = table;
+        self.ref_seen = seen;
+        begin
+    }
+
+    /// Collects the closing function's captures (its nested functions' outward references,
+    /// distinct) in [`Parser::names_scratch`], and passes its own outward references on to
+    /// the enclosing function's.
+    pub(super) fn close_inner(&mut self, flags: &FnFlags, is_arrow: bool, start: u32) {
+        let len = self.inner_log.len();
+        let mut begin = flags.inner_start.min(len);
+        if is_arrow {
+            while begin > 0 && self.inner_log[begin - 1].0 >= start {
+                begin -= 1;
+            }
+        }
+        self.names_scratch.clear();
+        let mut size = 16;
+        while size < 2 * (len - begin) {
+            size *= 2;
+        }
+        let table = &mut self.ref_dedupe;
+        table.clear();
+        table.resize(size, u32::MAX);
+        for r in begin..len {
+            let n = self.inner_log[r].1;
+            let mut h = n.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            loop {
+                #[allow(clippy::cast_possible_truncation)] // Masked to the table size.
+                let slot = (h as usize) & (size - 1);
+                match table[slot] {
+                    u32::MAX => {
+                        table[slot] =
+                            u32::try_from(self.names_scratch.len()).unwrap_or(u32::MAX - 1);
+                        self.names_scratch.push(n);
+                        break;
+                    }
+                    k if self.names_scratch[k as usize] == n => break,
+                    _ => h = h.wrapping_add(1),
+                }
+            }
+        }
+        self.inner_log.truncate(begin);
+        if !(flags.dynamic || flags.has_direct_eval) {
+            let outward = &self.ref_log[flags.refs_start.min(self.ref_log.len())..];
+            self.inner_log.extend_from_slice(outward);
+        }
+    }
+
+    /// Keeps the references collected for a function compiled from this tree (one that is
+    /// not lazy and has no `eval` or `with`); call right after closing it.
+    fn attach_parsed(&mut self, f: &mut Function<'a>, flags: &FnFlags) {
+        if f.lazy.is_some() || f.has_direct_eval || flags.dynamic || flags.has_direct_eval {
+            return;
+        }
+        let outward = &self.ref_log[flags.refs_start.min(self.ref_log.len())..];
+        let mut names = std::mem::take(&mut self.names_out);
+        names.clear();
+        names.extend(outward.iter().map(|e| e.1));
+        let outward = self.arena.alloc_slice(&names);
+        let inner = self.arena.alloc_slice(&self.names_scratch);
+        self.names_out = names;
+        f.parsed = Some(self.alloc(crate::ast::ParsedRefs { outward, inner }));
+    }
+
     /// Drops a checked function's parameters and body when lazy compilation applies, keeping
     /// what is needed to parse it again and to compile the enclosing function.
-    fn make_lazy(&mut self, f: &mut Function<'a>, offset: u32, ctx: Ctx, outer_static_block: bool) {
-        if !self.options.lazy || f.has_direct_eval || self.reparse_offset == Some(offset) {
+    fn make_lazy(
+        &mut self,
+        f: &mut Function<'a>,
+        offset: u32,
+        ctx: Ctx,
+        outer_static_block: bool,
+        flags: &FnFlags,
+    ) {
+        if !self.options.lazy
+            || f.has_direct_eval
+            || flags.dynamic
+            || self.reparse_offset == Some(offset)
+        {
             return;
         }
-        let tree = self.alloc(*f);
-        let (src, arena) = (self.lx.source(), self.arena);
-        let spare = &mut self.spare_analysis;
-        let analysis = self.analysis.get_or_insert_with(|| {
-            crate::compiler::analysis::Analysis::with_parts(src, arena, spare.take())
-        });
-        analysis.forget();
-        let refs = analysis.refs(tree);
-        if refs.has_eval() {
-            return;
-        }
+        let names = &self.ref_log[flags.refs_start.min(self.ref_log.len())..];
+        let refs = crate::compiler::analysis::Refs::from_names(
+            self.lx.source(),
+            names.iter().map(|e| e.1),
+            &mut self.source_names,
+        );
+        #[cfg(debug_assertions)]
+        self.check_refs(f, &refs);
         let length = u32::try_from(
             f.params
                 .iter()
@@ -268,6 +448,29 @@ impl<'a> Parser<'a> {
         f.lazy = Some(self.arena.keep(lazy));
     }
 
+    /// Debug builds: the references collected while parsing include every name the capture
+    /// analysis finds by walking the function.
+    #[cfg(debug_assertions)]
+    fn check_refs(&mut self, f: &Function<'a>, refs: &crate::compiler::analysis::Refs) {
+        let tree = self.alloc(*f);
+        let (src, arena) = (self.lx.source(), self.arena);
+        let spare = &mut self.spare_analysis;
+        let analysis = self.analysis.get_or_insert_with(|| {
+            crate::compiler::analysis::Analysis::with_parts(src, arena, spare.take())
+        });
+        analysis.forget();
+        let walked = analysis.refs(tree);
+        assert!(!walked.has_eval(), "a lazy function without eval or with");
+        let collected: std::collections::BTreeSet<&str> = refs.names(src).collect();
+        for n in walked.names(src) {
+            assert!(
+                collected.contains(n),
+                "reference `{n}` of the function at {} not collected while parsing (collected: {collected:?})",
+                f.span.start
+            );
+        }
+    }
+
     /// Moves a parsed function into the arena.
     fn register_lazy(&self, f: Function<'a>) -> &'a Function<'a> {
         self.alloc(f)
@@ -280,6 +483,21 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         let (_, end, lazy) = self.skip[i].clone();
+        // Its references count as the enclosing function's, as if it had been parsed.
+        let src = self.lx.source();
+        for (sn, n) in lazy.refs.entries(src) {
+            let n: &'a str = if sn.start < u32::MAX - 1 {
+                &src[sn.start as usize..(sn.start + sn.len) as usize]
+            } else if let Some(s) = crate::bytecode::STATIC_NAMES.get(sn.len as usize)
+                && sn.start == u32::MAX
+            {
+                s
+            } else {
+                self.arena.alloc_str(n)
+            };
+            self.ref_log.push((offset, n));
+            self.inner_log.push((offset, n));
+        }
         self.lx.seek(end as usize);
         self.tok = self.lx.next_token()?;
         self.prev_end = end;
@@ -306,6 +524,7 @@ impl<'a> Parser<'a> {
             uses_arguments: lazy.uses_arguments,
             span: lazy.span,
             lazy: Some(self.arena.keep(lazy)),
+            parsed: None,
         };
         self.alloc(f)
     }
@@ -366,7 +585,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), SyntaxError> {
         for (i, (n, s)) in names.iter().enumerate() {
             if recheck_names {
-                self.check_identifier(n, s.start, true)?;
+                self.check_identifier(n.0, s.start, true)?;
             }
             if names[..i].iter().any(|(m, _)| m == n) && (!allow_duplicates || self.ctx.strict) {
                 return self.error(format!("duplicate parameter `{n}`"), s.start);
@@ -391,6 +610,10 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_params()?
         };
+        let body_mark = self.ref_log.len();
+        if let Some(f) = self.fn_flags.last_mut() {
+            f.body_mark = body_mark;
+        }
         let simple = params.iter().all(|p| !p.rest && p.pattern.is_ident());
         match kind {
             FunctionKind::Getter if !params.is_empty() => {
@@ -446,6 +669,7 @@ impl<'a> Parser<'a> {
             uses_arguments: false,
             span: self.span_from(start),
             lazy: None,
+            parsed: None,
         })
     }
 
@@ -543,13 +767,15 @@ impl<'a> Parser<'a> {
                 uses_arguments: false,
                 span: self.span_from(start),
                 lazy: None,
+            parsed: None,
             })
         })();
-        let flags = self.leave_function(saved, true);
+        let flags = self.leave_function(saved, true, start);
         let mut f = result?;
         f.has_direct_eval = flags.has_direct_eval || params_eval;
         f.uses_arguments = flags.uses_arguments;
-        self.make_lazy(&mut f, start, outer, outer_static_block);
+        self.make_lazy(&mut f, start, outer, outer_static_block, &flags);
+        self.attach_parsed(&mut f, &flags);
         Ok(Expr::Arrow(self.register_lazy(f)))
     }
 
@@ -893,10 +1119,10 @@ impl<'a> Parser<'a> {
         // `await` stays reserved inside an initializer nested in an async context.
         self.ctx.static_block = outer_await;
         let result = self.parse_assignment();
-        let flags = self.leave_function(saved, false);
+        let flags = self.leave_function(saved, false, 0);
         let e = result?;
         let span = e.span();
-        Ok(self.alloc(Function {
+        let mut f = Function {
             name: None,
             params: self.slice(Vec::new()),
             body: {
@@ -913,7 +1139,10 @@ impl<'a> Parser<'a> {
             uses_arguments: flags.uses_arguments,
             span: self.span_from(start),
             lazy: None,
-        }))
+            parsed: None,
+        };
+        self.attach_parsed(&mut f, &flags);
+        Ok(self.alloc(f))
     }
 
     fn parse_static_block(&mut self, start: u32) -> Result<&'a Function<'a>, SyntaxError> {
@@ -929,9 +1158,9 @@ impl<'a> Parser<'a> {
             self.advance()?;
             Ok(body)
         })();
-        let flags = self.leave_function(saved, false);
+        let flags = self.leave_function(saved, false, 0);
         let body = result?;
-        Ok(self.alloc(Function {
+        let mut f = Function {
             name: None,
             params: self.slice(Vec::new()),
             body: self.slice(body),
@@ -945,6 +1174,9 @@ impl<'a> Parser<'a> {
             uses_arguments: flags.uses_arguments,
             span: self.span_from(start),
             lazy: None,
-        }))
+            parsed: None,
+        };
+        self.attach_parsed(&mut f, &flags);
+        Ok(self.alloc(f))
     }
 }

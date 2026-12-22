@@ -55,6 +55,7 @@ fn default_constructor(arena: &crate::arena::Arena, derived: bool, span: Span) -
         uses_arguments: false,
         span,
         lazy: None,
+        parsed: None,
     }
 }
 

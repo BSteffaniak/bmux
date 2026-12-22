@@ -64,6 +64,8 @@ pub struct Program<'a> {
     pub has_top_level_await: bool,
     /// The whole program.
     pub span: Span,
+    /// The references collected while parsing it.
+    pub parsed: Option<&'a ParsedRefs<'a>>,
 }
 
 /// `var`, `let` or `const`.
@@ -357,6 +359,18 @@ pub struct Function<'a> {
     /// Set when the body was parsed (and checked for early errors) but dropped: `params` and
     /// `body` are empty and the function is parsed again and compiled on its first call.
     pub lazy: Option<crate::arena::Kept<'a, LazyFunction>>,
+    /// The references collected while parsing it, for a function compiled from this tree.
+    pub parsed: Option<&'a ParsedRefs<'a>>,
+}
+
+/// Names collected while parsing a function or script, as the capture analysis would find
+/// them by walking it (see `compiler::analysis`).
+#[derive(Debug, Clone, Copy)]
+pub struct ParsedRefs<'a> {
+    /// Names it and its nested functions reference from outside it (its `Refs`).
+    pub outward: &'a [&'a str],
+    /// Names its nested functions reference from outside them (its captures).
+    pub inner: &'a [&'a str],
 }
 
 /// What a lazily compiled function keeps from its first parse. It outlives the parse (the

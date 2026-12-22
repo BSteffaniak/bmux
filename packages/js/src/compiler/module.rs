@@ -155,7 +155,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             }
         }
         // The module function: every binding lives in the runtime-created environment.
-        let mut captures = self.analysis.captures_of_body(&[], program.body);
+        let mut captures = self.analysis.captures(program.parsed, &[], program.body);
         captures.dynamic = true;
         self.push_fn(FunctionKind::Normal, captures, true);
         {

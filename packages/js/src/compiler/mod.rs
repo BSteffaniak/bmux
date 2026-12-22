@@ -1414,7 +1414,7 @@ impl<'a, 's> Compiler<'a, 's> {
         if program.module {
             return Err(SyntaxError::new("use compile_module for modules", 0));
         }
-        let captures = self.analysis.captures_of_body(&[], program.body);
+        let captures = self.analysis.captures(program.parsed, &[], program.body);
         // With a direct eval (or `with`) in the script, block bindings it can see live in
         // named environments; script-level declarations are global either way.
         let dynamic = captures.dynamic;
@@ -1495,7 +1495,7 @@ impl<'a, 's> Compiler<'a, 's> {
         direct: bool,
         this_in_env: bool,
     ) -> CResult<Rc<FunctionCode>> {
-        let captures = self.analysis.captures_of_body(&[], program.body);
+        let captures = self.analysis.captures(program.parsed, &[], program.body);
         // Outer runtime environments, outermost first.
         self.push_fn(FunctionKind::Normal, Captures::default(), program.strict);
         for e in outer.iter().rev() {
@@ -1635,7 +1635,7 @@ impl<'s> Compiler<'_, 's> {
         {
             return Ok(self.lazy_stub(func, *lazy, name, self_name.is_some()));
         }
-        let mut captures = self.analysis.captures_of_body(func.params, func.body);
+        let mut captures = self.analysis.captures(func.parsed, func.params, func.body);
         if func.has_direct_eval {
             captures.dynamic = true;
         }

@@ -48,6 +48,44 @@ pub struct Refs {
 }
 
 impl Refs {
+    /// The references `names` (distinct), read from `src`, built in `scratch`.
+    pub(crate) fn from_names<'n>(
+        src: &str,
+        names: impl Iterator<Item = &'n str>,
+        scratch: &mut Vec<SourceName>,
+    ) -> Self {
+        let base = src.as_ptr() as usize;
+        let end = base + src.len();
+        let mut extra = Vec::new();
+        scratch.clear();
+        scratch.extend(names.map(|n| {
+            let p = n.as_ptr() as usize;
+            if p >= base && p + n.len() <= end {
+                SourceName {
+                    start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
+                    len: u32::try_from(n.len()).unwrap_or(0),
+                }
+            } else if let Some(i) = STATIC_NAMES.iter().position(|s| *s == n) {
+                SourceName {
+                    start: u32::MAX,
+                    len: u32::try_from(i).unwrap_or(0),
+                }
+            } else {
+                extra.push(crate::ast::OwnedName::from(n));
+                SourceName {
+                    start: u32::MAX - 1,
+                    len: u32::try_from(extra.len() - 1).unwrap_or(0),
+                }
+            }
+        }));
+        scratch.sort_unstable_by_key(|n| (n.start, n.len));
+        Self {
+            names: (!scratch.is_empty()).then(|| Rc::from(&scratch[..])),
+            extra: (!extra.is_empty()).then(|| Rc::from(extra)),
+            eval: false,
+        }
+    }
+
     /// The names (in source order of their ranges, so not sorted), read from `src`, the text
     /// the function was parsed from.
     pub fn names<'r>(&'r self, src: &'r str) -> impl Iterator<Item = &'r str> + 'r {
@@ -165,9 +203,25 @@ impl<'s> Analysis<'s> {
         if let Some(r) = self.all_refs.get(&Self::key(f)) {
             return r.clone();
         }
-        let r = f
-            .lazy
-            .map_or_else(|| self.compute_refs(f), |lazy| lazy.refs.clone());
+        let r = match (f.lazy, f.parsed) {
+            (Some(lazy), _) => lazy.refs.clone(),
+            (None, Some(p)) => {
+                let mut out = std::mem::take(&mut self.ref_buf);
+                let r = Refs::from_names(self.src, p.outward.iter().copied(), &mut out);
+                self.ref_buf = out;
+                #[cfg(debug_assertions)]
+                {
+                    let walked = self.compute_refs(f);
+                    let mine: BTreeSet<&str> = r.names(self.src).collect();
+                    assert!(!walked.eval, "a parsed function without eval or with");
+                    for n in walked.names(self.src) {
+                        assert!(mine.contains(n), "reference `{n}` not collected while parsing");
+                    }
+                }
+                r
+            }
+            (None, None) => self.compute_refs(f),
+        };
         self.all_refs.insert(Self::key(f), r.clone());
         r
     }
@@ -228,39 +282,41 @@ impl<'s> Analysis<'s> {
 
     /// The names as [`Refs`]: ranges of the source where they are slices of it.
     fn persist(&mut self, names: &NameSet<'s>, eval: bool) -> Refs {
-        let base = self.src.as_ptr() as usize;
-        let end = base + self.src.len();
-        let mut extra = Vec::new();
         let mut out = std::mem::take(&mut self.ref_buf);
-        out.clear();
-        out.extend(names.iter().map(|&n| {
-            let p = n.as_ptr() as usize;
-            if p >= base && p + n.len() <= end {
-                SourceName {
-                    start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
-                    len: u32::try_from(n.len()).unwrap_or(0),
-                }
-            } else if let Some(i) = STATIC_NAMES.iter().position(|s| *s == n) {
-                SourceName {
-                    start: u32::MAX,
-                    len: u32::try_from(i).unwrap_or(0),
-                }
-            } else {
-                extra.push(crate::ast::OwnedName::from(n));
-                SourceName {
-                    start: u32::MAX - 1,
-                    len: u32::try_from(extra.len() - 1).unwrap_or(0),
-                }
-            }
-        }));
-        out.sort_unstable_by_key(|n| (n.start, n.len));
-        let refs = Refs {
-            names: (!out.is_empty()).then(|| Rc::from(&out[..])),
-            extra: (!extra.is_empty()).then(|| Rc::from(extra)),
-            eval,
-        };
+        let mut refs = Refs::from_names(self.src, names.iter().copied(), &mut out);
+        refs.eval = eval;
         self.ref_buf = out;
         refs
+    }
+
+    /// The captures for compiling a function or script: those collected while parsing it
+    /// when there are some, else found by walking `params` and `body`.
+    pub fn captures(
+        &mut self,
+        parsed: Option<&'s crate::ast::ParsedRefs<'s>>,
+        params: &'s [crate::ast::Param<'s>],
+        body: &'s [Stmt<'s>],
+    ) -> Captures<'s> {
+        let Some(p) = parsed else {
+            return self.captures_of_body(params, body);
+        };
+        let out = Captures {
+            names: p.inner.iter().map(|&n| Name(n)).collect(),
+            dynamic: false,
+        };
+        #[cfg(debug_assertions)]
+        {
+            // (The walk also counts `eval?.()`, an indirect eval, as dynamic.)
+            let walked = self.captures_of_body(params, body);
+            for n in walked.names.iter().filter(|_| !walked.dynamic) {
+                assert!(
+                    out.names.contains(n),
+                    "capture `{}` not collected while parsing",
+                    n.0
+                );
+            }
+        }
+        out
     }
 
     /// The captures for compiling `f`'s body: names referenced by its nested functions.
