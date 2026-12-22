@@ -212,13 +212,13 @@ impl Heap {
     pub fn str_units(&self, s: JsStr) -> StrUnits<'_> {
         match self.str_cell(s) {
             StrCell::Flat(_, units) => units,
-            StrCell::Rope(rope) => self.rope_units(rope),
+            StrCell::Rope(rope) => self.rope_units(s.0, rope),
         }
     }
 
     /// A rope's units, flattening it on the first read.
     #[inline(never)]
-    fn rope_units<'a>(&'a self, rope: &'a super::space::RopeCell) -> StrUnits<'a> {
+    fn rope_units<'a>(&'a self, g: Gc, rope: &'a super::space::RopeCell) -> StrUnits<'a> {
         if rope.flat.get() == 0 {
             // Iterative in-order traversal, so deep ropes cannot overflow the stack.
             let mut leaves: Vec<StrUnits<'_>> = Vec::new();
@@ -239,6 +239,10 @@ impl Heap {
             rope.flat.set(flat.raw());
             rope.left.set(0);
             rope.right.set(0);
+            // The write barrier: an old rope now points at a young flat string.
+            if self.space.is_old(g) {
+                self.remembered_ropes.borrow_mut().push(g);
+            }
         }
         match self.str_cell(JsStr(Gc::from_raw(rope.flat.get()))) {
             StrCell::Flat(_, units) => units,

@@ -116,6 +116,28 @@ pub struct Heap {
     /// A fixed collection interval in allocated bytes (GC stress testing); `None` adapts to
     /// the live size.
     pub gc_interval: Option<usize>,
+    /// The current collection is a minor one: it marks only young cells (old ones are live)
+    /// and traces old cells only through the remembered set.
+    minor: bool,
+    /// Old cells the write barrier recorded since the last collection.
+    remembered: Vec<Gc>,
+    /// Old ropes flattened since the last collection (they now point at a young flat
+    /// string; flattening happens behind `&Heap`).
+    remembered_ropes: std::cell::RefCell<Vec<Gc>>,
+    /// Every weak container (`WeakRef`, `FinalizationRegistry`, `WeakMap`, `WeakSet`) not
+    /// yet collected: a minor collection must clear old containers' young referents too.
+    weak_all: Vec<Gc>,
+    /// Estimated bytes of old cells: the live size after the last major collection plus
+    /// what minor collections promoted since.
+    old_bytes: usize,
+    /// A major collection runs once this many bytes were allocated since the last one.
+    major_limit: usize,
+    /// Bytes allocated since the last major collection (before the current cycle).
+    allocated_since_major: usize,
+    /// Multiplies the young generation's size while most of it survives (1–16).
+    young_scale: usize,
+    /// Major collections performed.
+    pub major_collections: u64,
 }
 
 impl Default for Heap {
@@ -173,6 +195,13 @@ pub const MAX_INLINE_SLOTS: usize = 16;
 /// mark per allocated byte.
 const MIN_GC_THRESHOLD: usize = 1 << 20;
 
+/// Young bytes allocated between collections (a minor collection traces what survived of
+/// them plus the remembered old cells).
+const YOUNG_BYTES: usize = 1 << 20;
+
+/// The least old-generation size a major collection waits for.
+const MIN_MAJOR_LIMIT: usize = 1 << 20;
+
 /// The `malloc` memory an object owns outside its cell (estimated), for collection pacing:
 /// cells are counted exactly by the space.
 fn external_size(o: &Object) -> usize {
@@ -224,6 +253,15 @@ impl Heap {
             allocated_since_gc: 0,
             gc_threshold: MIN_GC_THRESHOLD,
             collections: 0,
+            minor: false,
+            remembered: Vec::new(),
+            remembered_ropes: std::cell::RefCell::default(),
+            weak_all: Vec::new(),
+            old_bytes: 0,
+            major_limit: MIN_MAJOR_LIMIT,
+            allocated_since_major: 0,
+            young_scale: 1,
+            major_collections: 0,
         }
     }
 
@@ -265,6 +303,13 @@ impl Heap {
     /// Allocates an object.
     pub fn alloc(&mut self, o: Object) -> Gc {
         self.account(external_size(&o));
+        let weak = matches!(
+            o.kind,
+            ObjectKind::WeakRef(_)
+                | ObjectKind::FinalizationRegistry(_)
+                | ObjectKind::WeakMap(_)
+                | ObjectKind::WeakSet(_)
+        );
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
@@ -280,6 +325,9 @@ impl Heap {
         } else {
             self.space.alloc_object_inline(o, inline)
         };
+        if weak {
+            self.weak_all.push(g);
+        }
         if self.pin_objects {
             self.pin(g);
         }
@@ -478,7 +526,14 @@ impl Heap {
     /// # Panics
     ///
     /// Panics if `g` is not a live object (an engine bug).
+    #[inline]
     pub fn obj_mut(&mut self, g: Gc) -> &mut Object {
+        // The write barrier: every store into a cell goes through a mutable borrow from here
+        // or `env_mut`, so an old cell borrowed mutably is remembered (it may now point at
+        // young cells) until the next collection traces it.
+        if self.space.needs_remembering(g) {
+            self.remember(g);
+        }
         let Some(o) = self.space.object_mut(g) else {
             panic!("handle {} is not an object", g.0);
         };
@@ -503,7 +558,12 @@ impl Heap {
     /// # Panics
     ///
     /// Panics if `g` is not a live environment (an engine bug).
+    #[inline]
     pub fn env_mut(&mut self, g: Gc) -> &mut Env {
+        // The write barrier (see `obj_mut`).
+        if self.space.needs_remembering(g) {
+            self.remember(g);
+        }
         let Some(e) = self.space.env_mut(g) else {
             panic!("handle {} is not an environment", g.0);
         };
@@ -546,6 +606,10 @@ impl Heap {
 
     /// Marks a handle as reachable.
     pub fn mark(&mut self, g: Gc) {
+        // A minor collection does not trace into old cells (they are live).
+        if self.minor && self.space.is_old(g) {
+            return;
+        }
         if self.space.mark(g) {
             match self.space.kind(g) {
                 // Leaves: account for them now instead of a trip through the worklist.
@@ -572,8 +636,9 @@ impl Heap {
         }
     }
 
-    const fn is_marked(&self, g: Gc) -> bool {
-        self.space.is_marked(g)
+    /// Whether the current collection found `g` live (marked, or old in a minor one).
+    fn is_marked(&self, g: Gc) -> bool {
+        self.space.is_live(g)
     }
 
     fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
@@ -813,17 +878,6 @@ impl Heap {
         while let Some(g) = self.worklist.pop() {
             refs.clear();
             self.live_bytes += self.children(g, &mut refs);
-            if self.space.object(g).is_some_and(|o| {
-                matches!(
-                    o.kind,
-                    ObjectKind::WeakRef(_)
-                        | ObjectKind::FinalizationRegistry(_)
-                        | ObjectKind::WeakMap(_)
-                        | ObjectKind::WeakSet(_)
-                )
-            }) {
-                self.weak_seen.push(g);
-            }
             self.marked += 1;
             for &r in &refs {
                 self.mark(r);
@@ -859,7 +913,7 @@ impl Heap {
             let space = &self.space;
             let freed = &mut self.freed_host_keys;
             self.host_weak.retain(|&key, &mut g| {
-                let live = space.is_marked(g);
+                let live = space.is_live(g);
                 if !live {
                     freed.push(key);
                 }
@@ -869,7 +923,7 @@ impl Heap {
         // Dead objects' private elements go before their cells can be reused.
         let space = &self.space;
         self.privates
-            .retain(|&raw, _| space.is_marked(Gc::from_raw(raw)));
+            .retain(|&raw, _| space.is_live(Gc::from_raw(raw)));
         let weak = std::mem::take(&mut self.weak_seen);
         for g in weak {
             let dead =
@@ -933,10 +987,12 @@ impl Heap {
     /// Starts a collection, before any root is marked: finishes the previous lazy sweep (so
     /// every mark bit is clear and every dead cell free) and returns empty regions beyond the
     /// retention budget to the system.
-    pub fn prepare_collection(&mut self) {
+    pub fn prepare_collection(&mut self, minor: bool) {
         self.widened.get_mut().clear();
         self.widened_bytes.set(0);
         self.freed_before = self.space.finish_sweep();
+        self.minor = minor;
+        self.space.set_minor(minor);
         // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
         // reuse; return the rest. Stress runs return everything, so a stale handle into a freed
         // region faults in protected mode.
@@ -963,7 +1019,34 @@ impl Heap {
         for i in 0..self.pins.len() {
             self.mark(self.pins[i]);
         }
+        if self.minor {
+            // Old cells written since the last collection may point at young ones: trace
+            // their children (the old cells themselves stay unmarked: they are live).
+            let mut refs = Vec::new();
+            let remembered = std::mem::take(&mut self.remembered);
+            for &g in &remembered {
+                refs.clear();
+                self.children(g, &mut refs);
+                for &r in &refs {
+                    self.mark(r);
+                }
+            }
+            self.remembered = remembered;
+            let ropes = std::mem::take(self.remembered_ropes.get_mut());
+            for &g in &ropes {
+                refs.clear();
+                self.rope_children(g, &mut refs);
+                for &r in &refs {
+                    self.mark(r);
+                }
+            }
+        }
         self.trace();
+        // The weak containers still alive (marked, or old in a minor collection).
+        let mut weak_all = std::mem::take(&mut self.weak_all);
+        weak_all.retain(|&g| self.is_marked(g));
+        self.weak_all = weak_all;
+        self.weak_seen.clone_from(&self.weak_all);
         // Ephemeron fixpoint for WeakMap: a value is live if its map and key are live.
         loop {
             let mut newly = Vec::new();
@@ -988,17 +1071,130 @@ impl Heap {
             self.trace();
         }
         self.clear_weak();
+        if self.minor && self.gc_interval.is_some() {
+            self.verify_generations();
+        }
+        // The remembered set is consumed: the cells it named are traced (minor) or every
+        // live cell is (major), and the sweep makes this collection's survivors old.
+        for g in std::mem::take(&mut self.remembered) {
+            self.space.forget(g);
+        }
+        self.remembered_ropes.get_mut().clear();
         // The sweep is lazy (see `Space::begin_sweep`): the pause ends here.
         let live_bytes = self.live_bytes;
-        self.space.begin_sweep(self.marked);
+        self.space.begin_sweep(self.marked, self.minor);
         let freed = self.freed_before;
-        self.bytes = live_bytes;
+        let young_allocated = self.allocated_since_gc();
+        if self.minor {
+            self.old_bytes += live_bytes;
+            // Most of the young generation surviving means minor collections only move work
+            // forward (every survivor is traced again by the next major one): collect the
+            // young generation less often until survival drops.
+            if live_bytes * 2 > young_allocated {
+                self.young_scale = (self.young_scale * 2).min(16);
+            } else if live_bytes * 5 < young_allocated {
+                self.young_scale = (self.young_scale / 2).max(1);
+            }
+        } else {
+            self.old_bytes = live_bytes;
+            self.major_limit = live_bytes.max(MIN_MAJOR_LIMIT);
+            self.allocated_since_major = 0;
+            self.major_collections += 1;
+        }
+        self.bytes = self.old_bytes;
+        self.allocated_since_major += young_allocated;
         self.allocated_since_gc = 0;
         self.space.take_allocated();
-        self.gc_threshold = self
-            .gc_interval
-            .unwrap_or_else(|| live_bytes.max(MIN_GC_THRESHOLD));
+        // The young generation grows with the old one (an eighth of it, 1–8 MiB): a big heap's
+        // collections each cost its roots and remembered cells, so they come less often.
+        self.gc_threshold = self.gc_interval.unwrap_or_else(|| {
+            (self.old_bytes / 8).clamp(YOUNG_BYTES, 8 * YOUNG_BYTES) * self.young_scale
+        });
         self.collections += 1;
         freed
+    }
+
+    /// [`Heap::obj_mut`] for a borrow that stores only `v` (and plain data): the barrier is
+    /// needed only when `v` is a cell, since a number or other immediate cannot make an
+    /// old-to-young edge.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live object (an engine bug).
+    #[inline]
+    pub fn obj_mut_storing(&mut self, g: Gc, v: &crate::value::Val) -> &mut Object {
+        if v.as_cell().is_some() && self.space.needs_remembering(g) {
+            self.remember(g);
+        }
+        let Some(o) = self.space.object_mut(g) else {
+            panic!("handle {} is not an object", g.0);
+        };
+        o
+    }
+
+    /// [`Heap::env_mut`] for a borrow that stores only `v` (see `obj_mut_storing`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `g` is not a live environment (an engine bug).
+    #[inline]
+    pub fn env_mut_storing(&mut self, g: Gc, v: &crate::value::Val) -> &mut Env {
+        if v.as_cell().is_some() && self.space.needs_remembering(g) {
+            self.remember(g);
+        }
+        let Some(e) = self.space.env_mut(g) else {
+            panic!("handle {} is not an environment", g.0);
+        };
+        e
+    }
+
+    /// The write barrier's slow path: records old cell `g` in the remembered set.
+    #[cold]
+    #[inline(never)]
+    fn remember(&mut self, g: Gc) {
+        if self.space.remember(g) {
+            self.remembered.push(g);
+        }
+    }
+
+    /// Whether the next collection should be a major one: the old generation outgrew its
+    /// limit, the cage is nearly full, or (GC stress) every fourth collection, so stress runs
+    /// exercise both kinds.
+    #[must_use]
+    pub fn major_due(&self) -> bool {
+        if self.gc_interval.is_some() {
+            return self.collections.is_multiple_of(4);
+        }
+        // As many bytes allocated since the last major collection as it left live: the same
+        // full traces a non-generational heap paced on its live size makes, with minor
+        // collections between them reclaiming young garbage early.
+        self.allocated_since_major + self.allocated_since_gc() > self.major_limit
+            || self.near_capacity()
+    }
+
+    /// GC-stress check after a minor collection's marking: every live cell's children are
+    /// live, so no old cell points at an unmarked young cell the barrier missed.
+    ///
+    /// # Panics
+    ///
+    /// Panics on such an edge (a missing write barrier).
+    fn verify_generations(&self) {
+        let mut refs = Vec::new();
+        for g in self.space.all_cells() {
+            if !self.space.is_live(g) {
+                continue;
+            }
+            refs.clear();
+            self.children(g, &mut refs);
+            for &r in &refs {
+                assert!(
+                    self.space.is_live(r),
+                    "write barrier missed: live cell {} (old: {}) points at dead young cell {}",
+                    g.raw(),
+                    self.space.is_old(g),
+                    r.raw()
+                );
+            }
+        }
     }
 }

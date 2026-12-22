@@ -197,8 +197,10 @@ pub enum StrCell<'a> {
 }
 
 const MARK: u32 = 1;
-/// The cell survived a collection before (set by the sweep).
+/// The cell survived a collection before (set by the sweep): an old cell.
 const SURVIVED: u32 = 2;
+/// The write barrier recorded the old cell since the last collection.
+const REMEMBERED: u32 = 4;
 
 /// A cell header.
 #[repr(C)]
@@ -275,6 +277,14 @@ struct Region {
     /// Not swept since the last collection: its live cells still carry their mark, its dead
     /// ones still hold their payloads (see `Space::begin_sweep`).
     unswept: bool,
+    /// The region's free-cell chain (a raw handle, 0 for none): free lists are per region, so
+    /// a minor collection can rebuild the young regions' chains and leave the others' alone.
+    free_head: u32,
+    /// Cells were allocated here since the last collection (a minor collection sweeps only
+    /// such regions).
+    young: bool,
+    /// Listed in its class's `free_regions` (possibly stale; checked when taken).
+    listed: bool,
 }
 
 /// How a space reserves its cage.
@@ -315,8 +325,13 @@ pub struct Space {
 struct State {
     cage: Reservation,
     regions: Vec<Region>,
-    /// Free-list head per class (a raw handle, 0 for none).
-    free: [u32; CLASSES.len()],
+    /// The region each class takes free cells from.
+    alloc_region: [Option<u32>; CLASSES.len()],
+    /// Regions per class with free cells (entries may be stale: checked when taken).
+    free_regions: [Vec<u32>; CLASSES.len()],
+    /// The current (or last) collection was a minor one: cells that survived an earlier
+    /// collection are live without a mark (see `Space::begin_sweep`).
+    minor: bool,
     /// The region each class bumps through.
     bump_region: [Option<u32>; CLASSES.len()],
     /// Empty committed regions per class.
@@ -379,19 +394,34 @@ impl State {
             self.alloc_large(base, bytes)
         } else {
             let class = CLASS_OF_GRANULES[bytes.div_ceil(GRANULE)] as usize;
-            let head = self.free[class];
-            if head != 0 {
-                return self.pop_free(base, class, head);
-            }
-            // Sweep the class's regions lazily until one yields free cells.
-            while let Some(r) = self.unswept[class].pop() {
-                self.sweep_region(base, r as usize);
-                let head = self.free[class];
-                if head != 0 {
-                    return self.pop_free(base, class, head);
+            loop {
+                if let Some(r) = self.alloc_region[class] {
+                    let head = self.regions[r as usize].free_head;
+                    if head != 0 {
+                        return self.pop_free(base, r, head);
+                    }
+                    self.alloc_region[class] = None;
                 }
+                if let Some(r) = self.free_regions[class].pop() {
+                    let region = &mut self.regions[r as usize];
+                    region.listed = false;
+                    #[allow(clippy::cast_possible_truncation)] // 31 classes.
+                    if region.state == RegionState::Active
+                        && !region.unswept
+                        && region.free_head != 0
+                        && region.used == Use::Class(class as u8)
+                    {
+                        self.alloc_region[class] = Some(r);
+                    }
+                    continue;
+                }
+                // Sweep the class's regions lazily until one yields free cells.
+                if let Some(r) = self.unswept[class].pop() {
+                    self.sweep_region(base, r as usize);
+                    continue;
+                }
+                break self.bump(class);
             }
-            self.bump(class)
         };
         // SAFETY: the cell lies inside committed memory (`bump` / `alloc_large`); marking it
         // free keeps invariant 2 until the caller writes it.
@@ -404,12 +434,14 @@ impl State {
         g
     }
 
-    fn pop_free(&mut self, base: NonNull<u8>, class: usize, head: u32) -> Gc {
+    fn pop_free(&mut self, base: NonNull<u8>, region: u32, head: u32) -> Gc {
         let g = Gc::from_raw(head);
+        let region = &mut self.regions[region as usize];
         // SAFETY: free-list cells are boundaries of committed regions with initialized headers
         // (invariant 2); nothing references a free cell.
-        self.free[class] = unsafe { header_at(base, g).as_ref().flags };
-        self.regions[Self::region_index(g)].live += 1;
+        region.free_head = unsafe { header_at(base, g).as_ref().flags };
+        region.live += 1;
+        region.young = true;
         g
     }
 
@@ -422,10 +454,11 @@ impl State {
             self.regions[index].unswept = false;
             return 0;
         }
+        let minor = self.minor;
         let mut freed = 0;
         let mut live = 0_u32;
-        // The region's free cells, threaded as a chain to splice into the class list.
-        let (mut head, mut tail) = (0_u32, None::<Gc>);
+        // The region's free cells, threaded as its chain (rebuilt whole).
+        let mut head = 0_u32;
         for g in self.boundaries(index) {
             let mut header = header_at(base, g);
             // SAFETY: a boundary below the bump offset of a committed region (invariant 2). Only
@@ -437,7 +470,7 @@ impl State {
                 let old = h.flags & SURVIVED != 0;
                 h.flags = (h.flags & !MARK) | SURVIVED;
                 live += 1;
-                if old && h.kind == KIND_OBJECT {
+                if old && !minor && h.kind == KIND_OBJECT {
                     // SAFETY: a live object cell's initialized payload, borrowed exclusively for
                     // the call (no reference into a live cell exists while the allocator runs).
                     unsafe {
@@ -451,6 +484,11 @@ impl State {
                 }
                 continue;
             }
+            // A minor collection marks only young cells: older ones live on unmarked.
+            if minor && h.kind != KIND_FREE && h.flags & SURVIVED != 0 {
+                live += 1;
+                continue;
+            }
             if h.kind != KIND_FREE {
                 let kind = h.kind;
                 h.kind = KIND_FREE;
@@ -462,12 +500,10 @@ impl State {
             // SAFETY: as above.
             unsafe { header.as_mut().flags = head };
             head = g.raw();
-            if tail.is_none() {
-                tail = Some(g);
-            }
         }
         self.regions[index].live = live;
         self.regions[index].unswept = false;
+        self.regions[index].young = false;
         #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
         let region_index = index as u32;
         match region.used {
@@ -479,14 +515,22 @@ impl State {
             }
             Use::Class(class) => {
                 let class = class as usize;
-                if live == 0 && self.bump_region[class] != Some(region_index) {
-                    self.regions[index].state = RegionState::Pooled;
-                    self.regions[index].bump = u32::try_from(FIRST_CELL).unwrap_or(8);
+                let region = &mut self.regions[index];
+                if live == 0
+                    && self.bump_region[class] != Some(region_index)
+                    && self.alloc_region[class] != Some(region_index)
+                {
+                    region.state = RegionState::Pooled;
+                    region.bump = u32::try_from(FIRST_CELL).unwrap_or(8);
+                    region.free_head = 0;
                     self.pooled[class].push(region_index);
-                } else if let Some(tail) = tail {
-                    // SAFETY: `tail` is a free boundary of this committed region.
-                    unsafe { header_at(base, tail).as_mut().flags = self.free[class] };
-                    self.free[class] = head;
+                } else {
+                    region.free_head = head;
+                    if head != 0 && !region.listed && self.alloc_region[class] != Some(region_index)
+                    {
+                        region.listed = true;
+                        self.free_regions[class].push(region_index);
+                    }
                 }
             }
             Use::Interior => {}
@@ -513,6 +557,7 @@ impl State {
         let offset = region.bump as usize;
         region.bump += cell_bytes;
         region.live += 1;
+        region.young = true;
         Self::handle(index, offset)
     }
 
@@ -535,6 +580,9 @@ impl State {
             bump: u32::try_from(FIRST_CELL).unwrap_or(8),
             live: 0,
             unswept: false,
+            free_head: 0,
+            young: false,
+            listed: false,
         };
         index
     }
@@ -575,6 +623,9 @@ impl State {
             bump: u32::try_from(FIRST_CELL + bytes).expect("large cell under 4 GiB"),
             live: 1,
             unswept: false,
+            free_head: 0,
+            young: true,
+            listed: false,
         };
         for interior in index + 1..index + total {
             self.regions[interior as usize].used = Use::Interior;
@@ -597,6 +648,9 @@ impl State {
                 bump: 0,
                 live: 0,
                 unswept: false,
+                free_head: 0,
+                young: false,
+                listed: false,
             },
             count as usize,
         ));
@@ -662,7 +716,9 @@ impl Space {
             state: RefCell::new(State {
                 cage,
                 regions: Vec::new(),
-                free: [0; CLASSES.len()],
+                alloc_region: [None; CLASSES.len()],
+                free_regions: [const { Vec::new() }; CLASSES.len()],
+                minor: false,
                 bump_region: [None; CLASSES.len()],
                 pooled: [const { Vec::new() }; CLASSES.len()],
                 decommitted: [const { Vec::new() }; CLASSES.len()],
@@ -1178,7 +1234,63 @@ impl Space {
         }
     }
 
+    /// Whether `g` names a cell the current (or last) collection found live: marked, or, after
+    /// a minor collection, older than it.
+    #[inline]
+    pub fn is_live(&self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header (invariants 1–3).
+        let h = unsafe { self.header(g).as_ref() };
+        h.kind != KIND_FREE
+            && (h.flags & MARK != 0 || (h.flags & SURVIVED != 0 && self.state.borrow().minor))
+    }
+
+    /// Whether `g` survived a collection (an old cell), or was marked by the last one and
+    /// will be when its region is swept.
+    #[inline]
+    pub const fn is_old(&self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header (invariants 1–3).
+        let h = unsafe { self.header(g).as_ref() };
+        h.kind != KIND_FREE && h.flags & (SURVIVED | MARK) != 0
+    }
+
+    /// The write barrier's test: `g` is old (or marked to become old) and not yet remembered.
+    /// One header read; callers know `g` is a live cell.
+    #[inline]
+    pub const fn needs_remembering(&self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header (invariants 1–3).
+        let flags = unsafe { self.header(g).as_ref().flags } & (MARK | SURVIVED | REMEMBERED);
+        // Old or marked, and not remembered: 1, 2 or 3 (MARK and SURVIVED are the two bits
+        // below REMEMBERED), one comparison.
+        flags.wrapping_sub(1) < MARK | SURVIVED
+    }
+
+    /// The write barrier's record: flags an old cell as remembered (it may now point at
+    /// young cells); returns whether it was not remembered before.
+    #[inline]
+    #[allow(clippy::needless_pass_by_ref_mut)] // Writes cell memory: needs the exclusive borrow.
+    pub const fn remember(&mut self, g: Gc) -> bool {
+        // SAFETY: a readable, initialized header; `&mut self` is exclusive.
+        let h = unsafe { self.header(g).as_mut() };
+        if h.kind != KIND_FREE && h.flags & (SURVIVED | MARK) != 0 && h.flags & REMEMBERED == 0 {
+            h.flags |= REMEMBERED;
+            return true;
+        }
+        false
+    }
+
+    /// Clears a cell's remembered flag (after a collection traced it).
+    #[inline]
+    #[allow(clippy::needless_pass_by_ref_mut)] // Writes cell memory: needs the exclusive borrow.
+    pub const fn forget(&mut self, g: Gc) {
+        // SAFETY: as for `remember`.
+        let h = unsafe { self.header(g).as_mut() };
+        if h.kind != KIND_FREE {
+            h.flags &= !REMEMBERED;
+        }
+    }
+
     /// Whether `g` names a live cell that is marked.
+    #[cfg(test)]
     #[inline]
     pub const fn is_marked(&self, g: Gc) -> bool {
         // SAFETY: a readable, initialized header (invariants 1–3).
@@ -1197,6 +1309,18 @@ impl Space {
         }
         h.flags |= MARK;
         true
+    }
+
+    /// Every allocated cell (free cells and dead ones of unswept regions included; see
+    /// `is_live`), for heap checks.
+    pub fn all_cells(&self) -> impl Iterator<Item = Gc> + use<> {
+        self.every_boundary()
+    }
+
+    /// Sets whether the collection starting now is a minor one (after the previous sweep
+    /// finished): liveness checks during it count old cells as live.
+    pub fn set_minor(&mut self, minor: bool) {
+        self.state.get_mut().minor = minor;
     }
 
     /// Every cell boundary, dead cells of unswept regions included (a snapshot of the region
@@ -1220,33 +1344,57 @@ impl Space {
             .collect();
         iters
             .into_iter()
-            .flat_map(move |(unswept, cells)| cells.filter(move |g| !unswept || self.is_marked(*g)))
+            .flat_map(move |(unswept, cells)| cells.filter(move |g| !unswept || self.is_live(*g)))
     }
 
     /// Starts the lazy sweep after a collection marked every live cell: regions are swept
     /// when the allocator next needs cells of their class (or by `finish_sweep`), so the pause
     /// ends with marking.
-    pub fn begin_sweep(&mut self, live_cells: usize) {
+    pub fn begin_sweep(&mut self, live_cells: usize, minor: bool) {
         let state = self.state.get_mut();
-        state.free = [0; CLASSES.len()];
-        state.bump_region = [None; CLASSES.len()];
+        state.minor = minor;
+        if !minor {
+            state.alloc_region = [None; CLASSES.len()];
+            state.bump_region = [None; CLASSES.len()];
+            for list in &mut state.free_regions {
+                list.clear();
+            }
+        }
         for index in 0..state.regions.len() {
             let region = &mut state.regions[index];
             if region.state != RegionState::Active || region.used == Use::Interior {
                 continue;
             }
+            // A minor collection marked only young cells: regions without any keep their
+            // state (older cells live on unmarked, free chains stay valid).
+            if minor && !region.young {
+                continue;
+            }
             region.unswept = true;
+            region.listed = false;
+            region.free_head = 0;
             #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
             let r = index as u32;
             match region.used {
-                Use::Class(class) => state.unswept[class as usize].push(r),
+                Use::Class(class) => {
+                    let class = class as usize;
+                    // Nothing may be allocated into a region before it is swept.
+                    if state.alloc_region[class] == Some(r) {
+                        state.alloc_region[class] = None;
+                    }
+                    if state.bump_region[class] == Some(r) {
+                        state.bump_region[class] = None;
+                    }
+                    state.unswept[class].push(r);
+                }
                 Use::Large(_) => state.unswept_large.push(r),
                 Use::Interior => {}
             }
         }
-        state.live = live_cells;
+        if !minor {
+            state.live = live_cells;
+        }
     }
-
     /// Sweeps every region the lazy sweep has not reached (before the next collection marks).
     /// Returns the cells freed.
     pub fn finish_sweep(&mut self) -> usize {
@@ -1410,7 +1558,7 @@ mod tests {
             .collect();
         assert!(space.mark(keep));
         assert!(!space.mark(keep), "already marked");
-        space.begin_sweep(1);
+        space.begin_sweep(1, false);
         assert_eq!(space.live_cells(), 1);
         let freed = space.finish_sweep();
         assert_eq!(freed, 10);
@@ -1434,7 +1582,7 @@ mod tests {
         let regions = space.state.borrow().regions.len();
         let committed = space.committed_bytes();
         assert!(committed > 2 * REGION_BYTES, "several regions");
-        space.begin_sweep(0);
+        space.begin_sweep(0, false);
         space.finish_sweep();
         assert_eq!(space.live_cells(), 0);
         assert_eq!(
@@ -1466,7 +1614,7 @@ mod tests {
         let bytes = 40 * 1024;
         let g = space.state.borrow_mut().alloc_cell(space.base, bytes);
         assert!(space.object(g).is_none(), "reserved cells read as free");
-        space.begin_sweep(0);
+        space.begin_sweep(0, false);
         space.finish_sweep();
         let h = space.state.borrow_mut().alloc_cell(space.base, bytes - 64);
         assert_eq!(g, h, "a freed span is reused by a cell that fits");
@@ -1475,7 +1623,7 @@ mod tests {
             .borrow_mut()
             .alloc_cell(space.base, 3 * REGION_BYTES);
         assert_ne!(big, g);
-        space.begin_sweep(0);
+        space.begin_sweep(0, false);
         space.finish_sweep();
         space.trim(0);
         assert_eq!(space.committed_bytes(), 0, "everything returned");

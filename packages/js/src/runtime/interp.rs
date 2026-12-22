@@ -291,7 +291,8 @@ impl Runtime {
                 Instr::SetEnv { depth, slot, src } => {
                     let e = self.get_env(self.frames[fi].env, depth);
                     let v = r!(src).clone();
-                    self.heap.env_mut(e).slots[slot as usize] = v;
+                    let env = self.heap.env_mut_storing(e, &v);
+                    env.slots[slot as usize] = v;
                 }
                 Instr::Bin { op, dst, a, b } => {
                     if let (Some(x), Some(y)) = (r!(a).as_number(), r!(b).as_number()) {
@@ -450,7 +451,7 @@ impl Runtime {
                             && self.heap.obj(g).shape().map(|s| s + 1) == Some(e.shape)
                         {
                             let v = r!(src).clone();
-                            self.heap.obj_mut(g).set_slot_at(e.slot, v);
+                            self.heap.obj_mut_storing(g, &v).set_slot_at(e.slot, v);
                             continue;
                         }
                     }
@@ -783,7 +784,8 @@ impl Runtime {
                 Instr::SetEnv { depth, slot, src } => {
                     let e = self.get_env(self.frames[fi].env, depth);
                     let v = r!(src).clone();
-                    self.heap.env_mut(e).slots[slot as usize] = v;
+                    let env = self.heap.env_mut_storing(e, &v);
+                    env.slots[slot as usize] = v;
                 }
                 Instr::PushEnv {
                     size,
@@ -1222,7 +1224,7 @@ impl Runtime {
                             && self.heap.obj(g).shape().map(|s| s + 1) == Some(e.shape)
                         {
                             let v = r!(src).clone();
-                            self.heap.obj_mut(g).set_slot_at(e.slot, v);
+                            self.heap.obj_mut_storing(g, &v).set_slot_at(e.slot, v);
                             break 'body;
                         }
                     }
@@ -2312,7 +2314,7 @@ impl Runtime {
     /// it did.
     #[inline]
     fn set_dense_fast(&mut self, g: Gc, i: u32, value: Val) -> bool {
-        let o = self.heap.obj_mut(g);
+        let o = self.heap.obj_mut_storing(g, &value);
         let ok_kind = matches!(o.kind, ObjectKind::Ordinary)
             || matches!(
                 o.kind,
@@ -2342,7 +2344,7 @@ impl Runtime {
         if !self.protos_without_elements(proto) {
             return false;
         }
-        let o = self.heap.obj_mut(g);
+        let o = self.heap.obj_mut_storing(g, &value);
         if let Some(d) = o.elements.dense_mut() {
             if idx == d.len() {
                 d.push(value);

@@ -830,13 +830,14 @@ impl Runtime {
 
     pub(crate) fn gc(&mut self) {
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
-        self.heap.prepare_collection();
+        let major = self.heap.major_due() || self.max_heap.is_some_and(|max| self.heap.bytes > max);
+        self.heap.prepare_collection(!major);
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
         }
-        if self.heap.collections % 4 == 1 {
+        if major && self.heap.major_collections % 4 == 1 {
             self.sweep_names();
         }
         crate::heap::notify_collection(crate::heap::CollectionEvent::Finished {
