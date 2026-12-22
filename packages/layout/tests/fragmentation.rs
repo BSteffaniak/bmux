@@ -599,7 +599,7 @@ fn random_content_pages_keep_every_line_whole_and_once() {
 #[test]
 fn parallel_flows_on_pages_keep_every_line_whole_and_once() {
     let mut rng = Rng(0x00f1_0a75);
-    for _ in 0..300 {
+    for _ in 0..1000 {
         let mut word = 0;
         let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
         random_flow(&mut rng, 0, true, &mut word, &mut markup);
@@ -620,6 +620,46 @@ fn parallel_flows_on_pages_keep_every_line_whole_and_once() {
                     "page {index}: a line at {y} ({height} tall)\n{markup}"
                 );
             }
+        }
+    }
+}
+
+/// The parallel-flow page invariants on one random document (see
+/// [`parallel_flows_on_pages_keep_every_line_whole_and_once`]).
+fn check_parallel_document(markup: &str, word: u32) {
+    let (pages, _) = pages_with(markup, &mut |_| PageSpec {
+        size: PAGE,
+        margins: Sides::ZERO,
+    });
+    let mut found = words(&pages);
+    found.sort();
+    let mut expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
+    expected.sort();
+    assert_eq!(found, expected, "{markup}");
+    for (index, page) in pages.iter().enumerate() {
+        for (y, height) in lines(&page.fragment) {
+            assert!(
+                y >= -0.01 && y + height <= PAGE.height + 0.01,
+                "page {index}: a line at {y} ({height} tall)\n{markup}"
+            );
+        }
+    }
+}
+
+/// Documents of the parallel-flow stream that once let a line cross a page's end: a
+/// multi-column container's balanced last row grew ahead of a flow lagging behind the break,
+/// and planning again reserved only the overflow instead of the whole growth.
+#[test]
+fn parallel_flow_regressions_stay_inside_their_pages() {
+    const FAILED: [usize; 3] = [2182, 3974, 4065];
+    let mut rng = Rng(0x00f1_0a75);
+    for index in 0..=FAILED[FAILED.len() - 1] {
+        let mut word = 0;
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        random_flow(&mut rng, 0, true, &mut word, &mut markup);
+        markup.push_str("</div>");
+        if FAILED.contains(&index) {
+            check_parallel_document(&markup, word);
         }
     }
 }

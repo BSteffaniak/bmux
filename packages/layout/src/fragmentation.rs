@@ -1470,11 +1470,11 @@ pub fn fit(
             return (next, slice);
         }
         // How far its content reaches past the fragmentainer's end.
-        let over = cut(content.items, content.info, &slice)
+        let reach = cut(content.items, content.info, &slice)
             .iter()
             .map(|(at, piece)| at.y + piece.size.height.max(piece.overflow.bottom()))
-            .fold(0.0, f32::max)
-            - window.height;
+            .fold(0.0, f32::max);
+        let over = reach - window.height;
         if over <= EPSILON {
             return (next, slice);
         }
@@ -1482,7 +1482,11 @@ pub fn fit(
             // Break before the columns instead.
             window.spans = false;
         } else {
-            window.lead += over;
+            // What continuing content grows by (lagging flows, a multi-column container's
+            // balanced last row) does not depend on where the break falls: reserve all of it
+            // (and at least the overflow, should a break inside it shrink).
+            let growth = reach - slice.height();
+            window.lead = (window.lead + over).max(growth);
         }
         tries += 1;
     }
