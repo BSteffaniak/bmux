@@ -1699,6 +1699,19 @@ fn is_printable(key: &str, modifiers: Modifiers) -> bool {
         && !key.chars().any(char::is_control)
 }
 
+/// The body element: the first `<body>` child of the document element (found without
+/// looking at the rest of the document).
+fn body_element(page: &dyn crate::seams::Dom) -> Option<NodeId> {
+    let document = page.document();
+    let root = page
+        .children(document)
+        .into_iter()
+        .find(|&child| page.tag_name(child).is_some())?;
+    page.children(root)
+        .into_iter()
+        .find(|&child| page.tag_name(child).as_deref() == Some("body"))
+}
+
 fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
     let target = hosted
         .focus
@@ -1706,10 +1719,7 @@ fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
         .or_else(|| {
             let page = hosted.page.borrow();
             let document = page.document();
-            page.query_selector_all_in(document, "body")
-                .ok()
-                .and_then(|found| found.first().copied())
-                .or(Some(document))
+            Some(body_element(&*page).unwrap_or(document))
         });
     let Some(target) = target else {
         return;

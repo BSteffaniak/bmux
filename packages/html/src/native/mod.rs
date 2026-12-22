@@ -76,6 +76,9 @@ struct Laid {
     /// The focused element the list was painted with.
     focused: Option<Id>,
     cell: CellSize,
+    /// Every node's cell rectangles, gathered on the first [`LayoutEngine::node_rect`]
+    /// query (a host walking the document asks for many).
+    rects: std::cell::OnceCell<BTreeMap<NodeId, Vec<CellRect>>>,
 }
 
 /// The tree and display list a relayout paints, with the document extent when nothing
@@ -987,6 +990,8 @@ impl NativePage {
         let mut snapshot = project(&laid.list, &laid.tree, laid.cell).snapshot;
         laid.tree
             .set_scroll(&scroll::painted(&self.scroll, laid.cell));
+        // Gathered at the offsets the tree had.
+        laid.rects = std::cell::OnceCell::new();
         self.dress(
             &mut snapshot,
             (&laid.tree, &laid.list),
@@ -1116,6 +1121,7 @@ impl NativePage {
             extent: (cols, rows),
             focused,
             cell,
+            rects: std::cell::OnceCell::new(),
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
@@ -1783,8 +1789,11 @@ impl LayoutEngine for NativePage {
     fn node_rect(&self, node: NodeId) -> Option<CellRect> {
         // An element's box, or the union of its text runs for inline elements.
         let laid = self.laid.as_ref()?;
-        bmux_paint::cells::node_rects(&laid.list, &laid.tree, laid.cell, node)
-            .into_iter()
+        laid.rects
+            .get_or_init(|| bmux_paint::cells::all_node_rects(&laid.list, &laid.tree, laid.cell))
+            .get(&node)?
+            .iter()
+            .copied()
             .reduce(|a, b| {
                 let (col, row) = (a.col.min(b.col), a.row.min(b.row));
                 CellRect::new(

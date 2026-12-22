@@ -252,6 +252,32 @@ pub fn node_rects(
     rects
 }
 
+/// The cell rectangles of every node's items in `list` (as [`node_rects`] gives one
+/// node's), in one pass.
+#[must_use]
+pub fn all_node_rects(
+    list: &DisplayList,
+    tree: &FragmentTree,
+    cell: CellSize,
+) -> BTreeMap<NodeId, Vec<CellRect>> {
+    let projector = Projector::new(list, tree, cell);
+    let mut rects: BTreeMap<NodeId, Vec<CellRect>> = BTreeMap::new();
+    let mut ops = Vec::new();
+    for (_, item) in list.items(tree) {
+        ops.clear();
+        projector.record(item, &mut ops);
+        let found = ops.iter().filter_map(|op| match op {
+            Op::NodeRect(rect) => Some(*rect),
+            _ => None,
+        });
+        let mut found = found.peekable();
+        if found.peek().is_some() {
+            rects.entry(item.node()).or_default().extend(found);
+        }
+    }
+    rects
+}
+
 /// A projected item's cached ops, and the snapped positions they were recorded at.
 #[derive(Debug, Clone)]
 struct Entry {

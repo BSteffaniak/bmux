@@ -65,7 +65,16 @@ pub fn index_bands(snapshot: &mut LayoutSnapshot, band_rows: u32) {
 /// Hash of what `band` paints (see [`Band::signature`]).
 fn band_signature(snapshot: &LayoutSnapshot, band: &Band) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
+    if band.boxes.is_empty()
+        && band.rules.is_empty()
+        && band.runs.is_empty()
+        && band.islands.is_empty()
+    {
+        // Most bands of a long page list nothing (metadata is listed where it shows): a
+        // cheap mix of the rows alone.
+        return empty_signature(&band.rows);
+    }
+    let mut hasher = Mix::default();
     band.rows.hash(&mut hasher);
     for &index in &band.boxes {
         snapshot.boxes[index as usize].hash(&mut hasher);
@@ -80,6 +89,64 @@ fn band_signature(snapshot: &LayoutSnapshot, band: &Band) -> u64 {
         snapshot.islands[index as usize].hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// A fast 64-bit hasher for band signatures (word-at-a-time multiply-rotate mixing with a
+/// final avalanche): signatures are compared, never kept across builds of the engine.
+#[derive(Default)]
+struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.mix(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.mix(u64::from_le_bytes(word) ^ (rest.len() as u64) << 59);
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.mix(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Mix {
+    const fn mix(&mut self, word: u64) {
+        self.0 = (self.0 ^ word)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
+    }
+}
+
+/// The signature of a band that lists nothing (`SplitMix64` over its rows).
+const fn empty_signature(rows: &Range<u32>) -> u64 {
+    let mut z = ((rows.start as u64) << 32 | rows.end as u64) ^ 0x6a09_e667_f3bc_c908;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 fn index_u32(index: usize) -> u32 {
