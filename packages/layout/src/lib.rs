@@ -141,6 +141,10 @@ pub struct LayoutTree {
     /// Nodes whose style changed since the last layout (their fragments' style data is
     /// read again by [`LayoutTree::layout_into`] even when layout keeps them).
     restyled: Vec<NodeKey>,
+    /// Where the root's block flow stops ([`Self::set_progressive_stop`]).
+    stop: Option<f32>,
+    /// Whether the latest layout stopped there.
+    partial: bool,
 }
 
 impl LayoutTree {
@@ -162,7 +166,25 @@ impl LayoutTree {
             stats: LayoutStats::default(),
             needs_rebuild: false,
             restyled: Vec::new(),
+            stop: None,
+            partial: false,
         }
+    }
+
+    /// Progressive layout: lay the root's block flow out only until it reaches block
+    /// position `stop` (CSS px from the top of the root's content), or wholly (`None`).
+    /// Content up to there is exact; [`Self::partial`] says whether the layout stopped, and
+    /// a later layout without a stop (or one further down) lays out the rest, replaying
+    /// what it already did. Only the root's own flow stops (not inside flex, grid, table or
+    /// any other formatting context), and stopped outputs are not cached.
+    pub const fn set_progressive_stop(&mut self, stop: Option<f32>) {
+        self.stop = stop;
+    }
+
+    /// Whether the latest layout stopped at the progressive stop (the document goes on).
+    #[must_use]
+    pub const fn partial(&self) -> bool {
+        self.partial
     }
 
     /// Rebuilds the box tree (dropping all cached layout).
@@ -694,8 +716,13 @@ impl LayoutTree {
                 subgrids: std::collections::BTreeMap::new(),
                 viewport,
                 resume,
+                stop: self.stop,
+                progressive: false,
+                partial: false,
             };
-            layout_document(&mut engine, logical_viewport)
+            let document = layout_document(&mut engine, logical_viewport);
+            self.partial = engine.partial;
+            document
         }
     }
 }

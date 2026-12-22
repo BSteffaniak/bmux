@@ -406,6 +406,10 @@ pub fn layout_flow_groups(
     let mut cursor = 0;
     let mut pos = 0;
     while pos < walk.walk.children.len() {
+        // Progressive layout: the root's flow stops past the stop position.
+        if e.stops_at(bfc.pos) {
+            break;
+        }
         let candidates = old.get(cursor..).unwrap_or(&[]);
         let (run, consumed) = flow_run(e, &walk, (levels(size), pos), candidates, bfc, out);
         cursor += consumed;
@@ -479,7 +483,10 @@ fn flow_new_run(
                 .flat_map(|(_, run)| run.payload.flows.iter().cloned())
                 .collect(),
         };
+        // A run of children is laid out whole (progressive layout stops between runs).
+        let progressive = std::mem::replace(&mut e.progressive, false);
         let flows = super::block::flow_children(e, ids, (&nearby, true), bfc, w.cb, &mut part);
+        e.progressive = progressive;
         let height_free = ids
             .iter()
             .all(|&child| !super::block::depends_on_height(tree.get(child)));
@@ -505,6 +512,10 @@ fn flow_new_run(
         let mut at = pos;
         let mut ended = false;
         while at < children.len() {
+            // A run holds at least one part, even when the flow stops at once.
+            if !runs.is_empty() && e.stops_at(bfc.pos) {
+                break;
+            }
             let candidates = parts.get(cursor..).unwrap_or(&[]);
             let (run, consumed) = flow_run(e, w, (level - 1, at), candidates, bfc, &mut part);
             cursor += consumed;
@@ -536,7 +547,8 @@ fn flow_new_run(
         );
         part.children.push((origin, Arc::new(group)));
     }
-    let flow = start.finish(bfc, &part);
+    // A run the root's flow stopped in (progressive layout) is not replayed.
+    let flow = (!e.partial).then(|| start.finish(bfc, &part)).flatten();
     out.append(&mut part);
     Node {
         shape,

@@ -280,6 +280,13 @@ pub trait LayoutEngine {
     /// node, namespaced by its frame, where a frame shows: [`NodeId::frame`]).
     fn hit_test(&self, point: CellPoint) -> Option<NodeId>;
 
+    /// Paint only the root content on document rows `rows` (the host shows those) from the
+    /// next layout on, with a margin, or all of it (`None`). Snapshots say which rows they
+    /// list (`LayoutSnapshot::root_rows`). Backends that cannot window paint everything.
+    fn set_root_window(&mut self, rows: Option<std::ops::Range<u32>>) {
+        let _ = rows;
+    }
+
     // ---- frames ----
     //
     // A frame document is a page of its own, shown in its `<iframe>` (see the crate

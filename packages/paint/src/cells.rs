@@ -415,6 +415,9 @@ pub struct CellPainter {
     generation: u32,
     live: usize,
     meta: MetaCache,
+    /// The document rows (CSS px, top and bottom) of root content to paint, when the host
+    /// shows only those ([`Self::set_window`]).
+    window: Option<(f32, f32)>,
 }
 
 /// The document's metadata ops by subtree, as the latest paints applied them.
@@ -583,6 +586,27 @@ impl CellPainter {
         self.live
     }
 
+    /// Paint only the root content on document rows `top..bottom` (CSS px; the host shows
+    /// those, with a margin), or all of it (`None`, the default). Scroll containers paint
+    /// what their scrollports show either way.
+    pub const fn set_window(&mut self, window: Option<(f32, f32)>) {
+        self.window = window;
+    }
+
+    /// The fragments the next paint of `tree` visits (what the layers' clips and the window
+    /// show, with a margin): the stale ones among them need [`crate::realize`] first.
+    #[must_use]
+    pub fn painted_fragments(
+        &self,
+        list: &DisplayList,
+        tree: &FragmentTree,
+        cell: CellSize,
+    ) -> Vec<usize> {
+        let mut projector = Projector::new(list, tree, cell);
+        projector.window = self.window;
+        projector.selection()
+    }
+
     /// Project `list` (built from `tree`) as [`project`] does.
     pub fn paint(&mut self, list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
         self.paint_marking(list, tree, cell, &[])
@@ -608,6 +632,7 @@ impl CellPainter {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let mut projector = Projector::new(list, tree, cell);
+        projector.window = self.window;
         let mut visited = 0usize;
         // The document's metadata, in tree order, then what the layers show, in paint order.
         if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
@@ -1165,6 +1190,8 @@ struct Projector<'a> {
     snapshot: LayoutSnapshot,
     /// Whether painted items their clips hide entirely are left out.
     cull: bool,
+    /// The root content rows to paint (CSS px), when not all of them.
+    window: Option<(f32, f32)>,
     /// Nodes with an anchor, by slot (see [`DisplayList::slots`]).
     anchored: Marks,
     /// Nodes with a focus target, by slot.
@@ -1193,6 +1220,7 @@ impl<'a> Projector<'a> {
             cell,
             snapshot: LayoutSnapshot::default(),
             cull: true,
+            window: None,
             anchored: Marks::new(list.slots.len()),
             focus_nodes: Marks::new(list.slots.len()),
             gridded: BTreeSet::new(),
@@ -1219,14 +1247,18 @@ impl<'a> Projector<'a> {
         let tree = self.tree;
         let unprunable = tree.scroll_state().viewport != Point::ZERO;
         // The rows each layer's clip shows, in document px.
+        let window = self.window;
         let shown: Vec<Option<(f32, f32)>> = tree
             .layers()
             .iter()
-            .map(|layer| {
+            .enumerate()
+            .map(|(index, layer)| {
                 layer
                     .clip
                     .and_then(|clip| tree.clip_node_rect(clip))
                     .map(|rect| (rect.y - margin, rect.bottom() + margin))
+                    // The root layer: what the host shows of it, when it says.
+                    .or_else(|| window.filter(|_| index == 0))
             })
             .collect();
         Select {

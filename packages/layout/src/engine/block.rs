@@ -417,7 +417,22 @@ pub struct ChildFlow {
 /// Whether a child's size depends on its containing block's height (percentage or
 /// `stretch` heights).
 pub(super) fn depends_on_height(b: &LayoutBox) -> bool {
+    use bmux_css::properties::values::Size as CssSize;
+    use bmux_css::values::length::ComputedLengthPercentage as Lp;
     let style = &b.style;
+    // Lengths and keywords other than `stretch` take no percentage of the height: the
+    // usual case, answered without resolving anything.
+    let plain = |size: &CssSize<Lp>| match size {
+        CssSize::Auto | CssSize::MinContent | CssSize::MaxContent | CssSize::FitContent(None) => {
+            true
+        }
+        CssSize::LengthPercentage(lp) | CssSize::FitContent(Some(lp)) => lp.as_length().is_some(),
+        CssSize::Stretch => false,
+    };
+    let r = &style.reset;
+    if plain(&r.height) && plain(&r.min_height) && plain(&r.max_height) {
+        return false;
+    }
     let heights = |height: f32| {
         let cb = crate::geom::Size::new(Some(100.0), Some(height));
         (
@@ -624,14 +639,18 @@ fn flow_and_record(
     let start = FlowStart::new(bfc);
     let mut part = FlowOut::default();
     layout_flow_child(e, child, bfc, cb, &mut part);
-    let record = start.finish(bfc, &part).map(|flow| {
-        Arc::new(ChildFlow {
-            child,
-            epoch: e.cache[child.index()].epoch,
-            height_free: !depends_on_height(e.tree.get(child)),
-            flow,
-        })
-    });
+    // A child whose flow stopped early (progressive layout) is not recorded.
+    let record = (!e.partial)
+        .then(|| start.finish(bfc, &part))
+        .flatten()
+        .map(|flow| {
+            Arc::new(ChildFlow {
+                child,
+                epoch: e.cache[child.index()].epoch,
+                height_free: !depends_on_height(e.tree.get(child)),
+                flow,
+            })
+        });
     out.append(&mut part);
     record
 }
@@ -685,6 +704,10 @@ pub(super) fn flow_children(
     let mut records = Vec::with_capacity(children.len());
     let mut cursor = 0;
     for &child in children {
+        // Progressive layout: the root's flow stops past the stop position.
+        if e.stops_at(bfc.pos) {
+            break;
+        }
         let candidate = old
             .get(cursor..)
             .and_then(|rest| rest.iter().take(4).position(|r| r.child == child))
@@ -1220,9 +1243,16 @@ fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, ou
     let placed = origin + relative;
     out.add_baselines(placed.y, output.first_baseline, output.last_baseline);
     if let Some(fragment) = output.fragment {
-        let mut fragment = (*fragment).clone();
-        fragment.margin = Sides::new(m0.top, margins.1, m0.bottom, margins.0);
-        push_child(out, placed, Arc::new(fragment), output.hoisted);
+        let margin = Sides::new(m0.top, margins.1, m0.bottom, margins.0);
+        // The fragment usually has these margins already (a copy only when it does not).
+        let fragment = if fragment.margin == margin {
+            fragment
+        } else {
+            let mut fragment = (*fragment).clone();
+            fragment.margin = margin;
+            Arc::new(fragment)
+        };
+        push_child(out, placed, fragment, output.hoisted);
     }
 }
 

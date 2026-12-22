@@ -340,8 +340,12 @@ fn bench_scroll() {
 }
 
 /// Relayouts at another viewport width: alternating between two widths (every layout
-/// at a width laid out before), and at a new width each time, on the docs page and
-/// synthetic docs pages of about 2 000 and 20 000 elements.
+/// at a width laid out before), and at a new width each time, on the docs page, synthetic
+/// docs pages (content in a scroll pane) of about 2 000 and 20 000 elements, and a page of
+/// about 20 000 elements the root scrolls, laid out whole and with a root window (the host
+/// shows its first 40 rows: the time is to the first, progressive, layout). Between
+/// layouts the page finishes a progressive layout and ticks (as a host idles), outside the
+/// times.
 ///
 /// ```sh
 /// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_relayout
@@ -353,16 +357,21 @@ fn bench_relayout() {
         .ok()
         .and_then(|steps| steps.parse().ok())
         .unwrap_or(10);
-    for (name, sections) in [("docs", 0), ("synthetic-2k", 150), ("synthetic-20k", 1500)] {
+    let pages = [
+        ("docs", DOCS.to_string(), false),
+        ("synthetic-2k", synthetic_docs(150), false),
+        ("synthetic-20k", synthetic_docs(1500), false),
+        ("root-20k", root_scrolled(1500), false),
+        ("root-20k-window", root_scrolled(1500), true),
+    ];
+    for (name, source, window) in pages {
         if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
             continue;
         }
-        let source = if sections == 0 {
-            DOCS.to_string()
-        } else {
-            synthetic_docs(sections)
-        };
         let document = load(&source);
+        if window {
+            document.set_root_window(Some(0..40)).unwrap();
+        }
         let _ = document.layout(VIEWPORT);
         let _ = document.layout(Viewport::new(100, 40));
         for (case, width) in [("alternating", None), ("new width", Some(60_u16))] {
@@ -380,10 +389,35 @@ fn bench_relayout() {
                 let snapshot = document.layout(Viewport::new(cols, 40));
                 times.push(start.elapsed());
                 assert!(snapshot.error.is_none());
+                // As a host idles: the rest of a progressive layout, then a tick.
+                if snapshot.pending {
+                    let _ = document.layout(Viewport::new(cols, 40));
+                }
+                document
+                    .tick(std::time::Duration::from_millis(u64::from(step)))
+                    .unwrap();
             }
             println!("{name:<18} {case:<12} median {:>10.2?}", median(&mut times));
         }
     }
+}
+
+/// The synthetic docs page's sections in a page the root scrolls.
+fn root_scrolled(sections: usize) -> String {
+    let mut html = String::from("<!DOCTYPE html><html><head><title>Long</title></head><body>");
+    for index in 0..sections {
+        html.push_str(&format!(
+            "<h2 id=\"s{index}\">Section {index}</h2>\
+             <div style=\"margin-bottom:16px\">Paragraph {index} with <a href=\"#s{index}\">a link</a>, \
+             <code>inline code</code> and <strong>some strong text</strong> that wraps over \
+             several lines at narrow widths because it keeps going for a while.</div>\
+             <div style=\"display:grid;grid-template-columns:auto 1fr;gap:8px\">\
+             <span>Key {index}</span><span>Value {index}</span></div>\
+             <ul><li>One</li><li>Two <em>three</em></li></ul>"
+        ));
+    }
+    html.push_str("</body></html>");
+    html
 }
 
 /// A small DOM change and the layout that shows it, alone and many times: a paragraph

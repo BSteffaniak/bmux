@@ -43,6 +43,24 @@ pub fn build(tree: &FragmentTree, source: &dyn PaintSource) -> DisplayList {
     list
 }
 
+/// The display list of a laid-out document with no item built yet: every fragment is
+/// stale until [`realize`] builds what a paint needs ([`update_deferred`]).
+#[must_use]
+pub fn build_deferred(tree: &FragmentTree) -> DisplayList {
+    let mut list = DisplayList::default();
+    let all: Vec<usize> = tree.fragments().map(|(index, _)| index).collect();
+    update_deferred(
+        &mut list,
+        tree,
+        &TreeChanges {
+            changed: all,
+            freed: Vec::new(),
+        },
+        &[],
+    );
+    list
+}
+
 /// Bring `list` up to date with `tree` after [`FragmentTree::update`].
 ///
 /// This rebuilds the items of the fragments `changes` lists as new or changed and of the
@@ -53,6 +71,74 @@ pub fn update(
     list: &mut DisplayList,
     tree: &FragmentTree,
     source: &dyn PaintSource,
+    changes: &TreeChanges,
+    dirty: &[usize],
+) {
+    update_with(list, tree, Some(source), changes, dirty);
+}
+
+/// [`update`] without building the items: the fragments it would rebuild become stale.
+///
+/// Stale fragments are assumed to hold metadata, and [`realize`] builds the ones a paint
+/// or a query reaches: a layout at a new width so builds the items of what shows only.
+pub fn update_deferred(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    changes: &TreeChanges,
+    dirty: &[usize],
+) {
+    update_with(list, tree, None, changes, dirty);
+}
+
+/// Build the items of the stale fragments among `indices`.
+pub fn realize(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    source: &dyn PaintSource,
+    indices: &[usize],
+) {
+    let stale: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&index| list.nodes.get(index).is_some_and(|node| node.stale))
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    update_with(
+        list,
+        tree,
+        Some(source),
+        &TreeChanges {
+            changed: stale,
+            freed: Vec::new(),
+        },
+        &[],
+    );
+}
+
+/// Build the items of every stale fragment (whole-document projections and queries).
+pub fn realize_all(list: &mut DisplayList, tree: &FragmentTree, source: &dyn PaintSource) {
+    let stale: Vec<usize> = list
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| node.stale && tree.get(*index).is_some())
+        .map(|(index, _)| index)
+        .collect();
+    realize(list, tree, source, &stale);
+}
+
+/// Whether any fragment's items are not built yet.
+#[must_use]
+pub fn has_stale(list: &DisplayList) -> bool {
+    list.nodes.iter().any(|node| node.stale)
+}
+
+fn update_with(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    source: Option<&dyn PaintSource>,
     changes: &TreeChanges,
     dirty: &[usize],
 ) {
@@ -69,6 +155,7 @@ pub fn update(
         if let Some(node) = list.nodes.get_mut(index) {
             meta_moved |= node.meta_below;
             node.items.clear();
+            node.stale = false;
             node.meta = false;
             node.meta_below = false;
             node.meta_children.clear();
@@ -85,6 +172,33 @@ pub fn update(
         .collect();
     rebuild.sort_unstable();
     rebuild.dedup();
+    let Some(source) = source else {
+        // Deferred: the items wait for `realize`; until then the fragments may hold metadata.
+        for &index in &rebuild {
+            let node = &mut list.nodes[index];
+            meta_moved |= !node.meta;
+            node.items.clear();
+            node.stale = true;
+            node.meta = true;
+            node.generation = node.generation.wrapping_add(1);
+        }
+        if changes.freed.is_empty() && rebuild.len() == tree.fragments().count() {
+            // Every fragment (a new tree): all may hold metadata, in one pass.
+            for (index, flat) in tree.fragments() {
+                let node = &mut list.nodes[index];
+                node.meta_below = true;
+                node.meta_children.clone_from(&flat.children);
+                node.subtree = node.subtree.wrapping_add(1);
+            }
+            list.meta_order = meta_order(list, tree);
+            return;
+        }
+        meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
+        if meta_moved {
+            list.meta_order = meta_order(list, tree);
+        }
+        return;
+    };
     let mut builder = Builder {
         tree,
         source,
@@ -103,6 +217,7 @@ pub fn update(
         }
         let node = &mut builder.list.nodes[index];
         meta_moved |= node.meta != meta;
+        node.stale = false;
         node.items = items;
         node.meta = meta;
         node.generation = node.generation.wrapping_add(1);

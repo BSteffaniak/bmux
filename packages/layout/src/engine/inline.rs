@@ -107,6 +107,15 @@ struct Piece {
     break_after: bool,
 }
 
+impl Prepared {
+    /// Whether atomic inlines are among the content.
+    fn has_atomics(&self) -> bool {
+        self.pieces
+            .iter()
+            .any(|piece| matches!(piece.kind, PieceKind::Atomic { .. }))
+    }
+}
+
 /// The prepared content of one inline formatting context.
 #[derive(Debug)]
 pub struct Prepared {
@@ -782,15 +791,18 @@ pub fn layout_inline_content(
         layout: cb.mode == super::Mode::Layout,
     };
     let base = Point::new(cb.x, bfc.current());
-    // Lines laid out with fragments also answer size-only requests.
+    // Lines laid out with fragments also answer size-only requests. Without atomic inlines
+    // (laid out per mode, sized against the containing block's height) lines are the same
+    // in either mode and at any height.
+    let atomics = prepared.has_atomics();
     let cached = e.cache[container.index()]
         .lines
         .iter()
         .flatten()
         .find(|(cached_key, _)| {
             cached_key.width == key.width
-                && cached_key.height == key.height
-                && (cached_key.layout || !key.layout)
+                && (!atomics
+                    || (cached_key.height == key.height && (cached_key.layout || !key.layout)))
         })
         .map(|(_, lines)| Arc::clone(lines));
     if cacheable && let Some(lines) = cached {
@@ -843,7 +855,7 @@ pub fn layout_inline_content(
     let entries = &mut e.cache[container.index()].lines;
     let same = entries[1]
         .as_ref()
-        .is_some_and(|(k, _)| k.width == key.width && k.height == key.height);
+        .is_some_and(|(k, _)| k.width == key.width && (!atomics || k.height == key.height));
     if !same {
         entries.swap(0, 1);
     }

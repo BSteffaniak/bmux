@@ -275,6 +275,14 @@ pub struct Engine<'a> {
     /// rest of a paragraph a page of another width continues; see `fragmentation`). Set
     /// only for a layout with caches of its own.
     pub resume: Option<(crate::input::NodeKey, usize)>,
+    /// Progressive layout: the root's block flow stops once it reaches this block position
+    /// (its formatting context's), so the content up to there is laid out exactly and the
+    /// rest later ([`crate::LayoutTree::set_progressive_stop`]).
+    pub stop: Option<f32>,
+    /// Whether the flow being laid out is the root's own (where it may stop).
+    pub progressive: bool,
+    /// Whether the flow stopped early: outputs that hold the stopped flow are not cached.
+    pub partial: bool,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -296,6 +304,13 @@ impl Engine<'_> {
         self.stats.layouts += 1;
         let tree = self.tree;
         let b = tree.get(id);
+        // Only the root's own block flow stops early: anything else lays out whole.
+        let outer = self.progressive;
+        self.progressive = self.stop.is_some()
+            && tree.root() == Some(id)
+            && input.mode == Mode::Layout
+            && matches!(b.kind, BoxKind::Block)
+            && b.orthogonal.is_none();
         let output = match b.kind {
             _ if b.orthogonal.is_some() => orthogonal::layout_orthogonal(self, id, input),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
@@ -313,8 +328,20 @@ impl Engine<'_> {
             | BoxKind::Column
             | BoxKind::ColumnGroup => Output::sized(input.known.unwrap_or(Size::ZERO)),
         };
-        self.cache[id.index()].store(key, output.clone());
+        self.progressive = outer;
+        if !self.partial {
+            self.cache[id.index()].store(key, output.clone());
+        }
         output
+    }
+
+    /// Whether the root's flow stops before the next child at `pos` (progressive layout):
+    /// it is past the stop position. Marks the layout partial when it does.
+    pub(crate) fn stops_at(&mut self, pos: f32) -> bool {
+        if self.progressive && self.stop.is_some_and(|stop| pos > stop) {
+            self.partial = true;
+        }
+        self.partial
     }
 
     /// The content-based intrinsic inline size of a box's border box (ignoring its own

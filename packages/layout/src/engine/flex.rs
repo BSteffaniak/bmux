@@ -2017,9 +2017,13 @@ fn layout_item(
         *total_main += item.offset_main + item.margin.sum(dir.main) + size.get(dir.main);
     }
     if let Some(fragment) = output.fragment {
-        let mut fragment = (*fragment).clone();
-        fragment.margin = item.margin;
-        item.fragment = Some(Arc::new(fragment));
+        item.fragment = Some(if fragment.margin == item.margin {
+            fragment
+        } else {
+            let mut fragment = (*fragment).clone();
+            fragment.margin = item.margin;
+            Arc::new(fragment)
+        });
         item.hoisted = output.hoisted;
     }
 }

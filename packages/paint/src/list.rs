@@ -55,6 +55,9 @@ pub struct NodeItems {
     /// Bumped whenever the items of the fragment or of a descendant are rebuilt or
     /// dropped: what was derived from the subtree's items at an older value is stale.
     pub subtree: u32,
+    /// Whether the items are not built yet ([`crate::update_deferred`]): `items` is empty
+    /// and `meta` is assumed until [`crate::realize`] builds them.
+    pub stale: bool,
 }
 
 impl DisplayList {

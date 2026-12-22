@@ -1959,15 +1959,23 @@ fn position_item(
         .iter()
         .map(|h| h.translated(placed))
         .collect();
-    let mut fragment = output.fragment.map_or_else(
-        || Fragment::new(FragmentKind::Box, out_size),
-        |f| (*f).clone(),
-    );
-    fragment.margin = Sides::new(mt, mr, mb, ml);
+    let margin = Sides::new(mt, mr, mb, ml);
+    let fragment = match output.fragment {
+        // Usually laid out with these margins already: no copy.
+        Some(fragment) if fragment.margin == margin => fragment,
+        found => {
+            let mut fragment = found.map_or_else(
+                || Fragment::new(FragmentKind::Box, out_size),
+                |f| (*f).clone(),
+            );
+            fragment.margin = margin;
+            Arc::new(fragment)
+        }
+    };
     (
         Child {
             offset: placed,
-            fragment: Arc::new(fragment),
+            fragment,
         },
         hoisted,
     )

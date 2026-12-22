@@ -1588,6 +1588,16 @@ pub struct LayoutSnapshot {
     /// the document.
     #[cfg_attr(feature = "serde", serde(default))]
     pub scroll_containers: Vec<ScrollContainer>,
+    /// The document rows whose root content the snapshot lists, when the host asked for a
+    /// window of them (`Document::set_root_window`, with a margin): items, links, focus
+    /// targets and anchors of root content outside are left out. `None`: every row.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub root_rows: Option<Range<u32>>,
+    /// Whether layout stopped below what the root window shows and goes on (progressive
+    /// layout): what is listed is exact, but `rows` and the rest of the document grow when
+    /// a later layout finishes it (`Document::tick` reports it dirty until then).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pending: bool,
 }
 
 /// A laid-out document as a host shows it: its layout snapshot and the pixels of the islands

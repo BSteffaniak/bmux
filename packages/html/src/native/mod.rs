@@ -113,6 +113,15 @@ struct FocusOrder {
     ranks: BTreeMap<u64, usize>,
 }
 
+/// Progressive layout's state.
+#[derive(Debug, Clone, Copy, Default)]
+struct Progress {
+    /// The latest layout stopped below the root window: the next one goes on.
+    pending: bool,
+    /// Lay the next layout out whole (a whole-document query needs it).
+    whole: bool,
+}
+
 /// A document in the native backend.
 pub struct NativePage {
     native: NativeDom,
@@ -170,6 +179,13 @@ pub struct NativePage {
     /// going back to that width (a terminal resized and back) reuses its tree and display
     /// list instead of moving every fragment.
     retained: Option<Laid>,
+    /// The root content rows the host shows ([`LayoutEngine::set_root_window`]).
+    root_window: Option<std::ops::Range<u32>>,
+    /// Progressive layout ([`Self::progressive_stop`]).
+    progress: Progress,
+    /// Layouts no longer kept, dropped at the next [`Page::tick`] (dropping one takes about
+    /// as long as a tenth of a layout of it, better spent once the page is idle).
+    trash: Vec<Laid>,
     /// Bumped whenever a paint applies element paint changes ([`Self::paint_dirty`],
     /// [`Self::paint_all`]): a retained layout painted at an older epoch missed them.
     paint_epoch: u64,
@@ -235,6 +251,9 @@ impl NativePage {
             focus_order: None,
             frames: BTreeMap::new(),
             retained: None,
+            trash: Vec::new(),
+            root_window: None,
+            progress: Progress::default(),
             paint_epoch: 0,
         };
         if !scripting {
@@ -797,9 +816,23 @@ impl NativePage {
             // document shows now, else lay out afresh; keep this one either way (every
             // fragment moves at a new width, so syncing into it saves nothing).
             let now = self.shows();
-            previous = self.retained.take().filter(|laid| {
-                laid.cols == viewport.cols && laid.cell == cell && laid.shows == now
-            });
+            let kept = self.retained.take();
+            let (fits, stale): (Option<Laid>, Option<Laid>) = match kept {
+                Some(laid)
+                    if laid.cols == viewport.cols && laid.cell == cell && laid.shows == now =>
+                {
+                    (Some(laid), None)
+                }
+                other => (None, other),
+            };
+            previous = fits;
+            // Dropping a whole layout takes a while: done when the page is next idle.
+            if let Some(stale) = stale {
+                if self.trash.len() >= 2 {
+                    self.trash.remove(0);
+                }
+                self.trash.push(stale);
+            }
             self.retained = (current.shows == now).then_some(current);
         }
         let mut kept = if let Some(previous) = previous {
@@ -835,7 +868,7 @@ impl NativePage {
         cell: CellSize,
         focused: Option<Id>,
     ) -> Result<Kept, HtmlError> {
-        let unchanged = self.laid_key == Some(self.layout_key(viewport));
+        let unchanged = self.laid_key == Some(self.layout_key(viewport)) && !self.progress.pending;
         let loads_changed = self
             .laid_key
             .is_some_and(|(_, _, loads, _)| loads != self.images.completions);
@@ -850,10 +883,13 @@ impl NativePage {
             let measurer = Measurer {
                 inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
             };
+            let stop = self.progressive_stop(cell);
             let Some(boxes) = self.boxes.as_mut() else {
                 return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
             };
+            boxes.set_progressive_stop(stop);
             boxes.layout_into(size, &measurer, &shown, &mut tree);
+            self.progress.pending = boxes.partial();
             changes = tree.take_changes();
         }
         let mut dirty: Vec<u64> = std::mem::take(&mut self.paint_dirty);
@@ -881,19 +917,8 @@ impl NativePage {
             changes.changed = tree.fragments().map(|(index, _)| index).collect();
         }
         let dirty = self.paint_fragments(&tree, &dirty);
-        bmux_paint::update(
-            &mut list,
-            &tree,
-            &paint::PageSource {
-                page: &self.native,
-                styles: &self.styles,
-                assets: &self.assets,
-                images: &self.images,
-                frames: Some(&self.frames),
-            },
-            &changes,
-            &dirty,
-        );
+        // Items are built for what the paint shows ([`Self::relayout`] realizes them).
+        bmux_paint::update_deferred(&mut list, &tree, &changes, &dirty);
         Ok(Kept {
             tree,
             list,
@@ -910,26 +935,20 @@ impl NativePage {
         let measurer = Measurer {
             inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
         };
+        let stop = self.progressive_stop(cell);
         let Some(boxes) = self.boxes.as_mut() else {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
+        boxes.set_progressive_stop(stop);
         let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
+        self.progress.pending = boxes.partial();
         let _ = tree.take_changes();
         if !self.paint_dirty.is_empty() || self.paint_all {
             self.paint_epoch += 1;
         }
         self.paint_dirty.clear();
         self.paint_all = false;
-        let list = bmux_paint::build(
-            &tree,
-            &paint::PageSource {
-                page: &self.native,
-                styles: &self.styles,
-                assets: &self.assets,
-                images: &self.images,
-                frames: Some(&self.frames),
-            },
-        );
+        let list = bmux_paint::build_deferred(&tree);
         Ok(Kept {
             tree,
             list,
@@ -972,6 +991,21 @@ impl NativePage {
     }
 
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
+    /// Where the root's flow may stop (progressive layout): below the root window and its
+    /// margin, when the host shows a window and nothing needs the whole document.
+    fn progressive_stop(&self, cell: CellSize) -> Option<f32> {
+        // The layout after a stopped one lays out the rest.
+        if self.progress.whole || self.progress.pending {
+            return None;
+        }
+        let rows = self.root_window.as_ref()?;
+        let margin = rows.end.saturating_sub(rows.start).max(1);
+        #[allow(clippy::cast_precision_loss)]
+        // Rows are far below f32 precision limits.
+        let stop = rows.end.saturating_add(margin) as f32 * cell.height;
+        Some(stop)
+    }
+
     /// What a layout painted now shows (see [`Laid::shows`]).
     const fn shows(&self) -> (u64, u64, u64, u64) {
         (
@@ -1058,6 +1092,7 @@ impl NativePage {
         if offsets == SnapshotOffsets::Origin {
             laid.tree.set_scroll(&ScrollState::default());
         }
+        bmux_paint::realize_all(&mut laid.list, &laid.tree, &self.paint_source());
         let project = if metadata_only {
             bmux_paint::cells::project_metadata
         } else {
@@ -1190,10 +1225,24 @@ impl NativePage {
         let focused = self.native.dom.focused_element(self.native.dom.document());
         let Kept {
             tree,
-            list,
+            mut list,
             mut painter,
             extent,
         } = self.place_tree(viewport, cell, focused)?;
+        // Only the root content rows the host shows, with as many again above and below.
+        let root_rows = self.root_window.clone().map(|rows| {
+            let margin = rows.end.saturating_sub(rows.start).max(1);
+            rows.start.saturating_sub(margin)..rows.end.saturating_add(margin)
+        });
+        painter.set_window(root_rows.as_ref().map(|rows| {
+            #[allow(clippy::cast_precision_loss)]
+            // Rows are far below f32 precision limits.
+            let px = |row: u32| row as f32 * cell.height;
+            (px(rows.start), px(rows.end))
+        }));
+        // Build the items of what this paint shows (the rest wait until they show).
+        let shown = painter.painted_fragments(&list, &tree, cell);
+        bmux_paint::realize(&mut list, &tree, &self.paint_source(), &shown);
         // Where each frame's `<iframe>` paints: its frame goes there.
         let framed: Vec<(usize, NodeId)> = self
             .frames
@@ -1216,6 +1265,8 @@ impl NativePage {
             })
             .collect();
         let mut snapshot = projected.snapshot;
+        snapshot.root_rows = root_rows;
+        snapshot.pending = self.progress.pending;
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
         let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
@@ -1343,6 +1394,17 @@ impl NativePage {
         port
     }
 
+    /// The page as display lists see it.
+    const fn paint_source(&self) -> paint::PageSource<'_> {
+        paint::PageSource {
+            page: &self.native,
+            styles: &self.styles,
+            assets: &self.assets,
+            images: &self.images,
+            frames: Some(&self.frames),
+        }
+    }
+
     /// The attached frames' elements with their layout keys.
     fn frame_keys(&self) -> Vec<(NodeId, Option<NodeKey>)> {
         self.frames
@@ -1374,7 +1436,10 @@ impl NativePage {
     /// Lay out again if the document changed since the latest layout.
     fn ensure_layout(&mut self) {
         if self.needs_layout() {
+            // Whole-document queries: no progressive stop.
+            self.progress.whole = true;
             let _ = self.relayout(self.viewport);
+            self.progress.whole = false;
         }
     }
 
@@ -2013,7 +2078,16 @@ impl LayoutEngine for NativePage {
         // An element's box, or the union of its text runs for inline elements.
         let laid = self.laid.as_ref()?;
         laid.rects
-            .get_or_init(|| bmux_paint::cells::all_node_rects(&laid.list, &laid.tree, laid.cell))
+            .get_or_init(|| {
+                if bmux_paint::has_stale(&laid.list) {
+                    // Every node's rectangles: the items not built yet are built aside.
+                    let mut list = laid.list.clone();
+                    bmux_paint::realize_all(&mut list, &laid.tree, &self.paint_source());
+                    bmux_paint::cells::all_node_rects(&list, &laid.tree, laid.cell)
+                } else {
+                    bmux_paint::cells::all_node_rects(&laid.list, &laid.tree, laid.cell)
+                }
+            })
             .get(&node)?
             .iter()
             .copied()
@@ -2067,6 +2141,14 @@ impl LayoutEngine for NativePage {
                 return Some(ext(id));
             }
             key = NodeKey(dom.parent(id)?.to_bits());
+        }
+    }
+
+    fn set_root_window(&mut self, rows: Option<std::ops::Range<u32>>) {
+        if self.root_window != rows {
+            self.root_window = rows;
+            // Repainted (not laid out) by the next layout.
+            self.scroll_dirty = true;
         }
     }
 
@@ -2276,7 +2358,8 @@ impl LayoutEngine for NativePage {
     }
 
     fn needs_layout(&self) -> bool {
-        self.parser.is_some()
+        self.progress.pending
+            || self.parser.is_some()
             || self.native.dom.has_pending_invalidations()
             || self.frames_need(|page| page.needs_layout())
             || self
@@ -2363,6 +2446,7 @@ impl Page for NativePage {
     }
 
     fn tick(&mut self, _now: Duration) -> Dirty {
+        self.trash.clear();
         if self.needs_layout() {
             Dirty::LAYOUT
         } else if self.scroll_dirty {
@@ -2748,6 +2832,93 @@ mod tests {
             },
         );
         (parent, element, child)
+    }
+
+    #[test]
+    fn progressive_layout_shows_the_window_exactly_and_finishes_later() {
+        let source = long(300);
+        let mut whole = page(&source);
+        let all = whole.relayout(Viewport::new(60, 20)).expect("layout");
+        let mut progressive = page(&source);
+        progressive.set_root_window(Some(0..20));
+        let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(first.pending, "stops below the window");
+        assert!(first.rows < all.rows);
+        let shown = |snapshot: &LayoutSnapshot| -> Vec<crate::models::TextRun> {
+            snapshot
+                .runs
+                .iter()
+                .filter(|run| run.origin.row < 30)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(shown(&first), shown(&all));
+        assert!(progressive.needs_layout());
+        let done = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(!done.pending);
+        assert_eq!(done.rows, all.rows);
+        assert_eq!(shown(&done), shown(&all));
+        // Whole-document queries finish it at once.
+        let mut queried = page(&source);
+        queried.set_root_window(Some(0..20));
+        let _ = queried.relayout(Viewport::new(60, 20)).expect("layout");
+        let metadata = queried
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        let reference = whole
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        assert_eq!(metadata.anchors, reference.anchors);
+        // At a new width it stops again, and the window still matches.
+        let wide = progressive.relayout(Viewport::new(90, 20)).expect("layout");
+        let reference = page(&source)
+            .relayout(Viewport::new(90, 20))
+            .expect("layout");
+        assert_eq!(shown(&wide), shown(&reference));
+    }
+
+    #[test]
+    fn a_root_window_lists_only_its_rows_and_matches_the_whole_snapshot_there() {
+        let source = long(300);
+        let mut whole = page(&source);
+        let all = whole.relayout(Viewport::new(60, 20)).expect("layout");
+        let mut windowed = page(&source);
+        windowed.set_root_window(Some(200..220));
+        // Progressive: the first layout stops below the window, the next finishes.
+        let first = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(first.pending);
+        let part = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(!part.pending);
+        assert_eq!(part.root_rows, Some(180..240));
+        assert_eq!((part.rows, part.cols), (all.rows, all.cols));
+        let inside = |snapshot: &LayoutSnapshot| -> Vec<crate::models::TextRun> {
+            snapshot
+                .runs
+                .iter()
+                .filter(|run| (185..235).contains(&run.origin.row))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(inside(&part), inside(&all));
+        assert!(
+            part.runs.len() * 3 < all.runs.len(),
+            "{} of {}",
+            part.runs.len(),
+            all.runs.len()
+        );
+        assert!(
+            part.runs
+                .iter()
+                .all(|run| (170..250).contains(&run.origin.row))
+        );
+        // Moving the window repaints there; no window lists everything again.
+        windowed.set_root_window(Some(0..20));
+        let top = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        assert_eq!(inside(&top), Vec::new());
+        assert!(top.runs.iter().any(|run| run.origin.row < 5));
+        windowed.set_root_window(None);
+        let again = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        assert_eq!(again.runs, all.runs);
     }
 
     #[test]

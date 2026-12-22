@@ -714,6 +714,19 @@ impl Document {
         })
     }
 
+    /// Show only the root content on document rows `rows` (what the host's view of the
+    /// document shows; it scrolls the root itself) from the next layout on: the engine
+    /// paints and lists those rows with a margin of as many again above and below, and
+    /// snapshots say which rows they cover (`LayoutSnapshot::root_rows`). Ask again with
+    /// the new rows before the view scrolls past them. `None` lists every row.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn set_root_window(&self, rows: Option<std::ops::Range<u32>>) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| hosted.page.borrow_mut().set_root_window(rows))
+    }
+
     /// The frame documents the page shows, by `<iframe>` element (see the crate README,
     /// "Frames").
     ///

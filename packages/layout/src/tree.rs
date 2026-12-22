@@ -1170,30 +1170,7 @@ impl FragmentTree {
 
     /// Whether `a` comes before `b` in tree order.
     fn tree_before(&self, a: usize, b: usize) -> bool {
-        if a == b {
-            return false;
-        }
-        let chain = |mut at: usize| {
-            let mut out = vec![at];
-            while let Some(parent) = self.fragments[at].holder {
-                out.push(parent);
-                at = parent;
-            }
-            out.reverse();
-            out
-        };
-        let (ca, cb) = (chain(a), chain(b));
-        let common = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
-        match (ca.get(common), cb.get(common)) {
-            // An ancestor comes first.
-            (None, _) => true,
-            (_, None) => false,
-            (Some(&x), Some(&y)) => {
-                let parent = ca[common - 1];
-                let children = &self.fragments[parent].children;
-                children.iter().position(|&c| c == x) < children.iter().position(|&c| c == y)
-            }
-        }
+        fragments_before(&self.fragments, a, b)
     }
 
     /// Every live fragment in painting order (CSS 2.1 Appendix E, simplified): within each
@@ -1676,13 +1653,18 @@ impl Sync<'_> {
         let Some(node) = flat.fragment.node else {
             return;
         };
-        let mut list = self.tree.by_node.remove(&node).unwrap_or_default();
-        let at = list
-            .iter()
-            .position(|&other| self.tree.tree_before(index, other))
-            .unwrap_or(list.len());
+        let tree = &mut *self.tree;
+        let list = tree.by_node.entry(node).or_default();
+        // Usually the node's only fragment, or after its others.
+        let at = match list.last() {
+            None => 0,
+            Some(&latest) if !fragments_before(&tree.fragments, index, latest) => list.len(),
+            Some(_) => list
+                .iter()
+                .position(|&other| fragments_before(&tree.fragments, index, other))
+                .unwrap_or(list.len()),
+        };
         list.insert(at, index);
-        self.tree.by_node.insert(node, list);
     }
 
     /// Place `fragment` at `offset` in `context`, reusing slot `slot` (the fragment that
@@ -1845,6 +1827,15 @@ impl Sync<'_> {
     fn children(&mut self, index: usize, fragment: &Arc<Fragment>, context: Context) {
         let old = std::mem::take(&mut self.tree.fragments[index].children);
         let new = &fragment.children;
+        if old.is_empty() {
+            // New children only (a new tree, or a fragment that had none): no matching.
+            let mut children = Vec::with_capacity(new.len());
+            for child in new {
+                children.push(self.place(None, &child.fragment, child.offset, context));
+            }
+            self.tree.fragments[index].children = children;
+            return;
+        }
         let same = |tree: &FragmentTree, slot: usize, child: &crate::fragment::Child| {
             Arc::ptr_eq(&tree.fragments[slot].fragment, &child.fragment)
         };
@@ -2031,5 +2022,33 @@ impl Sync<'_> {
         flat.bounds = bounds;
         flat.below = below;
         flat.child_index = child_index;
+    }
+}
+
+/// Whether fragment `a` comes before `b` in tree order.
+fn fragments_before(fragments: &[FlatFragment], a: usize, b: usize) -> bool {
+    if a == b {
+        return false;
+    }
+    let chain = |mut at: usize| {
+        let mut out = vec![at];
+        while let Some(parent) = fragments[at].holder {
+            out.push(parent);
+            at = parent;
+        }
+        out.reverse();
+        out
+    };
+    let (ca, cb) = (chain(a), chain(b));
+    let common = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
+    match (ca.get(common), cb.get(common)) {
+        // An ancestor comes first.
+        (None, _) => true,
+        (_, None) => false,
+        (Some(&x), Some(&y)) => {
+            let parent = ca[common - 1];
+            let children = &fragments[parent].children;
+            children.iter().position(|&c| c == x) < children.iter().position(|&c| c == y)
+        }
     }
 }
