@@ -181,49 +181,233 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
     check(f, None)
 }
 
-/// [`verify`], and `f`'s needs on the environments around it (what [`ScopeCheck::needs`]
-/// finds) from the same pass when that is enough.
+/// [`verify`], and `f`'s needs on the environments around it from the same pass when that is
+/// enough.
 ///
-/// It is enough when the code pushes no environment of its own and the code of the closures it
-/// makes is not compiled yet (a placeholder is checked when it is): every instruction then
-/// runs with the closure's environment current, so each access is a need as it stands.
-/// `None` for code the full analysis must follow path by path.
+/// They are at least what [`ScopeCheck::needs`] finds (more only for accesses no path
+/// reaches), and found only where it accepts the code.
+///
+/// Until the first instruction that pushes or pops an environment, every instruction runs
+/// with the closure's environment current, so each access is a need as it stands. From
+/// there the pass follows the environment chain in code order: an instruction runs with the
+/// chain the instruction before it falls through with, or that the jumps and exception
+/// handlers passed so far lead to it with (those before the first push lead with the
+/// closure's), and all of them must agree. `None` when that is not enough (a backward jump
+/// to an instruction nothing led to before), when the chains disagree or an access is out of
+/// range (the full analysis then finds the error), or when the function makes a closure of
+/// compiled code (whose own needs the full analysis checks).
 ///
 /// # Errors
 ///
 /// Returns the first problem found.
 pub fn verify_with_needs(f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
-    let mut needs = Some(Vec::new());
-    check(f, Some(&mut needs))?;
-    Ok(needs.map(Vec::into_boxed_slice))
+    let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let mut flow = Some(Flow::new(f, &mut scratch));
+    let r = check(f, Some(&mut flow));
+    let needs = flow.map(|mut fl| {
+        let needs = std::mem::take(&mut fl.needs).into_boxed_slice();
+        fl.done(&mut scratch);
+        needs
+    });
+    if scratch.at.capacity() <= 1 << 16 {
+        SCRATCH.with(|s| *s.borrow_mut() = scratch);
+    }
+    r.map(|()| needs)
 }
 
-/// Notes what `i` needs of the environments around the function in `needs` (set to `None`
-/// once the function turns out to push an environment or to make a compiled closure).
-fn note_needs(f: &FunctionCode, i: &Instr, needs: &mut Option<Vec<u32>>) {
-    let Some(list) = needs else {
-        return;
-    };
-    match env_effect(i) {
-        EnvEffect::None => {}
-        EnvEffect::Reach { depth, slot } => {
-            let d = usize::from(depth);
-            if list.len() <= d {
-                list.resize(d + 1, 0);
-            }
-            list[d] = list[d].max(u32::from(slot) + 1);
+/// No jump or handler seen so far leads to the instruction.
+const UNLED: u32 = u32::MAX;
+/// Nothing led to the instruction when the pass reached it.
+const SKIPPED: u32 = u32::MAX - 1;
+
+/// The scope analysis in the verifier's pass (see [`verify_with_needs`]).
+struct Flow {
+    st: Stacks,
+    /// Following chains (from the first push or pop on): per code byte, the chain an
+    /// instruction runs with once passed, or the one a jump or handler seen so far leads to it
+    /// with ([`UNLED`], [`SKIPPED`]). Empty before.
+    at: Vec<u32>,
+    following: bool,
+    /// The chain the next instruction falls through with (`None` after one that ends flow).
+    fall: Option<u32>,
+    needs: Vec<u32>,
+}
+
+impl Flow {
+    fn new(f: &FunctionCode, scratch: &mut Scratch) -> Self {
+        let mut flow = Self {
+            st: Stacks::new(std::mem::take(&mut scratch.nodes)),
+            at: std::mem::take(&mut scratch.at),
+            following: false,
+            fall: Some(0),
+            needs: Vec::new(),
+        };
+        // A handler resuming deeper than the closure's environment needs chains followed
+        // from the start.
+        if f.handlers().iter().any(|h| h.env_depth != 0) {
+            flow.follow(f, 0, &[]);
         }
-        EnvEffect::Push(_) | EnvEffect::Pop => *needs = None,
-        EnvEffect::Closure(idx) => {
-            if closure_code(f.consts.get(idx as usize)).is_some_and(|c| !c.code().is_empty()) {
-                *needs = None;
+        flow
+    }
+
+    fn done(self, scratch: &mut Scratch) {
+        scratch.at = self.at;
+        scratch.nodes = self.st.nodes;
+    }
+
+    /// Starts following chains at `pc`: everything before ran with the closure's environment
+    /// current (taken as reached), and the jumps (`earlier`) and handlers there lead with it.
+    fn follow(&mut self, f: &FunctionCode, pc: usize, earlier: &[(usize, u32)]) -> bool {
+        self.following = true;
+        let len = f.code().len();
+        self.at.clear();
+        self.at.resize(len, UNLED);
+        self.at[..pc].fill(0);
+        for &(from, t) in earlier {
+            if t as usize >= pc && !self.lead(from, t as usize, 0) {
+                return false;
             }
         }
+        for h in f.handlers() {
+            if (h.start as usize) < pc
+                && h.target as usize >= pc
+                && !self.lead(h.start as usize, h.target as usize, 0)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A jump or handler at `from` leads to `to` with chain `s`; false when that disagrees
+    /// with what is known there (or `to` was passed with nothing leading to it).
+    fn lead(&mut self, from: usize, to: usize, s: u32) -> bool {
+        let Some(slot) = self.at.get_mut(to) else {
+            return false;
+        };
+        if to > from && *slot == UNLED {
+            *slot = s;
+        }
+        *slot == s
+    }
+
+    /// An access `d` environments out at slot `slot` (`None`: the environment only).
+    fn reach(&mut self, s: u32, d: u16, slot: Option<u16>) -> bool {
+        let depth = self.st.depth(s);
+        let d = u32::from(d);
+        let want = slot.map_or(0, |x| u32::from(x) + 1);
+        if d < depth {
+            return self.st.pop(s, d).is_some_and(|id| self.st.size(id) >= want);
+        }
+        let k = (d - depth) as usize;
+        if self.needs.len() <= k {
+            self.needs.resize(k + 1, 0);
+        }
+        self.needs[k] = self.needs[k].max(want);
+        true
+    }
+
+    /// Passes the instruction `i` at `pc` (`targets` are the jump targets so far, from
+    /// `before` on this instruction's); false to leave the function to the full analysis.
+    fn step(
+        &mut self,
+        f: &FunctionCode,
+        i: &Instr,
+        pc: usize,
+        targets: &[(usize, u32)],
+        before: usize,
+    ) -> bool {
+        if !self.following {
+            let effect = env_effect(i);
+            match effect {
+                EnvEffect::Push(_) | EnvEffect::Pop => {
+                    if !self.follow(f, pc, &targets[..before]) {
+                        return false;
+                    }
+                }
+                EnvEffect::None => {}
+                EnvEffect::Reach { depth, slot } => {
+                    self.reach(0, depth, Some(slot));
+                }
+                EnvEffect::Closure(idx) => {
+                    if closure_code(f.consts.get(idx as usize))
+                        .is_some_and(|c| !c.code().is_empty())
+                    {
+                        return false;
+                    }
+                }
+            }
+            if !self.following {
+                self.fall = (!ends_flow(i.variant())).then_some(0);
+                return true;
+            }
+        }
+        let labels = &targets[before..];
+        let mut s = self.fall.take();
+        let led = self.at[pc];
+        if led != UNLED {
+            match s {
+                None => s = Some(led),
+                Some(x) if x != led => return false,
+                Some(_) => {}
+            }
+        }
+        let Some(s) = s else {
+            // Nothing reaches it from before; a later backward jump to it gives up.
+            self.at[pc] = SKIPPED;
+            return true;
+        };
+        self.at[pc] = s;
+        let mut s2 = s;
+        match env_effect(i) {
+            EnvEffect::None => {}
+            EnvEffect::Reach { depth, slot } => {
+                if !self.reach(s, depth, Some(slot)) {
+                    return false;
+                }
+            }
+            EnvEffect::Push(size) => s2 = self.st.push(s, size),
+            EnvEffect::Pop => match self.st.pop(s, 1) {
+                Some(p) => s2 = p,
+                None => return false,
+            },
+            EnvEffect::Closure(idx) => {
+                if closure_code(f.consts.get(idx as usize)).is_some_and(|c| !c.code().is_empty()) {
+                    return false;
+                }
+            }
+        }
+        // As in the full analysis: handlers covering a throwing instruction resume at their
+        // depth (a forward jump cannot throw).
+        let throws = !matches!(*i, Instr::Jmp { target } if target as usize > pc);
+        if throws {
+            let depth = self.st.depth(s);
+            for h in f.handlers() {
+                if (h.start as usize) <= pc && pc < h.end as usize {
+                    let d = u32::from(h.env_depth);
+                    let Some(hs) = depth.checked_sub(d).and_then(|n| self.st.pop(s, n)) else {
+                        return false;
+                    };
+                    if !self.lead(pc, h.target as usize, hs) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for &(_, t) in labels {
+            if !self.lead(pc, t as usize, s2) {
+                return false;
+            }
+        }
+        if !ends_flow(i.variant()) {
+            self.fall = Some(s2);
+        }
+        true
     }
 }
 
-/// [`verify`], collecting needs (see [`verify_with_needs`]) when asked to.
-fn check(f: &FunctionCode, mut needs: Option<&mut Option<Vec<u32>>>) -> Result<(), VerifyError> {
+/// [`verify`], following the environment chain (see [`verify_with_needs`]) when asked to.
+fn check(f: &FunctionCode, mut flow: Option<&mut Option<Flow>>) -> Result<(), VerifyError> {
     let code = f.code();
     if f.param_regs() > f.num_regs() {
         return Err(VerifyError {
@@ -256,11 +440,16 @@ fn check(f: &FunctionCode, mut needs: Option<&mut Option<Vec<u32>>>) -> Result<(
         let err = |what| VerifyError { at: pc, what };
         starts[pc / 64] |= 1 << (pc % 64);
         let (mut i, next) = decode(code, pc).ok_or_else(|| err("undecodable instruction"))?;
+        let before = targets.len();
         if let Some(what) = check_operands(f, &mut i, pc, &mut targets) {
             return Err(err(what));
         }
-        if let Some(n) = needs.as_deref_mut() {
-            note_needs(f, &i, n);
+        if let Some(fl) = flow.as_deref_mut()
+            && fl
+                .as_mut()
+                .is_some_and(|x| !x.step(f, &i, pc, &targets, before))
+        {
+            *fl = None;
         }
         last = i.variant();
         pc = next;
@@ -293,13 +482,6 @@ fn check(f: &FunctionCode, mut needs: Option<&mut Option<Vec<u32>>>) -> Result<(
                 at: h.start as usize,
                 what: "exception handler range",
             });
-        }
-        // A handler that resumes deeper than the closure's environment is the full
-        // analysis's to judge.
-        if h.env_depth != 0
-            && let Some(n) = needs.as_deref_mut()
-        {
-            *n = None;
         }
     }
     Ok(())
@@ -538,4 +720,10 @@ impl ScopeCheck {
 pub fn scope_needs(f: &FunctionCode) -> Result<EnvNeeds, VerifyError> {
     let check = ScopeCheck::default();
     scopes(f, &|c| check.needs(c))
+}
+
+/// Whether `needs` asks at least what `of` does of every environment.
+#[must_use]
+pub fn covers(needs: &[u32], of: &[u32]) -> bool {
+    of.len() <= needs.len() && of.iter().zip(needs).all(|(a, b)| a <= b)
 }

@@ -2391,6 +2391,16 @@ pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) 
             encode::disassemble(f)
         );
     }
+    // The verifier's one-pass environment needs, when it finds them, cover the full analysis's.
+    #[cfg(debug_assertions)]
+    if let Ok(Some(needs)) = verify::verify_with_needs(f) {
+        assert!(
+            verify::scope_needs(f).is_ok_and(|n| verify::covers(&needs, &n)),
+            "one-pass needs of {:?}:\n{}",
+            f.name.to_rust_string(),
+            encode::disassemble(f)
+        );
+    }
     stats::note_function(instructions, f.code().len(), wide, f.meta_bytes());
 }
 

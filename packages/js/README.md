@@ -424,10 +424,17 @@ bytes). Later loads in any runtime decode only what is theirs (names as their ow
 constants, nested placeholders), compare the name table's length and every constant's kind
 with what was checked, and run the same instruction bytes (`Body.code` and `Positions` are
 `Arc<[u8]>`). Bytes that fail a check are never recorded, and the bytecode-mutation fuzzer loads
-every damaged buffer both on its own and as a cache's in two runtimes. The verifier's linear pass
-also finds the environment needs of code that pushes no environment of its own (most
-functions); only the rest get the path-by-path scope analysis. Names stay per runtime (only the
-prelude's would all be frozen-base atoms), so page scripts share their code too.
+every damaged buffer both on its own and as a cache's in two runtimes. The runtime makes the
+buffer it offers (`ModuleCodeCache::store_blob`; `bmux_web_api`'s cache keeps it as given), and
+bodies it writes again from checked shared bytes (copied as they were, or from code decoded
+from them) are recorded as checked for the new buffer, so a re-offer costs the next runtime
+only the checks of what was compiled since. The verifier's linear pass also finds the
+environment needs: until the first environment push each access is a need as it stands, and
+from there it follows the environment chain in code order (jumps and handlers passed so far
+lead to their targets), handing the function to the path-by-path scope analysis only when a
+backward jump reaches an instruction nothing led to before or the chains disagree. Names stay
+per runtime (only the prelude's would all be frozen-base atoms), so page scripts share their
+code too.
 
 ## Bytecode (Track J2)
 

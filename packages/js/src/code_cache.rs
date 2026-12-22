@@ -863,11 +863,10 @@ impl Loader<'_> {
             let full = || crate::bytecode::verify::scope_needs(&f).ok();
             let needs = match crate::bytecode::verify::verify_with_needs(&f).ok()? {
                 Some(needs) => {
-                    // The one-pass needs are at least the full analysis's wherever it accepts
-                    // the code (more only for accesses no path reaches).
-                    debug_assert!(full().is_none_or(|n| {
-                        n.len() <= needs.len() && n.iter().zip(&needs).all(|(a, b)| a <= b)
-                    }));
+                    // The one-pass needs cover the full analysis's, which accepts the code.
+                    debug_assert!(
+                        full().is_some_and(|n| crate::bytecode::verify::covers(&needs, &n))
+                    );
                     needs
                 }
                 None => full()?,
