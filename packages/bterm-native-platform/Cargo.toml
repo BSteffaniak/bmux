@@ -19,6 +19,7 @@ accesskit_winit = { workspace = true, features = [
 ] }
 bmux_clipboard = { workspace = true }
 bmux_frontend_runtime = { workspace = true }
+bmux_perf_telemetry = { workspace = true }
 bmux_tui = { workspace = true }
 raw-window-handle = { workspace = true }
 switchy_error_derive = { workspace = true }
@@ -30,5 +31,6 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_clipboard/fail-on-warnings",
     "bmux_frontend_runtime/fail-on-warnings",
+    "bmux_perf_telemetry/fail-on-warnings",
 ]
 renderer-adapter = []

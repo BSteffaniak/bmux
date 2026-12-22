@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod geometry;
 pub mod ime;
 pub mod input;
+pub mod stats;
 mod window;
 
 pub use winit::window::CursorIcon;

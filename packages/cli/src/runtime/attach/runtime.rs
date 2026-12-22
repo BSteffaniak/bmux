@@ -518,7 +518,11 @@ pub struct NativeAttachHandle(
 struct QueuedNativeEvent {
     event: NativeAttachEvent,
     ticket: super::native_input_metrics::QueueTicket,
+    /// The traced key this event is (`bmux_plugin_sdk::perf_telemetry::trace`), if any.
+    trace: Option<KeyTrace>,
 }
+
+type KeyTrace = bmux_plugin_sdk::perf_telemetry::trace::KeyTrace;
 
 fn native_event_payload_bytes(event: &NativeAttachEvent) -> usize {
     use bmux_frontend_runtime::input::InputEvent;
@@ -650,12 +654,26 @@ impl NativeAttachHandle {
     /// # Errors
     /// Returns an error if the bounded queue is full or closed.
     pub fn try_send(&self, event: NativeAttachEvent) -> Result<()> {
+        self.try_send_traced(event, None)
+    }
+    /// [`Self::try_send`] for a key being traced (`bmux_plugin_sdk::perf_telemetry::trace`):
+    /// the trace rides with the event, is marked `latency.key.attach_dequeue` when the
+    /// attachment takes it, and `latency.key.socket_write` when its input is written to the
+    /// server. `None` is [`Self::try_send`].
+    ///
+    /// # Errors
+    /// Returns explicit queue backpressure or closed-receiver errors.
+    pub fn try_send_traced(&self, event: NativeAttachEvent, trace: Option<KeyTrace>) -> Result<()> {
         self.invalidate_pointer_authority(&event);
         let attempt = self.2.begin_attempt();
         match self.0.try_reserve() {
             Ok(permit) => {
                 let ticket = attempt.admit(native_event_payload_bytes(&event));
-                permit.send(QueuedNativeEvent { event, ticket });
+                permit.send(QueuedNativeEvent {
+                    event,
+                    ticket,
+                    trace,
+                });
                 Ok(())
             }
             Err(error) => {
@@ -682,7 +700,11 @@ impl NativeAttachHandle {
         match self.0.reserve().await {
             Ok(permit) => {
                 let ticket = attempt.admit(native_event_payload_bytes(&event));
-                permit.send(QueuedNativeEvent { event, ticket });
+                permit.send(QueuedNativeEvent {
+                    event,
+                    ticket,
+                    trace: None,
+                });
                 Ok(())
             }
             Err(error) => {
@@ -936,6 +958,12 @@ impl NativeAttachHost {
                             viewport_generation,
                             move |prepared| {
                                 let revision = prepared.identity.revision;
+                                bmux_plugin_sdk::perf_telemetry::trace::mark(
+                                    "attach.published",
+                                    |fields| {
+                                        fields.insert("revision".into(), revision.into());
+                                    },
+                                );
                                 delivery(prepared).map_err(|error| {
                                     bmux_error::Error::new(super::observer::PresentationRejected(
                                         error.to_string(),
@@ -1036,10 +1064,21 @@ impl AttachHost for NativeAttachHost {
             if let Some(event) = self.pending.pop_front() {
                 return Ok(Some(AttachHostEvent::Native(event)));
             }
-            let Some(QueuedNativeEvent { event, ticket }) = self.events.recv().await else {
+            let Some(QueuedNativeEvent {
+                event,
+                ticket,
+                trace,
+            }) = self.events.recv().await
+            else {
                 return Ok(None);
             };
             ticket.dequeued();
+            // Every dequeue replaces the slot, so a key that writes nothing (a binding)
+            // leaves no trace for a later write.
+            crate::pane_runtime_client::ATTACH_KEY_TRACE.set(trace);
+            if let Some(trace) = trace {
+                trace.mark("key.attach_dequeue", |_| {});
+            }
             if let NativeAttachEvent::PointerAt {
                 identity,
                 point,
@@ -3075,6 +3114,23 @@ struct AppliedFrames {
 /// Apply frames to the panes' replicas (see [`super::render::apply_pane_frame`]): what they
 /// changed is drawn, their modes become the panes' input hints, and replay markers they carry
 /// are logged as applied.
+/// Mark `latency.<stage>` for one pane's frame (see `bmux_plugin_sdk::perf_telemetry::trace`).
+fn mark_pane_frame(stage: &str, pane_id: Uuid, bytes: usize) {
+    bmux_plugin_sdk::perf_telemetry::trace::mark(stage, |fields| {
+        fields.insert("pane_id".into(), pane_id.to_string().into());
+        fields.insert("bytes".into(), bytes.into());
+    });
+}
+
+/// Mark the receipt of pushed pane frames.
+fn mark_frames_received(frames: &[PaneFrameResult]) {
+    if bmux_plugin_sdk::perf_telemetry::trace::enabled() {
+        for frame in frames {
+            mark_pane_frame("attach.frame_received", frame.pane_id, frame.encoded.len());
+        }
+    }
+}
+
 fn apply_pane_frames(
     view_state: &mut AttachViewState,
     frames: Vec<PaneFrameResult>,
@@ -3089,6 +3145,7 @@ fn apply_pane_frames(
         let buffer = view_state.pane_buffers.entry(pane_id).or_default();
         let switched = match super::render::apply_pane_frame(buffer, &frame.encoded) {
             Ok(switched) => {
+                mark_pane_frame("attach.frame_applied", pane_id, frame.encoded.len());
                 // Only a reset frame applies to a replica started over.
                 view_state.output_push.awaiting_reset.remove(&pane_id);
                 switched
@@ -3604,6 +3661,47 @@ impl AttachDirtyReasons {
             labels.push("precise_damage");
         }
         labels
+    }
+}
+
+/// Attach-loop iterations per second, for idle diagnostics: `attach.loop_rate` on the
+/// attach phase channel (`BMUX_ATTACH_PHASE_TIMING`), emitted by the first iteration after
+/// each second, covering the time since the last. An idle attachment barely iterates.
+struct AttachLoopRate {
+    enabled: bool,
+    started: Instant,
+    iterations: u64,
+}
+
+impl AttachLoopRate {
+    fn new() -> Self {
+        Self {
+            enabled: PhaseChannel::Attach.enabled(),
+            started: Instant::now(),
+            iterations: 0,
+        }
+    }
+
+    fn tick(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.iterations += 1;
+        let elapsed = self.started.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            #[allow(clippy::cast_precision_loss)] // A rate for people to read.
+            let per_second = self.iterations as f64 / elapsed.as_secs_f64();
+            emit_phase_timing(
+                PhaseChannel::Attach,
+                &bmux_plugin_sdk::perf_telemetry::PhasePayload::new("attach.loop_rate")
+                    .field("iterations", self.iterations)
+                    .field("window_ms", duration_millis_u64(elapsed))
+                    .field("per_second", per_second)
+                    .finish(),
+            );
+            self.started = Instant::now();
+            self.iterations = 0;
+        }
     }
 }
 
@@ -7612,6 +7710,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // rendered; a rendered frame replaces it.
     let mut unrendered_paint: Option<UnrenderedPaint> = None;
     let reconnect_seed = super::reconnect::jitter_seed();
+    let mut loop_rate = AttachLoopRate::new();
     // Each pass is one connection to the server: a lost one is reconnected in
     // place (see `reconnect`) and the attach loop resumes on the new one.
     'connection: loop {
@@ -7620,6 +7719,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut pre_render_preemptor = PreRenderInputPreemptor::default();
     let mut last_tab_selection_published: Option<(usize, Option<Uuid>)> = None;
     'attach_loop: loop {
+        loop_rate.tick();
         if view_state.prompt.discard_cancelled_scoped() {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         }
@@ -9912,6 +10012,7 @@ async fn handle_attach_stream_server_event(
             view_state.producer_barriers_changed = true;
         } else if kind.as_str() == bmux_pane_runtime_plugin_api::FRAME_PUSH_KIND {
             if let Some(frames) = crate::pane_runtime_client::decode_pushed_frames(payload) {
+                mark_frames_received(&frames);
                 view_state.output_push.received.extend(frames);
             } else {
                 switchy_log::warn!(kind = %kind, "decoding pushed pane frames");
@@ -9920,6 +10021,7 @@ async fn handle_attach_stream_server_event(
             if let Some((stream, sequence, frames)) =
                 crate::pane_runtime_client::decode_paced_frames(payload)
             {
+                mark_frames_received(&frames);
                 view_state
                     .output_push
                     .receive_paced(stream, sequence, frames);

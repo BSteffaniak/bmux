@@ -312,6 +312,70 @@ pub struct Application<W: AttachWorker> {
         bterm_native_platform::clipboard::Clipboard,
         bterm_native_platform::clipboard::ClipboardError,
     >,
+    idle: IdleWindow,
+}
+
+/// Per-second activity of the window, for idle diagnostics: with `BTERM_RENDER_TELEMETRY=1`
+/// the first event after each second prints one `bterm_idle` line of rates over the time
+/// since the last (event-loop iterations, window events, wakes, redraws, dispatched
+/// events, new presentations and retained-frame replays). A window showing an idle terminal
+/// should report (close to) zero of each. Disabled, it costs one branch per event.
+struct IdleWindow {
+    enabled: bool,
+    started: std::time::Instant,
+    platform: bterm_native_platform::stats::LoopStats,
+    dispatches: u64,
+    presents: u64,
+    replays: u64,
+}
+
+impl IdleWindow {
+    fn new() -> Self {
+        Self {
+            enabled: std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
+            started: std::time::Instant::now(),
+            platform: bterm_native_platform::stats::loop_stats(),
+            dispatches: 0,
+            presents: 0,
+            replays: 0,
+        }
+    }
+
+    /// Count one dispatched event, and report the window once a second has passed.
+    fn dispatched(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.dispatches += 1;
+        let elapsed = self.started.elapsed();
+        if elapsed < std::time::Duration::from_secs(1) {
+            return;
+        }
+        let platform = bterm_native_platform::stats::loop_stats();
+        let delta = platform.since(self.platform);
+        let seconds = elapsed.as_secs_f64();
+        #[allow(clippy::cast_precision_loss)] // Rates for people to read.
+        let rate = |count: u64| count as f64 / seconds;
+        eprintln!(
+            "bterm_idle window_ms={} iterations_per_s={:.2} window_events_per_s={:.2} wakes_per_s={:.2} redraws_per_s={:.2} dispatches_per_s={:.2} presents_per_s={:.2} replays_per_s={:.2}",
+            elapsed.as_millis(),
+            rate(delta.iterations),
+            rate(delta.window_events),
+            rate(delta.wakes),
+            rate(delta.redraws),
+            rate(self.dispatches),
+            rate(self.presents),
+            rate(self.replays),
+        );
+        *self = Self {
+            enabled: true,
+            started: std::time::Instant::now(),
+            platform,
+            dispatches: 0,
+            presents: 0,
+            replays: 0,
+        };
+    }
 }
 
 impl<W: AttachWorker> Application<W> {
@@ -339,6 +403,7 @@ impl<W: AttachWorker> Application<W> {
             metrics: None,
             retry: RetryBudget::default(),
             clipboard: bterm_native_platform::clipboard::Clipboard::new(),
+            idle: IdleWindow::new(),
         })
     }
 
@@ -446,6 +511,7 @@ impl<W: AttachWorker> Application<W> {
     }
 
     fn dispatch(&mut self, context: &mut WindowContext<'_>, event: PlatformEvent) -> Result<()> {
+        self.idle.dispatched();
         if !matches!(event, PlatformEvent::CloseRequested)
             && let Some(output) = &self.output
         {
@@ -640,6 +706,13 @@ impl<W: AttachWorker> Application<W> {
                 }
                 if let Some(output) = &self.output {
                     if let Some(pending) = output.try_recv() {
+                        bmux_plugin_sdk::perf_telemetry::trace::mark(
+                            "bterm.output_received",
+                            |fields| {
+                                fields
+                                    .insert("revision".into(), pending.identity().revision.into());
+                            },
+                        );
                         let superseded =
                             pending.identity().viewport_generation < self.viewport.generation;
                         let active = self.active;
@@ -650,6 +723,7 @@ impl<W: AttachWorker> Application<W> {
                         let semantic_generation = &mut self.semantic_generation;
                         let last_output = &mut self.last_output;
                         let retained_output = &mut self.retained_output;
+                        let presents = &mut self.idle.presents;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             if !active || metrics.physical_size.is_empty() {
                                 Err("native surface is not drawable".into())
@@ -681,7 +755,11 @@ impl<W: AttachWorker> Application<W> {
                                 let rendered = renderer.present_shared(std::sync::Arc::clone(&delivery.prepared));
                                 *frame_telemetry = renderer.last_frame_telemetry();
                                 rendered.map_err(|error| error.to_string())?;
+                                bmux_plugin_sdk::perf_telemetry::trace::mark("bterm.presented", |fields| {
+                                    fields.insert("revision".into(), delivery.identity.revision.into());
+                                });
                                 *last_output = Some(delivery.identity);
+                                *presents += 1;
                                 if let Some(pointer) = delivery.pointer_shape {
                                     context.set_pointer_icon(native_pointer_icon(pointer));
                                 }
@@ -831,6 +909,7 @@ impl<W: AttachWorker> Application<W> {
                         // Exposure redraws replay the actual retained output;
                         // they never acknowledge a new interaction revision.
                         renderer.present_shared(std::sync::Arc::clone(&retained.prepared))?;
+                        self.idle.replays += 1;
                     }
                 }
             }
@@ -1744,7 +1823,14 @@ impl AttachWorker for BmuxWorker {
             _ => None,
         };
         if let (Some(handle), Some(event)) = (&self.handle, event) {
-            handle.try_send(event)?;
+            // The platform's latency trace of this key, when tracing (none otherwise).
+            let trace = matches!(
+                event,
+                NativeAttachEvent::Input(bmux_frontend_runtime::input::InputEvent::Key(_))
+            )
+            .then(bterm_native_platform::stats::take_key_trace)
+            .flatten();
+            handle.try_send_traced(event, trace)?;
         }
         Ok(())
     }

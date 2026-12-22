@@ -149,6 +149,59 @@ struct DecorationEngine {
     state: State,
     rx: Receiver<DecorationEngineCommand>,
     next_animation_tick: Option<Instant>,
+    tick_rate: TickRate,
+}
+
+/// Animation ticks per second, for idle diagnostics: `bmux.decoration.tick_rate` on the
+/// plugin phase channel (`BMUX_PLUGIN_PHASE_TIMING`), emitted by the first tick after each
+/// second, covering the time since the last. Ticks that published a changed read model are
+/// counted apart: an animation nobody sees still ticks.
+struct TickRate {
+    enabled: bool,
+    started: Instant,
+    ticks: u64,
+    published: u64,
+}
+
+impl TickRate {
+    fn new() -> Self {
+        Self {
+            enabled: bmux_plugin_sdk::perf_telemetry::PhaseChannel::Plugin.enabled(),
+            started: Instant::now(),
+            ticks: 0,
+            published: 0,
+        }
+    }
+
+    fn tick(&mut self, published: bool) {
+        if !self.enabled {
+            return;
+        }
+        self.ticks += 1;
+        self.published += u64::from(published);
+        let elapsed = self.started.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            #[allow(clippy::cast_precision_loss)] // Rates for people to read.
+            let rate = |count: u64| count as f64 / elapsed.as_secs_f64();
+            bmux_plugin_sdk::perf_telemetry::emit(
+                bmux_plugin_sdk::perf_telemetry::PhaseChannel::Plugin,
+                &bmux_plugin_sdk::perf_telemetry::PhasePayload::new("bmux.decoration.tick_rate")
+                    .field("plugin_id", "bmux.decoration")
+                    .field("ticks", self.ticks)
+                    .field("published", self.published)
+                    .field(
+                        "window_ms",
+                        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    )
+                    .field("ticks_per_second", rate(self.ticks))
+                    .field("published_per_second", rate(self.published))
+                    .finish(),
+            );
+            self.started = Instant::now();
+            self.ticks = 0;
+            self.published = 0;
+        }
+    }
 }
 
 impl DecorationEngine {
@@ -165,6 +218,7 @@ impl DecorationEngine {
             shared,
             rx,
             next_animation_tick: None,
+            tick_rate: TickRate::new(),
         }
     }
 
@@ -217,9 +271,11 @@ impl DecorationEngine {
             return;
         }
         let policy = animation_driver_policy(&self.state);
-        if run_animation_tick_if_current(&mut self.state, policy) {
+        let published = run_animation_tick_if_current(&mut self.state, policy);
+        if published {
             self.publish_read_model();
         }
+        self.tick_rate.tick(published);
         self.next_animation_tick =
             animation_enabled(&self.state).then(|| Instant::now() + animation_period(&self.state));
     }

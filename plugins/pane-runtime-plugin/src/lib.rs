@@ -52,6 +52,7 @@ switchy_async::inject_yields_mod! { mod files; }
 switchy_async::inject_yields_mod! { mod foreground; }
 switchy_async::inject_yields_mod! { mod handlers; }
 switchy_async::inject_yields_mod! { mod ids; }
+switchy_async::inject_yields_mod! { mod latency_trace; }
 switchy_async::inject_yields_mod! { pub mod observation; }
 switchy_async::inject_yields_mod! { mod owner_state; }
 switchy_async::inject_yields_mod! { mod padding; }

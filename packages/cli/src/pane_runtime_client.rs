@@ -6214,6 +6214,24 @@ mod one_way_input_contract_tests {
     }
 }
 
+/// The traced native key being handled, if any: set by the native attach host when it
+/// dequeues a key (`bmux_plugin_sdk::perf_telemetry::trace`), taken when that key's input
+/// is written to the server, which marks `latency.key.socket_write`.
+pub static ATTACH_KEY_TRACE: bmux_plugin_sdk::perf_telemetry::trace::KeyTraceSlot =
+    bmux_plugin_sdk::perf_telemetry::trace::KeyTraceSlot::new();
+
+/// Mark the traced key (if any) whose input was just written to the server.
+fn mark_key_input_written(pane_id: Option<Uuid>, bytes: usize) {
+    if let Some(trace) = ATTACH_KEY_TRACE.take() {
+        trace.mark("key.socket_write", |fields| {
+            if let Some(pane_id) = pane_id {
+                fields.insert("pane_id".into(), pane_id.to_string().into());
+            }
+            fields.insert("bytes".into(), bytes.into());
+        });
+    }
+}
+
 #[allow(dead_code)]
 /// Streaming input transport. Checked connections wait for the modeled reply
 /// so authoritative denials surface; legacy connections retain one-way delivery.
@@ -6242,6 +6260,7 @@ impl StreamingAttachInputExt for bmux_client::StreamingBmuxClient {
         // Input is one-way on every connection, local or connector-backed:
         // a write never waits for a reply. The server enforces write access
         // and reports a rejected writer through attach events.
+        let bytes = data.len();
         let typed_payload =
             bmux_plugin_sdk::encode_service_message(&AttachCommands::client::AttachInputRequest {
                 session_id,
@@ -6257,7 +6276,9 @@ impl StreamingAttachInputExt for bmux_client::StreamingBmuxClient {
             typed_payload,
             bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(self),
         )?)
-        .await
+        .await?;
+        mark_key_input_written(None, bytes);
+        Ok(())
     }
 
     async fn send_one_way_pane_direct_input(
@@ -6266,6 +6287,7 @@ impl StreamingAttachInputExt for bmux_client::StreamingBmuxClient {
         pane_id: Uuid,
         data: Vec<u8>,
     ) -> ClientResult<()> {
+        let bytes = data.len();
         let typed_payload = bmux_plugin_sdk::encode_service_message(
             &PaneCommands::client::PaneDirectInputRequest {
                 session_id,
@@ -6283,7 +6305,9 @@ impl StreamingAttachInputExt for bmux_client::StreamingBmuxClient {
             typed_payload,
             bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(self),
         )?)
-        .await
+        .await?;
+        mark_key_input_written(Some(pane_id), bytes);
+        Ok(())
     }
 }
 

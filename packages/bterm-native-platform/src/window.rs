@@ -321,6 +321,7 @@ impl<A: WindowApplication> Host<A> {
 
 impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        crate::stats::count_iteration();
         if self.active
             && self.error.is_none()
             && let Some(deadline) = self.redraw_deadline.get()
@@ -387,6 +388,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        crate::stats::count_wake();
         self.proxy.pending.clear();
         if self.active {
             self.dispatch(event_loop, PlatformEvent::Wake);
@@ -405,6 +407,11 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
         if window.id() != window_id || !self.active || self.error.is_some() {
             return;
         }
+        crate::stats::count_window_event(matches!(event, WindowEvent::RedrawRequested));
+        // A key's latency trace starts at its arrival, before translation.
+        let key_trace = matches!(event, WindowEvent::KeyboardInput { .. })
+            .then(|| bmux_perf_telemetry::trace::begin_key(|_| {}))
+            .flatten();
         if let Some(adapter) = self.accessibility.as_mut() {
             adapter.process_event(window, &event);
             if matches!(
@@ -438,6 +445,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             return;
         }
         if let Some(input) = self.input.window_event(&event) {
+            crate::stats::set_key_trace(key_trace);
             self.dispatch(event_loop, PlatformEvent::Input(input));
             if self.error.is_some() {
                 return;

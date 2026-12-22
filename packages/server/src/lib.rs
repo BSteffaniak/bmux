@@ -3663,6 +3663,7 @@ async fn handle_connection(
             }
         };
         let (request, budget) = request.into_deadline_parts();
+        mark_request_latency("server.request_received", envelope.request_id, &request);
         let deadline = budget.map(|budget| received_at + budget);
         let request_decode_us = request_decode_started.elapsed().as_micros();
         // Admitted streams get the full protocol, each request checked against
@@ -4123,6 +4124,8 @@ impl RequestServer {
             decode_us,
         } = received;
         let client_id = self.client_id;
+        // Admitted to its lane and running now.
+        mark_request_latency("server.request_started", request_id, &request);
         let ipc_timing = PhaseChannel::Ipc.enabled();
         let request_kind = request_kind_name(&request);
         let service_metadata = ipc_timing.then(|| ipc_service_request_metadata(&request));
@@ -4270,11 +4273,11 @@ async fn write_queued_frames(
     let mut control_open = true;
     let mut bulk_open = true;
     while control_open || bulk_open {
-        let frame = switchy_async::select! {
+        let (frame, lane) = switchy_async::select! {
             biased;
             received = control_frames.recv(), if control_open => {
                 if let Some(frame) = received {
-                    frame
+                    (frame, "control")
                 } else {
                     control_open = false;
                     continue;
@@ -4282,7 +4285,7 @@ async fn write_queued_frames(
             }
             received = bulk_frames.recv(), if bulk_open => {
                 if let Some(frame) = received {
-                    frame
+                    (frame, "bulk")
                 } else {
                     bulk_open = false;
                     continue;
@@ -4292,7 +4295,10 @@ async fn write_queued_frames(
         // A timeout may leave a partial frame on the wire. Close the transport
         // and discard both queues; never resume or retry this frame.
         match switchy_async::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => bmux_perf_telemetry::trace::mark("server.frame_written", |fields| {
+                fields.insert("lane".into(), lane.into());
+                fields.insert("bytes".into(), frame.len().into());
+            }),
             Ok(Err(error)) => {
                 warn!(%error, "transport writer failed; closing connection");
                 break;
@@ -5023,6 +5029,24 @@ const fn response_kind_name(response: &Response) -> &'static str {
         Response::Ok(payload) => response_payload_kind_name(payload),
         Response::Err(_) => "error",
     }
+}
+
+/// Mark `latency.<stage>` of one request (see `bmux_perf_telemetry::trace`): its id, its
+/// kind and, for a service call, its interface and operation.
+fn mark_request_latency(stage: &str, request_id: u64, request: &Request) {
+    bmux_perf_telemetry::trace::mark(stage, |fields| {
+        fields.insert("request_id".into(), request_id.into());
+        fields.insert("request".into(), request_kind_name(request).into());
+        if let Request::InvokeService {
+            interface_id,
+            operation,
+            ..
+        } = request
+        {
+            fields.insert("interface_id".into(), interface_id.as_str().into());
+            fields.insert("operation".into(), operation.as_str().into());
+        }
+    });
 }
 
 fn ipc_service_request_metadata(request: &Request) -> serde_json::Map<String, serde_json::Value> {

@@ -9263,6 +9263,7 @@ impl SessionRuntimeManager {
                         );
 
                     let mut last_sync_open: Option<(u64, Instant)> = None;
+                    let latency_trace = crate::latency_trace::enabled();
 
                     loop {
                         #[cfg(test)]
@@ -9292,6 +9293,9 @@ impl SessionRuntimeManager {
                                 break;
                             }
                             Ok(bytes_read) => {
+                                if latency_trace {
+                                    crate::latency_trace::pane("pane.pty_read", pane_id, bytes_read);
+                                }
                                 // The raw bootstrap responder already answered this
                                 // execution's leading transport query. Keep it in
                                 // durable capture, but never replay its reply after
@@ -9716,6 +9720,7 @@ impl SessionRuntimeManager {
                     kill_unreaped_leader(&execution_for_task, &mut child_killer);
                 }};
             }
+            let latency_trace = crate::latency_trace::enabled();
             loop {
                 if !startup_ready {
                     break;
@@ -9813,6 +9818,16 @@ impl SessionRuntimeManager {
                                 (Some(PaneRuntimeCommand::Resize { rows, cols }), Some(permit)),
                             other => (other, None),
                         };
+                        // Latency marks: the input's bytes are written (or stalled) once
+                        // `offer` returns.
+                        let traced_input = match &input {
+                            Some(
+                                PaneRuntimeCommand::AdmittedInput(bytes, ..)
+                                | PaneRuntimeCommand::AuthorizedInput(bytes, _)
+                                | PaneRuntimeCommand::Input(bytes),
+                            ) if latency_trace => Some(bytes.len()),
+                            _ => None,
+                        };
                         let delivered = match input {
                             Some(PaneRuntimeCommand::AdmittedInput(bytes, answer, permit, authority)) => {
                                 // `inject_yields` cannot see inside `select!`: yield here by hand.
@@ -9864,6 +9879,9 @@ impl SessionRuntimeManager {
                             Some(PaneRuntimeCommand::GuardedResize { .. }) => unreachable!("guarded command normalized"),
                             None => break,
                         };
+                        if let Some(bytes) = traced_input {
+                            crate::latency_trace::pane("pane.pty_written", pane_id, bytes);
+                        }
                         if delivered.is_err() {
                             input_failed!();
                             break;
@@ -12371,6 +12389,7 @@ fn frames_for_panes(
     let mut remaining = RESPONSE_OUTPUT_BUDGET;
     let mut still_pending = false;
     let mut seen = BTreeSet::new();
+    let latency_trace = crate::latency_trace::enabled();
     for pane in panes {
         if !seen.insert(pane.pane_id) {
             continue;
@@ -12425,6 +12444,9 @@ fn frames_for_panes(
                 |(selection, text)| bmux_pane_runtime_state::PaneClipboardWrite { selection, text },
             )
             .collect();
+        if latency_trace {
+            crate::latency_trace::pane("pane.frame_built", pane.pane_id, encoded.len());
+        }
         frames.push(bmux_pane_runtime_state::AttachPaneFrame {
             pane_id: pane.pane_id,
             sync_update_active,
@@ -13052,6 +13074,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .and_then(|index| index.get(&pane_id).cloned())
             .filter(|handle| handle.session_id == owner_session_id)
             .ok_or(SessionRuntimeError::NotFound)?;
+        if crate::latency_trace::enabled() {
+            crate::latency_trace::pane("pane.input_resolved", pane_id, data.len());
+        }
         let lookup = lookup_started.elapsed();
         if lookup > Duration::from_millis(2) {
             warn!(attach_session_id = %session_id.0, owner_session_id = %owner_session_id.0, %pane_id, lookup_us = lookup.as_micros(), "pane direct input lookup exceeded hot-path budget");
