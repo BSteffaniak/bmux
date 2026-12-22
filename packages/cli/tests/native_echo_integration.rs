@@ -13,7 +13,10 @@ use bmux_frontend_runtime::{
     input::{InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey},
     presentation::{PreparedDelivery, PresentationIdentity},
 };
-use bmux_pane_runtime_plugin_api::pane_runtime_commands::client as panes;
+use bmux_pane_runtime_plugin_api::{
+    attach_runtime_state::client as runtime_state, pane_runtime_commands::client as panes,
+    pane_runtime_state::client as pane_state,
+};
 use std::{
     io::{Read as _, Seek as _, SeekFrom},
     os::unix::fs::PermissionsExt as _,
@@ -25,6 +28,12 @@ use std::{
 static NATIVE_RUNTIME: Mutex<()> = Mutex::new(());
 
 const DEADLINE: Duration = support::HANG_GUARD;
+/// The variables that turn latency tracing on, forwarded to the owned daemon.
+const TRACE_ENV: [&str; 3] = [
+    "BMUX_LATENCY_TRACE",
+    "BMUX_PHASE_TIMING_MODE",
+    "BMUX_PHASE_TIMING_BUFFER_LIMIT",
+];
 const WORKLOAD: &str = r#"#!/bin/sh
 exec 2> "$0.stderr"
 printf 'started pid=%s argv0=%s cwd=%s\n' "$$" "$0" "$PWD" > "$0.progress"
@@ -38,6 +47,26 @@ while [ "$n" -lt 128 ] && IFS= read -r token; do
     printf '\033[2;1H\033[2KACK:%06d:%s\r\n' "$n" "$token"
 done
 "#;
+
+/// A raw-mode echo program: no line discipline, no Enter, no process per key. Each byte the
+/// pane reads is echoed at once as `ACK:<count>:<byte>` on row 2, so one native key is one
+/// sample. Bash for `read -n 1` (one character, not one line); its `printf` is a builtin.
+const RAW_ECHO_WORKLOAD: &str = r#"#!/usr/bin/env bash
+exec 2> "$0.stderr"
+printf 'started pid=%s argv0=%s cwd=%s\n' "$$" "$0" "$PWD" > "$0.progress"
+stty raw -echo min 1 time 0 || exit 1
+printf 'ready\n' >> "$0.progress"
+printf '\033[2J\033[HECHO_READY\r\n'
+n=0
+while IFS= read -r -s -n 1 -d '' token; do
+    n=$((n + 1))
+    printf '\033[2;1H\033[2KACK:%06d:%s' "$n" "$token"
+done
+"#;
+
+/// The flooding pane of [`Contention::Flood`]: writes lines as fast as the PTY takes them.
+const FLOOD_PROGRAM: &str =
+    "exec yes 'flood ################################################################'";
 
 /// A program that asks for kitty keyboard key releases (`CSI > 3 u`, when `PUSH` is kept) and
 /// records the next `LENGTH` bytes it reads, raw, as the pane received them.
@@ -67,12 +96,45 @@ enum Scenario {
     },
     /// Held keys, with or without the program asking for releases.
     HeldKeys { push_flags: bool },
+    /// One native key per sample into [`RAW_ECHO_WORKLOAD`], traced when latency tracing is
+    /// on, under `contention`.
+    Latency {
+        samples: usize,
+        warmup: usize,
+        contention: Contention,
+    },
+}
+
+/// What else the server is doing while keys are timed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Contention {
+    /// Nothing.
+    Plain,
+    /// A second visible pane of the session floods output ([`FLOOD_PROGRAM`]).
+    Flood,
+    /// A second client keeps asking for the echo pane's layout and retained output, back to
+    /// back ([`slow_commands`]): state the input path's locks also guard.
+    SlowCommand,
+}
+
+impl Contention {
+    fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "plain" => Self::Plain,
+            "flood" => Self::Flood,
+            "slow-command" => Self::SlowCommand,
+            other => {
+                bail!("unknown echo benchmark scenario {other:?}: plain, flood or slow-command")
+            }
+        })
+    }
 }
 
 impl Scenario {
     fn workload(self) -> String {
         match self {
             Self::Echo { .. } => WORKLOAD.to_owned(),
+            Self::Latency { .. } => RAW_ECHO_WORKLOAD.to_owned(),
             Self::HeldKeys { push_flags } => KEYS_WORKLOAD
                 .replace(
                     "PUSH",
@@ -92,7 +154,7 @@ impl Scenario {
 
     const fn ready_marker(self) -> &'static str {
         match self {
-            Self::Echo { .. } => "ECHO_READY",
+            Self::Echo { .. } | Self::Latency { .. } => "ECHO_READY",
             Self::HeldKeys { .. } => "KEYS_READY",
         }
     }
@@ -121,6 +183,13 @@ fn isolated_command(env: &support::ServerEnv, args: &[&str]) -> Command {
         .envs(
             std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE")
                 .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
+        )
+        // Latency tracing (a benchmark's choice, not configuration) reaches the daemon too,
+        // so its marks join this process's.
+        .envs(
+            TRACE_ENV
+                .iter()
+                .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
         )
         .current_dir(env.root())
         // The caller's PATH: the workload needs `stty`, which is not under the
@@ -334,6 +403,7 @@ async fn held_keys_controller(
         .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
         text: "KEYS_DONE".into(),
         admitted: Instant::now(),
+        trace: None,
     });
     let character = |text: &str| LogicalKey::Character(text.to_owned());
     for event in [
@@ -363,6 +433,8 @@ async fn held_keys_controller(
 struct Expected {
     text: String,
     admitted: Instant,
+    /// The traced key this output answers, marked `latency.key.accepted` when it is shown.
+    trace: Option<bmux_plugin_sdk::perf_telemetry::trace::KeyTrace>,
 }
 
 type Acceptance = (PresentationIdentity, u64);
@@ -459,6 +531,11 @@ impl RetainedSink {
                 .accepted
                 .try_reserve()
                 .context("bounded acceptance notification unavailable")?;
+            if let Some(trace) = wanted.trace {
+                trace.mark("key.accepted", |fields| {
+                    fields.insert("revision".into(), identity.revision.into());
+                });
+            }
             Some((permit, wanted.admitted))
         } else {
             None
@@ -500,6 +577,7 @@ async fn echo_controller(
             .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
             text: format!("ACK:{:06}:{token}", index + 1),
             admitted: Instant::now(),
+            trace: None,
         });
         if paste {
             handle.try_send(NativeAttachEvent::PasteFromClipboard)?;
@@ -523,19 +601,168 @@ async fn echo_controller(
     Ok(timings)
 }
 
+/// One traced native key per sample into the raw echo program; each waits for its echo
+/// (`ACK:<n>:<key>`) in an accepted retained frame. Returns admission-to-acceptance times.
+async fn latency_controller(
+    handle: &bmux_cli::attach::NativeAttachHandle,
+    expected: &Mutex<Option<Expected>>,
+    accepted: &mut switchy_async::sync::mpsc::BoundedReceiver<Acceptance>,
+    committed: switchy_async::sync::oneshot::Receiver<()>,
+    samples: usize,
+    warmup: usize,
+) -> Result<Vec<u64>> {
+    switchy_async::time::timeout(DEADLINE, committed)
+        .await
+        .context("stage=attach-committed timeout")?
+        .context("stage=attach-committed sender dropped")?;
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
+        .await
+        .context("stage=ready-retained-output timeout waiting ECHO_READY")?
+        .context("stage=ready-retained-output channel closed")?;
+    let mut timings = Vec::with_capacity(samples);
+    for index in 0..samples + warmup {
+        let token = char::from(b'a' + u8::try_from(index % 26)?).to_string();
+        // The trace starts where a window's would: at the key's arrival, before admission.
+        let trace = bmux_plugin_sdk::perf_telemetry::trace::begin_key(|fields| {
+            fields.insert("source".into(), "native-echo".into());
+        });
+        *expected
+            .lock()
+            .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
+            text: format!("ACK:{:06}:{token}", index + 1),
+            admitted: Instant::now(),
+            trace,
+        });
+        handle
+            .try_send_traced(
+                key(LogicalKey::Character(token.clone()), Some(token)),
+                trace,
+            )
+            .with_context(|| format!("stage=key-admission sequence={}", index + 1))?;
+        let (_, elapsed) = switchy_async::time::timeout(DEADLINE, accepted.recv())
+            .await
+            .with_context(|| format!("stage=ack-retained-output timeout sequence={}", index + 1))?
+            .context("stage=ack-retained-output channel closed")?;
+        if index >= warmup {
+            timings.push(elapsed);
+        }
+    }
+    Ok(timings)
+}
+
+/// While `stop` is unset, ask the server about the echo pane back to back on a connection
+/// of its own: its layout (`list-panes`) and its whole retained output
+/// (`pane-output-cursor-state`), state the input path's locks also guard. This is
+/// [`Contention::SlowCommand`]'s competing work. Returns how many rounds completed.
+async fn slow_commands(
+    paths: &ConfigPaths,
+    session: switchy_uuid::Uuid,
+    pane: switchy_uuid::Uuid,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<u64> {
+    let mut client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
+        paths,
+        "native-echo-slow-command",
+        support::HANDSHAKE_ATTEMPT,
+    )
+    .await
+    .context("stage=slow-command connect")?;
+    client.set_request_timeout(support::REQUEST_DEADLINE);
+    let mut made = 0;
+    while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        pane_state::list_panes(&mut client, Some(session))
+            .await
+            .context("stage=slow-command list transport")?
+            .map_err(|error| bmux_error::err!("stage=slow-command list: {error:?}"))?;
+        runtime_state::pane_output_cursor_state(&mut client, session, pane, 0, 4 << 20)
+            .await
+            .context("stage=slow-command output transport")?
+            .map_err(|error| bmux_error::err!("stage=slow-command output: {error:?}"))?;
+        made += 1;
+    }
+    Ok(made)
+}
+
+/// The first pane of `session`, after starting `contention`'s competing pane (if any) and
+/// focusing that first pane again.
+async fn prepare_contention(
+    client: &mut bmux_client::BmuxClient,
+    session: switchy_uuid::Uuid,
+    contention: Contention,
+) -> Result<switchy_uuid::Uuid> {
+    let first = pane_state::list_panes(client, Some(session))
+        .await
+        .context("stage=list-panes transport")?
+        .map_err(|error| bmux_error::err!("stage=list-panes: {error:?}"))?
+        .panes
+        .first()
+        .context("stage=list-panes empty session")?
+        .id;
+    if contention == Contention::Flood {
+        panes::launch_pane(
+            client,
+            session,
+            Some(first),
+            "vertical".into(),
+            50,
+            Some("flood".into()),
+            "/bin/sh".into(),
+            vec!["-c".into(), FLOOD_PROGRAM.into()],
+            None,
+        )
+        .await
+        .context("stage=flood-pane transport")?
+        .map_err(|error| bmux_error::err!("stage=flood-pane: {error:?}"))?;
+        panes::focus_pane(client, session, Some(first), String::new())
+            .await
+            .context("stage=refocus transport")?
+            .map_err(|error| bmux_error::err!("stage=refocus: {error:?}"))?;
+    }
+    Ok(first)
+}
+
 async fn exercise(
     runtime: bmux_cli::runtime_owner::RuntimeOwner,
     scenario: Scenario,
     resize_at_startup: bool,
 ) -> Result<Vec<u64>> {
-    if let Scenario::Echo {
-        samples, warmup, ..
-    } = scenario
-    {
-        ensure!(
+    Ok(exercise_with_marks(runtime, scenario, resize_at_startup)
+        .await?
+        .0)
+}
+
+/// The daemon's latency marks (`[bmux-latency-phase-json]` lines of its stderr).
+fn daemon_latency_marks(stderr: &std::path::Path) -> Vec<serde_json::Value> {
+    let marker = bmux_plugin_sdk::perf_telemetry::PhaseChannel::Latency.marker();
+    std::fs::read_to_string(stderr)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(marker))
+        .filter_map(|(_, payload)| serde_json::from_str(payload.trim()).ok())
+        .collect()
+}
+
+/// [`exercise`], also returning the daemon's latency marks (read after it stopped, so
+/// buffered marks were flushed).
+async fn exercise_with_marks(
+    runtime: bmux_cli::runtime_owner::RuntimeOwner,
+    scenario: Scenario,
+    resize_at_startup: bool,
+) -> Result<(Vec<u64>, Vec<serde_json::Value>)> {
+    match scenario {
+        Scenario::Echo {
+            samples, warmup, ..
+        } => ensure!(
             samples > 0 && samples + warmup < 128,
             "workload sample budget exceeded",
-        );
+        ),
+        Scenario::Latency {
+            samples, warmup, ..
+        } => ensure!(
+            samples > 0 && samples + warmup <= 10_000,
+            "latency sample budget exceeded",
+        ),
+        Scenario::HeldKeys { .. } => {}
     }
     let mut daemon = Daemon::start(scenario).context("stage=daemon-spawn")?;
     let evidence = Arc::new(Mutex::new(SinkEvidence {
@@ -583,7 +810,8 @@ async fn exercise(
         std::mem::forget(daemon);
         bail!("{failure}");
     }
-    result
+    let marks = daemon_latency_marks(&daemon.env.root().join("echo-server.stderr"));
+    Ok((result?, marks))
 }
 
 fn sink_evidence(evidence: &Mutex<SinkEvidence>) -> String {
@@ -665,9 +893,16 @@ async fn exercise_attached(
         .context("stage=session-create transport")?
         .map_err(|error| bmux_error::err!("stage=session-create: {error:?}"))?
         .session_id;
+    let echo_pane = match scenario {
+        Scenario::Latency { contention, .. } => {
+            Some(prepare_contention(&mut client, session, contention).await?)
+        }
+        _ => None,
+    };
     let expected = Arc::new(Mutex::new(Some(Expected {
         text: scenario.ready_marker().into(),
         admitted: Instant::now(),
+        trace: None,
     })));
     let (accepted_tx, mut accepted_rx) = switchy_async::sync::mpsc::channel(1);
     let mut sink = RetainedSink {
@@ -730,6 +965,40 @@ async fn exercise_attached(
                 )
                 .await
             }
+            Scenario::Latency {
+                samples,
+                warmup,
+                contention,
+            } => {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let timed = async {
+                    let result = latency_controller(
+                        &handle,
+                        &expected,
+                        &mut accepted_rx,
+                        committed_rx,
+                        samples,
+                        warmup,
+                    )
+                    .await;
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                    result
+                };
+                match (contention, echo_pane) {
+                    (Contention::SlowCommand, Some(pane)) => {
+                        let (timed, made) = switchy_async::join!(
+                            timed,
+                            slow_commands(&paths, session, pane, &stop)
+                        );
+                        // No early return: detach below must still be requested.
+                        made.and_then(|made| {
+                            ensure!(made > 0, "stage=slow-command none completed");
+                            timed
+                        })
+                    }
+                    _ => timed.await,
+                }
+            }
             Scenario::HeldKeys { push_flags } => {
                 held_keys_controller(
                     &handle,
@@ -788,6 +1057,39 @@ fn run(samples: usize, warmup: usize) -> Result<Vec<u64>> {
             },
             false,
         )
+    })
+}
+
+/// One raw-echo latency run: admission-to-acceptance times, and every latency mark (this
+/// process's and the daemon's) when tracing is on (`BMUX_LATENCY_TRACE`, buffered).
+fn run_latency(
+    contention: Contention,
+    samples: usize,
+    warmup: usize,
+) -> Result<(Vec<u64>, Vec<serde_json::Value>)> {
+    let _guard = NATIVE_RUNTIME.lock().unwrap();
+    let (timings, mut marks) = support::on_owned_runtime(2, |runtime| {
+        exercise_with_marks(
+            runtime,
+            Scenario::Latency {
+                samples,
+                warmup,
+                contention,
+            },
+            false,
+        )
+    })?;
+    marks.extend(bmux_plugin_sdk::perf_telemetry::take_buffered(
+        bmux_plugin_sdk::perf_telemetry::PhaseChannel::Latency,
+    ));
+    Ok((timings, marks))
+}
+
+fn env_usize(name: &str, default: usize) -> Result<usize> {
+    std::env::var(name).map_or(Ok(default), |value| {
+        value
+            .parse()
+            .with_context(|| format!("{name} must be a count, not {value:?}"))
     })
 }
 
@@ -880,5 +1182,70 @@ fn native_key_input_admission_to_retained_output_acceptance_benchmark() -> Resul
         samples[91],
         samples[95],
     );
+    Ok(())
+}
+
+/// A raw-mode program echoes single native keys (no Enter) into accepted retained frames.
+#[test]
+fn raw_key_echo_reaches_retained_acceptance() -> Result<()> {
+    let (samples, _) = run_latency(Contention::Plain, 3, 0)?;
+    ensure!(samples.len() == 3, "missing raw echo samples");
+    Ok(())
+}
+
+/// Keys still echo while another visible pane floods output.
+#[test]
+fn raw_key_echo_survives_a_flooding_pane() -> Result<()> {
+    let (samples, _) = run_latency(Contention::Flood, 2, 0)?;
+    ensure!(samples.len() == 2, "missing flood echo samples");
+    Ok(())
+}
+
+/// Keys still echo while another client keeps the server busy with slow snapshots.
+#[test]
+fn raw_key_echo_survives_concurrent_slow_commands() -> Result<()> {
+    let (samples, _) = run_latency(Contention::SlowCommand, 2, 0)?;
+    ensure!(samples.len() == 2, "missing slow-command echo samples");
+    Ok(())
+}
+
+/// Keystroke latency benchmark: single native keys into a raw-mode echo program, each
+/// timed from admission to the accepted retained frame showing its echo; build it with
+/// `--release`. `bmux-perf-tools run-benchmark --manifest perf/bterm-key-latency.toml`
+/// runs it per scenario with tracing on and reports the per-stage breakdown.
+///
+/// `BMUX_ECHO_BENCH_SCENARIO` (`plain`, `flood`, `slow-command`), `BMUX_ECHO_BENCH_SAMPLES`
+/// (96) and `BMUX_ECHO_BENCH_WARMUP` (8) choose the run; `BMUX_ECHO_BENCH_OUTPUT` names a
+/// JSON file for the samples and every latency mark.
+#[test]
+#[ignore = "opt-in real-daemon keystroke latency benchmark; no GPU/display"]
+fn native_key_latency_benchmark() -> Result<()> {
+    let scenario = std::env::var("BMUX_ECHO_BENCH_SCENARIO").unwrap_or_else(|_| "plain".to_owned());
+    let contention = Contention::parse(&scenario)?;
+    let samples = env_usize("BMUX_ECHO_BENCH_SAMPLES", 96)?;
+    let warmup = env_usize("BMUX_ECHO_BENCH_WARMUP", 8)?;
+    let (timings, marks) = run_latency(contention, samples, warmup)?;
+    let mut sorted = timings.clone();
+    sorted.sort_unstable();
+    let at = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100).max(1) - 1];
+    println!(
+        "native_key_latency scenario={scenario} samples={} p50_ns={} p95_ns={} p99_ns={} marks={}",
+        sorted.len(),
+        at(50),
+        at(95),
+        at(99),
+        marks.len(),
+    );
+    if let Some(output) = std::env::var_os("BMUX_ECHO_BENCH_OUTPUT") {
+        std::fs::write(
+            output,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "scenario": scenario,
+                "samples_ns": timings,
+                "warmup": warmup,
+                "events": marks,
+            }))?,
+        )?;
+    }
     Ok(())
 }
