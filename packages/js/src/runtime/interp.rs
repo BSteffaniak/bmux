@@ -235,8 +235,9 @@ impl Runtime {
         let mut base = self.frames[fi].base;
         let mut next = self.frames[fi].pc;
         // The current function's instruction bytes. SAFETY: `code` holds the function, so the
-        // bytes live as long as `code` keeps its value, and `reload!` replaces both together.
-        let mut bytes: &[u8] = unsafe { &*std::ptr::from_ref::<[u8]>(code.code()) };
+        // bytes live as long as `code` keeps its value, and `reload!` replaces both together;
+        // a frame's code is compiled (`running_code`).
+        let mut bytes: &[u8] = unsafe { &*std::ptr::from_ref::<[u8]>(code.running_code()) };
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
@@ -245,7 +246,7 @@ impl Runtime {
                 }
                 code = self.frames[fi].code.clone();
                 // SAFETY: as above.
-                bytes = unsafe { &*std::ptr::from_ref::<[u8]>(&code.code()) };
+                bytes = unsafe { &*std::ptr::from_ref::<[u8]>(code.running_code()) };
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
             }};
@@ -317,7 +318,7 @@ impl Runtime {
                 };
                 if check {
                     // Past the instruction, as before a slow path.
-                    self.frames[fi].pc = decode(code.code(), pc).map_or(pc + 1, |(_, n)| n);
+                    self.frames[fi].pc = decode(bytes, pc).map_or(pc + 1, |(_, n)| n);
                     if self.interrupt.get() {
                         self.interrupt.set(false);
                         return Err(Throw::Terminate(Termination::Interrupted));
@@ -1012,7 +1013,7 @@ impl Runtime {
                             }
                         }
                         _ => {
-                            let Some((i, n)) = decode(&code.code(), pc) else {
+                            let Some((i, n)) = decode(bytes, pc) else {
                                 unreachable!("verified code decodes");
                             };
                             next = n;
@@ -1027,7 +1028,7 @@ impl Runtime {
                         set_r!(dst, Val::number(f64::from(value)));
                     }
                     _ => {
-                        let Some((i, n)) = decode(&code.code(), pc) else {
+                        let Some((i, n)) = decode(bytes, pc) else {
                             unreachable!("verified code decodes");
                         };
                         next = n;

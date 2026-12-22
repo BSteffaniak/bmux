@@ -1809,6 +1809,20 @@ impl FunctionCode {
         self.body.as_ref().map_or(&[], |b| &b.code)
     }
 
+    /// The encoded instructions of code that is running.
+    ///
+    /// # Safety
+    ///
+    /// The function is compiled (`body` is `Some`): every frame's code is, since a lazily
+    /// compiled function is compiled before its frame is pushed.
+    #[inline]
+    #[must_use]
+    pub unsafe fn running_code(&self) -> &[u8] {
+        debug_assert!(self.body.is_some(), "a running function is compiled");
+        // SAFETY: the caller guarantees the body exists.
+        unsafe { &self.body.as_deref().unwrap_unchecked().code }
+    }
+
     /// The names instructions refer to.
     #[inline]
     #[must_use]
