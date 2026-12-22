@@ -778,3 +778,31 @@ fn launch_failure_classification_sees_client_errors_behind_context() {
         None
     );
 }
+
+#[test]
+fn companion_keeps_only_tracing_switches_of_the_bmux_environment() {
+    for kept in [
+        "PATH",
+        "HOME",
+        "WAYLAND_DISPLAY",
+        "BMUX_LATENCY_TRACE",
+        "BMUX_PHASE_TIMING_MODE",
+    ] {
+        assert!(
+            companion_inherits(kept),
+            "{kept} should reach the companion"
+        );
+    }
+    for dropped in [
+        "BMUX_CONFIG",
+        "BMUX_RUNTIME_DIR",
+        "BMUX_TARGET",
+        "BMUX_ATTACH_PHASE_TIMING",
+        "BTERM_RENDER_TELEMETRY",
+    ] {
+        assert!(
+            !companion_inherits(dropped),
+            "{dropped} must not reach the companion"
+        );
+    }
+}

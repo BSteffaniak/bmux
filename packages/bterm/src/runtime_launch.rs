@@ -194,10 +194,7 @@ async fn connect_selection_inner(
         unreachable!()
     };
     let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.to_string_lossy();
-            !key.starts_with("BMUX_") && !key.starts_with("BTERM_")
-        })
+        .filter(|(key, _)| companion_inherits(&key.to_string_lossy()))
         .collect();
     for (key, value) in [
         ("BMUX_CONFIG_DIR", &roots.config_dir),
@@ -1083,6 +1080,22 @@ async fn pause(spec: &RuntimeLaunchSpec, deadline: Instant) -> Result<()> {
         .context("companion readiness timed out")?;
     switchy_async::time::sleep(spec.poll_interval.min(remaining)).await;
     Ok(())
+}
+
+/// Diagnostic switches a launched companion keeps, so a traced window's companion traces
+/// too (its stderr goes to the startup diagnostics file): latency marks and their
+/// buffering. Not configuration or identity; every other `BMUX_*`/`BTERM_*` variable is
+/// still replaced by the selected roots.
+const COMPANION_DIAGNOSTIC_ENV: [&str; 3] = [
+    "BMUX_LATENCY_TRACE",
+    "BMUX_PHASE_TIMING_MODE",
+    "BMUX_PHASE_TIMING_BUFFER_LIMIT",
+];
+
+/// Whether a launched companion inherits the ambient variable `key`.
+fn companion_inherits(key: &str) -> bool {
+    (!key.starts_with("BMUX_") && !key.starts_with("BTERM_"))
+        || COMPANION_DIAGNOSTIC_ENV.contains(&key)
 }
 
 fn spawn_detached(spec: &RuntimeLaunchSpec, ownership: &std::fs::File) -> Result<Child> {
