@@ -320,6 +320,8 @@ pub struct Runtime {
     /// Instruction samples by script name while profiling (see
     /// `Runtime::set_script_profile`).
     pub(crate) script_profile: Option<BTreeMap<usize, (Rc<FunctionCode>, u64)>>,
+    /// Whether the step limit is the host's (not only the script profile's).
+    pub(crate) host_step_limit: bool,
     pub(crate) global_lex: GlobalLexTable,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
@@ -415,6 +417,7 @@ impl Runtime {
             run_caller_realm: 0,
             native_caller: (u32::MAX, 0),
             script_profile: None,
+            host_step_limit: options.max_steps.is_some(),
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
             stack: Vec::with_capacity(1024),
@@ -690,13 +693,18 @@ impl Runtime {
             Some(s) => s,
             None => u64::MAX,
         };
-        self.step_limited = steps.is_some();
+        self.host_step_limit = steps.is_some();
+        self.step_limited = steps.is_some() || self.script_profile.is_some();
     }
 
-    /// Count where scripts spend their instructions: one sample per 64 instructions, for the
+    /// Count where scripts spend their instructions (with the `script-profile` feature; without
+    /// it nothing is counted): one sample per 64 instructions, for the
     /// function running then (the interrupt and deadline checks run as often meanwhile). `false` stops counting and drops the counts.
     pub fn set_script_profile(&mut self, on: bool) {
         self.script_profile = on.then(BTreeMap::new);
+        // Sampled on the step-limited path (every 64 instructions), so the normal one pays
+        // nothing.
+        self.step_limited = on || self.host_step_limit;
     }
 
     /// The samples counted since profiling started or was last taken, by function: its

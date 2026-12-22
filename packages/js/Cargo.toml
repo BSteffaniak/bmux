@@ -28,6 +28,9 @@ default          = []
 intl-locales     = []
 # The IANA tz database for named time zones (UTC and Etc/GMT zones are always built in).
 intl-tzdb        = []
+# Sample where scripts spend their instructions (`Runtime::set_script_profile`); off in
+# measured builds, since the interpreter's hot loop pays for the sampling hook.
+script-profile   = []
 fail-on-warnings = [
     "switchy_regex/fail-on-warnings",
     "switchy_unicode_normalization/fail-on-warnings",

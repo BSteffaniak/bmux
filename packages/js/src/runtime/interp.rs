@@ -37,6 +37,18 @@ enum DynRef {
 }
 
 impl Runtime {
+    /// Counts a script profile sample for `code` (see `Runtime::set_script_profile`).
+    #[cfg(feature = "script-profile")]
+    #[cold]
+    #[inline(never)]
+    fn sample_script(&mut self, code: &Rc<FunctionCode>) {
+        if let Some(profile) = self.script_profile.as_mut() {
+            // Keyed by the code (kept alive here), named when the samples are taken.
+            let key = Rc::as_ptr(code) as usize;
+            profile.entry(key).or_insert_with(|| (Rc::clone(code), 0)).1 += 1;
+        }
+    }
+
     /// Runs the frame stack until the entry frame (the current top) returns.
     pub(crate) fn run(&mut self, initial_throw: Option<Value>) -> JsResult<Value> {
         let entry = self.frames.len();
@@ -189,14 +201,7 @@ impl Runtime {
         }
         // Instructions until the next periodic check (every instruction under a step limit,
         // which also counts down the step budget).
-        // A script profile samples every 64 instructions.
-        let slice: u32 = if self.step_limited {
-            1
-        } else if self.script_profile.is_some() {
-            1 << 6
-        } else {
-            1 << 12
-        };
+        let slice: u32 = if self.step_limited { 1 } else { 1 << 12 };
         let mut budget = slice;
         let mut tick: u32 = 0;
         loop {
@@ -214,20 +219,16 @@ impl Runtime {
                     }
                     self.steps_left -= 1;
                     tick = tick.wrapping_add(1);
+                    #[cfg(feature = "script-profile")]
+                    if tick.trailing_zeros() >= 6 && self.script_profile.is_some() {
+                        self.sample_script(&code);
+                    }
                     tick.trailing_zeros() >= 12
                 } else {
                     true
                 };
                 if check {
                     self.frames[fi].pc = next;
-                    if let Some(profile) = self.script_profile.as_mut() {
-                        // Keyed by the code (kept alive here), named when the samples are taken.
-                        let key = Rc::as_ptr(&code) as usize;
-                        profile
-                            .entry(key)
-                            .or_insert_with(|| (Rc::clone(&code), 0))
-                            .1 += 1;
-                    }
                     if self.interrupt.get() {
                         self.interrupt.set(false);
                         return Err(Throw::Terminate(Termination::Interrupted));

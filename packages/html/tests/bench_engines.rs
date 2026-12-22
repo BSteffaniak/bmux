@@ -223,7 +223,8 @@ mod gates {
         );
     }
 
-    /// Where a workload's scripts spend their instructions (`bmux_js` samples one in 64
+    /// Where a workload's scripts spend their instructions (build with the `script-profile`
+    /// feature) (`bmux_js` samples one in 64
     /// instructions by script): the web platform's own JavaScript (`bmux:` scripts, the
     /// bridge's JavaScript half) against the page's. Prints a table.
     pub fn scripts(name: &str, runs: usize) {
