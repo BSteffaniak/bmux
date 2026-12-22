@@ -64,11 +64,11 @@ impl Default for RuntimeOptions {
     }
 }
 
-/// A builtin method created on first access (see `Slot::LazyBuiltin`).
+/// A builtin method created on first access (see `Slot::LazyBuiltin`). Its name is the key of
+/// the slot that refers to it, so it is not kept here (every document holds some 400).
 #[derive(Clone, Copy)]
 pub(crate) struct LazyBuiltin {
     pub(crate) f: crate::object::NativeFnPtr,
-    pub(crate) name: &'static str,
     pub(crate) length: u32,
     /// The realm whose object holds the slot: the function is made in that realm.
     pub(crate) realm: u32,
@@ -150,8 +150,11 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
-/// Entries in [`Runtime::lookup_cache`] (a power of two).
+/// Most entries in [`Runtime::lookup_cache`] (a power of two).
 pub(crate) const LOOKUP_CACHE_SIZE: usize = 1 << 11;
+/// Entries a new runtime's [`Runtime::lookup_cache`] starts with (a power of two): every
+/// document pays for it, so it grows with use (see `Runtime::lookup_store`).
+pub(crate) const LOOKUP_CACHE_START: usize = 1 << 8;
 
 /// Global lexical bindings by name, each at a stable index (bindings are never removed), so
 /// inline caches can refer to them by index.
@@ -406,6 +409,8 @@ pub struct Runtime {
     /// `instanceof` constructor checks by constructor (see `plain_has_instance_prototype`):
     /// shape + 1, prototype + 1, prototype epoch, `prototype` slot.
     pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
+    /// Stores into `lookup_cache` since it last grew.
+    pub(crate) lookup_stores: u32,
     pub(crate) persistent: BTreeMap<u64, Value>,
     pub(crate) next_persistent: u64,
     pub(crate) pending_exception: Option<Value>,
@@ -505,9 +510,10 @@ impl Runtime {
             names_at_sweep: 0,
             max_call_depth: options.max_call_depth,
             template_cache: BTreeMap::new(),
-            lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_SIZE]
+            lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_START]
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
+            lookup_stores: 0,
             persistent: BTreeMap::new(),
             next_persistent: 0,
             pending_exception: None,

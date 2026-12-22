@@ -2456,7 +2456,8 @@ impl Runtime {
     #[inline]
     fn lookup_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
         let proto = proto_key(self.heap.obj(g).proto);
-        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, name)];
+        let (s, a, m) =
+            self.lookup_cache[lookup_index(shape, proto, name, self.lookup_cache.len())];
         (s == shape + 1 && a == name.0 && m.proto == proto).then_some(m)
     }
 
@@ -2467,15 +2468,14 @@ impl Runtime {
     fn set_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
         let proto = proto_key(self.heap.obj(g).proto);
         let key = Atom(!name.0);
-        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, key)];
+        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, key, self.lookup_cache.len())];
         (s == shape + 1 && a == key.0 && m.proto == proto).then_some(m)
     }
 
     /// Records a set entry for [`Runtime::set_cached`].
     fn note_set_cached(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
         let key = Atom(!name.0);
-        self.lookup_cache[lookup_index(shape, proto, key)] =
-            (shape + 1, key.0, IcEntry { proto, ..e });
+        self.lookup_store(shape, proto, key, IcEntry { proto, ..e });
     }
 
     /// A named get on a string primitive that `String.prototype` itself holds as a data
@@ -2698,15 +2698,13 @@ impl Runtime {
                             };
                             let e = entry(kind);
                             code.feedback.set_prop(ic, e);
-                            self.lookup_cache[lookup_index(shape, proto, name)] =
-                                (shape + 1, name.0, e);
+                            self.lookup_store(shape, proto, name, e);
                             Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
                             let e = entry(IcKind::Getter);
                             code.feedback.set_prop(ic, e);
-                            self.lookup_cache[lookup_index(shape, proto, name)] =
-                                (shape + 1, name.0, e);
+                            self.lookup_store(shape, proto, name, e);
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
@@ -4046,9 +4044,15 @@ impl Runtime {
         match slot {
             Some(Slot::LazyBuiltin(index)) => {
                 let entry = self.lazy_builtins[index as usize];
+                // The function's name is its key (`define_method` interned it).
+                let name = self
+                    .atoms
+                    .string(atom)
+                    .map(crate::string::ConstStr::to_rust_string)
+                    .unwrap_or_default();
                 // Made in the realm that owns the holder, whichever realm touches it.
                 let fun = self.with_realm(Realm(entry.realm), |rt| {
-                    rt.native_fn(entry.name, entry.length, entry.f, false)
+                    rt.native_fn(&name, entry.length, entry.f, false)
                 });
                 let o = self.heap.obj_mut(holder);
                 o.replace_named(&self.shapes, atom, Slot::Data(Val::object(fun)));
@@ -4557,6 +4561,13 @@ impl Runtime {
                 _ => return Ok(None),
             };
             let Some(obj) = object else {
+                // Done: the key lists go now rather than when the iterator is collected.
+                if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind
+                    && (d.pending.capacity() != 0 || !d.visited.is_empty())
+                {
+                    d.pending = Vec::new();
+                    d.visited = std::collections::BTreeSet::new();
+                }
                 return Ok(None);
             };
             if !loaded {
@@ -4868,16 +4879,45 @@ const fn ic_kind_ok(kind: &ObjectKind) -> bool {
     )
 }
 
-/// The [`Runtime::lookup_cache`] slot of a (shape, prototype, name) triple. The prototype is
-/// part of the key because objects of different classes built the same way share a shape:
-/// keyed by shape alone, a site that sees several such classes would evict its own entries.
+impl Runtime {
+    /// Records a lookup in [`Runtime::lookup_cache`], doubling the cache (up to
+    /// `LOOKUP_CACHE_SIZE` entries) once it has taken twice as many stores as it has entries:
+    /// a page that keeps missing has more (shape, prototype, name) triples than the cache holds.
+    #[inline]
+    fn lookup_store(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
+        let len = self.lookup_cache.len();
+        self.lookup_cache[lookup_index(shape, proto, name, len)] = (shape + 1, name.0, e);
+        self.lookup_stores += 1;
+        if self.lookup_stores as usize > 2 * len && len < super::LOOKUP_CACHE_SIZE {
+            self.grow_lookup_cache();
+        }
+    }
+
+    #[cold]
+    fn grow_lookup_cache(&mut self) {
+        let len = self.lookup_cache.len() * 2;
+        let mut grown = vec![(0, 0, IcEntry::default()); len].into_boxed_slice();
+        for &(s, a, e) in &*self.lookup_cache {
+            if s != 0 {
+                grown[lookup_index(s - 1, e.proto, Atom(a), len)] = (s, a, e);
+            }
+        }
+        self.lookup_cache = grown;
+        self.lookup_stores = 0;
+    }
+}
+
+/// The slot of a (shape, prototype, name) triple in a [`Runtime::lookup_cache`] of `len`
+/// entries (a power of two). The prototype is part of the key because objects of different
+/// classes built the same way share a shape: keyed by shape alone, a site that sees several
+/// such classes would evict its own entries.
 #[inline]
-const fn lookup_index(shape: u32, proto: u32, name: Atom) -> usize {
+const fn lookup_index(shape: u32, proto: u32, name: Atom, len: usize) -> usize {
     (shape.wrapping_mul(0x9E37_79B9)
         ^ proto.wrapping_mul(0xC2B2_AE35)
         ^ name.0.wrapping_mul(0x85EB_CA6B)) as usize
         >> 4
-        & (super::LOOKUP_CACHE_SIZE - 1)
+        & (len - 1)
 }
 
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.

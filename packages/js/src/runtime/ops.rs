@@ -134,7 +134,6 @@ impl Runtime {
         let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
         self.lazy_builtins.push(crate::runtime::LazyBuiltin {
             f,
-            name,
             length,
             realm: self.realm,
         });
