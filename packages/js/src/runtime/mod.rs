@@ -1166,7 +1166,8 @@ impl Runtime {
 
     /// Interns a string's text as a (collectable) atom, adopting the string as the atom's cell.
     pub(crate) fn intern_js(&mut self, s: JsStr) -> Atom {
-        let a = self.atoms.intern_collectable(self.heap.units(s));
+        let atoms = &mut self.atoms;
+        let a = self.heap.with_units(s, |u| atoms.intern_collectable(u));
         if self.atoms.cell(a).is_none() {
             self.atoms.set_cell(a, s.0);
         }
@@ -1175,8 +1176,18 @@ impl Runtime {
 
     /// The property key for a string.
     pub(crate) fn key_js(&mut self, s: JsStr) -> PropertyKey {
-        crate::atoms::array_index(self.heap.units(s))
-            .map_or_else(|| PropertyKey::Atom(self.intern_js(s)), PropertyKey::Index)
+        let index = match self.heap.str_units(s) {
+            crate::heap::StrUnits::Latin1(b) if b.len() <= 10 => {
+                let mut buf = [0_u16; 10];
+                for (u, &c) in buf.iter_mut().zip(b) {
+                    *u = u16::from(c);
+                }
+                crate::atoms::array_index(&buf[..b.len()])
+            }
+            crate::heap::StrUnits::Latin1(_) => None,
+            crate::heap::StrUnits::Utf16(u) => crate::atoms::array_index(u),
+        };
+        index.map_or_else(|| PropertyKey::Atom(self.intern_js(s)), PropertyKey::Index)
     }
 
     /// Clears host temporaries (called at each top-level entry point).

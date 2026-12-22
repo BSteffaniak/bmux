@@ -245,12 +245,13 @@ impl Runtime {
             Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
         };
         let bits = pattern_bits(fs);
-        let cached = self
-            .regexp_fast
-            .compiled
-            .get(source.units(&self.heap))
-            .and_then(|v| v.iter().find(|(b, _)| *b == bits))
-            .map(|(_, p)| p.clone());
+        let compiled = &self.regexp_fast.compiled;
+        let cached = self.heap.with_units(source, |units| {
+            compiled
+                .get(units)
+                .and_then(|v| v.iter().find(|(b, _)| *b == bits))
+                .map(|(_, p)| p.clone())
+        });
         let pattern = if let Some(p) = cached {
             p
         } else {
@@ -424,17 +425,21 @@ fn exec_raw(
     if !global_or_sticky {
         last_index = 0;
     }
-    let units = s.units(&rt.heap);
     // The search moves on from `lastIndex` by itself (by code points in Unicode mode, starting
-    // at the pair when `lastIndex` is inside one); a sticky search stays there.
+    // at the pair when `lastIndex` is inside one); a sticky search stays there. One-byte
+    // strings are searched as they are.
+    let units = rt.heap.str_units(s);
     let found = if last_index > units.len() as u64 {
-        None
+        Ok(None)
     } else {
         let start = usize::try_from(last_index).unwrap_or(usize::MAX);
-        match re.exec_utf16(units, start, fs.sticky) {
-            Err(_) => return rt.range_error("regular expression is too complex"),
-            Ok(found) => found,
+        match units {
+            crate::heap::StrUnits::Latin1(bytes) => re.exec_latin1(bytes, start, fs.sticky),
+            crate::heap::StrUnits::Utf16(units) => re.exec_utf16(units, start, fs.sticky),
         }
+    };
+    let Ok(found) = found else {
+        return rt.range_error("regular expression is too complex");
     };
     if global_or_sticky {
         let end = found.as_ref().and_then(|c| c[0]).map_or(0, |(_, e)| e);
@@ -722,7 +727,7 @@ fn flags_of(rt: &mut Runtime, r: Gc) -> JsResult<JsStr> {
 }
 
 fn has_flag(f: JsStr, c: u8, heap: &crate::heap::Heap) -> bool {
-    f.units(heap).contains(&u16::from(c))
+    heap.str_units(f).iter().any(|u| u == u16::from(c))
 }
 
 fn bump_last_index(rt: &mut Runtime, r: Gc, s: JsStr, unicode: bool) -> JsResult<()> {
@@ -961,13 +966,13 @@ fn symbol_replace(
             super::string::get_substitution(rt, matched, s, position, &captures, &named, template)?
         };
         if position >= next_pos {
-            acc.extend_from_slice(&s.units(&rt.heap)[next_pos..position]);
-            acc.extend_from_slice(replacement.units(&rt.heap));
+            rt.heap.extend_units(s, next_pos, position, &mut acc);
+            replacement.append_to(&mut acc, &rt.heap);
             next_pos = position + matched.len(&rt.heap);
         }
     }
     if next_pos < s.len(&rt.heap) {
-        acc.extend_from_slice(&s.units(&rt.heap)[next_pos..]);
+        rt.heap.extend_units(s, next_pos, usize::MAX, &mut acc);
     }
     Ok(Value::String(JsStr::from_units(acc, &mut rt.heap)))
 }
@@ -1025,7 +1030,12 @@ fn replace_fast(
             let Value::String(template) = replace_value else {
                 unreachable!()
             };
-            if template.units(&rt.heap).contains(&u16::from(b'$')) {
+            if rt
+                .heap
+                .str_units(*template)
+                .iter()
+                .any(|u| u == u16::from(b'$'))
+            {
                 super::string::get_substitution(
                     rt, matched, s, position, &values, &named, *template,
                 )?
@@ -1034,13 +1044,13 @@ fn replace_fast(
             }
         };
         if position >= next_pos {
-            acc.extend_from_slice(&s.units(&rt.heap)[next_pos..position]);
-            acc.extend_from_slice(replacement.units(&rt.heap));
+            rt.heap.extend_units(s, next_pos, position, &mut acc);
+            replacement.append_to(&mut acc, &rt.heap);
             next_pos = end;
         }
     }
     if next_pos < s.len(&rt.heap) {
-        acc.extend_from_slice(&s.units(&rt.heap)[next_pos..]);
+        rt.heap.extend_units(s, next_pos, usize::MAX, &mut acc);
     }
     Ok(Value::String(JsStr::from_units(acc, &mut rt.heap)))
 }
@@ -1093,11 +1103,19 @@ fn split_fast(
     if lim == 0 {
         return Ok(Value::Object(rt.new_array(out)));
     }
-    let units = s.units(&rt.heap).to_vec();
-    let size = units.len();
+    // A copy, since the loop allocates (the string's own form: one-byte stays one-byte).
+    let (narrow, wide): (Vec<u8>, Vec<u16>) = match rt.heap.str_units(s) {
+        crate::heap::StrUnits::Latin1(b) => (b.to_vec(), Vec::new()),
+        crate::heap::StrUnits::Utf16(u) => (Vec::new(), u.to_vec()),
+    };
+    let size = rt.heap.str_len(s);
     let exec = |rt: &mut Runtime, at: usize, sticky: bool| -> JsResult<Option<Captures>> {
-        re.exec_utf16(&units, at, sticky)
-            .or_else(|_| rt.range_error("regular expression is too complex"))
+        if wide.is_empty() {
+            re.exec_latin1(&narrow, at, sticky)
+        } else {
+            re.exec_utf16(&wide, at, sticky)
+        }
+        .or_else(|_| rt.range_error("regular expression is too complex"))
     };
     if size == 0 {
         if exec(rt, 0, true)?.is_none() {

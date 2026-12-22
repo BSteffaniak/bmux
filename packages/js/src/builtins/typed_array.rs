@@ -911,11 +911,11 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
         if k > 0 {
-            out.extend_from_slice(sep.units(&rt.heap));
+            sep.append_to(&mut out, &rt.heap);
         }
         let v = rt.ta_get(g, k);
         if !v.is_undefined() {
-            out.extend_from_slice(rt.to_string(&v)?.units(&rt.heap));
+            rt.to_string(&v)?.append_to(&mut out, &rt.heap);
         }
     }
     Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))

@@ -31,7 +31,7 @@
 //!    cell's death.
 //! 2. A cell boundary of a committed region below its bump offset holds an initialized
 //!    [`Header`]; its kind says whether an initialized payload of that type follows
-//!    ([`KIND_OBJECT`], [`KIND_ENV`], [`KIND_STR16`], [`KIND_ROPE`], [`KIND_BIGINT`]) or the
+//!    ([`KIND_OBJECT`], [`KIND_ENV`], [`KIND_STR16`], [`KIND_STR8`], [`KIND_ROPE`], [`KIND_BIGINT`]) or the
 //!    cell is free ([`KIND_FREE`]). A region is
 //!    decommitted only when every cell in it is free, and decommitted memory reads zeros (a
 //!    free header) or, under a lazy policy, its old contents (free headers too), so a boundary
@@ -83,6 +83,8 @@ pub const KIND_ROPE: u32 = 4;
 pub const KIND_BIGINT: u32 = 5;
 /// The kind word of a slots cell (an object's shaped property values, see `heap::slots`).
 pub const KIND_SLOTS: u32 = 6;
+/// A flat string whose code units all fit one byte (Latin-1), stored one byte each.
+pub const KIND_STR8: u32 = 7;
 
 /// The head of a flat string cell; the code units follow it.
 #[repr(C)]
@@ -108,10 +110,88 @@ pub struct RopeCell {
     pub flat: Cell<u32>,
 }
 
+/// A flat string's code units in either of its two forms.
+#[derive(Clone, Copy, Debug)]
+pub enum StrUnits<'a> {
+    /// Units below 256, one byte each.
+    Latin1(&'a [u8]),
+    /// UTF-16 code units.
+    Utf16(&'a [u16]),
+}
+
+impl<'a> StrUnits<'a> {
+    /// Length in code units.
+    #[inline]
+    #[must_use]
+    pub const fn len(self) -> usize {
+        match self {
+            Self::Latin1(b) => b.len(),
+            Self::Utf16(u) => u.len(),
+        }
+    }
+
+    /// Whether there are no units.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The unit at `i`.
+    #[inline]
+    #[must_use]
+    pub fn get(self, i: usize) -> Option<u16> {
+        match self {
+            Self::Latin1(b) => b.get(i).map(|&b| u16::from(b)),
+            Self::Utf16(u) => u.get(i).copied(),
+        }
+    }
+
+    /// Units `start..end`.
+    #[must_use]
+    pub fn slice(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Latin1(b) => Self::Latin1(&b[start..end]),
+            Self::Utf16(u) => Self::Utf16(&u[start..end]),
+        }
+    }
+
+    /// Iterates the units.
+    pub fn iter(self) -> impl Iterator<Item = u16> + 'a {
+        let (bytes, units): (&'a [u8], &'a [u16]) = match self {
+            Self::Latin1(b) => (b, &[]),
+            Self::Utf16(u) => (&[], u),
+        };
+        bytes
+            .iter()
+            .map(|&b| u16::from(b))
+            .chain(units.iter().copied())
+    }
+
+    /// Whether both hold the same units (in whichever forms).
+    #[must_use]
+    pub fn same_units(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Latin1(a), Self::Latin1(b)) => a == b,
+            (Self::Utf16(a), Self::Utf16(b)) => a == b,
+            _ => self.len() == other.len() && self.iter().eq(other.iter()),
+        }
+    }
+
+    /// Compares by code units.
+    #[must_use]
+    pub fn cmp_units(self, other: Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Latin1(a), Self::Latin1(b)) => a.cmp(b),
+            (Self::Utf16(a), Self::Utf16(b)) => a.cmp(b),
+            _ => self.iter().cmp(other.iter()),
+        }
+    }
+}
+
 /// A string cell's representation.
 pub enum StrCell<'a> {
     /// Flat code units.
-    Flat(&'a StrHead, &'a [u16]),
+    Flat(&'a StrHead, StrUnits<'a>),
     /// A rope.
     Rope(&'a RopeCell),
 }
@@ -865,16 +945,20 @@ impl Space {
     }
 
     /// Allocates a flat string cell holding the concatenation of `parts` (no intermediate
-    /// buffer: each part is copied into the cell once).
-    pub fn alloc_str16_parts(&self, parts: &[&[u16]]) -> Gc {
+    /// buffer: each part is copied into the cell once). The cell is one-byte when every part
+    /// is.
+    pub fn alloc_str_parts(&self, parts: &[StrUnits<'_>]) -> Gc {
         let total: usize = parts.iter().map(|p| p.len()).sum();
         let len = u32::try_from(total).expect("strings are shorter than 2^32 units");
-        let bytes = HEADER + std::mem::size_of::<StrHead>() + total * 2;
+        let narrow = parts.iter().all(|p| matches!(p, StrUnits::Latin1(_)));
+        let unit = if narrow { 1 } else { 2 };
+        let bytes = HEADER + std::mem::size_of::<StrHead>() + total * unit;
         let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: as in `alloc_str16`: a free cell of at least `bytes` bytes, 8-aligned, holding
-        // the head and then `total` units, written part by part within those bounds. The parts
-        // live in other cells or outside the space, so they cannot overlap the new cell.
+        // the head and then `total` units of `unit` bytes, written part by part within those
+        // bounds. The parts live in other cells or outside the space, so they cannot overlap
+        // the new cell.
         #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned (see above).
         unsafe {
             let head = header.as_ptr().cast::<u8>().add(HEADER);
@@ -882,17 +966,76 @@ impl Space {
                 len,
                 hash: Cell::new(0),
             });
-            let mut data = head.add(std::mem::size_of::<StrHead>()).cast::<u16>();
-            for part in parts {
-                std::ptr::copy_nonoverlapping(part.as_ptr(), data, part.len());
-                data = data.add(part.len());
+            let data = head.add(std::mem::size_of::<StrHead>());
+            if narrow {
+                let mut at = data;
+                for part in parts {
+                    if let StrUnits::Latin1(b) = part {
+                        std::ptr::copy_nonoverlapping(b.as_ptr(), at, b.len());
+                        at = at.add(b.len());
+                    }
+                }
+            } else {
+                let mut at = data.cast::<u16>();
+                for part in parts {
+                    match part {
+                        StrUnits::Utf16(u) => {
+                            std::ptr::copy_nonoverlapping(u.as_ptr(), at, u.len());
+                            at = at.add(u.len());
+                        }
+                        StrUnits::Latin1(b) => {
+                            let wide = std::slice::from_raw_parts_mut(at, b.len());
+                            for (u, &byte) in wide.iter_mut().zip(*b) {
+                                *u = u16::from(byte);
+                            }
+                            at = at.add(b.len());
+                        }
+                    }
+                }
             }
             header.as_ptr().write(Header {
-                kind: KIND_STR16,
+                kind: if narrow { KIND_STR8 } else { KIND_STR16 },
                 flags: 0,
             });
         }
         g
+    }
+
+    /// Allocates a one-byte flat string cell holding `units`, which must all be below 256.
+    pub fn alloc_str8_narrowing(&self, units: &[u16]) -> Gc {
+        debug_assert!(units.iter().all(|&u| u < 0x100));
+        let len = u32::try_from(units.len()).expect("strings are shorter than 2^32 units");
+        let bytes = HEADER + std::mem::size_of::<StrHead>() + units.len();
+        let g = self.cell(bytes);
+        let header = self.header(g);
+        // SAFETY: as in `alloc_str16`, with one byte per unit after the head.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned (see above).
+        unsafe {
+            let head = header.as_ptr().cast::<u8>().add(HEADER);
+            head.cast::<StrHead>().write(StrHead {
+                len,
+                hash: Cell::new(0),
+            });
+            let data = std::slice::from_raw_parts_mut(
+                head.add(std::mem::size_of::<StrHead>()),
+                units.len(),
+            );
+            for (b, &u) in data.iter_mut().zip(units) {
+                #[allow(clippy::cast_possible_truncation)] // Every unit is below 256.
+                let narrow = u as u8;
+                *b = narrow;
+            }
+            header.as_ptr().write(Header {
+                kind: KIND_STR8,
+                flags: 0,
+            });
+        }
+        g
+    }
+
+    /// Allocates a one-byte flat string cell holding `bytes` (Latin-1 code units).
+    pub fn alloc_str8(&self, bytes: &[u8]) -> Gc {
+        self.alloc_str_parts(&[StrUnits::Latin1(bytes)])
     }
 
     /// Allocates a flat string cell holding `units`.
@@ -1004,17 +1147,25 @@ impl Space {
     #[inline]
     pub fn string(&self, g: Gc) -> Option<StrCell<'_>> {
         match self.kind(g) {
-            KIND_STR16 => {
+            kind @ (KIND_STR16 | KIND_STR8) => {
                 // SAFETY: a flat string cell: an initialized head, then `len` initialized code
-                // units, borrowed for as long as `self` (invariant 4; the units never change).
+                // units (two bytes each, or one in a one-byte cell), borrowed for as long as
+                // `self` (invariant 4; the units never change).
                 unsafe {
                     let head = self.header(g).cast::<u8>().add(HEADER).cast::<StrHead>();
                     let head = head.as_ref();
                     let data = NonNull::from(head)
                         .cast::<u8>()
-                        .add(std::mem::size_of::<StrHead>())
-                        .cast::<u16>();
-                    let units = std::slice::from_raw_parts(data.as_ptr(), head.len as usize);
+                        .add(std::mem::size_of::<StrHead>());
+                    let len = head.len as usize;
+                    let units = if kind == KIND_STR8 {
+                        StrUnits::Latin1(std::slice::from_raw_parts(data.as_ptr(), len))
+                    } else {
+                        StrUnits::Utf16(std::slice::from_raw_parts(
+                            data.cast::<u16>().as_ptr(),
+                            len,
+                        ))
+                    };
                     Some(StrCell::Flat(head, units))
                 }
             }
@@ -1333,24 +1484,46 @@ mod tests {
     fn strings_and_ropes() {
         let space = space();
         let units: Vec<u16> = "hello".encode_utf16().collect();
-        let a = space.alloc_str16(&units);
-        let b = space.alloc_str16(&[]);
-        let r = space.alloc_rope(5, a, b);
-        match space.string(a) {
+        let flat = space.alloc_str16(&units);
+        let empty = space.alloc_str16(&[]);
+        let rope_cell = space.alloc_rope(5, flat, empty);
+        match space.string(flat) {
             Some(super::StrCell::Flat(head, u)) => {
                 assert_eq!(head.len, 5);
-                assert_eq!(u, &units[..]);
+                assert!(matches!(u, super::StrUnits::Utf16(x) if x == &units[..]));
             }
             _ => panic!("flat string"),
         }
-        match space.string(r) {
+        let narrow = space.alloc_str8(b"hello");
+        let wide = space.alloc_str_parts(&[
+            super::StrUnits::Latin1(b"he"),
+            super::StrUnits::Utf16(&units[2..]),
+        ]);
+        let mixed = space.alloc_str_parts(&[
+            super::StrUnits::Latin1(b"he"),
+            super::StrUnits::Latin1(b"llo"),
+        ]);
+        assert_eq!(space.kind(narrow), super::KIND_STR8);
+        assert_eq!(space.kind(mixed), super::KIND_STR8);
+        assert_eq!(space.kind(wide), super::KIND_STR16);
+        for g in [narrow, wide, mixed] {
+            let Some(super::StrCell::Flat(_, u)) = space.string(g) else {
+                panic!("flat string");
+            };
+            assert!(u.same_units(super::StrUnits::Utf16(&units)));
+            assert_eq!(
+                u.cmp_units(super::StrUnits::Latin1(b"hello")),
+                std::cmp::Ordering::Equal
+            );
+        }
+        match space.string(rope_cell) {
             Some(super::StrCell::Rope(rope)) => {
-                assert_eq!(rope.left.get(), a.raw());
-                rope.flat.set(a.raw());
+                assert_eq!(rope.left.get(), flat.raw());
+                rope.flat.set(flat.raw());
             }
             _ => panic!("rope"),
         }
-        assert!(space.object(a).is_none());
+        assert!(space.object(flat).is_none());
         let big = space.alloc_bigint(crate::bigint::BigInt::from_i64(-42));
         assert_eq!(
             space.bigint(big).map(crate::bigint::BigInt::to_f64),

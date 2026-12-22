@@ -645,7 +645,7 @@ pub fn to_string(
             let tag = rt.get(o, symbols::TO_STRING_TAG.into())?;
             if let Value::String(s) = tag {
                 let mut units: Vec<u16> = "[object ".encode_utf16().collect();
-                units.extend_from_slice(s.units(&rt.heap));
+                s.append_to(&mut units, &rt.heap);
                 units.push(u16::from(b']'));
                 return Ok(Value::String(JsStr::from_units(units, &mut rt.heap)));
             }

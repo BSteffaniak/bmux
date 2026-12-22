@@ -272,7 +272,7 @@ impl MapKey {
                     n.to_bits()
                 })
             }
-            Value::String(s) => Self::String(s.units(heap).to_vec()),
+            Value::String(s) => Self::String(heap.str_units(*s).iter().collect()),
             Value::Symbol(s) => Self::Symbol(s.0),
             Value::BigInt(b) => Self::BigInt(b.get(heap).to_string_radix(16)),
             Value::Object(g) => Self::Object(g.index()),

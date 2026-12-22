@@ -547,7 +547,7 @@ struct Stringifier {
 
 /// `QuoteJSONString`.
 pub fn quote(s: JsStr, out: &mut Vec<u16>, heap: &crate::heap::Heap) {
-    quote_units(s.units(heap), out);
+    heap.with_units(s, |u| quote_units(u, out));
 }
 
 /// `QuoteJSONString` of UTF-16 text: runs that need no escape are copied whole.

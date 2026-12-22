@@ -17,7 +17,7 @@ pub use slots::{CellBox, EnvSlots, PackedSlot, SlotVec};
 use std::rc::Rc;
 
 use space::Space;
-pub use space::SpaceOptions;
+pub use space::{SpaceOptions, StrUnits};
 
 use crate::object::{
     Elements, GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
@@ -79,6 +79,11 @@ pub struct Heap {
     marked: usize,
     /// Cells the last finished lazy sweep freed.
     freed_before: usize,
+    /// UTF-16 copies of one-byte strings read through `Heap::units`, by raw handle (dropped at
+    /// the next collection).
+    widened: std::cell::RefCell<std::collections::BTreeMap<u32, Box<[u16]>>>,
+    /// Bytes of `widened` copies made since the last collection (pacing).
+    widened_bytes: std::cell::Cell<usize>,
     /// The weak containers marked in this collection (processed after marking).
     weak_seen: Vec<Gc>,
     /// Whether new objects and environments are pinned too (not while native code runs, which
@@ -192,6 +197,8 @@ impl Heap {
             marked: 0,
             freed_before: 0,
             weak_seen: Vec::new(),
+            widened: std::cell::RefCell::default(),
+            widened_bytes: std::cell::Cell::new(0),
             pin_objects: false,
             worklist: Vec::new(),
             finalized: Vec::new(),
@@ -221,7 +228,7 @@ impl Heap {
     #[inline]
     #[must_use]
     pub const fn allocated_since_gc(&self) -> usize {
-        self.allocated_since_gc + self.space.allocated()
+        self.allocated_since_gc + self.space.allocated() + self.widened_bytes.get()
     }
 
     /// Allocates an object with `slots` inline property slots (0: the default for its kind).
@@ -503,7 +510,7 @@ impl Heap {
         if self.space.mark(g) {
             match self.space.kind(g) {
                 // Leaves: account for them now instead of a trip through the worklist.
-                space::KIND_STR16 | space::KIND_BIGINT | space::KIND_SLOTS => {
+                space::KIND_STR16 | space::KIND_STR8 | space::KIND_BIGINT | space::KIND_SLOTS => {
                     self.live_bytes += self.space.cell_bytes(g);
                     self.marked += 1;
                 }
@@ -845,6 +852,8 @@ impl Heap {
     /// every mark bit is clear and every dead cell free) and returns empty regions beyond the
     /// retention budget to the system.
     pub fn prepare_collection(&mut self) {
+        self.widened.get_mut().clear();
+        self.widened_bytes.set(0);
         self.freed_before = self.space.finish_sweep();
         // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
         // reuse; return the rest. Stress runs return everything, so a stale handle into a freed

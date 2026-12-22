@@ -1786,7 +1786,7 @@ impl Runtime {
             Value::Undefined | Value::Empty => f64::NAN,
             Value::Null => 0.0,
             Value::Bool(b) => f64::from(u8::from(*b)),
-            Value::String(s) => crate::number::string_to_number(s.units(&self.heap)),
+            Value::String(s) => self.heap.with_units(*s, crate::number::string_to_number),
             Value::Symbol(_) => {
                 return self.type_error("cannot convert a Symbol value to a number");
             }

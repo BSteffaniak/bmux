@@ -802,12 +802,12 @@ fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
         let mut out: Vec<u16> = Vec::new();
         for k in 0..len {
             if k > 0 {
-                out.extend_from_slice(sep.units(&rt.heap));
+                sep.append_to(&mut out, &rt.heap);
             }
             let v = get_i(rt, o, k)?;
             if !v.is_nullish() {
                 let s = rt.to_string(&v)?;
-                out.extend_from_slice(s.units(&rt.heap));
+                s.append_to(&mut out, &rt.heap);
             }
             if out.len() > (1 << 30) {
                 return rt.range_error("Invalid string length");
@@ -1137,7 +1137,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
         }
         let sa = rt.to_string(a)?;
         let sb = rt.to_string(b)?;
-        Ok(sa.units(&rt.heap).cmp(sb.units(&rt.heap)))
+        Ok(rt.heap.str_cmp(sa, sb))
     }
     // Bottom-up merge sort: comparisons may call user code and throw.
     let n = items.len();

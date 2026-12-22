@@ -1,6 +1,9 @@
 //! Strings and `BigInt`s as heap cells: creation, ropes, reading and comparison.
 //!
-//! A flat string cell holds its UTF-16 code units inline. Concatenations of at least
+//! A flat string cell holds its code units inline: one byte each when they all fit (a one-byte,
+//! Latin-1 cell), UTF-16 otherwise. Readers take the cell's own form ([`Heap::str_units`]);
+//! [`Heap::units`] gives UTF-16 for any string, widening a one-byte string into a copy the heap
+//! keeps until the next collection. Concatenations of at least
 //! [`ROPE_THRESHOLD`] units build a rope cell instead, which is flattened on its first read: the
 //! flat copy is allocated then (through the space's `&self` allocation, so readers need only
 //! `&Heap`) and the rope keeps a link to it and lets go of its parts.
@@ -8,7 +11,7 @@
 use std::cmp::Ordering;
 
 use super::Heap;
-use super::space::StrCell;
+use super::space::{StrCell, StrUnits};
 use crate::bigint::BigInt;
 use crate::string::{JsBigInt, JsStr};
 use crate::value::{Gc, Val, Value};
@@ -16,20 +19,44 @@ use crate::value::{Gc, Val, Value};
 /// Concatenations shorter than this are copied eagerly instead of building a rope.
 pub const ROPE_THRESHOLD: usize = 256;
 
-/// Estimated bytes of a string cell, for collection pacing.
 impl Heap {
-    /// Allocates a string holding `units`.
+    /// Allocates a string holding `units` (one byte per unit when they all fit).
     pub fn alloc_str(&mut self, units: &[u16]) -> JsStr {
         if units.is_empty() {
             return self.empty;
         }
-        let g = self.space.alloc_str16(units);
+        // One OR over the units (vectorized) decides the form; the narrowing copy goes
+        // straight into the cell.
+        let g = if units.iter().fold(0, |m, &u| m | u) < 0x100 {
+            self.space.alloc_str8_narrowing(units)
+        } else {
+            self.space.alloc_str16(units)
+        };
         self.pin(g);
         JsStr(g)
     }
 
+    /// Allocates a one-byte string holding ASCII `bytes` (pinned like any new string; the
+    /// caller wraps the handle).
+    pub fn alloc_ascii(&mut self, bytes: &[u8]) -> Gc {
+        if bytes.is_empty() {
+            return self.empty.0;
+        }
+        let g = self.space.alloc_str8(bytes);
+        self.pin(g);
+        g
+    }
+
     /// Allocates a string holding Rust text.
     pub fn alloc_str_text(&mut self, text: &str) -> JsStr {
+        if text.is_empty() {
+            return self.empty;
+        }
+        if text.is_ascii() {
+            let g = self.space.alloc_str8(text.as_bytes());
+            self.pin(g);
+            return JsStr(g);
+        }
         let units: Vec<u16> = text.encode_utf16().collect();
         self.alloc_str(&units)
     }
@@ -58,7 +85,7 @@ impl Heap {
             // Both halves copy straight into the new cell.
             let g = self
                 .space
-                .alloc_str16_parts(&[self.units(a), self.units(b)]);
+                .alloc_str_parts(&[self.str_units(a), self.str_units(b)]);
             self.pin(g);
             return JsStr(g);
         }
@@ -82,7 +109,7 @@ impl Heap {
         if raw != 0 {
             return JsStr(Gc::from_raw(raw));
         }
-        let g = self.space.alloc_str16(&[u]);
+        let g = self.space.alloc_str8(&[latin1(u)]);
         self.chars[usize::from(u)] = g.raw();
         JsStr(g)
     }
@@ -100,16 +127,16 @@ impl Heap {
             }
             return acc;
         }
-        // Every part is shorter than the rope threshold, so flat: the slices are stable.
+        // Every part is shorter than the rope threshold, so flat: the views are stable.
         let g = if parts.len() <= 16 {
-            let mut slices: [&[u16]; 16] = [&[]; 16];
-            for (slot, &p) in slices.iter_mut().zip(parts) {
-                *slot = self.units(p);
+            let mut views = [StrUnits::Latin1(&[]); 16];
+            for (slot, &p) in views.iter_mut().zip(parts) {
+                *slot = self.str_units(p);
             }
-            self.space.alloc_str16_parts(&slices[..parts.len()])
+            self.space.alloc_str_parts(&views[..parts.len()])
         } else {
-            let slices: Vec<&[u16]> = parts.iter().map(|&p| self.units(p)).collect();
-            self.space.alloc_str16_parts(&slices)
+            let views: Vec<StrUnits<'_>> = parts.iter().map(|&p| self.str_units(p)).collect();
+            self.space.alloc_str_parts(&views)
         };
         self.pin(g);
         JsStr(g)
@@ -126,13 +153,15 @@ impl Heap {
         if start == end {
             return self.empty;
         }
-        if end - start == 1 {
-            let u = self.units(s)[start];
-            if u < 0x80 {
-                return self.unit_str(u);
-            }
+        if end - start == 1
+            && let Some(u) = self.str_units(s).get(start)
+            && u < 0x80
+        {
+            return self.unit_str(u);
         }
-        let g = self.space.alloc_str16_parts(&[&self.units(s)[start..end]]);
+        let g = self
+            .space
+            .alloc_str_parts(&[self.str_units(s).slice(start, end)]);
         self.pin(g);
         JsStr(g)
     }
@@ -158,6 +187,7 @@ impl Heap {
         v
     }
 
+    #[inline]
     fn str_cell(&self, s: JsStr) -> StrCell<'_> {
         let Some(cell) = self.space.string(s.0) else {
             panic!("handle {} is not a string", s.0.0);
@@ -166,6 +196,7 @@ impl Heap {
     }
 
     /// Length in code units.
+    #[inline]
     #[must_use]
     pub fn str_len(&self, s: JsStr) -> usize {
         match self.str_cell(s) {
@@ -174,22 +205,29 @@ impl Heap {
         }
     }
 
-    /// The code units (a rope is flattened on its first read).
+    /// The code units in the cell's own form (a rope is flattened on its first read). Prefer
+    /// this to [`Heap::units`], which widens one-byte strings.
+    #[inline]
     #[must_use]
-    pub fn units(&self, s: JsStr) -> &[u16] {
-        let rope = match self.str_cell(s) {
-            StrCell::Flat(_, units) => return units,
-            StrCell::Rope(rope) => rope,
-        };
+    pub fn str_units(&self, s: JsStr) -> StrUnits<'_> {
+        match self.str_cell(s) {
+            StrCell::Flat(_, units) => units,
+            StrCell::Rope(rope) => self.rope_units(rope),
+        }
+    }
+
+    /// A rope's units, flattening it on the first read.
+    #[inline(never)]
+    fn rope_units<'a>(&'a self, rope: &'a super::space::RopeCell) -> StrUnits<'a> {
         if rope.flat.get() == 0 {
-            let mut out = Vec::with_capacity(rope.len as usize);
             // Iterative in-order traversal, so deep ropes cannot overflow the stack.
+            let mut leaves: Vec<StrUnits<'_>> = Vec::new();
             let mut stack = vec![rope.right.get(), rope.left.get()];
             while let Some(raw) = stack.pop() {
                 match self.str_cell(JsStr(Gc::from_raw(raw))) {
-                    StrCell::Flat(_, units) => out.extend_from_slice(units),
+                    StrCell::Flat(_, units) => leaves.push(units),
                     StrCell::Rope(part) if part.flat.get() != 0 => {
-                        out.extend_from_slice(self.units(JsStr(Gc::from_raw(part.flat.get()))));
+                        leaves.push(self.str_units(JsStr(Gc::from_raw(part.flat.get()))));
                     }
                     StrCell::Rope(part) => {
                         stack.push(part.right.get());
@@ -197,7 +235,7 @@ impl Heap {
                     }
                 }
             }
-            let flat = self.space.alloc_str16(&out);
+            let flat = self.space.alloc_str_parts(&leaves);
             rope.flat.set(flat.raw());
             rope.left.set(0);
             rope.right.set(0);
@@ -205,6 +243,67 @@ impl Heap {
         match self.str_cell(JsStr(Gc::from_raw(rope.flat.get()))) {
             StrCell::Flat(_, units) => units,
             StrCell::Rope(_) => unreachable!("a rope flattens to a flat string"),
+        }
+    }
+
+    /// The UTF-16 code units (a rope is flattened on its first read; a one-byte string is
+    /// widened into a copy kept until the next collection).
+    #[must_use]
+    pub fn units(&self, s: JsStr) -> &[u16] {
+        let bytes = match self.str_units(s) {
+            StrUnits::Utf16(units) => return units,
+            StrUnits::Latin1(bytes) => bytes,
+        };
+        let key = match self.str_cell(s) {
+            StrCell::Rope(rope) => rope.flat.get(),
+            StrCell::Flat(..) => s.0.raw(),
+        };
+        let mut widened = self.widened.borrow_mut();
+        let copy = widened.entry(key).or_insert_with(|| {
+            self.widened_bytes
+                .set(self.widened_bytes.get() + bytes.len() * 2);
+            bytes.iter().map(|&b| u16::from(b)).collect()
+        });
+        let units: *const [u16] = &raw const **copy;
+        // SAFETY: the boxed copy stays in the map, unmoved and unchanged, until the map is
+        // cleared, which needs `&mut Heap` (`prepare_collection`): no borrow of `self` (and so
+        // none of the returned slice) can be alive then.
+        unsafe { &*units }
+    }
+
+    /// Runs `f` on the string's UTF-16 code units; a one-byte string is widened into a
+    /// temporary (on the stack when short), not into the heap's cache.
+    pub fn with_units<R>(&self, s: JsStr, f: impl FnOnce(&[u16]) -> R) -> R {
+        match self.str_units(s) {
+            StrUnits::Utf16(units) => f(units),
+            StrUnits::Latin1(bytes) if bytes.len() <= 128 => {
+                let mut buf = [0_u16; 128];
+                for (u, &b) in buf.iter_mut().zip(bytes) {
+                    *u = u16::from(b);
+                }
+                f(&buf[..bytes.len()])
+            }
+            StrUnits::Latin1(bytes) => {
+                let wide: Vec<u16> = bytes.iter().map(|&b| u16::from(b)).collect();
+                f(&wide)
+            }
+        }
+    }
+
+    /// Appends the string's code units `start..end` (clamped) to `out`.
+    pub fn extend_units(&self, s: JsStr, start: usize, end: usize, out: &mut Vec<u16>) {
+        let units = self.str_units(s);
+        let end = end.min(units.len());
+        let start = start.min(end);
+        match units.slice(start, end) {
+            StrUnits::Utf16(u) => out.extend_from_slice(u),
+            StrUnits::Latin1(b) => {
+                let at = out.len();
+                out.resize(at + b.len(), 0);
+                for (u, &byte) in out[at..].iter_mut().zip(b) {
+                    *u = u16::from(byte);
+                }
+            }
         }
     }
 
@@ -222,7 +321,9 @@ impl Heap {
     /// Whether two strings have the same code units.
     #[must_use]
     pub fn str_eq(&self, a: JsStr, b: JsStr) -> bool {
-        a.0 == b.0 || (self.str_len(a) == self.str_len(b) && self.units(a) == self.units(b))
+        a.0 == b.0
+            || (self.str_len(a) == self.str_len(b)
+                && self.str_units(a).same_units(self.str_units(b)))
     }
 
     /// Compares two strings by code units.
@@ -231,50 +332,80 @@ impl Heap {
         if a.0 == b.0 {
             return Ordering::Equal;
         }
-        self.units(a).cmp(self.units(b))
+        self.str_units(a).cmp_units(self.str_units(b))
     }
 
     /// Whether a string equals Rust text.
     #[must_use]
     pub fn str_eq_text(&self, s: JsStr, text: &str) -> bool {
-        let mut it = text.encode_utf16();
-        for &u in self.units(s) {
-            if it.next() != Some(u) {
-                return false;
-            }
+        match self.str_units(s) {
+            StrUnits::Latin1(bytes) if text.is_ascii() => bytes == text.as_bytes(),
+            units => units.iter().eq(text.encode_utf16()),
         }
-        it.next().is_none()
     }
 
     /// Lossy conversion to Rust text (lone surrogates become U+FFFD).
     #[must_use]
     pub fn to_rust_string(&self, s: JsStr) -> String {
-        String::from_utf16_lossy(self.units(s))
+        match self.str_units(s) {
+            StrUnits::Latin1(bytes) => bytes.iter().map(|&b| char::from(b)).collect(),
+            StrUnits::Utf16(units) => String::from_utf16_lossy(units),
+        }
     }
 
     /// The code unit at `i`.
     #[must_use]
     pub fn str_at(&self, s: JsStr, i: usize) -> Option<u16> {
-        self.units(s).get(i).copied()
+        self.str_units(s).get(i)
     }
 
     /// The code point at code unit `i` and its length in units.
     #[must_use]
     pub fn str_code_point_at(&self, s: JsStr, i: usize) -> Option<(u32, usize)> {
-        crate::string::code_point_at(self.units(s), i)
+        match self.str_units(s) {
+            StrUnits::Latin1(bytes) => bytes.get(i).map(|&b| (u32::from(b), 1)),
+            StrUnits::Utf16(units) => crate::string::code_point_at(units, i),
+        }
+    }
+
+    /// Finds string `needle` in `s` at or after `from` (without widening either when both are
+    /// one-byte).
+    #[must_use]
+    pub fn str_find_str(&self, s: JsStr, needle: JsStr, from: usize) -> Option<usize> {
+        if let (StrUnits::Latin1(hay), StrUnits::Latin1(n)) =
+            (self.str_units(s), self.str_units(needle))
+        {
+            if n.is_empty() {
+                return (from <= hay.len()).then_some(from);
+            }
+            if n.len() > hay.len() || from > hay.len() - n.len() {
+                return None;
+            }
+            return find_units(hay, n, from);
+        }
+        self.with_units(needle, |n| self.str_find(s, n, from))
     }
 
     /// Finds `needle` at or after `from`.
     #[must_use]
     pub fn str_find(&self, s: JsStr, needle: &[u16], from: usize) -> Option<usize> {
-        let hay = self.units(s);
+        let hay = self.str_units(s);
         if needle.is_empty() {
             return (from <= hay.len()).then_some(from);
         }
         if needle.len() > hay.len() || from > hay.len() - needle.len() {
             return None;
         }
-        find_units(hay, needle, from)
+        match hay {
+            StrUnits::Utf16(hay) => find_units(hay, needle, from),
+            StrUnits::Latin1(hay) => {
+                if needle.iter().any(|&u| u >= 0x100) {
+                    return None;
+                }
+                let narrow: Vec<u8> = needle.iter().map(|&u| latin1(u)).collect();
+                find_units(hay, &narrow, from)
+            }
+        }
     }
 
     /// `ToBoolean`.
@@ -376,7 +507,19 @@ impl JsStr {
         heap.str_len(self) == 0
     }
 
-    /// The code units.
+    /// Finds string `needle` at or after `from` (see [`Heap::str_find_str`]).
+    #[must_use]
+    pub fn find_str(self, needle: Self, from: usize, heap: &Heap) -> Option<usize> {
+        heap.str_find_str(self, needle, from)
+    }
+
+    /// Appends the code units to `out` (see [`Heap::extend_units`]).
+    pub fn append_to(self, out: &mut Vec<u16>, heap: &Heap) {
+        heap.extend_units(self, 0, usize::MAX, out);
+    }
+
+    /// The code units (see [`Heap::units`]: prefer [`JsStr::append_to`] and the `Heap`
+    /// readers, which do not widen one-byte strings).
     #[must_use]
     pub fn units(self, heap: &Heap) -> &[u16] {
         heap.units(self)
@@ -499,14 +642,20 @@ impl Val {
 /// The first `i >= from` where `needle` (non-empty, no longer than `hay`) occurs in `hay`:
 /// candidates are found by scanning for the needle's first unit eight units at a time (a
 /// comparison the compiler vectorizes), and only those are compared whole.
-fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+/// A code unit below 256 as its Latin-1 byte.
+#[allow(clippy::cast_possible_truncation)] // Callers check `u < 0x100`.
+const fn latin1(u: u16) -> u8 {
+    u as u8
+}
+
+fn find_units<T: Copy + PartialEq>(hay: &[T], needle: &[T], from: usize) -> Option<usize> {
     let first = needle[0];
     let last = hay.len() - needle.len();
     let mut i = from;
     while i <= last {
         // Skip blocks of eight with no candidate.
         while i + 8 <= last + 1 {
-            let block: &[u16; 8] = hay[i..i + 8].try_into().ok()?;
+            let block: &[T; 8] = hay[i..i + 8].try_into().ok()?;
             if block.contains(&first) {
                 break;
             }

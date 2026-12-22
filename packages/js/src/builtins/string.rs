@@ -148,12 +148,12 @@ fn raw(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
     for i in 0..len {
         let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
         let seg = rt.get(literals, k)?;
-        out.extend_from_slice(rt.to_string(&seg)?.units(&rt.heap));
+        rt.to_string(&seg)?.append_to(&mut out, &rt.heap);
         if i + 1 == len {
             break;
         }
         if let Some(sub) = args.get(usize::try_from(i + 1).unwrap_or(usize::MAX)) {
-            out.extend_from_slice(rt.to_string(sub)?.units(&rt.heap));
+            rt.to_string(sub)?.append_to(&mut out, &rt.heap);
         }
     }
     Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
@@ -217,11 +217,11 @@ fn char_code_at(
 ) -> JsResult<Value> {
     // A string receiver and an in-range number: the common scanning loop.
     if let (Value::String(s), Some(Value::Number(n))) = (this, args.first()) {
-        let u = s.units(&rt.heap);
+        let u = rt.heap.str_units(*s);
         #[allow(clippy::cast_precision_loss)]
         if *n >= 0.0 && *n < u.len() as f64 {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            return Ok(Value::from(u32::from(u[*n as usize])));
+            return Ok(Value::from(u32::from(u.get(*n as usize).unwrap_or(0))));
         }
     }
     let s = this_str(rt, this, "charCodeAt")?;
@@ -231,7 +231,9 @@ fn char_code_at(
         return Ok(Value::Number(f64::NAN));
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(Value::from(u32::from(s.units(&rt.heap)[n as usize])))
+    Ok(Value::from(u32::from(
+        rt.heap.str_at(s, n as usize).unwrap_or(0),
+    )))
 }
 
 fn code_point_at(
@@ -319,9 +321,7 @@ fn includes(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let s = this_str(rt, this, "includes")?;
     let search = search_arg(rt, &arg(args, 0), "includes")?;
     let start = clamp_pos(rt, &arg(args, 1), s.len(&rt.heap))?;
-    Ok(Value::Bool(
-        s.find(search.units(&rt.heap), start, &rt.heap).is_some(),
-    ))
+    Ok(Value::Bool(s.find_str(search, start, &rt.heap).is_some()))
 }
 
 fn index_of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -330,7 +330,7 @@ fn index_of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let start = clamp_pos(rt, &arg(args, 1), s.len(&rt.heap))?;
     #[allow(clippy::cast_precision_loss)]
     Ok(Value::Number(
-        s.find(search.units(&rt.heap), start, &rt.heap)
+        s.find_str(search, start, &rt.heap)
             .map_or(-1.0, |i| i as f64),
     ))
 }
@@ -548,17 +548,17 @@ fn pad(rt: &mut Runtime, this: &Value, args: &[Value], at_start: bool) -> JsResu
     let fill_len = usize::try_from(max - len).unwrap_or(0);
     let mut out = Vec::with_capacity(fill_len + s.len(&rt.heap));
     if !at_start {
-        out.extend_from_slice(s.units(&rt.heap));
+        s.append_to(&mut out, &rt.heap);
     }
-    let filler = filler.units(&rt.heap);
+    let filler_len = filler.len(&rt.heap);
     let mut written = 0;
     while written < fill_len {
-        let take = (fill_len - written).min(filler.len());
-        out.extend_from_slice(&filler[..take]);
+        let take = (fill_len - written).min(filler_len);
+        rt.heap.extend_units(filler, 0, take, &mut out);
         written += take;
     }
     if at_start {
-        out.extend_from_slice(s.units(&rt.heap));
+        s.append_to(&mut out, &rt.heap);
     }
     Ok(Value::String(rt.heap.alloc_str(&out)))
 }
@@ -600,7 +600,7 @@ pub fn get_substitution(
     groups: &Value,
     replacement: JsStr,
 ) -> JsResult<JsStr> {
-    let r = replacement.units(&rt.heap).to_vec();
+    let r: Vec<u16> = rt.heap.str_units(replacement).iter().collect();
     let mut out: Vec<u16> = Vec::new();
     let m = captures.len();
     let tail = (position + matched.len(&rt.heap)).min(s.len(&rt.heap));
@@ -619,15 +619,16 @@ pub fn get_substitution(
                 i += 2;
             }
             b'&' => {
-                out.extend_from_slice(matched.units(&rt.heap));
+                matched.append_to(&mut out, &rt.heap);
                 i += 2;
             }
             b'`' => {
-                out.extend_from_slice(&s.units(&rt.heap)[..position.min(s.len(&rt.heap))]);
+                rt.heap
+                    .extend_units(s, 0, position.min(s.len(&rt.heap)), &mut out);
                 i += 2;
             }
             b'\'' => {
-                out.extend_from_slice(&s.units(&rt.heap)[tail..]);
+                rt.heap.extend_units(s, tail, usize::MAX, &mut out);
                 i += 2;
             }
             d @ b'0'..=b'9' => {
@@ -649,7 +650,7 @@ pub fn get_substitution(
                     let cap = &captures[idx - 1];
                     if !cap.is_undefined() {
                         let cs = rt.to_string(cap)?;
-                        out.extend_from_slice(cs.units(&rt.heap));
+                        cs.append_to(&mut out, &rt.heap);
                     }
                     i += consumed;
                 } else {
@@ -676,7 +677,7 @@ pub fn get_substitution(
                         let v = rt.get(g, key)?;
                         if !v.is_undefined() {
                             let vs = rt.to_string(&v)?;
-                            out.extend_from_slice(vs.units(&rt.heap));
+                            vs.append_to(&mut out, &rt.heap);
                         }
                         i += end + 3;
                     }
@@ -725,18 +726,18 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
     };
     let mut positions = Vec::new();
     let adv = search.len(&rt.heap).max(1);
-    let mut p = s.find(search.units(&rt.heap), 0, &rt.heap);
+    let mut p = s.find_str(search, 0, &rt.heap);
     while let Some(pos) = p {
         positions.push(pos);
         if !all {
             break;
         }
-        p = s.find(search.units(&rt.heap), pos + adv, &rt.heap);
+        p = s.find_str(search, pos + adv, &rt.heap);
     }
     let mut out: Vec<u16> = Vec::new();
     let mut end = 0;
     for pos in positions {
-        out.extend_from_slice(&s.units(&rt.heap)[end..pos]);
+        rt.heap.extend_units(s, end, pos, &mut out);
         let rep = if functional {
             #[allow(clippy::cast_precision_loss)]
             let r = rt.call(
@@ -752,7 +753,7 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
         } else {
             get_substitution(rt, search, s, pos, &[], &Value::Undefined, replace_str)?
         };
-        out.extend_from_slice(rep.units(&rt.heap));
+        rep.append_to(&mut out, &rt.heap);
         end = pos + search.len(&rt.heap);
     }
     out.extend_from_slice(&s.units(&rt.heap)[end.min(s.len(&rt.heap))..]);
@@ -835,7 +836,7 @@ fn split(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
         return Ok(Value::Object(rt.new_array(vec![Value::String(s)])));
     }
     let mut p = 0;
-    while let Some(q) = s.find(r.units(&rt.heap), p, &rt.heap) {
+    while let Some(q) = s.find_str(r, p, &rt.heap) {
         out.push(Value::String(s.slice(p, q, &mut rt.heap)));
         if out.len() >= lim as usize {
             return Ok(Value::Object(rt.new_array(out)));
@@ -887,7 +888,17 @@ fn substr(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
 }
 
 pub fn case_map(s: JsStr, upper: bool, heap: &mut crate::heap::Heap) -> JsStr {
-    let out = case_map_units(s.units(heap), upper);
+    if let crate::heap::StrUnits::Latin1(b) = heap.str_units(s)
+        && b.is_ascii()
+    {
+        let out: Vec<u8> = if upper {
+            b.to_ascii_uppercase()
+        } else {
+            b.to_ascii_lowercase()
+        };
+        return JsStr(heap.alloc_ascii(&out));
+    }
+    let out = heap.with_units(s, |u| case_map_units(u, upper));
     JsStr::from_units(out, heap)
 }
 
