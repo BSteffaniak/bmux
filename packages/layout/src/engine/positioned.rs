@@ -17,8 +17,8 @@ pub fn is_containing_block_for(e: &Engine<'_>, cb: BoxId, abs: BoxId) -> bool {
     let cb_style = &tree.get(cb).style;
     let abs_style = &tree.get(abs).style;
     let reset = &cb_style.reset;
-    let transforms =
-        !reset.transform.is_empty() || reset.contain.0 & (Contain::LAYOUT | Contain::PAINT) != 0;
+    let transforms = !reset.transform.is_empty()
+        || cb_style.containment() & (Contain::LAYOUT | Contain::PAINT) != 0;
     if abs_style.reset.position == Position::Fixed {
         transforms
     } else {

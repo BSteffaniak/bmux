@@ -13,6 +13,7 @@
 //! Script geometry (`getBoundingClientRect` and friends) reads the unsnapped fragment tree,
 //! so scripts see real pixel geometry.
 
+mod counters;
 mod dom;
 mod fonts;
 mod images;
@@ -3164,7 +3165,8 @@ mod tests {
             }
             body
         };
-        let plain = page(&sections(""))
+        // Shown `auto` contents are contained (layout, style, paint): as `contain: content`.
+        let plain = page(&sections("contain: content"))
             .relayout(Viewport::new(60, 20))
             .expect("layout");
         let auto = sections("content-visibility: auto; contain-intrinsic-size: auto 2em");
@@ -3322,6 +3324,62 @@ mod tests {
             .expect("style");
         let forgot = settle(&mut windowed, viewport);
         assert_eq!(forgot.rows, plain.rows - 3 + 7);
+    }
+
+    #[test]
+    fn counters_and_quotes_number_in_order_and_containment_scopes_them() {
+        let source = "<!DOCTYPE html><style>body { counter-reset: h; margin: 0 } \
+            h2 { counter-increment: h; margin: 0 } h2::before { content: counter(h) '. ' } \
+            section { counter-reset: s } h3 { counter-increment: s; margin: 0 } \
+            h3::before { content: counters(s, '.') ' ' } q::before { content: open-quote } \
+            q::after { content: close-quote } .contained { contain: style } \
+            .cv { content-visibility: auto }</style>\
+            <h2>One</h2><section><h3>A</h3><h3>B</h3></section><h2>Two</h2>\
+            <div class=contained><h2>Inside</h2><p><q>a <q>b</q> c</q></p></div>\
+            <h2>Three</h2><div class=cv><h2>Auto</h2></div><h2>Four</h2>";
+        let mut page = page(source);
+        let snapshot = page.relayout(Viewport::new(60, 20)).expect("layout");
+        let text: String = snapshot
+            .runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        for expected in [
+            "1. ", "One", "1 ", "A", "2 ", "B", "2. ", "Two", "3. ", "Inside", "\u{201c}",
+            "\u{2018}", "\u{2019}", "\u{201d}",
+        ] {
+            assert!(text.contains(expected), "{expected:?} in {text}");
+        }
+        // The contained increments stay inside: the next heading is 3, not 4, and so for
+        // `content-visibility` (style containment) too.
+        assert!(
+            text.contains("3. |Three") || text.contains("3. Three"),
+            "{text}"
+        );
+        assert!(
+            text.contains("4. |Four") || text.contains("4. Four"),
+            "{text}"
+        );
+        // A heading inserted before the others renumbers them.
+        let first = page.query_selector_all("h2").expect("query")[0];
+        let heading = page.create_element("h2");
+        let label = page.create_text("Zero");
+        page.insert_before(heading, label, None).expect("text");
+        let body = page.parent(first).expect("body");
+        page.insert_before(body, heading, Some(first))
+            .expect("insert");
+        let snapshot = page.relayout(Viewport::new(60, 20)).expect("layout");
+        let text: String = snapshot
+            .runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            text.contains("5. |Four") || text.contains("5. Four"),
+            "{text}"
+        );
     }
 
     #[test]

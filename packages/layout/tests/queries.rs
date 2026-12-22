@@ -326,3 +326,36 @@ fn indexed_hit_tests_match_a_full_scan_at_any_scroll() {
         }
     }
 }
+
+#[test]
+fn content_visibility_contains_paint_stacking_and_positioned_boxes() {
+    // `content-visibility: auto` (its contents laid out) and `contain: paint` clip their
+    // contents to the padding box, start a stacking context and hold absolutely
+    // positioned descendants (CSS Contain 2 §3.2, §3.4, §4).
+    for style in ["content-visibility:auto", "contain:paint"] {
+        let doc = layout(
+            &format!(
+                r#"<div><div style="height:30px"></div><div style="{style};width:50px;height:20px;padding:5px"><div style="width:200px;height:200px"></div><div style="position:absolute;top:0;left:0;width:10px;height:10px"></div></div></div>"#
+            ),
+            300.0,
+        );
+        let inner = doc.tree.fragments_of(doc.nodes[3])[0];
+        assert_eq!(
+            doc.tree.clip_rect(inner),
+            Some(bmux_layout::geom::Rect::new(0.0, 30.0, 60.0, 30.0)),
+            "{style}"
+        );
+        let abs = doc.rect(4);
+        assert!((abs.y - 30.0).abs() < 0.01, "{style}: {abs:?}");
+    }
+    let plain = layout(
+        r#"<div><div style="height:30px"></div><div style="width:50px;height:20px"><div style="width:200px;height:200px"></div></div></div>"#,
+        300.0,
+    );
+    assert_eq!(
+        plain
+            .tree
+            .clip_rect(plain.tree.fragments_of(plain.nodes[3])[0]),
+        None
+    );
+}

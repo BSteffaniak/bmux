@@ -187,6 +187,8 @@ pub struct Styles {
     scoped_parsed: BTreeMap<u64, Arc<Stylesheet>>,
     /// The DOM version styles were last prepared at.
     prepared: Option<u64>,
+    /// Elements (id bits) with pseudo-elements whose text reads counters or quotes.
+    counter_readers: std::collections::BTreeSet<u64>,
     /// Whether any author sheet may depend on the viewport size (media or container
     /// queries, viewport units, imports).
     viewport_dependent: bool,
@@ -370,6 +372,7 @@ impl Styles {
             scoped_parsed: BTreeMap::new(),
             viewport_dependent: false,
             prepared: None,
+            counter_readers: std::collections::BTreeSet::new(),
             nodes: BTreeMap::new(),
             generated: BTreeMap::new(),
             generation: 0,
@@ -502,10 +505,65 @@ impl Styles {
             return false;
         }
         self.prepared = Some(dom.version());
-        match removed {
+        let changed = match removed {
             Some(removed) if !full => self.prepare_changed(dom, &restyled, &removed),
             _ => self.prepare(dom, root),
+        };
+        self.resolve_counters(dom, root) || changed
+    }
+
+    /// Generated text reading counters or quotes depends on everything before it in the
+    /// document: give it again from a pass over the document whenever anything was
+    /// prepared. Returns whether any changed.
+    fn resolve_counters(&mut self, dom: &Arena, root: Id) -> bool {
+        self.counter_readers
+            .retain(|bits| self.nodes.contains_key(bits));
+        if self.counter_readers.is_empty() {
+            return false;
         }
+        let texts = super::counters::resolve(dom, &self.nodes, root, |element, item, out| {
+            content_item(dom, element, item, out);
+        });
+        let mut changed = false;
+        let mut given = std::collections::BTreeSet::new();
+        for (element, kind, text) in texts {
+            given.insert(generated_key(element, kind));
+            changed |= self.set_generated(element, kind, Some(text));
+        }
+        // Readers the pass did not reach (no box) generate nothing.
+        let readers: Vec<u64> = self.counter_readers.iter().copied().collect();
+        for bits in readers {
+            let Some(element) = Id::from_bits(bits) else {
+                continue;
+            };
+            for kind in [
+                Generated::BeforeText,
+                Generated::AfterText,
+                Generated::MarkerText,
+            ] {
+                let key = generated_key(element, kind);
+                if !given.contains(&key) && self.reads_counters(element, kind) {
+                    changed |= self.set_generated(element, kind, None);
+                }
+            }
+        }
+        if changed {
+            self.generation += 1;
+        }
+        changed
+    }
+
+    /// Whether a pseudo-element's text comes from [`Self::resolve_counters`].
+    fn reads_counters(&self, element: Id, kind: Generated) -> bool {
+        self.nodes.get(&element.to_bits()).is_some_and(|entry| {
+            let style = match kind {
+                Generated::BeforeText => entry.before.as_ref(),
+                Generated::AfterText => entry.after.as_ref(),
+                Generated::MarkerText => entry.marker.as_ref(),
+                _ => None,
+            };
+            style.is_some_and(|style| super::counters::reads_state(&style.reset.content))
+        })
     }
 
     /// Whether invalidations are waiting for the next restyle.
@@ -786,6 +844,15 @@ impl Styles {
                 },
             );
             *changed = true;
+            if self
+                .nodes
+                .get(&bits)
+                .is_some_and(super::counters::needs_resolve)
+            {
+                self.counter_readers.insert(bits);
+            } else {
+                self.counter_readers.remove(&bits);
+            }
         }
         // Generated content can depend on attributes and siblings: recompute it.
         *changed |= self.generate(dom, element);
@@ -942,60 +1009,77 @@ impl Styles {
         had
     }
 
-    /// Generated content text for an element's pseudo-elements. Returns whether it changed.
+    /// Generated content text for an element's pseudo-elements (but those reading counters
+    /// or quotes: [`Self::resolve_counters`]). Returns whether it changed.
     fn generate(&mut self, dom: &Arena, element: Id) -> bool {
         let Some(entry) = self.nodes.get(&element.to_bits()) else {
             return false;
         };
+        let reads = |style: &ComputedValues| super::counters::reads_state(&style.reset.content);
         let mut texts: Vec<(Generated, Option<String>)> = Vec::new();
         for (kind, style) in [
             (Generated::BeforeText, entry.before.as_ref()),
             (Generated::AfterText, entry.after.as_ref()),
         ] {
+            if style.is_some_and(reads) {
+                continue;
+            }
             texts.push((
                 kind,
                 style.and_then(|style| content_string(dom, element, &style.reset.content)),
             ));
         }
-        let marker = entry
-            .marker
-            .as_ref()
-            .and_then(|style| match &style.reset.content {
-                Content::Items(..) => content_string(dom, element, &style.reset.content),
-                Content::None => None,
-                Content::Normal => marker_text(dom, element, &entry.layout),
-            });
-        texts.push((Generated::MarkerText, marker));
+        if !entry.marker.as_ref().is_some_and(reads) {
+            let marker = entry
+                .marker
+                .as_ref()
+                .and_then(|style| match &style.reset.content {
+                    Content::Items(..) => content_string(dom, element, &style.reset.content),
+                    Content::None => None,
+                    Content::Normal => marker_text(dom, element, &entry.layout),
+                });
+            texts.push((Generated::MarkerText, marker));
+        }
         let mut changed = false;
         for (kind, text) in texts {
-            let key = generated_key(element, kind);
-            match text {
-                Some(text) => match self.generated.get(&key) {
-                    Some(old) if *old == text => {}
-                    old => {
-                        // Empty text generates no box, so a change to or from it is
-                        // structural.
-                        if old.is_none_or(String::is_empty) || text.is_empty() {
-                            self.changes.structural = true;
-                            self.changes.generated.push(element.to_bits());
-                        } else {
-                            self.changes.texts.push(key);
-                        }
-                        self.generated.insert(key, text);
-                        changed = true;
-                    }
-                },
-                None => {
-                    if self.generated.remove(&key).is_some() {
-                        self.changes.structural = true;
-                        self.changes.generated.push(element.to_bits());
-                        changed = true;
-                    }
-                }
-            }
+            changed |= self.set_generated(element, kind, text);
         }
         changed
     }
+
+    /// Set one generated text, noting the change. Returns whether it changed.
+    fn set_generated(&mut self, element: Id, kind: Generated, text: Option<String>) -> bool {
+        let key = generated_key(element, kind);
+        if let Some(text) = text {
+            let old = self.generated.get(&key);
+            if old.is_some_and(|old| *old == text) {
+                return false;
+            }
+            // Empty text generates no box, so a change to or from it is structural.
+            if old.is_none_or(String::is_empty) || text.is_empty() {
+                self.changes.structural = true;
+                self.changes.generated.push(element.to_bits());
+            } else {
+                self.changes.texts.push(key);
+            }
+            self.generated.insert(key, text);
+            true
+        } else {
+            let had = self.generated.remove(&key).is_some();
+            if had {
+                self.changes.structural = true;
+                self.changes.generated.push(element.to_bits());
+            }
+            had
+        }
+    }
+}
+
+/// The element children of `element` in the flat tree, in order.
+pub fn element_children_for_style(dom: &Arena, element: Id, out: &mut Vec<Id>) {
+    let mut stack = Vec::new();
+    push_children(dom, element, &mut stack);
+    out.extend(stack.into_iter().rev());
 }
 
 /// Push an element's flat-tree element children onto a preorder stack (first child on
@@ -1043,25 +1127,33 @@ fn content_string(dom: &Arena, element: Id, content: &Content) -> Option<String>
     };
     let mut out = String::new();
     for item in items.iter() {
-        match item {
-            ContentItem::String(text) => out.push_str(text),
-            ContentItem::Attr(name) => {
-                if let Some(value) = dom.get_attribute(element, name) {
-                    out.push_str(&value);
-                }
-            }
-            ContentItem::OpenQuote => out.push('\u{201c}'),
-            ContentItem::CloseQuote => out.push('\u{201d}'),
-            ContentItem::Counter(name, style) | ContentItem::Counters(name, _, style) => {
-                if &**name == "list-item" {
-                    let ordinal = list_ordinal(dom, element).unwrap_or(1);
-                    out.push_str(&format_ordinal(ordinal, style).unwrap_or_default());
-                }
-            }
-            ContentItem::Url(_) | ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => {}
-        }
+        content_item(dom, element, item, &mut out);
     }
     Some(out)
+}
+
+/// Write the text one `content` item generates for a pseudo-element of `element`, but for
+/// counters other than `list-item` and quotes ([`super::counters`] gives those).
+fn content_item(dom: &Arena, element: Id, item: &ContentItem, out: &mut String) {
+    match item {
+        ContentItem::String(text) => out.push_str(text),
+        ContentItem::Attr(name) => {
+            if let Some(value) = dom.get_attribute(element, name) {
+                out.push_str(&value);
+            }
+        }
+        ContentItem::Counter(name, style) | ContentItem::Counters(name, _, style) => {
+            if &**name == "list-item" {
+                let ordinal = list_ordinal(dom, element).unwrap_or(1);
+                out.push_str(&format_ordinal(ordinal, style).unwrap_or_default());
+            }
+        }
+        ContentItem::Url(_)
+        | ContentItem::OpenQuote
+        | ContentItem::CloseQuote
+        | ContentItem::NoOpenQuote
+        | ContentItem::NoCloseQuote => {}
+    }
 }
 
 /// A list item's marker text from its `list-style-type`: bullets, or its ordinal (from the

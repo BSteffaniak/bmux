@@ -434,7 +434,7 @@ fn creates_stacking_context(boxes: &BoxTree, id: BoxId) -> Option<i32> {
         || !r.transform.is_empty()
         || r.isolation == Isolation::Isolate
         || r.mix_blend_mode != MixBlendMode::Normal
-        || r.contain.0 & (Contain::LAYOUT | Contain::PAINT) != 0
+        || b.style.containment() & (Contain::LAYOUT | Contain::PAINT) != 0
     {
         return Some(z.unwrap_or(0));
     }
@@ -1772,9 +1772,23 @@ impl Sync<'_> {
         let boxes = self.boxes;
         let b = fragment.box_id.map(|id| boxes.get(id));
         let scrolls = fragment.flags.scroll_container;
+        // Paint containment clips to the padding box like `overflow: clip` (CSS Contain 2
+        // §3.4), for boxes it applies to (not inline boxes or table internals).
         let clip = if scrolls
             || b.is_some_and(|b| {
-                b.style.clips_overflow() && matches!(fragment.kind, FragmentKind::Box)
+                matches!(fragment.kind, FragmentKind::Box)
+                    && (b.style.clips_overflow()
+                        || (b.style.containment() & Contain::PAINT != 0
+                            && !matches!(
+                                b.kind,
+                                BoxKind::Inline
+                                    | BoxKind::Text(_)
+                                    | BoxKind::LineBreak
+                                    | BoxKind::Row
+                                    | BoxKind::RowGroup(_)
+                                    | BoxKind::Column
+                                    | BoxKind::ColumnGroup
+                            )))
             }) {
             Some(self.alloc_clip(
                 previous.clip,

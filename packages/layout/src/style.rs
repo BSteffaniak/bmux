@@ -6,7 +6,7 @@
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::{BoxSizing, Direction, Float, Overflow, Position};
 use bmux_css::properties::values::{
-    ComputedLengthPercentageOrAuto, ComputedSize, Display, DisplayInside, DisplayOutside,
+    ComputedLengthPercentageOrAuto, ComputedSize, Contain, Display, DisplayInside, DisplayOutside,
     Size as CssSize,
 };
 use bmux_css::values::length::ComputedLengthPercentage;
@@ -214,6 +214,18 @@ pub trait StyleExt {
             r.overflow_y,
             Overflow::Hidden | Overflow::Scroll | Overflow::Auto
         )
+    }
+
+    /// The containment that applies (`Contain` flags): `contain`'s, with layout, style and
+    /// paint containment from `content-visibility: auto` / `hidden` (CSS Contain 2 §4;
+    /// size containment comes with skipped contents, see `Engine::skipped`).
+    fn containment(&self) -> u8 {
+        let r = &self.css().reset;
+        if r.content_visibility == bmux_css::properties::keywords::ContentVisibility::Visible {
+            r.contain.0
+        } else {
+            r.contain.0 | Contain::LAYOUT | Contain::STYLE | Contain::PAINT
+        }
     }
 
     /// Whether `overflow` clips content in either axis (including `clip`).
