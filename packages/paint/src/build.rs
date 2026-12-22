@@ -206,6 +206,7 @@ fn update_with(
         out: Vec::new(),
         links: BTreeMap::new(),
         opacity: Vec::new(),
+        runs: BTreeMap::new(),
     };
     for &index in &rebuild {
         builder.out.clear();
@@ -276,6 +277,10 @@ fn refresh_meta_below(
     rebuilt: &[usize],
     freed: &[usize],
 ) -> bool {
+    // Most of the tree (a new layout at another width): one pass over all of it.
+    if rebuilt.len() + freed.len() > tree.capacity() / 4 {
+        return refresh_all_meta_below(list, tree);
+    }
     let mut moved = false;
     let mut depth_of: BTreeMap<usize, usize> = BTreeMap::new();
     for &start in rebuilt.iter().chain(freed) {
@@ -318,6 +323,38 @@ fn refresh_meta_below(
     moved
 }
 
+/// [`refresh_meta_below`] for every fragment, children before parents (post-order).
+fn refresh_all_meta_below(list: &mut DisplayList, tree: &FragmentTree) -> bool {
+    let mut moved = false;
+    let mut children: Vec<usize> = Vec::new();
+    let mut stack: Vec<(usize, bool)> = vec![(0, false)];
+    while let Some((index, done)) = stack.pop() {
+        let Some(flat) = tree.get(index) else {
+            continue;
+        };
+        if !done {
+            stack.push((index, true));
+            stack.extend(flat.children.iter().rev().map(|&child| (child, false)));
+            continue;
+        }
+        children.clear();
+        children.extend(
+            flat.children
+                .iter()
+                .copied()
+                .filter(|&child| list.nodes.get(child).is_some_and(|n| n.meta_below)),
+        );
+        let node = &mut list.nodes[index];
+        node.subtree = node.subtree.wrapping_add(1);
+        node.meta_below = node.meta || !children.is_empty();
+        if node.meta_children != children {
+            moved = true;
+            node.meta_children.clone_from(&children);
+        }
+    }
+    moved
+}
+
 /// Whether a table cell draws any grid line (an edge that is visible and takes space).
 pub fn draws_grid(item: &BoxItem) -> bool {
     let borders = &item.style.borders;
@@ -342,6 +379,23 @@ struct Builder<'a> {
     links: BTreeMap<NodeKey, Option<u32>>,
     /// Group opacities by fragment index, as they are needed (`NaN`: not yet).
     opacity: Vec<f32>,
+    /// What every text fragment of a text node styled by a key in a block shares, by
+    /// (text node, style key, block): the lines of one text all paint alike.
+    runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
+}
+
+/// What a text fragment's item takes from its node, style and block ([`Builder::runs`]).
+#[derive(Clone)]
+struct RunShared {
+    node: NodeId,
+    style: TextStyle,
+    background: Option<Rgba>,
+    link: Option<u32>,
+    marker: bool,
+    anchors: Vec<(NodeId, Arc<str>)>,
+    ellipsis: bool,
+    context: NodeId,
+    font_size: f32,
 }
 
 fn is_table(style: &ComputedValues) -> bool {
@@ -774,11 +828,63 @@ impl<'a> Builder<'a> {
         let Some((style_key, context, context_index)) = self.text_owners(index) else {
             return;
         };
-        let Some(resolved) = self.source.resolve(style_key) else {
+        let memo = (text_key, style_key, context);
+        let shared = if let Some(shared) = self.runs.get(&memo) {
+            shared.clone()
+        } else {
+            let shared = self.run_shared(text_key, style_key, context);
+            self.runs.insert(memo, shared.clone());
+            shared
+        };
+        let Some(RunShared {
+            node,
+            style,
+            background,
+            link,
+            marker,
+            anchors,
+            ellipsis,
+            context: context_node,
+            font_size,
+        }) = shared
+        else {
             return;
         };
+        let opacity = self.opacity(index);
+        self.out.push(DisplayItem::Text(TextItem {
+            fragment: index,
+            node,
+            context: context_node,
+            context_fragment: context_index,
+            rect: Rect::from_origin_size(Point::ZERO, flat.fragment.size),
+            baseline: text.baseline,
+            text: text.text.clone(),
+            range: text.range.clone(),
+            rtl: text.rtl,
+            style,
+            background,
+            link,
+            marker,
+            anchors,
+            ellipsis,
+            clip: flat.clip,
+            layer: flat.layer,
+            font_size,
+            opacity,
+        }));
+    }
+
+    /// What every fragment of text node `text_key` styled by `style_key` in the block
+    /// `context` paints alike; `None` when it paints nothing (hidden).
+    fn run_shared(
+        &mut self,
+        text_key: NodeKey,
+        style_key: NodeKey,
+        context: NodeKey,
+    ) -> Option<RunShared> {
+        let resolved = self.source.resolve(style_key)?;
         if resolved.style.inherited.visibility != CssVisibility::Visible {
-            return;
+            return None;
         }
         let marker = resolved.pseudo == Some(Pseudo::Marker)
             || self
@@ -809,28 +915,16 @@ impl<'a> Builder<'a> {
             style.reset.overflow_x != bmux_css::properties::keywords::Overflow::Visible
                 && conv::ellipsis(style)
         });
-        let context_node = self.source.node_id(context);
-        let opacity = self.opacity(index);
-        self.out.push(DisplayItem::Text(TextItem {
-            fragment: index,
+        Some(RunShared {
             node: resolved.node,
-            context: context_node,
-            context_fragment: context_index,
-            rect: Rect::from_origin_size(Point::ZERO, flat.fragment.size),
-            baseline: text.baseline,
-            text: text.text.clone(),
-            range: text.range.clone(),
-            rtl: text.rtl,
             style,
             background,
             link,
             marker,
             anchors,
             ellipsis,
-            clip: flat.clip,
-            layer: flat.layer,
+            context: self.source.node_id(context),
             font_size: resolved.style.inherited.font_size,
-            opacity,
-        }));
+        })
     }
 }
