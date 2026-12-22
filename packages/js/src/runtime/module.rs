@@ -62,7 +62,8 @@ pub struct ModuleRecord {
 #[derive(Default)]
 pub struct Modules {
     pub(crate) records: Vec<ModuleRecord>,
-    by_name: BTreeMap<String, usize>,
+    /// Each realm has its own module map (an iframe imports its own instances).
+    by_name: BTreeMap<(u32, String), usize>,
     /// The next `[[AsyncEvaluationOrder]]`.
     async_counter: u64,
 }
@@ -113,7 +114,7 @@ impl Runtime {
 
     /// Parses, compiles and records a module and (recursively) its dependencies.
     fn load_module(&mut self, name: &str, source: &str) -> Result<usize, JsError> {
-        if let Some(&i) = self.modules.by_name.get(name) {
+        if let Some(&i) = self.modules.by_name.get(&(self.realm, name.to_string())) {
             return Ok(i);
         }
         let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
@@ -173,12 +174,15 @@ impl Runtime {
             async_parents: Vec::new(),
             pending_deps: 0,
         });
-        self.modules.by_name.insert(name.to_string(), idx);
+        self.modules
+            .by_name
+            .insert((self.realm, name.to_string()), idx);
         let mut requested = Vec::new();
         for spec in requests {
+            let realm = super::Realm(self.realm);
             let loaded = self.module_loader.as_mut().map_or_else(
                 || Err(format!("no module loader for '{spec}'")),
-                |l| l(&spec, name),
+                |l| l(realm, &spec, name),
             );
             let (resolved, src) = match loaded {
                 Ok(x) => x,
@@ -846,9 +850,10 @@ fn dynamic_import_job(
     };
     let spec = rt.display_value(&spec);
     let referrer = rt.display_value(&referrer);
+    let realm = super::Realm(rt.realm);
     let loaded = rt.module_loader.as_mut().map_or_else(
         || Err(format!("no module loader for '{spec}'")),
-        |l| l(&spec, &referrer),
+        |l| l(realm, &spec, &referrer),
     );
     let result = match loaded {
         Err(m) => Err(rt.loader_error(&m)),

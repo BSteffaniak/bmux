@@ -14,6 +14,8 @@ const BASE: &str = "https://app.test/site/";
 
 fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
     let body: &str = match request.url.as_str() {
+        "https://app.test/site/a.mjs" => "export const who = 'a';",
+        "https://app.test/site/b.mjs" => "export const who = 'b';",
         "https://app.test/site/child.html" => {
             "<!doctype html><title>child</title><script>window.childValue = 42; \
              window.childOrigin = location.origin; \
@@ -170,6 +172,20 @@ macro_rules! frames_suite {
                             b.getAttribute('src')].join() }"
                     ),
                     "42,https://app.test/site/child.html,true,https://app.test/site/child.html"
+                );
+            }
+
+            #[test]
+            fn each_frame_resolves_modules_through_its_own_import_map() {
+                let document = load(
+                    r#"<body><script type="importmap">{"imports": {"lib": "./a.mjs"}}</script>
+                    <script type="module">import { who } from 'lib'; window.who = who;</script>
+                    <iframe id=f srcdoc='<script type="importmap">{"imports": {"lib": "./b.mjs"}}</script><script type="module">import { who } from "lib"; window.who = who;</script>'></iframe></body>"#,
+                );
+                settle(&document);
+                assert_eq!(
+                    eval(&document, "[who, document.getElementById('f').contentWindow.who].join()"),
+                    "a,b"
                 );
             }
 

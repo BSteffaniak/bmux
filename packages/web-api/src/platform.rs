@@ -604,11 +604,12 @@ impl<E: JsEngine> WebPlatform<E> {
         let modules = Rc::new(PageModules::new(Rc::clone(&host)));
         let compile_active = Rc::new(std::cell::Cell::new(false));
         let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
-        engine.set_module_loader(Rc::clone(&modules) as Rc<dyn crate::runtime::ModuleLoader>);
-        let frame = crate::frames::FrameInfo::top(
-            Rc::new(crate::frames::Frames::default()),
-            &host.resolve(""),
-        );
+        let frames = Rc::new(crate::frames::Frames::default());
+        engine.set_module_loader(Rc::new(crate::frames::FrameModules::new(
+            Rc::clone(&frames),
+            Rc::clone(&modules),
+        )) as Rc<dyn crate::runtime::ModuleLoader>);
+        let frame = crate::frames::FrameInfo::top(frames, &host.resolve(""));
         let state = Rc::new(State {
             host,
             fault: Rc::new(RefCell::new(None)),

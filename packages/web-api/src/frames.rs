@@ -103,6 +103,45 @@ impl Frames {
     }
 }
 
+/// The engine's module loader: each realm resolves and loads through its own document's
+/// modules (import maps, fetch policy).
+pub struct FrameModules {
+    frames: Rc<Frames>,
+    top: Rc<crate::modules::PageModules>,
+}
+
+impl FrameModules {
+    /// A loader for the page's frames, `top` for the top-level document.
+    #[must_use]
+    pub const fn new(frames: Rc<Frames>, top: Rc<crate::modules::PageModules>) -> Self {
+        Self { frames, top }
+    }
+
+    fn modules(&self, realm: RealmId) -> Rc<crate::modules::PageModules> {
+        self.frames
+            .by_realm(realm)
+            .map_or_else(|| Rc::clone(&self.top), |state| Rc::clone(&state.modules))
+    }
+}
+
+impl crate::runtime::ModuleLoader for FrameModules {
+    fn resolve(&self, base: &str, specifier: &str) -> Result<String, String> {
+        self.top.resolve(base, specifier)
+    }
+
+    fn load(&self, url: &str) -> Result<String, String> {
+        self.top.load(url)
+    }
+
+    fn resolve_in(&self, realm: RealmId, base: &str, specifier: &str) -> Result<String, String> {
+        self.modules(realm).resolve(base, specifier)
+    }
+
+    fn load_in(&self, realm: RealmId, url: &str) -> Result<String, String> {
+        self.modules(realm).load(url)
+    }
+}
+
 /// Where a browsing context sits among the page's frames.
 pub struct FrameInfo {
     /// Its id in [`Frames`].
@@ -217,9 +256,11 @@ fn new_state(
     };
     let host = Rc::clone(&document.host);
     let state = Rc::new(State {
-        modules: Rc::clone(&parent.modules),
+        modules: Rc::new(crate::modules::PageModules::new(Rc::clone(&document.host))),
         fault: Rc::clone(&parent.fault),
-        document_url: RefCell::new(Some(document.url)),
+        // `srcdoc` and `about:blank` documents resolve against (and report) their parent's
+        // base URL.
+        document_url: RefCell::new((!document.inherits_origin).then_some(document.url)),
         compile_hooked: parent.compile_hooked,
         compile_active: Rc::clone(&parent.compile_active),
         frame: FrameInfo {

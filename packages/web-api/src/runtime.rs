@@ -468,6 +468,25 @@ pub trait ModuleLoader {
     /// * The module cannot be fetched (for example, the page policy denies
     ///   it).
     fn load(&self, url: &str) -> Result<String, String>;
+    /// [`ModuleLoader::resolve`] for code of `realm` (a frame resolves through its own
+    /// document's import maps). Engines with realms call this one.
+    ///
+    /// # Errors
+    ///
+    /// * As [`ModuleLoader::resolve`].
+    fn resolve_in(&self, realm: RealmId, base: &str, specifier: &str) -> Result<String, String> {
+        let _ = realm;
+        self.resolve(base, specifier)
+    }
+    /// [`ModuleLoader::load`] for `realm` (under its document's policy).
+    ///
+    /// # Errors
+    ///
+    /// * As [`ModuleLoader::load`].
+    fn load_in(&self, realm: RealmId, url: &str) -> Result<String, String> {
+        let _ = realm;
+        self.load(url)
+    }
 }
 
 /// A realm of an engine heap: its own global object and builtins (an iframe's window), sharing

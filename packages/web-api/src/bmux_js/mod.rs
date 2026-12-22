@@ -102,13 +102,14 @@ impl JsEngine for BmuxJsEngine {
         }));
         let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
         let modules = Rc::clone(&loader);
-        runtime.set_module_loader(Box::new(move |specifier, referrer| {
+        runtime.set_realm_module_loader(Box::new(move |realm, specifier, referrer| {
             let loader = modules
                 .borrow()
                 .clone()
                 .ok_or_else(|| "modules are not supported".to_string())?;
-            let url = loader.resolve(referrer, specifier)?;
-            let source = loader.load(&url)?;
+            let realm = RealmId(realm.index());
+            let url = loader.resolve_in(realm, referrer, specifier)?;
+            let source = loader.load_in(realm, &url)?;
             Ok((url, source))
         }));
         // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
