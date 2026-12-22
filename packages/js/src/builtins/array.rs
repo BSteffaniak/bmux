@@ -530,6 +530,9 @@ fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<Callback> 
 
 /// Element `k` of `o` when it is present (`HasProperty`, then `Get`).
 fn present_i(rt: &mut Runtime, o: Gc, k: u64) -> JsResult<Option<Val>> {
+    // Counts toward the native loop bounds as `has_i` and `get_i` do (a holey plain array
+    // with a script-chosen length calls no callback for its holes).
+    rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(k)
             .ok()
