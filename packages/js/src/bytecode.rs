@@ -1033,6 +1033,14 @@ define_instrs! {
         key: Reg,
         src: Reg,
     },
+    /// `CreateDataPropertyOrThrow(obj, name, src)` for an object literal's identifier or string
+    /// key (not an array index), with an inline cache of the shape transition.
+    DefineNamed {
+        obj: Reg,
+        name: NameIx,
+        src: Reg,
+        ic: IcIx,
+    },
     /// Defines a method / getter / setter; `kind`: 0 method, 1 getter, 2 setter;
     /// `enumerable` for object literals.
     DefineMethod {
@@ -1334,7 +1342,8 @@ impl Instr {
             | Self::EvalDeclareVar { name, .. }
             | Self::EvalCheckVar { name, .. }
             | Self::GetProp { name, .. }
-            | Self::SetProp { name, .. } => Some(name),
+            | Self::SetProp { name, .. }
+            | Self::DefineNamed { name, .. } => Some(name),
             _ => None,
         }
     }

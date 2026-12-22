@@ -951,8 +951,18 @@ impl<'s> Compiler<'_, 's> {
             let pm = self.mark();
             match p {
                 Prop::KeyValue(key, value) => {
+                    // An identifier or string key that is not an array index needs no key register:
+                    // the property is defined by name, through a shape-transition cache.
+                    let named = match key {
+                        PropKey::Name(units) if crate::atoms::array_index(units).is_none() => {
+                            Some(self.atoms.intern(units).0)
+                        }
+                        _ => None,
+                    };
                     let k = self.reg();
-                    self.property_key(key, k)?;
+                    if named.is_none() {
+                        self.property_key(key, k)?;
+                    }
                     let v = self.reg();
                     if let Some(n) = self.key_name(key) {
                         self.expr_named(value, v, Some(&n))?;
@@ -968,11 +978,21 @@ impl<'s> Compiler<'_, 's> {
                             });
                         }
                     }
-                    self.emit(Instr::DefineField {
-                        obj,
-                        key: k,
-                        src: v,
-                    });
+                    if let Some(name) = named {
+                        let ic = self.ic();
+                        self.emit(Instr::DefineNamed {
+                            obj,
+                            name,
+                            src: v,
+                            ic,
+                        });
+                    } else {
+                        self.emit(Instr::DefineField {
+                            obj,
+                            key: k,
+                            src: v,
+                        });
+                    }
                 }
                 Prop::Method(key, f) => {
                     let k = self.reg();

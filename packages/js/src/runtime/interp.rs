@@ -619,6 +619,30 @@ impl Runtime {
                         }
                         slow!(i);
                     }
+                    op::DefineNamed => {
+                        let i = dec!($W, $at, op::DefineNamed);
+                        let Instr::DefineNamed { obj, src, ic, .. } = i else {
+                            unreachable!()
+                        };
+                        if let Some(g) = r!(obj).as_object() {
+                            let e = code.feedback.prop(ic);
+                            let o = self.heap.obj(g);
+                            if e.kind == IcKind::Transition
+                                && o.shape().map(|s| s + 1) == Some(e.shape)
+                                && ic_kind_ok(&o.kind)
+                                && o.extensible()
+                                && !o.is_proto()
+                                && !o.slots_full()
+                                && self.shapes.is_live(e.holder)
+                            {
+                                let v = r!(src).clone();
+                                self.heap.obj_mut_storing(g, &v).push_slot(e.holder, v);
+                                self.heap.note_growth(24);
+                                continue;
+                            }
+                        }
+                        slow!(i);
+                    }
                     op::SetProp => {
                         let i = dec!($W, $at, op::SetProp);
                         let Instr::SetProp { obj, src, ic, .. } = i else {
@@ -832,7 +856,7 @@ impl Runtime {
                             && !self.gc_due()
                         {
                             let v = r!(src).clone();
-                            self.frames.truncate(fi);
+                            drop(self.frames.pop());
                             self.stack.truncate(base);
                             let caller = self.frames.len() - 1;
                             let cb = self.frames[caller].base;
@@ -848,7 +872,7 @@ impl Runtime {
                             && !self.gc_due()
                         {
                             let v = r!(src).get();
-                            self.frames.truncate(fi);
+                            drop(self.frames.pop());
                             self.stack.truncate(base);
                             return Ok(v);
                         }
@@ -1627,6 +1651,12 @@ impl Runtime {
                         return self.type_error(&format!("Cannot delete property '{n}'"));
                     }
                     r!(dst) = Val::from(Value::Bool(ok));
+                }
+                Instr::DefineNamed { obj, name, src, ic } => {
+                    let (o, v) = (r!(obj).get(), r!(src).get());
+                    if let Value::Object(g) = o {
+                        self.define_named(g, Atom(name), v, ic, &code)?;
+                    }
                 }
                 Instr::DefineField { obj, key, src } => {
                     let (o, k, v) = (r!(obj).get(), r!(key).get(), r!(src).get());
@@ -2595,6 +2625,45 @@ impl Runtime {
             return self.set_prop_miss(*g, obj, name, v, ic, code);
         }
         self.put_v(obj, PropertyKey::Atom(name), v, code.strict)
+    }
+
+    /// `DefineNamed` off its cache: defines the property and records the shape transition
+    /// when it added a property to an ordinary shaped object.
+    fn define_named(
+        &mut self,
+        g: Gc,
+        name: Atom,
+        v: Value,
+        ic: u32,
+        code: &FunctionCode,
+    ) -> JsResult<()> {
+        let recv = self.heap.obj(g);
+        let before = if ic_kind_ok(&recv.kind)
+            && recv.extensible()
+            && !recv.is_proto()
+            && recv.get_named(&self.shapes, name).is_none()
+        {
+            recv.shape().map(|s| (s, self.shapes.count(s)))
+        } else {
+            None
+        };
+        self.create_data_property_or_throw(g, name.into(), v)?;
+        if let Some((shape, count)) = before
+            && let Some(next) = self.heap.obj(g).shape()
+            && self.shapes.count(next) == count + 1
+        {
+            code.feedback.set_prop(
+                ic,
+                IcEntry {
+                    kind: IcKind::Transition,
+                    shape: shape + 1,
+                    slot: count,
+                    holder: next,
+                    ..IcEntry::default()
+                },
+            );
+        }
+        Ok(())
     }
 
     /// The inline cache miss path of a named set.
