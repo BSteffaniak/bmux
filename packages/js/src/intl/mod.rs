@@ -325,7 +325,9 @@ pub(crate) fn is_known_language(tag: &str) -> bool {
     let lang = tag.split('-').next().unwrap_or("");
     is_available(tag)
         || (!tag.contains('-')
-            && data::supplemental::LIKELY_REGIONS.binary_search(lang).is_ok())
+            && data::supplemental::LIKELY_REGIONS
+                .binary_search(lang)
+                .is_ok())
 }
 
 /// `BestAvailableLocale` over an availability predicate.
