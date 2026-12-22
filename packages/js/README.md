@@ -349,12 +349,18 @@ Scripts, modules, eval code and `Function` bodies are parsed with `ParseOptions:
 nested function (not a class element and not one containing a direct `eval` or `with`) has
 been parsed and checked, its parameters and body are dropped and an `ast::LazyFunction` keeps
 the offset to parse it again, the parser context around it, its `length`, the names it and its
-nested functions reference from outside (names it declares itself excluded) and the placeholders
-of its own lazy children, so no more than the functions still open are ever held as syntax
-trees. The compiler turns such a function into placeholder code (`bytecode::LazyCode`) that
-records how each outward name resolves at that point (`OuterNames`: environment hops and slot,
-global, dynamic or import); the first call parses the function again, reusing its children's
-placeholders instead of parsing them, compiles it with those resolutions and keeps the result
+nested functions reference from outside (names it declares itself excluded) and where its
+nested lazy functions' skip records are, so no more than the functions still open are ever
+held as syntax trees. Each lazy function writes a skip record (`parser::skip`: its header and
+references as LEB128 numbers plus a fixed trailer) into the arena's skip buffer when it closes,
+after those of the functions nested in it, so a function's skip data is the byte range its
+nested functions wrote. The compiler turns such a function into placeholder code
+(`bytecode::LazyCode`) that records how each outward name resolves at that point
+(`OuterNames`: environment hops and slot, global, dynamic or import) and keeps a copy of its
+skip data (`LazyCode::skip`, taken by the first call); the first call parses the function
+again, skipping each nested lazy function by its record (found by walking the bytes backwards,
+read only when the parse reaches it; damaged bytes parse it instead) rather than parsing it,
+compiles it with those resolutions and keeps the result
 for every closure of the same code. Mermaid's 2.9 MB bundle used to peak at about 120 MB of
 syntax tree; checking it now peaks at 46 MB of resident memory in all.
 
@@ -1031,8 +1037,16 @@ What remains, in order of expected effect:
   (`ast::ParsedRefs`), so neither is walked again (functions with `eval` or `with` still are;
   debug builds check the log against the walk). Lazy functions' references share
   append-only chunks. Together: page instructions -3.7% (react) to -5.3% (d3), allocator
-  calls -1.9% to -3.9%. What remains: a tree-free preparse (lazy bodies are
-  still built, in the arena, before being dropped); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
+  calls -1.9% to -3.9%. Lazy functions' skip data became compact bytes (a placeholder used
+  to keep its whole subtree of `Rc` records: about 4 MB live on mermaid; dropping it instead
+  measured +123% mermaid instructions from parsing nested bodies again), `LazyFunction` a
+  `Copy` record in the arena, and reference-log entries 16 bytes instead of 24: mermaid
+  private memory 65 448 -> 60 928 KiB, peak 76 552 -> 73 520 KiB, allocator calls -4.3%,
+  compile-react-dom / vue / mermaid allocator calls -30% / -44% / -60%, instructions +0.6%
+  at most. What remains: a tree-free preparse (lazy bodies are still built, in the arena,
+  before being dropped; measured worth only the arena transient now, about 5.6 MB on
+  mermaid); compiling immediately invoked function expressions eagerly (mermaid's factory
+  is parsed twice); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
   tree, about nine allocations each); fewer persistent allocations
   per function (code, constants and lazy data are separate allocations);
   and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
