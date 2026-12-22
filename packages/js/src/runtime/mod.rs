@@ -256,37 +256,45 @@ impl Drop for Runtime {
         // Offer code again when functions in it were compiled since, so the next runtime that
         // loads the same source starts with them compiled (code nothing compiled in is not
         // serialized again).
-        for c in std::mem::take(&mut self.cached_code) {
-            let code = match &c.code {
-                Some(code) => Some(code),
-                None => self.modules.records.get(c.module).map(|m| &m.code),
-            };
-            let dirty = code.and_then(|code| code.source()).is_some_and(|source| {
-                self.lazy_compiled_sources
-                    .contains(&(std::sync::Arc::as_ptr(source).cast::<u8>() as usize))
-            });
-            if !dirty {
-                continue;
-            }
-            let (code, bytes) = if let Some(code) = &c.code {
-                (
-                    code.clone(),
-                    crate::code_cache::serialize(code, &self.atoms),
-                )
-            } else {
-                let Some(m) = self.modules.records.get(c.module) else {
-                    continue;
+        let offers: Vec<_> = std::mem::take(&mut self.cached_code)
+            .into_iter()
+            .filter_map(|c| {
+                let (code, info) = if let Some(code) = &c.code {
+                    (code.clone(), None)
+                } else {
+                    let m = self.modules.records.get(c.module)?;
+                    (m.code.clone(), Some(m.info.clone()))
                 };
-                (
-                    m.code.clone(),
-                    crate::code_cache::serialize_module(&m.code, &m.info, &self.atoms),
-                )
+                let dirty = code.source().is_some_and(|source| {
+                    self.lazy_compiled_sources
+                        .contains(&(std::sync::Arc::as_ptr(source).cast::<u8>() as usize))
+                });
+                dirty.then_some((c.cache, code, info))
+            })
+            .collect();
+        if offers.is_empty() {
+            return;
+        }
+        // The code and the atoms are all serializing needs: the heap goes first, so the bytes
+        // reuse its memory instead of adding to the document's peak.
+        drop(std::mem::replace(
+            &mut self.heap,
+            Heap::new(crate::heap::SpaceOptions {
+                protect_uncommitted: false,
+                max_bytes: 0,
+            }),
+        ));
+        for (cache, code, info) in offers {
+            let bytes = if let Some(info) = &info {
+                crate::code_cache::serialize_module(&code, info, &self.atoms)
+            } else {
+                crate::code_cache::serialize(&code, &self.atoms)
             };
             // (Empty: a placeholder's damaged body kept it from being written.)
             if let Some(source) = code.source()
                 && !bytes.is_empty()
             {
-                c.cache.store(source, bytes);
+                cache.store(source, bytes);
             }
         }
     }
