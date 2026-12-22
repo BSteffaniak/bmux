@@ -888,6 +888,7 @@ impl NativePage {
                 return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
             };
             boxes.set_progressive_stop(stop);
+            boxes.set_progressive_panes(stop.map(|_| shown.clone()));
             boxes.layout_into(size, &measurer, &shown, &mut tree);
             self.progress.pending = boxes.partial();
             changes = tree.take_changes();
@@ -940,6 +941,7 @@ impl NativePage {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
         boxes.set_progressive_stop(stop);
+        boxes.set_progressive_panes(stop.map(|_| shown.clone()));
         let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
         self.progress.pending = boxes.partial();
         let _ = tree.take_changes();
@@ -2832,6 +2834,40 @@ mod tests {
             },
         );
         (parent, element, child)
+    }
+
+    #[test]
+    fn a_pane_of_known_height_lays_out_what_it_shows_first() {
+        let mut body = String::from(
+            "<body style='margin:0;height:100%'><div style='display:flex;flex-direction:column;\
+             height:100%'><header style='height:2em'>Head</header><main id=m style='flex:1;\
+             overflow-y:auto;min-height:0'>",
+        );
+        for index in 0..400 {
+            let _ = write!(body, "<p style='margin:0'>Pane line {index}</p>");
+        }
+        body.push_str("</main></div></body>");
+        let source = format!("<!DOCTYPE html><html style='height:100%'>{body}</html>");
+        let all = page(&source)
+            .relayout(Viewport::new(60, 20))
+            .expect("layout");
+        let mut progressive = page(&source);
+        progressive.set_root_window(Some(0..20));
+        let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(first.pending, "the pane stops below what it shows");
+        assert_eq!(first.runs, all.runs, "what shows is exact");
+        let pane = |snapshot: &LayoutSnapshot| {
+            snapshot
+                .scroll_containers
+                .iter()
+                .map(|pane| pane.extent)
+                .max()
+        };
+        assert!(pane(&first) < pane(&all), "its extent grows once done");
+        let done = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(!done.pending);
+        assert_eq!(pane(&done), pane(&all));
+        assert_eq!(done.runs, all.runs);
     }
 
     #[test]

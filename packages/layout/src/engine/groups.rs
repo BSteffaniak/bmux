@@ -467,6 +467,7 @@ fn flow_new_run(
     let start = FlowStart::new(bfc);
     let origin = Point::new(0.0, start.pos());
     let mut part = FlowOut::default();
+    let stopped = e.stopped;
     let (shape, kids, height_free, flows) = if level <= 1 {
         let end = same.map_or_else(
             || run_end(children, pos, size),
@@ -547,8 +548,10 @@ fn flow_new_run(
         );
         part.children.push((origin, Arc::new(group)));
     }
-    // A run the root's flow stopped in (progressive layout) is not replayed.
-    let flow = (!e.partial).then(|| start.finish(bfc, &part)).flatten();
+    // A run holding a flow that stopped early (progressive layout) is not replayed.
+    let flow = (e.stopped == stopped)
+        .then(|| start.finish(bfc, &part))
+        .flatten();
     out.append(&mut part);
     Node {
         shape,

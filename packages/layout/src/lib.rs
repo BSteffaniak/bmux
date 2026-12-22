@@ -143,6 +143,9 @@ pub struct LayoutTree {
     restyled: Vec<NodeKey>,
     /// Where the root's block flow stops ([`Self::set_progressive_stop`]).
     stop: Option<f32>,
+    /// Scroll offsets for scroll containers' own progressive flows
+    /// ([`Self::set_progressive_panes`]).
+    panes: Option<ScrollState>,
     /// Whether the latest layout stopped there.
     partial: bool,
 }
@@ -167,6 +170,7 @@ impl LayoutTree {
             needs_rebuild: false,
             restyled: Vec::new(),
             stop: None,
+            panes: None,
             partial: false,
         }
     }
@@ -179,6 +183,15 @@ impl LayoutTree {
     /// any other formatting context), and stopped outputs are not cached.
     pub const fn set_progressive_stop(&mut self, stop: Option<f32>) {
         self.stop = stop;
+    }
+
+    /// Progressive layout inside scroll containers: a scroll container whose block size is
+    /// known before its content (a flex item's, say) lays its own content out only until
+    /// twice its scrollport below its offset in `scroll`, or wholly (`None`). Like
+    /// [`Self::set_progressive_stop`], what shows is exact and [`Self::partial`] says
+    /// whether to lay out again.
+    pub fn set_progressive_panes(&mut self, scroll: Option<ScrollState>) {
+        self.panes = scroll;
     }
 
     /// Whether the latest layout stopped at the progressive stop (the document goes on).
@@ -719,9 +732,11 @@ impl LayoutTree {
                 stop: self.stop,
                 progressive: false,
                 partial: false,
+                stopped: 0,
+                panes: self.panes.as_ref(),
             };
             let document = layout_document(&mut engine, logical_viewport);
-            self.partial = engine.partial;
+            self.partial = engine.stopped > 0;
             document
         }
     }

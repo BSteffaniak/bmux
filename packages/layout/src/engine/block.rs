@@ -638,9 +638,10 @@ fn flow_and_record(
 ) -> Option<Arc<ChildFlow>> {
     let start = FlowStart::new(bfc);
     let mut part = FlowOut::default();
+    let stopped = e.stopped;
     layout_flow_child(e, child, bfc, cb, &mut part);
-    // A child whose flow stopped early (progressive layout) is not recorded.
-    let record = (!e.partial)
+    // A child holding a flow that stopped early (progressive layout) is not recorded.
+    let record = (e.stopped == stopped)
         .then(|| start.finish(bfc, &part))
         .flatten()
         .map(|flow| {

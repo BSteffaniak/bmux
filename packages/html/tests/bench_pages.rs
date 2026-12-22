@@ -361,6 +361,18 @@ fn bench_relayout() {
         ("docs", DOCS.to_string(), false),
         ("synthetic-2k", synthetic_docs(150), false),
         ("synthetic-20k", synthetic_docs(1500), false),
+        // The shell's panes `flex: 1` (a definite flex basis) instead of `flex-grow: 1`.
+        (
+            "flex1-20k",
+            synthetic_docs(1500).replace("flex-grow:1", "flex:1"),
+            false,
+        ),
+        (
+            "flex1-20k-window",
+            synthetic_docs(1500).replace("flex-grow:1", "flex:1"),
+            true,
+        ),
+        ("synthetic-20k-window", synthetic_docs(1500), true),
         ("root-20k", root_scrolled(1500), false),
         ("root-20k-window", root_scrolled(1500), true),
     ];

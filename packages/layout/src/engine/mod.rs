@@ -281,8 +281,15 @@ pub struct Engine<'a> {
     pub stop: Option<f32>,
     /// Whether the flow being laid out is the root's own (where it may stop).
     pub progressive: bool,
-    /// Whether the flow stopped early: outputs that hold the stopped flow are not cached.
+    /// Whether the current flow stopped early (it lays out no more children).
     pub partial: bool,
+    /// How many flows stopped early so far: outputs and records made while it grew hold
+    /// a stopped flow and are not cached.
+    pub stopped: u64,
+    /// Scroll containers with a definite block size stop their own content's flow past
+    /// what their scrollport shows (their offsets, when set): their size does not depend
+    /// on it.
+    pub panes: Option<&'a crate::tree::ScrollState>,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -304,13 +311,21 @@ impl Engine<'_> {
         self.stats.layouts += 1;
         let tree = self.tree;
         let b = tree.get(id);
-        // Only the root's own block flow stops early: anything else lays out whole.
-        let outer = self.progressive;
-        self.progressive = self.stop.is_some()
-            && tree.root() == Some(id)
-            && input.mode == Mode::Layout
+        // Only the root's own block flow, and that of scroll containers with a definite
+        // block size, stops early: anything else lays out whole.
+        let outer = (self.progressive, self.stop, self.partial);
+        let stopped = self.stopped;
+        let flows = input.mode == Mode::Layout
             && matches!(b.kind, BoxKind::Block)
             && b.orthogonal.is_none();
+        let pane = flows.then(|| self.pane_stop(id, &input)).flatten();
+        if let Some(stop) = pane {
+            self.progressive = true;
+            self.stop = Some(stop);
+            self.partial = false;
+        } else {
+            self.progressive = self.stop.is_some() && tree.root() == Some(id) && flows;
+        }
         let output = match b.kind {
             _ if b.orthogonal.is_some() => orthogonal::layout_orthogonal(self, id, input),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
@@ -328,18 +343,40 @@ impl Engine<'_> {
             | BoxKind::Column
             | BoxKind::ColumnGroup => Output::sized(input.known.unwrap_or(Size::ZERO)),
         };
-        self.progressive = outer;
-        if !self.partial {
+        // A pane that stopped keeps its size: the flow around it goes on.
+        (self.progressive, self.stop) = (outer.0, outer.1);
+        if pane.is_some() {
+            self.partial = outer.2;
+        }
+        if self.stopped == stopped {
             self.cache[id.index()].store(key, output.clone());
         }
         output
     }
 
+    /// Where a scroll container's own flow stops (progressive layout): past twice its
+    /// scrollport below its scroll offset, when it is a scroll container whose block size
+    /// is known before its content.
+    fn pane_stop(&self, id: BoxId, input: &Input) -> Option<f32> {
+        let panes = self.panes?;
+        let b = self.tree.get(id);
+        if !b.style.is_scroll_container() || self.tree.root() == Some(id) {
+            return None;
+        }
+        let height = input.known.height?;
+        let offset = b
+            .node
+            .and_then(|node| panes.containers.get(&node))
+            .map_or(0.0, |offset| offset.y);
+        Some(2.0f32.mul_add(height, offset))
+    }
+
     /// Whether the root's flow stops before the next child at `pos` (progressive layout):
     /// it is past the stop position. Marks the layout partial when it does.
     pub(crate) fn stops_at(&mut self, pos: f32) -> bool {
-        if self.progressive && self.stop.is_some_and(|stop| pos > stop) {
+        if !self.partial && self.progressive && self.stop.is_some_and(|stop| pos > stop) {
             self.partial = true;
+            self.stopped += 1;
         }
         self.partial
     }
