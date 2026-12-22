@@ -442,7 +442,8 @@ impl Runtime {
                 c.compile_lazy(func, code, lazy)
             });
         self.put_arena(arena);
-        self.lazy_compiles += 1;
+        self.lazy_compiled_sources
+            .insert(Rc::as_ptr(&source).cast::<u8>() as usize);
         match compiled {
             Ok(c) => Ok(c),
             Err(e) => self.syntax_error(&e.message),

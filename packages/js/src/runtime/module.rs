@@ -162,7 +162,6 @@ impl Runtime {
                 cache,
                 code: None,
                 module: idx,
-                compiles: self.lazy_compiles,
             });
         }
         let requests = info.requests.clone();

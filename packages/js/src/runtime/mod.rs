@@ -210,16 +210,23 @@ pub(crate) struct CachedCode {
     pub code: Option<Rc<crate::bytecode::FunctionCode>>,
     /// The module record index for a module.
     pub module: usize,
-    /// [`Runtime::lazy_compiles`] when last offered.
-    pub compiles: u64,
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         // Offer code again when functions in it were compiled since, so the next runtime that
-        // loads the same source starts with them compiled.
+        // loads the same source starts with them compiled (code nothing compiled in is not
+        // serialized again).
         for c in std::mem::take(&mut self.cached_code) {
-            if c.compiles == self.lazy_compiles {
+            let code = match &c.code {
+                Some(code) => Some(code),
+                None => self.modules.records.get(c.module).map(|m| &m.code),
+            };
+            let dirty = code.and_then(|code| code.source()).is_some_and(|source| {
+                self.lazy_compiled_sources
+                    .contains(&(Rc::as_ptr(source).cast::<u8>() as usize))
+            });
+            if !dirty {
                 continue;
             }
             let (code, bytes) = if let Some(code) = &c.code {
@@ -373,8 +380,9 @@ pub struct Runtime {
     /// Code offered to a code cache, offered again on drop when functions in it were compiled
     /// lazily since.
     pub(crate) cached_code: Vec<CachedCode>,
-    /// Lazily compiled functions so far.
-    pub(crate) lazy_compiles: u64,
+    /// The sources (their `Rc<str>` addresses) with functions compiled lazily since they were
+    /// loaded: only their cached code is offered again on drop.
+    pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
     pub(crate) modules: crate::runtime::call::Modules,
     pub(crate) interrupt: Rc<std::cell::Cell<bool>>,
     pub(crate) host_defined: BTreeMap<String, Value>,
@@ -462,7 +470,7 @@ impl Runtime {
             script_code_cache: None,
             compile_hook: None,
             cached_code: Vec::new(),
-            lazy_compiles: 0,
+            lazy_compiled_sources: std::collections::BTreeSet::new(),
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),
             host_defined: BTreeMap::new(),

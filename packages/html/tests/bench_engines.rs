@@ -1,5 +1,6 @@
 //! Wall time and peak memory of the script gates (the TodoMVC apps, the
-//! router app, a virtual-list scroller and the charting / diagram libraries)
+//! router app, a virtual-list scroller, the charting / diagram libraries, and twenty blank
+//! pages in turn for the cost of each document of a long-lived process)
 //! on the native backend, for whichever script engine this build uses (the
 //! page gates of the engine performance plan). Run it once per engine and
 //! compare:
@@ -70,6 +71,7 @@ mod gates {
         "chart.js",
         "d3",
         "mermaid",
+        "blank-pages",
     ];
 
     fn open(name: &'static str, source: &str) -> frameworks::App<'static> {
@@ -90,6 +92,14 @@ mod gates {
             .with_resolver(Arc::new(libraries::libraries))
             .load(source, Some("https://pages.local/"), PagePolicy::default())
             .expect("load")
+    }
+
+    /// A page with one tiny script, laid out once.
+    fn blank_page() {
+        let document = library(
+            "<!doctype html><html><body><p>hi</p><script>window.x = 1;</script></body></html>",
+        );
+        let _ = document.layout(Viewport::new(40, 10));
     }
 
     /// A virtual-list scroller: 20 000 records, a fixed pool of rows whose text, classes and
@@ -169,13 +179,14 @@ mod gates {
             "vue-todomvc" => open("vue", frameworks::VUE_TODO).run_todomvc(),
             "router" => open("router", frameworks::ROUTER).run_router(),
             "virtual-list" => virtual_list(),
-            // Not a gate: a page with one tiny script, to profile the platform's startup
-            // (`--scripts blank`).
-            "blank" => {
-                let document = library(
-                    "<!doctype html><html><body><p>hi</p><script>window.x = 1;</script></body></html>",
-                );
-                let _ = document.layout(Viewport::new(40, 10));
+            // A page with one tiny script (`--scripts blank` profiles the platform's startup).
+            "blank" => blank_page(),
+            // Twenty of them in turn: what each document of a long-lived process costs (the
+            // first one also warms the process).
+            "blank-pages" => {
+                for _ in 0..20 {
+                    blank_page();
+                }
             }
             "chart.js" => {
                 let document = library(libraries::CHART);

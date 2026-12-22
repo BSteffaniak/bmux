@@ -170,7 +170,6 @@ impl Runtime {
                     cache,
                     code: Some(code.clone()),
                     module: 0,
-                    compiles: self.lazy_compiles,
                 });
                 code
             }
