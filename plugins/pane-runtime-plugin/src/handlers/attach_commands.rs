@@ -2124,7 +2124,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
                     };
                     return crate::runtime::input_authority::with_local_settled_async(
                         &host,
-                        (*ctx).clone(),
+                        Arc::clone(&ctx),
                         || attach_input(&host, AttachInputArgs { session_id, data }, &ctx, target),
                     )
                     .await
@@ -2700,6 +2700,36 @@ mod selection_tests {
         ));
         // Detach/grant consumption must not erase the connection's fence.
         assert!(observer_identity(host, observer));
+    }
+
+    /// Input from an invocation whose caller reads no reply is queued,
+    /// admitted and authorized as settled input is, but the invocation does
+    /// not wait for it to be written (it would wait out the settlement
+    /// timeout here: nothing writes it).
+    #[switchy_async::test]
+    async fn an_unanswered_invocation_queues_input_without_waiting_for_it() {
+        use crate::runtime::PaneRuntimeCommand;
+        use crate::runtime::input_authority::{
+            WriteReceiptSender, settled_local_command, with_local_settled_async,
+        };
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let mut ctx = test_context();
+        ctx.cancellation = ctx.cancellation.with_reply_expected(false);
+        let session = SessionId(crate::ids::new_uuid());
+        let started = switchy_time::Instant::now();
+        let command = with_local_settled_async(&host, ctx, || {
+            settled_local_command(&host, b"typed".to_vec(), session)
+        })
+        .await
+        .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        match command {
+            Ok(PaneRuntimeCommand::AdmittedInput(bytes, WriteReceiptSender::Discard, _, _)) => {
+                assert_eq!(bytes, b"typed");
+            }
+            Ok(_) => panic!("expected admitted input nobody waits for"),
+            Err(error) => panic!("input refused: {error:?}"),
+        }
     }
 
     fn test_context() -> NativeServiceContext {

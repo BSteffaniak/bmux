@@ -2775,14 +2775,19 @@ impl ProviderRoute {
             // A host-issued context acts for no connected client; providers
             // must not mistake its synthetic id for one.
             caller_client_id: invoke_context.connected_client_id().map(|client| client.0),
-            cancellation: bmux_plugin_sdk::CancellationToken::default().with_remaining(remaining),
+            cancellation: bmux_plugin_sdk::CancellationToken::default()
+                .with_remaining(remaining)
+                .with_reply_expected(invoke_context.reply_expected()),
             host_kernel_bridge: None,
         };
         if instance.is_scoped() {
             return Ok((service_context, None));
         }
         let retained = RetainedKernelContext::register(invoke_context.clone())?;
-        service_context.cancellation = retained.cancellation().with_remaining(remaining);
+        service_context.cancellation = retained
+            .cancellation()
+            .with_remaining(remaining)
+            .with_reply_expected(invoke_context.reply_expected());
         service_context.host_kernel_bridge = Some(retained.bridge());
         Ok((service_context, Some(retained)))
     }

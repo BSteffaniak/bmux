@@ -589,6 +589,11 @@ mod tests {
         let (second, second_answer) = answered(b"second");
         inputs.offer(second, &retired).await.unwrap();
         assert_eq!(second_answer.await.unwrap().unwrap_err(), NOT_READING);
+        // Input from a caller that reads no reply is answered input too: it is
+        // refused here (freeing its write slot), not kept.
+        let (mut discarded, _) = answered(b"discarded");
+        discarded.answer = Some(WriteReceiptSender::Discard);
+        inputs.offer(discarded, &retired).await.unwrap();
         inputs.offer(unanswered(b"third"), &retired).await.unwrap();
         inputs.offer(unanswered(b"fourth"), &retired).await.unwrap();
         assert_eq!(output.bytes(), b"");

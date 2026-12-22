@@ -201,6 +201,10 @@ pub struct PluginCancellationToken {
     /// Optional deadline expressed as milliseconds from the host invocation start.
     #[serde(default)]
     pub deadline_ms: Option<u64>,
+    /// The caller will not read this invocation's reply (it sent the
+    /// invocation as a no-reply request). See [`Self::reply_expected`].
+    #[serde(default)]
+    pub unanswered: bool,
 }
 
 impl Default for PluginCancellationToken {
@@ -223,6 +227,7 @@ impl PluginCancellationToken {
             invocation_id: PluginInvocationId::new(),
             cancelled: false,
             deadline_ms: None,
+            unanswered: false,
         }
     }
 
@@ -248,6 +253,7 @@ impl PluginCancellationToken {
             invocation_id: PluginInvocationId::new(),
             cancelled: false,
             deadline_ms: Some(deadline_ms),
+            unanswered: false,
         }
     }
 
@@ -277,6 +283,22 @@ impl PluginCancellationToken {
         self.deadline_ms = remaining.map(|remaining| {
             u64::try_from(remaining.as_micros().div_ceil(1000)).unwrap_or(u64::MAX)
         });
+        self
+    }
+
+    /// Whether the caller reads this invocation's reply. `false` only when
+    /// the caller sent the invocation itself as a no-reply request: a handler
+    /// may then skip waiting for what only the reply would report (such as
+    /// confirmation of an effect it already queued), never the effect.
+    #[must_use]
+    pub const fn reply_expected(&self) -> bool {
+        !self.unanswered
+    }
+
+    /// This token for a caller that does (or does not) read the reply.
+    #[must_use]
+    pub const fn with_reply_expected(mut self, reply_expected: bool) -> Self {
+        self.unanswered = !reply_expected;
         self
     }
 
@@ -337,6 +359,21 @@ mod tests {
         cloned.cancel();
         assert!(cancellation.is_cancelled());
         assert!(cloned.is_cancelled());
+    }
+
+    #[test]
+    fn cancellation_token_says_whether_the_reply_is_read() {
+        let token = PluginCancellationToken::default();
+        assert!(token.reply_expected());
+        let unanswered = token.with_reply_expected(false);
+        assert!(!unanswered.reply_expected());
+        let decoded: PluginCancellationToken =
+            serde_json::from_str(&serde_json::to_string(&unanswered).unwrap()).unwrap();
+        assert!(!decoded.reply_expected());
+        // Tokens serialized without the flag are answered.
+        let old: PluginCancellationToken =
+            serde_json::from_str(r#"{"invocation_id":"0123456789abcdefghijk"}"#).unwrap();
+        assert!(old.reply_expected());
     }
 
     #[test]

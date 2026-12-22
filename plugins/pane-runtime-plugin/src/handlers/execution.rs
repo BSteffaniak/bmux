@@ -118,13 +118,15 @@ fn cluster_execution_input(ctx: &NativeServiceContext) -> bool {
 
 pub(crate) fn local_input_authority(
     host: &crate::runtime::PaneRuntimeHost,
-    ctx: &NativeServiceContext,
+    ctx: &switchy_thread::sync::Arc<NativeServiceContext>,
     session_id: switchy_uuid::Uuid,
 ) -> crate::runtime::input_authority::InputAuthority {
-    let ctx = ctx.clone();
+    // Shared, not copied: every check of every queued write reads the one
+    // invocation context.
+    let ctx = switchy_thread::sync::Arc::clone(ctx);
     let host = host.clone();
     crate::runtime::input_authority::InputAuthority::new(move || {
-        let ctx = ctx.clone();
+        let ctx = switchy_thread::sync::Arc::clone(&ctx);
         let host = host.clone();
         async move {
             if ctx.cancellation.is_cancelled() {
@@ -190,10 +192,10 @@ pub(crate) fn input_authority(
     ctx: &NativeServiceContext,
     execution: &ExecutionRef,
 ) -> crate::runtime::input_authority::InputAuthority {
-    let ctx = ctx.clone();
+    let ctx = switchy_thread::sync::Arc::new(ctx.clone());
     let execution = execution.clone();
     crate::runtime::input_authority::InputAuthority::new(move || {
-        let ctx = ctx.clone();
+        let ctx = switchy_thread::sync::Arc::clone(&ctx);
         let execution = execution.clone();
         async move {
             authorize(&ctx, &execution, "pane.direct_input")

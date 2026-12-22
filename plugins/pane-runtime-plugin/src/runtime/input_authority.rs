@@ -17,6 +17,11 @@ const WRITE_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) enum WriteReceiptSender {
     Sync(switchy_thread::sync::mpsc::SyncSender<Result<(), String>>),
     Async(switchy_async::sync::oneshot::Sender<Result<(), String>>),
+    /// The invocation's caller reads no reply, so nobody waits for the
+    /// write. The input is still answered input: behind a pane that stopped
+    /// reading it is refused at once (and its write slot freed), as input
+    /// someone waits on is, rather than kept.
+    Discard,
 }
 
 impl WriteReceiptSender {
@@ -24,6 +29,7 @@ impl WriteReceiptSender {
         match self {
             Self::Sync(sender) => sender.send(result).map_err(|error| error.0),
             Self::Async(sender) => sender.send(result),
+            Self::Discard => Ok(()),
         }
     }
 }
@@ -31,6 +37,9 @@ impl WriteReceiptSender {
 enum ScopedReceipts {
     Sync(Vec<Result<WriteReceipt, String>>),
     Async(Vec<Result<AsyncWriteReceipt, String>>),
+    /// How many writes an unanswered invocation queued (see
+    /// [`WriteReceiptSender::Discard`]).
+    Unanswered(usize),
 }
 
 impl ScopedReceipts {
@@ -38,6 +47,7 @@ impl ScopedReceipts {
         match self {
             Self::Sync(receipts) => receipts.len(),
             Self::Async(receipts) => receipts.len(),
+            Self::Unanswered(count) => *count,
         }
     }
 
@@ -45,10 +55,18 @@ impl ScopedReceipts {
         matches!(self, Self::Async(_))
     }
 
+    fn is_unanswered(&self) -> bool {
+        matches!(self, Self::Unanswered(_))
+    }
+
     fn push_error(&mut self, error: String) {
         match self {
             Self::Sync(receipts) => receipts.push(Err(error)),
             Self::Async(receipts) => receipts.push(Err(error)),
+            Self::Unanswered(count) => {
+                *count += 1;
+                switchy_log::debug!(%error, "unanswered PTY input refused");
+            }
         }
     }
 
@@ -64,20 +82,24 @@ impl ScopedReceipts {
                 receipts.push(Ok(receiver));
                 WriteReceiptSender::Async(sender)
             }
+            Self::Unanswered(count) => {
+                *count += 1;
+                WriteReceiptSender::Discard
+            }
         }
     }
 
     fn into_sync(self) -> Vec<Result<WriteReceipt, String>> {
         match self {
             Self::Sync(receipts) => receipts,
-            Self::Async(_) => Vec::new(),
+            Self::Async(_) | Self::Unanswered(_) => Vec::new(),
         }
     }
 
     fn into_async(self) -> Vec<Result<AsyncWriteReceipt, String>> {
         match self {
             Self::Async(receipts) => receipts,
-            Self::Sync(_) => Vec::new(),
+            Self::Sync(_) | Self::Unanswered(_) => Vec::new(),
         }
     }
 }
@@ -98,7 +120,7 @@ fn write_slots() -> Arc<switchy_async::sync::Semaphore> {
 /// write receipts it must settle before the invocation closes.
 #[derive(Default)]
 struct InvocationScope {
-    context: Option<bmux_plugin_sdk::NativeServiceContext>,
+    context: Option<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     receipts: Option<ScopedReceipts>,
 }
 
@@ -132,8 +154,8 @@ impl InputScopes {
 
     fn replace_context(
         &self,
-        context: Option<bmux_plugin_sdk::NativeServiceContext>,
-    ) -> Option<bmux_plugin_sdk::NativeServiceContext> {
+        context: Option<Arc<bmux_plugin_sdk::NativeServiceContext>>,
+    ) -> Option<Arc<bmux_plugin_sdk::NativeServiceContext>> {
         self.with(|scope| std::mem::replace(&mut scope.context, context))
     }
 
@@ -141,14 +163,16 @@ impl InputScopes {
         self.with(|scope| std::mem::replace(&mut scope.receipts, receipts))
     }
 
-    fn context(&self) -> Option<bmux_plugin_sdk::NativeServiceContext> {
+    fn context(&self) -> Option<Arc<bmux_plugin_sdk::NativeServiceContext>> {
         self.with(|scope| scope.context.clone())
     }
 }
 
+/// Run synchronous input enqueue `effect` under `context`, then wait for
+/// every PTY write it queued to settle.
 pub(crate) fn with_local_settled<T>(
     host: &crate::runtime::PaneRuntimeHost,
-    context: bmux_plugin_sdk::NativeServiceContext,
+    context: impl Into<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     effect: impl FnOnce() -> T,
 ) -> Result<T, String> {
     struct Restore<'a>(&'a InputScopes, Option<ScopedReceipts>);
@@ -157,12 +181,13 @@ pub(crate) fn with_local_settled<T>(
             self.0.replace_receipts(self.1.take());
         }
     }
+    let context = context.into();
     let scopes = host.input_scopes();
     let restore = Restore(
         scopes,
         scopes.replace_receipts(Some(ScopedReceipts::Sync(Vec::new()))),
     );
-    let output = with_local(host, context.clone(), effect);
+    let output = with_local(host, Arc::clone(&context), effect);
     let receipts = scopes
         .replace_receipts(None)
         .map_or_else(Vec::new, ScopedReceipts::into_sync);
@@ -175,13 +200,19 @@ pub(crate) fn with_local_settled<T>(
 
 /// Run synchronous input enqueue `effect` under `context`, then await every
 /// queued PTY write receipt asynchronously without occupying a blocking-pool
-/// thread. All thread-keyed `InputScopes` entries are restored before the
+/// thread. For the host-local attached-client fast path only: when its caller
+/// reads no reply, the writes are queued without waiting
+/// ([`with_local_unanswered`]). All thread-keyed `InputScopes` entries are restored before the
 /// first `.await`.
 pub(crate) async fn with_local_settled_async<T>(
     host: &crate::runtime::PaneRuntimeHost,
-    context: bmux_plugin_sdk::NativeServiceContext,
+    context: impl Into<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     effect: impl FnOnce() -> T,
 ) -> Result<T, String> {
+    let context = context.into();
+    if !context.cancellation.reply_expected() {
+        return Ok(with_local_unanswered(host, context, effect));
+    }
     let (output, receipts) = {
         struct Restore<'a>(&'a InputScopes, Option<ScopedReceipts>);
         impl Drop for Restore<'_> {
@@ -194,7 +225,7 @@ pub(crate) async fn with_local_settled_async<T>(
             scopes,
             scopes.replace_receipts(Some(ScopedReceipts::Async(Vec::new()))),
         );
-        let output = with_local(host, context.clone(), effect);
+        let output = with_local(host, Arc::clone(&context), effect);
         let receipts = scopes
             .replace_receipts(None)
             .map_or_else(Vec::new, ScopedReceipts::into_async);
@@ -205,6 +236,40 @@ pub(crate) async fn with_local_settled_async<T>(
     drop(context);
     settlement?;
     Ok(output)
+}
+
+/// Run synchronous input enqueue `effect` under `context`, for an invocation
+/// whose caller reads no reply: its writes are admitted, bounded and
+/// authorized exactly as settled ones (each re-checks `context` before it is
+/// written), but nobody waits for them, so the invocation (and the request
+/// lane carrying it) is free as soon as they are queued. Writes to one pane
+/// stay in the order they were queued.
+///
+/// Only for input whose authority holds without the invocation: a host-local
+/// client's input to the session it is attached to (re-checked against live
+/// attach and permission state). Any other input's authority is checked
+/// through its invocation, which ends when the invocation returns: that
+/// input must settle first ([`with_local_settled`]).
+pub(crate) fn with_local_unanswered<T>(
+    host: &crate::runtime::PaneRuntimeHost,
+    context: Arc<bmux_plugin_sdk::NativeServiceContext>,
+    effect: impl FnOnce() -> T,
+) -> T {
+    struct Restore<'a>(&'a InputScopes, Option<ScopedReceipts>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.replace_receipts(self.1.take());
+        }
+    }
+    let scopes = host.input_scopes();
+    let restore = Restore(
+        scopes,
+        scopes.replace_receipts(Some(ScopedReceipts::Unanswered(0))),
+    );
+    let output = with_local(host, context, effect);
+    scopes.replace_receipts(None);
+    drop(restore);
+    output
 }
 
 fn settle(receipts: Vec<Result<WriteReceipt, String>>) -> Result<(), String> {
@@ -281,10 +346,14 @@ pub(crate) fn settled_local_command(
     session: bmux_session_models::SessionId,
 ) -> Result<super::PaneRuntimeCommand, super::SessionRuntimeError> {
     let scopes = host.input_scopes();
-    let (settling, is_async, pending, context) = scopes.with(|scope| {
+    let (settling, is_async, unanswered, pending, context) = scopes.with(|scope| {
         (
             scope.receipts.is_some(),
             scope.receipts.as_ref().is_some_and(ScopedReceipts::is_async),
+            scope
+                .receipts
+                .as_ref()
+                .is_some_and(ScopedReceipts::is_unanswered),
             scope.receipts.as_ref().map_or(0, ScopedReceipts::len),
             scope.context.clone(),
         )
@@ -315,6 +384,7 @@ pub(crate) fn settled_local_command(
             return Err(super::SessionRuntimeError::Closed);
         };
         debug_assert_eq!(receipts.is_async(), is_async);
+        debug_assert_eq!(receipts.is_unanswered(), unanswered);
         match prepared {
             Ok((bytes, permit, authority)) => {
                 let sender = receipts.allocate_sender();
@@ -335,12 +405,12 @@ pub(crate) fn settled_local_command(
 
 pub(crate) fn with_local<T>(
     host: &crate::runtime::PaneRuntimeHost,
-    context: bmux_plugin_sdk::NativeServiceContext,
+    context: impl Into<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     effect: impl FnOnce() -> T,
 ) -> T {
     struct Restore<'a>(
         &'a InputScopes,
-        Option<bmux_plugin_sdk::NativeServiceContext>,
+        Option<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     );
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
@@ -348,7 +418,7 @@ pub(crate) fn with_local<T>(
         }
     }
     let scopes = host.input_scopes();
-    let _restore = Restore(scopes, scopes.replace_context(Some(context)));
+    let _restore = Restore(scopes, scopes.replace_context(Some(context.into())));
     effect()
 }
 

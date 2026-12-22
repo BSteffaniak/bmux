@@ -1788,7 +1788,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
                 Some(super::attach_commands::FastInputDecision::Allow) => {
                     return crate::runtime::input_authority::with_local_settled_async(
                         &host,
-                        (*ctx).clone(),
+                        switchy_thread::sync::Arc::clone(&ctx),
                         || {
                             pane_direct_input(
                                 &host,
