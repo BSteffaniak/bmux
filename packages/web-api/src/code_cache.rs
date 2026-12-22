@@ -77,10 +77,16 @@ impl CodeCache {
             }
         }
         cache.bytes += bytecode.len();
+        // Code offered again for the same source keeps the stored copy of the source.
+        let shared = cache
+            .entries
+            .get(&key(source))
+            .filter(|e| &*e.source == source)
+            .map(|e| Arc::clone(&e.source));
         let old = cache.entries.insert(
             key(source),
             Entry {
-                source: source.into(),
+                source: shared.unwrap_or_else(|| source.into()),
                 bytecode: bytecode.into(),
                 used: clock,
             },

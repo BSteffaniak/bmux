@@ -101,6 +101,16 @@ pub fn compile(pattern: &[u16], flags: &FlagSet) -> Result<Regex, String> {
 /// * The flags are invalid or the pattern does not match the grammar.
 pub fn validate(pattern: &str, flags: &str) -> Result<(), String> {
     let f = parse_flags(flags)?;
+    // Most literals are short: their units go in a stack buffer.
+    let mut buf = [0_u16; 256];
+    if pattern.len() <= buf.len() {
+        let mut n = 0;
+        for u in pattern.encode_utf16() {
+            buf[n] = u;
+            n += 1;
+        }
+        return Regex::validate(&buf[..n], f.pattern_flags(), &JsUnicode);
+    }
     let units: Vec<u16> = pattern.encode_utf16().collect();
     Regex::validate(&units, f.pattern_flags(), &JsUnicode)
 }
