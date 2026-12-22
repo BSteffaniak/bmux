@@ -75,7 +75,7 @@ pub fn update(
     changes: &TreeChanges,
     dirty: &[usize],
 ) {
-    update_with(list, tree, Some(source), changes, dirty);
+    update_with(list, tree, Some(source), changes, dirty, true);
 }
 
 /// [`update`] without building the items: the fragments it would rebuild become stale.
@@ -88,7 +88,7 @@ pub fn update_deferred(
     changes: &TreeChanges,
     dirty: &[usize],
 ) {
-    update_with(list, tree, None, changes, dirty);
+    update_with(list, tree, None, changes, dirty, true);
 }
 
 /// Build the items of the stale fragments among `indices`.
@@ -115,6 +115,7 @@ pub fn realize(
             freed: Vec::new(),
         },
         &[],
+        false,
     );
 }
 
@@ -181,12 +182,15 @@ pub fn has_stale(list: &DisplayList) -> bool {
     list.nodes.iter().any(|node| node.stale)
 }
 
+/// [`update`] (or, without a source, [`update_deferred`]); `structural` when `changes`
+/// may have changed the tree's fragments (not only built stale fragments' items).
 fn update_with(
     list: &mut DisplayList,
     tree: &FragmentTree,
     source: Option<&dyn PaintSource>,
     changes: &TreeChanges,
     dirty: &[usize],
+    structural: bool,
 ) {
     let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Items);
     let size = tree.document_size();
@@ -245,6 +249,8 @@ fn update_with(
     let mut metas = std::mem::take(&mut memo.meta);
     builder.list.reserve_items(rebuild.len());
     let mut items = Vec::new();
+    // The fragments whose metadata flag the build changed.
+    let mut flipped = Vec::new();
     for &index in &rebuild {
         builder.out.clear();
         // A provisionally placed box paints nothing until a layout places it.
@@ -263,7 +269,10 @@ fn update_with(
         }
         builder.list.set_items(index, &mut items);
         let node = &mut builder.list.nodes[index];
-        meta_moved |= node.meta != meta;
+        if node.meta != meta {
+            meta_moved = true;
+            flipped.push(index);
+        }
         node.stale = false;
         node.meta = meta;
         node.hint = crate::list::MetaHint(key.map(|key| (key, memo.generation, meta)));
@@ -274,7 +283,11 @@ fn update_with(
     memo.elements = std::mem::take(&mut builder.elements);
     memo.meta = metas;
     list.memo = memo;
-    meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
+    meta_moved |= if structural {
+        refresh_meta_below(list, tree, &rebuild, &changes.freed)
+    } else {
+        refresh_built(list, tree, &rebuild, &flipped)
+    };
     if meta_moved {
         list.meta_order.reset();
     }
@@ -413,6 +426,29 @@ fn refresh_meta_below(
         node.meta_all = false;
     }
     moved
+}
+
+/// [`refresh_meta_below`] after building the items of stale fragments (`rebuilt`) of the
+/// tree they were deferred in: what has metadata below changes only above those whose own
+/// flag flipped (`flipped`), while every rebuilt fragment's subtree is newer.
+fn refresh_built(
+    list: &mut DisplayList,
+    tree: &FragmentTree,
+    rebuilt: &[usize],
+    flipped: &[usize],
+) -> bool {
+    if rebuilt.len() > tree.capacity() / 4 {
+        return refresh_all_meta_below(list, tree);
+    }
+    for &start in rebuilt {
+        let mut at = Some(start);
+        while let Some(index) = at {
+            let node = &mut list.nodes[index];
+            node.subtree = node.subtree.wrapping_add(1);
+            at = tree.holder(index);
+        }
+    }
+    refresh_meta_below(list, tree, flipped, &[])
 }
 
 /// [`refresh_meta_below`] for every fragment, children before parents (post-order).
