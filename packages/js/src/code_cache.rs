@@ -121,8 +121,8 @@ impl Writer<'_> {
             ThisMode::Strict => 1,
             ThisMode::Sloppy => 2,
         });
-        self.len(f.handlers.len());
-        for h in &f.handlers {
+        self.len(f.handlers().len());
+        for h in f.handlers() {
             self.u32(h.start);
             self.u32(h.end);
             self.u32(h.target);
@@ -130,7 +130,7 @@ impl Writer<'_> {
         }
         self.u32(f.feedback.props);
         self.u32(f.feedback.globals);
-        self.bool(f.source.is_some());
+        self.bool(f.source().is_some());
         self.u32(f.span.0);
         self.u32(f.span.1);
         self.bool(f.needs_args);
@@ -139,8 +139,8 @@ impl Writer<'_> {
         self.bool(f.is_module);
         self.len(f.positions.bytes().len());
         self.out.extend_from_slice(f.positions.bytes());
-        self.len(f.param_names.len());
-        for a in &f.param_names {
+        self.len(f.param_names().len());
+        for a in f.param_names() {
             self.atom(*a);
         }
         self.bool(f.lazy.is_some());
@@ -353,7 +353,7 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
     };
     w.u32(VERSION);
     w.bool(info.is_some());
-    w.text(&code.script_name);
+    w.text(code.script_name());
     w.function(code);
     if let Some(info) = info {
         w.module_info(info);
@@ -383,8 +383,9 @@ pub fn serialize_module(code: &FunctionCode, info: &ModuleInfo, atoms: &Atoms) -
 struct Loader<'a, 'b> {
     r: Reader<'a>,
     atoms: &'b [Atom],
-    source: Rc<str>,
-    script_name: Rc<str>,
+    /// The script with its source, and without (for functions written without one).
+    script: Rc<crate::bytecode::Script>,
+    bare: Rc<crate::bytecode::Script>,
 }
 
 impl Loader<'_, '_> {
@@ -485,7 +486,7 @@ impl Loader<'_, '_> {
             name,
             code,
             names,
-            consts,
+            consts: consts.into(),
             num_regs,
             length,
             param_regs,
@@ -494,17 +495,19 @@ impl Loader<'_, '_> {
             is_generator,
             strict,
             this_mode,
-            handlers: handlers.into(),
+            extra: crate::bytecode::Extra::new(handlers.into(), param_names.into()),
             feedback,
-            source: has_source.then(|| self.source.clone()),
+            script: if has_source {
+                self.script.clone()
+            } else {
+                self.bare.clone()
+            },
             span,
             needs_args,
-            script_name: self.script_name.clone(),
             is_class_constructor,
             is_derived,
             is_module,
             positions,
-            param_names,
             lazy,
             slack: crate::bytecode::Slack::default(),
         };
@@ -756,15 +759,30 @@ fn load(
     let mut l = Loader {
         r: Reader::new(bytes.get(..at)?),
         atoms: &table,
-        source: Rc::from(source),
-        script_name: Rc::from(""),
+        script: Rc::new(crate::bytecode::Script {
+            source: None,
+            name: Rc::from(""),
+        }),
+        bare: Rc::new(crate::bytecode::Script {
+            source: None,
+            name: Rc::from(""),
+        }),
     };
     if l.r.u32()? != VERSION {
         return None;
     }
     let module = l.bool()?;
-    l.script_name = Rc::from(l.text()?);
+    let name: Rc<str> = Rc::from(l.text()?);
+    l.script = Rc::new(crate::bytecode::Script {
+        source: Some(Rc::from(source)),
+        name: name.clone(),
+    });
+    l.bare = Rc::new(crate::bytecode::Script { source: None, name });
     let code = l.function()?;
+    // A script or module body runs as it is: it cannot be a placeholder compiled on a call.
+    if code.lazy.is_some() {
+        return None;
+    }
     let info = if module { Some(l.module_info()?) } else { None };
     l.r.done().then_some((code, info))
 }

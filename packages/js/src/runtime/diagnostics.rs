@@ -254,11 +254,11 @@ impl Runtime {
         for f in frames {
             out.push_str("\n    at ");
             let code = &f.code;
-            let eval = &*code.script_name == "eval";
-            let file = if eval || code.script_name.is_empty() {
+            let eval = &**code.script_name() == "eval";
+            let file = if eval || code.script_name().is_empty() {
                 "<anonymous>"
             } else {
-                &code.script_name
+                code.script_name()
             };
             let mut name = code.name.to_rust_string();
             if name.is_empty() && eval {
@@ -288,7 +288,7 @@ impl Runtime {
 
     /// The one-based (line, column) of instruction `pc` of `code`.
     fn code_position(&mut self, code: &FunctionCode, pc: u32) -> Option<(u32, u32)> {
-        let source = code.source.as_ref()?;
+        let source = code.source()?;
         let offset = code.positions.at(pc).unwrap_or(code.span.0);
         let cache = &mut self.source_index;
         let i = cache

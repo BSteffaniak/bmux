@@ -91,8 +91,8 @@ fn check_operands(
             bad = Some("register out of range");
         }
     });
+    // An empty block may start at the register count, not past it.
     if let Some((first, count)) = reg_block(i)
-        && count > 0
         && u32::from(first) + u32::from(count) > regs
     {
         bad = Some("register block out of range");
@@ -147,7 +147,7 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
     }
     if code.is_empty() {
         // Placeholder code of a function compiled on its first call never runs.
-        return if f.lazy.is_some() && f.handlers.is_empty() {
+        return if f.lazy.is_some() && f.handlers().is_empty() {
             Ok(())
         } else {
             Err(VerifyError {
@@ -188,7 +188,7 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
             });
         }
     }
-    for h in &f.handlers {
+    for h in f.handlers() {
         if !is_start(h.start)
             || !is_start(h.target)
             || !(is_start(h.end) || h.end as usize == code.len())

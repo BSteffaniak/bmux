@@ -116,7 +116,7 @@ impl Runtime {
             let pc = u32::try_from(self.frames[fi].pc.saturating_sub(1)).unwrap_or(u32::MAX);
             let handler = self.frames[fi]
                 .code
-                .handlers
+                .handlers()
                 .iter()
                 .find(|h| h.start <= pc && pc < h.end)
                 .copied();
@@ -228,7 +228,16 @@ impl Runtime {
         let mut tick: u32 = 0;
         loop {
             let pc = next;
-            debug_assert!(pc < bytes.len());
+            debug_assert!(
+                pc < bytes.len(),
+                "pc {pc} past {} bytes of {:?} (lazy: {}, compiled: {})",
+                bytes.len(),
+                code.name.to_rust_string(),
+                code.lazy.is_some(),
+                code.lazy
+                    .as_ref()
+                    .is_some_and(|l| l.compiled.get().is_some())
+            );
             // SAFETY: `pc` is the start of a verified instruction (see `dec!`).
             let op = unsafe { *bytes.get_unchecked(pc) };
             // The frame's stored `pc` is only brought up to date before work that may need
@@ -4163,7 +4172,7 @@ impl Runtime {
         let args = f.args.clone();
         let env = f.env;
         let callee = f.callee;
-        let param_names = f.code.param_names.clone();
+        let param_names: Box<[Atom]> = f.code.param_names().into();
         let len = u32::try_from(args.len()).unwrap_or(u32::MAX);
         let mut map = Vec::new();
         let mapped_env = if mapped {

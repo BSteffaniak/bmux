@@ -537,8 +537,15 @@ pub fn code_line(name: &str) -> String {
     {
         let s = bmux_web_api::bmux_js::code_stats::read();
         format!(
-            "CODE {name} {} {} {} {} {} {}",
-            s.functions, s.instructions, s.code_bytes, s.wide, s.meta_bytes, s.feedback_bytes
+            "CODE {name} {} {} {} {} {} {} {} {}",
+            s.functions,
+            s.instructions,
+            s.code_bytes,
+            s.wide,
+            s.meta_bytes,
+            s.feedback_bytes,
+            s.placeholders,
+            s.placeholder_bytes
         )
     }
     #[cfg(not(feature = "bmux_js"))]
@@ -562,7 +569,7 @@ pub fn print_code_row(stdout: &str) {
         n(4) as f64 / n(3) as f64
     };
     println!(
-        "CODE {}: {} functions, {} instructions, {:.1} KiB instructions ({per:.2} bytes each, {} wide), {:.1} KiB tables, {:.1} KiB feedback",
+        "CODE {}: {} functions, {} instructions, {:.1} KiB instructions ({per:.2} bytes each, {} wide), {:.1} KiB tables, {:.1} KiB feedback; {} placeholders, {:.1} KiB",
         f.get(1).unwrap_or(&""),
         n(2),
         n(3),
@@ -570,5 +577,7 @@ pub fn print_code_row(stdout: &str) {
         n(5),
         n(6) as f64 / 1024.0,
         n(7) as f64 / 1024.0,
+        n(8),
+        n(9) as f64 / 1024.0,
     );
 }

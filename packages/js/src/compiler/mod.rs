@@ -276,7 +276,8 @@ pub struct Compiler<'a, 's> {
     analysis: Analysis<'s>,
     fns: Vec<FnCtx<'s>>,
     source: Rc<str>,
-    script_name: Rc<str>,
+    /// The source and name every function compiled here shares.
+    script: Rc<crate::bytecode::Script>,
     /// Register receiving statement completion values (scripts and eval code).
     completion_reg: Option<Reg>,
     /// Pending optional-chain short-circuit jumps.
@@ -352,8 +353,11 @@ impl<'a, 's> Compiler<'a, 's> {
             arena,
             analysis: Analysis::new(src, arena),
             fns: Vec::new(),
+            script: Rc::new(crate::bytecode::Script {
+                source: Some(source.clone()),
+                name: script_name,
+            }),
             source,
-            script_name,
             completion_reg: None,
             chain_exits: Vec::new(),
             self_name: None,
@@ -497,7 +501,7 @@ impl<'a, 's> Compiler<'a, 's> {
             name,
             code: enc.code,
             names: enc.names,
-            consts,
+            consts: consts.into_boxed_slice(),
             num_regs: ctx.max_reg.max(param_regs),
             length,
             param_regs,
@@ -506,17 +510,15 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: ctx.is_generator,
             strict: ctx.strict,
             this_mode,
-            handlers: enc.handlers,
+            extra: crate::bytecode::Extra::new(enc.handlers, Box::default()),
             feedback: crate::bytecode::Feedback::new(enc.prop_sites, enc.global_sites),
-            source: Some(self.source.clone()),
+            script: self.script.clone(),
             span,
             needs_args,
-            script_name: self.script_name.clone(),
             is_class_constructor,
             is_derived: ctx.is_derived,
             is_module: ctx.is_module,
             positions: enc.positions,
-            param_names: Vec::new(),
             lazy: None,
             slack: crate::bytecode::Slack::default(),
         });
@@ -855,13 +857,13 @@ impl<'a, 's> Compiler<'a, 's> {
         } else {
             ThisMode::Sloppy
         };
-        Rc::new(FunctionCode {
+        let code = Rc::new(FunctionCode {
             name: name
                 .or_else(|| func.name.map(|n| self.cstr(n.0)))
                 .unwrap_or_else(ConstStr::empty),
             code: Box::new([]),
             names: Box::new([]),
-            consts: Vec::new(),
+            consts: Box::default(),
             num_regs: 0,
             length: lazy.length,
             param_regs: 0,
@@ -870,17 +872,15 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: func.is_generator,
             strict: func.strict,
             this_mode,
-            handlers: Box::new([]),
+            extra: None,
             feedback: crate::bytecode::Feedback::default(),
-            source: Some(self.source.clone()),
+            script: self.script.clone(),
             span: (func.span.start, func.span.end),
             needs_args: false,
-            script_name: self.script_name.clone(),
             is_class_constructor: false,
             is_derived: func.kind == FunctionKind::DerivedConstructor,
             is_module: false,
             positions: crate::bytecode::Positions::default(),
-            param_names: Vec::new(),
             lazy: Some(Box::new(LazyCode {
                 offset: lazy.offset,
                 ctx: lazy.ctx,
@@ -892,7 +892,9 @@ impl<'a, 's> Compiler<'a, 's> {
                 compiled: std::cell::OnceCell::new(),
             })),
             slack: crate::bytecode::Slack::default(),
-        })
+        });
+        crate::bytecode::stats::note_placeholder(&code);
+        code
     }
 
     /// Compiles a lazily compiled function, parsed again from its source, in the context its
@@ -1673,11 +1675,14 @@ impl<'s> Compiler<'_, 's> {
         );
         self.completion_reg = saved_completion;
         let mut code = code;
-        if simple && let Some(c) = Rc::get_mut(&mut code) {
-            c.param_names = param_names
+        // Only a mapped arguments object reads the parameter names.
+        if mapped && let Some(c) = Rc::get_mut(&mut code) {
+            let names: Box<[crate::value::Atom]> = param_names
                 .iter()
                 .map(|(n, _)| self.atoms.intern_str(n))
                 .collect();
+            let handlers = c.extra.take().map_or_else(Box::default, |e| e.handlers);
+            c.extra = crate::bytecode::Extra::new(handlers, names);
         }
         Ok(code)
     }

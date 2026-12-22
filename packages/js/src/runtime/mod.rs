@@ -236,7 +236,7 @@ impl Drop for Runtime {
                     crate::code_cache::serialize_module(&m.code, &m.info, &self.atoms),
                 )
             };
-            if let Some(source) = &code.source {
+            if let Some(source) = code.source() {
                 c.cache.store(source, bytes);
             }
         }
@@ -733,7 +733,7 @@ impl Runtime {
                         } else {
                             name
                         };
-                        (format!("{}\t{name}@{}", code.script_name, code.span.0), n)
+                        (format!("{}\t{name}@{}", code.script_name(), code.span.0), n)
                     })
                     .collect()
             })

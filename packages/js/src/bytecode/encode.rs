@@ -267,7 +267,7 @@ pub fn disassemble(f: &super::FunctionCode) -> String {
         let _ = writeln!(out, "{pc:5}  {i:?}");
         pc = next;
     }
-    for h in &f.handlers {
+    for h in f.handlers() {
         let _ = writeln!(out, "handler {h:?}");
     }
     out

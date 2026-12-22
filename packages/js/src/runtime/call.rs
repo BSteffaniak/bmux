@@ -378,6 +378,11 @@ impl Runtime {
             c.clone()
         } else {
             let c = self.compile_lazy(&code, lazy)?;
+            // Damaged placeholder data (from a code cache) can name a span that parses as a
+            // placeholder again: such code never runs.
+            if c.lazy.is_some() {
+                return self.syntax_error("function source is unavailable");
+            }
             let _ = lazy.compiled.set(c.clone());
             c
         };
@@ -392,7 +397,7 @@ impl Runtime {
         code: &FunctionCode,
         lazy: &crate::bytecode::LazyCode,
     ) -> JsResult<Rc<FunctionCode>> {
-        let Some(source) = code.source.clone() else {
+        let Some(source) = code.source().cloned() else {
             return self.syntax_error("function source is unavailable");
         };
         let header = crate::parser::LazyHeader {
@@ -415,7 +420,7 @@ impl Runtime {
                     &arena,
                     &source,
                     source.clone(),
-                    code.script_name.clone(),
+                    code.script_name().clone(),
                 );
                 c.compile_lazy(func, code, lazy)
             });

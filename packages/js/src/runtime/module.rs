@@ -772,7 +772,7 @@ impl Runtime {
         };
         let referrer = match self.current_module() {
             Some(m) => self.modules.records[m].name.clone(),
-            None => code.script_name.clone(),
+            None => code.script_name().clone(),
         };
         let string_value = Value::string_in(&referrer, &mut self.heap);
         let job = self.native_fn_with(

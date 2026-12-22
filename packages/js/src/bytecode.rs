@@ -1401,10 +1401,12 @@ pub struct GlobalIc {
 
 /// A function's inline caches, allocated only once the function is warm.
 ///
-/// One [`IcEntry`] per property site and one [`GlobalIc`] per global name site, so code that
-/// runs once never pays for them. Until then sites record nothing, and every would-be recording counts
-/// toward the warm-up budget (one more than the number of sites: a function's second run
-/// allocates them, a run-once body whose loops hit no site twice never does).
+/// One entry per property site, then one per global name site (global entries use the
+/// kind, shape, slot and epoch fields), in one allocation made when the function is warm, so
+/// code that runs once never pays for them. Until then sites record nothing, and every
+/// would-be recording counts toward the warm-up budget (one more than the number of sites: a
+/// function's second run allocates them, a run-once body whose loops hit no site twice never
+/// does).
 #[derive(Debug, Default)]
 pub struct Feedback {
     /// Property sites.
@@ -1412,8 +1414,7 @@ pub struct Feedback {
     /// Global name sites.
     pub globals: u32,
     misses: Cell<u32>,
-    prop_entries: std::cell::OnceCell<Box<[Cell<IcEntry>]>>,
-    global_entries: std::cell::OnceCell<Box<[Cell<GlobalIc>]>>,
+    entries: std::cell::OnceCell<Box<[Cell<IcEntry>]>>,
 }
 
 impl Feedback {
@@ -1430,26 +1431,22 @@ impl Feedback {
     /// Whether the caches are allocated.
     #[must_use]
     pub fn is_allocated(&self) -> bool {
-        self.prop_entries.get().is_some()
+        self.entries.get().is_some()
     }
 
     /// Bytes the allocated caches take.
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.prop_entries
+        self.entries
             .get()
-            .map_or(0, |p| std::mem::size_of_val(&**p))
-            + self
-                .global_entries
-                .get()
-                .map_or(0, |g| std::mem::size_of_val(&**g))
+            .map_or(0, |e| std::mem::size_of_val(&**e))
     }
 
     /// Property site `i`'s entry (empty before allocation).
     #[inline]
     #[must_use]
     pub fn prop(&self, i: u32) -> IcEntry {
-        self.prop_entries
+        self.entries
             .get()
             .and_then(|p| p.get(i as usize))
             .map_or_else(IcEntry::default, Cell::get)
@@ -1459,16 +1456,23 @@ impl Feedback {
     #[inline]
     #[must_use]
     pub fn global(&self, i: u32) -> GlobalIc {
-        self.global_entries
+        let e = self
+            .entries
             .get()
-            .and_then(|p| p.get(i as usize))
-            .map_or_else(GlobalIc::default, Cell::get)
+            .and_then(|p| p.get(self.props as usize + i as usize))
+            .map_or_else(IcEntry::default, Cell::get);
+        GlobalIc {
+            kind: e.kind,
+            shape: e.shape,
+            slot: e.slot,
+            epoch: e.epoch,
+        }
     }
 
     /// Records `e` for property site `i` once the function is warm.
     #[inline]
     pub fn set_prop(&self, i: u32, e: IcEntry) {
-        if let Some(c) = self.entries().and_then(|(p, _)| p.get(i as usize)) {
+        if let Some(c) = self.entries().and_then(|p| p.get(i as usize)) {
             c.set(e);
         }
     }
@@ -1476,38 +1480,37 @@ impl Feedback {
     /// Records `e` for global site `i` once the function is warm.
     #[inline]
     pub fn set_global(&self, i: u32, e: GlobalIc) {
-        if let Some(c) = self.entries().and_then(|(_, g)| g.get(i as usize)) {
-            c.set(e);
+        let at = self.props as usize + i as usize;
+        if let Some(c) = self.entries().and_then(|p| p.get(at)) {
+            c.set(IcEntry {
+                kind: e.kind,
+                shape: e.shape,
+                slot: e.slot,
+                epoch: e.epoch,
+                ..IcEntry::default()
+            });
         }
     }
 
-    /// The caches, allocating them when this recording ends the warm-up.
-    fn entries(&self) -> Option<Entries<'_>> {
-        if let (Some(p), Some(g)) = (self.prop_entries.get(), self.global_entries.get()) {
-            return Some((p, g));
+    /// The entries, allocating them when this recording ends the warm-up.
+    fn entries(&self) -> Option<&[Cell<IcEntry>]> {
+        if let Some(e) = self.entries.get() {
+            return Some(e);
         }
         let m = self.misses.get() + 1;
         self.misses.set(m);
         if m <= self.props + self.globals {
             return None;
         }
-        let p = self.prop_entries.get_or_init(|| {
-            (0..self.props)
+        let e = self.entries.get_or_init(|| {
+            (0..self.props + self.globals)
                 .map(|_| Cell::new(IcEntry::default()))
                 .collect()
         });
-        let g = self.global_entries.get_or_init(|| {
-            (0..self.globals)
-                .map(|_| Cell::new(GlobalIc::default()))
-                .collect()
-        });
-        stats::note_feedback(std::mem::size_of_val(&**p) + std::mem::size_of_val(&**g));
-        Some((p, g))
+        stats::note_feedback(std::mem::size_of_val(&**e));
+        Some(e)
     }
 }
-
-/// A function's allocated property and global entries.
-type Entries<'a> = (&'a [Cell<IcEntry>], &'a [Cell<GlobalIc>]);
 
 /// Process-wide counters of compiled code, for measurement (`bmux_js::bytecode::stats`).
 pub mod stats {
@@ -1519,6 +1522,8 @@ pub mod stats {
     static META_BYTES: AtomicU64 = AtomicU64::new(0);
     static FEEDBACK_BYTES: AtomicU64 = AtomicU64::new(0);
     static WIDE: AtomicU64 = AtomicU64::new(0);
+    static PLACEHOLDERS: AtomicU64 = AtomicU64::new(0);
+    static PLACEHOLDER_BYTES: AtomicU64 = AtomicU64::new(0);
 
     /// What the counters hold.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1536,6 +1541,10 @@ pub mod stats {
         pub meta_bytes: u64,
         /// Inline cache bytes allocated.
         pub feedback_bytes: u64,
+        /// Placeholders of functions not compiled yet.
+        pub placeholders: u64,
+        /// Their bytes (the function record and the lazy compilation data).
+        pub placeholder_bytes: u64,
     }
 
     pub(crate) fn note_function(instructions: usize, code: usize, wide: usize, meta: usize) {
@@ -1544,6 +1553,21 @@ pub mod stats {
         CODE_BYTES.fetch_add(code as u64, Ordering::Relaxed);
         WIDE.fetch_add(wide as u64, Ordering::Relaxed);
         META_BYTES.fetch_add(meta as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_placeholder(f: &super::FunctionCode) {
+        PLACEHOLDERS.fetch_add(1, Ordering::Relaxed);
+        let lazy = f.lazy.as_ref().map_or(0, |l| {
+            std::mem::size_of::<super::LazyCode>()
+                + l.outer.names.capacity()
+                    * std::mem::size_of::<(std::rc::Rc<str>, super::OuterRef)>()
+                + l.outer
+                    .names
+                    .iter()
+                    .map(|(n, _)| n.len() + 16)
+                    .sum::<usize>()
+        });
+        PLACEHOLDER_BYTES.fetch_add((f.meta_bytes() + lazy) as u64, Ordering::Relaxed);
     }
 
     pub(crate) fn note_feedback(bytes: usize) {
@@ -1560,6 +1584,8 @@ pub mod stats {
             wide: WIDE.load(Ordering::Relaxed),
             meta_bytes: META_BYTES.load(Ordering::Relaxed),
             feedback_bytes: FEEDBACK_BYTES.load(Ordering::Relaxed),
+            placeholders: PLACEHOLDERS.load(Ordering::Relaxed),
+            placeholder_bytes: PLACEHOLDER_BYTES.load(Ordering::Relaxed),
         }
     }
 }
@@ -1688,7 +1714,7 @@ pub struct FunctionCode {
     /// The names instructions refer to (their `NameIx` operands index it).
     pub names: Box<[Atom]>,
     /// Constants.
-    pub consts: Vec<Const>,
+    pub consts: Box<[Const]>,
     /// Register count.
     pub num_regs: u16,
     /// Number of formal parameters before the first default or rest (the `length`).
@@ -1705,18 +1731,16 @@ pub struct FunctionCode {
     pub strict: bool,
     /// `this` binding mode.
     pub this_mode: ThisMode,
-    /// Exception handlers (innermost first for nested ranges).
-    pub handlers: Box<[Handler]>,
+    /// Exception handlers and mapped-arguments parameter names, which most functions lack.
+    pub extra: Option<Box<Extra>>,
     /// Inline caches, allocated once the function is warm.
     pub feedback: Feedback,
-    /// Source text for `Function.prototype.toString`.
-    pub source: Option<Rc<str>>,
+    /// The script or module the function belongs to (its source text and name).
+    pub script: Rc<Script>,
     /// Byte range of this function in `source`.
     pub span: (u32, u32),
     /// Whether the frame must keep all actual arguments (arguments object / rest).
     pub needs_args: bool,
-    /// The script or module name, for errors.
-    pub script_name: Rc<str>,
     /// Whether the function is a class constructor (`new` required).
     pub is_class_constructor: bool,
     /// Whether this is a derived class constructor.
@@ -1725,8 +1749,6 @@ pub struct FunctionCode {
     pub is_module: bool,
     /// Source positions: (instruction byte offset, source byte offset), sparse and ascending.
     pub positions: Positions,
-    /// Simple parameter names (for mapped arguments objects).
-    pub param_names: Vec<Atom>,
     /// For a function not compiled yet: how to parse and compile it on its first call.
     pub lazy: Option<Box<LazyCode>>,
     /// Slack tracking for the objects this function makes as a constructor.
@@ -1924,6 +1946,63 @@ fn read_leb_i(b: &[u8], r: &mut usize) -> Option<i64> {
     Some((u >> 1).cast_signed() ^ -((u & 1).cast_signed()))
 }
 
+/// The parts of compiled code most functions do not have.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    /// Exception handlers (innermost first for nested ranges).
+    pub handlers: Box<[Handler]>,
+    /// Simple parameter names (for mapped arguments objects).
+    pub param_names: Box<[Atom]>,
+}
+
+impl Extra {
+    /// `Some` when there is anything to keep.
+    #[must_use]
+    pub fn new(handlers: Box<[Handler]>, param_names: Box<[Atom]>) -> Option<Box<Self>> {
+        (!handlers.is_empty() || !param_names.is_empty()).then(|| {
+            Box::new(Self {
+                handlers,
+                param_names,
+            })
+        })
+    }
+}
+
+/// What every function of one script or module shares.
+#[derive(Debug)]
+pub struct Script {
+    /// The source text (for `Function.prototype.toString`, positions and lazy compilation).
+    pub source: Option<Rc<str>>,
+    /// The script or module name, for errors.
+    pub name: Rc<str>,
+}
+
+impl FunctionCode {
+    /// The source text of the function's script.
+    #[must_use]
+    pub fn source(&self) -> Option<&Rc<str>> {
+        self.script.source.as_ref()
+    }
+
+    /// The name of the function's script.
+    #[must_use]
+    pub fn script_name(&self) -> &Rc<str> {
+        &self.script.name
+    }
+
+    /// Exception handlers (innermost first for nested ranges).
+    #[must_use]
+    pub fn handlers(&self) -> &[Handler] {
+        self.extra.as_ref().map_or(&[], |e| &e.handlers)
+    }
+
+    /// Simple parameter names (for mapped arguments objects).
+    #[must_use]
+    pub fn param_names(&self) -> &[Atom] {
+        self.extra.as_ref().map_or(&[], |e| &e.param_names)
+    }
+}
+
 /// Records a freshly compiled function in [`stats`] (and, in debug builds, checks the
 /// compiler's output with the verifier).
 pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) {
@@ -1945,9 +2024,12 @@ impl FunctionCode {
     pub fn meta_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + std::mem::size_of_val(&*self.names)
-            + self.consts.capacity() * std::mem::size_of::<Const>()
-            + std::mem::size_of_val(&*self.handlers)
+            + std::mem::size_of_val(&*self.consts)
+            + self.extra.as_ref().map_or(0, |e| {
+                std::mem::size_of::<Extra>()
+                    + std::mem::size_of_val(&*e.handlers)
+                    + std::mem::size_of_val(&*e.param_names)
+            })
             + self.positions.bytes().len()
-            + self.param_names.capacity() * std::mem::size_of::<Atom>()
     }
 }

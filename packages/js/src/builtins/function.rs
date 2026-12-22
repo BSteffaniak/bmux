@@ -165,7 +165,7 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
     let g = *g;
     match &rt.heap.obj(g).kind {
         ObjectKind::Function(c) => {
-            if let Some(src) = &c.code.source {
+            if let Some(src) = c.code.source() {
                 let (a, b) = c.code.span;
                 if let Some(text) = src.get(a as usize..b as usize) {
                     let text = text.to_string();
