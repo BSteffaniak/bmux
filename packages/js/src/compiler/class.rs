@@ -91,7 +91,7 @@ impl<'s> Compiler<'_, 's> {
         self.open_scope(ScopeKind::Block, &names, false);
         for p in &private {
             let r = self.reg();
-            let desc = self.str_const(self.cstr(p.0));
+            let desc = self.str_const_of(p.0);
             self.emit(Instr::NewPrivateName { dst: r, desc });
             self.init_name(p, r);
             self.free_to(r);
@@ -151,7 +151,8 @@ impl<'s> Compiler<'_, 's> {
                     let Some(f) = &mem.value else { continue };
                     if let PropKey::Private(n) = &mem.key {
                         let pn = self.name(&format!("#{n}"));
-                        let code = self.compile_function(f, Some(self.cstr(pn.0)))?;
+                        let pname = self.cstr(pn.0);
+                        let code = self.compile_function(f, Some(pname))?;
                         let ci = self.konst(Const::Function(code));
                         let fr = self.reg();
                         self.emit(Instr::NewClosure { dst: fr, idx: ci });

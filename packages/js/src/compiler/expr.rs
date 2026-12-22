@@ -148,7 +148,7 @@ impl<'s> Compiler<'_, 's> {
             let r = base + u16::try_from(i).unwrap_or(u16::MAX);
             match part {
                 TemplatePart::Text(t) => {
-                    let c = self.str_const(self.cstr_units(*t));
+                    let c = self.str_const_of_units(*t);
                     self.emit(Instr::LoadConst { dst: r, idx: c });
                 }
                 TemplatePart::Expr(x, op) => {
@@ -348,7 +348,7 @@ impl<'s> Compiler<'_, 's> {
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::String(s, _) => {
-                let c = self.str_const(self.cstr_units(s));
+                let c = self.str_const_of_units(s);
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::Template { strings, exprs, .. } => {
@@ -389,7 +389,8 @@ impl<'s> Compiler<'_, 's> {
                 });
             }
             Expr::RegExp { pattern, flags, .. } => {
-                let c = self.konst(Const::RegExp(self.cstr(pattern.0), self.cstr(flags.0)));
+                let (p, fl) = (self.cstr(pattern.0), self.cstr(flags.0));
+                let c = self.konst(Const::RegExp(p, fl));
                 self.emit(Instr::NewRegExp { dst, idx: c });
             }
             Expr::Array(items, _) => {
@@ -641,7 +642,7 @@ impl<'s> Compiler<'_, 's> {
     fn super_key(&mut self, prop: &'s MemberProp<'s>, key: Reg) -> CResult<()> {
         match prop {
             MemberProp::Name(n) => {
-                let c = self.str_const(self.cstr(n.0));
+                let c = self.str_const_of(n.0);
                 self.emit(Instr::LoadConst { dst: key, idx: c });
             }
             // Converted to a property key by the access, after the super base is read.
@@ -1104,7 +1105,7 @@ impl<'s> Compiler<'_, 's> {
                 let k = self.reg();
                 match prop {
                     MemberProp::Name(n) => {
-                        let c = self.str_const(self.cstr(n.0));
+                        let c = self.str_const_of(n.0);
                         self.emit(Instr::LoadConst { dst: k, idx: c });
                     }
                     MemberProp::Computed(e) => self.expr(e, k)?,

@@ -108,7 +108,11 @@ impl ConstStr {
     /// The empty string.
     #[must_use]
     pub fn empty() -> Self {
-        Self::from_units(Vec::new())
+        thread_local! {
+            // One shared empty string per thread: functions without a name use it.
+            static EMPTY: ConstStr = ConstStr::from_slice(&[]);
+        }
+        EMPTY.with(Clone::clone)
     }
 
     /// Number of code units.

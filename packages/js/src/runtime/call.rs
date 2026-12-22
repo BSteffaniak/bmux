@@ -428,17 +428,13 @@ impl Runtime {
         let compiled =
             crate::parser::reparse_function(&source, &arena, &header, skip).and_then(|f| {
                 let func = arena.alloc(f);
-                let mut c = crate::compiler::Compiler::new(
+                let mut c = crate::compiler::Compiler::in_script(
                     &mut self.atoms,
                     &arena,
                     &source,
                     source.clone(),
-                    code.script_name().clone(),
+                    code.script.clone(),
                 );
-                if code.script.from_cache {
-                    // What this compiles keeps the mark: its placeholders came from the cache.
-                    c.mark_from_cache();
-                }
                 c.compile_lazy(func, code, lazy)
             });
         self.put_arena(arena);

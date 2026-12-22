@@ -1181,7 +1181,7 @@ impl Runtime {
         let a = if let Some(a) = c.cached_atom(self.id) {
             a
         } else {
-            let a = self.atoms.intern(c.units());
+            let a = self.atoms.intern_const(c);
             c.cache_atom(self.id, a);
             a
         };

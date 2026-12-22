@@ -90,6 +90,10 @@ struct Bindings<'s> {
 /// Bindings searched linearly up to this many.
 const INDEX_AFTER: usize = 12;
 
+/// Strings up to this many code units are compiled as the runtime's atom strings (see
+/// [`Compiler::cstr_units`]).
+const SHORT_STR: usize = 32;
+
 impl<'s> Bindings<'s> {
     fn find(&self, n: &str) -> Option<usize> {
         if self.items.len() > INDEX_AFTER {
@@ -291,12 +295,8 @@ pub struct Compiler<'a, 's> {
     /// When compiling a lazily compiled function: how names outside it resolve.
     outer: Option<OuterNames>,
     /// String constants made so far, by text (literals and names repeat across functions).
-    unit_strs: std::cell::RefCell<
-        std::collections::HashMap<&'s [u16], ConstStr, crate::atoms::UnitsHashBuilder>,
-    >,
-    text_strs: std::cell::RefCell<
-        std::collections::HashMap<&'s str, ConstStr, crate::atoms::UnitsHashBuilder>,
-    >,
+    unit_strs: std::collections::HashMap<&'s [u16], ConstStr, crate::atoms::UnitsHashBuilder>,
+    text_strs: std::collections::HashMap<&'s str, ConstStr, crate::atoms::UnitsHashBuilder>,
     /// Closed scopes kept for reuse (their binding lists keep their capacity).
     spare_scopes: Vec<Scope<'s>>,
     /// Finished functions' growable buffers kept for reuse.
@@ -353,24 +353,38 @@ impl<'a, 's> Compiler<'a, 's> {
         source: Rc<str>,
         script_name: Rc<str>,
     ) -> Self {
+        let script = Rc::new(crate::bytecode::Script {
+            source: Some(source.clone()),
+            name: script_name,
+            from_cache: false,
+        });
+        Self::in_script(atoms, arena, src, source, script)
+    }
+
+    /// Creates a compiler for `source` whose code belongs to `script` (the script of the
+    /// placeholder a lazily compiled function replaces: the same source, name and origin, so
+    /// code from a cache keeps its mark).
+    pub fn in_script(
+        atoms: &'a mut Atoms,
+        arena: &'s crate::arena::Arena,
+        src: &'s str,
+        source: Rc<str>,
+        script: Rc<crate::bytecode::Script>,
+    ) -> Self {
         Self {
             atoms,
             arena,
             analysis: Analysis::new(src, arena),
             fns: Vec::new(),
-            script: Rc::new(crate::bytecode::Script {
-                source: Some(source.clone()),
-                name: script_name,
-                from_cache: false,
-            }),
+            script,
             source,
             completion_reg: None,
             chain_exits: Vec::new(),
             self_name: None,
             field_name: None,
             outer: None,
-            unit_strs: std::cell::RefCell::default(),
-            text_strs: std::cell::RefCell::default(),
+            unit_strs: std::collections::HashMap::default(),
+            text_strs: std::collections::HashMap::default(),
             spare_scopes: Vec::new(),
             spare_buffers: Vec::new(),
             spare_binds: Vec::new(),
@@ -380,16 +394,6 @@ impl<'a, 's> Compiler<'a, 's> {
     /// A name for text that is not in the tree.
     fn name(&self, text: &str) -> Name<'s> {
         Name(self.arena.alloc_str(text))
-    }
-
-    /// Marks the code compiled here as coming from a code cache's placeholders (see
-    /// [`crate::bytecode::Script::from_cache`]).
-    pub fn mark_from_cache(&mut self) {
-        self.script = Rc::new(crate::bytecode::Script {
-            source: self.script.source.clone(),
-            name: self.script.name.clone(),
-            from_cache: true,
-        });
     }
 
     // ----- function contexts -----
@@ -424,22 +428,55 @@ impl<'a, 's> Compiler<'a, 's> {
         });
     }
 
-    /// The string constant for UTF-16 text from the tree (one per distinct text).
-    fn cstr_units(&self, u: &'s [u16]) -> ConstStr {
+    /// The string constant for UTF-16 text from the tree. Short text (names, keys and most
+    /// literals) is the runtime's atom string, so every compilation shares one copy and the
+    /// runtime finds the atom without copying again; longer text is shared per compilation.
+    fn cstr_units(&mut self, u: &'s [u16]) -> ConstStr {
+        if u.len() <= SHORT_STR {
+            return self.atom_str(u);
+        }
         self.unit_strs
-            .borrow_mut()
             .entry(u)
             .or_insert_with(|| ConstStr::from_slice(u))
             .clone()
     }
 
-    /// The string constant for a name from the tree (one per distinct name).
-    fn cstr(&self, t: &'s str) -> ConstStr {
+    /// The string constant for a name from the tree (see [`Self::cstr_units`]).
+    fn cstr(&mut self, t: &'s str) -> ConstStr {
+        if t.len() <= SHORT_STR {
+            let mut buf = [0_u16; SHORT_STR];
+            let mut n = 0;
+            for u in t.encode_utf16() {
+                buf[n] = u;
+                n += 1;
+            }
+            return self.atom_str(&buf[..n]);
+        }
         self.text_strs
-            .borrow_mut()
             .entry(t)
             .or_insert_with(|| ConstStr::from(t))
             .clone()
+    }
+
+    /// The constant index of the string constant for `t` (see [`Self::cstr`]).
+    fn str_const_of(&mut self, t: &'s str) -> u32 {
+        let s = self.cstr(t);
+        self.str_const(s)
+    }
+
+    /// The constant index of the string constant for `u` (see [`Self::cstr_units`]).
+    fn str_const_of_units(&mut self, u: &'s [u16]) -> u32 {
+        let s = self.cstr_units(u);
+        self.str_const(s)
+    }
+
+    /// The atom string for `u`, interning it.
+    fn atom_str(&mut self, u: &[u16]) -> ConstStr {
+        let a = self.atoms.intern(u);
+        self.atoms
+            .string(a)
+            .cloned()
+            .unwrap_or_else(|| ConstStr::from_slice(u))
     }
 
     /// A scope, reusing a closed one when there is one.
@@ -648,7 +685,7 @@ impl<'a, 's> Compiler<'a, 's> {
     }
 
     fn throw_error(&mut self, kind: ErrorKind, msg: &'static str) {
-        let msg = self.str_const(self.cstr(msg));
+        let msg = self.str_const_of(msg);
         self.emit(Instr::ThrowError { kind, msg });
     }
 
@@ -844,13 +881,16 @@ impl<'a, 's> Compiler<'a, 's> {
 
     /// The placeholder code of a function compiled on its first call.
     fn lazy_stub(
-        &self,
+        &mut self,
         func: &'s Function<'s>,
         lazy: crate::arena::Kept<'s, crate::ast::LazyFunction>,
         name: Option<ConstStr>,
         self_binding: bool,
     ) -> Rc<FunctionCode> {
         let lazy_rc = lazy.to_rc();
+        let name = name
+            .or_else(|| func.name.map(|n| self.cstr(n.0)))
+            .unwrap_or_else(ConstStr::empty);
         // A name no binding can have shows how unbound names resolve.
         let fallback = self.outer_ref(" ");
         let mut names: Vec<(crate::bytecode::SourceName, OuterRef, &str)> = lazy
@@ -884,9 +924,7 @@ impl<'a, 's> Compiler<'a, 's> {
             ThisMode::Sloppy
         };
         let code = Rc::new(FunctionCode {
-            name: name
-                .or_else(|| func.name.map(|n| self.cstr(n.0)))
-                .unwrap_or_else(ConstStr::empty),
+            name,
             code: Box::new([]),
             names: Box::new([]),
             consts: Box::default(),

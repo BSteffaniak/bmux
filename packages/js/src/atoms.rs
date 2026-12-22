@@ -269,6 +269,20 @@ impl Atoms {
         atom
     }
 
+    /// Interns a compile-time string as a string atom, keeping `s` itself as the atom's
+    /// string when the text is new (no copy).
+    pub fn intern_const(&mut self, s: &ConstStr) -> Atom {
+        if let Some(&a) = self.map.get(s.units()) {
+            self.pin(a);
+            return a;
+        }
+        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        self.entries.push(Entry::Str(s.clone()));
+        self.collectable.push(false);
+        self.map.insert(s.clone(), atom);
+        atom
+    }
+
     fn pin(&mut self, a: Atom) {
         if let Some(c) = self.collectable.get_mut(a.0 as usize) {
             *c = false;

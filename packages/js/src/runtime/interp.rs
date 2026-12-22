@@ -3848,6 +3848,15 @@ impl Runtime {
     }
 
     pub(crate) fn set_function_name(&mut self, f: Gc, key: PropertyKey, prefix: &str) {
+        if prefix.is_empty()
+            && let PropertyKey::Atom(a) = key
+            && !self.atoms.is_symbol(a)
+        {
+            // A plain name is its atom's string.
+            let s = self.atom_string(a);
+            self.define_value(f, names::NAME.into(), Value::String(s), CONFIGURABLE);
+            return;
+        }
         let base = match key {
             PropertyKey::Atom(a) if self.atoms.is_symbol(a) => match self.atoms.description(a) {
                 Some(d) => {
