@@ -34,13 +34,20 @@ const CACHED_WORDS: usize = 32 * 1024;
 /// `(cluster end, advance)` per grapheme cluster of a shaped word.
 type Clusters = Arc<[(usize, f32)]>;
 
+/// Shaped words by font size (bits) and word.
+type Words = BTreeMap<u32, BTreeMap<Box<str>, Clusters>>;
+
 /// Shaped words for one font face, kept across layouts.
 ///
 /// The cache belongs to one face: hand it only to measurers of the face it was filled with.
+/// Measurers forked for other threads ([`TextMeasurer::fork`]) read a snapshot of it
+/// (shared, never copied while nothing changes it) and keep what they shape themselves
+/// apart; the measurer they were forked from takes that in when they are done
+/// ([`TextMeasurer::adopt`]), so each word is shaped once.
 #[derive(Debug, Default)]
 pub struct ShapeCache {
     /// `(cluster end, advance)` per grapheme cluster, by font size (bits) and word.
-    words: RefCell<BTreeMap<u32, BTreeMap<Box<str>, Clusters>>>,
+    words: RefCell<Arc<Words>>,
     /// Number of cached words over all sizes.
     count: std::cell::Cell<usize>,
 }
@@ -66,7 +73,7 @@ impl ShapeCache {
 
     /// Drops every cached word.
     pub fn clear(&self) {
-        self.words.borrow_mut().clear();
+        *self.words.borrow_mut() = Arc::default();
         self.count.set(0);
     }
 
@@ -79,7 +86,7 @@ impl ShapeCache {
             self.clear();
         }
         let mut words = self.words.borrow_mut();
-        if words
+        if Arc::make_mut(&mut words)
             .entry(size.to_bits())
             .or_default()
             .insert(Box::from(word), clusters)
@@ -88,7 +95,35 @@ impl ShapeCache {
             self.count.set(self.count.get() + 1);
         }
     }
+
+    /// The words cached now, shared (forks read them).
+    fn snapshot(&self) -> Arc<Words> {
+        Arc::clone(&self.words.borrow())
+    }
+
+    /// Take in words shaped elsewhere (by forks).
+    fn merge(&self, learned: Words) {
+        for (size, words) in learned {
+            for (word, clusters) in words {
+                if self.count.get() >= CACHED_WORDS {
+                    return;
+                }
+                let mut all = self.words.borrow_mut();
+                if Arc::make_mut(&mut all)
+                    .entry(size)
+                    .or_default()
+                    .insert(word, clusters)
+                    .is_none()
+                {
+                    self.count.set(self.count.get() + 1);
+                }
+            }
+        }
+    }
 }
+
+/// Words a forked measurer shaped that its origin's cache lacked ([`TextMeasurer::learned`]).
+struct Learned(Words);
 
 /// Measures text with `bmux_text` and one font face.
 pub struct TextEngineMeasurer<'f> {
@@ -96,6 +131,8 @@ pub struct TextEngineMeasurer<'f> {
     cache: Option<&'f ShapeCache>,
     /// The font again, when other threads may use it ([`Self::shared`]).
     shared: Option<&'f (dyn ShapingFont + Sync)>,
+    /// Words shaped before a fork, read before `cache` (a forked measurer's).
+    base: Option<&'f Words>,
 }
 
 impl std::fmt::Debug for TextEngineMeasurer<'_> {
@@ -112,6 +149,7 @@ impl<'f> TextEngineMeasurer<'f> {
             font,
             cache: None,
             shared: None,
+            base: None,
         }
     }
 
@@ -123,6 +161,7 @@ impl<'f> TextEngineMeasurer<'f> {
             font,
             cache: Some(cache),
             shared: None,
+            base: None,
         }
     }
 
@@ -134,19 +173,27 @@ impl<'f> TextEngineMeasurer<'f> {
             font,
             cache: Some(cache),
             shared: Some(font),
+            base: None,
         }
     }
 }
 
-/// A [`TextEngineMeasurer`] for another thread: the same font, its own shaped words.
+/// A [`TextEngineMeasurer`] for another thread: the same font, the words its origin had
+/// shaped when it forked (read only, shared), and its own for what it shapes.
 struct Forked<'f> {
     font: &'f (dyn ShapingFont + Sync),
+    base: Arc<Words>,
     cache: ShapeCache,
 }
 
 impl Forked<'_> {
     fn measurer(&self) -> TextEngineMeasurer<'_> {
-        TextEngineMeasurer::with_cache(self.font, &self.cache)
+        TextEngineMeasurer {
+            font: self.font,
+            cache: Some(&self.cache),
+            shared: None,
+            base: Some(&self.base),
+        }
     }
 }
 
@@ -170,8 +217,20 @@ impl TextMeasurer for Forked<'_> {
     fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
         Some(Box::new(Forked {
             font: self.font,
+            base: Arc::clone(&self.base),
             cache: ShapeCache::new(),
         }))
+    }
+
+    fn learned(self: Box<Self>) -> Option<Box<dyn std::any::Any + Send>> {
+        let words = Arc::unwrap_or_clone(self.cache.words.into_inner());
+        (!words.is_empty()).then(|| Box::new(Learned(words)) as Box<dyn std::any::Any + Send>)
+    }
+
+    fn adopt(&self, learned: Box<dyn std::any::Any + Send>) {
+        if let Ok(learned) = learned.downcast::<Learned>() {
+            self.cache.merge(learned.0);
+        }
     }
 }
 
@@ -233,7 +292,10 @@ impl TextEngineMeasurer<'_> {
                         self.shape_into(word, start, size, &mut clusters);
                         continue;
                     }
-                    let shaped = cache.get(size, word).unwrap_or_else(|| {
+                    let based = self
+                        .base
+                        .and_then(|base| base.get(&size.to_bits())?.get(word).cloned());
+                    let shaped = based.or_else(|| cache.get(size, word)).unwrap_or_else(|| {
                         let mut shaped = Vec::new();
                         self.shape_into(word, 0, size, &mut shaped);
                         let shaped: Clusters = shaped.into();
@@ -347,8 +409,15 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
         let font = self.shared?;
         Some(Box::new(Forked {
             font,
+            base: self.cache.map(ShapeCache::snapshot).unwrap_or_default(),
             cache: ShapeCache::new(),
         }))
+    }
+
+    fn adopt(&self, learned: Box<dyn std::any::Any + Send>) {
+        if let (Some(cache), Ok(learned)) = (self.cache, learned.downcast::<Learned>()) {
+            cache.merge(learned.0);
+        }
     }
 
     fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {

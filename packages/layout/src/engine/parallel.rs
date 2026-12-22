@@ -100,40 +100,57 @@ pub fn warm_lines(e: &mut Engine<'_>, parallel: &Parallel, container: BoxId, wid
         .collect();
     let chunk = jobs.len().div_ceil(threads);
     let mut results: Vec<Vec<Warmed>> = (0..threads).map(|_| Vec::new()).collect();
+    // Each worker hands its measurer back: what it shaped stays for later layouts.
+    let mut returned: Vec<Option<Box<dyn crate::text::TextMeasurer + Send + '_>>> =
+        (0..threads).map(|_| None).collect();
     {
         let (tree, config, skips, viewport) = (e.tree, e.config, e.skips, e.viewport);
         let work: Vec<Box<dyn FnOnce() + Send + '_>> = jobs
             .chunks(chunk)
-            .zip(results.iter_mut())
+            .zip(results.iter_mut().zip(returned.iter_mut()))
             .zip(measurers)
-            .map(|((jobs, out), measurer)| -> Box<dyn FnOnce() + Send + '_> {
-                Box::new(move || {
-                    let mut stats = LayoutStats::default();
-                    let mut worker = Engine {
-                        tree,
-                        cache: &mut [],
-                        measurer: &*measurer,
-                        config,
-                        stats: &mut stats,
-                        subgrids: std::collections::BTreeMap::new(),
-                        viewport,
-                        resume: None,
-                        stop: None,
-                        progressive: false,
-                        partial: false,
-                        stopped: 0,
-                        panes: None,
-                        skips,
-                        parallel: None,
-                        ahead: true,
-                    };
-                    for (id, width, prepared) in jobs {
-                        out.push(inline::warm(&mut worker, *id, *width, prepared.clone()));
-                    }
-                })
-            })
+            .map(
+                |((jobs, (out, back)), measurer)| -> Box<dyn FnOnce() + Send + '_> {
+                    Box::new(move || {
+                        let mut stats = LayoutStats::default();
+                        let mut worker = Engine {
+                            tree,
+                            cache: &mut [],
+                            measurer: &*measurer,
+                            config,
+                            stats: &mut stats,
+                            subgrids: std::collections::BTreeMap::new(),
+                            viewport,
+                            resume: None,
+                            stop: None,
+                            progressive: false,
+                            partial: false,
+                            stopped: 0,
+                            panes: None,
+                            skips,
+                            parallel: None,
+                            ahead: true,
+                        };
+                        for (id, width, prepared) in jobs {
+                            out.push(inline::warm(&mut worker, *id, *width, prepared.clone()));
+                        }
+                        drop(worker);
+                        *back = Some(measurer);
+                    })
+                },
+            )
             .collect();
         parallel.pool.run(work);
+    }
+    // Every fork goes (and its share of the origin's words) before the origin takes in
+    // what they learned, so the origin's words are not copied.
+    let learned: Vec<_> = returned
+        .into_iter()
+        .flatten()
+        .filter_map(crate::text::TextMeasurer::learned)
+        .collect();
+    for learned in learned {
+        e.measurer.adopt(learned);
     }
     for warmed in results.into_iter().flatten() {
         let id = warmed.container();

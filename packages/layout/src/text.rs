@@ -106,6 +106,20 @@ pub trait TextMeasurer {
     fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
         None
     }
+
+    /// What a fork ([`Self::fork`]) learned that the measurer it was forked from may keep
+    /// (shaped words, say), once its work is done: hand it to that measurer's
+    /// [`Self::adopt`]. `None` (the default) when there is nothing to keep.
+    #[must_use]
+    fn learned(self: Box<Self>) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    /// Keep what a fork of this measurer learned ([`Self::learned`]); anything this
+    /// measurer does not recognize is ignored.
+    fn adopt(&self, learned: Box<dyn std::any::Any + Send>) {
+        let _ = learned;
+    }
 }
 
 impl<T: TextMeasurer + ?Sized> TextMeasurer for Box<T> {
@@ -131,6 +145,14 @@ impl<T: TextMeasurer + ?Sized> TextMeasurer for Box<T> {
 
     fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
         (**self).fork()
+    }
+
+    fn learned(self: Box<Self>) -> Option<Box<dyn std::any::Any + Send>> {
+        (*self).learned()
+    }
+
+    fn adopt(&self, learned: Box<dyn std::any::Any + Send>) {
+        (**self).adopt(learned);
     }
 }
 

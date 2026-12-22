@@ -2084,6 +2084,14 @@ impl<M: TextMeasurer> TextMeasurer for Measurer<M> {
         Some(Box::new(Measurer { inner }))
     }
 
+    fn learned(self: Box<Self>) -> Option<Box<dyn std::any::Any + Send>> {
+        Box::new(self.inner).learned()
+    }
+
+    fn adopt(&self, learned: Box<dyn std::any::Any + Send>) {
+        self.inner.adopt(learned);
+    }
+
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         self.inner.metrics(style)
     }

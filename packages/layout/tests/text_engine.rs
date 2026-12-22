@@ -186,3 +186,48 @@ fn cached_shaping_matches_uncached_and_is_reused() {
     cache.clear();
     assert!(cache.is_empty());
 }
+
+#[test]
+fn forks_read_the_shared_words_and_their_origin_keeps_what_they_shape() {
+    use bmux_css::properties::ComputedValues;
+    use bmux_layout::text::TextMeasurer;
+    use bmux_layout::text_engine::ShapeCache;
+
+    let font = MonospaceFont {
+        advance: 1.0,
+        ascent: 0.8,
+        descent: 0.2,
+        fixed: false,
+    };
+    let style = ComputedValues::initial(10.0);
+    let cache = ShapeCache::new();
+    let origin = TextEngineMeasurer::shared(&font, &cache);
+    origin.clusters("warm words here", &style, &mut Vec::new());
+    let warmed = cache.len();
+    assert_eq!(warmed, 3);
+    let forks: Vec<_> = (0..2).map(|_| origin.fork().expect("forks")).collect();
+    let mut answers = Vec::new();
+    for (index, fork) in forks.iter().enumerate() {
+        let text = format!("warm words here and new{index} ones");
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        fork.clusters(&text, &style, &mut a);
+        TextEngineMeasurer::new(&font).clusters(&text, &style, &mut b);
+        assert_eq!(a, b, "a fork measures as its origin does");
+        answers.push(text);
+    }
+    // The origin's cache is untouched while forks work.
+    assert_eq!(cache.len(), warmed);
+    for fork in forks {
+        if let Some(learned) = fork.learned() {
+            origin.adopt(learned);
+        }
+    }
+    // "here " (with its space: another word than the warmed "here"), "and ", "new0 ",
+    // "new1 " and "ones" come back; the warmed words were not shaped again.
+    assert_eq!(cache.len(), warmed + 5);
+    let before = cache.len();
+    for text in &answers {
+        origin.clusters(text, &style, &mut Vec::new());
+    }
+    assert_eq!(cache.len(), before, "nothing left to shape");
+}
