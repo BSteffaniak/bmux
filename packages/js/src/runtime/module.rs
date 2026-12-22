@@ -148,11 +148,11 @@ impl Runtime {
             });
             self.put_arena(arena);
             let (code, info) = compiled.map_err(JsError::Syntax)?;
-            if let Some(cache) = &cache {
-                cache.store_shared(
-                    &shared,
-                    crate::code_cache::serialize_module(&code, &info, &self.atoms),
-                );
+            if let Some(cache) = &cache
+                && let Some(bytes) =
+                    crate::code_cache::serialize_module_shared(&code, &info, &self.atoms)
+            {
+                cache.store_blob(&shared, bytes);
             }
             (code, info)
         };

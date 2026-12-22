@@ -1110,4 +1110,8 @@ impl bmux_js::ModuleCodeCache for ModuleCache {
     fn store_shared(&self, source: &std::sync::Arc<str>, bytes: Vec<u8>) {
         code_cache().store_shared(source, bytes);
     }
+
+    fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
+        code_cache().store_blob(source, bytes);
+    }
 }

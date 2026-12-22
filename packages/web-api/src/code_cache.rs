@@ -93,6 +93,12 @@ impl CodeCache {
 
     /// [`CodeCache::store`] keeping `source` itself (the runtime's copy) as the entry's source.
     pub fn store_shared(&self, source: &Arc<str>, bytecode: Vec<u8>) {
+        self.store_blob(source, bytecode.into());
+    }
+
+    /// [`CodeCache::store_shared`] keeping `bytecode`'s buffer itself, which lookups hand out
+    /// again (the engine may know things about that very buffer, such as what it checked).
+    pub fn store_blob(&self, source: &Arc<str>, bytecode: Arc<[u8]>) {
         let cost = entry_cost(source.len(), bytecode.len());
         let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if cost > cache.limit {
@@ -124,7 +130,7 @@ impl CodeCache {
             key(source),
             Entry {
                 source: shared.unwrap_or_else(|| Arc::clone(source)),
-                bytecode: bytecode.into(),
+                bytecode,
                 used: clock,
             },
         );

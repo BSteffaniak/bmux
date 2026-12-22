@@ -54,6 +54,9 @@ struct Writer<'a> {
     /// The bytes whose atom table seeded this writer's (same indices), with that table: an
     /// undecoded placeholder from them is copied as it is, without decoding it.
     verbatim: Option<Seed>,
+    /// Bodies written that this process checked before (copied as they were, or written from
+    /// code decoded and checked), by the offset of their function's encoding.
+    checked: Vec<(usize, Arc<Checked>)>,
 }
 
 /// Code-cache bytes and their atom table (see [`Writer::seed`]): the load they came from.
@@ -128,6 +131,11 @@ pub struct Checked {
     kinds: Box<[u8]>,
     /// What the code needs of the environments around its closures.
     needs: crate::bytecode::verify::EnvNeeds,
+    /// The frame the instructions were checked against: register and parameter register
+    /// counts and inline cache site counts (properties, globals).
+    frame: [u32; 4],
+    /// The exception handlers they were checked against.
+    handlers: Box<[Handler]>,
 }
 
 impl Checked {
@@ -227,9 +235,17 @@ impl Writer<'_> {
     }
 
     fn function(&mut self, f: &FunctionCode) {
+        let at = self.out.len();
         if let Some(c) = f.lazy.as_ref().and_then(|l| l.compiled.get()) {
             let c = c.clone();
             self.function(&c);
+            // Code decoded from shared bytes keeps what it was checked to be: its encoding
+            // here is the same frame, instructions, names, constants and handlers.
+            if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref())
+                && let Some(checked) = body.origin.bodies.as_ref().and_then(|b| b.get(body.start))
+            {
+                self.checked.push((at, checked));
+            }
             return;
         }
         if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref()) {
@@ -241,10 +257,16 @@ impl Writer<'_> {
                 && let Some(bytes) = origin.blob.get(body.start..body.end)
             {
                 self.out.extend_from_slice(bytes);
+                if let Some(checked) = origin.bodies.as_ref().and_then(|b| b.get(body.start)) {
+                    self.checked.push((at, checked));
+                }
                 return;
             }
             match body.decode() {
-                Some((c, _)) => self.function(&c),
+                Some((c, checked)) => {
+                    self.function(&c);
+                    self.checked.push((at, checked));
+                }
                 None => self.failed = true,
             }
             return;
@@ -529,7 +551,11 @@ impl Writer<'_> {
     }
 }
 
-fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<u8> {
+fn finish(
+    code: &FunctionCode,
+    atoms: &Atoms,
+    info: Option<&ModuleInfo>,
+) -> (Vec<u8>, Vec<(usize, Arc<Checked>)>) {
     let mut w = Writer {
         out: Vec::new(),
         atoms,
@@ -537,6 +563,7 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
         strings: Vec::new(),
         failed: false,
         verbatim: None,
+        checked: Vec::new(),
     };
     // Code loaded from a code cache is written again by copying the bodies nothing called
     // from those bytes, so the table starts as theirs. Their length is about the result's.
@@ -561,9 +588,9 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
     }
     w.u32(u32::try_from(at).unwrap_or(u32::MAX));
     if w.failed {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    w.out
+    (w.out, w.checked)
 }
 
 /// The first undecoded placeholder in `f`'s tree of functions.
@@ -602,13 +629,45 @@ impl Writer<'_> {
 /// damaged bytes: nothing to keep).
 #[must_use]
 pub fn serialize(code: &FunctionCode, atoms: &Atoms) -> Vec<u8> {
-    finish(code, atoms, None)
+    finish(code, atoms, None).0
 }
 
 /// Serializes a compiled module with its static module record.
 #[must_use]
 pub fn serialize_module(code: &FunctionCode, info: &ModuleInfo, atoms: &Atoms) -> Vec<u8> {
-    finish(code, atoms, Some(info))
+    finish(code, atoms, Some(info)).0
+}
+
+/// [`serialize`] as shared bytes for a code cache that keeps this very buffer
+/// ([`crate::ModuleCodeCache::store_blob`]); `None` when nothing could be written.
+///
+/// Bodies the process checked before (copied from shared bytes, or written from code decoded
+/// from them) are recorded as checked for this buffer too, so loading it in any runtime does
+/// not check them again.
+#[must_use]
+pub fn serialize_shared(code: &FunctionCode, atoms: &Atoms) -> Option<Arc<[u8]>> {
+    shared(finish(code, atoms, None))
+}
+
+/// [`serialize_module`] as shared bytes (see [`serialize_shared`]).
+#[must_use]
+pub fn serialize_module_shared(
+    code: &FunctionCode,
+    info: &ModuleInfo,
+    atoms: &Atoms,
+) -> Option<Arc<[u8]>> {
+    shared(finish(code, atoms, Some(info)))
+}
+
+fn shared((bytes, checked): (Vec<u8>, Vec<(usize, Arc<Checked>)>)) -> Option<Arc<[u8]>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let blob: Arc<[u8]> = bytes.into();
+    if !checked.is_empty() {
+        lock(&bodies_of(&blob).bodies).extend(checked);
+    }
+    Some(blob)
 }
 
 /// The decoded body of a function.
@@ -726,7 +785,19 @@ impl Loader<'_> {
             let len = self.len()?;
             let end = self.r.at().checked_add(len)?;
             if eager {
-                known = self.origin.bodies.as_ref().and_then(|b| b.get(start));
+                let frame = [
+                    u32::from(num_regs),
+                    u32::from(param_regs),
+                    feedback.props,
+                    feedback.globals,
+                ];
+                // What was checked holds for this load only with the same frame.
+                known = self
+                    .origin
+                    .bodies
+                    .as_ref()
+                    .and_then(|b| b.get(start))
+                    .filter(|k| k.frame == frame);
                 decoded = Some(self.body(known.as_deref())?);
                 if self.r.at() != end {
                     return None;
@@ -812,6 +883,13 @@ impl Loader<'_> {
                 names: f.names().len(),
                 kinds: kinds.into_boxed_slice(),
                 needs,
+                frame: [
+                    u32::from(f.num_regs),
+                    u32::from(f.param_regs),
+                    f.feedback.props,
+                    f.feedback.globals,
+                ],
+                handlers: f.handlers().into(),
             });
             if let Some(b) = &self.origin.bodies {
                 b.insert(start, Arc::clone(&checked));
@@ -886,6 +964,15 @@ impl Loader<'_> {
                 target: self.r.u32()?,
                 env_depth: self.r.u16()?,
             });
+        }
+        if let Some(k) = known
+            && (k.handlers.len() != handlers.len()
+                || k.handlers.iter().zip(&handlers).any(|(a, b)| {
+                    (a.start, a.end, a.target, a.env_depth)
+                        != (b.start, b.end, b.target, b.env_depth)
+                }))
+        {
+            return None;
         }
         let n = self.len()?;
         let bytes = self.r.take(n)?;
@@ -1422,5 +1509,29 @@ mod tests {
                 assert_eq!(verdicts[0], verdicts[1], "byte {at} set to {x}");
             }
         }
+    }
+
+    #[test]
+    fn bytes_written_again_keep_what_their_bodies_were_checked_to_be() {
+        let src = "function f(a) { return a + 1; } function g() { return 2; } f";
+        let first = compiled(src);
+        let source: Arc<str> = Arc::from(src);
+        let mut atoms = Atoms::new();
+        let a = deserialize_shared(&first, &mut atoms, &source).unwrap();
+        let (_, checked) = first_cached(&a).unwrap().decode().unwrap();
+        // Written again (the bodies nothing ran are copied as they were): the new buffer's
+        // copy of the checked body is known checked, in any runtime that loads it.
+        let second = serialize_shared(&a, &atoms).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let mut fresh = Atoms::new();
+        let b = deserialize_shared(&second, &mut fresh, &source).unwrap();
+        let (fb, again) = first_cached(&b).unwrap().decode().unwrap();
+        assert!(Arc::ptr_eq(&checked, &again));
+        assert!(crate::bytecode::verify::verify(&fb).is_ok());
+        // Bytes a cache copied are checked again (their buffer is not the one written).
+        let copy: Arc<[u8]> = second.to_vec().into();
+        let c = deserialize_shared(&copy, &mut fresh, &source).unwrap();
+        let (_, own) = first_cached(&c).unwrap().decode().unwrap();
+        assert!(!Arc::ptr_eq(&checked, &own));
     }
 }

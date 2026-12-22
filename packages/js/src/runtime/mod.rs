@@ -257,6 +257,13 @@ pub trait ModuleCodeCache {
     fn store_shared(&self, source: &std::sync::Arc<str>, bytes: Vec<u8>) {
         self.store(source, bytes);
     }
+    /// [`ModuleCodeCache::store_shared`] of bytes already in a shared buffer. A cache that
+    /// keeps this very buffer and hands it out again from
+    /// [`ModuleCodeCache::lookup_shared`] lets every runtime of the process skip checking
+    /// what the process checked before (see [`crate::code_cache`]); the default copies it.
+    fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
+        self.store_shared(source, bytes.to_vec());
+    }
 }
 
 /// Code offered to a code cache.
@@ -304,16 +311,16 @@ impl Drop for Runtime {
         ));
         for (cache, code, info) in offers {
             let bytes = if let Some(info) = &info {
-                crate::code_cache::serialize_module(&code, info, &self.atoms)
+                crate::code_cache::serialize_module_shared(&code, info, &self.atoms)
             } else {
-                crate::code_cache::serialize(&code, &self.atoms)
+                crate::code_cache::serialize_shared(&code, &self.atoms)
             };
-            // (Empty: a placeholder's damaged body kept it from being written.) The code's own
+            // (None: a placeholder's damaged body kept it from being written.) The code's own
             // copy of the source goes with it, not another.
             if let Some(source) = code.source()
-                && !bytes.is_empty()
+                && let Some(bytes) = bytes
             {
-                cache.store_shared(source, bytes);
+                cache.store_blob(source, bytes);
             }
         }
     }

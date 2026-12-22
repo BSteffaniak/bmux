@@ -177,7 +177,9 @@ impl Runtime {
                     let code = self
                         .compile_script_shared(&shared, name)
                         .map_err(JsError::Syntax)?;
-                    cache.store_shared(&shared, crate::code_cache::serialize(&code, &self.atoms));
+                    if let Some(bytes) = crate::code_cache::serialize_shared(&code, &self.atoms) {
+                        cache.store_blob(&shared, bytes);
+                    }
                     code
                 };
                 self.cached_code.push(super::CachedCode {
