@@ -397,6 +397,13 @@ impl Atoms {
     /// Interns a compile-time string as a string atom, keeping `s` itself as the atom's
     /// string when the text is new (no copy).
     pub fn intern_const(&mut self, s: &ConstStr) -> Atom {
+        if let Some(a) = self.in_base(s.units()) {
+            // The base atom's string, made on first use, can be `s` itself (no copy).
+            if let Some(Entry::Base(cell)) = self.entries.get(a.0 as usize) {
+                let _ = cell.set(s.clone());
+            }
+            return a;
+        }
         if let Some(&a) = self.map.get(s.units()) {
             self.pin(a);
             return a;
@@ -641,6 +648,24 @@ fn with_units<R>(s: &str, f: impl FnOnce(&[u16]) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compile_time_names_find_the_base() {
+        let mut first = Atoms::new();
+        let x = first.intern_str("zqxBaseName");
+        let base = std::sync::Arc::new(first.freeze());
+        let mut a = Atoms::with_base(base);
+        // A compile-time constant gets the base's atom, not a second one with the same text.
+        let s = ConstStr::from("zqxBaseName");
+        assert_eq!(a.intern_const(&s), x);
+        assert_eq!(a.intern_str("zqxBaseName"), x);
+        assert_eq!(a.intern_collectable(s.units()), x);
+        // Its string is the constant itself, not a copy.
+        assert_eq!(a.string(x).unwrap().units().as_ptr(), s.units().as_ptr());
+        let len = a.len();
+        assert_eq!(a.intern_const(&ConstStr::from("zqxBaseName")), x);
+        assert_eq!(a.len(), len);
+    }
 
     #[test]
     fn interning() {
