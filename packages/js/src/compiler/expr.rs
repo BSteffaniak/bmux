@@ -1245,17 +1245,35 @@ impl<'s> Compiler<'_, 's> {
             }
             UnaryOp::Delete => self.delete(arg, dst)?,
             UnaryOp::Void => {
-                let t = self.reg();
-                self.expr(arg, t)?;
+                // `void 0` (minifiers' `undefined`): a literal has no effect to keep.
+                if !matches!(
+                    arg,
+                    Expr::Number(..) | Expr::Bool(..) | Expr::Null(..) | Expr::String(..)
+                ) {
+                    let t = self.reg();
+                    self.expr(arg, t)?;
+                }
                 self.emit(Instr::LoadUndef { dst });
             }
             UnaryOp::Not => {
-                let r = self.expr_any(arg)?;
-                self.emit(Instr::Un {
-                    op: UnOp::Not,
-                    dst,
-                    src: r,
-                });
+                // `!0` / `!1` (minifiers' `true` / `false`) and other literals fold.
+                let folded = match arg {
+                    Expr::Number(n, _) => Some(*n == 0.0 || n.is_nan()),
+                    Expr::Bool(b, _) => Some(!*b),
+                    Expr::Null(_) => Some(true),
+                    Expr::String(s, _) => Some(s.is_empty()),
+                    _ => None,
+                };
+                if let Some(value) = folded {
+                    self.emit(Instr::LoadBool { dst, value });
+                } else {
+                    let r = self.expr_any(arg)?;
+                    self.emit(Instr::Un {
+                        op: UnOp::Not,
+                        dst,
+                        src: r,
+                    });
+                }
             }
             UnaryOp::Minus => {
                 if let Expr::Number(n, _) = arg {
