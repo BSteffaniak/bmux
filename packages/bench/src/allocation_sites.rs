@@ -624,7 +624,8 @@ fn elf_sections(bytes: &[u8]) -> Vec<(String, usize, usize)> {
 }
 
 /// The running executable's pages that are resident, by section and by the crate whose code or
-/// data occupies them (`mincore` over its mappings; Linux only, empty elsewhere).
+/// data occupies them (`/proc/self/pagemap` over its mappings; Linux only, empty elsewhere), and
+/// the linked size of each module's symbols for comparison.
 #[derive(Clone, Debug, Default)]
 pub struct ResidentImage {
     /// Resident bytes by section, largest first.
@@ -634,6 +635,9 @@ pub struct ResidentImage {
     pub crates: Vec<(String, u64)>,
     /// The same by crate and top-level module (`bmux_js::compiler`), largest first.
     pub modules: Vec<(String, u64)>,
+    /// Linked bytes of each crate and top-level module's symbols (functions and data), resident
+    /// or not, largest first.
+    pub linked: Vec<(String, u64)>,
 }
 
 impl ResidentImage {
@@ -657,6 +661,7 @@ fn imp_resident() -> ResidentImage {
     let exe = exe.to_string_lossy().into_owned();
     // Resident page addresses of every mapping of the executable.
     let mut resident = Vec::new();
+    let pagemap = std::fs::File::open("/proc/self/pagemap").ok();
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
     for line in maps.lines().filter(|l| l.ends_with(exe.as_str())) {
         let Some((start, end)) = line
@@ -672,16 +677,20 @@ fn imp_resident() -> ResidentImage {
         ) else {
             continue;
         };
+        // Mapped into this process (`/proc/self/pagemap`'s present bit), not merely in the
+        // page cache as `mincore` reports: a cached binary is wholly "resident" to `mincore`.
         let pages = (end - start) / PAGE;
-        let mut vec = vec![0_u8; pages];
-        // SAFETY: `start..end` is a mapping of this process, `vec` holds one byte per page.
-        let ok =
-            unsafe { libc::mincore(start as *mut libc::c_void, end - start, vec.as_mut_ptr()) };
-        if ok == 0 {
+        let mut entries = vec![0_u8; pages * 8];
+        let read = pagemap.as_ref().is_some_and(|f| {
+            std::os::unix::fs::FileExt::read_exact_at(f, &mut entries, (start / PAGE * 8) as u64)
+                .is_ok()
+        });
+        if read {
             resident.extend(
-                vec.iter()
+                entries
+                    .chunks_exact(8)
                     .enumerate()
-                    .filter(|(_, v)| **v & 1 == 1)
+                    .filter(|(_, e)| e[7] & 0x80 != 0)
                     .map(|(i, _)| start + i * PAGE),
             );
         }
@@ -705,6 +714,15 @@ fn imp_resident() -> ResidentImage {
     });
     symbols.sort_by_key(|s| s.0);
     symbols.dedup_by_key(|s| s.0);
+    let mut linked = BTreeMap::<String, u64>::new();
+    for (start, stop, _, module) in &symbols {
+        let label = if module.is_empty() {
+            "(unnamed)"
+        } else {
+            module.as_str()
+        };
+        *linked.entry(label.to_string()).or_default() += (stop - start) as u64;
+    }
     // The largest symbol size bounds how far back an overlapping symbol can start.
     let longest = symbols.iter().map(|s| s.1 - s.0).max().unwrap_or(0);
     let mut crates = BTreeMap::<String, u64>::new();
@@ -754,6 +772,7 @@ fn imp_resident() -> ResidentImage {
         sections: sort(sections),
         crates: sort(crates),
         modules: sort(modules),
+        linked: sort(linked),
     }
 }
 

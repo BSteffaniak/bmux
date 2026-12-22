@@ -556,7 +556,7 @@ cargo test --profile profiling -p bmux_html --features native,bmux_js,peak-sites
 
 `--peak-sites` runs each page cold in a fresh process and prints the resident set at its
 sampled peak by mapping (the cell heap's cage, `malloc`'s memory, stacks, the executable's
-pages), the executable's resident pages by section, crate and module (`mincore` against its
+pages), the executable's mapped pages by section, crate and module (`/proc/self/pagemap` against its
 symbol table), and the live Rust heap at its own peak by owner: every allocation records its
 call stack (`bmux_bench::allocation_sites`, glibc `backtrace`, through the bench's
 `SiteAllocator`, installed only with the `peak-sites` feature so the gates' counting allocator

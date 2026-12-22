@@ -234,9 +234,10 @@ fn print_report(
         ("section", &image.sections),
         ("crate", &image.crates),
         ("module", &image.modules),
+        ("module, linked (resident or not)", &image.linked),
     ] {
         println!("| executable pages resident at the end, by {title} | KiB |\n| --- | ---: |");
-        for (label, bytes) in rows.iter().take(25) {
+        for (label, bytes) in rows.iter().take(40) {
             println!("| {label} | {} |", kib(*bytes));
         }
         println!();
