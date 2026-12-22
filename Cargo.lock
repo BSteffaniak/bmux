@@ -7057,7 +7057,6 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cpu_dispatch",
  "serde",
- "serde_json",
 ]
 
 [[package]]

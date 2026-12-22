@@ -14,9 +14,6 @@ version     = { workspace = true }
 bmux_cpu_dispatch = { workspace = true }
 serde             = { workspace = true, features = ["derive", "std"] }
 
-[dev-dependencies]
-serde_json = { workspace = true }
-
 [features]
 default          = []
 fail-on-warnings = ["bmux_cpu_dispatch/fail-on-warnings"]
