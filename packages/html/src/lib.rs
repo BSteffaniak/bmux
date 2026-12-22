@@ -95,13 +95,14 @@ pub use assets::{
 /// that supply a transport or fetch host ([`NetworkHooks`]).
 pub use bmux_web_fetch as fetch;
 pub use document::{Document, Hosted, bound_pixels};
+/// The whole-document snapshot request model (`Document::snapshot`).
+pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
 pub use raster::{PixelRasterizer, scale_pixels};
 pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
 pub use seams::{
     Dom, DomEvent, EventDetail, HTML_NAMESPACE, IslandContent, LayoutEngine, MATHML_NAMESPACE,
     NodeKind, Page, PrintSetup, PrintedPage, Rasterizer, SVG_NAMESPACE, ScriptEngine,
-    ScriptRequest, ScrollAlign, ScrollPort, SharedPage, SnapshotOffsets, StyleEngine,
-    script_stopped,
+    ScriptRequest, ScrollAlign, ScrollPort, SharedPage, StyleEngine, script_stopped,
 };
 pub use snapshot::{DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget, ScrollTarget};
 pub use streaming::StreamingDocument;

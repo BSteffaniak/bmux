@@ -429,6 +429,102 @@ fn bench_relayout() {
     }
 }
 
+/// Whole-document queries after a layout at a new width and again with nothing changed:
+/// find (one match, many matches), sequential focus (first, next, last), a fragment
+/// anchor and the links in an area, on the large root-scrolled page with and without a
+/// root window.
+///
+/// ```sh
+/// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_queries
+/// ```
+#[test]
+#[ignore = "benchmark"]
+fn bench_queries() {
+    let steps: u16 = std::env::var("BENCH_STEPS")
+        .ok()
+        .and_then(|steps| steps.parse().ok())
+        .unwrap_or(6);
+    // Queries again with nothing changed, after each cold one.
+    let repeat: usize = std::env::var("BENCH_REPEAT")
+        .ok()
+        .and_then(|repeat| repeat.parse().ok())
+        .unwrap_or(1);
+    let pages = [
+        ("root-20k", root_scrolled(1500), false),
+        ("root-20k-window", root_scrolled(1500), true),
+    ];
+    for (name, source, window) in pages {
+        if std::env::var("BENCH_PAGE").is_ok_and(|only| name != only) {
+            continue;
+        }
+        let document = load(&source);
+        if window {
+            document.set_root_window(Some(0..40)).unwrap();
+        }
+        let _ = document.layout(VIEWPORT);
+        let mut times: Vec<(String, Vec<Duration>)> = Vec::new();
+        let mut time = |label: String, query: &mut dyn FnMut()| {
+            let start = Instant::now();
+            query();
+            let took = start.elapsed();
+            match times.iter_mut().find(|(name, _)| *name == label) {
+                Some((_, list)) => list.push(took),
+                None => times.push((label, vec![took])),
+            }
+        };
+        let queries: [(&str, &dyn Fn()); 6] = [
+            ("find one", &|| {
+                assert_eq!(document.find_all("Section 1490").unwrap().len(), 1);
+            }),
+            ("find many", &|| {
+                assert!(document.find_all("link").unwrap().len() >= 1500);
+            }),
+            ("focus first", &|| {
+                let first = document.focus_step(None, false).unwrap().expect("first");
+                let next = document
+                    .focus_step(Some(first.focusable.node), false)
+                    .unwrap();
+                assert!(next.is_some());
+            }),
+            ("focus last", &|| {
+                assert!(document.focus_step(None, true).unwrap().is_some());
+            }),
+            ("anchor", &|| {
+                assert!(document.anchor("#s1400").unwrap().is_some());
+            }),
+            ("links_in", &|| {
+                let area = bmux_html::models::CellRect::new(0, 6000, 60, 40);
+                assert!(!document.links_in(area).unwrap().is_empty());
+            }),
+        ];
+        let mut cols = 60;
+        for (query, run) in queries {
+            if std::env::var("BENCH_CASE").is_ok_and(|only| only != query) {
+                continue;
+            }
+            for _ in 0..steps {
+                // A layout at a width not seen before, finished as a host idles.
+                cols += 1;
+                let viewport = Viewport::new(cols, 40);
+                let mut pending = document.layout(viewport).pending;
+                for _ in 0..4 {
+                    if !pending {
+                        break;
+                    }
+                    pending = document.layout(viewport).pending;
+                }
+                time(format!("{query} cold"), &mut || run());
+                for _ in 0..repeat {
+                    time(format!("{query} warm"), &mut || run());
+                }
+            }
+        }
+        for (label, list) in &mut times {
+            println!("{name:<18} {label:<18} median {:>10.2?}", median(list));
+        }
+    }
+}
+
 /// [`root_scrolled`] with each section in a `content-visibility: auto` element.
 fn content_visible(sections: usize) -> String {
     root_scrolled(sections)

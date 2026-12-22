@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::models::{
     Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, DispatchFlags,
     DispatchInit, DispatchStep, ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot,
-    ListenOptions, NodeId, PixelSize, RasterImage, Viewport,
+    ListenOptions, NodeId, PixelSize, RasterImage, SnapshotRequest, Viewport,
 };
 pub use crate::models::{DomEvent, EventDetail};
 
@@ -405,23 +405,17 @@ pub trait LayoutEngine {
         Vec::new()
     }
 
-    /// The whole document as the latest layout paints it, with the painted items that
-    /// [`Self::layout`]'s snapshot leaves out because a clip hides them entirely (text a
-    /// scroll container has scrolled away, say), each cut by its clip, and the scroll
-    /// containers at `offsets`. Whole-document queries use it: find in page, list markers,
-    /// extraction. `None` when the backend's layout snapshots leave nothing out (use
-    /// those).
-    fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
-        let _ = offsets;
+    /// What the latest layout paints of the whole document, as `request` asks: the items
+    /// [`Self::layout`]'s snapshot leaves out because a clip hides them entirely or the
+    /// root window does not show them included (cut by their clips), on the requested
+    /// rows, at the requested scroll offsets, with the whole document's links, anchors and
+    /// focus targets when asked. Whole-document queries use it: find in page (the text
+    /// that may hold a match), focus traversal and fragment targets (the metadata), list
+    /// markers, extraction. Backends build only what the request asks for. `None` when the
+    /// backend's layout snapshots leave nothing out (use those).
+    fn snapshot(&mut self, request: &SnapshotRequest) -> Option<Arc<LayoutSnapshot>> {
+        let _ = request;
         None
-    }
-
-    /// The links, anchors and focus targets of the whole document (the snapshot's lists
-    /// with nothing left out), the scroll containers at `offsets`, and nothing it paints:
-    /// focus traversal and fragment targets read it. The default takes them from
-    /// [`Self::full_snapshot`].
-    fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
-        self.full_snapshot(offsets)
     }
 
     /// The document laid out for print (paged media): with `@media print` styles, on pages
@@ -526,20 +520,6 @@ pub struct PrintedPage {
     pub snapshot: LayoutSnapshot,
     /// Its pixels, when [`PrintSetup::raster`] asked for them.
     pub raster: Option<crate::models::RasterImage>,
-}
-
-/// Where a [`LayoutEngine::full_snapshot`] puts the scroll containers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SnapshotOffsets {
-    /// Scrolled as they are: the snapshot matches [`LayoutEngine::layout`]'s, hidden items
-    /// included.
-    #[default]
-    Current,
-    /// Every scroll container at offset zero: nothing is scrolled above or left of the
-    /// canvas, so every item the document paints is there. Positions are those of the
-    /// unscrolled document (subtract the containers' offsets to place them); the
-    /// snapshot's `scroll_containers` still report the current offsets.
-    Origin,
 }
 
 /// A scroll container as [`LayoutEngine`] reports it, in CSS px of the painted layout.

@@ -380,7 +380,9 @@ fn snapshot_metadata_is_the_whole_documents_where_it_shows() {
                 continue;
             }
             let whole = document
-                .full_snapshot(bmux_html::SnapshotOffsets::Current)
+                .snapshot(bmux_html::SnapshotRequest::whole(
+                    bmux_html::SnapshotOffsets::Current,
+                ))
                 .unwrap()
                 .unwrap();
             for anchor in &snapshot.anchors {

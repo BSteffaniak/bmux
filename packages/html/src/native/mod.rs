@@ -51,11 +51,9 @@ use crate::assets::AssetLoader;
 use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags, DispatchInit, DispatchStep,
     ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId,
-    PixelSize, RasterImage, Rgba, Viewport,
+    PixelSize, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest, SnapshotText, Viewport,
 };
-use crate::seams::{
-    Dom, IslandContent, LayoutEngine, NodeKind, Page, SnapshotOffsets, StyleEngine,
-};
+use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 /// The page laid out with its own (not cell-normalized) values and proportional font
@@ -86,6 +84,11 @@ struct Laid {
     /// What it shows: DOM version, style generation, image loads and
     /// [`NativePage::paint_epoch`] at its paint.
     shows: (u64, u64, u64, u64),
+    /// The whole document's metadata at each scroll offsets mode asked for (see
+    /// [`NativePage::whole_snapshot`]), until the next layout or scroll.
+    whole_metadata: Vec<(SnapshotOffsets, Arc<LayoutSnapshot>)>,
+    /// The laid-out texts of `tree`, indexed on the first whole-document text query.
+    texts: std::cell::OnceCell<bmux_paint::query::TextIndex>,
 }
 
 /// The tree and display list a relayout paints, with the document extent when nothing
@@ -1389,24 +1392,44 @@ impl NativePage {
         index_bands(snapshot, DEFAULT_BAND_ROWS);
     }
 
-    /// The latest layout painted whole, hidden items included (see
-    /// [`LayoutEngine::full_snapshot`]).
-    fn whole_snapshot(
-        &mut self,
-        offsets: SnapshotOffsets,
-        metadata_only: bool,
-    ) -> Option<LayoutSnapshot> {
+    /// What the latest layout paints of the whole document as `request` asks, hidden items
+    /// included (see [`LayoutEngine::snapshot`]): only the fragments the request needs are
+    /// built and projected, and the whole document's metadata is kept for the layout.
+    fn whole_snapshot(&mut self, request: &SnapshotRequest) -> Option<Arc<LayoutSnapshot>> {
         let mut laid = self.laid.take()?;
-        if offsets == SnapshotOffsets::Origin {
+        // The metadata alone does not change until the next layout or scroll.
+        let cacheable = request.text == SnapshotText::Nothing
+            && request.metadata
+            && self.frames.is_empty()
+            && !self.scroll_dirty;
+        if cacheable
+            && let Some((_, kept)) = laid
+                .whole_metadata
+                .iter()
+                .find(|(offsets, _)| *offsets == request.offsets)
+        {
+            let kept = Arc::clone(kept);
+            self.laid = Some(laid);
+            return Some(kept);
+        }
+        let origin = request.offsets == SnapshotOffsets::Origin;
+        if origin {
             laid.tree.set_scroll(&ScrollState::default());
         }
-        bmux_paint::realize_all(&mut laid.list, &laid.tree, &self.paint_source());
-        let project = if metadata_only {
-            bmux_paint::cells::project_metadata
-        } else {
-            bmux_paint::cells::project_all
-        };
-        let mut snapshot = project(&laid.list, &laid.tree, laid.cell).snapshot;
+        let fragments = self.requested_fragments(&laid, request);
+        let source = self.paint_source();
+        if request.metadata {
+            bmux_paint::realize_metadata(&mut laid.list, &laid.tree, &source);
+        }
+        bmux_paint::realize(&mut laid.list, &laid.tree, &source, &fragments);
+        let mut snapshot = bmux_paint::cells::project_fragments(
+            &laid.list,
+            &laid.tree,
+            laid.cell,
+            &fragments,
+            request.metadata,
+        )
+        .snapshot;
         // Frames go where the projected tree has their `<iframe>`s.
         if !self.frames.is_empty() {
             let keys = self.frame_keys();
@@ -1414,22 +1437,69 @@ impl NativePage {
                 &mut self.frames,
                 &keys,
                 (&laid.tree, laid.cell),
-                (&mut snapshot, self.viewport, Some((offsets, metadata_only))),
+                (&mut snapshot, self.viewport, Some(request)),
                 &BTreeMap::new(),
             );
         }
-        laid.tree
-            .set_scroll(&scroll::painted(&self.scroll, laid.cell));
-        // Gathered at the offsets the tree had.
-        laid.rects = std::cell::OnceCell::new();
+        if origin {
+            laid.tree
+                .set_scroll(&scroll::painted(&self.scroll, laid.cell));
+            // Gathered at the offsets the tree had.
+            laid.rects = std::cell::OnceCell::new();
+        }
         self.dress(
             &mut snapshot,
             (&laid.tree, &laid.list),
             self.viewport,
             laid.extent,
         );
+        let snapshot = Arc::new(snapshot);
+        if cacheable {
+            laid.whole_metadata
+                .push((request.offsets, Arc::clone(&snapshot)));
+        }
         self.laid = Some(laid);
         Some(snapshot)
+    }
+
+    /// The fragments of the latest layout whose items `request` paints, in paint order
+    /// (see [`SnapshotRequest`]).
+    fn requested_fragments(&self, laid: &Laid, request: &SnapshotRequest) -> Vec<usize> {
+        let tree = &laid.tree;
+        let source = self.paint_source();
+        let texts = || {
+            laid.texts
+                .get_or_init(|| bmux_paint::query::TextIndex::new(tree, &source))
+        };
+        let picked = match &request.text {
+            SnapshotText::Nothing => return Vec::new(),
+            SnapshotText::Containing(query) => Some(texts().containing(tree, &source, query)),
+            SnapshotText::Markers => Some(texts().markers(tree, &source)),
+            _ => None,
+        };
+        #[allow(clippy::cast_precision_loss)]
+        // Rows are far below f32 precision limits.
+        let rows = request.rows.as_ref().map(|rows| {
+            let px = |row: u32| row as f32 * laid.cell.height;
+            bmux_paint::cells::fragments_on_rows(tree, (px(rows.start), px(rows.end)))
+        });
+        match (picked, rows) {
+            (None, None) => tree.paint_order(),
+            (None, Some(rows)) => rows,
+            (Some(picked), rows) => {
+                let picked = bmux_paint::cells::in_paint_order(tree, &picked);
+                match rows {
+                    None => picked,
+                    Some(rows) => {
+                        let on: std::collections::BTreeSet<usize> = rows.into_iter().collect();
+                        picked
+                            .into_iter()
+                            .filter(|index| on.contains(index))
+                            .collect()
+                    }
+                }
+            }
+        }
     }
 
     /// The document laid out on pages with `@media print` styles (see
@@ -1665,6 +1735,8 @@ impl NativePage {
             rects: std::cell::OnceCell::new(),
             cols: viewport.cols,
             shows: self.shows(),
+            whole_metadata: Vec::new(),
+            texts: std::cell::OnceCell::new(),
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
@@ -2675,9 +2747,9 @@ impl LayoutEngine for NativePage {
         out
     }
 
-    fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
+    fn snapshot(&mut self, request: &SnapshotRequest) -> Option<Arc<LayoutSnapshot>> {
         self.ensure_layout();
-        self.whole_snapshot(offsets, false)
+        self.whole_snapshot(request)
     }
 
     fn paginate(
@@ -2702,11 +2774,6 @@ impl LayoutEngine for NativePage {
 
     fn release_print(&mut self) {
         self.printed = Vec::new();
-    }
-
-    fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
-        self.ensure_layout();
-        self.whole_snapshot(offsets, true)
     }
 
     fn needs_paint(&self) -> bool {
@@ -3131,11 +3198,7 @@ fn compose_frames(
     frames: &mut BTreeMap<NodeId, crate::frames::FrameSlot>,
     keys: &[(NodeId, Option<NodeKey>)],
     (tree, cell): (&FragmentTree, CellSize),
-    (snapshot, viewport, whole): (
-        &mut LayoutSnapshot,
-        Viewport,
-        Option<(SnapshotOffsets, bool)>,
-    ),
+    (snapshot, viewport, whole): (&mut LayoutSnapshot, Viewport, Option<&SnapshotRequest>),
     marks: &BTreeMap<NodeId, [usize; 4]>,
 ) {
     // Frames go in at their `<iframe>`s' places in paint order, the latest first so the
@@ -3192,22 +3255,22 @@ fn compose_frames(
             i64::from(content.row) - i64::from(slot.scroll.row),
         );
         let child = match whole {
-            Some((offsets, metadata_only)) => {
-                let whole_child = if metadata_only {
-                    page.full_metadata(offsets)
-                } else {
-                    page.full_snapshot(offsets)
-                };
-                let Some(whole_child) = whole_child else {
+            Some(request) => {
+                // The frame's whole document (its rows are its own).
+                let mut request = request.clone();
+                request.rows = None;
+                let Some(whole_child) = page.snapshot(&request) else {
                     continue;
                 };
                 whole_child
             }
-            None => child,
+            None => Arc::new(child),
         };
         drop(page);
         let offset = match whole {
-            Some((SnapshotOffsets::Origin, _)) => (i64::from(content.col), i64::from(content.row)),
+            Some(request) if request.offsets == SnapshotOffsets::Origin => {
+                (i64::from(content.col), i64::from(content.row))
+            }
             _ => offset,
         };
         // Focus targets go in order with the page's when the snapshot is dressed.
@@ -3325,10 +3388,10 @@ mod tests {
         assert!(snapshot.rows < plain.rows);
         // Whole-document queries see everything.
         let anchors = windowed
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         let reference = page(&sections(""))
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         assert_eq!(anchors.links.len(), reference.links.len());
         // `hidden` skips always, at its contain-intrinsic size.
@@ -3429,7 +3492,7 @@ mod tests {
         // their real sizes from then on), so the document's length is exact after it.
         assert!(moved.rows < plain.rows);
         let found = windowed
-            .full_snapshot(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::whole(SnapshotOffsets::Origin))
             .expect("snapshot");
         assert!(
             shows(&found, "Text 199 "),
@@ -3511,12 +3574,12 @@ mod tests {
         ));
         let _ = hidden.relayout(viewport).expect("layout");
         let whole = hidden
-            .full_snapshot(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::whole(SnapshotOffsets::Origin))
             .expect("snapshot");
         assert_eq!(crate::snapshot::find(&whole, "Text").len(), 0);
         assert_eq!(whole.links.len(), 0);
         let metadata = hidden
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         assert_eq!(metadata.focusables.len(), 0);
         assert!(
@@ -3592,10 +3655,10 @@ mod tests {
         queried.set_root_window(Some(0..20));
         let _ = queried.relayout(Viewport::new(60, 20)).expect("layout");
         let metadata = queried
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         let reference = whole
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         assert_eq!(metadata.anchors, reference.anchors);
         // At a new width it stops again, and the window still matches.
@@ -3838,7 +3901,7 @@ mod tests {
             "{order:?}"
         );
         let whole = parent
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         let names: Vec<NodeId> = whole.focusables.iter().map(|t| t.node).collect();
         let before = element_of(&parent, "before");
@@ -3925,7 +3988,7 @@ mod tests {
         assert!(text(&end, "Line 9").is_some_and(|run| run.origin.row == 4));
         // Whole-document snapshots hold every line of the frame.
         let whole = parent
-            .full_metadata(SnapshotOffsets::Origin)
+            .snapshot(&SnapshotRequest::metadata(SnapshotOffsets::Origin))
             .expect("metadata");
         let frame_links = whole
             .links

@@ -1575,7 +1575,7 @@ pub struct LayoutSnapshot {
     /// scroll containers' scrollports show (with a margin): content a scroll container has
     /// scrolled away adds none (the document's root content always does). Whole-document
     /// needs go through the engine's queries (`bmux_html::Document::focus_step`, `anchor`,
-    /// `focus_target`, `links_in`, `full_snapshot`).
+    /// `focus_target`, `links_in`, `snapshot` with a [`SnapshotRequest`]).
     pub links: Vec<LinkRegion>,
     /// Focus targets in tab order (see [`Self::links`] for which).
     pub focusables: Vec<Focusable>,
@@ -1637,6 +1637,133 @@ impl PartialEq for Rendering {
 }
 
 impl Eq for Rendering {}
+
+/// Where the scroll containers are in a whole-document snapshot ([`SnapshotRequest`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SnapshotOffsets {
+    /// Scrolled as they are: the snapshot matches the layout snapshot, hidden items
+    /// included.
+    #[default]
+    Current,
+    /// Every scroll container at offset zero: nothing is scrolled above or left of the
+    /// canvas, so every item the document paints is there. Positions are those of the
+    /// unscrolled document (subtract the containers' offsets to place them); the
+    /// snapshot's `scroll_containers` still report the current offsets.
+    Origin,
+}
+
+/// Which painted text a whole-document snapshot holds ([`SnapshotRequest::text`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum SnapshotText {
+    /// Everything painted (boxes, rules, runs, islands) on the requested rows.
+    #[default]
+    All,
+    /// The text runs of every block whose text may contain this text (ASCII
+    /// case-insensitive): at least the runs of every block where it occurs, each block's
+    /// runs all or none, so a search over them finds every match. Nothing else is painted.
+    Containing(String),
+    /// The list marker runs on the requested rows, and nothing else painted.
+    Markers,
+    /// Nothing painted: metadata only.
+    Nothing,
+}
+
+/// What a whole-document snapshot covers (`bmux_html`'s `LayoutEngine::snapshot` and
+/// `Document::snapshot`), where the layout snapshot holds only what the root window and
+/// the clips show.
+///
+/// Requests evolve by new fields with defaults and new [`SnapshotText`] variants (both are
+/// non-exhaustive), so a backend that predates a field answers with its default.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct SnapshotRequest {
+    /// The document rows (at [`Self::offsets`]) whose painted items to include: items with
+    /// a row in common with them, hidden by clips or not. `None`: every row.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub rows: Option<Range<u32>>,
+    /// Where the scroll containers are.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub offsets: SnapshotOffsets,
+    /// Which painted items to include.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text: SnapshotText,
+    /// Whether to include the links, anchors and focus targets of the whole document
+    /// (whatever the rows), in tab order.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata: bool,
+}
+
+impl SnapshotRequest {
+    /// The version of the request model: bumped with each new field or variant.
+    pub const VERSION: u32 = 1;
+
+    /// The whole document painted at `offsets`, with its metadata.
+    #[must_use]
+    pub const fn whole(offsets: SnapshotOffsets) -> Self {
+        Self {
+            rows: None,
+            offsets,
+            text: SnapshotText::All,
+            metadata: true,
+        }
+    }
+
+    /// What the document paints on `rows` at `offsets` (no metadata).
+    #[must_use]
+    pub const fn band(rows: Range<u32>, offsets: SnapshotOffsets) -> Self {
+        Self {
+            rows: Some(rows),
+            offsets,
+            text: SnapshotText::All,
+            metadata: false,
+        }
+    }
+
+    /// The whole document's links, anchors and focus targets at `offsets`, nothing painted.
+    #[must_use]
+    pub const fn metadata(offsets: SnapshotOffsets) -> Self {
+        Self {
+            rows: None,
+            offsets,
+            text: SnapshotText::Nothing,
+            metadata: true,
+        }
+    }
+
+    /// The runs of the blocks whose text may contain `query` (see
+    /// [`SnapshotText::Containing`]) at `offsets`, no metadata.
+    #[must_use]
+    pub fn containing(query: &str, offsets: SnapshotOffsets) -> Self {
+        Self {
+            rows: None,
+            offsets,
+            text: SnapshotText::Containing(query.to_string()),
+            metadata: false,
+        }
+    }
+
+    /// The whole document's list marker runs at `offsets`, no metadata.
+    #[must_use]
+    pub const fn markers(offsets: SnapshotOffsets) -> Self {
+        Self {
+            rows: None,
+            offsets,
+            text: SnapshotText::Markers,
+            metadata: false,
+        }
+    }
+
+    /// The same request with metadata (`true`) or without.
+    #[must_use]
+    pub const fn with_metadata(mut self, metadata: bool) -> Self {
+        self.metadata = metadata;
+        self
+    }
+}
 
 impl LayoutSnapshot {
     /// A snapshot that reports `error` and draws nothing else.
@@ -1748,5 +1875,27 @@ mod tests {
         };
         assert_eq!(container.max_offset(), CellPoint::new(0, 20));
         assert!(container.overflows());
+    }
+
+    #[test]
+    fn snapshot_requests_round_trip_and_default_missing_fields() {
+        for request in [
+            SnapshotRequest::whole(SnapshotOffsets::Origin),
+            SnapshotRequest::band(3..9, SnapshotOffsets::Current),
+            SnapshotRequest::metadata(SnapshotOffsets::Origin),
+            SnapshotRequest::containing("needle", SnapshotOffsets::Origin).with_metadata(true),
+            SnapshotRequest::markers(SnapshotOffsets::Current),
+        ] {
+            let json = serde_json::to_string(&request).unwrap();
+            assert_eq!(
+                serde_json::from_str::<SnapshotRequest>(&json).unwrap(),
+                request
+            );
+        }
+        // A request from before a field existed takes its default.
+        assert_eq!(
+            serde_json::from_str::<SnapshotRequest>("{\"metadata\":true}").unwrap(),
+            SnapshotRequest::whole(SnapshotOffsets::Current)
+        );
     }
 }

@@ -11,7 +11,7 @@ use bmux_html::models::{
     Activation, CellPoint, CellRect, InputEvent, LayoutSnapshot, Modifiers, NodeId, PagePolicy,
     ScriptPolicy, ScrollContainer, ScrollGranularity, ScrollRequest, TextRun, Viewport,
 };
-use bmux_html::{Document, HtmlEngine};
+use bmux_html::{Document, HtmlEngine, SnapshotOffsets, SnapshotRequest};
 
 const VIEWPORT: Viewport = Viewport::new(80, 24);
 
@@ -818,7 +818,7 @@ fn find_all_reveals_text_scroll_containers_hide() {
 }
 
 #[test]
-fn full_snapshots_hold_hidden_list_markers() {
+fn whole_document_snapshots_hold_hidden_list_markers() {
     let mut items = String::new();
     for index in 0..40 {
         items.push_str(&format!("<li>Item {index}</li>"));
@@ -836,15 +836,57 @@ fn full_snapshots_hold_hidden_list_markers() {
     };
     assert!(markers(&snapshot) < 40, "{}", markers(&snapshot));
     let full = document
-        .full_snapshot(bmux_html::SnapshotOffsets::Origin)
+        .snapshot(SnapshotRequest::whole(SnapshotOffsets::Origin))
         .unwrap()
         .expect("full snapshot");
     assert_eq!(markers(&full), 40);
     let current = document
-        .full_snapshot(bmux_html::SnapshotOffsets::Current)
+        .snapshot(SnapshotRequest::whole(SnapshotOffsets::Current))
         .unwrap()
         .expect("full snapshot");
     assert_eq!(markers(&current), 40);
+    // Asking for the markers alone gives the same runs and paints nothing else.
+    let marker_runs = |snapshot: &LayoutSnapshot| -> Vec<_> {
+        snapshot
+            .runs
+            .iter()
+            .filter(|run| run.kind == bmux_html::models::TextRunKind::Marker)
+            .cloned()
+            .collect()
+    };
+    for offsets in [SnapshotOffsets::Origin, SnapshotOffsets::Current] {
+        let whole = document
+            .snapshot(SnapshotRequest::whole(offsets))
+            .unwrap()
+            .unwrap();
+        let only = document
+            .snapshot(SnapshotRequest::markers(offsets))
+            .unwrap()
+            .unwrap();
+        assert_eq!(marker_runs(&only), marker_runs(&whole));
+        assert_eq!(only.runs.len(), 40);
+        assert!(only.boxes.is_empty() && only.links.is_empty());
+    }
+    // A band of rows holds what the whole document paints there, hidden or not.
+    let whole = document
+        .snapshot(SnapshotRequest::whole(SnapshotOffsets::Origin))
+        .unwrap()
+        .unwrap();
+    let band = document
+        .snapshot(SnapshotRequest::band(10..20, SnapshotOffsets::Origin))
+        .unwrap()
+        .unwrap();
+    let on_rows = |snapshot: &LayoutSnapshot| -> Vec<_> {
+        snapshot
+            .runs
+            .iter()
+            .filter(|run| (10..20).contains(&run.origin.row))
+            .map(|run| (run.origin, run.text.clone()))
+            .collect()
+    };
+    assert!(!on_rows(&whole).is_empty());
+    assert_eq!(on_rows(&band), on_rows(&whole));
+    assert!(band.runs.len() < whole.runs.len());
 }
 
 #[test]

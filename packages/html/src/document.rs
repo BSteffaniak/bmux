@@ -17,12 +17,13 @@ use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
     ErrorKind, Focusable, FrameId, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
     LayoutSnapshot, LinkRegion, Modifiers, NodeId, PixelSize, PointerAction, PointerButton,
-    RasterImage, ScrollGranularity, ScrollRequest, Viewport, WindowEvent,
+    RasterImage, ScrollGranularity, ScrollRequest, SnapshotOffsets, SnapshotRequest, Viewport,
+    WindowEvent,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, EventDetail, IslandContent, PrintSetup, PrintedPage, Rasterizer, ScriptEngine,
-    ScriptRequest, ScrollAlign, ScrollPort, SharedPage, SnapshotOffsets,
+    ScriptRequest, ScrollAlign, ScrollPort, SharedPage,
 };
 use crate::snapshot::{self, DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget};
 
@@ -593,19 +594,21 @@ impl Document {
         })
     }
 
-    /// The whole document as the latest layout paints it, hidden items included (see
-    /// [`crate::LayoutEngine::full_snapshot`]): for queries over all of it, where the
-    /// layout snapshot holds only what clips show. Backends whose snapshots leave nothing
-    /// out give their latest layout snapshot (with the containers as they are).
+    /// What the latest layout paints of the whole document as `request` asks, hidden items
+    /// included (see [`crate::LayoutEngine::snapshot`]): for queries over all of it, where
+    /// the layout snapshot holds only what the root window and the clips show. Only what
+    /// the request asks for is painted (a band of rows, the text that may hold a match,
+    /// list markers, the metadata). Backends whose snapshots leave nothing out give their
+    /// latest layout snapshot (with the containers as they are).
     ///
     /// # Errors
     ///
     /// * The engine has crashed.
-    pub fn full_snapshot(
+    pub fn snapshot(
         &self,
-        offsets: SnapshotOffsets,
+        request: SnapshotRequest,
     ) -> Result<Option<Arc<LayoutSnapshot>>, HtmlError> {
-        self.with_page(move |hosted| whole(hosted, offsets).map(|(snapshot, _)| snapshot))
+        self.with_page(move |hosted| whole(hosted, &request).map(|(snapshot, _)| snapshot))
     }
 
     /// The document laid out for print: `@media print` styles apply, the content is
@@ -664,7 +667,8 @@ impl Document {
             let Some(current) = fresh_snapshot(hosted) else {
                 return Vec::new();
             };
-            let Some((full, unscrolled)) = whole(hosted, SnapshotOffsets::Origin) else {
+            let request = SnapshotRequest::containing(&query, SnapshotOffsets::Origin);
+            let Some((full, unscrolled)) = whole(hosted, &request) else {
                 return Vec::new();
             };
             let page = hosted.page.borrow();
@@ -1071,27 +1075,33 @@ fn script_dirty(hosted: &mut Hosted) -> Dirty {
     }
 }
 
-/// The whole document painted at `offsets` and whether its positions are unscrolled, or
-/// the latest snapshot (as scrolled) from backends whose snapshots leave nothing out.
-fn whole(hosted: &mut Hosted, offsets: SnapshotOffsets) -> Option<(Arc<LayoutSnapshot>, bool)> {
+/// What the whole document paints as `request` asks and whether its positions are
+/// unscrolled, or the latest snapshot (as scrolled) from backends whose snapshots leave
+/// nothing out.
+fn whole(hosted: &mut Hosted, request: &SnapshotRequest) -> Option<(Arc<LayoutSnapshot>, bool)> {
     let current = fresh_snapshot(hosted)?;
-    let full = hosted.page.borrow_mut().full_snapshot(offsets);
+    let full = hosted.page.borrow_mut().snapshot(request);
     Some(full.map_or((current, false), |mut full| {
-        annotate_islands(hosted, &mut full);
-        (Arc::new(full), offsets == SnapshotOffsets::Origin)
+        if !full.islands.is_empty() {
+            annotate_islands(hosted, Arc::make_mut(&mut full));
+        }
+        (full, request.offsets == SnapshotOffsets::Origin)
     }))
 }
 
-/// The whole document's metadata at `offsets` (see `LayoutEngine::full_metadata`), the
+/// The whole document's metadata at `offsets` (see [`SnapshotRequest::metadata`]), the
 /// latest snapshot, and whether the metadata is unscrolled (else it is the snapshot's).
 fn whole_metadata(
     hosted: &mut Hosted,
     offsets: SnapshotOffsets,
 ) -> Option<(Arc<LayoutSnapshot>, Arc<LayoutSnapshot>, bool)> {
     let current = fresh_snapshot(hosted)?;
-    let full = hosted.page.borrow_mut().full_metadata(offsets);
+    let full = hosted
+        .page
+        .borrow_mut()
+        .snapshot(&SnapshotRequest::metadata(offsets));
     Some(match full {
-        Some(full) => (Arc::new(full), current, offsets == SnapshotOffsets::Origin),
+        Some(full) => (full, current, offsets == SnapshotOffsets::Origin),
         None => (Arc::clone(&current), current, false),
     })
 }

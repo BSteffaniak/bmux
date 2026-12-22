@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use bmux_html::models::{CellPixels, CellRect, PagePolicy, Viewport};
-use bmux_html::{Document, HtmlEngine, PrintSetup, SnapshotOffsets};
+use bmux_html::{Document, HtmlEngine, PrintSetup, SnapshotOffsets, SnapshotRequest};
 
 const VIEWPORT: Viewport = Viewport::new(60, 20);
 
@@ -75,7 +75,9 @@ fn answers(document: &Document) -> Vec<String> {
     }
     let first = document.focus_step(None, false).unwrap();
     out.push(format!("focus_step {first:?}"));
-    let snapshot = document.full_snapshot(SnapshotOffsets::Origin).unwrap();
+    let snapshot = document
+        .snapshot(SnapshotRequest::whole(SnapshotOffsets::Origin))
+        .unwrap();
     let snapshot = snapshot.expect("native snapshots");
     out.push(format!(
         "full_snapshot rows {} runs {} links {} focusables {} anchors {}",
@@ -94,6 +96,37 @@ fn answers(document: &Document) -> Vec<String> {
             .map(|run| (run.origin, run.text.clone()))
             .collect::<Vec<_>>()
     ));
+    // The parts of the whole document a query asks for alone.
+    for (label, request) in [
+        ("markers", SnapshotRequest::markers(SnapshotOffsets::Origin)),
+        (
+            "containing",
+            SnapshotRequest::containing("needle27", SnapshotOffsets::Origin),
+        ),
+        (
+            "band",
+            SnapshotRequest::band(200..230, SnapshotOffsets::Origin),
+        ),
+        (
+            "metadata",
+            SnapshotRequest::metadata(SnapshotOffsets::Current),
+        ),
+    ] {
+        let part = document
+            .snapshot(request)
+            .unwrap()
+            .expect("native snapshots");
+        out.push(format!(
+            "snapshot {label} runs {:?} links {} focusables {} anchors {}",
+            part.runs
+                .iter()
+                .map(|run| (run.origin, run.text.clone()))
+                .collect::<Vec<_>>(),
+            part.links.len(),
+            part.focusables.len(),
+            part.anchors.len()
+        ));
+    }
     let target = document.with_page(|hosted| {
         let page = hosted.page.borrow();
         page.element_by_id("b290").expect("button")
@@ -167,4 +200,90 @@ fn every_whole_document_query_answers_as_on_the_page_laid_out_whole() {
         assert!(answer.contains(absent), "{answer}");
     }
     println!("{}", whole.join("\n"));
+}
+
+/// Text where a block's runs differ from its laid-out text: soft hyphens, tabs, no-break
+/// spaces, right-to-left text, an ellipsis, generated content, a block interrupting an
+/// inline (two inline formatting contexts in one block), list markers and a scroll pane.
+const TRICKY: &str = "<!DOCTYPE html><body style='margin:0'>\
+    <p>ex\u{ad}ample hy\u{ad}phen\u{ad}ated words</p>\
+    <pre>tab\tseparated\tcolumns</pre>\
+    <p>no\u{a0}break space and two  spaces</p>\
+    <p dir=rtl>\u{5e9}\u{5dc}\u{5d5}\u{5dd} mixed abc</p>\
+    <div style='width:10em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>\
+    an ellipsized line that keeps going well past its box</div>\
+    <p class=gen>generated</p><style>.gen::before { content: 'before ' } \
+    .gen::after { content: ' after' }</style>\
+    <div>inline start <span>outer <div>inner block</div> outer end</span> inline end</div>\
+    <ol><li>first item</li><li>second item</li></ol>\
+    <ul style='list-style-position:inside'><li>inside item</li></ul>\
+    <div style='height:2em;overflow:auto'><p>pane one</p><p>pane two</p><p>pane three</p></div>\
+    </body>";
+
+/// Searching the text a query may be in finds what searching the whole document does.
+#[test]
+fn finding_in_the_text_that_may_match_finds_what_the_whole_document_does() {
+    let document = HtmlEngine::native()
+        .load(TRICKY, None, PagePolicy::default())
+        .unwrap();
+    let _ = document.layout(Viewport::new(30, 10));
+    let whole = document
+        .snapshot(SnapshotRequest::whole(SnapshotOffsets::Origin))
+        .unwrap()
+        .unwrap();
+    for query in [
+        "example",
+        "ex ample",
+        "hyphen",
+        "phen ated",
+        "tab",
+        "tab separated",
+        "separated col",
+        "no break",
+        "two spaces",
+        "two  spaces",
+        "abc",
+        "mixed",
+        "\u{5dc}",
+        "ellipsized",
+        "past its",
+        "\u{2026}",
+        "before gen",
+        "generated after",
+        "start outer",
+        "outer inner",
+        "inner block",
+        "outer end inline",
+        "first",
+        "item",
+        "inside item",
+        "\u{2022}",
+        "pane three",
+        " ",
+        "e",
+        "zzz",
+    ] {
+        let expected = bmux_html::snapshot::find(&whole, query);
+        let part = document
+            .snapshot(SnapshotRequest::containing(query, SnapshotOffsets::Origin))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bmux_html::snapshot::find(&part, query),
+            expected,
+            "{query:?}"
+        );
+        // `find_all` gives each match where revealing it puts it.
+        let found: Vec<_> = document
+            .find_all(query)
+            .unwrap()
+            .into_iter()
+            .map(|found| (found.found.context, found.found.source))
+            .collect();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|found| (found.context, found.source))
+            .collect();
+        assert_eq!(found, expected, "{query:?}");
+    }
 }

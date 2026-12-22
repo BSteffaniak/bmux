@@ -230,14 +230,30 @@ The host scrolls the document; the document scrolls its scroll containers
   its display list again, then projects what the scrolled containers show:
   painted items a clip hides entirely are left out of the snapshot (focus
   targets, anchors and links still cover the whole document).
-* **Whole-document queries.** `Document::full_snapshot` paints the latest
-  layout whole, hidden items included, with the containers as they are or all
-  at offset zero (`SnapshotOffsets::Origin`, where nothing is scrolled off the
-  canvas): list markers and extraction read it. `Document::find_all` searches
-  all of the document's text, including text containers scrolled away or clip,
-  and gives each match the container offsets that reveal it;
+* **Whole-document queries.** `Document::snapshot(SnapshotRequest)` paints what
+  a request asks of the latest layout, hidden items included, with the
+  containers as they are or all at offset zero (`SnapshotOffsets::Origin`,
+  where nothing is scrolled off the canvas): the whole document
+  (`SnapshotRequest::whole`), a band of document rows (`band`), the list markers
+  (`markers`, which extraction reads), the runs of the blocks whose text may hold
+  a search (`containing`), or the whole document's links, anchors and focus
+  targets (`metadata`). Only the fragments the request needs are built and
+  projected: text requests read an index of the laid-out texts (one per inline
+  formatting context, kept with the layout), and metadata requests build only
+  the fragments whose items may add metadata (`bmux_paint::realize_metadata`)
+  and keep their answer until the next layout or scroll. `SnapshotRequest`
+  (in `bmux_html_models`) is non-exhaustive and versioned
+  (`SnapshotRequest::VERSION`) so requests can grow. `Document::find_all`
+  searches all of the document's text, including text containers scrolled away
+  or clip, and gives each match the container offsets that reveal it;
   `Document::reveal_match` applies them. `snapshot::find` (and
-  `Document::find`) search only what a snapshot shows.
+  `Document::find`) search only what a snapshot shows. On the 20 000 element
+  root-scrolled page (`bench_pages bench_queries`), a search that matches once
+  takes about 1 ms (8 ms right after a layout at a new width, which indexes the
+  texts; 20–50 ms before), and focus steps, anchors and `links_in` take about
+  3 ms after such a layout and 20–50 µs after that (1.5–5 ms before); with a
+  root window the first metadata query after a new width builds the metadata
+  fragments the window did not paint (about 15–20 ms, 28 ms before).
 * **Print.** `Document::paginate(PrintSetup)` lays the document out for paged
   media: styles are computed for `print` (so `@media print` sheets apply and
   `screen` ones do not), the content is fragmented onto pages
@@ -345,8 +361,8 @@ only a frame changes:
   root, then the page's around the `<iframe>`: wheel and keyboard scrolling
   over a frame and the reveals of `find_all`, `anchor` and `focus_step` scroll
   frame panes and roots and chain on to the page (overscroll behavior: auto).
-* **Queries.** `full_snapshot` / `full_metadata` hold the frames' whole
-  documents, so `find_all`, `focus_step`, `anchor` and `links_in` see their
+* **Queries.** Whole-document snapshots (`Document::snapshot`) hold the
+  frames' whole documents, so `find_all`, `focus_step`, `anchor` and `links_in` see their
   content. `hit_test`
   descends into frames and returns namespaced nodes; `frame_at(point)` gives
   the frame, its `<iframe>` and the cell in the frame document; frames of frames
