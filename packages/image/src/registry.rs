@@ -13,7 +13,9 @@ use crate::model::{
 #[derive(Clone, Debug)]
 #[allow(dead_code)] // Used when multiple image features are enabled; dead in single-feature combos
 enum ChangeLogEntry {
-    Added { sequence: u64, image: PaneImage },
+    /// The image with this id was placed or changed; its content is the live one (a delta
+    /// reads it from the images, so the log keeps no copy of its payload).
+    Added { sequence: u64, image_id: u64 },
     Removed { sequence: u64, image_id: u64 },
 }
 
@@ -28,6 +30,101 @@ struct KittyChunkAccumulator {
     /// The first chunk's medium, compression, quietness and placement: later chunks carry only
     /// their data.
     details: crate::model::KittyTransmitDetails,
+}
+
+/// Image bytes shared by every registry of one budget (all of a server's panes), and the most
+/// they may hold together. Clones share the same count.
+#[derive(Clone, Debug)]
+pub struct ImageBudget {
+    limit: usize,
+    used: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ImageBudget {
+    /// A budget of at most `limit` bytes (0: unlimited, only counted).
+    #[must_use]
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: std::sync::Arc::default(),
+        }
+    }
+
+    /// The bytes the registries of this budget hold now.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The most bytes they may hold (0: unlimited).
+    #[must_use]
+    pub const fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
+/// What one registry has charged to its budget. A copy of a registry (a capture) is charged
+/// nothing; dropping the registry returns its charge.
+#[derive(Debug, Default)]
+struct BudgetCharge {
+    budget: Option<ImageBudget>,
+    charged: usize,
+}
+
+impl Clone for BudgetCharge {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Drop for BudgetCharge {
+    fn drop(&mut self) {
+        self.set(0);
+    }
+}
+
+impl BudgetCharge {
+    /// A charge of nothing to the same budget.
+    fn sibling(&self) -> Self {
+        Self {
+            budget: self.budget.clone(),
+            charged: 0,
+        }
+    }
+
+    /// Charge `bytes` in place of what was charged.
+    fn set(&mut self, bytes: usize) {
+        if let Some(budget) = &self.budget {
+            use std::sync::atomic::Ordering;
+            if bytes > self.charged {
+                budget.used.fetch_add(bytes - self.charged, Ordering::Relaxed);
+            } else {
+                budget.used.fetch_sub(self.charged - bytes, Ordering::Relaxed);
+            }
+        }
+        self.charged = bytes;
+    }
+
+    /// The most bytes this registry may hold, with what the others of its budget hold.
+    fn allowance(&self) -> Option<usize> {
+        let budget = self.budget.as_ref().filter(|budget| budget.limit > 0)?;
+        let others = budget.used().saturating_sub(self.charged);
+        Some(budget.limit.saturating_sub(others))
+    }
+}
+
+/// The limits one registry keeps.
+#[derive(Clone, Debug)]
+pub struct ImageLimits {
+    /// Images kept (placed or retained in history).
+    pub max_images: usize,
+    /// Bytes one image may hold (0: unlimited); a larger one is dropped.
+    pub max_image_bytes: usize,
+    /// Bytes the registry's images may hold together (0: unlimited); the oldest go first.
+    pub max_pane_bytes: usize,
+    /// The budget shared with other registries, if any; the oldest of this registry's images go
+    /// first when it is exceeded.
+    pub budget: Option<ImageBudget>,
 }
 
 /// Most bytes one Kitty image may hold when the registry sets no byte limit.
@@ -52,6 +149,10 @@ pub struct ImageRegistry {
     max_images: usize,
     /// Maximum bytes of image payload per pane (0 = unlimited).
     max_bytes: usize,
+    /// Maximum bytes of one image (0 = unlimited).
+    max_image_bytes: usize,
+    /// What this registry holds, charged to the budget it shares.
+    charge: BudgetCharge,
     /// Change log for delta tracking: (sequence, event).
     change_log: Vec<ChangeLogEntry>,
     /// Maximum change log entries before compaction.
@@ -182,7 +283,7 @@ impl ImageRegistry {
         let remaining = budget
             .checked_sub(bytes)
             .ok_or_else(|| std::io::Error::other("image capture budget exhausted"))?;
-        let mut registry = Self::new(source.max_images, source.max_bytes);
+        let mut registry = Self::with_limits(source.unbudgeted_limits());
         registry.history = source.history.clone();
         registry.sequence = source.sequence;
         registry.next_id = source.next_id;
@@ -190,8 +291,25 @@ impl ImageRegistry {
         Ok(ImageHistorySnapshot { registry })
     }
 
-    /// Create a new empty registry.
+    /// Create a new empty registry keeping at most `max_images` images of `max_bytes` bytes
+    /// together, any one of them as large.
     pub fn new(max_images: usize, max_bytes: usize) -> Self {
+        Self::with_limits(ImageLimits {
+            max_images,
+            max_image_bytes: max_bytes,
+            max_pane_bytes: max_bytes,
+            budget: None,
+        })
+    }
+
+    /// Create a new empty registry keeping `limits`.
+    pub fn with_limits(limits: ImageLimits) -> Self {
+        let ImageLimits {
+            max_images,
+            max_image_bytes,
+            max_pane_bytes: max_bytes,
+            budget,
+        } = limits;
         Self {
             images: Vec::new(),
             history: std::collections::BTreeMap::new(),
@@ -201,6 +319,11 @@ impl ImageRegistry {
             sequence: 0,
             max_images,
             max_bytes,
+            max_image_bytes,
+            charge: BudgetCharge {
+                budget,
+                charged: 0,
+            },
             change_log: Vec::new(),
             max_change_log: 1000,
             #[cfg(feature = "kitty")]
@@ -247,7 +370,8 @@ impl ImageRegistry {
         let next_id = self.next_id;
         let log = std::mem::take(&mut self.change_log);
         if alternate {
-            let mut empty = Self::new(self.max_images, self.max_bytes);
+            let mut empty = Self::with_limits(self.unbudgeted_limits());
+            empty.charge = self.charge.sibling();
             empty.viewport_height = self.viewport_height;
             let normal = std::mem::replace(self, empty);
             self.normal_screen = Some(Box::new(normal));
@@ -266,23 +390,29 @@ impl ImageRegistry {
         for image in &self.images {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
-                image: image.clone(),
+                image_id: image.id,
             });
         }
         self.compact_change_log();
+        self.settle();
     }
 
     /// Handle an image event produced by the interceptor.
     ///
     /// `cell_width` and `cell_height` are the pane's cell dimensions in
     /// pixels, used to compute `cell_size` from pixel dimensions.
-    #[allow(unused_variables)]
     pub fn handle_event(
         &mut self,
         event: ImageEvent,
         cell_pixel_width: u16,
         cell_pixel_height: u16,
     ) {
+        self.apply_event(event, cell_pixel_width, cell_pixel_height);
+        self.settle();
+    }
+
+    #[allow(unused_variables)]
+    fn apply_event(&mut self, event: ImageEvent, cell_pixel_width: u16, cell_pixel_height: u16) {
         match event {
             #[cfg(feature = "sixel")]
             ImageEvent::SixelImage {
@@ -364,6 +494,9 @@ impl ImageRegistry {
         cell_size: ImageCellSize,
         pixel_size: ImagePixelSize,
     ) {
+        if self.max_image_bytes > 0 && payload_bytes(&payload) > self.max_image_bytes {
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.sequence += 1;
@@ -382,7 +515,7 @@ impl ImageRegistry {
         if position.row < self.viewport_height {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
-                image: image.clone(),
+                image_id: image.id,
             });
             self.images.push(image);
         }
@@ -412,21 +545,10 @@ impl ImageRegistry {
                 });
             }
         }
+        let allowance = self.charge.allowance();
         while self.history.len() > self.max_images
-            || (self.max_bytes > 0
-                && self
-                    .history
-                    .values()
-                    .map(|(image, _)| {
-                        image.payload.raw.as_ref().map_or(0, Vec::len)
-                            + image
-                                .payload
-                                .pixels
-                                .as_ref()
-                                .map_or(0, |pixels| pixels.data.len())
-                    })
-                    .sum::<usize>()
-                    > self.max_bytes)
+            || (self.max_bytes > 0 && self.history_bytes() > self.max_bytes)
+            || allowance.is_some_and(|allowance| self.retained_bytes() > allowance)
         {
             let Some((id, _)) = self.history.pop_first() else {
                 break;
@@ -450,6 +572,64 @@ impl ImageRegistry {
             // Drop the oldest half.
             let keep = self.max_change_log / 2;
             self.change_log.drain(..self.change_log.len() - keep);
+        }
+    }
+
+    /// Bytes the placements retained in history hold.
+    fn history_bytes(&self) -> usize {
+        self.history
+            .values()
+            .map(|(image, _)| payload_bytes(&image.payload))
+            .sum()
+    }
+
+    /// Bytes this registry holds: history, the live projection, and Kitty uploads (a hidden
+    /// normal screen is charged by its own registry).
+    fn retained_bytes(&self) -> usize {
+        let held = self.history_bytes().saturating_add(self.total_bytes());
+        #[cfg(feature = "kitty")]
+        let held = held
+            .saturating_add(
+                self.kitty_transmitted
+                    .values()
+                    .map(|image| image.data.len())
+                    .sum::<usize>(),
+            )
+            .saturating_add(
+                self.kitty_pending_chunks
+                    .values()
+                    .map(|image| image.data.len())
+                    .sum::<usize>(),
+            );
+        held
+    }
+
+    /// Charge what this registry (and a hidden normal screen) holds to its budget.
+    fn settle(&mut self) {
+        let held = self.retained_bytes();
+        self.charge.set(held);
+        if let Some(normal) = self.normal_screen.as_mut() {
+            normal.settle();
+        }
+    }
+
+    /// The bytes this registry and a hidden normal screen hold.
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        self.retained_bytes().saturating_add(
+            self.normal_screen
+                .as_deref()
+                .map_or(0, Self::held_bytes),
+        )
+    }
+
+    /// This registry's limits, without its budget.
+    fn unbudgeted_limits(&self) -> ImageLimits {
+        ImageLimits {
+            max_images: self.max_images,
+            max_image_bytes: self.max_image_bytes,
+            max_pane_bytes: self.max_bytes,
+            budget: None,
         }
     }
 
@@ -499,11 +679,12 @@ impl ImageRegistry {
         for image in &projected {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
-                image: image.clone(),
+                image_id: image.id,
             });
         }
         self.images = projected;
         self.compact_change_log();
+        self.settle();
         Ok(())
     }
 
@@ -526,6 +707,7 @@ impl ImageRegistry {
         }
         self.commit_alternate_projection(projected);
         self.viewport_height = height;
+        self.settle();
         Ok(())
     }
 
@@ -545,7 +727,7 @@ impl ImageRegistry {
         for image in &projected {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
-                image: image.clone(),
+                image_id: image.id,
             });
         }
         self.images = projected;
@@ -567,6 +749,7 @@ impl ImageRegistry {
             }
             self.commit_alternate_projection(projected);
             self.viewport_height = height;
+            self.settle();
             return Ok(());
         }
         let positions = self
@@ -607,12 +790,13 @@ impl ImageRegistry {
         for image in &projected {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
-                image: image.clone(),
+                image_id: image.id,
             });
         }
         self.images = projected;
         self.viewport_height = height;
         self.compact_change_log();
+        self.settle();
         Ok(())
     }
 
@@ -647,7 +831,7 @@ impl ImageRegistry {
                 self.sequence = self.sequence.saturating_add(1);
                 self.change_log.push(ChangeLogEntry::Added {
                     sequence: self.sequence,
-                    image: image.clone(),
+                    image_id: image.id,
                 });
                 changed = true;
             }
@@ -661,6 +845,7 @@ impl ImageRegistry {
             self.compact_change_log();
             self.enforce_limits();
         }
+        self.settle();
     }
 
     /// Get all images currently in the registry.
@@ -781,6 +966,7 @@ impl ImageRegistry {
         #[cfg(feature = "kitty")]
         self.kitty_placements
             .retain(|_, id| self.history.contains_key(id));
+        self.settle();
     }
 
     /// Compute a delta since the given sequence number.
@@ -828,8 +1014,8 @@ impl ImageRegistry {
             .change_log
             .iter()
             .filter_map(|entry| match entry {
-                ChangeLogEntry::Added { sequence, image } if *sequence > since_sequence => {
-                    Some(image.id)
+                ChangeLogEntry::Added { sequence, image_id } if *sequence > since_sequence => {
+                    Some(*image_id)
                 }
                 ChangeLogEntry::Removed { sequence, image_id } if *sequence > since_sequence => {
                     Some(*image_id)
@@ -884,6 +1070,7 @@ impl ImageRegistry {
         self.kitty_placements
             .retain(|_, id| self.history.contains_key(id));
         self.compact_change_log();
+        self.settle();
     }
 
     /// Reset both screen namespaces without allowing hidden images to return.
@@ -910,6 +1097,7 @@ impl ImageRegistry {
             self.kitty_placements.clear();
             self.kitty_pending_chunks.clear();
         }
+        self.settle();
     }
 
     #[cfg(feature = "kitty")]
@@ -932,8 +1120,8 @@ impl ImageRegistry {
     /// Most bytes one Kitty image may hold.
     #[cfg(feature = "kitty")]
     const fn kitty_byte_limit(&self) -> usize {
-        if self.max_bytes > 0 {
-            self.max_bytes
+        if self.max_image_bytes > 0 {
+            self.max_image_bytes
         } else {
             KITTY_IMAGE_BYTE_LIMIT
         }
@@ -1326,6 +1514,15 @@ impl ImageRegistry {
 }
 
 /// Preserve the existing protocol payload representation for a cropped view.
+/// Bytes an image's payload holds.
+fn payload_bytes(payload: &ImagePayload) -> usize {
+    payload
+        .raw
+        .as_ref()
+        .map_or(0, Vec::len)
+        .saturating_add(payload.pixels.as_ref().map_or(0, |pixels| pixels.data.len()))
+}
+
 fn encode_projected_payload(image: &PaneImage) -> std::io::Result<Vec<u8>> {
     let pixels = image
         .payload
@@ -1708,6 +1905,90 @@ mod tests {
                 "an empty rectangle shows nothing"
             );
         }
+    }
+
+    /// Place an image of `bytes` raw bytes at `row`, as an event would.
+    fn place(registry: &mut ImageRegistry, row: u16, bytes: usize) {
+        registry.add_image(
+            ImageProtocol::Sixel,
+            ImagePayload {
+                raw: Some(vec![0; bytes]),
+                pixels: None,
+            },
+            ImagePosition { row, col: 0 },
+            ImageCellSize { rows: 1, cols: 1 },
+            ImagePixelSize {
+                width: 10,
+                height: 10,
+            },
+        );
+        registry.settle();
+    }
+
+    fn limits(max_image_bytes: usize, max_pane_bytes: usize, budget: &ImageBudget) -> ImageLimits {
+        ImageLimits {
+            max_images: 100,
+            max_image_bytes,
+            max_pane_bytes,
+            budget: Some(budget.clone()),
+        }
+    }
+
+    /// The per-image limit drops one image too large; the per-pane limit evicts a pane's oldest
+    /// images; neither is the other.
+    #[test]
+    fn per_image_and_per_pane_limits_are_separate() {
+        let budget = ImageBudget::new(0);
+        let mut registry = ImageRegistry::with_limits(limits(1_000, 2_500, &budget));
+        place(&mut registry, 0, 1_001);
+        assert!(registry.images().is_empty(), "an image over the per-image limit is dropped");
+        for row in 1..=3 {
+            place(&mut registry, row, 1_000);
+        }
+        let rows: Vec<_> = registry.images().iter().map(|image| image.position.row).collect();
+        assert_eq!(rows, vec![2, 3], "the oldest goes when the pane's images exceed its limit");
+        assert_eq!(budget.used(), registry.held_bytes());
+    }
+
+    /// Registries sharing a budget hold at most its bytes together: a pane over the shared
+    /// budget gives up its own oldest images, and a dropped registry returns its charge.
+    #[test]
+    fn a_shared_budget_bounds_every_registry_together() {
+        // Each live image is held twice (history and projection): 2_000 bytes per image.
+        let budget = ImageBudget::new(5_000);
+        let mut first = ImageRegistry::with_limits(limits(0, 0, &budget));
+        let mut second = ImageRegistry::with_limits(limits(0, 0, &budget));
+        place(&mut first, 0, 1_000);
+        place(&mut first, 1, 1_000);
+        assert_eq!(budget.used(), 4_000);
+        place(&mut second, 0, 1_000);
+        assert!(budget.used() <= budget.limit(), "used {}", budget.used());
+        assert_eq!(second.images().len(), 0, "no room beside the first pane's images");
+        place(&mut first, 2, 1_000);
+        assert_eq!(first.images().len(), 2, "the first pane gives up its own oldest");
+        assert!(budget.used() <= budget.limit());
+        drop(first);
+        assert_eq!(budget.used(), second.held_bytes());
+        place(&mut second, 1, 1_000);
+        assert_eq!(second.images().len(), 1, "room returned with the dropped registry");
+        // A copy (a capture) is not charged, and dropping it returns nothing.
+        let copy = second.clone();
+        drop(copy);
+        assert_eq!(budget.used(), second.held_bytes());
+        second.clear();
+        assert_eq!(budget.used(), 0);
+    }
+
+    /// The change log keeps ids, not copies of payloads.
+    #[test]
+    fn the_change_log_keeps_no_payload_copies() {
+        let mut registry = ImageRegistry::new(100, 0);
+        for row in 0..20 {
+            place(&mut registry, row, 10_000);
+        }
+        let delta = registry.delta_since(1);
+        assert_eq!(delta.added.len(), 19);
+        assert!(delta.added.iter().all(|image| image.payload.raw.as_ref().unwrap().len() == 10_000));
     }
 
     #[test]

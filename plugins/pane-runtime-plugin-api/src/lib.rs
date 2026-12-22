@@ -56,10 +56,48 @@ pub struct PaneRuntimePluginConfig {
     pub bracketed_paste: bool,
     #[serde(default)]
     pub shell_integration_root: Option<std::path::PathBuf>,
+    /// Lines of scrollback each pane's main screen retains.
+    #[serde(default = "default_scrollback_rows")]
+    pub scrollback_rows: usize,
+    /// How panes keep the images their programs show.
+    #[serde(default)]
+    pub images: PaneImageSettings,
+}
+
+/// How panes keep the images their programs show (`behavior.images`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PaneImageSettings {
+    /// Whether panes keep images at all.
+    pub enabled: bool,
+    /// Bytes one image may hold (0: unlimited).
+    pub max_image_bytes: u64,
+    /// Images one pane keeps.
+    pub max_images_per_pane: u32,
+    /// Bytes one pane's images may hold together (0: unlimited).
+    pub max_pane_image_bytes: u64,
+    /// Bytes every pane's images may hold together (0: unlimited).
+    pub max_total_image_bytes: u64,
+}
+
+impl Default for PaneImageSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_image_bytes: 10 * 1024 * 1024,
+            max_images_per_pane: 100,
+            max_pane_image_bytes: 32 * 1024 * 1024,
+            max_total_image_bytes: 256 * 1024 * 1024,
+        }
+    }
 }
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_scrollback_rows() -> usize {
+    10_000
 }
 
 #[cfg(test)]

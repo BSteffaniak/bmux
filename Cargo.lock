@@ -6269,7 +6269,6 @@ dependencies = [
  "bmux_bench",
  "bmux_client",
  "bmux_clients_plugin_api",
- "bmux_config",
  "bmux_contexts_plugin_api",
  "bmux_error",
  "bmux_image",

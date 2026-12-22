@@ -2685,6 +2685,13 @@ pub struct ImageBehaviorConfig {
     /// Maximum number of images kept in the registry per pane.  When this
     /// limit is reached, the oldest images are evicted (FIFO).
     pub max_images_per_pane: u32,
+    /// Maximum bytes the images of one pane may hold together (0 = no
+    /// per-pane limit).  The pane's oldest images are evicted first.
+    pub max_pane_image_bytes: u64,
+    /// Maximum bytes the images of every pane of a server may hold together
+    /// (0 = no server-wide limit).  A pane that would exceed it gives up its
+    /// own oldest images first.
+    pub max_total_image_bytes: u64,
 }
 
 impl Default for ImageBehaviorConfig {
@@ -2693,6 +2700,8 @@ impl Default for ImageBehaviorConfig {
             enabled: true,
             max_image_bytes: 10 * 1024 * 1024, // 10 MiB
             max_images_per_pane: 100,
+            max_pane_image_bytes: 32 * 1024 * 1024, // 32 MiB
+            max_total_image_bytes: 256 * 1024 * 1024, // 256 MiB
         }
     }
 }

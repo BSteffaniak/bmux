@@ -336,7 +336,18 @@ max_image_bytes = 10485760  # 10 MiB
 
 # Maximum images per pane. Oldest images are evicted when exceeded.
 max_images_per_pane = 100
+
+# Maximum bytes one pane's images hold together (0 = no limit). The pane's
+# oldest images are evicted first.
+max_pane_image_bytes = 33554432  # 32 MiB
+
+# Maximum bytes the images of every pane of the server hold together
+# (0 = no limit). A pane that would exceed it gives up its own oldest images.
+max_total_image_bytes = 268435456  # 256 MiB
 ```
+
+The server reads these when it starts; a running server keeps the limits it
+started with.
 
 ## Troubleshooting
 
@@ -353,6 +364,7 @@ server with correct positions on the next render cycle.
 
 ### Performance with many large images
 
-- Reduce `max_images_per_pane` to limit memory usage per pane.
+- Reduce `max_images_per_pane` or `max_pane_image_bytes` to limit memory usage per pane,
+  and `max_total_image_bytes` to bound the whole server.
 - Compression is on by default and significantly reduces IPC bandwidth for image-heavy sessions.
 - Consider `behavior.compression.level = 1` for faster compression if CPU is the bottleneck.

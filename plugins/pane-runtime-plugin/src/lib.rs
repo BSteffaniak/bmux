@@ -334,9 +334,10 @@ impl lifecycle::Behavior for PaneRuntimePlugin {
 
 /// The terminal the panes run, from the activation's `terminal` settings
 /// (which a server host selects from its configuration): `shell`,
-/// `pane_term`, `bracketed_paste` and `shell_integration_root`. Unset, the
-/// shell is `$SHELL` (else the platform's baseline shell), the terminal
-/// `xterm-256color`, with bracketed paste and no shell integration.
+/// `pane_term`, `bracketed_paste`, `shell_integration_root`, `scrollback_rows`
+/// and `images`. Unset, the shell is `$SHELL` (else the platform's baseline
+/// shell), the terminal `xterm-256color`, with bracketed paste, no shell
+/// integration, 10 000 lines of scrollback and the default image limits.
 fn terminal_settings(
     settings: Option<&bmux_toml::Value>,
 ) -> Result<bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig, String> {
@@ -348,6 +349,8 @@ fn terminal_settings(
         pane_term: "xterm-256color".to_string(),
         bracketed_paste: true,
         shell_integration_root: None,
+        scrollback_rows: bmux_terminal_grid::GridLimits::default().scrollback_rows,
+        images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
     };
     let Some(table) = settings.and_then(|settings| settings.get("terminal")) else {
         return Ok(config);
@@ -372,6 +375,17 @@ fn terminal_settings(
             }
             "shell_integration_root" => {
                 config.shell_integration_root = Some(text(key, value)?.into());
+            }
+            "scrollback_rows" => {
+                config.scrollback_rows = value
+                    .as_integer()
+                    .and_then(|rows| usize::try_from(rows).ok())
+                    .ok_or("pane runtime `terminal.scrollback_rows` must be a non-negative integer")?;
+            }
+            "images" => {
+                config.images = bmux_toml::from_value(value.clone()).map_err(|error| {
+                    format!("pane runtime `terminal.images` settings are invalid: {error}")
+                })?;
             }
             other => return Err(format!("unknown pane runtime `terminal` setting `{other}`")),
         }
@@ -500,6 +514,21 @@ mod terminal_settings_tests {
         let unset = super::terminal_settings(None).unwrap();
         assert_eq!(unset.pane_term, "xterm-256color");
         assert!(unset.bracketed_paste);
+        assert_eq!(unset.scrollback_rows, 10_000);
+        let limits: bmux_toml::Value = bmux_toml::from_str(
+            "[terminal]\nscrollback_rows = 250\n\
+             [terminal.images]\nmax_image_bytes = 7\nmax_total_image_bytes = 9\n",
+        )
+        .unwrap();
+        let limited = super::terminal_settings(Some(&limits)).unwrap();
+        assert_eq!(limited.scrollback_rows, 250);
+        assert_eq!(limited.images.max_image_bytes, 7);
+        assert_eq!(limited.images.max_total_image_bytes, 9);
+        assert_eq!(
+            limited.images.max_images_per_pane,
+            bmux_pane_runtime_plugin_api::PaneImageSettings::default().max_images_per_pane,
+            "an unset image limit keeps its default"
+        );
         let unknown: bmux_toml::Value = bmux_toml::from_str("[terminal]\nwidth = 3\n").unwrap();
         assert!(super::terminal_settings(Some(&unknown)).is_err());
     }

@@ -1095,6 +1095,12 @@ impl Drop for SupervisionCompletion {
     }
 }
 
+/// The server-wide image budget `settings` allow, in bytes (0: unlimited).
+#[cfg(feature = "image-registry")]
+fn image_budget_limit(settings: &bmux_pane_runtime_plugin_api::PaneImageSettings) -> usize {
+    usize::try_from(settings.max_total_image_bytes).unwrap_or(usize::MAX)
+}
+
 /// A pane waiter's work, until its thread (or a startup failure) takes it.
 type PaneWaiterWork = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
@@ -1812,6 +1818,13 @@ struct SessionRuntimeManager {
     client_labels: BTreeMap<ClientId, String>,
     pane_exit_tx: mpsc::UnboundedSender<PaneExitEvent>,
     host: PaneRuntimeHost,
+    /// The scrollback each pane's grid keeps (`general.scrollback_limit`).
+    grid_limits: GridLimits,
+    /// How panes keep the images their programs show (`behavior.images`).
+    image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings,
+    /// The image bytes every pane of this runtime holds together.
+    #[cfg(feature = "image-registry")]
+    image_budget: bmux_image::registry::ImageBudget,
 }
 
 #[derive(Clone)]
@@ -7841,7 +7854,24 @@ impl SessionRuntimeManager {
             client_labels: BTreeMap::new(),
             pane_exit_tx,
             host,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(image_budget_limit(
+                &bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            )),
         }
+    }
+
+    /// Keep `settings` for the panes started from now on, with a fresh server-wide image
+    /// budget (panes already running keep theirs).
+    fn set_image_settings(&mut self, settings: bmux_pane_runtime_plugin_api::PaneImageSettings) {
+        #[cfg(feature = "image-registry")]
+        {
+            self.image_budget =
+                bmux_image::registry::ImageBudget::new(image_budget_limit(&settings));
+        }
+        self.image_settings = settings;
     }
 
     fn register_pane_input(&self, session_id: SessionId, pane: &PaneRuntimeHandle) {
@@ -8300,7 +8330,7 @@ impl SessionRuntimeManager {
         ));
         let (initial_rows, initial_cols) = sanitize_pty_size(initial_size.0, initial_size.1);
         let mut initial_grid =
-            TerminalGridStream::new(initial_cols, initial_rows, GridLimits::default())
+            TerminalGridStream::new(initial_cols, initial_rows, self.grid_limits)
                 .expect("initial pane terminal grid dimensions are valid");
         initial_grid
             .grid_mut()
@@ -8375,10 +8405,7 @@ impl SessionRuntimeManager {
         let input_mode_state_for_reader = Arc::clone(&input_mode_state);
 
         #[cfg(feature = "image-registry")]
-        let image_config = bmux_config::BmuxConfig::load()
-            .unwrap_or_default()
-            .behavior
-            .images;
+        let image_config = self.image_settings.clone();
         #[cfg(feature = "image-registry")]
         let pane_image_protocol = image_config.enabled.then_some("kitty");
         #[cfg(not(feature = "image-registry"))]
@@ -8387,13 +8414,16 @@ impl SessionRuntimeManager {
         #[cfg(feature = "image-registry")]
         let image_registry = {
             let img_config = image_config.clone();
+            let bytes = |limit: u64| usize::try_from(limit).unwrap_or(usize::MAX);
             Arc::new(switchy_thread::sync::Mutex::new(
                 (if img_config.enabled {
-                    #[allow(clippy::cast_possible_truncation)]
-                    bmux_image::ImageRegistry::new(
-                        img_config.max_images_per_pane as usize,
-                        img_config.max_image_bytes as usize,
-                    )
+                    bmux_image::ImageRegistry::with_limits(bmux_image::registry::ImageLimits {
+                        max_images: usize::try_from(img_config.max_images_per_pane)
+                            .unwrap_or(usize::MAX),
+                        max_image_bytes: bytes(img_config.max_image_bytes),
+                        max_pane_bytes: bytes(img_config.max_pane_image_bytes),
+                        budget: Some(self.image_budget.clone()),
+                    })
                 } else {
                     // Disabled: zero-capacity registry that drops everything.
                     bmux_image::ImageRegistry::new(0, 0)
@@ -15697,6 +15727,10 @@ pub(crate) fn activate_pane_runtime(
         pane_exit_tx,
     );
     manager.viewport_settings = viewport_settings;
+    manager.grid_limits = GridLimits {
+        scrollback_rows: config.scrollback_rows,
+    };
+    manager.set_image_settings(config.images.clone());
     let manager = Arc::new(Mutex::new(manager));
     let adapter = ServerSessionRuntimeAdapter::new(Arc::clone(&manager));
     let pane_index = Arc::clone(&adapter.pane_input_index);
@@ -15776,6 +15810,8 @@ mod tests {
             pane_term: "xterm-256color".into(),
             bracketed_paste: true,
             shell_integration_root: None,
+            scrollback_rows: 10_000,
+            images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
         }
     }
 
@@ -15893,6 +15929,8 @@ mod tests {
                 pane_term: "xterm-256color".into(),
                 bracketed_paste: true,
                 shell_integration_root: None,
+                scrollback_rows: 10_000,
+                images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -15966,6 +16004,8 @@ mod tests {
                 pane_term: "xterm-256color".into(),
                 bracketed_paste: true,
                 shell_integration_root: None,
+                scrollback_rows: 10_000,
+                images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -16213,6 +16253,63 @@ mod tests {
         assert_eq!(pane.execution.outcome.lock().unwrap().0, Some(0));
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (17, 73));
         assert!(pane.meta.launch.is_some());
+    }
+
+    /// A pane's grid keeps the scrollback the runtime was configured with
+    /// (`general.scrollback_limit`), not the grid's default.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panes_grid_keeps_the_configured_scrollback() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let session_id = SessionId(crate::ids::new_uuid());
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            "/bin/sh".into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        manager.grid_limits = GridLimits { scrollback_rows: 3 };
+        let mut prepared = manager
+            .prepare_fresh_program_runtime(
+                session_id,
+                None,
+                Some(PaneLaunchSpec {
+                    program: std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                        .map(|directory| directory.join("seq"))
+                        .find(|path| path.is_file())
+                        .expect("coreutils seq on the Nix development PATH")
+                        .to_string_lossy()
+                        .into_owned(),
+                    args: vec!["1".into(), "60".into()],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                }),
+                (10, 40),
+            )
+            .unwrap();
+        prepared.wait_until_ready().await.unwrap();
+        manager
+            .commit_fresh_runtime(session_id, &mut prepared)
+            .unwrap();
+        let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
+        let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while !pane.execution.output_drained.load(Ordering::SeqCst)
+                || !pane.exited.load(Ordering::SeqCst)
+            {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let grid = pane.terminal_grid.lock().unwrap();
+        assert_eq!(grid.grid().history_line_count(), 3);
+        assert!(grid.grid().history_truncated());
     }
 
     /// A job the pane's shell runs in its own group is retained as the pane's
@@ -20136,6 +20233,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         }
     }
 
@@ -20302,6 +20403,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
         let adapter = adapter_for_manager(manager);
         // This fixture inserts attached_clients directly rather than using the
@@ -20379,6 +20484,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
         let adapter = adapter_for_manager(manager);
         // This fixture inserts attached_clients directly rather than using the
@@ -23373,6 +23482,8 @@ exit 7"#
                 pane_term: "xterm-256color".into(),
                 bracketed_paste: true,
                 shell_integration_root: None,
+                scrollback_rows: 10_000,
+                images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -23956,6 +24067,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
         let scene = manager
@@ -24013,6 +24128,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
         let scene = manager
@@ -24059,6 +24178,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
         let (_closed_pane_id, removed) = manager
@@ -24112,6 +24235,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
         let publish_all = manager.reconcile_exited_pane_focus(session_id, floating_pane_id);
@@ -24157,6 +24284,10 @@ exit 7"#
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
+            grid_limits: GridLimits::default(),
+            image_settings: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            #[cfg(feature = "image-registry")]
+            image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
         let result = manager.close_floating_pane(session_id, floating_pane_id);

@@ -1251,7 +1251,8 @@ fn with_pane_runtime_terminal(
     paths: &ConfigPaths,
     pane_shell_integration_override: Option<bool>,
 ) -> Result<BmuxConfig> {
-    use bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig;
+    use bmux_pane_runtime_plugin_api::{PaneImageSettings, PaneRuntimePluginConfig};
+    let images = &config.behavior.images;
     let plugin_config = PaneRuntimePluginConfig {
         shell: resolve_pane_runtime_shell(&config),
         pane_term: resolve_pane_runtime_term(&config),
@@ -1261,6 +1262,14 @@ fn with_pane_runtime_terminal(
         shell_integration_root: pane_shell_integration_override
             .unwrap_or(config.behavior.pane_shell_integration)
             .then(|| paths.state_dir().join("runtime").join("shell-integration")),
+        scrollback_rows: config.general.scrollback_limit,
+        images: PaneImageSettings {
+            enabled: images.enabled,
+            max_image_bytes: images.max_image_bytes,
+            max_images_per_pane: images.max_images_per_pane,
+            max_pane_image_bytes: images.max_pane_image_bytes,
+            max_total_image_bytes: images.max_total_image_bytes,
+        },
     };
     let terminal = bmux_toml::to_value(&plugin_config).map_err(|error| {
         bmux_error::err!("pane runtime terminal settings do not encode: {error}")
