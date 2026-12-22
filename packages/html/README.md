@@ -253,7 +253,10 @@ The host scrolls the document; the document scrolls its scroll containers
   texts; 20–50 ms before), and focus steps, anchors and `links_in` take about
   3 ms after such a layout and 20–50 µs after that (1.5–5 ms before); with a
   root window the first metadata query after a new width builds the metadata
-  fragments the window did not paint (about 15–20 ms, 28 ms before).
+  fragments the window did not paint (about 15–20 ms on a loaded machine, 22 M
+  instructions in `bench_layout`; 31–34 ms and 35 M before display list builds
+  looked their memo up by slot and refreshed metadata-below only where it
+  changed).
 * **Print.** `Document::paginate(PrintSetup)` lays the document out for paged
   media: styles are computed for `print` (so `@media print` sheets apply and
   `screen` ones do not), the content is fragmented onto pages
@@ -419,7 +422,11 @@ does not change (`Laid::shows`), so going back to that width (a terminal
 resized and back) reuses its fragment tree, display list and cell cache:
 `bench_pages bench_relayout` alternating 120/100 columns on the 20 000 element
 docs page went from 87 ms to 0.08 ms. A layout at a width not seen before lays
-out, syncs and paints the whole document (about 200 ms there).
+out, syncs and paints the whole document (about 200 ms there; on the
+root-scrolled 20 000 element page 180 ms, from 280 ms before display items and
+cell projections were kept in arenas and the build memo moved between widths:
+`bench_layout` counts 491 M instructions and 249 K allocator calls per step,
+from 605 M and 437 K).
 
 #### Layout and paint gate (`bench_layout`)
 
