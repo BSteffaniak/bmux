@@ -387,15 +387,12 @@ impl Entry {
     /// `phase` (paint moves its runs into the snapshot, leaving the entry hollow).
     fn record(
         projector: &mut Projector<'_>,
-        (item, recorded): (&DisplayItem, Option<Vec<Op>>),
+        item: &DisplayItem,
         (anchors, local): (Anchors, Option<Recorded>),
         (generation, phase, movable): (u32, Phase, bool),
     ) -> Self {
-        let mut ops = recorded.unwrap_or_else(|| {
-            let mut ops = Vec::with_capacity(4);
-            projector.record(item, &mut ops);
-            ops
-        });
+        let mut ops = Vec::with_capacity(4);
+        projector.record(item, &mut ops);
         let meta = partition_phases(&mut ops);
         let mut entry = Self {
             anchors,
@@ -501,17 +498,7 @@ pub struct CellPainter {
     sizes: [usize; 7],
     /// Whether the paint under way is the painter's first.
     first: bool,
-    /// The pool to record new items' projections on ([`Self::set_parallel`]).
-    parallel: Option<bmux_layout::Parallel>,
-    /// Projections recorded ahead on the pool, by fragment and item.
-    ahead: Vec<Option<Ahead>>,
-    /// The fragments `ahead` holds projections of.
-    ahead_filled: Vec<usize>,
 }
-
-/// A fragment's items' projections recorded ahead ([`CellPainter::record_ahead`]): each
-/// item's ops, taken when the paint reaches it.
-type Ahead = Vec<Option<Vec<Op>>>;
 
 /// The document's metadata ops by subtree, as the latest paints applied them.
 ///
@@ -667,79 +654,6 @@ impl CellPainter {
         Self::default()
     }
 
-    /// Record new items' projections on `parallel`'s pool ahead of a paint that has many
-    /// (a new layout's), or on the calling thread alone (`None`). Paints come out the same.
-    pub fn set_parallel(&mut self, parallel: Option<bmux_layout::Parallel>) {
-        self.parallel = parallel;
-    }
-
-    /// Record, on the pool, the projections of the items of the `selection` fragments
-    /// whose cached projections the paint will drop (their items were rebuilt), when there
-    /// are enough of them to share. Recording reads the projector alone, so the paint then
-    /// takes them in order as if it had recorded them itself.
-    fn record_ahead(&mut self, projector: &Projector<'_>, list: &DisplayList, selection: &[usize]) {
-        /// Fewer new items than this record on the calling thread.
-        const MIN_ITEMS: usize = 4096;
-        let Some(parallel) = self.parallel.as_ref() else {
-            return;
-        };
-        let threads = parallel.pool.threads();
-        if threads < 2 {
-            return;
-        }
-        let stale = |index: usize| {
-            let (Some(node), cache) = (list.nodes.get(index), self.nodes.get(index)) else {
-                return false;
-            };
-            !node.items.is_empty()
-                && cache.is_none_or(|cache| {
-                    cache.generation != node.generation || cache.items.len() != node.items.len()
-                })
-        };
-        let fresh: Vec<usize> = selection
-            .iter()
-            .copied()
-            .filter(|&index| stale(index))
-            .collect();
-        let items: usize = fresh
-            .iter()
-            .map(|&index| list.nodes[index].items.len())
-            .sum();
-        if items < MIN_ITEMS {
-            return;
-        }
-        let chunk = fresh.len().div_ceil(threads);
-        let mut results: Vec<Vec<(usize, Ahead)>> = (0..threads).map(|_| Vec::new()).collect();
-        let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = fresh
-            .chunks(chunk)
-            .zip(results.iter_mut())
-            .map(|(indices, out)| -> Box<dyn FnOnce() + Send + '_> {
-                Box::new(move || {
-                    for &index in indices {
-                        let recorded: Ahead = projector
-                            .items(index)
-                            .iter()
-                            .map(|item| {
-                                let mut ops = Vec::with_capacity(4);
-                                projector.record(item, &mut ops);
-                                Some(ops)
-                            })
-                            .collect();
-                        out.push((index, recorded));
-                    }
-                })
-            })
-            .collect();
-        parallel.pool.run(jobs);
-        if self.ahead.len() < list.nodes.len() {
-            self.ahead.resize_with(list.nodes.len(), || None);
-        }
-        for (index, recorded) in results.into_iter().flatten() {
-            self.ahead[index] = Some(recorded);
-            self.ahead_filled.push(index);
-        }
-    }
-
     /// Forget everything projected.
     pub fn clear(&mut self) {
         self.nodes.clear();
@@ -810,8 +724,6 @@ impl CellPainter {
         snapshot.focusables.reserve(focusables);
         snapshot.anchors.reserve(anchors);
         let mut visited = 0usize;
-        let selection = projector.selection();
-        self.record_ahead(&projector, list, &selection);
         // The document's metadata, in tree order, then what the layers show, in paint order.
         if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
             let mut filter = projector.select();
@@ -821,6 +733,7 @@ impl CellPainter {
         } else {
             self.meta.spans.clear();
         }
+        let selection = projector.selection();
         let mut marks = Vec::new();
         for &index in &selection {
             visited += self.project_node(&mut projector, list, tree, index, Phase::Paint, None);
@@ -838,10 +751,6 @@ impl CellPainter {
             }
         }
         projector.finish();
-        // What was recorded ahead and not used (an item that needed none) goes.
-        for index in std::mem::take(&mut self.ahead_filled) {
-            self.ahead[index] = None;
-        }
         let snapshot = &projector.snapshot;
         self.sizes = [
             snapshot.boxes.len(),
@@ -1054,16 +963,9 @@ impl CellPainter {
                     }
                 }
                 (_, anchors) => {
-                    // Recorded ahead on the pool ([`CellPainter::record_ahead`]), if it was.
-                    let recorded = self
-                        .ahead
-                        .get_mut(index)
-                        .and_then(Option::as_mut)
-                        .and_then(|ops| ops.get_mut(at))
-                        .and_then(Option::take);
                     let entry = Entry::record(
                         projector,
-                        (item, recorded),
+                        item,
                         (anchors.unwrap_or_default(), local),
                         (generation, phase, movable),
                     );

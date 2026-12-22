@@ -80,12 +80,12 @@ impl NodeItems {
 
 /// [`DisplayList::meta_order`], found on demand.
 #[derive(Debug, Clone, Default)]
-pub struct MetaOrder(std::sync::OnceLock<Vec<usize>>);
+pub struct MetaOrder(std::cell::OnceCell<Vec<usize>>);
 
 impl MetaOrder {
     /// Forget the order (the list changed).
     pub(crate) fn reset(&mut self) {
-        self.0 = std::sync::OnceLock::new();
+        self.0 = std::cell::OnceCell::new();
     }
 }
 

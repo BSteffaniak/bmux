@@ -31,6 +31,7 @@
 //! position they can stick at). Painting what a scrollport shows and hit testing a point
 //! cost what lies there, not the size of the document.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -365,65 +366,12 @@ pub struct FragmentTree {
     /// Unique to this tree (and its clones' first states): with `epoch`, identifies what
     /// a query of it read ([`Self::serial`]).
     serial: u64,
-    /// Memoized origins: shared by threads painting the tree at once.
-    origins: OriginMemo,
+    /// Memoized origins, with the path a lookup walks (kept to reuse its allocation).
+    origins: RefCell<Origins>,
 }
 
-/// Each fragment's origin ([`FragmentTree::origin`]) with the epoch it was found at, for
-/// threads reading one tree together: an origin is written (the same value by whichever
-/// thread finds it) before its epoch, and read only once its epoch is the tree's.
-#[derive(Debug, Default)]
-struct OriginMemo {
-    epochs: Vec<std::sync::atomic::AtomicU32>,
-    /// The origin's x and y as f32 bits, high and low halves.
-    values: Vec<std::sync::atomic::AtomicU64>,
-}
-
-impl Clone for OriginMemo {
-    /// A copy starts with nothing found (it is a cache).
-    fn clone(&self) -> Self {
-        let mut memo = Self::default();
-        memo.fit(self.epochs.len());
-        memo
-    }
-}
-
-impl OriginMemo {
-    /// Room for `len` fragments (new slots know nothing).
-    fn fit(&mut self, len: usize) {
-        if self.epochs.len() < len {
-            self.epochs
-                .resize_with(len, || std::sync::atomic::AtomicU32::new(u32::MAX));
-            self.values
-                .resize_with(len, || std::sync::atomic::AtomicU64::new(0));
-        }
-    }
-
-    fn get(&self, index: usize, epoch: u32) -> Option<Point> {
-        use std::sync::atomic::Ordering;
-        if self.epochs.get(index)?.load(Ordering::Acquire) != epoch {
-            return None;
-        }
-        let bits = self.values[index].load(Ordering::Relaxed);
-        #[allow(clippy::cast_possible_truncation)]
-        // The two halves of the packed value.
-        Some(Point::new(
-            f32::from_bits((bits >> 32) as u32),
-            f32::from_bits(bits as u32),
-        ))
-    }
-
-    fn set(&self, index: usize, epoch: u32, origin: Point) {
-        use std::sync::atomic::Ordering;
-        // Fragments placed since the memo was sized (during an update) are not kept.
-        let (Some(slot), Some(value)) = (self.epochs.get(index), self.values.get(index)) else {
-            return;
-        };
-        let bits = (u64::from(origin.x.to_bits()) << 32) | u64::from(origin.y.to_bits());
-        value.store(bits, Ordering::Relaxed);
-        slot.store(epoch, Ordering::Release);
-    }
-}
+/// Memoized origins (epoch, origin) by fragment, and the path a lookup walks.
+type Origins = (Vec<(u32, Point)>, Vec<usize>);
 
 /// Style data the queries and paint order need, captured per fragment.
 #[allow(clippy::struct_excessive_bools)]
@@ -633,7 +581,7 @@ impl FragmentTree {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
-            origins: OriginMemo::default(),
+            origins: RefCell::new((Vec::new(), Vec::new())),
         };
         tree.update(document, boxes, viewport, scroll, &[]);
         tree
@@ -738,7 +686,6 @@ impl FragmentTree {
                 }
             }
         }
-        self.origins.fit(self.fragments.len());
         self.resolve_sticky(boxes);
         self.place_layers(scroll);
     }
@@ -994,34 +941,26 @@ impl FragmentTree {
     /// When `index` is out of range.
     #[must_use]
     pub fn origin(&self, index: usize) -> Point {
+        let mut origins = self.origins.borrow_mut();
+        let (memo, path) = &mut *origins;
+        if memo.len() < self.fragments.len() {
+            memo.resize(self.fragments.len(), (u32::MAX, Point::ZERO));
+        }
         let epoch = self.epoch;
-        // The fragments up to the nearest one whose origin is known, deepest first (on the
-        // stack: trees are rarely deeper).
-        let mut near = [0usize; 64];
-        let mut far: Vec<usize> = Vec::new();
-        let mut depth = 0;
+        path.clear();
         let mut at = Some(index);
         let mut base = Point::ZERO;
         while let Some(current) = at {
-            if let Some(known) = self.origins.get(current, epoch) {
-                base = known;
+            if memo[current].0 == epoch {
+                base = memo[current].1;
                 break;
             }
-            if depth < near.len() {
-                near[depth] = current;
-            } else {
-                far.push(current);
-            }
-            depth += 1;
+            path.push(current);
             at = self.fragments[current].holder;
         }
-        for &current in far
-            .iter()
-            .rev()
-            .chain(near[..depth.min(near.len())].iter().rev())
-        {
+        for &current in path.iter().rev() {
             base = base + self.fragments[current].offset;
-            self.origins.set(current, epoch, base);
+            memo[current] = (epoch, base);
         }
         base
     }
