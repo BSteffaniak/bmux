@@ -144,11 +144,30 @@ fn a_nested_spanner_spans() {
 /// Balanced columns are no taller than the container's `max-height`; the rest overflows into
 /// more columns (§7).
 #[test]
-#[ignore = "F9: balancing ignores max-height"]
 fn balanced_columns_respect_max_height() {
     let doc = layout(
         r#"<div style="columns:2;column-gap:0;width:100px;max-height:50px"><div style="height:50px"></div><div style="height:50px"></div><div style="height:50px"></div><div style="height:50px"></div></div>"#,
         400.0,
     );
     assert_xywh(doc.xywh(3), (100.0, 0.0, 50.0, 50.0));
+}
+
+/// A multi-column container in another one's columns fills rows of its own columns to each
+/// outer column's end (CSS Multi-column 1 §8, nested fragmentation).
+#[test]
+fn a_multicol_in_columns_fills_each_outer_column() {
+    let mut markup = String::from(
+        r#"<div style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div style="columns:2;column-gap:0">"#,
+    );
+    for _ in 0..12 {
+        markup.push_str(r#"<div style="height:30px"></div>"#);
+    }
+    markup.push_str("</div></div>");
+    let doc = layout(&markup, 400.0);
+    // Blocks 1-3 and 4-6 in the first outer column's two inner columns, 7-9 and 10-12 in the
+    // second's.
+    assert_xywh(doc.xywh(2), (0.0, 0.0, 25.0, 30.0));
+    assert_xywh(doc.xywh(5), (25.0, 0.0, 25.0, 30.0));
+    assert_xywh(doc.xywh(8), (50.0, 0.0, 25.0, 30.0));
+    assert_xywh(doc.xywh(11), (75.0, 0.0, 25.0, 30.0));
 }

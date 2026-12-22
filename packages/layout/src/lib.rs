@@ -733,7 +733,10 @@ impl LayoutTree {
                 start = from;
                 carry = fragmentation::Carry::NONE;
             }
-            let info: &BoxTree = &self.boxes;
+            let info = engine::Kept {
+                tree: &self.boxes,
+                cache: flow.cache.as_deref().unwrap_or_default(),
+            };
             let lead = if index == 0 {
                 0.0
             } else {
@@ -741,7 +744,7 @@ impl LayoutTree {
             };
             let content = fragmentation::Content {
                 items: &flow.items,
-                info,
+                info: &info,
                 points: &flow.points,
                 end: flow.end,
                 index: &flow.index,
@@ -751,9 +754,10 @@ impl LayoutTree {
                 lead,
                 height: page_area.height,
                 first: index == 0,
+                spans: true,
             };
             let (next, slice) = fragmentation::fit(&content, window, start, &carry);
-            let sheet = sheet_of(&flow.items, info, &slice, page_area);
+            let sheet = sheet_of(&flow.items, &info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
@@ -778,32 +782,40 @@ impl LayoutTree {
             AvailableSpace::Definite(area.height),
         );
         let layout = probe::stage(probe::Stage::Layout);
-        let document = if resume.is_some() {
-            // Caches of its own: the resumed content is not the document's.
+        // Multi-column containers keep their column content for the pages, in caches of the
+        // pagination's own (as resumed content does: it is not the document's).
+        let multicol = (0..self.boxes.len()).any(|index| {
+            engine::is_multicol(&self.boxes, BoxId(index.try_into().unwrap_or(u32::MAX)))
+        });
+        let (document, cache) = if resume.is_some() || multicol {
             let kept = std::mem::take(&mut self.cache);
-            let document = self.layout_logical_with(viewport, measurer, resume);
-            self.cache = kept;
-            document
+            let document = self.layout_logical_with(viewport, measurer, resume, multicol);
+            let paged = std::mem::replace(&mut self.cache, kept);
+            (document, multicol.then_some(paged))
         } else {
-            self.layout_logical(viewport, measurer)
+            (self.layout_logical(viewport, measurer), None)
         };
         drop(layout);
+        let info = engine::Kept {
+            tree: &self.boxes,
+            cache: cache.as_deref().unwrap_or_default(),
+        };
         let inline = if self.boxes.writing_mode().is_vertical() {
             area.height
         } else {
             area.width
         };
         let items = vec![(Point::ZERO, document)];
-        let points =
-            fragmentation::break_points(&items, &self.boxes, fragmentation::Fragmentainer::Page);
+        let points = fragmentation::break_points(&items, &info, fragmentation::Fragmentainer::Page);
         let end = fragmentation::content_end(&items);
-        let index = fragmentation::FlowIndex::new(&items, &self.boxes, &points);
+        let index = fragmentation::FlowIndex::new(&items, &info, &points);
         PagedFlow {
             inline,
             items,
             points,
             end,
             index,
+            cache,
         }
     }
 
@@ -823,7 +835,7 @@ impl LayoutTree {
 
     /// Lays the document out in its root's logical frame.
     fn layout_logical(&mut self, viewport: Viewport, measurer: &dyn TextMeasurer) -> Arc<Fragment> {
-        self.layout_logical_with(viewport, measurer, None)
+        self.layout_logical_with(viewport, measurer, None, false)
     }
 
     /// [`Self::layout_logical`], with inline content resuming at `resume` (see
@@ -833,6 +845,7 @@ impl LayoutTree {
         viewport: Viewport,
         measurer: &dyn TextMeasurer,
         resume: Option<(NodeKey, usize)>,
+        fragmenting: bool,
     ) -> Arc<Fragment> {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
@@ -870,10 +883,11 @@ impl LayoutTree {
                 parallel: self
                     .parallel
                     .as_ref()
-                    .filter(|_| resume.is_none() && !mode.is_vertical()),
+                    .filter(|_| resume.is_none() && !fragmenting && !mode.is_vertical()),
                 ahead: false,
                 trash: std::mem::take(&mut self.trash),
                 line_scratch: engine::inline::LineScratch::default(),
+                fragmenting,
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;
@@ -891,6 +905,8 @@ struct PagedFlow {
     points: Vec<fragmentation::BreakPoint>,
     end: f32,
     index: fragmentation::FlowIndex,
+    /// The pagination's own caches, holding multi-column containers' column content.
+    cache: Option<Vec<BoxCache>>,
 }
 
 impl PagedFlow {
@@ -968,7 +984,7 @@ const fn forced_side(forced: fragmentation::Forced, rtl: bool) -> Option<bool> {
 /// A page area of `size` (logical) holding the content of `slice`.
 fn sheet_of(
     items: &[(Point, Arc<Fragment>)],
-    info: &BoxTree,
+    info: &dyn fragmentation::BreakInfo,
     slice: &fragmentation::Slice,
     size: Size,
 ) -> Fragment {

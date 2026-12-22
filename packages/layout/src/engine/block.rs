@@ -1384,7 +1384,11 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
         // Skipped contents: nothing inside, the contain-intrinsic height.
         (FlowOut::default(), height.unwrap_or(0.0), Vec::new())
     } else if multicol {
-        let out = super::multicol::layout_multicol(e, id, cb, content_cb_h);
+        let max_h = own
+            .max
+            .height
+            .map(|h| (h - pb.vertical() - gutter.height).max(0.0));
+        let out = super::multicol::layout_multicol(e, id, cb, content_cb_h, max_h);
         (out.inner, out.end, out.rules)
     } else {
         let mut inner = FlowOut::default();

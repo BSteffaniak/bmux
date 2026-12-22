@@ -39,7 +39,7 @@ use bmux_css::properties::keywords::{BreakBetween, BreakInside};
 
 use crate::boxtree::BoxId;
 use crate::fragment::{Child, Fragment, FragmentKind};
-use crate::geom::{Point, Sides};
+use crate::geom::{Point, Rect, Sides};
 use crate::style::StyleExt;
 
 const EPSILON: f32 = 0.01;
@@ -93,6 +93,104 @@ pub struct BoxBreaks {
 pub trait BreakInfo {
     /// The break-related values of box `id`.
     fn breaks(&self, id: BoxId) -> BoxBreaks;
+
+    /// The unbroken column content of multi-column container `id`, when its layout kept it
+    /// (inside an outer fragmentation context): fragmenting the container plans its columns
+    /// again in each outer fragmentainer.
+    fn column_flow(&self, _id: BoxId) -> Option<&ColumnFlow> {
+        None
+    }
+}
+
+/// A multi-column container's column content laid out unbroken at the column width.
+///
+/// One column set, kept so that an outer fragmentation (pages, or an outer multi-column
+/// container's columns) fills rows of columns to each outer fragmentainer's end and
+/// balances only the last (CSS Multi-column 1 §8, nested fragmentation).
+#[derive(Debug)]
+pub struct ColumnFlow {
+    /// The column content, at block offsets from the content box's top.
+    pub items: Vec<(Point, Arc<Fragment>)>,
+    /// Its break points.
+    pub points: Vec<BreakPoint>,
+    /// Where it ends.
+    pub end: f32,
+    /// Its index.
+    pub index: FlowIndex,
+    /// The column count.
+    pub count: usize,
+    /// The column width.
+    pub width: f32,
+    /// The gap between columns.
+    pub gap: f32,
+    /// The container's content-box width.
+    pub content_width: f32,
+    /// Whether columns run right to left.
+    pub rtl: bool,
+    /// The column rule's width (zero without one).
+    pub rule: f32,
+    /// Whether the last row of columns balances (`column-fill: balance`).
+    pub balance: bool,
+}
+
+impl ColumnFlow {
+    /// The height its first row of columns needs at least: what its first column holds when
+    /// nothing fits (the content up to its first break, monolithic pieces whole).
+    fn first_row(&self, info: &dyn BreakInfo) -> f32 {
+        let content = self.content(info);
+        let (slices, _) = plan_from(&content, &Resume::default(), EPSILON, 1);
+        slices.first().map_or(0.0, |slice| {
+            cut(&self.items, info, slice)
+                .iter()
+                .map(|(at, piece)| at.y + piece.size.height.max(piece.overflow.bottom()))
+                .fold(0.0, f32::max)
+        })
+    }
+
+    /// The content to fragment.
+    fn content<'a>(&'a self, info: &'a dyn BreakInfo) -> Content<'a> {
+        Content {
+            items: &self.items,
+            info,
+            points: &self.points,
+            end: self.end,
+            index: &self.index,
+        }
+    }
+
+    /// The x offset of column `column` in the content box.
+    #[allow(clippy::cast_precision_loss)]
+    // Column counts are small.
+    fn column_x(&self, column: usize) -> f32 {
+        let stride = self.width + self.gap;
+        if self.rtl {
+            (column as f32).mul_add(-stride, self.content_width - self.width)
+        } else {
+            column as f32 * stride
+        }
+    }
+
+    /// The column slices of one row of columns from `from` in the column content: `count`
+    /// columns of `height`, or, for the `last` row, the rest balanced into columns no taller
+    /// than `height` (more columns when it does not fit); and where the next row goes on.
+    fn row(
+        &self,
+        info: &dyn BreakInfo,
+        from: &Resume,
+        height: f32,
+        last: bool,
+    ) -> (Vec<Slice>, Option<Resume>) {
+        let content = self.content(info);
+        if last {
+            let height = if self.balance {
+                balanced(&content, from, self.count, height)
+            } else {
+                height
+            };
+            return plan_from(&content, from, height, usize::MAX);
+        }
+        plan_from(&content, from, height, self.count)
+    }
 }
 
 /// Content whose boxes say nothing about breaking (every value its initial one).
@@ -155,6 +253,12 @@ pub struct BreakPoint {
     /// Whether it only sits at a box's leading edge (no earlier sibling in its formatting
     /// context): a forced break there at the start of the content leaves nothing before it.
     pub leading: bool,
+    /// How far past `y` content may break anywhere (a multi-column container's columns in an
+    /// outer fragmentation fill to wherever the fragmentainer ends): zero for a point.
+    pub span: f32,
+    /// How far past `y` a break in the span must be at least (room for the first piece of a
+    /// multi-column container's column content).
+    pub span_min: f32,
 }
 
 /// A block-axis range of the content that one fragmentainer holds.
@@ -170,6 +274,8 @@ pub struct Slice {
     pub end: f32,
     /// The boxes whose content goes on from further back than `start` (see [`Carry`]).
     pub carry: Carry,
+    /// Where the fragmentainer itself ends (at least `end`): its content may end earlier.
+    pub bound: f32,
 }
 
 impl Slice {
@@ -181,6 +287,7 @@ impl Slice {
             origin: start,
             end,
             carry: Carry::NONE,
+            bound: end,
         }
     }
 
@@ -202,6 +309,7 @@ impl Slice {
             origin,
             end: to.max(origin),
             carry: Carry::NONE,
+            bound: (origin + limit).max(to).max(origin),
         }
     }
 
@@ -222,6 +330,7 @@ impl Slice {
                     origin: from,
                     end: self.end.max(from),
                     carry: self.carry.clone(),
+                    bound: self.bound,
                 }
             }
             _ => self.clone(),
@@ -236,40 +345,59 @@ impl Slice {
 /// breaks before that content instead, and goes on from there in the next fragmentainer;
 /// per box (by its fragment's address), where its content goes on from.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Carry(std::collections::BTreeMap<usize, f32>);
+pub struct Carry {
+    flows: std::collections::BTreeMap<usize, f32>,
+    /// Multi-column containers continuing into the fragmentainer: how much of their column
+    /// content earlier fragmentainers held (see [`ColumnFlow`]).
+    columns: std::collections::BTreeMap<usize, Resume>,
+}
 
 impl Carry {
     /// Nothing lags.
-    pub const NONE: Self = Self(std::collections::BTreeMap::new());
+    pub const NONE: Self = Self {
+        flows: std::collections::BTreeMap::new(),
+        columns: std::collections::BTreeMap::new(),
+    };
 
     fn key(fragment: &Fragment) -> usize {
         std::ptr::from_ref(fragment) as usize
     }
 
     fn get(&self, fragment: &Fragment) -> Option<f32> {
-        if self.0.is_empty() {
+        if self.flows.is_empty() {
             return None;
         }
-        self.0.get(&Self::key(fragment)).copied()
+        self.flows.get(&Self::key(fragment)).copied()
     }
 
-    /// Whether nothing lags.
+    /// Whether nothing lags (and no multi-column container continues).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.flows.is_empty() && self.columns.is_empty()
+    }
+
+    /// Where `fragment`'s column content ([`ColumnFlow`]) goes on from.
+    fn resume(&self, fragment: &Fragment) -> Resume {
+        self.columns
+            .get(&Self::key(fragment))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// How far the furthest-lagging flow is behind `end` (the previous fragmentainer's end):
     /// the space its content takes at the next fragmentainer's start beyond the others'.
     #[must_use]
     pub fn lag(&self, end: f32) -> f32 {
-        self.0.values().map(|from| end - from).fold(0.0, f32::max)
+        self.flows
+            .values()
+            .map(|from| end - from)
+            .fold(0.0, f32::max)
     }
 
     /// Where the earliest-lagging content goes on from (`None` when nothing lags).
     #[must_use]
     pub fn earliest(&self) -> Option<f32> {
-        self.0.values().copied().reduce(f32::min)
+        self.flows.values().copied().reduce(f32::min)
     }
 
     /// What lags into the fragmentainer after `slice` of `content` ([`Self::after`]), without
@@ -277,7 +405,11 @@ impl Carry {
     /// straddles its end (so nothing can lag).
     #[must_use]
     pub fn next(content: &Content<'_>, slice: &Slice) -> Self {
-        if slice.carry.is_empty() && !content.index.monolithic(slice.end) {
+        let columns = content.index.spans.iter().any(|&span| {
+            let p = &content.points[span];
+            p.y < slice.end && slice.end < p.y + p.span
+        });
+        if slice.carry.is_empty() && !columns && !content.index.monolithic(slice.end) {
             return Self::NONE;
         }
         Self::after(content.items, content.info, slice)
@@ -308,6 +440,21 @@ impl Carry {
             {
                 return false;
             }
+            if let Some(flow) = column_flow(f, info) {
+                // A multi-column container going on: where its columns go on from.
+                let (_, row) = columns_row(f, top, window, info, flow);
+                if row.last {
+                    return false;
+                }
+                let next = row.next.unwrap_or(Resume {
+                    start: flow.end,
+                    origin: flow.end,
+                    carry: Carry::NONE,
+                    started: true,
+                });
+                out.columns.insert(Carry::key(f), next);
+                return true;
+            }
             let own = window.of(f, top);
             let mut from: Option<f32> = None;
             let mut inner = false;
@@ -328,7 +475,7 @@ impl Carry {
             let lags = (from < end - EPSILON && bottom > from + EPSILON)
                 || (from > end + EPSILON && bottom > end + EPSILON);
             if lags || inner {
-                out.0.insert(Carry::key(f), from);
+                out.flows.insert(Carry::key(f), from);
             }
             lags || inner
         }
@@ -407,6 +554,15 @@ fn box_breaks(info: &dyn BreakInfo, fragment: &Fragment) -> BoxBreaks {
     fragment
         .box_id
         .map_or_else(|| NoBreakInfo.breaks(BoxId(0)), |id| info.breaks(id))
+}
+
+/// The kept column content of a multi-column container's fragment, when it matches the
+/// fragment (laid out at its content width).
+fn column_flow<'a>(fragment: &Fragment, info: &'a dyn BreakInfo) -> Option<&'a ColumnFlow> {
+    let flow = info.column_flow(fragment.box_id?)?;
+    let content_width =
+        fragment.size.width - fragment.border.horizontal() - fragment.padding.horizontal();
+    ((flow.content_width - content_width).abs() < 0.5).then_some(flow)
 }
 
 /// The block extent of `f` at `top` with what overflows it.
@@ -576,6 +732,8 @@ impl Collector<'_> {
             penalty,
             page,
             leading: false,
+            span: 0.0,
+            span_min: 0.0,
         });
     }
 
@@ -704,6 +862,23 @@ impl Collector<'_> {
             return;
         }
         let avoid = avoid || avoids_inside(breaks.inside, self.kind);
+        if let Some(flow) = column_flow(fragment, self.info) {
+            // Its columns fill to wherever the fragmentainer ends: it may break anywhere in
+            // its content box.
+            let top = y + fragment.border.top + fragment.padding.top;
+            let bottom =
+                y + fragment.size.height - fragment.border.bottom - fragment.padding.bottom;
+            if bottom > top + EPSILON {
+                let penalty = if avoid { penalty::AVOID } else { penalty::NONE };
+                self.push((top, top), None, penalty, page.cloned());
+                if let Some(last) = self.out.last_mut() {
+                    last.span = bottom - top;
+                    // Its first row must hold the first piece of its column content.
+                    last.span_min = flow.first_row(self.info);
+                }
+            }
+            return;
+        }
         let kids: Vec<_> = children(fragment).collect();
         self.siblings(
             kids,
@@ -755,6 +930,8 @@ pub fn break_points(
                 // The content before ends where the latest of them says it does.
                 last.end = last.end.max(point.end).min(last.y);
                 last.leading &= point.leading;
+                last.span = last.span.max(point.span);
+                last.span_min = last.span_min.max(point.span_min);
                 last.penalty = last.penalty.max(point.penalty);
                 if point.page.is_some() {
                     last.page = point.page;
@@ -804,6 +981,9 @@ pub fn break_extra(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f3
             out.0 += f.border.bottom + f.padding.bottom;
             out.1 += f.border.top + f.padding.top;
         }
+        if column_flow(f, info).is_some() {
+            return;
+        }
         for (offset, child) in children(f) {
             let child_top = top + offset.y;
             match box_breaks(info, child).table_part {
@@ -836,7 +1016,8 @@ fn monolithic_at(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f32)
         if reach_top >= y - EPSILON || reach_bottom <= y + EPSILON {
             return false;
         }
-        children(f).any(|(offset, child)| visit(child, top + offset.y, y, info))
+        column_flow(f, info).is_none()
+            && children(f).any(|(offset, child)| visit(child, top + offset.y, y, info))
     }
     items.iter().any(|(origin, f)| visit(f, origin.y, y, info))
 }
@@ -958,6 +1139,8 @@ pub struct FlowIndex {
     next_forced: Vec<usize>,
     /// Per break point, the lowest `end` of it and the points after it.
     min_end: Vec<f32>,
+    /// The points where content may break anywhere for a while (`BreakPoint::span`).
+    spans: Vec<usize>,
 }
 
 impl FlowIndex {
@@ -998,6 +1181,11 @@ impl FlowIndex {
                         0.0,
                     ],
                 ));
+            }
+            if column_flow(f, info).is_some() {
+                // Its columns are planned again in each fragmentainer: nothing in them is
+                // monolithic at an offset of the outer content.
+                return;
             }
             for (offset, child) in children(f) {
                 let child_top = top + offset.y;
@@ -1049,6 +1237,12 @@ impl FlowIndex {
             hi: [Ends::new(hi_open), Ends::new(hi_closed)],
             next_forced,
             min_end,
+            spans: points
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.span > 0.0)
+                .map(|(index, _)| index)
+                .collect(),
         }
     }
 
@@ -1120,6 +1314,8 @@ pub struct Window {
     pub height: f32,
     /// Whether it is the first fragmentainer.
     pub first: bool,
+    /// Whether it may end inside a multi-column container's columns (`BreakPoint::span`).
+    pub spans: bool,
 }
 
 /// Where the fragmentainer `window` ends in `content`.
@@ -1139,6 +1335,7 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
         lead,
         height,
         first,
+        spans,
     } = window;
     let near = points.partition_point(|p| p.y <= from - EPSILON);
     let start = points.partition_point(|p| p.y <= from + EPSILON);
@@ -1172,19 +1369,48 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
         if min_end - from > limit + EPSILON {
             break;
         }
-        if fits(point) && best.is_none_or(|b| point.penalty <= b.penalty) {
+        // A break in a multi-column container starting in this fragmentainer must leave its
+        // first row of columns room for their first piece.
+        let short_row = index.spans.iter().any(|&span| {
+            let s = &points[span];
+            s.y > from + EPSILON && s.y + EPSILON < point.y && point.y < s.y + s.span_min - EPSILON
+        });
+        if !short_row && fits(point) && best.is_none_or(|b| point.penalty <= b.penalty) {
             best = Some(point);
         }
+    }
+    // Multi-column containers may break anywhere in their content: at the fragmentainer's
+    // end, the latest break, when one is there.
+    let mut at = from + limit;
+    for _ in 0..4 {
+        at = from + limit - index.extra(at).0;
+    }
+    let span_points: &[usize] = if spans { &index.spans } else { &[] };
+    if let Some(span) = span_points
+        .iter()
+        .map(|&span| &points[span])
+        .find(|p| p.y + p.span_min.max(EPSILON) < at && at < p.y + p.span - EPSILON)
+        && at > from + EPSILON
+        && best.is_none_or(|b| span.penalty <= b.penalty)
+    {
+        return Some(BreakPoint {
+            y: at,
+            end: at,
+            span: 0.0,
+            span_min: 0.0,
+            ..span.clone()
+        });
     }
     if let Some(best) = best {
         return Some(best.clone());
     }
     // Nothing fits: slice the content at the fragmentainer's end when it may break there.
-    let mut at = from + limit;
-    for _ in 0..4 {
-        at = from + limit - index.extra(at).0;
-    }
-    if at > from + EPSILON && at < end - EPSILON && !index.monolithic(at) {
+    // (Not inside a multi-column container's columns: breaks there are the span's above.)
+    let in_columns = index.spans.iter().any(|&span| {
+        let p = &points[span];
+        p.y + EPSILON < at && at < p.y + p.span - EPSILON
+    });
+    if at > from + EPSILON && at < end - EPSILON && !in_columns && !index.monolithic(at) {
         return Some(BreakPoint {
             y: at,
             end: at,
@@ -1192,6 +1418,8 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
             penalty: penalty::NONE,
             page: None,
             leading: false,
+            span: 0.0,
+            span_min: 0.0,
         });
     }
     // Otherwise the content at the start overflows whole.
@@ -1213,19 +1441,32 @@ pub fn fit(
     start: f32,
     carry: &Carry,
 ) -> (Option<BreakPoint>, Slice) {
-    let mut lead = window.lead + carry.lag(start);
+    let mut window = Window {
+        lead: window.lead + carry.lag(start),
+        ..window
+    };
     let mut tries = 0;
     loop {
-        let next = next_break(content, Window { lead, ..window });
+        let next = next_break(content, window);
         let mut slice = Slice::until(
             start,
             window.from,
             next.as_ref(),
             content.end,
-            window.height - lead,
+            window.height - window.lead,
         );
         slice.carry = carry.clone();
-        if carry.is_empty() || tries == 4 {
+        // A break inside a multi-column container's columns: its row of columns may not
+        // hold its first piece.
+        let columns = next.as_ref().is_some_and(|p| {
+            content.index.spans.iter().any(|&span| {
+                let s = &content.points[span];
+                s.y + EPSILON < p.y && p.y < s.y + s.span - EPSILON
+                    // (one starting in this fragmentainer, which may break before it instead)
+                    && s.y > window.from + EPSILON
+            })
+        });
+        if (carry.is_empty() && !columns) || tries == 8 {
             return (next, slice);
         }
         // How far its content reaches past the fragmentainer's end.
@@ -1237,41 +1478,107 @@ pub fn fit(
         if over <= EPSILON {
             return (next, slice);
         }
-        lead += over;
+        if columns && window.spans {
+            // Break before the columns instead.
+            window.spans = false;
+        } else {
+            window.lead += over;
+        }
         tries += 1;
     }
+}
+
+/// Where planning content goes on from: the next slice's start and origin, what lags into
+/// it, and whether a slice came before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Resume {
+    /// The next slice's start.
+    pub start: f32,
+    /// Its origin.
+    pub origin: f32,
+    /// What lags into it.
+    pub carry: Carry,
+    /// Whether slices came before it.
+    pub started: bool,
 }
 
 /// Splits `content` into fragmentainers of one block size `height` (see [`fit`]). Returns
 /// one slice per fragmentainer used (at least one).
 #[must_use]
 pub fn plan(content: &Content<'_>, height: f32) -> Vec<Slice> {
+    plan_from(content, &Resume::default(), height, usize::MAX).0
+}
+
+/// [`plan`] from `from`, with at most `most` slices, and where the rest goes on from
+/// (`None` when the content ended).
+#[must_use]
+pub fn plan_from(
+    content: &Content<'_>,
+    from: &Resume,
+    height: f32,
+    most: usize,
+) -> (Vec<Slice>, Option<Resume>) {
     let mut slices = Vec::new();
-    let (mut start, mut origin) = (0.0, 0.0);
-    let mut carry = Carry::NONE;
-    loop {
+    let mut at = from.clone();
+    while slices.len() < most {
+        let first = !at.started;
         // Room for what continues into it: cloned decorations and repeated headers.
-        let lead = if slices.is_empty() {
+        let lead = if first {
             0.0
         } else {
-            content.index.extra(origin).1
+            content.index.extra(at.origin).1
         };
         let window = Window {
-            from: origin,
+            from: at.origin,
             lead,
             height,
-            first: slices.is_empty(),
+            first,
+            spans: true,
         };
-        let (next, slice) = fit(content, window, start, &carry);
+        let (next, slice) = fit(content, window, at.start, &at.carry);
         let Some(next) = next else {
             slices.push(slice);
-            return slices;
+            return (slices, None);
         };
-        carry = Carry::next(content, &slice);
-        start = slice.end;
-        origin = next.y.max(start);
+        at = Resume {
+            carry: Carry::next(content, &slice),
+            start: slice.end,
+            origin: next.y.max(slice.end),
+            started: true,
+        };
         slices.push(slice);
     }
+    (slices, Some(at))
+}
+
+/// The shortest column height, at most `cap`, that fits the content from `from` into
+/// `count` columns (column balancing); `cap` when nothing shorter does.
+#[must_use]
+pub fn balanced(content: &Content<'_>, from: &Resume, count: usize, cap: f32) -> f32 {
+    let fits = |height: f32| plan_from(content, from, height, count).1.is_none();
+    let rest = (content.end - from.origin).max(0.0);
+    #[allow(clippy::cast_precision_loss)]
+    // Column counts are small.
+    let mut lo = (rest / count.max(1) as f32).min(cap);
+    let mut hi = rest.max(lo).min(cap);
+    if fits(lo) {
+        return lo;
+    }
+    if hi < rest && !fits(hi) {
+        return hi;
+    }
+    for _ in 0..40 {
+        let mid = f32::midpoint(lo, hi);
+        if fits(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+        if hi - lo < 0.01 {
+            break;
+        }
+    }
+    hi
 }
 
 /// The content of `items` that one fragmentainer holds, positioned from its origin.
@@ -1373,6 +1680,14 @@ fn piece(
     if (!carried && reach_bottom <= slice.start + EPSILON) || reach_top >= slice.end - EPSILON {
         return None;
     }
+    if let Some(flow) = column_flow(fragment, info) {
+        // Continuing from an earlier fragmentainer only while its columns do (the last row
+        // placed the rest).
+        if top < slice.start - EPSILON && !slice.carry.columns.contains_key(&Carry::key(fragment)) {
+            return None;
+        }
+        return Some(columns_piece(fragment, origin, slice, info, flow));
+    }
     let breaks = box_breaks(info, fragment);
     let cut_top = top < slice.start - EPSILON;
     // A box continuing from the previous fragmentainer starts at this one's origin.
@@ -1453,6 +1768,125 @@ fn piece(
     Some((Point::new(origin.x, piece_top), Arc::new(out), grew))
 }
 
+/// The row of columns that multi-column container `fragment` (at `origin`, in `slice`) holds
+/// in this fragmentainer, planned again from its kept column content: columns as tall as the
+/// room left down to the fragmentainer's end, or, where its content ends in it, the rest
+/// balanced. Where the columns go on from is [`Carry::after`]'s.
+fn columns_piece(
+    fragment: &Fragment,
+    origin: Point,
+    slice: &Slice,
+    info: &dyn BreakInfo,
+    flow: &ColumnFlow,
+) -> (Point, Arc<Fragment>, f32) {
+    let (slices, row) = columns_row(fragment, origin.y, slice, info, flow);
+    let top = origin.y;
+    let bottom = top + fragment.size.height;
+    let cut_top = top < slice.start - EPSILON;
+    let piece_top = if cut_top {
+        slice.origin
+    } else {
+        top.max(slice.start)
+    }
+    .min(slice.end);
+    let breaks = box_breaks(info, fragment);
+    let mut out = Fragment::clone(fragment);
+    let (lead, trail) = decorate(
+        &mut out,
+        breaks.clone,
+        cut_top && bottom > slice.start + EPSILON,
+        (cut_top, !row.last),
+    );
+    let inner_top = if cut_top {
+        lead
+    } else {
+        fragment.border.top + fragment.padding.top
+    };
+    let left = fragment.border.left + fragment.padding.left;
+    let mut children = Vec::new();
+    for (column, piece) in slices.iter().enumerate() {
+        let x = left + flow.column_x(column);
+        children.extend(
+            cut(&flow.items, info, piece)
+                .into_iter()
+                .map(|(at, fragment)| Child {
+                    offset: Point::new(x + at.x, inner_top + at.y),
+                    fragment,
+                }),
+        );
+    }
+    out.column_rules.clear();
+    if flow.rule > 0.0 && slices.len() > 1 {
+        for column in 0..slices.len() - 1 {
+            let edge = if flow.rtl {
+                flow.column_x(column + 1) + flow.width
+            } else {
+                flow.column_x(column) + flow.width
+            };
+            out.column_rules.push(Rect::new(
+                left + edge + (flow.gap - flow.rule) / 2.0,
+                inner_top,
+                flow.rule,
+                row.height,
+            ));
+        }
+    }
+    let height = inner_top
+        + row.height
+        + if row.last {
+            fragment.border.bottom + fragment.padding.bottom
+        } else {
+            trail
+        };
+    out.children = children;
+    out.size.height = height;
+    out.compute_overflow();
+    let range = bottom.min(slice.end) - piece_top;
+    (
+        Point::new(origin.x, piece_top),
+        Arc::new(out),
+        (height - range).max(0.0),
+    )
+}
+
+/// One fragmentainer's row of a multi-column container's columns ([`columns_piece`]).
+struct ColumnsRow {
+    /// The columns' height.
+    height: f32,
+    /// Whether the container's content ends in it.
+    last: bool,
+    /// Where the next row goes on from (`None` when the column content ended).
+    next: Option<Resume>,
+}
+
+/// The column slices of multi-column container `fragment` at `top` in `slice`, and its row.
+fn columns_row(
+    fragment: &Fragment,
+    top: f32,
+    slice: &Slice,
+    info: &dyn BreakInfo,
+    flow: &ColumnFlow,
+) -> (Vec<Slice>, ColumnsRow) {
+    let cut_top = top < slice.start - EPSILON;
+    let content_top = if cut_top {
+        slice.origin
+    } else {
+        top.max(slice.start) + fragment.border.top + fragment.padding.top
+    };
+    let content_bottom =
+        top + fragment.size.height - fragment.border.bottom - fragment.padding.bottom;
+    let last = content_bottom <= slice.end + EPSILON;
+    // The last row may take the room down to the fragmentainer's own end (its content may
+    // end before), the others fill to the break.
+    let room = (if last { slice.bound } else { slice.end } - content_top).max(0.0);
+    let (slices, next) = flow.row(info, &slice.carry.resume(fragment), room, last);
+    let height = if last {
+        slices.iter().map(Slice::height).fold(0.0, f32::max)
+    } else {
+        room
+    };
+    (slices, ColumnsRow { height, last, next })
+}
 /// Where a piece at `y` sits in `slice`: a fragment starting in the truncated margin before
 /// the slice's origin (a float placed there) moves down to the origin.
 fn gap_top(y: f32, slice: &Slice) -> f32 {

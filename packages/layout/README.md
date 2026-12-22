@@ -38,7 +38,8 @@ is written for this engine (no Taffy dependency).
    - **Multi-column** (CSS Multi-column 1): column count / width, balanced or sequential
      filling, `column-span: all`, column rule geometry (`Fragment::column_rules`). Column
      content is fragmented (see below): boxes taller than a column break between their
-     lines and children.
+     lines and children. Columns are no taller than `max-height` (the rest overflows into
+     more columns).
    - **Inline**: white-space processing (collapse / preserve / pre-line / break-spaces, tabs),
      greedy line breaking on `TextMeasurer` segments with hanging spaces and emergency breaks
      (`overflow-wrap`), floats inside lines, atomic inlines with baselines, `vertical-align`
@@ -130,6 +131,15 @@ is written for this engine (no Taffy dependency).
      next fragmentainer instead, and the box goes on from there, lagging behind the break
      (its ancestors go on to hold it). `fit` plans each fragmentainer with the room the
      lag takes, cutting it and planning again when lagging content would overflow it.
+   - Nested fragmentation (CSS Multi-column 1 §8): a multi-column container inside a
+     fragmented flow (pages, or another one's columns) keeps its unbroken column content
+     (`ColumnFlow`, in its `BoxCache` entry, only while laid out for a fragmentation:
+     pagination uses caches of its own when the document has multi-column containers).
+     It may break anywhere in its content box (a span point, `BreakPoint::span`) as long as
+     its first row of columns holds their first piece; each outer fragmentainer then holds
+     a row of its columns as tall as the room left, planned again from where the previous
+     row ended (`Resume`, carried in `Carry`), and the last row balances. Only containers
+     with one column set (no `column-span: all` child) do this; others are cut as laid out.
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its

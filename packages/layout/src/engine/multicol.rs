@@ -55,33 +55,9 @@ enum Segment {
     Spanner(BoxId),
 }
 
-/// The shortest column height that fits the content into `n` columns (column balancing).
-fn balanced_height(content: &fragmentation::Content<'_>, n: usize) -> f32 {
-    let end = content.end;
-    let fits = |height: f32| fragmentation::plan(content, height).len() <= n;
-    #[allow(clippy::cast_precision_loss)]
-    // Column counts are small.
-    let mut lo = end / n as f32;
-    let mut hi = end.max(lo);
-    if fits(lo) {
-        return lo;
-    }
-    for _ in 0..40 {
-        let mid = f32::midpoint(lo, hi);
-        if fits(mid) {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-        if hi - lo < 0.01 {
-            break;
-        }
-    }
-    hi
-}
-
 /// Lays out the content of the multi-column container `id` in its content box `cb`.
-/// `fill_height` is the content height when it is definite.
+/// `fill_height` is the content height when it is definite, `max_height` its `max-height`
+/// (content box) when it has one.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 // Segments, packing and rules share the column geometry.
 pub fn layout_multicol(
@@ -89,6 +65,7 @@ pub fn layout_multicol(
     id: BoxId,
     cb: FlowCb,
     fill_height: Option<f32>,
+    max_height: Option<f32>,
 ) -> MulticolOut {
     let tree = e.tree;
     let b = tree.get(id);
@@ -162,6 +139,9 @@ pub fn layout_multicol(
             Segment::Columns(children) => {
                 let mut bfc = Bfc::default();
                 let mut part = FlowOut::default();
+                // Column content is fragmented: multi-column containers inside it keep their
+                // own column content for this one's fragmentation.
+                let outer = std::mem::replace(&mut e.fragmenting, true);
                 if b.inline_content {
                     inline::layout_inline_content(e, id, &mut bfc, column_cb, &mut part);
                 } else {
@@ -169,24 +149,38 @@ pub fn layout_multicol(
                         layout_flow_child(e, child, &mut bfc, column_cb, &mut part);
                     }
                 }
+                e.fragmenting = outer;
                 let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
                 let items = std::mem::take(&mut part.children);
                 let fragmenting = crate::probe::stage(crate::probe::Stage::Fragmentation);
+                let info = super::Kept {
+                    tree,
+                    cache: &*e.cache,
+                };
                 let end = total.max(fragmentation::content_end(&items));
-                let points =
-                    fragmentation::break_points(&items, tree, fragmentation::Fragmentainer::Column);
-                let index = fragmentation::FlowIndex::new(&items, tree, &points);
+                let points = fragmentation::break_points(
+                    &items,
+                    &info,
+                    fragmentation::Fragmentainer::Column,
+                );
+                let index = fragmentation::FlowIndex::new(&items, &info, &points);
                 let content = fragmentation::Content {
                     items: &items,
-                    info: tree,
+                    info: &info,
                     points: &points,
                     end,
                     index: &index,
                 };
+                // Columns are no taller than the container's height, or its `max-height`
+                // (the rest overflows into more columns).
+                let cap = max_height.unwrap_or(f32::INFINITY);
                 let limit = match (style.reset.column_fill, fill_height) {
                     (ColumnFill::Auto, Some(h)) if single_segment => h,
-                    _ if n <= 1 => f32::INFINITY,
-                    _ => balanced_height(&content, n),
+                    (ColumnFill::Auto, None) if single_segment && max_height.is_some() => cap,
+                    _ if n <= 1 => cap,
+                    _ => {
+                        fragmentation::balanced(&content, &fragmentation::Resume::default(), n, cap)
+                    }
                 };
                 let slices = fragmentation::plan(&content, limit);
                 let height = if items.is_empty() {
@@ -210,12 +204,30 @@ pub fn layout_multicol(
                 for (column, slice) in slices.iter().enumerate() {
                     let offset = Point::new(column_x(column), top);
                     out.children.extend(
-                        fragmentation::cut(&items, tree, slice)
+                        fragmentation::cut(&items, &info, slice)
                             .into_iter()
                             .map(|(origin, fragment)| (origin + offset, fragment)),
                     );
                 }
                 drop(fragmenting);
+                // Inside an outer fragmentation, keep the column content for it (CSS
+                // Multi-column 1 §8): it fills rows of columns per outer fragmentainer.
+                if outer && single_segment && cb.mode == super::Mode::Layout {
+                    e.cache[id.index()].columns =
+                        Some(std::sync::Arc::new(fragmentation::ColumnFlow {
+                            items,
+                            points,
+                            end,
+                            index,
+                            count: n,
+                            width: w,
+                            gap,
+                            content_width: cb.width,
+                            rtl,
+                            rule: rule_width,
+                            balance: style.reset.column_fill != ColumnFill::Auto,
+                        }));
+                }
                 // Baselines and static positions stay in the first column.
                 if out.first_baseline.is_none() {
                     out.first_baseline = part.first_baseline.map(|v| v + top);

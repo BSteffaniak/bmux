@@ -414,7 +414,6 @@ fn cells_in_a_row_break_between_their_own_lines() {
 /// A multi-column container on pages fills rows of columns to each page's end (CSS
 /// Multi-column 1 §8, nested fragmentation), balancing only the last.
 #[test]
-#[ignore = "F5: multicol inside pages is balanced whole, then cut"]
 fn multicol_inside_pages_continues_in_new_columns() {
     let mut markup = String::from(r#"<div style="columns:2;column-gap:0">"#);
     for _ in 0..12 {
@@ -494,6 +493,7 @@ fn random_flow(rng: &mut Rng, depth: u32, parallel: bool, word: &mut u32, out: &
         let kinds = match (depth > 2, parallel) {
             (true, _) => 2,
             (false, false) => 4,
+            (false, true) if depth == 0 => 8,
             (false, true) => 7,
         };
         match rng.below(kinds) {
@@ -509,6 +509,12 @@ fn random_flow(rng: &mut Rng, depth: u32, parallel: bool, word: &mut u32, out: &
                 );
                 random_words(rng, 20, word, out);
                 out.push_str("</p>");
+            }
+            // Nested fragmentation: a multi-column container on pages.
+            7 => {
+                out.push_str(r#"<div style="columns:2;column-gap:0">"#);
+                random_flow(rng, depth + 1, parallel, word, out);
+                out.push_str("</div>");
             }
             // Parallel flows: a float beside the flow, table cells in a row, flex items.
             4 => {

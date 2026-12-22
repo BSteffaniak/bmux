@@ -281,6 +281,9 @@ pub struct BoxCache {
     pub intrinsic_groups: groups::IntrinsicGroups,
     /// A grid's explicit grid and placement, which no width changes.
     grid: Option<Arc<grid::GridPrep>>,
+    /// A multi-column container's column content, kept inside an outer fragmentation
+    /// (`Engine::fragmenting`) for it to plan the columns again.
+    pub columns: Option<Arc<crate::fragmentation::ColumnFlow>>,
 }
 
 impl BoxCache {
@@ -317,11 +320,14 @@ impl BoxCache {
         self.inline = None;
         self.lines = [None, None];
         self.grid = None;
+        self.columns = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 }
 
 /// The layout engine for one pass.
+#[allow(clippy::struct_excessive_bools)]
+// Independent switches of one layout pass.
 pub struct Engine<'a> {
     pub tree: &'a BoxTree,
     pub cache: &'a mut [BoxCache],
@@ -364,6 +370,9 @@ pub struct Engine<'a> {
     pub trash: Trash,
     /// Line breaking's working lists, reused from one inline formatting context to the next.
     pub line_scratch: inline::LineScratch,
+    /// Whether the content being laid out will be fragmented (pagination, or a multi-column
+    /// container's columns): multi-column containers inside keep their column content.
+    pub fragmenting: bool,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -378,7 +387,13 @@ impl Engine<'_> {
     /// Lays out a box that establishes an independent formatting context.
     pub fn layout_box(&mut self, id: BoxId, input: Input) -> Output {
         let key = CacheKey::new(&input);
-        if let Some(output) = self.cache[id.index()].lookup(&key, input.mode) {
+        // Inside a fragmentation, a multi-column container laid out without keeping its column
+        // content lays out again to keep it.
+        let keep = self.fragmenting
+            && input.mode == Mode::Layout
+            && self.cache[id.index()].columns.is_none()
+            && is_multicol(self.tree, id);
+        if !keep && let Some(output) = self.cache[id.index()].lookup(&key, input.mode) {
             self.stats.cache_hits += 1;
             return output.clone();
         }
@@ -750,5 +765,31 @@ pub fn child_first_baseline(baseline: Option<f32>, height: f32, scroll_y: bool) 
         Some(baseline.unwrap_or(height).min(height).max(0.0))
     } else {
         baseline
+    }
+}
+
+/// Whether box `id` is a multi-column container.
+pub fn is_multicol(tree: &BoxTree, id: BoxId) -> bool {
+    let b = tree.get(id);
+    matches!(b.kind, BoxKind::Block)
+        && (b.style.reset.column_count.is_some() || b.style.reset.column_width.is_some())
+}
+
+/// The box tree with the column content its layout kept ([`BoxCache::columns`]), as
+/// fragmentation reads it.
+pub struct Kept<'a> {
+    /// The boxes.
+    pub tree: &'a BoxTree,
+    /// Their caches.
+    pub cache: &'a [BoxCache],
+}
+
+impl crate::fragmentation::BreakInfo for Kept<'_> {
+    fn breaks(&self, id: BoxId) -> crate::fragmentation::BoxBreaks {
+        crate::fragmentation::BreakInfo::breaks(self.tree, id)
+    }
+
+    fn column_flow(&self, id: BoxId) -> Option<&crate::fragmentation::ColumnFlow> {
+        self.cache.get(id.index())?.columns.as_deref()
     }
 }
