@@ -952,6 +952,26 @@ pub enum Activation {
         /// The new context gets no `opener` (`noopener` / `noreferrer`, and `_blank` links
         /// by default).
         noopener: bool,
+        /// The page's handle for the new context's window (`window.open`'s result; 0 when
+        /// the page keeps none): its [`Activation::PostMessage`] and
+        /// [`Activation::CloseWindow`] name it, and [`WindowEvent`]s it receives carry it.
+        handle: u64,
+    },
+    /// A script posted a message to the window of another top-level context
+    /// (`postMessage` on `window.open`'s result, or on `window.opener`): the host delivers it
+    /// to that page ([`WindowEvent::Message`]).
+    PostMessage {
+        /// The window's handle (0: this page's opener).
+        handle: u64,
+        /// The message, serialized (the receiving page deserializes it).
+        data: String,
+        /// The target origin (`*`, or the origin the receiving page must have).
+        target_origin: String,
+    },
+    /// A script closed a window it opened (`close()` on `window.open`'s result).
+    CloseWindow {
+        /// The window's handle.
+        handle: u64,
     },
     /// A script called a method of a host bridge object.
     HostMessage {
@@ -962,6 +982,31 @@ pub enum Activation {
         method: String,
         /// The argument serialized as JSON (`null` when absent).
         payload: String,
+    },
+}
+
+/// What a host tells a page about another top-level context it is linked with: the page
+/// that opened it, or one it opened (see [`Activation::OpenWindow`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum WindowEvent {
+    /// The page was opened by another (`window.opener` becomes a window for it, handle 0).
+    Opened,
+    /// A message from the linked page's `postMessage`.
+    Message {
+        /// The sending window's handle in this page (0: the opener).
+        handle: u64,
+        /// The serialized message ([`Activation::PostMessage`]'s `data`).
+        data: String,
+        /// The sender's origin.
+        origin: String,
+        /// The target origin the sender required (`*`, or an origin this page must have).
+        target_origin: String,
+    },
+    /// The linked page's context closed.
+    Closed {
+        /// Its window's handle in this page (0: the opener).
+        handle: u64,
     },
 }
 

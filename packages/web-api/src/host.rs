@@ -337,12 +337,22 @@ pub trait WebHost {
     /// frame of the page has): `href` (empty for `about:blank`) under the name `target`
     /// (`_blank` for none), with no `opener` when `noopener`. Returns whether the host
     /// opened one; the default navigates this document instead, as before.
-    fn open_window(&self, href: &str, target: &str, noopener: bool) -> bool {
-        let _ = (target, noopener);
+    fn open_window(&self, href: &str, target: &str, noopener: bool, handle: u64) -> bool {
+        let _ = (target, noopener, handle);
         if !href.is_empty() {
             self.navigate(href);
         }
         false
+    }
+    /// A script posted `data` (serialized) to the window `handle` of another top-level
+    /// context (0: this page's opener), for a page with origin `target_origin` (or `*`).
+    /// The default drops it.
+    fn post_to_window(&self, handle: u64, data: &str, target_origin: &str) {
+        let _ = (handle, data, target_origin);
+    }
+    /// A script closed the window `handle` it opened. The default ignores it.
+    fn close_window(&self, handle: u64) {
+        let _ = handle;
     }
     /// The document of the browsing context `element` (an `<iframe>`) hosts: its `srcdoc`,
     /// or its `src` fetched under the page policy, or `about:blank`. Called once per frame,

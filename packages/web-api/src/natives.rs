@@ -844,7 +844,24 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         } else {
             s.resolve(&href)
         };
-        JsResult::Ok(s.host.open_window(&href, &a.string(1)?, a.boolean(2)))
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small handle.
+        let handle = a.number(3)?.max(0.0) as u64;
+        JsResult::Ok(
+            s.host
+                .open_window(&href, &a.string(1)?, a.boolean(2), handle),
+        )
+    });
+    native!("postToWindow", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small handle.
+        let handle = a.number(0)?.max(0.0) as u64;
+        s.host.post_to_window(handle, &a.string(1)?, &a.string(2)?);
+        JsResult::Ok(())
+    });
+    native!("closeWindow", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small handle.
+        let handle = a.number(0)?.max(0.0) as u64;
+        s.host.close_window(handle);
+        JsResult::Ok(())
     });
     native!("navigate", |s, rt, a| {
         let href = s.resolve(&a.string(0)?);

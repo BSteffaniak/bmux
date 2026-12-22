@@ -78,6 +78,61 @@ macro_rules! web_platform_suite {
             }
 
             #[test]
+            fn linked_pages_exchange_messages_through_the_host() {
+                use bmux_html::models::WindowEvent;
+                let opener = load(
+                    r#"<body><script>window.got = [];
+                    addEventListener('message', (e) => got.push(JSON.stringify([e.data instanceof Map ? [...e.data] : e.data, e.origin, e.source === popup])));
+                    window.popup = window.open('popup.html');
+                    popup.postMessage({ a: [1, new Date(0), undefined], n: -0 }, '*');
+                    </script></body>"#,
+                );
+                let opened = load(
+                    r#"<body><script>window.got = [];
+                    addEventListener('message', (e) => { got.push([e.data.a[1] instanceof Date, 1 / e.data.n, e.data.a.length, e.source === opener, e.origin].join()); e.source.postMessage(new Map([['k', 'v']]), '*'); });
+                    </script></body>"#,
+                );
+                let posts = |document: &bmux_html::Document| {
+                    document
+                        .take_activations()
+                        .unwrap()
+                        .into_iter()
+                        .filter_map(|a| match a {
+                            Activation::OpenWindow { handle, .. } => Some((handle, String::new(), String::new())),
+                            Activation::PostMessage { handle, data, target_origin } => Some((handle, data, target_origin)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let from_opener = posts(&opener);
+                assert_eq!(from_opener.len(), 2, "{from_opener:?}");
+                let (handle, data, target_origin) = from_opener[1].clone();
+                assert_eq!((handle, target_origin.as_str()), (1, "*"));
+                // The daemon links the pages: the new one learns its opener, then gets the message.
+                assert_eq!(eval(&opened, "String(window.opener)"), "null");
+                opened.window_event(WindowEvent::Opened).unwrap();
+                opened
+                    .window_event(WindowEvent::Message { handle: 0, data, origin: "https://app.test".into(), target_origin })
+                    .unwrap();
+                assert_eq!(eval(&opened, "got.join(' ')"), "true,-Infinity,3,true,https://app.test");
+                let replies = posts(&opened);
+                let (reply_handle, reply, reply_origin) = replies[0].clone();
+                assert_eq!(reply_handle, 0);
+                opener
+                    .window_event(WindowEvent::Message { handle: 1, data: reply, origin: "https://app.test".into(), target_origin: reply_origin })
+                    .unwrap();
+                // A target origin the page does not have drops the message.
+                opener
+                    .window_event(WindowEvent::Message { handle: 1, data: "1".into(), origin: "https://app.test".into(), target_origin: "https://other.test".into() })
+                    .unwrap();
+                opener.window_event(WindowEvent::Closed { handle: 1 }).unwrap();
+                assert_eq!(
+                    eval(&opener, "got.join(' ') + ' ' + popup.closed"),
+                    r#"[[["k","v"]],"https://app.test",true] true"#
+                );
+            }
+
+            #[test]
             fn window_open_and_blank_links_ask_the_host_for_new_tabs() {
                 let document = load(
                     r#"<body><a id=blank href="next.html" target="_blank">new</a>
@@ -93,7 +148,7 @@ macro_rules! web_platform_suite {
                     activations
                         .into_iter()
                         .filter_map(|a| match a {
-                            Activation::OpenWindow { href, target, noopener } => {
+                            Activation::OpenWindow { href, target, noopener, .. } => {
                                 Some(format!("{href}|{target}|{noopener}"))
                             }
                             _ => None,

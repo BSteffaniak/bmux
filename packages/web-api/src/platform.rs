@@ -936,6 +936,55 @@ impl<E: JsEngine> WebPlatform<E> {
         self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
     }
 
+    /// Another top-level context opened this page: `window.opener` becomes a window for it
+    /// (handle 0), which messages from it come from and `postMessage` goes to (through the
+    /// host; see [`WebHost::post_to_window`]).
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn opened(&mut self) -> Result<(), Stopped> {
+        self.turn(|rt, _| engine_call(rt, "opened", Vec::new()).map(|_| ()))
+    }
+
+    /// A message from the linked top-level context whose window here is `handle` (0: the
+    /// opener): `data` as its page serialized it, from `origin`, for `target_origin`. Fires
+    /// `message` at the window when this page's origin matches.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn window_message(
+        &mut self,
+        handle: u64,
+        data: &str,
+        origin: &str,
+        target_origin: &str,
+    ) -> Result<(), Stopped> {
+        #[allow(clippy::cast_precision_loss)] // A small handle.
+        let handle = handle as f64;
+        self.turn(|rt, _| {
+            let args = vec![
+                rt.number(handle),
+                rt.string(data)?,
+                rt.string(origin)?,
+                rt.string(target_origin)?,
+            ];
+            engine_call(rt, "windowMessage", args).map(|_| ())
+        })
+    }
+
+    /// The linked top-level context whose window here is `handle` closed.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn window_closed(&mut self, handle: u64) -> Result<(), Stopped> {
+        #[allow(clippy::cast_precision_loss)] // A small handle.
+        let handle = handle as f64;
+        self.turn(|rt, _| engine_call(rt, "windowClosed", vec![rt.number(handle)]).map(|_| ()))
+    }
+
     /// The document was laid out (`resized` when the viewport changed):
     /// fire `resize`, media query changes and resize observers.
     ///

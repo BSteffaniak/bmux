@@ -17,7 +17,7 @@ use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
     ErrorKind, Focusable, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
     LayoutSnapshot, LinkRegion, Modifiers, NodeId, PixelSize, PointerAction, PointerButton,
-    RasterImage, ScrollGranularity, ScrollRequest, Viewport,
+    RasterImage, ScrollGranularity, ScrollRequest, Viewport, WindowEvent,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
@@ -382,6 +382,21 @@ impl Document {
     pub fn set_hidden(&self, hidden: bool) -> Result<(), HtmlError> {
         self.with_page(move |hosted| {
             let _ = hosted.script(|engine| engine.set_hidden(hidden));
+            process_requests(hosted);
+        })
+    }
+
+    /// Tell scripts about a linked top-level context ([`WindowEvent`]): this page's opener, a
+    /// message from a page it is linked with, or that one closed. What scripts request in
+    /// response (a reply's [`Activation::PostMessage`], say) waits in
+    /// [`Self::take_activations`].
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn window_event(&self, event: WindowEvent) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| {
+            let _ = hosted.script(|engine| engine.window_event(&event));
             process_requests(hosted);
         })
     }
@@ -1567,6 +1582,7 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
             href: hosted.assets.resolve_href(&href),
             target,
             noopener,
+            handle: 0,
         });
         return;
     }

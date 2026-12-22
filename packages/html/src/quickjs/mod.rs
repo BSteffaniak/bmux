@@ -628,7 +628,7 @@ impl WebHost for PageHost {
         console.push(message);
     }
 
-    fn open_window(&self, href: &str, target: &str, noopener: bool) -> bool {
+    fn open_window(&self, href: &str, target: &str, noopener: bool, handle: u64) -> bool {
         self.activations.borrow_mut().push(Activation::OpenWindow {
             href: if href.is_empty() {
                 String::new()
@@ -637,8 +637,23 @@ impl WebHost for PageHost {
             },
             target: target.to_string(),
             noopener,
+            handle,
         });
         true
+    }
+
+    fn post_to_window(&self, handle: u64, data: &str, target_origin: &str) {
+        self.activations.borrow_mut().push(Activation::PostMessage {
+            handle,
+            data: data.to_string(),
+            target_origin: target_origin.to_string(),
+        });
+    }
+
+    fn close_window(&self, handle: u64) {
+        self.activations
+            .borrow_mut()
+            .push(Activation::CloseWindow { handle });
     }
 
     fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
@@ -1491,6 +1506,22 @@ impl ScriptEngine for QuickJs {
         self.platform
             .set_visibility(hidden)
             .map_err(|error| stopped(&error))
+    }
+
+    fn window_event(&mut self, event: &crate::models::WindowEvent) -> Result<(), HtmlError> {
+        let result = match event {
+            crate::models::WindowEvent::Opened => self.platform.opened(),
+            crate::models::WindowEvent::Message {
+                handle,
+                data,
+                origin,
+                target_origin,
+            } => self
+                .platform
+                .window_message(*handle, data, origin, target_origin),
+            crate::models::WindowEvent::Closed { handle } => self.platform.window_closed(*handle),
+        };
+        result.map_err(|error| stopped(&error))
     }
 
     fn laid_out(&mut self, viewport: Viewport) -> Result<Dirty, HtmlError> {

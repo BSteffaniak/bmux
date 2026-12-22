@@ -76,10 +76,13 @@ fn describe(activation: &Activation) -> String {
             href,
             target,
             noopener,
+            ..
         } => format!(
             "open {target}: {href}{}",
             if *noopener { " (noopener)" } else { "" }
         ),
+        Activation::PostMessage { handle, data, .. } => format!("post to window {handle}: {data}"),
+        Activation::CloseWindow { handle } => format!("close window {handle}"),
         Activation::HostMessage {
             bridge,
             method,

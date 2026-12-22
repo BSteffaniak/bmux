@@ -907,6 +907,17 @@ pub trait ScriptEngine {
         Ok(())
     }
 
+    /// Deliver a [`crate::models::WindowEvent`] about a linked top-level context. The default
+    /// ignores it.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn window_event(&mut self, event: &crate::models::WindowEvent) -> Result<(), HtmlError> {
+        let _ = event;
+        Ok(())
+    }
+
     /// The bitmap size of a `<canvas>` element scripts draw on.
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
 

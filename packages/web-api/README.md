@@ -157,9 +157,14 @@ at the `<iframe>` before the parent's `load`.
 - `window.open(url, target, features)`: `_self`, `_parent`, `_top` and the name of one of the
   page's frames navigate that context; anything else asks the host for a new top-level
   context (`WebHost::open_window`; `bmux_html` reports `Activation::OpenWindow`, which
-  trowser opens as a tab), as `target` links do. Without `noopener` the result is a stand-in
-  window: the new context lives in another page, so `opener` and messages across it are not
-  connected.
+  trowser opens as a tab), as `target` links do. Without `noopener` the result is a window
+  for the new page, and that page's `window.opener` one for this page: each page has its own
+  heap (another tab, another worker thread), so they cannot share objects as one agent's
+  windows do. Instead `postMessage` on these windows serializes the message (structured
+  clone types as JSON with tagged values) and goes through the host
+  (`WebHost::post_to_window` / `Activation::PostMessage`), which delivers it to the other page
+  (`WindowEvent::Message`; the receiving page checks the target origin); `close()` and the
+  other page closing (`WindowEvent::Closed`) set `closed`.
 
 Engines with a single realm (the `quickjs` engine here) have no frames: `contentWindow` and
 `contentDocument` stay `null` and `parent` / `top` are the window itself. Frame documents are
