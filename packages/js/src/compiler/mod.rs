@@ -1117,7 +1117,8 @@ impl<'a, 's> Compiler<'a, 's> {
     ) -> CResult<Rc<FunctionCode>> {
         self.outer = Some(lazy.outer.clone());
         if lazy.self_binding {
-            self.self_name = lazy.binding_name.as_deref().map(|n| self.name(n));
+            let src = self.source.clone();
+            self.self_name = lazy.binding_name.as_ref().map(|n| self.name(n.text(&src)));
         }
         self.compile_function_with(func, Some(code.name.clone()), None)
     }

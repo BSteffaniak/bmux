@@ -245,7 +245,9 @@ impl<'a> Parser<'a> {
             .lazy_children
             .split_off(self.children_mark.min(self.lazy_children.len()));
         let lazy = Rc::new(crate::ast::LazyFunction {
-            name: f.name.map(|n| crate::ast::OwnedName::from(&*n)),
+            name: f
+                .name
+                .map(|n| crate::bytecode::BindingName::new(n.0, self.lx.source())),
             kind: f.kind,
             is_async: f.is_async,
             is_generator: f.is_generator,
@@ -288,7 +290,10 @@ impl<'a> Parser<'a> {
     /// The tree node of a lazy function from an earlier parse.
     fn lazy_header(&self, lazy: Rc<crate::ast::LazyFunction>) -> &'a Function<'a> {
         let f = Function {
-            name: lazy.name.as_deref().map(|n| self.name_str(n)),
+            name: lazy
+                .name
+                .as_ref()
+                .map(|n| Name(n.in_parse(self.lx.source(), self.arena))),
             params: &[],
             body: &[],
             kind: lazy.kind,

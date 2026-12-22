@@ -24,7 +24,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 10;
+const VERSION: u32 = 12;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -150,9 +150,18 @@ impl Writer<'_> {
         self.u32(l.offset);
         self.u16(l.ctx.bits());
         self.bool(l.outer_static_block);
-        self.bool(l.binding_name.is_some());
-        if let Some(n) = &l.binding_name {
-            self.text(n);
+        // 0 none, 1 a source range, 2 decoded text.
+        match &l.binding_name {
+            None => self.u8(0),
+            Some(crate::bytecode::BindingName::Source { start, len }) => {
+                self.u8(1);
+                self.u32(*start);
+                self.u32(*len);
+            }
+            Some(crate::bytecode::BindingName::Owned(n)) => {
+                self.u8(2);
+                self.text(n);
+            }
         }
         self.bool(l.self_binding);
         self.outer_ref(l.outer.fallback);
@@ -532,10 +541,19 @@ impl Loader<'_, '_> {
         let offset = self.r.u32()?;
         let ctx = crate::parser::Ctx::from_bits(self.r.u16()?);
         let outer_static_block = self.bool()?;
-        let binding_name = if self.bool()? {
-            Some(Rc::from(self.text()?.as_str()))
-        } else {
-            None
+        let binding_name = match self.r.u8()? {
+            0 => None,
+            1 => {
+                let (start, len) = (self.r.u32()?, self.r.u32()?);
+                // The range must name text of this script's source (damaged bytes are rejected).
+                let source = self.script.source.as_deref()?;
+                source.get(start as usize..(start as usize).checked_add(len as usize)?)?;
+                Some(crate::bytecode::BindingName::Source { start, len })
+            }
+            2 => Some(crate::bytecode::BindingName::Owned(Rc::from(
+                self.text()?.as_str(),
+            ))),
+            _ => return None,
         };
         let self_binding = self.bool()?;
         let fallback = self.outer_ref()?;

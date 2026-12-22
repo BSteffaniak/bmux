@@ -1784,7 +1784,7 @@ pub struct LazyCode {
     /// The enclosing context is a class static block.
     pub outer_static_block: bool,
     /// The binding identifier, if any.
-    pub binding_name: Option<Rc<str>>,
+    pub binding_name: Option<BindingName>,
     /// The binding identifier is the function's own binding (a named function expression).
     pub self_binding: bool,
     /// How the names it references from outside resolve.
@@ -1804,6 +1804,58 @@ pub const STATIC_NAMES: [&str; 5] = [
     crate::compiler::analysis::CALLEE,
     "arguments",
 ];
+
+/// A function's binding identifier kept beyond its parse: a range of the source when the
+/// source spells it as-is (no allocation), otherwise its decoded text (an escaped name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingName {
+    /// Byte range of the name in the script source.
+    Source {
+        /// Byte offset.
+        start: u32,
+        /// Byte length.
+        len: u32,
+    },
+    /// The decoded text.
+    Owned(Rc<str>),
+}
+
+impl BindingName {
+    /// The name for `name`, a slice of `src` or decoded text.
+    #[must_use]
+    pub fn new(name: &str, src: &str) -> Self {
+        let (base, p) = (src.as_ptr() as usize, name.as_ptr() as usize);
+        if p >= base
+            && p + name.len() <= base + src.len()
+            && let (Ok(start), Ok(len)) = (u32::try_from(p - base), u32::try_from(name.len()))
+        {
+            return Self::Source { start, len };
+        }
+        Self::Owned(Rc::from(name))
+    }
+
+    /// The name as a slice of `src` (the script source), or its owned text in `arena`.
+    #[must_use]
+    pub fn in_parse<'a>(&self, src: &'a str, arena: &'a crate::arena::Arena) -> &'a str {
+        match self {
+            Self::Source { start, len } => src
+                .get(*start as usize..*start as usize + *len as usize)
+                .unwrap_or(""),
+            Self::Owned(s) => arena.alloc_str(s),
+        }
+    }
+
+    /// The text, read from `src` (the script source); empty when a range does not fit it.
+    #[must_use]
+    pub fn text<'r>(&'r self, src: &'r str) -> &'r str {
+        match self {
+            Self::Source { start, len } => src
+                .get(*start as usize..*start as usize + *len as usize)
+                .unwrap_or(""),
+            Self::Owned(s) => s,
+        }
+    }
+}
 
 /// A name kept beyond its parse without a copy.
 ///

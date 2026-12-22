@@ -365,7 +365,7 @@ pub struct Function<'a> {
 #[allow(clippy::struct_excessive_bools)] // Independent syntactic flags.
 pub struct LazyFunction {
     /// The binding identifier.
-    pub name: Option<OwnedName>,
+    pub name: Option<crate::bytecode::BindingName>,
     /// Kind.
     pub kind: FunctionKind,
     /// `async`.

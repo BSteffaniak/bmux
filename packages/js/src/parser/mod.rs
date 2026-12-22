@@ -89,7 +89,7 @@ pub type LazyChild = (u32, u32, Rc<crate::ast::LazyFunction>);
 #[derive(Debug, Clone)]
 pub struct LazyHeader {
     /// The binding identifier.
-    pub name: Option<crate::ast::OwnedName>,
+    pub name: Option<crate::bytecode::BindingName>,
     /// Kind.
     pub kind: crate::ast::FunctionKind,
     /// `async`.
@@ -162,8 +162,8 @@ pub fn reparse_function<'a>(
     } else {
         let name = header
             .name
-            .as_deref()
-            .map(|n| (Name(arena.alloc_str(n)), Span::new(start, start)));
+            .as_ref()
+            .map(|n| (Name(n.in_parse(src, arena)), Span::new(start, start)));
         *(p.parse_function_rest(
             start,
             name,
