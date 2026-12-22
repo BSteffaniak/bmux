@@ -344,6 +344,13 @@ impl Elements {
         Self(Box::into_raw(m) as usize | SPARSE)
     }
 
+    /// Whether there are no elements and no storage for them (nothing to free).
+    #[inline]
+    #[must_use]
+    pub const fn is_unallocated(&self) -> bool {
+        self.0 == 0
+    }
+
     /// Whether the elements are dense.
     #[inline]
     #[must_use]

@@ -214,6 +214,23 @@ struct Header {
 
 const HEADER: usize = std::mem::size_of::<Header>();
 
+/// Where a live cell's flags keep its size in granules (above the GC bits; 0 for a large
+/// cell, whose size is in its region).
+const SIZE_SHIFT: u32 = 8;
+
+#[allow(clippy::cast_possible_truncation)] // 8.
+const GRANULE_U32: u32 = GRANULE as u32;
+
+/// Gives a cell `alloc_cell` reserved its kind, keeping the flags it wrote (the size).
+///
+/// # Safety
+///
+/// `header` must be the header of a cell `alloc_cell` returned whose payload is now written.
+unsafe fn set_kind(header: NonNull<Header>, kind: u32) {
+    // SAFETY: the caller's cell header; the kind is its first field (`repr(C)`).
+    unsafe { (*header.as_ptr()).kind = kind };
+}
+
 /// Cell sizes in bytes (header included), one per size class: steps of 8 to 128 (object cells
 /// grow by one 8-byte slot at a time), then four steps per doubling up to 2 KiB. Larger cells
 /// get a span of their own.
@@ -390,15 +407,16 @@ impl State {
     /// Reserves a cell of `bytes` bytes and marks it free (the caller writes it).
     fn alloc_cell(&mut self, base: NonNull<u8>, bytes: usize) -> Gc {
         self.live += 1;
-        let g = if bytes > MAX_CLASS_BYTES {
-            self.alloc_large(base, bytes)
+        let (g, size_bits) = if bytes > MAX_CLASS_BYTES {
+            (self.alloc_large(base, bytes), 0)
         } else {
             let class = CLASS_OF_GRANULES[bytes.div_ceil(GRANULE)] as usize;
-            loop {
+            let size_bits = (CLASSES[class] / GRANULE_U32) << SIZE_SHIFT;
+            let g = loop {
                 if let Some(r) = self.alloc_region[class] {
                     let head = self.regions[r as usize].free_head;
                     if head != 0 {
-                        return self.pop_free(base, r, head);
+                        break self.pop_free(base, r, head);
                     }
                     self.alloc_region[class] = None;
                 }
@@ -421,14 +439,17 @@ impl State {
                     continue;
                 }
                 break self.bump(class);
-            }
+            };
+            (g, size_bits)
         };
-        // SAFETY: the cell lies inside committed memory (`bump` / `alloc_large`); marking it
-        // free keeps invariant 2 until the caller writes it.
+        // SAFETY: the cell lies inside committed memory (`bump` / `alloc_large` / a free
+        // chain); marking it free keeps invariant 2 until the caller sets its kind. The flags
+        // carry the cell's size in granules (0 for a large cell), which collections read
+        // instead of the region table.
         unsafe {
             header_at(base, g).as_ptr().write(Header {
                 kind: KIND_FREE,
-                flags: 0,
+                flags: size_bits,
             });
         }
         g
@@ -765,7 +786,13 @@ impl Space {
     }
 
     /// Bytes of the cell `g` names (its size class, or its large cell size).
+    #[inline]
     pub fn cell_bytes(&self, g: Gc) -> usize {
+        // SAFETY: a readable, initialized header (invariants 1–3).
+        let granules = unsafe { self.header(g).as_ref().flags } >> SIZE_SHIFT;
+        if granules != 0 {
+            return granules as usize * GRANULE;
+        }
         let state = self.state.borrow();
         state.regions[State::region_index(g)].cell_bytes as usize
     }
@@ -809,10 +836,7 @@ impl Space {
                 .add(HEADER)
                 .cast::<Object>()
                 .write(o);
-            header.as_ptr().write(Header {
-                kind: KIND_OBJECT,
-                flags: 0,
-            });
+            set_kind(header, KIND_OBJECT);
         }
         g
     }
@@ -849,10 +873,7 @@ impl Space {
             data.write(payload);
             o.kind = wrap(crate::heap::CellBox::inline(NonNull::new_unchecked(data)));
             cell.add(HEADER).cast::<Object>().write(o);
-            header.as_ptr().write(Header {
-                kind: KIND_OBJECT,
-                flags: 0,
-            });
+            set_kind(header, KIND_OBJECT);
         }
         g
     }
@@ -913,10 +934,7 @@ impl Space {
                 NonNull::new_unchecked(slots),
                 u32::try_from(len).expect("fewer than 2^32 bindings"),
             );
-            header.as_ptr().write(Header {
-                kind: KIND_ENV,
-                flags: 0,
-            });
+            set_kind(header, KIND_ENV);
         }
         g
     }
@@ -947,10 +965,7 @@ impl Space {
                 .add(HEADER)
                 .cast::<PackedSlot>();
             std::ptr::copy_nonoverlapping(slots.as_ptr(), data, slots.len());
-            header.as_ptr().write(Header {
-                kind: KIND_SLOTS,
-                flags: 0,
-            });
+            set_kind(header, KIND_SLOTS);
             let len = u32::try_from(slots.len()).expect("fewer than 2^32 slots");
             let cap = u32::try_from(cap).expect("fewer than 2^32 slots");
             // SAFETY (from_cell): `cap` slots in a fresh slots cell nobody else owns, the first
@@ -972,10 +987,7 @@ impl Space {
         unsafe {
             let data = header.as_ptr().cast::<u8>().add(HEADER).cast::<Pair>();
             data.write([get, set]);
-            header.as_ptr().write(Header {
-                kind: KIND_SLOTS,
-                flags: 0,
-            });
+            set_kind(header, KIND_SLOTS);
             // SAFETY (accessor): a live pair cell's payload, kept alive by the slot's tracing.
             crate::heap::PackedSlot::accessor(NonNull::new_unchecked(data))
         }
@@ -996,7 +1008,7 @@ impl Space {
                 .add(HEADER)
                 .cast::<T>()
                 .write(value);
-            header.as_ptr().write(Header { kind, flags: 0 });
+            set_kind(header, kind);
         }
         g
     }
@@ -1050,10 +1062,7 @@ impl Space {
                     }
                 }
             }
-            header.as_ptr().write(Header {
-                kind: if narrow { KIND_STR8 } else { KIND_STR16 },
-                flags: 0,
-            });
+            set_kind(header, if narrow { KIND_STR8 } else { KIND_STR16 });
         }
         g
     }
@@ -1082,10 +1091,7 @@ impl Space {
                 let narrow = u as u8;
                 *b = narrow;
             }
-            header.as_ptr().write(Header {
-                kind: KIND_STR8,
-                flags: 0,
-            });
+            set_kind(header, KIND_STR8);
         }
         g
     }
@@ -1112,10 +1118,7 @@ impl Space {
             });
             let data = head.add(std::mem::size_of::<StrHead>()).cast::<u16>();
             std::ptr::copy_nonoverlapping(units.as_ptr(), data, units.len());
-            header.as_ptr().write(Header {
-                kind: KIND_STR16,
-                flags: 0,
-            });
+            set_kind(header, KIND_STR16);
         }
         g
     }
@@ -1464,6 +1467,8 @@ unsafe fn drop_payload(kind: u32, payload: NonNull<u8>) {
     // SAFETY: the caller guarantees the payload's type and that it is dropped once.
     unsafe {
         match kind {
+            // Most dead objects own nothing outside their cell: skip the field-by-field drop.
+            KIND_OBJECT if !payload.cast::<Object>().as_ref().owns_memory() => {}
             KIND_OBJECT => payload.cast::<Object>().drop_in_place(),
             KIND_ENV => payload.cast::<Env>().drop_in_place(),
             KIND_BIGINT => payload.cast::<BigInt>().drop_in_place(),

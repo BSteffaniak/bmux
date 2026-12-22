@@ -688,6 +688,19 @@ header test on every mutable borrow), splay +2.0% at a 39.7 MB peak. Moving coll
 builtins hold raw `Gc`s in Rust locals, and slot vectors, accessor slots and `ResolveRef`
 register values hold raw addresses or indexes.
 
+Splay's time against QuickJS (1.26x), from a cycle profile: the interpreter is half of it
+(`exec` 41%, `exec_slow` 10%), marking 17% (`trace` 9%, `children` 8%, nearly all of it waiting
+on the first load of each cell: splay keeps ~30 MB live and a major collection touches all of
+it), the allocator and object creation about 8%, and creating object literals' properties about
+5% (each key of a literal is interned at run time; lane 7's `DefineNamed` will compile it to an
+atom with an add-transition cache). From the heap side, a cell's size now lives in its header
+(collections no longer look it up in the region table), dead objects that own nothing outside
+their cell skip the field-by-field drop, and the name sweep (a walk of every live object) waits
+until shapes and atoms grew by a quarter: splay −1.7% instructions, json −1.5%,
+array-functional −1.0%. Tried and not kept: prefetching children's headers before marking
+them, and marking them a few cells after they are found (a prefetch queue): no time difference
+outside noise on this machine, +0.6–2% instructions.
+
 Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
 objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K
 arrays (96-byte cells plus 80-byte element buffers from `malloc`, 11 MB); QuickJS holds about

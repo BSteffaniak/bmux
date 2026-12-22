@@ -348,6 +348,9 @@ pub struct Runtime {
     pub(crate) steps_left: u64,
     pub(crate) step_limited: bool,
     pub(crate) max_heap: Option<usize>,
+    /// Shapes plus atoms right after the last name sweep: the next one waits until they grew
+    /// (a sweep walks every live object).
+    names_at_sweep: usize,
     pub(crate) max_call_depth: usize,
     pub(crate) template_cache: BTreeMap<(usize, u32), Gc>,
     /// A direct-mapped cache of named-property lookups by (receiver shape, name), shared by
@@ -439,6 +442,7 @@ impl Runtime {
             steps_left: options.max_steps.unwrap_or(u64::MAX),
             step_limited: options.max_steps.is_some(),
             max_heap: options.max_heap_bytes,
+            names_at_sweep: 0,
             max_call_depth: options.max_call_depth,
             template_cache: BTreeMap::new(),
             lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_SIZE]
@@ -843,8 +847,13 @@ impl Runtime {
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
         }
-        if major && self.heap.major_collections % 4 == 1 {
+        let names = self.shapes.len() + self.atoms.len();
+        if major
+            && self.heap.major_collections % 4 == 1
+            && names - self.names_at_sweep.min(names) >= (self.names_at_sweep / 4).max(1024)
+        {
             self.sweep_names();
+            self.names_at_sweep = self.shapes.len() + self.atoms.len();
         }
         crate::heap::notify_collection(crate::heap::CollectionEvent::Finished {
             freed_cells,

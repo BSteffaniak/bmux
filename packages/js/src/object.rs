@@ -877,6 +877,16 @@ impl Object {
         self.meta.set(META_PROTO, true);
     }
 
+    /// Whether dropping the object frees anything (`malloc` memory or reference counts): an
+    /// ordinary object or array with no element storage and shaped properties owns nothing.
+    #[inline]
+    #[must_use]
+    pub const fn owns_memory(&self) -> bool {
+        !(matches!(self.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+            && self.elements.is_unallocated()
+            && matches!(self.props, Props::Shaped(_)))
+    }
+
     /// Whether the object has private elements (kept in the heap, see `Heap::privates`).
     #[must_use]
     pub const fn has_private(&self) -> bool {
