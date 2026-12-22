@@ -167,9 +167,13 @@ at the `<iframe>` before the parent's `load`.
   other page closing (`WindowEvent::Closed`) set `closed`.
 
 Engines with a single realm (the `quickjs` engine here) have no frames: `contentWindow` and
-`contentDocument` stay `null` and `parent` / `top` are the window itself. Frame documents are
-not laid out or painted yet (the `<iframe>` box is a placeholder), and host input events
-reach only the top-level document.
+`contentDocument` stay `null` and `parent` / `top` are the window itself. With the native backend
+frame documents are laid out and painted in their `<iframe>`s (see the `bmux_html` README,
+"Frames"), and host input reaches them: pointer input over a frame, keys and text at an
+element focused in one, and focus steps into and out of frames run in the frame's document
+and fire in its realm (host events at a frame's nodes carry the frame in their ids); a link
+followed in a frame navigates the frame, and wheels scroll the frame's root before its
+page.
 
 ## Known gaps
 

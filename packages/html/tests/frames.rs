@@ -398,4 +398,52 @@ mod frame_input {
             "42"
         );
     }
+
+    #[test]
+    fn focus_steps_into_frames_and_wheels_scroll_them() {
+        let document = load(
+            r#"<body><input id=top><iframe id=f width=400 height=64 srcdoc="<input id=i onfocus='parent.focused = true'><div style='height: 2000px'>tall</div>"></iframe></body>"#,
+        );
+        document
+            .dispatch(InputEvent::FocusStep { backwards: false })
+            .unwrap();
+        document
+            .dispatch(InputEvent::FocusStep { backwards: false })
+            .unwrap();
+        document
+            .dispatch(InputEvent::Text { text: "in".into() })
+            .unwrap();
+        assert_eq!(
+            eval(
+                &document,
+                "[window.focused, document.getElementById('f').contentDocument.getElementById('i').value].join()"
+            ),
+            "true,in"
+        );
+        let frame_offset = |document: &bmux_html::Document| {
+            let snapshot = document.layout(Viewport::new(60, 20));
+            snapshot
+                .scroll_containers
+                .iter()
+                .find(|c| {
+                    c.extent.row > c.rect.height
+                        && c.node.frame() == bmux_html::models::FrameId::TOP
+                })
+                .map(|c| (c.rect, c.offset))
+                .expect("the iframe scrolls its frame")
+        };
+        let (rect, before) = frame_offset(&document);
+        document
+            .dispatch(InputEvent::Wheel {
+                point: CellPoint::new(rect.col + 1, rect.row + 1),
+                delta_cols: 0,
+                delta_rows: 3,
+                modifiers: bmux_html::models::Modifiers::default(),
+            })
+            .unwrap();
+        let (_, after) = frame_offset(&document);
+        assert!(after.row > before.row, "{before:?} -> {after:?}");
+        // Find reaches the frame's text, even what its root has not scrolled to.
+        assert_eq!(document.find_all("tall").unwrap().len(), 1);
+    }
 }
