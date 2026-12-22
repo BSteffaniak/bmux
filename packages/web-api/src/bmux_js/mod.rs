@@ -1067,7 +1067,7 @@ struct ModuleCache;
 
 impl bmux_js::ModuleCodeCache for ModuleCache {
     fn accepts(&self, source: &str) -> bool {
-        source.len() >= crate::code_cache::MIN_CACHED_SOURCE
+        source.len() >= crate::code_cache::MIN_CACHED_BMUX_JS_SOURCE
     }
 
     fn lookup(&self, source: &str) -> Option<std::sync::Arc<[u8]>> {

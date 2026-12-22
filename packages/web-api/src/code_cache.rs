@@ -13,8 +13,14 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Sources shorter than this are compiled every time.
+/// Sources shorter than this are compiled every time by `QuickJS`.
+#[cfg(feature = "quickjs")]
 pub const MIN_CACHED_SOURCE: usize = 16 * 1024;
+/// Sources shorter than this are compiled every time by `bmux_js`: compiling costs some 300
+/// instructions a byte and a cache hit a few (hashing and comparing the source), so only the
+/// tiniest scripts are left out (an inline handler, a one-line bootstrap).
+#[cfg(feature = "bmux_js")]
+pub const MIN_CACHED_BMUX_JS_SOURCE: usize = 256;
 /// The most code, in bytes, a cache keeps.
 pub const MAX_CACHE_BYTES: usize = 192 * 1024 * 1024;
 
