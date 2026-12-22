@@ -111,10 +111,13 @@ impl NativeRenderer {
     pub const fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
         crate::PICTURE_CAPABILITIES
     }
-    /// A renderer without a window, rendering into its retained composition only. For
-    /// tests on machines with an adapter.
-    #[cfg(test)]
-    pub(crate) async fn offscreen(options: RendererOptions) -> Result<Self, RenderError> {
+    /// A renderer without a window, rendering into its retained composition only: for
+    /// tests and headless benchmarks (`examples/headless_render_bench.rs`) on any machine
+    /// with an adapter, a software one included (lavapipe, WARP) when no other is found.
+    ///
+    /// # Errors
+    /// No adapter, or no device on it.
+    pub async fn offscreen(options: RendererOptions) -> Result<Self, RenderError> {
         let typography = RendererTypography {
             font_size: options.font_size,
             ..Default::default()
@@ -1435,4 +1438,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "native_render_tests.rs"]
-mod native_render_tests;
+pub(crate) mod native_render_tests;

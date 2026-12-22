@@ -7925,6 +7925,7 @@ dependencies = [
  "accesskit_winit",
  "bmux_clipboard",
  "bmux_frontend_runtime",
+ "bmux_perf_telemetry",
  "bmux_tui",
  "raw-window-handle",
  "switchy_error_derive 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -7935,16 +7936,19 @@ dependencies = [
 name = "bterm_native_renderer"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_bench",
  "bmux_color",
  "bmux_fonts",
  "bmux_frontend_runtime",
  "bmux_keyboard",
+ "bmux_perf_telemetry",
  "bmux_raster",
  "bmux_tui",
  "bmux_tui_components",
  "bterm_native_platform",
  "bytemuck",
  "libm",
+ "serde_json",
  "swash",
  "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_error_derive 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",

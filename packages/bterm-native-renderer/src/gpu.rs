@@ -373,14 +373,25 @@ impl Gpu {
     }
 
     /// A renderer without a window, rendering into its retained composition only (read it
-    /// with [`Self::readback`]). For tests on machines with an adapter.
-    #[cfg(test)]
+    /// with [`Self::readback`]). For tests and benchmarks: the first adapter wgpu offers, or
+    /// else a software one (lavapipe, WARP) where one is installed.
     pub async fn offscreen(size: PhysicalSize) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = instance
+        let adapter = match instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
-            .map_err(|e| RenderError::Device(e.to_string()))?;
+        {
+            Ok(adapter) => adapter,
+            Err(error) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter: true,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|fallback| {
+                    RenderError::Device(format!("{error}; software fallback: {fallback}"))
+                })?,
+        };
         Self::with_adapter(instance, &adapter, None, size).await
     }
 
@@ -1178,6 +1189,9 @@ impl Gpu {
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.surface_acquire_ns = elapsed_ns(acquire_start);
         }
+        if acquired.is_some() {
+            bmux_perf_telemetry::trace::mark("bterm.surface_acquired", |_| {});
+        }
         let output = match acquired {
             None => None,
             Some(wgpu::CurrentSurfaceTexture::Success(frame)) => Some((frame, false)),
@@ -1858,12 +1872,14 @@ mod tests {
     fn picture_pipeline_draws_through_the_homography() {
         use crate::native::{apply_uv_map, uv_map};
         let instance = wgpu::Instance::new(instance_descriptor());
-        let Ok(adapter) =
-            switchy_async::owned::block_on(instance.request_adapter(&Default::default()))
-        else {
-            eprintln!("no GPU adapter: picture pipeline test skipped");
-            return;
-        };
+        let adapter =
+            match switchy_async::owned::block_on(instance.request_adapter(&Default::default())) {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    crate::renderer::native_render_tests::no_adapter::<()>(&error);
+                    return;
+                }
+            };
         let (device, queue) =
             switchy_async::owned::block_on(adapter.request_device(&Default::default())).unwrap();
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;

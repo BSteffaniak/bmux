@@ -1,6 +1,10 @@
 //! The whole renderer on a real adapter without a window: native picture draws, their
-//! layering with images, damage after them, texture reuse, and the cells-only path. Each test
-//! is skipped (with a note) where no adapter exists, such as a headless CI machine.
+//! layering with images, damage after them, texture reuse, and the cells-only path.
+//!
+//! A machine without a GPU runs them on a software adapter (Mesa's lavapipe on Linux, WARP
+//! on Windows): a missing adapter fails them, so they never pass by not running. Set
+//! `BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1` to skip them instead, where no adapter can be
+//! installed.
 use super::*;
 use bmux_tui::{
     damage::Damage,
@@ -29,11 +33,25 @@ fn renderer() -> Option<NativeRenderer> {
         ..RendererOptions::default()
     })) {
         Ok(renderer) => Some(renderer),
-        Err(error) => {
-            eprintln!("no GPU adapter ({error}): native renderer test skipped");
-            None
-        }
+        Err(error) => no_adapter(&error),
     }
+}
+
+/// Whether a test may skip for want of an adapter (`BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1`).
+pub(crate) fn adapter_optional() -> bool {
+    std::env::var_os("BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER").is_some_and(|value| value == "1")
+}
+
+/// Fail for the missing adapter, or skip (returning `None`) when that was allowed.
+pub(crate) fn no_adapter<T>(error: &dyn std::fmt::Display) -> Option<T> {
+    assert!(
+        adapter_optional(),
+        "no GPU adapter ({error}): install a software one (Mesa lavapipe: \
+         mesa-vulkan-drivers, or `eval \"$(scripts/headless-window.sh env)\"`), or set \
+         BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1 to skip"
+    );
+    eprintln!("no GPU adapter ({error}): native renderer test skipped (allowed)");
+    None
 }
 
 fn area(renderer: &NativeRenderer) -> Rect {
@@ -464,18 +482,20 @@ fn large_images_show_a_view_at_pixel_resolution() {
     use bmux_tui_components::world::{Camera, Vec3};
 
     const WIDTH: u32 = 1280;
-    let Ok(mut renderer) =
-        switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
+    let mut renderer =
+        match switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
             size: PhysicalSize {
                 width: WIDTH,
                 height: 800,
             },
             ..RendererOptions::default()
-        }))
-    else {
-        eprintln!("no GPU adapter: large image test skipped");
-        return;
-    };
+        })) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                no_adapter::<()>(&error);
+                return;
+            }
+        };
     let pixel = |pixels: &[u8], x: u32, y: u32| {
         let at = ((y * WIDTH + x) * 4) as usize;
         [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]

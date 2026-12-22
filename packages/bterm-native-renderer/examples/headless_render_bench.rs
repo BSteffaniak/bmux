@@ -1,0 +1,352 @@
+//! Renderer CPU cost per frame, without a window or display: an offscreen renderer on the
+//! first adapter wgpu finds (software Vulkan works: see `scripts/headless-window.sh` for
+//! the lavapipe environment, or set `VK_ICD_FILENAMES` to lavapipe's ICD yourself).
+//!
+//! ```sh
+//! nix develop --command cargo run --release -p bterm_native_renderer \
+//!   --example headless_render_bench -- [--frames 120] [--warmup 10] [--json]
+//! ```
+//!
+//! For each terminal size (80x24, 240x80, 400x120) it times these workloads:
+//!
+//! - `full-repaint`: every cell's text changes every frame (full damage).
+//! - `scroll`: the frame moves every row up by one (`move_cells`, which the presentation
+//!   reports as `moves()`) and paints only the new bottom row, as terminal output does.
+//! - `glyph-churn`: full repaints cycling through 4096 distinct glyphs, more than the
+//!   renderer's 2048-entry text raster cache holds, so the working set never fits.
+//! - `idle-repeat`: the same complete frame again (no changes): the cost of a redundant
+//!   present.
+//!
+//! A frame the renderer fails (the glyph atlas filling up, for one) is counted in `failed`
+//! and left out of the timings; the run goes on, as the renderer recovers on the next frame.
+//!
+//! Per frame it reports the renderer's CPU time, `total_ns - gpu_wait_ns -
+//! gpu_validation_ns` from the renderer's own telemetry (the GPU wait is excluded so a
+//! slow software adapter does not count; a software adapter may still rasterize inside
+//! submission, so `encode_submit` is reported apart, with `text` for text rasterization and
+//! upload), the wall time of the whole `present` call, and
+//! the heap allocations the render thread made during it (count and bytes, counted by
+//! `bmux_bench::allocations`). Percentiles are nearest-rank over the measured frames.
+//!
+//! The numbers are CPU costs on this machine with this adapter; compare runs only on the
+//! same machine, adapter and build profile. A software adapter's `gpu_wait` is real GPU
+//! work done on the CPU (on other threads), which this benchmark leaves out on purpose.
+
+use bmux_bench::allocations::{self, CountingAllocator};
+use bmux_tui::{
+    damage::Damage,
+    geometry::Rect,
+    paint::{LocalRect, PaintCx},
+    presentation::{PreparedPresentation, PresentationState},
+    style::{Color, Style},
+    text::Line,
+};
+use bterm_native_renderer::{NativeRenderer, PhysicalSize, RendererOptions};
+use std::time::Instant;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+const SIZES: [(u16, u16); 3] = [(80, 24), (240, 80), (400, 120)];
+const WORKLOADS: [&str; 4] = ["full-repaint", "scroll", "glyph-churn", "idle-repeat"];
+/// More distinct glyphs than the text raster cache's 2048 entries.
+const CHURN_GLYPHS: u32 = 4096;
+
+struct Options {
+    frames: usize,
+    warmup: usize,
+    json: bool,
+    only: Option<String>,
+}
+
+fn options() -> Result<Options, String> {
+    let mut options = Options {
+        frames: 120,
+        warmup: 10,
+        json: false,
+        only: None,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--frames" => {
+                options.frames = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--frames N")?;
+            }
+            "--warmup" => {
+                options.warmup = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--warmup N")?;
+            }
+            "--workload" => options.only = Some(args.next().ok_or("--workload NAME")?),
+            "--json" => options.json = true,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if options.frames == 0 {
+        return Err("--frames must be positive".into());
+    }
+    Ok(options)
+}
+
+/// A glyph from a fixed pool of printable characters: ASCII, Latin-1, Greek, Cyrillic,
+/// box drawing and CJK, so a large index reaches many distinct glyphs.
+fn glyph(index: u32) -> char {
+    const RANGES: [(u32, u32); 6] = [
+        (0x21, 0x7e),
+        (0xa1, 0xff),
+        (0x391, 0x3c9),
+        (0x410, 0x44f),
+        (0x2500, 0x257f),
+        (0x4e00, 0x9fff),
+    ];
+    let mut index = index;
+    for (start, end) in RANGES {
+        let span = end - start + 1;
+        if index < span {
+            return char::from_u32(start + index).unwrap_or('?');
+        }
+        index -= span;
+    }
+    char::from_u32(0x4e00 + index % 0x5200).unwrap_or('?')
+}
+
+fn row_text(columns: u16, frame: usize, row: u16, pool: u32) -> String {
+    let frame = u32::try_from(frame).unwrap_or(u32::MAX);
+    (0..columns)
+        .map(|column| {
+            let index = (frame * 31 + u32::from(row) * 131 + u32::from(column) * 7) % pool;
+            glyph(index)
+        })
+        .collect()
+}
+
+fn style(row: u16) -> Style {
+    const COLORS: [Color; 6] = [
+        Color::White,
+        Color::Green,
+        Color::Cyan,
+        Color::Yellow,
+        Color::Magenta,
+        Color::Blue,
+    ];
+    Style::new().fg(COLORS[usize::from(row) % COLORS.len()])
+}
+
+fn paint_rows(
+    cx: &mut PaintCx<'_, '_>,
+    area: Rect,
+    rows: std::ops::Range<u16>,
+    text: impl Fn(u16) -> String,
+) {
+    for row in rows {
+        cx.write_line(
+            LocalRect::terminal(Rect::new(0, row, area.width, 1)),
+            &Line::raw(text(row)).patch_style(style(row)),
+        );
+    }
+}
+
+/// The frame `frame` of `workload` prepared over `state`'s committed cells.
+fn prepare(
+    state: &PresentationState,
+    workload: &str,
+    area: Rect,
+    frame: usize,
+) -> Option<PreparedPresentation> {
+    // Printable ASCII only for the ordinary workloads: a terminal's usual working set.
+    let ascii = 94;
+    match workload {
+        "full-repaint" => state.prepare(Damage::Full, |cx| {
+            paint_rows(cx, area, 0..area.height, |row| {
+                row_text(area.width, frame, row, ascii)
+            });
+        }),
+        "glyph-churn" => state.prepare(Damage::Full, |cx| {
+            paint_rows(cx, area, 0..area.height, |row| {
+                row_text(area.width, frame, row, CHURN_GLYPHS)
+            });
+        }),
+        "idle-repeat" => state.prepare(Damage::Full, |cx| {
+            paint_rows(cx, area, 0..area.height, |row| {
+                row_text(area.width, 0, row, ascii)
+            });
+        }),
+        "scroll" => state.prepare_over(|cx| {
+            cx.move_cells(LocalRect::terminal(area), 1);
+            let bottom = area.height - 1;
+            paint_rows(cx, area, bottom..area.height, |row| {
+                row_text(area.width, frame, row, ascii)
+            });
+        }),
+        other => panic!("unknown workload {other}"),
+    }
+}
+
+#[derive(Default)]
+struct Samples {
+    cpu_ns: Vec<u64>,
+    text_ns: Vec<u64>,
+    encode_submit_ns: Vec<u64>,
+    failures: u64,
+    last_failure: Option<String>,
+    wall_ns: Vec<u64>,
+    gpu_wait_ns: Vec<u64>,
+    allocations: Vec<u64>,
+    allocation_bytes: Vec<u64>,
+    damage_regions: Vec<u64>,
+    repaint_pixels: Vec<u64>,
+    moves: Vec<u64>,
+}
+
+fn percentile(values: &[u64], percent: usize) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    sorted[(sorted.len() * percent).div_ceil(100).max(1) - 1]
+}
+
+fn run(
+    workload: &str,
+    columns: u16,
+    rows: u16,
+    options: &Options,
+) -> Result<Samples, Box<dyn std::error::Error>> {
+    let mut renderer =
+        switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
+            size: PhysicalSize {
+                width: 64,
+                height: 64,
+            },
+            ..RendererOptions::default()
+        }))?;
+    let [cell_width, cell_height] = renderer.cell_size();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Bounded sizes.
+    renderer.resize(PhysicalSize {
+        width: (f32::from(columns) * cell_width).ceil() as u32,
+        height: (f32::from(rows) * cell_height).ceil() as u32,
+    });
+    renderer.set_telemetry_enabled(true);
+    let area = Rect::new(0, 0, columns, rows);
+    let mut state = PresentationState::new(area);
+    // The first frame fills the screen so the scroll workload has rows to move.
+    let first = state
+        .prepare(Damage::Full, |cx| {
+            paint_rows(cx, area, 0..rows, |row| row_text(columns, 0, row, 94));
+        })
+        .ok_or("first frame not prepared")?;
+    state.present_prepared(Some(first), |prepared, _| renderer.present(prepared))?;
+    let mut samples = Samples::default();
+    for frame in 1..=options.warmup + options.frames {
+        let prepared = prepare(&state, workload, area, frame).ok_or("frame not prepared")?;
+        let moves = prepared.moves().len() as u64;
+        let before = allocations::current();
+        let started = Instant::now();
+        let presented =
+            state.present_prepared(Some(prepared), |prepared, _| renderer.present(prepared));
+        let wall = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let allocated = allocations::current().since(before);
+        let report = match presented {
+            Ok(report) => report.ok_or("frame not presented")?,
+            // A failed frame (the glyph atlas filling up, say) is a result, not the end of
+            // the run: the renderer recovers on the next one. Count it and go on.
+            Err(error) => {
+                if frame > options.warmup {
+                    samples.failures += 1;
+                    samples.last_failure = Some(error.to_string());
+                }
+                continue;
+            }
+        };
+        if frame <= options.warmup {
+            continue;
+        }
+        let telemetry = report.telemetry.ok_or("renderer telemetry missing")?;
+        samples.text_ns.push(telemetry.text_cpu_ns);
+        samples
+            .encode_submit_ns
+            .push(telemetry.gpu_encode_submit_ns);
+        samples.cpu_ns.push(
+            telemetry
+                .total_ns
+                .saturating_sub(telemetry.gpu_wait_ns)
+                .saturating_sub(telemetry.gpu_validation_ns),
+        );
+        samples.wall_ns.push(wall);
+        samples.gpu_wait_ns.push(telemetry.gpu_wait_ns);
+        samples.allocations.push(allocated.count);
+        samples.allocation_bytes.push(allocated.bytes);
+        samples.damage_regions.push(telemetry.damage_regions);
+        samples.repaint_pixels.push(telemetry.repaint_pixels);
+        samples.moves.push(moves);
+    }
+    Ok(samples)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let options = options()?;
+    let mut results = Vec::new();
+    if !options.json {
+        println!(
+            "workload,size,frames,failed,cpu_p50_us,cpu_p95_us,cpu_p99_us,text_p50_us,encode_submit_p50_us,wall_p50_us,wall_p99_us,gpu_wait_p50_us,allocs_p50,alloc_bytes_p50,damage_regions_p50,repaint_pixels_p50,moves_p50"
+        );
+    }
+    for workload in WORKLOADS {
+        if options.only.as_deref().is_some_and(|only| only != workload) {
+            continue;
+        }
+        for (columns, rows) in SIZES {
+            let samples = run(workload, columns, rows, &options)?;
+            let us = |values: &[u64], percent| percentile(values, percent) as f64 / 1000.0;
+            let row = serde_json::json!({
+                "workload": workload,
+                "columns": columns,
+                "rows": rows,
+                "frames": samples.cpu_ns.len(),
+                "failed": samples.failures,
+                "last_failure": samples.last_failure,
+                "text_us": {"p50": us(&samples.text_ns, 50), "p99": us(&samples.text_ns, 99)},
+                "encode_submit_us": {"p50": us(&samples.encode_submit_ns, 50), "p99": us(&samples.encode_submit_ns, 99)},
+                "cpu_us": {"p50": us(&samples.cpu_ns, 50), "p95": us(&samples.cpu_ns, 95), "p99": us(&samples.cpu_ns, 99)},
+                "wall_us": {"p50": us(&samples.wall_ns, 50), "p95": us(&samples.wall_ns, 95), "p99": us(&samples.wall_ns, 99)},
+                "gpu_wait_us": {"p50": us(&samples.gpu_wait_ns, 50), "p99": us(&samples.gpu_wait_ns, 99)},
+                "allocations": {"p50": percentile(&samples.allocations, 50), "p99": percentile(&samples.allocations, 99)},
+                "allocation_bytes": {"p50": percentile(&samples.allocation_bytes, 50), "p99": percentile(&samples.allocation_bytes, 99)},
+                "damage_regions_p50": percentile(&samples.damage_regions, 50),
+                "repaint_pixels_p50": percentile(&samples.repaint_pixels, 50),
+                "moves_p50": percentile(&samples.moves, 50),
+            });
+            if options.json {
+                results.push(row);
+            } else {
+                println!(
+                    "{workload},{columns}x{rows},{},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{}",
+                    samples.cpu_ns.len(),
+                    samples.failures,
+                    us(&samples.cpu_ns, 50),
+                    us(&samples.cpu_ns, 95),
+                    us(&samples.cpu_ns, 99),
+                    us(&samples.text_ns, 50),
+                    us(&samples.encode_submit_ns, 50),
+                    us(&samples.wall_ns, 50),
+                    us(&samples.wall_ns, 99),
+                    us(&samples.gpu_wait_ns, 50),
+                    percentile(&samples.allocations, 50),
+                    percentile(&samples.allocation_bytes, 50),
+                    percentile(&samples.damage_regions, 50),
+                    percentile(&samples.repaint_pixels, 50),
+                    percentile(&samples.moves, 50),
+                );
+            }
+        }
+    }
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&results)?);
+    }
+    Ok(())
+}
