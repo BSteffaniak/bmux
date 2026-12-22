@@ -387,10 +387,9 @@ fn an_unforced_break_truncates_the_margin() {
 
 /// A float taller than a page breaks between its lines.
 #[test]
-#[ignore = "F3: floats have no break points"]
 fn a_tall_float_breaks_between_its_lines() {
     let (pages, _) = pages(
-        r#"<div><div style="float:left;width:100px;font-size:10px;line-height:30px">a a a a a a a a</div></div>"#,
+        r#"<div><div style="float:left;width:100px;font-size:10px;line-height:30px">a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a</div></div>"#,
         PAGE,
     );
     assert!(pages.len() >= 2, "{} pages", pages.len());
@@ -400,10 +399,9 @@ fn a_tall_float_breaks_between_its_lines() {
 
 /// Table cells in a row are parallel flows: each breaks between its own lines.
 #[test]
-#[ignore = "F4: a table row taller than a page does not break; parallel flows share one offset"]
 fn cells_in_a_row_break_between_their_own_lines() {
     let (pages, _) = pages(
-        r#"<table><tr><td style="font-size:10px;line-height:30px;width:40px">a a a a a</td><td style="font-size:10px;line-height:20px;width:40px">b b b b b b b b</td></tr></table>"#,
+        r#"<table><tr><td style="font-size:10px;line-height:30px;width:40px">a a a a a a a a a a</td><td style="font-size:10px;line-height:20px;width:40px">b b b b b b b b b b b b b b b b</td></tr></table>"#,
         PAGE,
     );
     assert!(pages.len() >= 2, "{} pages", pages.len());
@@ -465,11 +463,20 @@ impl Rng {
     }
 }
 
+/// Numbered words, `most` at most.
+fn random_words(rng: &mut Rng, most: u64, word: &mut u32, out: &mut String) {
+    for _ in 0..=rng.below(most) {
+        *word += 1;
+        push(out, format_args!("w{word} "));
+    }
+}
+
 /// Random flow content with numbered words: paragraphs, nested boxes with margins and
 /// decorations (sliced or cloned), break controls, orphans / widows and small images. Sizes
 /// stay small enough that a first-child chain (which has no break point inside before its
 /// first line, CSS Fragmentation 3 §4.1) always fits a 100px page.
-fn random_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
+/// With `parallel`, also floats, table rows of two cells and flex lines of two items.
+fn random_flow(rng: &mut Rng, depth: u32, parallel: bool, word: &mut u32, out: &mut String) {
     const BREAKS: [&str; 6] = [
         "",
         "break-before:page;",
@@ -484,7 +491,12 @@ fn random_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
         } else {
             ""
         };
-        match rng.below(if depth > 2 { 2 } else { 4 }) {
+        let kinds = match (depth > 2, parallel) {
+            (true, _) => 2,
+            (false, false) => 4,
+            (false, true) => 7,
+        };
+        match rng.below(kinds) {
             0 => {
                 push(
                     out,
@@ -495,11 +507,28 @@ fn random_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
                         rng.below(3) + 1
                     ),
                 );
-                for _ in 0..=rng.below(20) {
-                    *word += 1;
-                    push(out, format_args!("w{word} "));
-                }
+                random_words(rng, 20, word, out);
                 out.push_str("</p>");
+            }
+            // Parallel flows: a float beside the flow, table cells in a row, flex items.
+            4 => {
+                out.push_str(r#"<div style="float:left;width:40px">"#);
+                random_words(rng, 12, word, out);
+                out.push_str("</div>");
+            }
+            5 => {
+                out.push_str(r#"<table style="width:100px"><tr><td style="line-height:20px">"#);
+                random_words(rng, 8, word, out);
+                out.push_str("</td><td>");
+                random_words(rng, 12, word, out);
+                out.push_str("</td></tr></table>");
+            }
+            6 => {
+                out.push_str(r#"<div style="display:flex"><div style="width:50px">"#);
+                random_words(rng, 10, word, out);
+                out.push_str(r#"</div><div style="width:50px;line-height:20px">"#);
+                random_words(rng, 6, word, out);
+                out.push_str("</div></div>");
             }
             1 => push(
                 out,
@@ -524,7 +553,7 @@ fn random_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
                         rng.below(6)
                     ),
                 );
-                random_flow(rng, depth + 1, word, out);
+                random_flow(rng, depth + 1, parallel, word, out);
                 out.push_str("</div>");
             }
         }
@@ -539,7 +568,7 @@ fn random_content_pages_keep_every_line_whole_and_once() {
     for _ in 0..300 {
         let mut word = 0;
         let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
-        random_flow(&mut rng, 0, &mut word, &mut markup);
+        random_flow(&mut rng, 0, false, &mut word, &mut markup);
         markup.push_str("</div>");
         let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
             size: PAGE,
@@ -547,6 +576,37 @@ fn random_content_pages_keep_every_line_whole_and_once() {
         });
         let expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
         assert_eq!(words(&pages), expected, "{markup}");
+        for (index, page) in pages.iter().enumerate() {
+            for (y, height) in lines(&page.fragment) {
+                assert!(
+                    y >= -0.01 && y + height <= PAGE.height + 0.01,
+                    "page {index}: a line at {y} ({height} tall)\n{markup}"
+                );
+            }
+        }
+    }
+}
+
+/// Over random content with parallel flows (floats, table cells in a row, flex items),
+/// pages hold every word once and no line crosses a page's edges: a flow whose line would
+/// straddle a break goes on from that line on the next page.
+#[test]
+fn parallel_flows_on_pages_keep_every_line_whole_and_once() {
+    let mut rng = Rng(0x00f1_0a75);
+    for _ in 0..300 {
+        let mut word = 0;
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        random_flow(&mut rng, 0, true, &mut word, &mut markup);
+        markup.push_str("</div>");
+        let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        let mut found = words(&pages);
+        found.sort();
+        let mut expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
+        expected.sort();
+        assert_eq!(found, expected, "{markup}");
         for (index, page) in pages.iter().enumerate() {
             for (y, height) in lines(&page.fragment) {
                 assert!(

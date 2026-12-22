@@ -168,6 +168,8 @@ pub struct Slice {
     pub origin: f32,
     /// Where it ends (the next fragmentainer's start).
     pub end: f32,
+    /// The boxes whose content goes on from further back than `start` (see [`Carry`]).
+    pub carry: Carry,
 }
 
 impl Slice {
@@ -178,6 +180,7 @@ impl Slice {
             start,
             origin: start,
             end,
+            carry: Carry::NONE,
         }
     }
 
@@ -198,6 +201,7 @@ impl Slice {
             start,
             origin,
             end: to.max(origin),
+            carry: Carry::NONE,
         }
     }
 
@@ -206,6 +210,143 @@ impl Slice {
     pub fn height(&self) -> f32 {
         self.end - self.origin
     }
+
+    /// The window that a box at `top` continuing into this fragmentainer shows of its own
+    /// content: from where its content goes on ([`Carry`]) to this one's end, so it takes
+    /// the room its lag adds (`fit` plans the fragmentainer with it).
+    fn of(&self, fragment: &Fragment, top: f32) -> Self {
+        match self.carry.get(fragment) {
+            Some(from) if top < self.start - EPSILON && (from - self.start).abs() >= EPSILON => {
+                Self {
+                    start: from,
+                    origin: from,
+                    end: self.end.max(from),
+                    carry: self.carry.clone(),
+                }
+            }
+            _ => self.clone(),
+        }
+    }
+}
+
+/// Parallel flows lagging behind a break.
+///
+/// CSS Fragmentation 3 §4.3: table cells in a row, flex items in a line, grid items in a
+/// row, floats beside the flow, any box's content. A box straddling a break whose monolithic content (a line, an image) straddles it too
+/// breaks before that content instead, and goes on from there in the next fragmentainer;
+/// per box (by its fragment's address), where its content goes on from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Carry(std::collections::BTreeMap<usize, f32>);
+
+impl Carry {
+    /// Nothing lags.
+    pub const NONE: Self = Self(std::collections::BTreeMap::new());
+
+    fn key(fragment: &Fragment) -> usize {
+        std::ptr::from_ref(fragment) as usize
+    }
+
+    fn get(&self, fragment: &Fragment) -> Option<f32> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.get(&Self::key(fragment)).copied()
+    }
+
+    /// Whether nothing lags.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// How far the furthest-lagging flow is behind `end` (the previous fragmentainer's end):
+    /// the space its content takes at the next fragmentainer's start beyond the others'.
+    #[must_use]
+    pub fn lag(&self, end: f32) -> f32 {
+        self.0.values().map(|from| end - from).fold(0.0, f32::max)
+    }
+
+    /// Where the earliest-lagging content goes on from (`None` when nothing lags).
+    #[must_use]
+    pub fn earliest(&self) -> Option<f32> {
+        self.0.values().copied().reduce(f32::min)
+    }
+
+    /// What lags into the fragmentainer after `slice` of `content` ([`Self::after`]), without
+    /// walking the content when nothing lagged into `slice` and nothing monolithic
+    /// straddles its end (so nothing can lag).
+    #[must_use]
+    pub fn next(content: &Content<'_>, slice: &Slice) -> Self {
+        if slice.carry.is_empty() && !content.index.monolithic(slice.end) {
+            return Self::NONE;
+        }
+        Self::after(content.items, content.info, slice)
+    }
+
+    /// What lags into the fragmentainer after `slice` (whose own carry is what lagged into
+    /// it) of `items`.
+    #[must_use]
+    pub fn after(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, slice: &Slice) -> Self {
+        /// Notes where `f` (at `top`, seen through its parent's `window`) and the boxes in
+        /// it go on from; whether it noted anything.
+        fn visit(
+            f: &Fragment,
+            top: f32,
+            window: &Slice,
+            info: &dyn BreakInfo,
+            end: f32,
+            out: &mut Carry,
+        ) -> bool {
+            if !breakable(f, info) {
+                return false;
+            }
+            // A box whose content lags goes on even past its own end.
+            let carried = top < window.start - EPSILON && window.carry.get(f).is_some();
+            let (reach_top, reach_bottom) = reach(f, top);
+            if reach_top >= window.end - EPSILON
+                || (!carried && reach_bottom <= window.end + EPSILON)
+            {
+                return false;
+            }
+            let own = window.of(f, top);
+            let mut from: Option<f32> = None;
+            let mut inner = false;
+            for (offset, child) in children(f) {
+                let child_top = top + offset.y;
+                if pushed(child, child_top, &own, info) {
+                    from = Some(from.map_or(child_top, |from| from.min(child_top)));
+                } else {
+                    inner |= visit(child, child_top, &own, info, end, out);
+                }
+            }
+            let from = from.unwrap_or(own.end);
+            // It lags (its content goes on from before the end), or content inside it does
+            // (so it goes on too, to hold it).
+            let bottom = top + f.size.height;
+            // Behind the break (content of it goes on from before it), or ahead of it (its
+            // window showed content past it, which must not show again).
+            let lags = (from < end - EPSILON && bottom > from + EPSILON)
+                || (from > end + EPSILON && bottom > end + EPSILON);
+            if lags || inner {
+                out.0.insert(Carry::key(f), from);
+            }
+            lags || inner
+        }
+        let mut out = Self::NONE;
+        for (origin, fragment) in items {
+            visit(fragment, origin.y, slice, info, slice.end, &mut out);
+        }
+        out
+    }
+}
+
+/// Whether monolithic `child` at `top` goes to the next fragmentainer instead of `window`:
+/// it straddles the window's end, and content of its flow comes before it there.
+fn pushed(child: &Fragment, top: f32, window: &Slice, info: &dyn BreakInfo) -> bool {
+    !breakable(child, info)
+        && top > window.origin + EPSILON
+        && top < window.end - EPSILON
+        && top + child.size.height > window.end + EPSILON
 }
 
 /// Whether content may break inside the fragment (CSS Fragmentation 3 §4.4: scroll
@@ -448,6 +589,14 @@ impl Collector<'_> {
             top_level,
             class_c,
         } = *holder;
+        // Floats are flows beside the siblings: their own break points are break points too
+        // (content beside them that a break there would cut goes on in the next
+        // fragmentainer, see `Carry`).
+        let floats: Vec<(Point, &Arc<Fragment>)> = items
+            .iter()
+            .filter(|(_, f)| f.flags.float)
+            .copied()
+            .collect();
         let rows = rows_of(items, y, self.info);
         let line_count = rows
             .iter()
@@ -521,6 +670,10 @@ impl Collector<'_> {
                 self.inside(fragment, y + offset.y, avoid, row_page.as_ref(), breaks);
             }
             previous_page = row_page;
+        }
+        for (offset, float) in floats {
+            let breaks = box_breaks(self.info, float);
+            self.inside(float, y + offset.y, avoid, page, &breaks);
         }
         // A class C break before the holder's block-end edge (not for anonymous wrappers such
         // as the initial containing block, whose size is not their content's).
@@ -1045,32 +1198,76 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
     points[start..stop].first().cloned()
 }
 
-/// Splits `content` into fragmentainers of one block size `height` (see [`next_break`]).
-/// Returns one slice per fragmentainer used (at least one).
+/// The break ending the fragmentainer `window` of `content` (see [`next_break`]) and the
+/// slice it holds, from `start` (the previous slice's end) with `carry` lagging into it.
+///
+/// `window.lead` holds what continues into it from boxes straddling its start (cloned
+/// decorations, repeated headers: [`FlowIndex::extra`]); room for lagging content is added
+/// here. Lagging content shifts what follows it in its box down by its lag, along chains of
+/// boxes, so when content lags into the fragmentainer its slice is cut and, if it overflows,
+/// planned again with the room it lacked taken off.
+#[must_use]
+pub fn fit(
+    content: &Content<'_>,
+    window: Window,
+    start: f32,
+    carry: &Carry,
+) -> (Option<BreakPoint>, Slice) {
+    let mut lead = window.lead + carry.lag(start);
+    let mut tries = 0;
+    loop {
+        let next = next_break(content, Window { lead, ..window });
+        let mut slice = Slice::until(
+            start,
+            window.from,
+            next.as_ref(),
+            content.end,
+            window.height - lead,
+        );
+        slice.carry = carry.clone();
+        if carry.is_empty() || tries == 4 {
+            return (next, slice);
+        }
+        // How far its content reaches past the fragmentainer's end.
+        let over = cut(content.items, content.info, &slice)
+            .iter()
+            .map(|(at, piece)| at.y + piece.size.height.max(piece.overflow.bottom()))
+            .fold(0.0, f32::max)
+            - window.height;
+        if over <= EPSILON {
+            return (next, slice);
+        }
+        lead += over;
+        tries += 1;
+    }
+}
+
+/// Splits `content` into fragmentainers of one block size `height` (see [`fit`]). Returns
+/// one slice per fragmentainer used (at least one).
 #[must_use]
 pub fn plan(content: &Content<'_>, height: f32) -> Vec<Slice> {
     let mut slices = Vec::new();
     let (mut start, mut origin) = (0.0, 0.0);
+    let mut carry = Carry::NONE;
     loop {
+        // Room for what continues into it: cloned decorations and repeated headers.
         let lead = if slices.is_empty() {
             0.0
         } else {
             content.index.extra(origin).1
         };
-        let next = next_break(
-            content,
-            Window {
-                from: origin,
-                lead,
-                height,
-                first: slices.is_empty(),
-            },
-        );
-        let slice = Slice::until(start, origin, next.as_ref(), content.end, height - lead);
+        let window = Window {
+            from: origin,
+            lead,
+            height,
+            first: slices.is_empty(),
+        };
+        let (next, slice) = fit(content, window, start, &carry);
         let Some(next) = next else {
             slices.push(slice);
             return slices;
         };
+        carry = Carry::next(content, &slice);
         start = slice.end;
         origin = next.y.max(start);
         slices.push(slice);
@@ -1086,41 +1283,57 @@ pub fn cut(
 ) -> Vec<(Point, Arc<Fragment>)> {
     let pieces: Vec<_> = items
         .iter()
-        .filter_map(|(origin, fragment)| piece(fragment, *origin, slice, info))
+        .filter_map(|(origin, fragment)| piece(fragment, *origin, slice, info, false))
         .collect();
     let (below, _) = shifts(&pieces);
     pieces
         .into_iter()
         .zip(below)
-        .map(|((at, piece, _), below)| (Point::new(at.x, at.y - slice.origin + below), piece))
+        .map(|((at, piece, _), below)| {
+            let y = gap_top(at.y, slice) - slice.origin;
+            (Point::new(at.x, y + below), piece)
+        })
         .collect()
 }
 
 /// How far each of `pieces` (at their positions in the content) moves down for the pieces
-/// above it that grew (cloned decorations, repeated table parts): the growth of every piece
-/// ending at or above its top, so siblings beside a grown piece (in a flex line or grid row)
-/// stay where they are. Also the largest total, for the container's height.
+/// above it that grew (cloned decorations, repeated table parts, lagging content): along
+/// the deepest chain of grown pieces each ending above the next one's top, so growth of
+/// pieces stacked above adds up while growth of pieces side by side (floats, a flex line,
+/// a grid or table row) counts once, and siblings beside a grown piece stay where they are.
+/// Also the largest total, for the container's height.
 fn shifts(pieces: &[(Point, Arc<Fragment>, f32)]) -> (Vec<f32>, f32) {
-    let grown: Vec<(usize, f32, f32)> = pieces
+    let mut grown: Vec<(usize, f32, f32, f32)> = pieces
         .iter()
         .enumerate()
         .filter(|(_, (_, _, grew))| *grew > 0.0)
-        .map(|(index, (at, piece, grew))| (index, at.y + piece.size.height - grew, *grew))
+        .map(|(index, (at, piece, grew))| (index, at.y, at.y + piece.size.height - grew, *grew))
         .collect();
     if grown.is_empty() {
         return (vec![0.0; pieces.len()], 0.0);
     }
-    let below: Vec<f32> = pieces
-        .iter()
-        .enumerate()
-        .map(|(index, (at, _, _))| {
-            grown
-                .iter()
-                .filter(|(other, end, _)| *other != index && *end <= at.y + EPSILON)
-                .map(|(_, _, grew)| grew)
-                .sum()
-        })
-        .collect();
+    grown.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut below = vec![0.0; pieces.len()];
+    // Grown pieces first, in block order, so each chain's shift is known before the
+    // pieces below it.
+    for at in 0..grown.len() {
+        let (index, top, _, _) = grown[at];
+        below[index] = grown[..at]
+            .iter()
+            .filter(|(_, _, end, _)| *end <= top + EPSILON)
+            .map(|(other, _, _, grew)| below[*other] + grew)
+            .fold(0.0, f32::max);
+    }
+    for (index, (at, _, grew)) in pieces.iter().enumerate() {
+        if *grew > 0.0 {
+            continue;
+        }
+        below[index] = grown
+            .iter()
+            .filter(|(other, _, end, _)| *other != index && *end <= at.y + EPSILON)
+            .map(|(other, _, _, grew)| below[*other] + grew)
+            .fold(0.0, f32::max);
+    }
     let total = pieces
         .iter()
         .zip(&below)
@@ -1129,13 +1342,17 @@ fn shifts(pieces: &[(Point, Arc<Fragment>, f32)]) -> (Vec<f32>, f32) {
     (below, total)
 }
 
-/// The part of `fragment` at `origin` inside `slice`, at its position in the content, and how
-/// much taller than its range it grew (cloned decorations, repeated table parts).
+/// The part of `fragment` at `origin` inside `slice` (its parent's window, [`Slice::of`]), at
+/// its position in the content, and how much taller than its range it grew (cloned
+/// decorations, repeated table parts, content lagging behind the break: [`Carry`]).
+/// `nested`: it is in a parent's flow, so monolithic content may go on to the next
+/// fragmentainer ([`pushed`]).
 fn piece(
     fragment: &Arc<Fragment>,
     origin: Point,
     slice: &Slice,
     info: &dyn BreakInfo,
+    nested: bool,
 ) -> Option<(Point, Arc<Fragment>, f32)> {
     let top = origin.y;
     let bottom = top + fragment.size.height;
@@ -1146,10 +1363,14 @@ fn piece(
         return Some((origin, Arc::clone(fragment), 0.0));
     }
     if !breakable(fragment, info) {
-        // Monolithic: whole, in the fragmentainer that holds its start.
-        return starts_here.then(|| (origin, Arc::clone(fragment), 0.0));
+        // Monolithic: whole, in the fragmentainer that holds its start (or the next one, when
+        // it straddles this one's end after other content of its flow).
+        let here = starts_here && !(nested && pushed(fragment, top, slice, info));
+        return here.then(|| (origin, Arc::clone(fragment), 0.0));
     }
-    if reach_bottom <= slice.start + EPSILON || reach_top >= slice.end - EPSILON {
+    // A box whose content lags behind the break goes on past its own end.
+    let carried = top < slice.start - EPSILON && slice.carry.get(fragment).is_some();
+    if (!carried && reach_bottom <= slice.start + EPSILON) || reach_top >= slice.end - EPSILON {
         return None;
     }
     let breaks = box_breaks(info, fragment);
@@ -1162,33 +1383,18 @@ fn piece(
     }
     .min(slice.end);
     let piece_bottom = bottom.clamp(piece_top, slice.end);
-    let cut_bottom = bottom > slice.end + EPSILON;
+    // Its own window: a box lagging behind the break shows its content from further back.
+    let own = slice.of(fragment, top);
+    let inner_top = if cut_top { own.origin } else { piece_top }.min(own.end);
+    let inner_bottom = bottom.clamp(inner_top, own.end);
+    let cut_bottom = bottom > own.end + EPSILON;
     let mut out = Fragment::clone(fragment);
-    // Cloned decorations stay on cut edges (and take space); sliced ones go.
-    let (lead, trail) = if breaks.clone {
-        (
-            if cut_top && bottom > slice.start + EPSILON {
-                fragment.border.top + fragment.padding.top
-            } else {
-                0.0
-            },
-            if cut_bottom {
-                fragment.border.bottom + fragment.padding.bottom
-            } else {
-                0.0
-            },
-        )
-    } else {
-        out.border = trim(fragment.border, cut_top, cut_bottom);
-        out.padding = trim(fragment.padding, cut_top, cut_bottom);
-        (0.0, 0.0)
-    };
-    if cut_top {
-        out.margin.top = 0.0;
-    }
-    if cut_bottom {
-        out.margin.bottom = 0.0;
-    }
+    let (lead, trail) = decorate(
+        &mut out,
+        breaks.clone,
+        cut_top && bottom > slice.start + EPSILON,
+        (cut_top, cut_bottom),
+    );
     let part = |wanted: TablePart, here: &dyn Fn(f32, f32) -> bool| {
         children(fragment).find_map(|(offset, child)| {
             let child_top = top + offset.y;
@@ -1200,8 +1406,7 @@ fn piece(
     let mut placed = Vec::new();
     let mut shift = lead;
     // A table cut at its top repeats its header; one cut at its bottom, its footer.
-    if cut_top
-        && let Some((x, header)) = part(TablePart::Header, &|_, b| b <= slice.start + EPSILON)
+    if cut_top && let Some((x, header)) = part(TablePart::Header, &|_, b| b <= own.start + EPSILON)
     {
         shift += header.size.height;
         placed.push(Child {
@@ -1211,19 +1416,28 @@ fn piece(
     }
     let pieces: Vec<_> = children(fragment)
         .filter_map(|(offset, child)| {
-            piece(child, Point::new(offset.x, top + offset.y), slice, info)
+            piece(
+                child,
+                Point::new(offset.x, top + offset.y),
+                &own,
+                info,
+                true,
+            )
         })
         .collect();
+    if carried && pieces.is_empty() && bottom <= own.start + EPSILON {
+        // Its content all showed in an earlier fragmentainer (its window ran ahead).
+        return None;
+    }
     let grown = shifts(&pieces);
     for ((at, child, _), below) in pieces.into_iter().zip(&grown.0) {
         placed.push(Child {
-            offset: Point::new(at.x, at.y - piece_top + shift + below),
+            offset: Point::new(at.x, gap_top(at.y, &own) - inner_top + shift + below),
             fragment: child,
         });
     }
-    let mut height = piece_bottom - piece_top + shift + grown.1;
-    if cut_bottom
-        && let Some((x, footer)) = part(TablePart::Footer, &|t, _| t >= slice.end - EPSILON)
+    let mut height = inner_bottom - inner_top + shift + grown.1;
+    if cut_bottom && let Some((x, footer)) = part(TablePart::Footer, &|t, _| t >= own.end - EPSILON)
     {
         placed.push(Child {
             offset: Point::new(x, height),
@@ -1239,6 +1453,51 @@ fn piece(
     Some((Point::new(origin.x, piece_top), Arc::new(out), grew))
 }
 
+/// Where a piece at `y` sits in `slice`: a fragment starting in the truncated margin before
+/// the slice's origin (a float placed there) moves down to the origin.
+fn gap_top(y: f32, slice: &Slice) -> f32 {
+    if y < slice.origin && y >= slice.start - EPSILON {
+        slice.origin
+    } else {
+        y
+    }
+}
+
+/// A piece's decorations on the edges a break cut (`cut`: top, bottom): cloned ones stay and
+/// take space (`lead` decides whether the top's does: the box itself straddles the break),
+/// sliced ones go. Margins on cut edges go either way. The space they take at the top and
+/// bottom.
+fn decorate(
+    out: &mut Fragment,
+    clone: bool,
+    lead: bool,
+    (top, bottom): (bool, bool),
+) -> (f32, f32) {
+    if top {
+        out.margin.top = 0.0;
+    }
+    if bottom {
+        out.margin.bottom = 0.0;
+    }
+    if clone {
+        (
+            if lead {
+                out.border.top + out.padding.top
+            } else {
+                0.0
+            },
+            if bottom {
+                out.border.bottom + out.padding.bottom
+            } else {
+                0.0
+            },
+        )
+    } else {
+        out.border = trim(out.border, top, bottom);
+        out.padding = trim(out.padding, top, bottom);
+        (0.0, 0.0)
+    }
+}
 /// `sides` without the block-start / -end edges that a break cut off.
 const fn trim(mut sides: Sides, top: bool, bottom: bool) -> Sides {
     if top {
@@ -1274,8 +1533,11 @@ impl BreakInfo for crate::boxtree::BoxTree {
                 }
                 _ => TablePart::None,
             },
+            // Orthogonal flows lay out across the fragmentation axis (CSS Writing Modes 3
+            // §7.3.3): they are monolithic here.
             monolithic: matches!(b.kind, crate::boxtree::BoxKind::Replaced(_))
-                || style.is_scroll_container(),
+                || style.is_scroll_container()
+                || b.orthogonal.is_some(),
         }
     }
 }

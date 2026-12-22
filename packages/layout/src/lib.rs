@@ -683,6 +683,8 @@ impl LayoutTree {
         let mut pages = Vec::new();
         // Where the next page's part of the content starts, and where its content's top is.
         let (mut start, mut from) = (0.0, 0.0);
+        // Content lagging behind the previous page's break (parallel flows).
+        let mut carry = fragmentation::Carry::NONE;
         let mut forced = None;
         loop {
             let name = flow.name_at(from);
@@ -712,7 +714,11 @@ impl LayoutTree {
             // A page of another inline size lays the content out again at it, and goes on
             // from the same content (the box or line the previous page ended before).
             if (page_area.width - flow.inline).abs() > 0.5 {
-                let anchor = fragmentation::anchor_at(&flow.items, from);
+                // From the earliest content still to come (a lagging flow's, if any).
+                let anchor = fragmentation::anchor_at(
+                    &flow.items,
+                    carry.earliest().map_or(from, |earliest| earliest.min(from)),
+                );
                 // A paragraph broken mid-way goes on from the exact text: its content is laid
                 // out again from there, so nothing before the break repeats.
                 let resume = match &anchor {
@@ -725,6 +731,7 @@ impl LayoutTree {
                     .unwrap_or(from)
                     .clamp(0.0, flow.end);
                 start = from;
+                carry = fragmentation::Carry::NONE;
             }
             let info: &BoxTree = &self.boxes;
             let lead = if index == 0 {
@@ -739,28 +746,20 @@ impl LayoutTree {
                 end: flow.end,
                 index: &flow.index,
             };
-            let next = fragmentation::next_break(
-                &content,
-                fragmentation::Window {
-                    from,
-                    lead,
-                    height: page_area.height,
-                    first: index == 0,
-                },
-            );
-            let slice = fragmentation::Slice::until(
-                start,
+            let window = fragmentation::Window {
                 from,
-                next.as_ref(),
-                flow.end,
-                page_area.height - lead,
-            );
+                lead,
+                height: page_area.height,
+                first: index == 0,
+            };
+            let (next, slice) = fragmentation::fit(&content, window, start, &carry);
             let sheet = sheet_of(&flow.items, info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
             };
             forced = next.forced;
+            carry = fragmentation::Carry::next(&content, &slice);
             start = slice.end;
             from = next.y.max(start);
         }

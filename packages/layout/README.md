@@ -96,7 +96,8 @@ is written for this engine (no Taffy dependency).
    - `break_points` gives the break opportunities with what the boxes' styles say
      (`BreakInfo`, implemented by `BoxTree`): class A between in-flow siblings taken row by
      row (a flex line's items or a grid row's cells are one row), class B between lines,
-     class C before a box's block-end edge. Scroll containers, replaced elements, lines and
+     class C before a box's block-end edge; floats bring their own (they are flows beside
+     the siblings). Scroll containers, replaced elements, orthogonal flows, lines and
      text are monolithic; other boxes, even empty ones, may break. Points are forced by
      `break-before` / `-after` (`page` / `left` / `right` / `recto` / `verso` between pages,
      `column` between columns, `always` both, the `page-break-*` aliases) and by a change
@@ -121,7 +122,14 @@ is written for this engine (no Taffy dependency).
      edges sliced (`box-decoration-break: slice` drops the border and padding on cut
      edges; `clone` keeps them, and they take space), and sliced tables repeat their
      header and footer row groups. What a piece grows by moves only the content below it
-     (not its neighbours in a flex line or grid row).
+     (not its neighbours in a flex line or grid row), along the deepest chain of grown
+     pieces.
+   - Parallel flows (`Carry`): any box straddling a break is a flow of its own. Monolithic
+     content of it straddling the break after other content of its flow (a table cell's
+     line beside a taller cell, a float's line beside the flow, a flex item's) goes to the
+     next fragmentainer instead, and the box goes on from there, lagging behind the break
+     (its ancestors go on to hold it). `fit` plans each fragmentainer with the room the
+     lag takes, cutting it and planning again when lagging content would overflow it.
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its
