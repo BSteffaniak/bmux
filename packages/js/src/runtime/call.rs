@@ -401,7 +401,14 @@ impl Runtime {
         let compiled = if let Some(c) = lazy.compiled.get() {
             c.clone()
         } else {
-            let c = self.compile_lazy(&code, lazy)?;
+            let c = match &lazy.cached {
+                // A body left in the code-cache bytes: decoded and verified now.
+                Some(body) => match body.decode() {
+                    Some(c) => c,
+                    None => return self.syntax_error("function source is unavailable"),
+                },
+                None => self.compile_lazy(&code, lazy)?,
+            };
             // Damaged placeholder data (from a code cache) can name a span that parses as a
             // placeholder again: such code never runs.
             if c.lazy.is_some() {
@@ -463,7 +470,7 @@ impl Runtime {
             });
         self.put_arena(arena);
         self.lazy_compiled_sources
-            .insert(Rc::as_ptr(&source).cast::<u8>() as usize);
+            .insert(std::sync::Arc::as_ptr(&source).cast::<u8>() as usize);
         match compiled {
             Ok(c) => Ok(c),
             Err(e) => self.syntax_error(&e.message),

@@ -768,6 +768,11 @@ impl<'a> Reader<'a> {
     pub(crate) const fn done(&self) -> bool {
         self.at == self.bytes.len()
     }
+
+    /// The offset of the next byte.
+    pub(crate) const fn at(&self) -> usize {
+        self.at
+    }
 }
 
 define_instrs! {
@@ -1813,6 +1818,27 @@ pub struct LazyCode {
     pub inner: std::cell::RefCell<Option<Rc<crate::ast::LazyFunction>>>,
     /// The compiled code, once compiled.
     pub compiled: std::cell::OnceCell<Rc<FunctionCode>>,
+    /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
+    /// (the other fields are then unused).
+    pub cached: Option<crate::code_cache::CachedBody>,
+}
+
+impl LazyCode {
+    /// A placeholder for a body in code-cache bytes.
+    #[must_use]
+    pub fn cached(body: crate::code_cache::CachedBody) -> Self {
+        Self {
+            offset: 0,
+            ctx: crate::parser::Ctx::default(),
+            outer_static_block: false,
+            binding_name: None,
+            self_binding: false,
+            outer: OuterNames::default(),
+            inner: std::cell::RefCell::default(),
+            compiled: std::cell::OnceCell::new(),
+            cached: Some(body),
+        }
+    }
 }
 
 /// Hidden names a [`SourceName`] can stand for without pointing into the source.
@@ -2100,7 +2126,7 @@ impl Extra {
 #[derive(Debug)]
 pub struct Script {
     /// The source text (for `Function.prototype.toString`, positions and lazy compilation).
-    pub source: Option<Rc<str>>,
+    pub source: Option<std::sync::Arc<str>>,
     /// The script or module name, for errors.
     pub name: Rc<str>,
     /// The code came from bytes (a code cache), so what is compiled later from its
@@ -2111,7 +2137,7 @@ pub struct Script {
 impl FunctionCode {
     /// The source text of the function's script.
     #[must_use]
-    pub fn source(&self) -> Option<&Rc<str>> {
+    pub fn source(&self) -> Option<&std::sync::Arc<str>> {
         self.script.source.as_ref()
     }
 

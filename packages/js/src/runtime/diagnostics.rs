@@ -96,14 +96,14 @@ impl RejectionTracker {
 /// Line starts (and checkpoints within long lines) of one source text.
 #[derive(Debug)]
 pub(crate) struct SourceIndex {
-    source: Rc<str>,
+    source: std::sync::Arc<str>,
     /// (byte offset, zero-based line, zero-based UTF-16 column), ascending; every line start
     /// is one, so no line terminator lies between a mark and the next.
     marks: Vec<(u32, u32, u32)>,
 }
 
 impl SourceIndex {
-    fn new(source: Rc<str>) -> Self {
+    fn new(source: std::sync::Arc<str>) -> Self {
         let mut marks = vec![(0, 0, 0)];
         let (mut line, mut col, mut since) = (0u32, 0u32, 0usize);
         let mut chars = source.char_indices().peekable();
@@ -293,7 +293,7 @@ impl Runtime {
         let cache = &mut self.source_index;
         let i = cache
             .iter()
-            .position(|s| Rc::ptr_eq(&s.source, source))
+            .position(|s| std::sync::Arc::ptr_eq(&s.source, source))
             .unwrap_or_else(|| {
                 if cache.len() >= SOURCE_INDEX_CACHE {
                     cache.remove(0);
@@ -399,11 +399,10 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::SourceIndex;
-    use std::rc::Rc;
 
     #[test]
     fn positions_count_lines_and_utf16_columns() {
-        let idx = SourceIndex::new(Rc::from("ab\ncd\r\nef\u{2028}g\u{1F600}h"));
+        let idx = SourceIndex::new(std::sync::Arc::from("ab\ncd\r\nef\u{2028}g\u{1F600}h"));
         assert_eq!(idx.position(0), (1, 1));
         assert_eq!(idx.position(1), (1, 2));
         assert_eq!(idx.position(3), (2, 1));
@@ -416,7 +415,7 @@ mod tests {
     #[test]
     fn long_lines_use_checkpoints() {
         let src: String = "é".repeat(10_000);
-        let idx = SourceIndex::new(Rc::from(src.as_str()));
+        let idx = SourceIndex::new(std::sync::Arc::from(src.as_str()));
         assert!(idx.marks.len() > 2);
         assert_eq!(idx.position(2 * 9_000), (1, 9_001));
     }

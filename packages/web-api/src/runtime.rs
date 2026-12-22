@@ -643,6 +643,11 @@ pub trait JsEngine: Sized {
     }
     /// Count instruction samples by script name (for profiles); engines that cannot ignore
     /// it.
+    /// The platform finished what every document sets up (its natives and prelude): the
+    /// engine may keep what later engines of the process can start from (`bmux_js`: its atom
+    /// table, see `bmux_js::atoms::AtomBase`).
+    fn setup_done(&self) {}
+
     fn set_script_profile(&self, on: bool) {
         let _ = on;
     }

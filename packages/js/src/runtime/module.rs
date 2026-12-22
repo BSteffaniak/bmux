@@ -119,9 +119,10 @@ impl Runtime {
         }
         let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
         let cached = cache.as_ref().and_then(|c| {
-            let bytes = c.lookup(source)?;
-            crate::code_cache::deserialize_module(&bytes, &mut self.atoms, source)
+            let (bytes, shared) = c.lookup_shared(source)?;
+            crate::code_cache::deserialize_module_shared(&bytes, &mut self.atoms, &shared)
         });
+        let shared = std::sync::Arc::<str>::from(source);
         let (code, info) = if let Some(hit) = cached {
             hit
         } else {
@@ -140,7 +141,7 @@ impl Runtime {
                     &mut self.atoms,
                     &arena,
                     source,
-                    Rc::from(source),
+                    std::sync::Arc::clone(&shared),
                     Rc::from(name),
                 );
                 c.compile_module(&program)
@@ -148,8 +149,8 @@ impl Runtime {
             self.put_arena(arena);
             let (code, info) = compiled.map_err(JsError::Syntax)?;
             if let Some(cache) = &cache {
-                cache.store(
-                    source,
+                cache.store_shared(
+                    &shared,
                     crate::code_cache::serialize_module(&code, &info, &self.atoms),
                 );
             }

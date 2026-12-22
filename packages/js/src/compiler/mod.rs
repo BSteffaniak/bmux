@@ -281,7 +281,7 @@ pub struct Compiler<'a, 's> {
     arena: &'s crate::arena::Arena,
     analysis: Analysis<'s>,
     fns: Vec<FnCtx<'s>>,
-    source: Rc<str>,
+    source: std::sync::Arc<str>,
     /// The source and name every function compiled here shares.
     script: Rc<crate::bytecode::Script>,
     /// Register receiving statement completion values (scripts and eval code).
@@ -474,7 +474,7 @@ impl<'a, 's> Compiler<'a, 's> {
         atoms: &'a mut Atoms,
         arena: &'s crate::arena::Arena,
         src: &'s str,
-        source: Rc<str>,
+        source: std::sync::Arc<str>,
         script_name: Rc<str>,
     ) -> Self {
         let script = Rc::new(crate::bytecode::Script {
@@ -492,7 +492,7 @@ impl<'a, 's> Compiler<'a, 's> {
         atoms: &'a mut Atoms,
         arena: &'s crate::arena::Arena,
         src: &'s str,
-        source: Rc<str>,
+        source: std::sync::Arc<str>,
         script: Rc<crate::bytecode::Script>,
     ) -> Self {
         let parts = arena.spare().compiler.take().unwrap_or_default().relife();
@@ -1152,6 +1152,7 @@ impl<'a, 's> Compiler<'a, 's> {
                 outer,
                 inner: std::cell::RefCell::new(Some(lazy_rc)),
                 compiled: std::cell::OnceCell::new(),
+                cached: None,
             })),
             slack: crate::bytecode::Slack::default(),
         });

@@ -75,3 +75,38 @@ fn only_code_with_new_compiled_functions_is_offered_again() {
         cache.stores.borrow()
     );
 }
+
+const APP: &str = "function lib() { return 'lib:' + inner(); function inner() { return 1; } } \
+    function lib2() { return 'lib2:' + (new (class { constructor() { this.v = 2; } })()).v; } \
+    function other() { return 'other'; }";
+
+fn run_app(cache: &Rc<Cache>, script: &str) -> String {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_script_code_cache(Some(Rc::clone(cache) as Rc<dyn ModuleCodeCache>));
+    rt.eval_script(APP, "app.js").unwrap();
+    let v = rt.eval_script(script, "call.js").unwrap();
+    rt.display_value(&v)
+}
+
+#[test]
+fn functions_loaded_from_the_cache_decode_on_their_first_call() {
+    let cache = Rc::new(Cache::default());
+    // Compiles `lib` (and `inner`) and `lib2`: the cache then holds their bodies.
+    assert_eq!(run_app(&cache, "lib() + ',' + lib2()"), "lib:1,lib2:2");
+    // `lib`'s body is decoded on its call; `other` compiles from source, so the code is
+    // written again, with `lib2` (never called here) decoded to be written.
+    assert_eq!(run_app(&cache, "lib() + ',' + other()"), "lib:1,other");
+    // Every body survives being written again.
+    assert_eq!(
+        run_app(&cache, "lib2() + ',' + lib() + ',' + other()"),
+        "lib2:2,lib:1,other"
+    );
+    // Function properties read before any call come from the placeholder's header.
+    assert_eq!(
+        run_app(
+            &cache,
+            "[lib.name, lib.length, String(lib2).length > 10, typeof other].join()"
+        ),
+        "lib,0,true,function"
+    );
+}

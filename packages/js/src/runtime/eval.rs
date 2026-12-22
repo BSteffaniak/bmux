@@ -89,6 +89,15 @@ impl Runtime {
         source: &str,
         name: &str,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
+        self.compile_script_shared(&std::sync::Arc::from(source), name)
+    }
+
+    /// [`Runtime::compile_script`] of a source the code keeps (no copy).
+    fn compile_script_shared(
+        &mut self,
+        source: &std::sync::Arc<str>,
+        name: &str,
+    ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
         let arena = self.take_arena();
         let r = parse(
             source,
@@ -103,7 +112,7 @@ impl Runtime {
                 &mut self.atoms,
                 &arena,
                 source,
-                Rc::from(source),
+                std::sync::Arc::clone(source),
                 Rc::from(name),
             );
             c.compile_program(&program)
@@ -156,14 +165,18 @@ impl Runtime {
         self.enter_host_call();
         let code = match self.script_code_cache.clone().filter(|c| c.accepts(source)) {
             Some(cache) => {
-                let cached = cache.lookup(source).and_then(|bytes| {
-                    crate::code_cache::deserialize(&bytes, &mut self.atoms, source)
+                // The code keeps the cache's copy of the source, or shares its own with it.
+                let cached = cache.lookup_shared(source).and_then(|(bytes, shared)| {
+                    crate::code_cache::deserialize_shared(&bytes, &mut self.atoms, &shared)
                 });
                 let code = if let Some(code) = cached {
                     code
                 } else {
-                    let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
-                    cache.store(source, crate::code_cache::serialize(&code, &self.atoms));
+                    let shared = std::sync::Arc::<str>::from(source);
+                    let code = self
+                        .compile_script_shared(&shared, name)
+                        .map_err(JsError::Syntax)?;
+                    cache.store_shared(&shared, crate::code_cache::serialize(&code, &self.atoms));
                     code
                 };
                 self.cached_code.push(super::CachedCode {
@@ -309,7 +322,7 @@ impl Runtime {
                 &mut self.atoms,
                 &arena,
                 &src,
-                Rc::from(src.as_str()),
+                std::sync::Arc::from(src.as_str()),
                 Rc::from("eval"),
             );
             c.compile_eval(&program, &[], false, false)
@@ -419,7 +432,7 @@ impl Runtime {
             &mut self.atoms,
             arena,
             &src,
-            Rc::from(src.as_str()),
+            std::sync::Arc::from(src.as_str()),
             Rc::from("eval"),
         );
         let compiled = c.compile_eval(&program, &outer, true, desc.this_in_env);
@@ -546,7 +559,7 @@ impl Runtime {
             &mut self.atoms,
             arena,
             &wrapped,
-            Rc::from(wrapped.as_str()),
+            std::sync::Arc::from(wrapped.as_str()),
             Rc::from("anonymous"),
         );
         let compiled = c.compile_function(func, Some(crate::string::ConstStr::from("anonymous")));

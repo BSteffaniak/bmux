@@ -191,6 +191,14 @@ pub type HostConstructor =
     Rc<dyn Fn(&mut Runtime, &Value, &[Value], Option<&Value>) -> JsResult<Value>>;
 
 impl Runtime {
+    /// The runtime's atom table frozen as a base for later runtimes of the process
+    /// ([`crate::RuntimeOptions::atom_base`]): taken after a runtime set up what every runtime
+    /// sets up (its realm, an embedder's prelude), the names they intern keep the same ids.
+    #[must_use]
+    pub fn freeze_atoms(&self) -> crate::atoms::AtomBase {
+        self.atoms.freeze()
+    }
+
     /// The table of host roots marked by every collection.
     #[must_use]
     pub fn root_table(&self) -> Rc<RootTable> {

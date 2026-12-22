@@ -6,9 +6,17 @@
 //! Atoms (property and binding names) are written as strings in a table at the end and
 //! interned again on load, so the bytes do not depend on the runtime that compiled them.
 //! Inline caches start empty.
+//!
+//! Each compiled function is written as a header (what a closure over it needs before it
+//! runs: name, length, kind, flags, span, register and feedback sizes) and a length-prefixed
+//! body (code, names, constants, handlers, positions). Loading decodes the script's own body
+//! and leaves each nested function a placeholder holding its body's place in the bytes
+//! ([`CachedBody`]): the body is decoded, and verified, on the function's first call, so a
+//! page pays only for the functions it runs.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
@@ -24,7 +32,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -32,6 +40,51 @@ struct Writer<'a> {
     table: BTreeMap<Atom, u32>,
     /// The table's atoms in index order (their text is written at the end).
     strings: Vec<Atom>,
+    /// A placeholder's cached body did not decode: the code is not written at all.
+    failed: bool,
+}
+
+/// Where a function's body is in the code-cache bytes it was loaded from, decoded on the
+/// function's first call (see the module docs).
+pub struct CachedBody {
+    /// The bytes (shared by every placeholder loaded from them).
+    blob: Arc<[u8]>,
+    /// The function's encoding: `blob[start..end]`.
+    start: usize,
+    end: usize,
+    /// The bytes' atom table, interned in the runtime that loaded them.
+    atoms: Rc<[Atom]>,
+    /// The script with its source, and without (for functions written without one).
+    script: Rc<crate::bytecode::Script>,
+    bare: Rc<crate::bytecode::Script>,
+}
+
+impl std::fmt::Debug for CachedBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedBody")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CachedBody {
+    /// The function, decoded and verified (its own nested functions stay placeholders); `None`
+    /// when the bytes are damaged.
+    #[must_use]
+    pub fn decode(&self) -> Option<Rc<FunctionCode>> {
+        let mut r = Reader::new(self.blob.get(..self.end)?);
+        r.take(self.start)?;
+        let mut l = Loader {
+            r,
+            blob: Arc::clone(&self.blob),
+            atoms: Rc::clone(&self.atoms),
+            script: Rc::clone(&self.script),
+            bare: Rc::clone(&self.bare),
+        };
+        let f = l.function(true)?;
+        (l.r.done() && f.lazy.is_none()).then_some(f)
+    }
 }
 
 impl Writer<'_> {
@@ -86,20 +139,17 @@ impl Writer<'_> {
             self.function(&c);
             return;
         }
+        if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref()) {
+            // Never called here: decoded (with its own bytes' atoms) to be written again.
+            match body.decode() {
+                Some(c) => self.function(&c),
+                None => self.failed = true,
+            }
+            return;
+        }
+        // The header.
         self.units(f.name.units());
-        self.len(f.code.len());
-        self.out.extend_from_slice(&f.code);
-        self.len(f.names.len());
-        for a in &f.names {
-            self.atom(*a);
-        }
-        self.len(f.consts.len());
-        for c in &f.consts {
-            self.konst(c);
-        }
-        self.u16(f.num_regs);
         self.u32(f.length);
-        self.u16(f.param_regs);
         self.u8(match f.kind {
             FunctionKind::Normal => 0,
             FunctionKind::Arrow => 1,
@@ -118,13 +168,8 @@ impl Writer<'_> {
             ThisMode::Strict => 1,
             ThisMode::Sloppy => 2,
         });
-        self.len(f.handlers().len());
-        for h in f.handlers() {
-            self.u32(h.start);
-            self.u32(h.end);
-            self.u32(h.target);
-            self.u16(h.env_depth);
-        }
+        self.u16(f.num_regs);
+        self.u16(f.param_regs);
         self.u32(f.feedback.props);
         self.u32(f.feedback.globals);
         self.bool(f.source().is_some());
@@ -134,16 +179,40 @@ impl Writer<'_> {
         self.bool(f.is_class_constructor);
         self.bool(f.is_derived);
         self.bool(f.is_module);
+        self.bool(f.lazy.is_some());
+        if let Some(l) = &f.lazy {
+            // A placeholder compiled from source on its first call: no body.
+            self.lazy(l);
+            return;
+        }
+        // The body, length-prefixed so a loader can leave it for later.
+        let at = self.out.len();
+        self.u32(0);
+        self.len(f.code.len());
+        self.out.extend_from_slice(&f.code);
+        self.len(f.names.len());
+        for a in &f.names {
+            self.atom(*a);
+        }
+        self.len(f.consts.len());
+        for c in &f.consts {
+            self.konst(c);
+        }
+        self.len(f.handlers().len());
+        for h in f.handlers() {
+            self.u32(h.start);
+            self.u32(h.end);
+            self.u32(h.target);
+            self.u16(h.env_depth);
+        }
         self.len(f.positions.bytes().len());
         self.out.extend_from_slice(f.positions.bytes());
         self.len(f.param_names().len());
         for a in f.param_names() {
             self.atom(*a);
         }
-        self.bool(f.lazy.is_some());
-        if let Some(l) = &f.lazy {
-            self.lazy(l);
-        }
+        let len = u32::try_from(self.out.len() - at - 4).unwrap_or(u32::MAX);
+        self.out[at..at + 4].copy_from_slice(&len.to_le_bytes());
     }
 
     fn lazy(&mut self, l: &LazyCode) {
@@ -361,6 +430,7 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
         atoms,
         table: BTreeMap::new(),
         strings: Vec::new(),
+        failed: false,
     };
     w.u32(VERSION);
     w.bool(info.is_some());
@@ -377,10 +447,14 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
         w.units(atoms.string(*a).map_or(&[][..], |s| s.units()));
     }
     w.u32(u32::try_from(at).unwrap_or(u32::MAX));
+    if w.failed {
+        return Vec::new();
+    }
     w.out
 }
 
-/// Serializes a compiled script.
+/// Serializes a compiled script (empty when a placeholder it holds could not be decoded from
+/// damaged bytes: nothing to keep).
 #[must_use]
 pub fn serialize(code: &FunctionCode, atoms: &Atoms) -> Vec<u8> {
     finish(code, atoms, None)
@@ -392,15 +466,27 @@ pub fn serialize_module(code: &FunctionCode, info: &ModuleInfo, atoms: &Atoms) -
     finish(code, atoms, Some(info))
 }
 
-struct Loader<'a, 'b> {
+/// The decoded body of a function.
+struct Body {
+    code: Box<[u8]>,
+    names: Box<[Atom]>,
+    consts: Vec<Const>,
+    handlers: Vec<Handler>,
+    positions: crate::bytecode::Positions,
+    param_names: Vec<Atom>,
+}
+
+struct Loader<'a> {
     r: Reader<'a>,
-    atoms: &'b [Atom],
+    /// The bytes being read (kept by the placeholders this makes).
+    blob: Arc<[u8]>,
+    atoms: Rc<[Atom]>,
     /// The script with its source, and without (for functions written without one).
     script: Rc<crate::bytecode::Script>,
     bare: Rc<crate::bytecode::Script>,
 }
 
-impl Loader<'_, '_> {
+impl Loader<'_> {
     fn len(&mut self) -> Option<usize> {
         self.r.u32().map(|n| n as usize)
     }
@@ -436,49 +522,19 @@ impl Loader<'_, '_> {
         (0..n).map(|_| self.atom()).collect()
     }
 
-    fn function(&mut self) -> Option<Rc<FunctionCode>> {
+    /// A function: decoded when `eager`, else (when it has a body) a placeholder holding the
+    /// body's place, decoded on its first call.
+    fn function(&mut self, eager: bool) -> Option<Rc<FunctionCode>> {
+        let start = self.r.at();
         let name = ConstStr::from_units(self.units()?);
-        let n = self.len()?;
-        let code: Box<[u8]> = self.r.take(n)?.into();
-        let names = self.atoms()?.into_boxed_slice();
-        let n = self.len()?;
-        let mut consts = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
-            consts.push(self.konst()?);
-        }
-        let num_regs = self.r.u16()?;
         let length = self.r.u32()?;
-        let param_regs = self.r.u16()?;
-        let kind = match self.r.u8()? {
-            0 => FunctionKind::Normal,
-            1 => FunctionKind::Arrow,
-            2 => FunctionKind::Method,
-            3 => FunctionKind::Getter,
-            4 => FunctionKind::Setter,
-            5 => FunctionKind::ClassConstructor,
-            6 => FunctionKind::DerivedConstructor,
-            7 => FunctionKind::ClassInitializer,
-            _ => return None,
-        };
+        let kind = self.kind()?;
         let is_async = self.bool()?;
         let is_generator = self.bool()?;
         let strict = self.bool()?;
-        let this_mode = match self.r.u8()? {
-            0 => ThisMode::Lexical,
-            1 => ThisMode::Strict,
-            2 => ThisMode::Sloppy,
-            _ => return None,
-        };
-        let n = self.len()?;
-        let mut handlers = Vec::with_capacity(n.min(1 << 16));
-        for _ in 0..n {
-            handlers.push(Handler {
-                start: self.r.u32()?,
-                end: self.r.u32()?,
-                target: self.r.u32()?,
-                env_depth: self.r.u16()?,
-            });
-        }
+        let this_mode = self.this_mode()?;
+        let num_regs = self.r.u16()?;
+        let param_regs = self.r.u16()?;
         let feedback = Feedback::new(self.r.u32()?, self.r.u32()?);
         let has_source = self.bool()?;
         let span = (self.r.u32()?, self.r.u32()?);
@@ -494,13 +550,42 @@ impl Loader<'_, '_> {
         let is_class_constructor = self.bool()?;
         let is_derived = self.bool()?;
         let is_module = self.bool()?;
-        let n = self.len()?;
-        let positions = crate::bytecode::Positions::from_bytes(self.r.take(n)?)?;
-        let param_names = self.atoms()?;
-        let lazy = if self.bool()? {
+        let placeholder = self.bool()?;
+        let mut code: Box<[u8]> = Box::default();
+        let mut names: Box<[Atom]> = Box::default();
+        let mut consts = Vec::new();
+        let mut handlers = Vec::new();
+        let mut positions = crate::bytecode::Positions::default();
+        let mut param_names = Vec::new();
+        let lazy = if placeholder {
             Some(Box::new(self.lazy()?))
         } else {
-            None
+            let len = self.len()?;
+            let end = self.r.at().checked_add(len)?;
+            if eager {
+                Body {
+                    code,
+                    names,
+                    consts,
+                    handlers,
+                    positions,
+                    param_names,
+                } = self.body()?;
+                if self.r.at() != end {
+                    return None;
+                }
+                None
+            } else {
+                self.r.take(len)?;
+                Some(Box::new(LazyCode::cached(CachedBody {
+                    blob: Arc::clone(&self.blob),
+                    start,
+                    end,
+                    atoms: Rc::clone(&self.atoms),
+                    script: Rc::clone(&self.script),
+                    bare: Rc::clone(&self.bare),
+                })))
+            }
         };
         let f = FunctionCode {
             name,
@@ -535,6 +620,62 @@ impl Loader<'_, '_> {
         crate::bytecode::verify::verify(&f).ok()?;
         crate::bytecode::stats::note_function(0, f.code.len(), 0, f.meta_bytes());
         Some(Rc::new(f))
+    }
+
+    fn kind(&mut self) -> Option<FunctionKind> {
+        Some(match self.r.u8()? {
+            0 => FunctionKind::Normal,
+            1 => FunctionKind::Arrow,
+            2 => FunctionKind::Method,
+            3 => FunctionKind::Getter,
+            4 => FunctionKind::Setter,
+            5 => FunctionKind::ClassConstructor,
+            6 => FunctionKind::DerivedConstructor,
+            7 => FunctionKind::ClassInitializer,
+            _ => return None,
+        })
+    }
+
+    fn this_mode(&mut self) -> Option<ThisMode> {
+        Some(match self.r.u8()? {
+            0 => ThisMode::Lexical,
+            1 => ThisMode::Strict,
+            2 => ThisMode::Sloppy,
+            _ => return None,
+        })
+    }
+
+    /// A function's body (see [`Body`]).
+    fn body(&mut self) -> Option<Body> {
+        let n = self.len()?;
+        let code: Box<[u8]> = self.r.take(n)?.into();
+        let names = self.atoms()?.into_boxed_slice();
+        let n = self.len()?;
+        let mut consts = Vec::with_capacity(n.min(1 << 20));
+        for _ in 0..n {
+            consts.push(self.konst()?);
+        }
+        let n = self.len()?;
+        let mut handlers = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            handlers.push(Handler {
+                start: self.r.u32()?,
+                end: self.r.u32()?,
+                target: self.r.u32()?,
+                env_depth: self.r.u16()?,
+            });
+        }
+        let n = self.len()?;
+        let positions = crate::bytecode::Positions::from_bytes(self.r.take(n)?)?;
+        let param_names = self.atoms()?;
+        Some(Body {
+            code,
+            names,
+            consts,
+            handlers,
+            positions,
+            param_names,
+        })
     }
 
     fn lazy(&mut self) -> Option<LazyCode> {
@@ -587,6 +728,7 @@ impl Loader<'_, '_> {
             },
             inner: std::cell::RefCell::default(),
             compiled: std::cell::OnceCell::new(),
+            cached: None,
         })
     }
 
@@ -621,7 +763,7 @@ impl Loader<'_, '_> {
             0 => Const::Number(f64::from_bits(self.r.u64()?)),
             1 => Const::String(ConstStr::from_units(self.units()?)),
             2 => Const::BigInt(Rc::new(BigInt::parse_digits(&self.text()?, 16)?)),
-            3 => Const::Function(self.function()?),
+            3 => Const::Function(self.function(false)?),
             4 => {
                 let n = self.len()?;
                 let mut cooked = Vec::with_capacity(n.min(1 << 16));
@@ -692,7 +834,7 @@ impl Loader<'_, '_> {
                 }))
             }
             9 => {
-                let constructor = self.function()?;
+                let constructor = self.function(false)?;
                 let name = ConstStr::from_units(self.units()?);
                 let derived = self.bool()?;
                 Const::Class(Rc::new(ClassDesc {
@@ -715,7 +857,7 @@ impl Loader<'_, '_> {
     }
 }
 
-impl Loader<'_, '_> {
+impl Loader<'_> {
     #[allow(clippy::option_option)] // Outer: malformed input; inner: the optional name.
     fn opt_atom(&mut self) -> Option<Option<Atom>> {
         Some(if self.bool()? {
@@ -757,7 +899,7 @@ impl Loader<'_, '_> {
         let n = self.len()?;
         let mut functions = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            functions.push((self.r.u16()?, self.function()?));
+            functions.push((self.r.u16()?, self.function(false)?));
         }
         let has_tla = self.bool()?;
         Some(ModuleInfo {
@@ -775,10 +917,11 @@ impl Loader<'_, '_> {
 }
 
 fn load(
-    bytes: &[u8],
+    blob: &Arc<[u8]>,
     atoms: &mut Atoms,
-    source: &str,
+    source: &Arc<str>,
 ) -> Option<(Rc<FunctionCode>, Option<ModuleInfo>)> {
+    let bytes: &[u8] = blob;
     let table_at = bytes.len().checked_sub(4)?;
     let at = u32::from_le_bytes(bytes[table_at..].try_into().ok()?) as usize;
     let mut tr = Reader::new(bytes.get(at..table_at)?);
@@ -797,7 +940,8 @@ fn load(
     }
     let mut l = Loader {
         r: Reader::new(bytes.get(..at)?),
-        atoms: &table,
+        blob: Arc::clone(blob),
+        atoms: table.into(),
         script: Rc::new(crate::bytecode::Script {
             source: None,
             name: Rc::from(""),
@@ -815,7 +959,7 @@ fn load(
     let module = l.bool()?;
     let name: Rc<str> = Rc::from(l.text()?);
     l.script = Rc::new(crate::bytecode::Script {
-        source: Some(Rc::from(source)),
+        source: Some(Arc::clone(source)),
         name: name.clone(),
         from_cache: true,
     });
@@ -824,7 +968,7 @@ fn load(
         name,
         from_cache: true,
     });
-    let code = l.function()?;
+    let code = l.function(true)?;
     // A script or module body runs as it is: it cannot be a placeholder compiled on a call.
     if code.lazy.is_some() {
         return None;
@@ -856,6 +1000,16 @@ fn load(
 /// bytes, module bytes, or bytes from another format version.
 #[must_use]
 pub fn deserialize(bytes: &[u8], atoms: &mut Atoms, source: &str) -> Option<Rc<FunctionCode>> {
+    deserialize_shared(&Arc::from(bytes), atoms, &Arc::from(source))
+}
+
+/// [`deserialize`] from shared bytes and source, which the code keeps (no copies).
+#[must_use]
+pub fn deserialize_shared(
+    bytes: &Arc<[u8]>,
+    atoms: &mut Atoms,
+    source: &Arc<str>,
+) -> Option<Rc<FunctionCode>> {
     match load(bytes, atoms, source)? {
         (code, None) => Some(code),
         (_, Some(_)) => None,
@@ -868,6 +1022,16 @@ pub fn deserialize_module(
     bytes: &[u8],
     atoms: &mut Atoms,
     source: &str,
+) -> Option<(Rc<FunctionCode>, ModuleInfo)> {
+    deserialize_module_shared(&Arc::from(bytes), atoms, &Arc::from(source))
+}
+
+/// [`deserialize_module`] from shared bytes (see [`deserialize_shared`]).
+#[must_use]
+pub fn deserialize_module_shared(
+    bytes: &Arc<[u8]>,
+    atoms: &mut Atoms,
+    source: &Arc<str>,
 ) -> Option<(Rc<FunctionCode>, ModuleInfo)> {
     match load(bytes, atoms, source)? {
         (code, Some(info)) => Some((code, info)),
@@ -889,7 +1053,7 @@ mod tests {
         let arena = crate::arena::Arena::new();
         let program = parse(src, &arena, ParseOptions::default()).unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("t.js"));
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
         let code = c.compile_program(&program).unwrap();
         drop(c);
         let bytes = serialize(&code, &atoms);
@@ -916,7 +1080,7 @@ mod tests {
         )
         .unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("m.js"));
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("m.js"));
         let (code, info) = c.compile_module(&program).unwrap();
         drop(c);
         let bytes = serialize_module(&code, &info, &atoms);

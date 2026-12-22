@@ -651,6 +651,7 @@ impl<E: JsEngine> WebPlatform<E> {
                 .map(|_| ())
                 .map_err(|error| exception_text(rt, error))
         })?;
+        engine.setup_done();
         Ok(Self {
             engine,
             state,

@@ -4,7 +4,9 @@
 //! Large libraries take seconds to compile; pages that load the same bundle
 //! again evaluate cached code instead. Entries are keyed by the exact source
 //! text (a hash finds the entry; the stored source confirms it), so a hit
-//! always runs the code of identical source. A cache holds at most
+//! always runs the code of identical source. The stored source is the copy the
+//! engine's code keeps too ([`CodeCache::store_shared`], [`CodeCache::lookup_shared`]),
+//! so a script's text is held once however many documents run it. A cache holds at most
 //! [`MAX_CACHE_BYTES`] of code and evicts the least recently used.
 
 use std::collections::BTreeMap;
@@ -42,6 +44,12 @@ fn key(source: &str) -> (u64, usize) {
 impl CodeCache {
     /// The cached code of `source`.
     pub fn lookup(&self, source: &str) -> Option<Arc<[u8]>> {
+        self.lookup_shared(source).map(|(bytecode, _)| bytecode)
+    }
+
+    /// The cached code of `source` and the cache's copy of the source (which code loaded
+    /// from it keeps instead of another copy).
+    pub fn lookup_shared(&self, source: &str) -> Option<(Arc<[u8]>, Arc<str>)> {
         let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         cache.clock += 1;
         let clock = cache.clock;
@@ -50,13 +58,18 @@ impl CodeCache {
             return None;
         }
         entry.used = clock;
-        let bytecode = Arc::clone(&entry.bytecode);
+        let found = (Arc::clone(&entry.bytecode), Arc::clone(&entry.source));
         drop(cache);
-        Some(bytecode)
+        Some(found)
     }
 
     /// Caches `bytecode` as the compiled code of `source`.
     pub fn store(&self, source: &str, bytecode: Vec<u8>) {
+        self.store_shared(&Arc::from(source), bytecode);
+    }
+
+    /// [`CodeCache::store`] keeping `source` itself (the runtime's copy) as the entry's source.
+    pub fn store_shared(&self, source: &Arc<str>, bytecode: Vec<u8>) {
         if bytecode.len() > MAX_CACHE_BYTES {
             return;
         }
@@ -81,12 +94,12 @@ impl CodeCache {
         let shared = cache
             .entries
             .get(&key(source))
-            .filter(|e| &*e.source == source)
+            .filter(|e| *e.source == **source)
             .map(|e| Arc::clone(&e.source));
         let old = cache.entries.insert(
             key(source),
             Entry {
-                source: shared.unwrap_or_else(|| source.into()),
+                source: shared.unwrap_or_else(|| Arc::clone(source)),
                 bytecode: bytecode.into(),
                 used: clock,
             },

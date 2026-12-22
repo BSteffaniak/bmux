@@ -153,6 +153,7 @@ impl JsEngine for BmuxJsEngine {
             max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
             clock: Some(Box::new(wall_clock)),
             tz_offset_minutes: 0,
+            atom_base: ATOM_BASE.get().cloned(),
             ..RuntimeOptions::default()
         }));
         let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
@@ -194,6 +195,17 @@ impl JsEngine for BmuxJsEngine {
 
     fn set_deadline(&self, deadline: Option<Instant>) {
         self.deadline.set(deadline);
+    }
+
+    fn setup_done(&self) {
+        // The second setup of the process freezes its table (a process that opens one
+        // document never pays for a base it would not use).
+        static SETUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let setups = SETUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if setups >= 1 && ATOM_BASE.get().is_none() {
+            let base = self.runtime.borrow().freeze_atoms();
+            let _ = ATOM_BASE.set(std::sync::Arc::new(base));
+        }
     }
 
     fn set_module_loader(&self, loader: Rc<dyn ModuleLoader>) {
@@ -933,6 +945,10 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
 /// The host object class of DOM wrappers.
 const HOST_NODE: u32 = 1;
 
+/// The atom table of a platform setup (the process's second), which later engines start from.
+static ATOM_BASE: std::sync::OnceLock<std::sync::Arc<bmux_js::atoms::AtomBase>> =
+    std::sync::OnceLock::new();
+
 /// The process-wide cache of compiled `bmux_js` scripts.
 fn code_cache() -> &'static crate::code_cache::CodeCache {
     static CACHE: std::sync::OnceLock<crate::code_cache::CodeCache> = std::sync::OnceLock::new();
@@ -959,5 +975,13 @@ impl bmux_js::ModuleCodeCache for ModuleCache {
 
     fn store(&self, source: &str, bytes: Vec<u8>) {
         code_cache().store(source, bytes);
+    }
+
+    fn lookup_shared(&self, source: &str) -> Option<(std::sync::Arc<[u8]>, std::sync::Arc<str>)> {
+        code_cache().lookup_shared(source)
+    }
+
+    fn store_shared(&self, source: &std::sync::Arc<str>, bytes: Vec<u8>) {
+        code_cache().store_shared(source, bytes);
     }
 }

@@ -44,6 +44,9 @@ pub struct RuntimeOptions {
     /// as `Intl.DateTimeFormat`'s default instead of `tz_offset_minutes` when the name is known
     /// (named zones need the `intl-tzdb` feature).
     pub time_zone: Option<String>,
+    /// A frozen atom table to start from ([`Runtime::freeze_atoms`] of an earlier runtime of
+    /// this process), so the names it already has keep their ids and cost no allocation.
+    pub atom_base: Option<std::sync::Arc<crate::atoms::AtomBase>>,
 }
 
 impl Default for RuntimeOptions {
@@ -56,6 +59,7 @@ impl Default for RuntimeOptions {
             tz_offset_minutes: 0,
             protect_uncommitted_heap: cfg!(debug_assertions),
             time_zone: None,
+            atom_base: None,
         }
     }
 }
@@ -214,6 +218,17 @@ pub trait ModuleCodeCache {
     /// Offers the compiled code of `source` (the host may decline, for example for small
     /// sources).
     fn store(&self, source: &str, bytes: Vec<u8>);
+    /// [`ModuleCodeCache::lookup`] that also hands out the cache's own copy of the source, so
+    /// the code loaded keeps that copy instead of making another (the default makes one).
+    fn lookup_shared(&self, source: &str) -> Option<(std::sync::Arc<[u8]>, std::sync::Arc<str>)> {
+        self.lookup(source)
+            .map(|bytes| (bytes, std::sync::Arc::from(source)))
+    }
+    /// [`ModuleCodeCache::store`] of the runtime's copy of the source, which a cache may keep
+    /// instead of copying it.
+    fn store_shared(&self, source: &std::sync::Arc<str>, bytes: Vec<u8>) {
+        self.store(source, bytes);
+    }
 }
 
 /// Code offered to a code cache.
@@ -238,7 +253,7 @@ impl Drop for Runtime {
             };
             let dirty = code.and_then(|code| code.source()).is_some_and(|source| {
                 self.lazy_compiled_sources
-                    .contains(&(Rc::as_ptr(source).cast::<u8>() as usize))
+                    .contains(&(std::sync::Arc::as_ptr(source).cast::<u8>() as usize))
             });
             if !dirty {
                 continue;
@@ -257,7 +272,10 @@ impl Drop for Runtime {
                     crate::code_cache::serialize_module(&m.code, &m.info, &self.atoms),
                 )
             };
-            if let Some(source) = code.source() {
+            // (Empty: a placeholder's damaged body kept it from being written.)
+            if let Some(source) = code.source()
+                && !bytes.is_empty()
+            {
                 c.cache.store(source, bytes);
             }
         }
@@ -443,7 +461,10 @@ impl Runtime {
     #[must_use]
     pub fn new(options: RuntimeOptions) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
-        let mut atoms = Atoms::new();
+        let mut atoms = options
+            .atom_base
+            .clone()
+            .map_or_else(Atoms::new, Atoms::with_base);
         let typeof_atoms = ops::TYPEOF_NAMES.map(|name| atoms.intern_str(name));
         let mut rt = Self {
             heap: Heap::new(crate::heap::SpaceOptions {

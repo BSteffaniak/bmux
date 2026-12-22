@@ -7,6 +7,8 @@ use crate::value::{Atom, PropertyKey};
 
 enum Entry {
     Str(ConstStr),
+    /// A string atom of the frozen base, its string made on first use.
+    Base(std::cell::OnceCell<ConstStr>),
     /// A collected runtime atom (ids are never reused).
     Free,
     Sym {
@@ -143,9 +145,46 @@ pub mod symbols {
     ];
 }
 
+/// A frozen prefix of an atom table that every runtime of a process can start from.
+///
+/// Made by [`Atoms::freeze`] and used by [`Atoms::with_base`]: its atoms have the same ids
+/// everywhere, so code interning the same names finds them without allocating. Immutable and
+/// shared across threads.
+pub struct AtomBase {
+    entries: Box<[BaseEntry]>,
+    /// String atoms by content (hashed like [`Atoms`]'s own map).
+    map: std::collections::HashMap<Box<[u16]>, Atom, UnitsHashBuilder>,
+    registry: BTreeMap<Box<[u16]>, Atom>,
+}
+
+enum BaseEntry {
+    Str(Box<[u16]>),
+    Free,
+    Sym {
+        description: Option<Box<[u16]>>,
+        registered: bool,
+    },
+}
+
+impl AtomBase {
+    /// Number of atoms.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether it has no atoms.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// The atom table.
 pub struct Atoms {
     entries: Vec<Entry>,
+    /// The frozen prefix this table started from, if any.
+    base: Option<std::sync::Arc<AtomBase>>,
     /// String atoms first interned from runtime strings (computed keys, JSON keys) and never
     /// used by compiled code or the host: collected when no live object has them as a key.
     collectable: Vec<bool>,
@@ -241,6 +280,7 @@ impl Atoms {
     pub fn new() -> Self {
         let mut a = Self {
             entries: Vec::new(),
+            base: None,
             collectable: Vec::new(),
             map: std::collections::HashMap::default(),
             registry: BTreeMap::new(),
@@ -255,8 +295,93 @@ impl Atoms {
         a
     }
 
+    /// A table starting from `base` (the ids `base` has, then this table's own).
+    #[must_use]
+    pub fn with_base(base: std::sync::Arc<AtomBase>) -> Self {
+        let entries = base
+            .entries
+            .iter()
+            .map(|e| match e {
+                BaseEntry::Str(_) => Entry::Base(std::cell::OnceCell::new()),
+                BaseEntry::Free => Entry::Free,
+                BaseEntry::Sym {
+                    description,
+                    registered,
+                } => Entry::Sym {
+                    description: description.as_deref().map(ConstStr::from_slice),
+                    registered: *registered,
+                },
+            })
+            .collect::<Vec<_>>();
+        Self {
+            collectable: vec![false; entries.len()],
+            entries,
+            map: std::collections::HashMap::default(),
+            registry: base.registry.clone(),
+            cells: Vec::new(),
+            base: Some(base),
+        }
+    }
+
+    /// The table as a frozen base for other tables ([`Atoms::with_base`]); collectable atoms
+    /// are left out (their ids stay unused).
+    #[must_use]
+    pub fn freeze(&self) -> AtomBase {
+        let mut map = std::collections::HashMap::default();
+        let entries = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let atom = Atom(u32::try_from(i).unwrap_or(u32::MAX));
+                let text: Option<Box<[u16]>> = match e {
+                    Entry::Str(s) if !self.collectable[i] => Some(s.units().into()),
+                    Entry::Base(_) => self.base.as_ref().and_then(|b| match &b.entries[i] {
+                        BaseEntry::Str(units) => Some(units.clone()),
+                        _ => None,
+                    }),
+                    Entry::Sym {
+                        description,
+                        registered,
+                    } => {
+                        return BaseEntry::Sym {
+                            description: description.as_ref().map(|d| d.units().into()),
+                            registered: *registered,
+                        };
+                    }
+                    _ => None,
+                };
+                text.map_or(BaseEntry::Free, |units| {
+                    map.insert(units.clone(), atom);
+                    BaseEntry::Str(units)
+                })
+            })
+            .collect();
+        AtomBase {
+            entries,
+            map,
+            registry: self.registry.clone(),
+        }
+    }
+
+    /// The base's atom for `units`, if it has one.
+    fn in_base(&self, units: &[u16]) -> Option<Atom> {
+        self.base.as_ref().and_then(|b| b.map.get(units).copied())
+    }
+
+    /// The string of base atom `a`.
+    fn base_string(&self, a: Atom) -> ConstStr {
+        match self.base.as_ref().and_then(|b| b.entries.get(a.0 as usize)) {
+            Some(BaseEntry::Str(units)) => ConstStr::from_slice(units),
+            _ => ConstStr::from_slice(&[]),
+        }
+    }
+
     /// Interns UTF-16 text as a string atom.
     pub fn intern(&mut self, units: &[u16]) -> Atom {
+        if let Some(a) = self.in_base(units) {
+            return a;
+        }
         if let Some(&a) = self.map.get(units) {
             self.pin(a);
             return a;
@@ -293,6 +418,9 @@ impl Atoms {
     /// New atoms made here are collectable (see [`Atoms::sweep`]) until compiled code or the
     /// host interns the same text with [`Atoms::intern`].
     pub fn intern_collectable(&mut self, units: &[u16]) -> Atom {
+        if let Some(a) = self.in_base(units) {
+            return a;
+        }
         if let Some(a) = self.map.get(units) {
             return *a;
         }
@@ -448,6 +576,7 @@ impl Atoms {
     pub fn string(&self, a: Atom) -> Option<&ConstStr> {
         match self.entries.get(a.0 as usize) {
             Some(Entry::Str(s)) => Some(s),
+            Some(Entry::Base(cell)) => Some(cell.get_or_init(|| self.base_string(a))),
             _ => None,
         }
     }
@@ -466,6 +595,10 @@ impl Atoms {
     pub fn debug_name(&self, a: Atom) -> String {
         match self.entries.get(a.0 as usize) {
             Some(Entry::Str(s)) => s.to_rust_string(),
+            Some(Entry::Base(_)) => self
+                .string(a)
+                .map(ConstStr::to_rust_string)
+                .unwrap_or_default(),
             Some(Entry::Sym { description, .. }) => format!(
                 "Symbol({})",
                 description
