@@ -482,6 +482,7 @@ J0 against the baseline before the track (one cold run; pages, then workloads):
 | --- | --- | --- | --- |
 | before | | | 50 136 instructions × 16 bytes, a 24-byte cache entry per site from the start |
 | 1. encoding, verifier, lazy feedback | -1.3% (virtual-list) to +1.0% (router); react +0.65% | navier-stokes -27%, crypto -19%, richards -9%, arrays -8%, string-ops -7.7%, deltablue -6.8%, closures -6.2%, raytrace -5.4%, property-access -3.6%, hooks -2.8%; classes +0.4%, markdown +0.2% | 185 KiB of instructions (3.78 bytes each, 8% wide), 357 KiB of tables, 63 KiB of inline caches |
+| 2. (so far) DefineNamed, accessor and constructor frames in the loop, plain instanceof and array iteration | -6.4% (virtual-list) to -0.3% (d3); react -1.1% | splay -17.6%, hooks -11.0%, property-access -10.8%, markdown -7.8%, array-functional -1.9%, json -1.8%, raytrace -1.7%, classes -0.7% | |
 
 Allocator calls moved by under 0.7% everywhere. The pages' remaining cost is the encoder (about
 2% of a cold react run's instructions, against 0.1% for the old `finish_fn`), which the faster
@@ -493,10 +494,23 @@ tables, and 1 061 placeholders of functions never called (509 KiB: the record pl
 compilation data). String constants repeated across a script's functions on this tree (react-dom 1 249 for 713
 distinct texts, mermaid 34 175 for 16 465); the compiler's per-compilation string pool (Track J2
 front end) shares their storage.
+
 Mermaid's instructions average 5.1 bytes, because half of them are wide: functions with up to
 1 005 registers, constant pools past 255 entries, and integers past ±127.
 
-Not done yet from the track: quickening and protectors
+Milestone 2 so far (against the baselines after milestone 1): `DefineNamed` defines an object
+literal's named properties through a shape-transition cache (no key register, no interning);
+super constructors and cached bytecode getters and setters (`IcKind::Setter`, `Ret::Discard`)
+run their frames in the dispatch loop; `instanceof` reads a function's default `@@hasInstance`
+and `prototype` from their shapes; and `GetIterator` makes an array's iterator directly while
+`Array.prototype[@@iterator]`, the array iterators' `next` and the array itself are unchanged
+(checked by identity on each use rather than through invalidated protector cells). Instructions
+are not rewritten in place: the code bytes stay read-only and shareable between runtimes, and
+specialization lives in the feedback. Two experiments were dropped by measurement: a dispatch
+loop borrowing its code without a reference count (closures -1%, navier-stokes +3.6% through
+code layout) and, in milestone 1, fast paths expanded for both operand widths.
+
+Not done yet from the track: quickening of calls and arithmetic, protectors
 (milestone 2), superinstructions, the int32 tag decision and leaner frames (milestone 3).
 
 ## Measurement (Track J0)
