@@ -2139,12 +2139,64 @@ impl Runtime {
         }
     }
 
+    /// `instanceof` with a bytecode or native function on the right whose `@@hasInstance` is
+    /// the default one and whose `prototype` is a plain data property, read without the
+    /// generic lookups: `None` for anything else (a proxy on the left, a lazy `prototype`,
+    /// an own or replaced `@@hasInstance`).
+    fn plain_instance_of(&self, o: &Value, c: &Value) -> Option<bool> {
+        let Value::Object(cg) = c else {
+            return None;
+        };
+        let co = self.heap.obj(*cg);
+        if !matches!(co.kind, ObjectKind::Function(_))
+            || co.proto != Some(self.intrinsics.function_prototype)
+            || co.get_named(&self.shapes, symbols::HAS_INSTANCE).is_some()
+        {
+            return None;
+        }
+        let fp = self.heap.obj(self.intrinsics.function_prototype);
+        let (_, hi) = fp.get_named(&self.shapes, symbols::HAS_INSTANCE)?;
+        let Slot::Data(h) = hi.slot else {
+            return None;
+        };
+        let hg = h.get().as_object()?;
+        if !matches!(&self.heap.obj(hg).kind, ObjectKind::Native(n)
+            if matches!(n.imp, crate::object::NativeImpl::Builtin(f)
+                if std::ptr::fn_addr_eq(f, crate::builtins::function::HAS_INSTANCE)))
+        {
+            return None;
+        }
+        let (_, pp) = co.get_named(&self.shapes, names::PROTOTYPE)?;
+        let Slot::Data(p) = pp.slot else {
+            return None;
+        };
+        let p = p.get().as_object()?;
+        let Value::Object(og) = o else {
+            return Some(false);
+        };
+        let mut og = *og;
+        loop {
+            let ob = self.heap.obj(og);
+            if matches!(ob.kind, ObjectKind::Proxy(_)) {
+                return None;
+            }
+            match ob.proto {
+                None => return Some(false),
+                Some(x) if x == p => return Some(true),
+                Some(x) => og = x,
+            }
+        }
+    }
+
     /// `InstanceofOperator`.
     ///
     /// # Errors
     ///
     /// * The right side is not an object or callable, or a method throws.
     pub fn instance_of(&mut self, o: &Value, c: &Value) -> JsResult<bool> {
+        if let Some(r) = self.plain_instance_of(o, c) {
+            return Ok(r);
+        }
         if !c.is_object() {
             return self.type_error("right-hand side of 'instanceof' is not an object");
         }
