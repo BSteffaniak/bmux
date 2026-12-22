@@ -1,6 +1,6 @@
 //! Named character reference matching (HTML §13.2.5.78).
 
-use super::entities::NAMED_ENTITIES;
+use super::entities::{NAMED_ENTITIES, NAMES};
 
 /// The number of entries in the named character reference table.
 pub const NAMED_ENTITY_COUNT: usize = NAMED_ENTITIES.len();
@@ -20,6 +20,29 @@ pub enum Match {
     None,
 }
 
+/// Entry `i`'s name.
+fn name(i: usize) -> &'static [u8] {
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(NAMED_ENTITIES[i - 1].1)
+    };
+    &NAMES[start..usize::from(NAMED_ENTITIES[i].1)]
+}
+
+/// The first index in `lo..hi` where `pred` turns false (`pred` holds on a prefix).
+fn partition(mut lo: usize, mut hi: usize, pred: impl Fn(usize) -> bool) -> usize {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 /// Find the longest entity name that prefixes `input`. Names are ASCII, so matching is
 /// bytewise over the sorted table: the candidates sharing the first `i` bytes are a
 /// contiguous range, narrowed one byte at a time.
@@ -30,7 +53,7 @@ pub fn match_named(input: &[u8], eof: bool) -> Match {
     let mut depth = 0;
     loop {
         // A name of exactly `depth` bytes sorts first among those sharing the prefix.
-        if lo < hi && NAMED_ENTITIES[lo].0.len() == depth {
+        if lo < hi && name(lo).len() == depth {
             best = Some((lo, depth));
             lo += 1;
         }
@@ -43,16 +66,16 @@ pub fn match_named(input: &[u8], eof: bool) -> Match {
             }
             return Match::NeedMore;
         };
-        let range = &NAMED_ENTITIES[lo..hi];
-        let start = range.partition_point(|(name, _, _)| name.as_bytes()[depth] < byte);
-        let end = range.partition_point(|(name, _, _)| name.as_bytes()[depth] <= byte);
-        hi = lo + end;
-        lo += start;
+        let start = partition(lo, hi, |i| name(i)[depth] < byte);
+        let end = partition(start, hi, |i| name(i)[depth] <= byte);
+        lo = start;
+        hi = end;
         depth += 1;
     }
     match best {
         Some((index, len)) => {
-            let (_, first, second) = NAMED_ENTITIES[index];
+            let (first, _, second) = NAMED_ENTITIES[index];
+            let second = u32::from(second);
             Match::Found(Found {
                 len,
                 first: char::from_u32(first).unwrap_or('\u{FFFD}'),

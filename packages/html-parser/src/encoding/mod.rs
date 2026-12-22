@@ -74,6 +74,16 @@ pub enum Confidence {
     Irrelevant,
 }
 
+/// Label `i` of [`tables::LABELS`] (lowercase).
+fn label_name(i: usize) -> &'static [u8] {
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(tables::LABELS[i - 1].0)
+    };
+    &tables::LABEL_NAMES[start..usize::from(tables::LABELS[i].0)]
+}
+
 impl Encoding {
     /// *Get an encoding*: the encoding a label names, ignoring surrounding ASCII whitespace and
     /// ASCII case.
@@ -97,10 +107,16 @@ impl Encoding {
             *slot = byte.to_ascii_lowercase();
         }
         let lower = &lower[..label.len()];
-        tables::LABELS
-            .binary_search_by(|(candidate, _)| candidate.as_bytes().cmp(lower))
-            .ok()
-            .map(|index| tables::LABELS[index].1)
+        let (mut lo, mut hi) = (0, tables::LABELS.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match label_name(mid).cmp(lower) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(tables::LABELS[mid].1),
+            }
+        }
+        None
     }
 
     /// The encoding's canonical name.
@@ -228,7 +244,7 @@ mod tests {
 
     #[test]
     fn every_single_byte_encoding_has_an_index() {
-        for (_, encoding) in &tables::LABELS {
+        for (_, encoding) in tables::LABELS {
             let single_byte = !matches!(
                 encoding,
                 Encoding::Utf8
