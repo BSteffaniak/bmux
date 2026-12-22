@@ -5,7 +5,7 @@
 //! Actions are bounded, generation-fenced intents, not application mutations.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId,
@@ -53,11 +53,23 @@ struct Target {
     actions: Vec<SemanticAction>,
 }
 
+/// What the last accepted commit described; the platform tree is built from it.
+#[derive(PartialEq)]
+struct Committed {
+    scene: SemanticScene,
+    projected: Option<BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
+    geometry: AccessibilityGeometry,
+}
+
 struct State {
     generation: u64,
     next_id: u64,
     targets: BTreeMap<NodeId, Target>,
     tree: TreeUpdate,
+    /// The committed semantics changed since `tree` was built. The tree is built only when an
+    /// assistive technology asks for it (the adapter is active), not for every frame.
+    tree_stale: bool,
+    committed: Option<Committed>,
     queue: VecDeque<AccessibilityAction>,
     overflow: bool,
 }
@@ -71,6 +83,48 @@ fn empty_tree() -> TreeUpdate {
     }
 }
 
+/// The state, recovering one a panic left poisoned as invalidated (no authority survives it).
+fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|poisoned| {
+        state.clear_poison();
+        let mut state = poisoned.into_inner();
+        state.invalidate();
+        state
+    })
+}
+
+/// A region's bounds in committed root cells, clipped to the visible clip; `None` when it is
+/// not visible.
+fn region_bounds(
+    region: &bmux_tui::semantic::SemanticRegion,
+    projected: Option<&BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
+    clip: Rect,
+) -> Result<Option<bmux_tui::semantic::ProjectedBounds>, AccessibilityError> {
+    let bounds = if let Some(projected) = projected {
+        projected.get(&region.id).copied()
+    } else {
+        bmux_tui::semantic::ProjectedBounds::new(
+            region.area,
+            bmux_tui::grid_fragment::GridTransform::new(bmux_tui::geometry::Point::new(0, 0), 1000)
+                .ok_or(AccessibilityError::InvalidGeometry)?,
+        )
+    };
+    Ok(bounds.and_then(|bounds| bounds.clipped(clip)))
+}
+
+/// A region's physical pixel edges.
+fn region_pixels(
+    bounds: bmux_tui::semantic::ProjectedBounds,
+    g: AccessibilityGeometry,
+) -> [f64; 4] {
+    [
+        g.origin_x + bounds.min[0] * g.cell_width,
+        g.origin_y + bounds.min[1] * g.cell_height,
+        g.origin_x + bounds.max[0] * g.cell_width,
+        g.origin_y + bounds.max[1] * g.cell_height,
+    ]
+}
+
 impl State {
     fn new() -> Self {
         Self {
@@ -78,27 +132,34 @@ impl State {
             next_id: 1,
             targets: BTreeMap::new(),
             tree: empty_tree(),
+            tree_stale: false,
+            committed: None,
             queue: VecDeque::new(),
             overflow: false,
         }
     }
 
+    #[cfg(test)]
     fn commit(
         &mut self,
         generation: u64,
         scene: &SemanticScene,
         geometry: AccessibilityGeometry,
-    ) -> Result<(), AccessibilityError> {
+    ) -> Result<bool, AccessibilityError> {
         self.commit_projected(generation, scene, None, geometry)
     }
 
+    /// Accept a committed frame's semantics. Every check runs here, so a rejected update
+    /// leaves the previous tree intact; building the tree waits until it is asked for.
+    /// Returns whether the semantics changed: an unchanged frame only advances the generation
+    /// (its tree, node identities included, describes the new frame exactly).
     fn commit_projected(
         &mut self,
         generation: u64,
         scene: &SemanticScene,
         projected: Option<&BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
         geometry: AccessibilityGeometry,
-    ) -> Result<(), AccessibilityError> {
+    ) -> Result<bool, AccessibilityError> {
         if generation <= self.generation {
             return Err(AccessibilityError::StaleGeneration);
         }
@@ -147,37 +208,75 @@ impl State {
             if seen.insert(&region.id, ()).is_some() {
                 return Err(AccessibilityError::DuplicateIdentity);
             }
+            if let Some(bounds) = region_bounds(region, projected, g.clip)?
+                && !region_pixels(bounds, g).iter().all(|edge| edge.is_finite())
+            {
+                return Err(AccessibilityError::InvalidGeometry);
+            }
         }
         if bytes > MAX_TEXT_BYTES {
             return Err(AccessibilityError::BudgetExceeded);
         }
+        // Node identities are never recycled; every commit must leave room for its own.
+        if u64::try_from(scene.regions().len())
+            .ok()
+            .and_then(|regions| self.next_id.checked_add(regions))
+            .is_none()
+        {
+            return Err(AccessibilityError::BudgetExceeded);
+        }
+        self.generation = generation;
+        self.queue.clear();
+        self.overflow = false;
+        let unchanged = self.committed.as_ref().is_some_and(|committed| {
+            committed.geometry == geometry
+                && committed.projected.as_ref() == projected
+                && committed.scene == *scene
+        });
+        if unchanged {
+            return Ok(false);
+        }
+        self.committed = Some(Committed {
+            scene: scene.clone(),
+            projected: projected.cloned(),
+            geometry,
+        });
+        self.targets.clear();
+        self.tree_stale = true;
+        Ok(true)
+    }
+
+    /// The platform tree of the committed semantics, built now if they changed since.
+    fn tree(&mut self) -> &TreeUpdate {
+        if self.tree_stale {
+            self.build_tree();
+        }
+        &self.tree
+    }
+
+    fn build_tree(&mut self) {
+        self.tree_stale = false;
+        let Some(committed) = &self.committed else {
+            self.tree = empty_tree();
+            self.targets.clear();
+            return;
+        };
+        let g = committed.geometry;
+        let projected = committed.projected.as_ref();
         let mut nodes = Vec::new();
         let mut children = Vec::new();
         let mut targets = BTreeMap::new();
         let mut next_id = self.next_id;
         let mut focus = ROOT;
-        for region in scene.regions() {
-            let bounds = if let Some(projected) = projected {
-                projected.get(&region.id).copied()
-            } else {
-                bmux_tui::semantic::ProjectedBounds::new(
-                    region.area,
-                    bmux_tui::grid_fragment::GridTransform::new(
-                        bmux_tui::geometry::Point::new(0, 0),
-                        1000,
-                    )
-                    .ok_or(AccessibilityError::InvalidGeometry)?,
-                )
-            };
-            let Some(bounds) = bounds.and_then(|bounds| bounds.clipped(g.clip)) else {
+        for region in committed.scene.regions() {
+            // Checked when committed.
+            let Ok(Some(bounds)) = region_bounds(region, projected, g.clip) else {
                 continue;
             };
-            // Never recycle a platform node ID across commits: delayed OS actions
+            // Never recycle a platform node ID across trees: delayed OS actions
             // for an old tree must not acquire the newest frame's authority.
             let id = NodeId(next_id);
-            next_id = next_id
-                .checked_add(1)
-                .ok_or(AccessibilityError::BudgetExceeded)?;
+            next_id = next_id.saturating_add(1);
             let mut node = Node::new(match region.role.as_str() {
                 "button" => Role::Button,
                 "text" | "label" => Role::Label,
@@ -186,15 +285,7 @@ impl State {
                 "terminal" => Role::Terminal,
                 _ => Role::GenericContainer,
             });
-            let pixels = [
-                g.origin_x + bounds.min[0] * g.cell_width,
-                g.origin_y + bounds.min[1] * g.cell_height,
-                g.origin_x + bounds.max[0] * g.cell_width,
-                g.origin_y + bounds.max[1] * g.cell_height,
-            ];
-            if !pixels.iter().all(|edge| edge.is_finite()) {
-                return Err(AccessibilityError::InvalidGeometry);
-            }
+            let pixels = region_pixels(bounds, g);
             node.set_bounds(accesskit::Rect::new(
                 pixels[0], pixels[1], pixels[2], pixels[3],
             ));
@@ -244,16 +335,14 @@ impl State {
             tree_id: TreeId::ROOT,
             focus,
         };
-        self.generation = generation;
         self.next_id = next_id;
         self.targets = targets;
-        self.queue.clear();
-        self.overflow = false;
-        Ok(())
     }
 
     fn invalidate(&mut self) {
         self.tree = empty_tree();
+        self.tree_stale = false;
+        self.committed = None;
         self.targets.clear();
         self.queue.clear();
         self.overflow = false;
@@ -269,6 +358,10 @@ impl State {
             Action::ShowContextMenu => SemanticAction::ShowContextMenu,
             _ => return,
         };
+        // Targets of a tree not built yet were never shown to the platform.
+        if self.tree_stale {
+            return;
+        }
         let Some(target) = self.targets.get(&request.target_node) else {
             return;
         };
@@ -298,7 +391,7 @@ fn to_accesskit(action: SemanticAction) -> Action {
 struct Activation(Arc<Mutex<State>>);
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        self.0.lock().ok().map(|s| s.tree.clone())
+        Some(lock_state(&self.0).tree().clone())
     }
 }
 struct Actions {
@@ -307,9 +400,7 @@ struct Actions {
 }
 impl ActionHandler for Actions {
     fn do_action(&mut self, request: ActionRequest) {
-        if let Ok(mut state) = self.state.lock() {
-            state.action(request);
-        }
+        lock_state(&self.state).action(request);
         (self.wake)();
     }
 }
@@ -353,19 +444,20 @@ impl AccessibilityAdapter {
         self.adapter.process_event(window, event);
     }
 
+    /// Give an active assistive technology the current tree (built only now, and only then).
+    fn update_platform(&mut self) {
+        let state = &self.state;
+        self.adapter
+            .update_if_active(|| lock_state(state).tree().clone());
+    }
+
     pub(crate) fn commit(
         &mut self,
         generation: u64,
         scene: &SemanticScene,
         geometry: AccessibilityGeometry,
     ) -> Result<(), AccessibilityError> {
-        let tree = {
-            let mut state = self.state.lock().expect("accessibility state poisoned");
-            state.commit(generation, scene, geometry)?;
-            state.tree.clone()
-        };
-        self.adapter.update_if_active(|| tree);
-        Ok(())
+        self.commit_projected(generation, scene, geometry, None)
     }
 
     pub(crate) fn commit_projected(
@@ -375,33 +467,31 @@ impl AccessibilityAdapter {
         geometry: AccessibilityGeometry,
         projected: Option<&BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
     ) -> Result<(), AccessibilityError> {
-        let tree = {
-            let mut state = self.state.lock().expect("accessibility state poisoned");
-            if let Err(error) = state.commit_projected(generation, scene, projected, geometry) {
-                state.invalidate();
-                let tree = state.tree.clone();
-                drop(state);
-                self.adapter.update_if_active(|| tree);
-                return Err(error);
+        let committed =
+            lock_state(&self.state).commit_projected(generation, scene, projected, geometry);
+        match committed {
+            // Unchanged semantics: the platform already has this tree.
+            Ok(false) => Ok(()),
+            Ok(true) => {
+                self.update_platform();
+                Ok(())
             }
-            state.tree.clone()
-        };
-        self.adapter.update_if_active(|| tree);
-        Ok(())
+            Err(error) => {
+                lock_state(&self.state).invalidate();
+                self.update_platform();
+                Err(error)
+            }
+        }
     }
 
     /// Clear authority on surface loss or uncommitted geometry change.
     pub(crate) fn invalidate(&mut self) {
-        let tree = {
-            let mut state = self.state.lock().expect("accessibility state poisoned");
-            state.invalidate();
-            state.tree.clone()
-        };
-        self.adapter.update_if_active(|| tree);
+        lock_state(&self.state).invalidate();
+        self.update_platform();
     }
 
     pub(crate) fn take_actions(&mut self) -> Result<Vec<AccessibilityAction>, AccessibilityError> {
-        let mut state = self.state.lock().expect("accessibility state poisoned");
+        let mut state = lock_state(&self.state);
         if state.overflow {
             state.queue.clear();
             state.overflow = false;
@@ -415,9 +505,7 @@ impl Drop for AccessibilityAdapter {
     fn drop(&mut self) {
         // Revoke callback authority before the platform adapter tears down its
         // async accessibility service and releases its shared state handles.
-        if let Ok(mut state) = self.state.lock() {
-            state.invalidate();
-        }
+        lock_state(&self.state).invalidate();
     }
 }
 
@@ -470,8 +558,8 @@ mod tests {
     fn actions_for_another_tree_do_not_target_root_nodes() {
         let mut state = State::new();
         state.commit(1, &scene(false), geometry()).unwrap();
-        assert_eq!(state.tree.tree_id, TreeId::ROOT);
-        let id = state.tree.nodes[0].0;
+        assert_eq!(state.tree().tree_id, TreeId::ROOT);
+        let id = state.tree().nodes[0].0;
         let mut request = click(id);
         request.target_tree = TreeId(accesskit::Uuid::from_u128(1));
         state.action(request);
@@ -484,14 +572,14 @@ mod tests {
     fn projection_clips_using_committed_physical_geometry() {
         let mut state = State::new();
         state.commit(1, &scene(false), geometry()).unwrap();
-        assert_eq!(state.tree.nodes.len(), 2);
-        let node = &state.tree.nodes[0].1;
+        assert_eq!(state.tree().nodes.len(), 2);
+        let node = &state.tree().nodes[0].1;
         assert_eq!(
             node.bounds(),
             Some(accesskit::Rect::new(19.0, 21.0, 43.0, 53.0))
         );
         assert_eq!(node.label(), Some("private name"));
-        assert_ne!(state.tree.focus, ROOT);
+        assert_ne!(state.tree().focus, ROOT);
     }
 
     #[test]
@@ -528,7 +616,7 @@ mod tests {
                 .commit_projected(1, &scene, Some(&metadata.semantics), geometry)
                 .unwrap();
             assert_eq!(
-                state.tree.nodes[0].1.bounds(),
+                state.tree().nodes[0].1.bounds(),
                 Some(accesskit::Rect::new(
                     3.0 + bounds.min[0] * 10.5,
                     5.0 + bounds.min[1] * 18.0,
@@ -536,13 +624,13 @@ mod tests {
                     5.0 + bounds.max[1] * 18.0,
                 ))
             );
-            let committed_bounds = state.tree.nodes[0].1.bounds();
+            let committed_bounds = state.tree().nodes[0].1.bounds();
             assert_eq!(
                 state.commit_projected(2, &scene, Some(&BTreeMap::new()), geometry),
                 Err(AccessibilityError::InvalidGeometry)
             );
             assert_eq!(state.generation, 1);
-            assert_eq!(state.tree.nodes[0].1.bounds(), committed_bounds);
+            assert_eq!(state.tree().nodes[0].1.bounds(), committed_bounds);
         }
     }
 
@@ -550,7 +638,7 @@ mod tests {
     fn sensitive_content_never_enters_platform_tree() {
         let mut state = State::new();
         state.commit(1, &scene(true), geometry()).unwrap();
-        let node = &state.tree.nodes[0].1;
+        let node = &state.tree().nodes[0].1;
         assert_eq!(node.label(), None);
         assert_eq!(node.description(), None);
         assert_eq!(node.value(), None);
@@ -560,14 +648,18 @@ mod tests {
     fn delayed_actions_cannot_acquire_new_frame_authority() {
         let mut state = State::new();
         state.commit(1, &scene(false), geometry()).unwrap();
-        let old = state.tree.nodes[0].0;
+        let old = state.tree().nodes[0].0;
         state.action(click(old));
         assert_eq!(state.queue.len(), 1);
-        state.commit(2, &scene(false), geometry()).unwrap();
+        // Changed semantics: a new tree, and the old one's actions are refused.
+        let mut changed = scene(false);
+        changed.push(SemanticRegion::new("added", Rect::new(0, 3, 2, 1), "label"));
+        assert!(state.commit(2, &changed, geometry()).unwrap());
         assert!(state.queue.is_empty());
+        state.tree();
         state.action(click(old));
         assert!(state.queue.is_empty());
-        let current = state.tree.nodes[0].0;
+        let current = state.tree().nodes[0].0;
         state.action(click(current));
         assert_eq!(
             state.queue[0],
@@ -583,28 +675,77 @@ mod tests {
     fn invalidation_revokes_retained_and_queued_callback_authority() {
         let mut state = State::new();
         state.commit(1, &scene(false), geometry()).unwrap();
-        let old = state.tree.nodes[0].0;
+        let old = state.tree().nodes[0].0;
         state.action(click(old));
         state.invalidate();
         state.action(click(old));
         assert!(state.queue.is_empty());
         assert!(state.targets.is_empty());
-        assert_eq!(state.tree.focus, ROOT);
-        assert_eq!(state.tree.nodes.len(), 1);
+        assert_eq!(state.tree().focus, ROOT);
+        assert_eq!(state.tree().nodes.len(), 1);
         assert_eq!(state.generation, 1);
         assert_eq!(
             state.commit(1, &scene(false), geometry()),
             Err(AccessibilityError::StaleGeneration)
         );
         state.commit(2, &scene(false), geometry()).unwrap();
-        assert_ne!(state.tree.nodes[0].0, old);
+        assert_ne!(state.tree().nodes[0].0, old);
+    }
+
+    /// A frame whose semantics did not change keeps the tree (nothing is rebuilt or sent to
+    /// the platform) and only advances the generation its actions carry; a changed one is
+    /// built only when the tree is asked for.
+    #[test]
+    fn unchanged_semantics_keep_the_tree_and_trees_build_on_demand() {
+        let mut state = State::new();
+        assert!(state.commit(1, &scene(false), geometry()).unwrap());
+        assert!(state.tree_stale, "not built until asked for");
+        let node = state.tree().nodes[0].0;
+        assert!(!state.tree_stale);
+        assert!(!state.commit(2, &scene(false), geometry()).unwrap());
+        assert!(!state.tree_stale);
+        assert_eq!(state.tree().nodes[0].0, node);
+        state.action(click(node));
+        assert_eq!(state.queue[0].generation, 2);
+        let mut moved = geometry();
+        moved.origin_x += 1.0;
+        assert!(state.commit(3, &scene(false), moved).unwrap());
+        assert!(state.queue.is_empty());
+        state.action(click(node));
+        assert!(state.queue.is_empty(), "no actions for a tree not built");
+        assert_ne!(state.tree().nodes[0].0, node);
+    }
+
+    /// A panic while the state was held leaves it invalidated, not a poisoned lock that
+    /// panics every later frame.
+    #[test]
+    fn a_poisoned_state_recovers_invalidated() {
+        let state = Arc::new(Mutex::new(State::new()));
+        lock_state(&state)
+            .commit(1, &scene(false), geometry())
+            .unwrap();
+        let poisoner = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the accessibility state");
+        })
+        .join();
+        assert!(state.is_poisoned());
+        let mut recovered = lock_state(&state);
+        assert_eq!(recovered.tree().nodes.len(), 1, "only the root");
+        assert!(recovered.targets.is_empty());
+        drop(recovered);
+        assert!(!state.is_poisoned());
+        lock_state(&state)
+            .commit(2, &scene(false), geometry())
+            .unwrap();
     }
 
     #[test]
     fn rejected_projection_does_not_advance_authority() {
         let mut state = State::new();
         state.commit(1, &scene(false), geometry()).unwrap();
-        let prior = state.tree.clone();
+        let prior = state.tree().clone();
         assert_eq!(
             state.commit(1, &scene(false), geometry()),
             Err(AccessibilityError::StaleGeneration)
@@ -621,7 +762,7 @@ mod tests {
             state.commit(2, &duplicate, geometry()),
             Err(AccessibilityError::DuplicateIdentity)
         );
-        assert_eq!(state.tree, prior);
+        assert_eq!(state.tree(), &prior);
         assert_eq!(state.generation, 1);
     }
 
@@ -634,8 +775,8 @@ mod tests {
         disabled.accessibility.as_mut().unwrap().disabled = true;
         scene.push(disabled);
         state.commit(1, &scene, geometry()).unwrap();
-        let enabled = state.tree.nodes[0].0;
-        let disabled = state.tree.nodes[1].0;
+        let enabled = state.tree().nodes[0].0;
+        let disabled = state.tree().nodes[1].0;
         state.action(click(disabled));
         state.action(ActionRequest {
             action: Action::Focus,
