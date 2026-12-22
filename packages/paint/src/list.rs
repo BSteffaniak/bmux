@@ -55,8 +55,23 @@ impl DisplayList {
     }
 }
 
+impl NodeItems {
+    /// The children with metadata items below them, given the fragment's children in the
+    /// tree ([`Self::meta_children`], or all of them with [`Self::meta_all`]).
+    #[must_use]
+    pub fn meta_children<'a>(&'a self, children: &'a [usize]) -> &'a [usize] {
+        if self.meta_all {
+            children
+        } else {
+            &self.meta_children
+        }
+    }
+}
+
 /// One fragment's items.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+// Independent per-fragment states, read on every paint.
 pub struct NodeItems {
     /// The items, in paint order.
     pub items: Vec<DisplayItem>,
@@ -69,6 +84,9 @@ pub struct NodeItems {
     pub meta_below: bool,
     /// The children with such items below them, in tree order.
     pub meta_children: Vec<usize>,
+    /// Whether all the fragment's children may have such items (`meta_children` is then
+    /// empty): a build that deferred its items assumes so without listing them.
+    pub meta_all: bool,
     /// Bumped whenever the items of the fragment or of a descendant are rebuilt or
     /// dropped: what was derived from the subtree's items at an older value is stale.
     pub subtree: u32,

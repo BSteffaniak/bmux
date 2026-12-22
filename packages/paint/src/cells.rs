@@ -166,8 +166,11 @@ fn shown_metadata(list: &DisplayList, tree: &FragmentTree, filter: &mut Select<'
         if node.meta {
             out.push(index);
         }
+        let children = tree
+            .get(index)
+            .map_or(&[][..], |flat| flat.children.as_slice());
         stack.extend(
-            node.meta_children
+            node.meta_children(children)
                 .iter()
                 .rev()
                 .copied()
@@ -751,7 +754,8 @@ impl CellPainter {
                 dr: 0,
             });
         }
-        for &child in &node.meta_children {
+        let children = flat.map_or(&[][..], |flat| flat.children.as_slice());
+        for &child in node.meta_children(children) {
             // What the clips leave out (with their descendants) adds no metadata.
             if !bmux_layout::tree::PaintFilter::keep(filter, child) {
                 complete = false;

@@ -159,6 +159,7 @@ fn update_with(
             node.meta = false;
             node.meta_below = false;
             node.meta_children.clear();
+            node.meta_all = false;
             node.generation = node.generation.wrapping_add(1);
             node.subtree = node.subtree.wrapping_add(1);
         }
@@ -190,7 +191,8 @@ fn update_with(
             for (index, flat) in tree.fragments() {
                 let node = &mut list.nodes[index];
                 node.meta_below = true;
-                node.meta_children.clone_from(&flat.children);
+                node.meta_children.clear();
+                node.meta_all = !flat.children.is_empty();
                 node.subtree = node.subtree.wrapping_add(1);
             }
             list.meta_order = meta_order(list, tree);
@@ -264,8 +266,7 @@ fn meta_order(list: &DisplayList, tree: &FragmentTree) -> Vec<usize> {
         let Some(flat) = tree.get(index) else {
             continue;
         };
-        let _ = flat;
-        stack.extend(node.meta_children.iter().rev().copied());
+        stack.extend(node.meta_children(&flat.children).iter().rev().copied());
     }
     out
 }
@@ -329,10 +330,13 @@ fn refresh_meta_below(
         let node = &mut list.nodes[index];
         node.subtree = node.subtree.wrapping_add(1);
         node.meta_below = node.meta || !children.is_empty();
-        if node.meta_children != children {
+        if node.meta_children(&flat.children) != children.as_slice() {
             moved = true;
+        }
+        if node.meta_all || node.meta_children != children {
             node.meta_children = children;
         }
+        node.meta_all = false;
     }
     moved
 }
@@ -361,10 +365,13 @@ fn refresh_all_meta_below(list: &mut DisplayList, tree: &FragmentTree) -> bool {
         let node = &mut list.nodes[index];
         node.subtree = node.subtree.wrapping_add(1);
         node.meta_below = node.meta || !children.is_empty();
-        if node.meta_children != children {
+        if node.meta_children(&flat.children) != children.as_slice() {
             moved = true;
+        }
+        if node.meta_all || node.meta_children != children {
             node.meta_children.clone_from(&children);
         }
+        node.meta_all = false;
     }
     moved
 }
