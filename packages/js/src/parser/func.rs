@@ -411,6 +411,7 @@ impl<'a> Parser<'a> {
             self.lx.source(),
             names.iter().map(|e| e.1),
             &mut self.source_names,
+            Some(&mut self.refs_chunk),
         );
         #[cfg(debug_assertions)]
         self.check_refs(f, &refs);

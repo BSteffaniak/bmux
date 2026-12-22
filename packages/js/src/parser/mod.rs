@@ -331,6 +331,7 @@ pub(crate) struct Parts<'a> {
     names_scratch: Vec<&'a str>,
     names_out: Vec<&'a str>,
     source_names: Vec<crate::bytecode::SourceName>,
+    refs_chunk: Option<Rc<crate::compiler::analysis::RefsChunk>>,
     ref_dedupe: Vec<u32>,
     ref_seen: Vec<u8>,
     array_trailing_comma: Vec<u32>,
@@ -370,6 +371,7 @@ impl Parts<'_> {
             names_scratch: recycle(self.names_scratch),
             names_out: recycle(self.names_out),
             source_names: self.source_names,
+            refs_chunk: self.refs_chunk,
             ref_dedupe: self.ref_dedupe,
             ref_seen: self.ref_seen,
             array_trailing_comma,
@@ -464,6 +466,8 @@ pub(crate) struct Parser<'a> {
     pub names_out: Vec<&'a str>,
     /// Scratch for a lazy function's `Refs`.
     pub source_names: Vec<crate::bytecode::SourceName>,
+    /// Where lazy functions' `Refs` are kept (kept between parses while it has room).
+    pub refs_chunk: Option<Rc<crate::compiler::analysis::RefsChunk>>,
     /// Scratch for closing a function's references: a probe table and per-name flags.
     pub ref_dedupe: Vec<u32>,
     pub ref_seen: Vec<u8>,
@@ -526,6 +530,7 @@ impl Drop for Parser<'_> {
             names_scratch: std::mem::take(&mut self.names_scratch),
             names_out: std::mem::take(&mut self.names_out),
             source_names: std::mem::take(&mut self.source_names),
+            refs_chunk: self.refs_chunk.take(),
             ref_dedupe: std::mem::take(&mut self.ref_dedupe),
             ref_seen: std::mem::take(&mut self.ref_seen),
             array_trailing_comma: std::mem::take(&mut self.array_trailing_comma),
@@ -649,6 +654,7 @@ impl<'a> Parser<'a> {
             names_scratch: parts.names_scratch,
             names_out: parts.names_out,
             source_names: parts.source_names,
+            refs_chunk: parts.refs_chunk,
             ref_dedupe: parts.ref_dedupe,
             ref_seen: parts.ref_seen,
             cover_init_error: None,

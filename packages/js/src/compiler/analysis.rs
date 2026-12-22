@@ -41,18 +41,60 @@ use crate::bytecode::{STATIC_NAMES, SourceName};
 /// the parse, so names are kept as [`SourceName`]s instead of copies.
 #[derive(Debug, Default, Clone)]
 pub struct Refs {
-    /// One shared allocation (none when empty), so cloning is cheap.
-    names: Option<Rc<[SourceName]>>,
+    /// A range of a shared [`RefsChunk`] (none when empty), so cloning is cheap.
+    names: Option<(Rc<RefsChunk>, u32, u32)>,
     extra: Option<Rc<[crate::ast::OwnedName]>>,
     eval: bool,
 }
 
+/// Storage many [`Refs`] share: names are appended to it and never changed, so the lazy
+/// functions of a parse keep their references in a few allocations instead of one each.
+#[derive(Debug)]
+pub struct RefsChunk {
+    names: Box<[std::cell::Cell<SourceName>]>,
+    used: std::cell::Cell<usize>,
+}
+
+/// Names a new chunk holds at least.
+const CHUNK_NAMES: usize = 2048;
+
+impl RefsChunk {
+    /// Appends `names` to `chunk` (a new chunk when it lacks room): their range.
+    fn append(chunk: &mut Option<Rc<Self>>, names: &[SourceName]) -> (Rc<Self>, u32, u32) {
+        let fits = chunk
+            .as_ref()
+            .is_some_and(|c| c.names.len() - c.used.get() >= names.len());
+        if !fits {
+            let cap = names.len().max(CHUNK_NAMES);
+            *chunk = Some(Rc::new(Self {
+                names: (0..cap)
+                    .map(|_| std::cell::Cell::new(SourceName { start: 0, len: 0 }))
+                    .collect(),
+                used: std::cell::Cell::new(0),
+            }));
+        }
+        let c = chunk.as_ref().map(Rc::clone).unwrap_or_else(|| unreachable!());
+        let start = c.used.get();
+        for (slot, n) in c.names[start..start + names.len()].iter().zip(names) {
+            slot.set(*n);
+        }
+        c.used.set(start + names.len());
+        (
+            Rc::clone(&c),
+            u32::try_from(start).unwrap_or(u32::MAX),
+            u32::try_from(names.len()).unwrap_or(0),
+        )
+    }
+}
+
 impl Refs {
-    /// The references `names` (distinct), read from `src`, built in `scratch`.
+    /// The references `names` (distinct), read from `src`, built in `scratch` and kept in
+    /// `chunk` (or in an exact chunk of their own when there is none).
     pub(crate) fn from_names<'n>(
         src: &str,
         names: impl Iterator<Item = &'n str>,
         scratch: &mut Vec<SourceName>,
+        chunk: Option<&mut Option<Rc<RefsChunk>>>,
     ) -> Self {
         let base = src.as_ptr() as usize;
         let end = base + src.len();
@@ -79,8 +121,12 @@ impl Refs {
             }
         }));
         scratch.sort_unstable_by_key(|n| (n.start, n.len));
+        let names = (!scratch.is_empty()).then(|| match chunk {
+            Some(chunk) => RefsChunk::append(chunk, scratch),
+            None => RefsChunk::append(&mut None, scratch),
+        });
         Self {
-            names: (!scratch.is_empty()).then(|| Rc::from(&scratch[..])),
+            names,
             extra: (!extra.is_empty()).then(|| Rc::from(extra)),
             eval: false,
         }
@@ -95,11 +141,14 @@ impl Refs {
     /// The names with their stored form.
     pub fn entries<'r>(&'r self, src: &'r str) -> impl Iterator<Item = (SourceName, &'r str)> + 'r {
         let extra = self.extra();
-        self.names
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(move |n| (*n, n.text(src, extra)))
+        let names: &[std::cell::Cell<SourceName>] = match &self.names {
+            Some((chunk, start, len)) => &chunk.names[*start as usize..(*start + *len) as usize],
+            None => &[],
+        };
+        names.iter().map(move |n| {
+            let n = n.get();
+            (n, n.text(src, extra))
+        })
     }
 
     /// The owned names the entries' extras index.
@@ -207,7 +256,7 @@ impl<'s> Analysis<'s> {
             (Some(lazy), _) => lazy.refs.clone(),
             (None, Some(p)) => {
                 let mut out = std::mem::take(&mut self.ref_buf);
-                let r = Refs::from_names(self.src, p.outward.iter().copied(), &mut out);
+                let r = Refs::from_names(self.src, p.outward.iter().copied(), &mut out, None);
                 self.ref_buf = out;
                 #[cfg(debug_assertions)]
                 {
@@ -283,7 +332,7 @@ impl<'s> Analysis<'s> {
     /// The names as [`Refs`]: ranges of the source where they are slices of it.
     fn persist(&mut self, names: &NameSet<'s>, eval: bool) -> Refs {
         let mut out = std::mem::take(&mut self.ref_buf);
-        let mut refs = Refs::from_names(self.src, names.iter().copied(), &mut out);
+        let mut refs = Refs::from_names(self.src, names.iter().copied(), &mut out, None);
         refs.eval = eval;
         self.ref_buf = out;
         refs
