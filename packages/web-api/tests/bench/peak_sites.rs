@@ -186,8 +186,10 @@ pub fn child(name: &str, engine: &str, stacks: bool, run: impl FnOnce()) {
     run();
     done.store(true, Ordering::Relaxed);
     let _ = sampler.join();
-    let image = allocation_sites::ResidentImage::read();
+    // The report first: it stops recording, and reading the image allocates the whole
+    // executable.
     let report = allocation_sites::report();
+    let image = allocation_sites::ResidentImage::read();
     let peak = peak.lock().expect("sampler").clone();
     print_report(name, engine, before_rss, &before, &peak, &report, &image);
 }
