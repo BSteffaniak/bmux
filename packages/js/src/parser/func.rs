@@ -218,8 +218,11 @@ impl<'a> Parser<'a> {
         };
         // Its outward references stay logged for the enclosing function: each must be a slice
         // of the source or a static name, not text in the arena being released.
-        let is_static =
-            |n: &str| crate::bytecode::STATIC_NAMES.iter().any(|s| s.as_ptr() == n.as_ptr());
+        let is_static = |n: &str| {
+            crate::bytecode::STATIC_NAMES
+                .iter()
+                .any(|s| s.as_ptr() == n.as_ptr())
+        };
         if self.ref_log[refs_start.min(self.ref_log.len())..]
             .iter()
             .any(|(_, n)| !in_source(&Name(n)) && !is_static(n))
@@ -768,7 +771,7 @@ impl<'a> Parser<'a> {
                 uses_arguments: false,
                 span: self.span_from(start),
                 lazy: None,
-            parsed: None,
+                parsed: None,
             })
         })();
         let flags = self.leave_function(saved, true, start);

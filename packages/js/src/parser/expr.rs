@@ -1232,7 +1232,8 @@ impl<'a> Parser<'a> {
                 if !escaped {
                     match name_s.as_ref() {
                         "this" => {
-                            self.ref_log.push((span.start, crate::compiler::analysis::THIS));
+                            self.ref_log
+                                .push((span.start, crate::compiler::analysis::THIS));
                             self.advance()?;
                             return Ok(Expr::This(span));
                         }

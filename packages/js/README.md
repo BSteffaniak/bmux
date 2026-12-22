@@ -1022,11 +1022,19 @@ What remains, in order of expected effect:
   in the runtime's arena between the parses that use it, moved across lifetimes by an in-place
   collect of the emptied vectors) took react's cold run from 140 848 to 104 839 allocator calls
   and mermaid's from 729 731 to 498 937 (the front end made about 56 K of
-  react's calls before). What remains: a tree-free preparse (lazy bodies are
-  still built, in the arena, before being dropped); collecting references while parsing (capture
-  analysis walks each lazily compiled function's body once more); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
+  react's calls before). References are collected while parsing: the parser logs every
+  identifier it checks (and the hidden names `this`, `new.target` and `super` use, and
+  `#private` names) with its offset, and closing a function replaces its entries with its
+  outward references (minus what it declares; arrow parameters, parsed before the arrow is
+  known, are found by offset). A lazy function's references come from that log, and a
+  function or script compiled from the tree gets its outward references and captures
+  (`ast::ParsedRefs`), so neither is walked again (functions with `eval` or `with` still are;
+  debug builds check the log against the walk). Lazy functions' references share
+  append-only chunks. Together: page instructions -3.7% (react) to -5.3% (d3), allocator
+  calls -1.9% to -3.9%. What remains: a tree-free preparse (lazy bodies are
+  still built, in the arena, before being dropped); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
   tree, about nine allocations each); fewer persistent allocations
-  per function (code, constants, lazy data and outward references are separate allocations);
+  per function (code, constants and lazy data are separate allocations);
   and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
   to the double-double path only near a rounding boundary, Ziv style).
 

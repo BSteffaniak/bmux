@@ -73,7 +73,7 @@ impl RefsChunk {
                 used: std::cell::Cell::new(0),
             }));
         }
-        let c = chunk.as_ref().map(Rc::clone).unwrap_or_else(|| unreachable!());
+        let c = chunk.as_ref().map_or_else(|| unreachable!(), Rc::clone);
         let start = c.used.get();
         for (slot, n) in c.names[start..start + names.len()].iter().zip(names) {
             slot.set(*n);
@@ -121,9 +121,11 @@ impl Refs {
             }
         }));
         scratch.sort_unstable_by_key(|n| (n.start, n.len));
-        let names = (!scratch.is_empty()).then(|| match chunk {
-            Some(chunk) => RefsChunk::append(chunk, scratch),
-            None => RefsChunk::append(&mut None, scratch),
+        let names = (!scratch.is_empty()).then(|| {
+            chunk.map_or_else(
+                || RefsChunk::append(&mut None, scratch),
+                |chunk| RefsChunk::append(chunk, scratch),
+            )
         });
         Self {
             names,
@@ -259,14 +261,7 @@ impl<'s> Analysis<'s> {
                 let r = Refs::from_names(self.src, p.outward.iter().copied(), &mut out, None);
                 self.ref_buf = out;
                 #[cfg(debug_assertions)]
-                {
-                    let walked = self.compute_refs(f);
-                    let mine: BTreeSet<&str> = r.names(self.src).collect();
-                    assert!(!walked.eval, "a parsed function without eval or with");
-                    for n in walked.names(self.src) {
-                        assert!(mine.contains(n), "reference `{n}` not collected while parsing");
-                    }
-                }
+                self.check_parsed_refs(f, &r);
                 r
             }
             (None, None) => self.compute_refs(f),
@@ -354,18 +349,41 @@ impl<'s> Analysis<'s> {
             dynamic: false,
         };
         #[cfg(debug_assertions)]
-        {
-            // (The walk also counts `eval?.()`, an indirect eval, as dynamic.)
-            let walked = self.captures_of_body(params, body);
-            for n in walked.names.iter().filter(|_| !walked.dynamic) {
-                assert!(
-                    out.names.contains(n),
-                    "capture `{}` not collected while parsing",
-                    n.0
-                );
-            }
-        }
+        self.check_parsed_captures(&out, params, body);
         out
+    }
+
+    /// Debug builds: references collected while parsing include all the walk finds.
+    #[cfg(debug_assertions)]
+    fn check_parsed_refs(&mut self, f: &'s Function<'s>, r: &Refs) {
+        let walked = self.compute_refs(f);
+        let mine: BTreeSet<&str> = r.names(self.src).collect();
+        assert!(!walked.eval, "a parsed function without eval or with");
+        for n in walked.names(self.src) {
+            assert!(
+                mine.contains(n),
+                "reference `{n}` not collected while parsing"
+            );
+        }
+    }
+
+    /// Debug builds: captures collected while parsing include all the walk finds.
+    #[cfg(debug_assertions)]
+    fn check_parsed_captures(
+        &mut self,
+        out: &Captures<'s>,
+        params: &'s [crate::ast::Param<'s>],
+        body: &'s [Stmt<'s>],
+    ) {
+        // (The walk also counts `eval?.()`, an indirect eval, as dynamic.)
+        let walked = self.captures_of_body(params, body);
+        for n in walked.names.iter().filter(|_| !walked.dynamic) {
+            assert!(
+                out.names.contains(n),
+                "capture `{}` not collected while parsing",
+                n.0
+            );
+        }
     }
 
     /// The captures for compiling `f`'s body: names referenced by its nested functions.

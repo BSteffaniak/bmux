@@ -1094,7 +1094,10 @@ impl<'a> Parser<'a> {
             return None;
         }
         let inner = self.arena.alloc_slice(&self.names_scratch);
-        Some(self.alloc(crate::ast::ParsedRefs { outward: &[], inner }))
+        Some(self.alloc(crate::ast::ParsedRefs {
+            outward: &[],
+            inner,
+        }))
     }
 
     fn check_private_references_top(&self) -> Result<(), SyntaxError> {
