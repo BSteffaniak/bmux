@@ -788,7 +788,9 @@ fn determine_flex_base_size(
 ) {
     let tree = e.tree;
     let dir = c.dir;
-    for item in items.iter_mut() {
+    let flexible = sole_flexible(c, items);
+    let mut deferred = None;
+    for (index, item) in items.iter_mut().enumerate() {
         let cs = &tree.get(item.id).style;
         let cross_parent = c.inner.get(dir.cross);
         let parent = Size::from_main_cross(dir.main, None, cross_parent);
@@ -897,6 +899,11 @@ fn determine_flex_base_size(
                 }
             });
             let space = dir.size(main_space, cross_available);
+            if flexible == Some(index) {
+                // Measured below only if the other items leave its size depending on it.
+                deferred = Some((known, parent, space, margins));
+                break 'basis main_pb;
+            }
             measure(e, item.id, known, parent, space, margins, dir.main)
         };
         item.basis = item.basis.max(main_pb);
@@ -927,6 +934,79 @@ fn determine_flex_base_size(
         item.hyp_outer
             .set(dir.main, hyp + item.margin.sum(dir.main));
     }
+    if let (Some(index), Some((known, parent, space, margins))) = (flexible, deferred) {
+        // Rigid: no growing, and no shrinking below the hypothetical size (frozen there at
+        // once, or shrunk into a minimum that is that size: only minimum violations).
+        let rigid = items.iter().enumerate().all(|(other, item)| {
+            let hyp = item.hyp_inner.get(dir.main);
+            other == index
+                || (item.grow == 0.0
+                    && (item.shrink == 0.0 || (item.basis <= hyp && hyp <= hyp_min(item, dir))))
+        });
+        let basis = if rigid {
+            // The other items keep their hypothetical sizes whether the line grows or
+            // shrinks, and this one alone flexes (factors of at least 1): it takes the rest
+            // of the line, clamped, whatever its base size (§9.7). Taking that rest as its
+            // base size gives the same sizes without measuring its content.
+            let others: f32 = items
+                .iter()
+                .enumerate()
+                .filter(|&(other, _)| other != index)
+                .map(|(_, item)| item.hyp_outer.get(dir.main))
+                .sum();
+            let inner_main = c.inner.get(dir.main).unwrap_or(0.0);
+            inner_main
+                - sum_gaps(c.gap.get(dir.main), items.len())
+                - others
+                - items[index].margin.sum(dir.main)
+        } else {
+            measure(e, items[index].id, known, parent, space, margins, dir.main)
+        };
+        let item = &mut items[index];
+        let main_pb = item.pb.sum(dir.main);
+        item.basis = basis.max(main_pb);
+        item.inner_basis = item.basis - main_pb;
+        let hyp = item.basis.max(hyp_min(item, dir));
+        item.hyp_inner.set(dir.main, hyp);
+        item.hyp_outer
+            .set(dir.main, hyp + item.margin.sum(dir.main));
+    }
+}
+
+/// The smallest hypothetical main size of an item (its border box).
+fn hyp_min(item: &Item, dir: Dir) -> f32 {
+    let t_min = apply_ratio(item.min_size, item.ratio, item.pb_sums(), item.border_box);
+    item.min_main
+        .max(t_min.get(dir.main).unwrap_or(0.0))
+        .max(item.pb.sum(dir.main))
+}
+
+/// The item of a single-line container with a definite main size whose content-based
+/// flex base size may not matter (§9.7): the only item that grows, with flex factors of
+/// at least 1, no maximum main size and a minimum main size not taken from its content (a
+/// length, or a scroll container's automatic 0). [`determine_flex_base_size`] measures its content only if the
+/// other items do not keep their sizes.
+fn sole_flexible(c: &Constants, items: &[Item]) -> Option<usize> {
+    let dir = c.dir;
+    if c.wrap || !c.has_definite_main || c.inner.get(dir.main).is_none() {
+        return None;
+    }
+    let mut growing = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.grow != 0.0);
+    let (index, item) = growing.next()?;
+    let scroll = match dir.main {
+        Axis::Horizontal => item.scroll.width,
+        Axis::Vertical => item.scroll.height,
+    };
+    (growing.next().is_none()
+        && item.grow >= 1.0
+        && item.shrink >= 1.0
+        && item.ratio.is_none()
+        && item.max_size.get(dir.main).is_none()
+        && (item.min_size.get(dir.main).is_some() || scroll))
+        .then_some(index)
 }
 
 /// A flex line: a range of items.
