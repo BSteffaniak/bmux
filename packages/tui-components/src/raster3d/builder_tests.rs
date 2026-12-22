@@ -59,6 +59,29 @@ fn outputs_are_the_first_the_target_shows() {
     let mut window = EVERYTHING;
     window.graphics.presenter = true;
     assert_eq!(output(Raster3d::builder(), &window), Output::Presenter);
+    // Any way to show pixels, the best first, else what Auto comes to.
+    let pixels = || {
+        Raster3d::builder()
+            .output(Output::Pixels)
+            .or_output(Output::Auto)
+    };
+    let mut target = window;
+    assert_eq!(output(pixels(), &target), Output::Presenter);
+    target.graphics.presenter = false;
+    assert_eq!(output(pixels(), &target), Output::Kitty);
+    target.graphics.kitty = false;
+    assert_eq!(output(pixels(), &target), Output::Sixel);
+    target.graphics.sixel = false;
+    assert_eq!(output(pixels(), &target), Output::Iterm2);
+    target.graphics.iterm2 = false;
+    assert_eq!(output(pixels(), &target), octants);
+    // Auto says what it passed over.
+    let report = Raster3d::builder().build(&EVERYTHING).expect("built");
+    let text = report.report().to_string();
+    for name in ["kitty", "sixel", "iterm2"] {
+        let passed = format!("not {name}: it sends a whole image every frame");
+        assert!(text.contains(&passed), "{text}");
+    }
     // Likely glyphs: when asked for, not unasked.
     let mut likely = plain;
     likely.glyphs.octants = GlyphSupport::Likely;
@@ -92,7 +115,13 @@ fn outputs_are_the_first_the_target_shows() {
         text.contains("not sixel: the target does not have sixels"),
         "{text}"
     );
-    for output in [Output::Auto, Output::AutoCells, octants, Output::Iterm2] {
+    for output in [
+        Output::Auto,
+        Output::Pixels,
+        Output::AutoCells,
+        octants,
+        Output::Iterm2,
+    ] {
         assert_eq!(Output::parse(output.name()), Some(output));
     }
 }

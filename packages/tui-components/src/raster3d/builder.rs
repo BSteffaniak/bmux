@@ -28,8 +28,13 @@ use super::target::{
 pub enum Output {
     /// The best the target surely shows without cost to the connection: pixels where the
     /// presenter draws them itself ([`Self::Presenter`]), else [`Self::AutoCells`]. Terminal
-    /// image protocols send every frame as a whole image, so they are only used when asked for.
+    /// image protocols send every frame as a whole image, so they are only used when asked for
+    /// ([`Self::Pixels`]), and the report says so where there is one.
     Auto,
+    /// Pixels by the best way the target has: drawn by the presenter, else through the kitty
+    /// graphics protocol, sixels or iTerm2's inline images, in this order. With
+    /// `.output(Output::Pixels).or_output(Output::Auto)` cells are left for where it has none.
+    Pixels,
     /// Cells of the finest blocks the target is known to draw itself, whatever its font.
     AutoCells,
     /// Cells in this encoding.
@@ -50,6 +55,7 @@ impl Output {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Pixels => "pixels",
             Self::AutoCells => "cells",
             Self::Cells(encoding) => encoding.name(),
             Self::Presenter => "presenter",
@@ -64,6 +70,7 @@ impl Output {
     pub fn parse(name: &str) -> Option<Self> {
         [
             Self::Auto,
+            Self::Pixels,
             Self::AutoCells,
             Self::Presenter,
             Self::Kitty,
@@ -80,7 +87,7 @@ impl Output {
     pub const fn is_image(self) -> bool {
         matches!(
             self,
-            Self::Presenter | Self::Kitty | Self::Sixel | Self::Iterm2
+            Self::Pixels | Self::Presenter | Self::Kitty | Self::Sixel | Self::Iterm2
         )
     }
 }
@@ -558,11 +565,27 @@ fn shown(
                 (Output::Iterm2, graphics.iterm2),
             ] {
                 if has {
-                    let why = "it sends a whole image every frame: only when asked for";
+                    let why = "it sends a whole image every frame: only when asked for (`pixels`)";
                     rejected.push(Rejected::new(output.name(), why));
                 }
             }
             return shown(Output::AutoCells, target, rejected);
+        }
+        Output::Pixels => {
+            for (output, has) in [
+                (Output::Presenter, graphics.presenter),
+                (Output::Kitty, graphics.kitty),
+                (Output::Sixel, graphics.sixel),
+                (Output::Iterm2, graphics.iterm2),
+            ] {
+                if has {
+                    let why = "the best way the target has to show pixels";
+                    return Some((output, why.to_owned()));
+                }
+            }
+            let why = "the target shows no pixels";
+            rejected.push(Rejected::new(output.name(), why));
+            return None;
         }
         Output::AutoCells => {
             let encoding = best_cells(target, rejected);
@@ -761,7 +784,8 @@ impl Raster3d {
         }
     }
 
-    /// What is shown: never [`Output::Auto`] or [`Output::AutoCells`].
+    /// What is shown: never [`Output::Auto`], [`Output::Pixels`] or
+    /// [`Output::AutoCells`].
     ///
     /// For a terminal's image protocol, whoever writes the images must use that one
     /// (`HostImageCapabilities::only` in `bmux_image`).

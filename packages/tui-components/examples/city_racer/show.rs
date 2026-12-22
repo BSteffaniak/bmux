@@ -3,9 +3,9 @@
 //!
 //! Any of these makes the game draw through a `Raster3d` instead of its own two drawings:
 //!
-//! - `--output LIST`: comma separated, the first this terminal shows: `auto`, `cells` (the
-//!   finest blocks it draws itself), `half-blocks`, `quadrants`, `sextants`, `octants`,
-//!   `braille`, `kitty`, `sixel`, `iterm2`;
+//! - `--output LIST`: comma separated, the first this terminal shows: `auto`, `pixels` (its
+//!   best image protocol), `cells` (the finest blocks it draws itself), `half-blocks`,
+//!   `quadrants`, `sextants`, `octants`, `braille`, `kitty`, `sixel`, `iterm2`;
 //! - `--supersample 1|2|4|8|16`: samples averaged for each pixel;
 //! - `--density WxH`: an image's pixels per cell;
 //! - `--palette true-color|xterm256|ansi16` and `--dithering none|ordered|diffusion` (in motion
@@ -53,7 +53,7 @@ impl Show {
             "--output" => {
                 for name in value().split(',') {
                     let output = Output::parse(name).ok_or_else(|| {
-                        format!("--output takes auto, cells, half-blocks, quadrants, sextants, octants, braille, kitty, sixel or iterm2, not {name:?}")
+                        format!("--output takes auto, pixels, cells, half-blocks, quadrants, sextants, octants, braille, kitty, sixel or iterm2, not {name:?}")
                     })?;
                     self.outputs.push(output);
                 }

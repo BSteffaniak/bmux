@@ -77,7 +77,7 @@
 //! | Lever | Choices | Unless said |
 //! | --- | --- | --- |
 //! | [`backend`](Raster3dBuilder::backend) | [`Backend`]: automatic, a GPU (which one), the CPU (threads, vector instructions) | the user's settings, else automatic |
-//! | [`output`](Raster3dBuilder::output), [`or_output`](Raster3dBuilder::or_output) | a list of [`Output`]s, the first the target shows | pixels where the presenter draws them, else the finest blocks the target is known to draw |
+//! | [`output`](Raster3dBuilder::output), [`or_output`](Raster3dBuilder::or_output) | a list of [`Output`]s, the first the target shows | pixels where the presenter draws them, else the finest blocks the target is known to draw; [`Output::Pixels`] also through a terminal's image protocol |
 //! | [`supersample`](Raster3dBuilder::supersample) | 1, 2, 4, 8 or 16 samples for each pixel | 1 |
 //! | [`density`](Raster3dBuilder::density) | an image's pixels per cell | 8 × 16, or 16 × 32 for large cells |
 //! | [`palette`](Raster3dBuilder::palette) | [`Palette`]: every colour, xterm's 256, the 16 ANSI colours | what the target has |

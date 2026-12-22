@@ -478,15 +478,15 @@ the same features).
 
 The view can be shown in every way `Raster3d` knows, to try each on the terminal
 at hand: `--output LIST` (comma separated, the first of them this terminal
-shows: `cells` for the finest blocks it is known to draw itself, `half-blocks`,
-`quadrants`, `sextants`, `octants`, `braille`, or an image with `kitty`,
-`sixel` or `iterm2`), `--supersample 1|2|4|8|16` (samples averaged for each
-pixel), `--density WxH` (an image's pixels per cell),
-`--palette true-color|xterm256|ansi16`, `--dithering none|ordered|diffusion`
-(in motion too), `--backend auto|cpu|gpu`, `--threads N` and
-`--simd auto|off|avx2`. `--report` prints what would be chosen here and why,
-and exits; `--assume-all` takes the terminal to show everything, for one that
-is not recognized.
+shows: `auto`; `pixels` for its best image protocol, as in `--output
+pixels,auto`; `cells` for the finest blocks it is known to draw itself,
+`half-blocks`, `quadrants`, `sextants`, `octants`, `braille`, or an image with
+`kitty`, `sixel` or `iterm2`), `--supersample 1|2|4|8|16` (samples averaged for
+each pixel), `--density WxH` (an image's pixels per cell), `--palette
+true-color|xterm256|ansi16`, `--dithering none|ordered|diffusion` (in motion
+too), `--backend auto|cpu|gpu`, `--threads N` and `--simd auto|off|avx2`.
+`--report` prints what would be chosen here and why, and exits; `--assume-all`
+takes the terminal to show everything, for one that is not recognized.
 
 Accessibility, on the start screen or as flags:
 
