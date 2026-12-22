@@ -1,7 +1,7 @@
 //! PNG decoding and encoding.
 
 #[cfg(test)]
-mod bench;
+pub(crate) mod bench;
 mod decode;
 mod encode;
 #[cfg(test)]

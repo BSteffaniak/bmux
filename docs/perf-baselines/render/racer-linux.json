@@ -1,0 +1,84 @@
+{
+  "scenarios": [
+    {
+      "name": "racer/drive",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 398.82,
+          "max_allocations": 434,
+          "allocated_bytes_per_frame": 50558,
+          "instructions_per_frame": 44034398
+        },
+        "step": {
+          "allocations_per_frame": 2.46,
+          "max_allocations": 6,
+          "allocated_bytes_per_frame": 641,
+          "instructions_per_frame": 896703
+        }
+      },
+      "output_bytes_per_frame": 40513,
+      "live_growth_bytes": 48236
+    },
+    {
+      "name": "racer/drive-dithered",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 398.82,
+          "max_allocations": 434,
+          "allocated_bytes_per_frame": 50558,
+          "instructions_per_frame": 54675819
+        },
+        "step": {
+          "allocations_per_frame": 2.46,
+          "max_allocations": 6,
+          "allocated_bytes_per_frame": 641,
+          "instructions_per_frame": 896703
+        }
+      },
+      "output_bytes_per_frame": 146377,
+      "live_growth_bytes": 48236
+    },
+    {
+      "name": "racer/drive-pixels",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 491.68,
+          "max_allocations": 561,
+          "allocated_bytes_per_frame": 9469109,
+          "instructions_per_frame": 482970111
+        },
+        "step": {
+          "allocations_per_frame": 2.46,
+          "max_allocations": 6,
+          "allocated_bytes_per_frame": 641,
+          "instructions_per_frame": 896695
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 48236
+    },
+    {
+      "name": "racer/night-pixels",
+      "frames": 120,
+      "phases": {
+        "draw": {
+          "allocations_per_frame": 498.67,
+          "max_allocations": 568,
+          "allocated_bytes_per_frame": 9472869,
+          "instructions_per_frame": 964432386
+        },
+        "step": {
+          "allocations_per_frame": 2.46,
+          "max_allocations": 6,
+          "allocated_bytes_per_frame": 641,
+          "instructions_per_frame": 896701
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 47084
+    }
+  ]
+}

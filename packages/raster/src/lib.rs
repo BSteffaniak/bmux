@@ -1,6 +1,8 @@
 //! Pixel-buffer operations shared by terminal presentation and image interchange.
 //! No resource, surface, clipboard or compositor policy belongs here.
 
+#[cfg(all(test, feature = "formats"))]
+mod bench;
 #[cfg(feature = "formats")]
 mod formats;
 /// GIF decoding, compositing and encoding: the [`bmux_gif`] crate.

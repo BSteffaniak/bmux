@@ -115,6 +115,7 @@ fn wanted_keys(racer: &Racer) -> [bool; 4] {
 struct Run {
     step: PhaseRecorder,
     draw: PhaseRecorder,
+    draw_times: Vec<Duration>,
     bytes_out: usize,
     measured: u64,
     live_growth: i64,
@@ -143,6 +144,7 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
     let codes = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
     let mut held = [false; 4];
     let (mut step, mut draw) = (PhaseRecorder::default(), PhaseRecorder::default());
+    let mut draw_times = Vec::new();
     let (mut bytes_out, mut measured, mut live_after_warmup) = (0, 0, 0);
     for frame in 0..FRAMES {
         if frame == WARMUP {
@@ -165,6 +167,7 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
             let _ = racer.frame(now);
         });
         terminal.writer_mut().clear();
+        let started = Instant::now();
         let (written, drawn) = probe.measure(|| match presenter {
             Presenter::Terminal => {
                 terminal.draw(|cx| racer.render(cx, AREA)).expect("draw");
@@ -178,6 +181,7 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
                 0
             }
         });
+        let draw_time = started.elapsed();
         if frame < WARMUP {
             continue;
         }
@@ -185,12 +189,14 @@ fn run_once(name: &str, presenter: Presenter) -> Run {
         bytes_out += written;
         step.record(stepped);
         draw.record(drawn);
+        draw_times.push(draw_time);
     }
     let live_growth = i64::try_from(bmux_bench::allocations::live_bytes()).unwrap_or(i64::MAX)
         - i64::try_from(live_after_warmup).unwrap_or(i64::MAX);
     Run {
         step,
         draw,
+        draw_times,
         bytes_out,
         measured,
         live_growth,
@@ -248,4 +254,29 @@ fn racer_metrics() {
         );
     }
     report.write_and_check();
+}
+
+/// Wall time per frame of each scenario's draw, for comparing builds and SIMD levels on one
+/// machine (`scripts/bench-kernels.sh`): the metrics above count one thread's instructions, which
+/// says nothing about how fast they run or what other threads do.
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn racer_times() {
+    println!("| scenario | tier | min ms/frame | median ms/frame | p99 ms/frame |");
+    println!("| --- | --- | ---: | ---: | ---: |");
+    for (name, presenter) in SCENARIOS {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            times.extend(run_once(name, presenter).draw_times);
+        }
+        times.sort_unstable();
+        let ms = |time: Duration| time.as_secs_f64() * 1e3;
+        println!(
+            "| {name} | {} | {:.2} | {:.2} | {:.2} |",
+            bmux_cpu_dispatch::tier_name(),
+            ms(times[0]),
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 99 / 100]),
+        );
+    }
 }

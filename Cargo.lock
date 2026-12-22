@@ -6013,6 +6013,7 @@ name = "bmux_image"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
+ "bmux_cpu_dispatch",
  "bmux_ipc",
  "bmux_raster",
  "bmux_test_support",
@@ -6886,6 +6887,7 @@ dependencies = [
 name = "bmux_raster"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_cpu_dispatch",
  "bmux_gif",
  "libm",
  "switchy_deflate",
@@ -7429,6 +7431,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
+ "bmux_cpu_dispatch",
  "bmux_terminal_protocol",
  "bmux_test_support",
  "bmux_toml",
@@ -7546,6 +7549,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
+ "bmux_cpu_dispatch",
  "bmux_keyboard",
  "bmux_plugin_ident",
  "bmux_plugin_schema",
@@ -7573,6 +7577,7 @@ dependencies = [
  "bmux_bench",
  "bmux_cell_geometry",
  "bmux_color",
+ "bmux_cpu_dispatch",
  "bmux_keyboard",
  "bmux_terminal_grid",
  "bmux_text_edit",

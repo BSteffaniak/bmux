@@ -16,6 +16,8 @@ libm            = { workspace = true }
 switchy_deflate = { workspace = true }
 
 [dev-dependencies]
+# Times the benchmarks.
+bmux_cpu_dispatch = { workspace = true }
 # Fixtures record decoded pixels as SHA-256 digests.
 switchy_digest = { workspace = true }
 

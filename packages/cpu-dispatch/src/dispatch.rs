@@ -281,23 +281,23 @@ macro_rules! __dispatch {
         }
     };
 
-    // Define one version and call it.
+    // Define one version and call it. Its name is visible in the body, so it is an unlikely one.
     (
         @run [] [$($decl:tt)*] [$($names:tt)*]
         [$($arg:ident : $ty:ty,)*] [$($output:tt)*] [$($clause:tt)*] $body:tt
     ) => {{
-        fn version<$($decl)*>($($arg: $ty),*) $($output)* $($clause)* $body
-        version::<$($names)*>($($arg),*)
+        fn dispatched_version<$($decl)*>($($arg: $ty),*) $($output)* $($clause)* $body
+        dispatched_version::<$($names)*>($($arg),*)
     }};
     (
         @run [$($features:tt)+] [$($decl:tt)*] [$($names:tt)*]
         [$($arg:ident : $ty:ty,)*] [$($output:tt)*] [$($clause:tt)*] $body:tt
     ) => {{
         $($features)+
-        fn version<$($decl)*>($($arg: $ty),*) $($output)* $($clause)* $body
-        // SAFETY: the tier is active, so the CPU has every feature `version` is compiled for:
+        fn dispatched_version<$($decl)*>($($arg: $ty),*) $($output)* $($clause)* $body
+        // SAFETY: the tier is active, so the CPU has every feature `dispatched_version` is compiled for:
         // detection and `$features` read them from the same table (`__tier_features!`), and an
         // active tier has always been detected (`select`).
-        unsafe { version::<$($names)*>($($arg),*) }
+        unsafe { dispatched_version::<$($names)*>($($arg),*) }
     }};
 }

@@ -51,6 +51,8 @@ libc = { workspace = true }
 web-time = { workspace = true }
 
 [dev-dependencies]
+# Times the benchmarks.
+bmux_cpu_dispatch = { workspace = true }
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
 proptest          = { workspace = true }

@@ -20,6 +20,8 @@ serde                     = { workspace = true, features = ["derive", "std", "rc
 switchy_error_derive      = { workspace = true }
 
 [dev-dependencies]
+# Times the benchmarks.
+bmux_cpu_dispatch = { workspace = true }
 bmux_test_support = { workspace = true }
 bmux_toml         = { workspace = true }
 bmux_tui          = { workspace = true }

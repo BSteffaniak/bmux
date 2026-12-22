@@ -34,6 +34,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# Times the benchmarks.
+bmux_cpu_dispatch = { workspace = true }
 # The PNG cancellation tests build their fixtures with it under `iterm2` too.
 bmux_test_support = { workspace = true }
 switchy_deflate   = { workspace = true }

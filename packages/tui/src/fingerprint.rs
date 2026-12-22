@@ -67,3 +67,31 @@ pub fn fingerprint(hash: impl FnOnce(&mut Fingerprint)) -> u64 {
     hash(&mut state);
     state.finish()
 }
+
+#[cfg(test)]
+mod bench {
+    use std::hash::DefaultHasher;
+    use std::hint::black_box;
+
+    use bmux_cpu_dispatch::testing::{report_header, report_throughput};
+
+    use super::*;
+
+    /// For `scripts/bench-kernels.sh`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_kernels() {
+        let bytes: Vec<u8> = (0..1_u64 << 20).flat_map(u64::to_le_bytes).collect();
+        report_header();
+        report_throughput("SipHash-1-3, 8 MiB", bytes.len(), || {
+            let mut hasher = DefaultHasher::new();
+            hasher.write(black_box(&bytes));
+            black_box(hasher.finish());
+        });
+        report_throughput("Fingerprint, 8 MiB", bytes.len(), || {
+            let mut hasher = Fingerprint::new();
+            hasher.write(black_box(&bytes));
+            black_box(hasher.finish());
+        });
+    }
+}

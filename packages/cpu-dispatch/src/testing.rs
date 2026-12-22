@@ -95,7 +95,7 @@ pub fn report_throughput(label: &str, bytes: usize, work: impl FnMut()) -> Timin
 #[cfg(not(feature = "simulator"))]
 pub fn report_header() {
     println!("| kernel | tier | min ms | median ms | MB/s at min | MB/s at median |");
-    println!("|---|---|---:|---:|---:|---:|");
+    println!("| --- | --- | ---: | ---: | ---: | ---: |");
 }
 
 #[cfg(test)]
