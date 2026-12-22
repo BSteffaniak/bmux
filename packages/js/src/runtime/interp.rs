@@ -1773,13 +1773,18 @@ impl Runtime {
                     self.super_set(&home, &this, &k, v, code.strict)?;
                 }
                 Instr::GetPrivate { dst, obj, name } => {
-                    let (o, n) = (r!(obj).get(), r!(name).get());
-                    let v = self.private_get(&o, &n)?;
-                    r!(dst) = Val::from(v);
+                    let (o, n) = (r!(obj).clone(), r!(name).clone());
+                    let v = match self.private_data(&o, &n) {
+                        Some(v) => v,
+                        None => Val::from(self.private_get(&o.get(), &n.get())?),
+                    };
+                    r!(dst) = v;
                 }
                 Instr::SetPrivate { obj, name, src } => {
-                    let (o, n, v) = (r!(obj).get(), r!(name).get(), r!(src).get());
-                    self.private_set(&o, &n, v)?;
+                    let (o, n, v) = (r!(obj).clone(), r!(name).clone(), r!(src).clone());
+                    if !self.private_store(&o, &n, &v) {
+                        self.private_set(&o.get(), &n.get(), v.into_value())?;
+                    }
                 }
                 Instr::DefinePrivate { obj, name, src } => {
                     let (o, n, v) = (r!(obj).get(), r!(name).get(), r!(src).get());
@@ -4276,6 +4281,41 @@ impl Runtime {
                 "cannot access private member {d} on an object whose class did not declare it"
             ))
         }
+    }
+
+    /// The slot index of private element `n` of object `o` from the lookup cache, with its
+    /// attributes, when `o`'s properties are shaped and the cache knows its shape.
+    #[inline]
+    fn private_cached(&self, object: &Val, name: &Val) -> Option<(Gc, u32, u32)> {
+        let (g, name) = (object.as_object()?, name.as_symbol()?);
+        let shape = self.heap.obj(g).shape()?;
+        let entry = self.private_slots[Self::private_cache_index(shape, name)];
+        (entry[0] == shape + 1 && entry[1] == name.0).then_some((g, entry[2], entry[3]))
+    }
+
+    /// A cached private data element's value (a field or a method), without conversions.
+    #[inline]
+    fn private_data(&self, o: &Val, n: &Val) -> Option<Val> {
+        let (g, i, attrs) = self.private_cached(o, n)?;
+        if attrs & u32::from(ACCESSOR) != 0 {
+            return None;
+        }
+        self.heap.obj(g).data_at(i)
+    }
+
+    /// Writes a cached private field; false when the cache does not know it as one.
+    #[inline]
+    fn private_store(&mut self, object: &Val, name: &Val, value: &Val) -> bool {
+        let Some((g, slot, attrs)) = self.private_cached(object, name) else {
+            return false;
+        };
+        if attrs & u32::from(ACCESSOR | WRITABLE) != u32::from(WRITABLE) {
+            return false;
+        }
+        self.heap
+            .obj_mut_storing(g, value)
+            .set_slot_at(slot, value.clone());
+        true
     }
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.

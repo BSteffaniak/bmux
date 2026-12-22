@@ -322,6 +322,18 @@ impl Val {
         }
     }
 
+    /// The symbol (or private name), if this is one.
+    #[inline]
+    #[must_use]
+    pub const fn as_symbol(&self) -> Option<Atom> {
+        if self.0 & TAG_MASK == TAG_SYMBOL {
+            #[allow(clippy::cast_possible_truncation)] // Symbol payloads are 32-bit atoms.
+            Some(Atom(self.0 as u32))
+        } else {
+            None
+        }
+    }
+
     /// Whether this is a string.
     #[inline]
     #[must_use]
