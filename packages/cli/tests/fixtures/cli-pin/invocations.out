@@ -1372,9 +1372,10 @@ Commands:
   perf                             Runtime performance telemetry controls
   doctor                           Run system-wide health checks
   keymap                           Keymap tools and diagnostics
-  terminal                         Terminal capability tools and diagnostics
+  render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
   env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
@@ -1470,8 +1471,8 @@ Commands:
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
-  close-active-floating-pane       Close the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
@@ -1608,9 +1609,10 @@ Commands:
   perf                             Runtime performance telemetry controls
   doctor                           Run system-wide health checks
   keymap                           Keymap tools and diagnostics
-  terminal                         Terminal capability tools and diagnostics
+  render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
   env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
@@ -1706,8 +1708,8 @@ Commands:
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
-  close-active-floating-pane       Close the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane

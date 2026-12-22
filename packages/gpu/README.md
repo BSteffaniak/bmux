@@ -1,0 +1,29 @@
+# bmux_gpu
+
+GPU devices for BMUX's renderers, with no product concepts: which adapter to
+use, one device several renderers share, reading results back, keeping compiled
+pipelines, and falling back when a device is lost or draws wrongly.
+
+Creating anything here loads GPU drivers, so nothing happens until a renderer
+asks. Never add this crate to `bmux_cli`, `bmux_tui`, `bmux_tui_components` or
+anything a server or simulation links: `bmux render backends` looks at adapters
+through the separate `bmux-gpu-probe` executable.
+
+- `enumerate` lists every adapter: the primary APIs (Vulkan, Metal, Direct3D 12)
+  first, then OpenGL.
+- `GpuContext::create` picks an adapter with `bmux_render_policy::choose`, tries
+  the next one when a device cannot be made, and returns the device, the queue,
+  what was granted and one line to log (`GpuContext::summary`).
+- `SharedGpu` owns the process's context: one device for every renderer, retried
+  later after it is lost (`RetryPolicy`), and kept from a renderer whose self-check
+  failed on it (`SharedGpu::self_check`) for the rest of the session.
+- `ReadbackRing` reads buffers and textures back without waiting for the GPU each
+  frame; `SharedTexture` hands a texture to another renderer on the same context;
+  `PipelineCacheFile` keeps compiled Vulkan pipelines between runs.
+- `check_device` draws and computes a known pattern and compares it with the CPU.
+
+`WGPU_BACKEND` limits which APIs are used at all. The variables that choose an
+adapter are read by `bmux_render_policy`.
+
+The tests run on whatever adapters exist and require a software one (lavapipe,
+WARP). `BMUX_GPU_TESTS=off` skips them on a machine without.

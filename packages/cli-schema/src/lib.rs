@@ -281,6 +281,10 @@ pub enum Command {
     Keymap {
         command: KeymapCommand [subcommand],
     } [],
+    /// GPU, CPU thread and SIMD choices of renderers
+    Render {
+        command: RenderCommand [subcommand],
+    } [],
     /// Terminal capability tools and diagnostics
     Terminal {
         command: TerminalCommand [subcommand],
@@ -926,6 +930,19 @@ pub enum ConfigProfilesCommand {
     /// Evaluate auto-select rules in current environment
     Evaluate {
         /// Print output as JSON
+        json: bool [.long()],
+    } [],
+}
+}
+
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
+pub enum RenderCommand {
+    /// List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+    Backends {
+        /// Also draw and compute a test pattern on every GPU adapter and verify the result
+        check: bool [.long()],
+        /// Print the listing as JSON
         json: bool [.long()],
     } [],
 }

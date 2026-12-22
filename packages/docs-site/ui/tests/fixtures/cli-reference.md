@@ -22,6 +22,7 @@ Server-backed terminal multiplexer CLI
 - `config` — Configuration management and inspection
 - `doctor` — Run system-wide health checks
 - `keymap` — Keymap tools and diagnostics
+- `render` — GPU, CPU thread and SIMD choices of renderers
 - `terminal` — Terminal capability tools and diagnostics
 - `sandbox` — Run bmux in an isolated ephemeral sandbox environment
 - `slot` — Manage bmux slots (multi-version installs)
@@ -471,6 +472,27 @@ Explain effective action for a key chord
 |------|-------------|--------|---------|
 | `--mode` | Resolve inside a specific modal mode id |  |  |
 | `--json` | Print output as JSON | `true`, `false` |  |
+
+### `bmux render`
+
+GPU, CPU thread and SIMD choices of renderers
+
+**Subcommands:**
+
+- `backends` — List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+
+#### `bmux render backends`
+
+List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+
+**Usage:** `bmux render backends [OPTIONS]`
+
+**Options:**
+
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--check` | Also draw and compute a test pattern on every GPU adapter and verify the result | `true`, `false` |  |
+| `--json` | Print the listing as JSON | `true`, `false` |  |
 
 ### `bmux terminal`
 

@@ -46,6 +46,7 @@ pub(super) async fn run_default_server_attach(
     switchy_log::info!("attach.bootstrap.default_start");
     if let Ok(config) = BmuxConfig::load() {
         super::priority::apply_process_interactive_priority(&config.performance.scheduling);
+        super::render_cli::limit_simd(&config.rendering);
     }
     // Bare `bmux` attaches locally unless `--target` is given explicitly;
     // `BMUX_TARGET` and `connections.default_target` do not redirect it.
@@ -657,6 +658,7 @@ async fn run_server_start_inner(
 
     super::open_files::raise();
     super::priority::apply_process_interactive_priority(&config.performance.scheduling);
+    super::render_cli::limit_simd(&config.rendering);
     switchy_log::info!("server.startup.plugins.scan.begin");
     let registry = scan_available_plugins(&config, &paths)?;
     switchy_log::info!(
@@ -1443,6 +1445,7 @@ pub(super) async fn run_session_attach(
     );
     if let Ok(config) = BmuxConfig::load() {
         super::priority::apply_process_interactive_priority(&config.performance.scheduling);
+        super::render_cli::limit_simd(&config.rendering);
     }
     let provider = super::attach::provider::resolve(target)?;
     if !provider.requires_fallback_client() {

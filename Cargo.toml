@@ -140,8 +140,11 @@ members = [
     "packages/mobile-ffi",
     "packages/image",
     "packages/raster",
+    "packages/render-policy",
     "packages/canvas",
     "packages/gif",
+    "packages/gpu",
+    "packages/gpu-probe",
     "packages/css",
     "packages/text",
     "packages/dom",
@@ -344,6 +347,7 @@ bmux_example_traced_library = { version = "0.0.1-alpha.5", default-features = fa
 bmux_example_watcher_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "examples/watcher-plugin" }
 bmux_fonts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/fonts" }
 bmux_gif = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gif" }
+bmux_gpu = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gpu" }
 bmux_html = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html" }
 bmux_html_parser = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html-parser" }
 bmux_html_models = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html/models" }
@@ -390,6 +394,7 @@ bmux_presenter_plugin_api = { version = "0.0.1-alpha.5", default-features = fals
 bmux_presenter_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/presenter-runtime" }
 bmux_pty = { version = "0.0.1-alpha.5", default-features = false, path = "packages/pty" }
 bmux_raster = { version = "0.0.1-alpha.5", default-features = false, path = "packages/raster" }
+bmux_render_policy = { version = "0.0.1-alpha.5", default-features = false, path = "packages/render-policy" }
 bmux_recording_bridge = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-bridge" }
 bmux_recording_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-protocol" }
 bmux_recording_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-runtime" }

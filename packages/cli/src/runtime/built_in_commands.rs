@@ -31,6 +31,8 @@ pub enum BuiltInHandlerId {
     Keymap,
     KeymapDoctor,
     KeymapExplain,
+    Render,
+    RenderBackends,
     Terminal,
     TerminalDoctor,
     TerminalInstallTerminfo,
@@ -247,6 +249,16 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
             BuiltInHandlerId::KeymapExplain,
             &["keymap", "explain"],
             "Explain effective keybinding resolution",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::Render,
+            &["render"],
+            "GPU, CPU thread and SIMD choices of renderers",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::RenderBackends,
+            &["render", "backends"],
+            "List rendering hardware and what each renderer uses",
         ),
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::Terminal,

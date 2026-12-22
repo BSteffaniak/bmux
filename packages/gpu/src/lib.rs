@@ -1,0 +1,26 @@
+//! Neutral GPU context: adapter choice, one shared device, loss and self-check handling,
+//! readback and a pipeline cache. See the README for what belongs here and who may link it.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+mod adapters;
+mod check;
+mod context;
+mod pipeline_cache;
+mod readback;
+mod shared;
+#[cfg(test)]
+mod tests;
+
+pub use adapters::enumerate;
+pub use bmux_render_policy as policy;
+pub use check::check_device;
+pub use context::{
+    ContextId, ContextOptions, CreateError, Created, GpuContext, Granted, WindowTarget,
+};
+pub use pipeline_cache::PipelineCacheFile;
+pub use readback::{Readback, ReadbackError, ReadbackRing, Ticket};
+pub use shared::{Health, RetryPolicy, SelfCheck, SharedGpu, SharedTexture, Unavailable};
+pub use wgpu;

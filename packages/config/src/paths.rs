@@ -14,6 +14,19 @@ pub struct EnvOverrideDoc {
     pub description: &'static str,
 }
 
+/// How many variables override `[rendering]`.
+const RENDERING: usize = bmux_render_policy::ENVIRONMENT_VARIABLES.len();
+
+/// The documentation of the rendering variable at `index`.
+const fn rendering(index: usize) -> EnvOverrideDoc {
+    let variable = &bmux_render_policy::ENVIRONMENT_VARIABLES[index];
+    EnvOverrideDoc {
+        variable: variable.name,
+        scope: "rendering",
+        description: variable.description,
+    }
+}
+
 /// Path and runtime environment overrides recognized by bmux.
 pub static ENV_OVERRIDE_DOCS: &[EnvOverrideDoc] = &[
     EnvOverrideDoc {
@@ -86,7 +99,20 @@ pub static ENV_OVERRIDE_DOCS: &[EnvOverrideDoc] = &[
         scope: "slot",
         description: "Colon-separated path prefixes that, when a manifest file lives under one of them, make write-side helpers refuse to modify the file.",
     },
+    rendering(0),
+    rendering(1),
+    rendering(2),
+    rendering(3),
+    rendering(4),
+    rendering(5),
+    rendering(6),
+    rendering(7),
+    rendering(8),
+    rendering(9),
 ];
+
+// Every rendering variable is listed above.
+const _: () = assert!(RENDERING == 10);
 
 /// Configuration paths for bmux
 #[derive(Debug, Clone)]

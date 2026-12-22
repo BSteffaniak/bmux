@@ -264,11 +264,15 @@ impl ConfigLoadOverrides {
 pub mod artifact_approval;
 pub mod keybind;
 pub mod paths;
+mod rendering;
 pub mod web;
 
 pub use bmux_config_doc::{ConfigDocSchema, FieldDoc};
 pub use keybind::{KeyBindingConfig, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, ResolvedTimeout};
 pub use paths::{ConfigPaths, ENV_OVERRIDE_DOCS, EnvOverrideDoc};
+pub use rendering::{
+    RenderingBtermConfig, RenderingConfig, RenderingHtmlConfig, RenderingRaster3dConfig,
+};
 
 fn process_config_overrides() -> &'static std::sync::RwLock<Option<ConfigLoadOverrides>> {
     static OVERRIDES: std::sync::OnceLock<std::sync::RwLock<Option<ConfigLoadOverrides>>> =
@@ -1176,6 +1180,9 @@ pub struct BmuxConfig {
     /// Performance diagnostics capture controls and telemetry safety limits
     #[config_doc(nested)]
     pub performance: PerformanceConfig,
+    /// Which GPU, CPU threads and SIMD level renderers use
+    #[config_doc(nested)]
+    pub rendering: RenderingConfig,
     /// Runtime diagnostic log rotation, retention, and sink selection
     #[config_doc(nested)]
     pub logs: LogsConfig,

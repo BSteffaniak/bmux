@@ -24,9 +24,10 @@ Commands:
   perf                             Runtime performance telemetry controls
   doctor                           Run system-wide health checks
   keymap                           Keymap tools and diagnostics
-  terminal                         Terminal capability tools and diagnostics
+  render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
   env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
@@ -122,8 +123,8 @@ Commands:
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
-  close-active-floating-pane       Close the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
@@ -172,9 +173,10 @@ Commands:
   perf                             Runtime performance telemetry controls
   doctor                           Run system-wide health checks
   keymap                           Keymap tools and diagnostics
-  terminal                         Terminal capability tools and diagnostics
+  render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
   env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
@@ -270,8 +272,8 @@ Commands:
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
-  close-active-floating-pane       Close the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
@@ -320,9 +322,10 @@ Commands:
   perf                             Runtime performance telemetry controls
   doctor                           Run system-wide health checks
   keymap                           Keymap tools and diagnostics
-  terminal                         Terminal capability tools and diagnostics
+  render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
   env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
@@ -418,8 +421,8 @@ Commands:
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
-  close-active-floating-pane       Close the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
@@ -5545,16 +5548,15 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux terminal --help
+$ bmux render --help
 exit 0 stdout
-Terminal capability tools and diagnostics
+GPU, CPU thread and SIMD choices of renderers
 
-Usage: bmux terminal [OPTIONS] <COMMAND>
+Usage: bmux render [OPTIONS] <COMMAND>
 
 Commands:
-  doctor            Core terminal doctor command proxy
-  help              Print this message or the help of the given subcommand(s)
-  install-terminfo  Core terminal install-terminfo command proxy
+  backends  List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -5563,16 +5565,15 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux terminal -h
+$ bmux render -h
 exit 0 stdout
-Terminal capability tools and diagnostics
+GPU, CPU thread and SIMD choices of renderers
 
-Usage: bmux terminal [OPTIONS] <COMMAND>
+Usage: bmux render [OPTIONS] <COMMAND>
 
 Commands:
-  doctor            Core terminal doctor command proxy
-  help              Print this message or the help of the given subcommand(s)
-  install-terminfo  Core terminal install-terminfo command proxy
+  backends  List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -5581,16 +5582,15 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux help terminal
+$ bmux help render
 exit 0 stdout
-Terminal capability tools and diagnostics
+GPU, CPU thread and SIMD choices of renderers
 
-Usage: bmux terminal [OPTIONS] <COMMAND>
+Usage: bmux render [OPTIONS] <COMMAND>
 
 Commands:
-  doctor            Core terminal doctor command proxy
-  help              Print this message or the help of the given subcommand(s)
-  install-terminfo  Core terminal install-terminfo command proxy
+  backends  List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -5599,97 +5599,46 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux terminal doctor --help
+$ bmux render backends --help
 exit 0 stdout
-Core terminal doctor command proxy
+List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
 
-Usage: bmux terminal doctor [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
+Usage: bmux render backends [OPTIONS]
 
 Options:
+      --check                       Also draw and compute a test pattern on every GPU adapter and verify the result
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the listing as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux terminal doctor -h
+$ bmux render backends -h
 exit 0 stdout
-Core terminal doctor command proxy
+List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
 
-Usage: bmux terminal doctor [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
+Usage: bmux render backends [OPTIONS]
 
 Options:
+      --check                       Also draw and compute a test pattern on every GPU adapter and verify the result
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the listing as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux help terminal doctor
+$ bmux help render backends
 exit 0 stdout
-Core terminal doctor command proxy
+List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and why
 
-Usage: bmux terminal doctor [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
+Usage: bmux render backends [OPTIONS]
 
 Options:
+      --check                       Also draw and compute a test pattern on every GPU adapter and verify the result
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux terminal install-terminfo --help
-exit 0 stdout
-Core terminal install-terminfo command proxy
-
-Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux terminal install-terminfo -h
-exit 0 stdout
-Core terminal install-terminfo command proxy
-
-Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help terminal install-terminfo
-exit 0 stdout
-Core terminal install-terminfo command proxy
-
-Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the listing as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -6252,6 +6201,156 @@ Options:
           Set log level for file logging
           
           [possible values: error, warn, info, debug, trace]
+
+$ bmux terminal --help
+exit 0 stdout
+Terminal capability tools and diagnostics
+
+Usage: bmux terminal [OPTIONS] <COMMAND>
+
+Commands:
+  doctor            Core terminal doctor command proxy
+  help              Print this message or the help of the given subcommand(s)
+  install-terminfo  Core terminal install-terminfo command proxy
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux terminal -h
+exit 0 stdout
+Terminal capability tools and diagnostics
+
+Usage: bmux terminal [OPTIONS] <COMMAND>
+
+Commands:
+  doctor            Core terminal doctor command proxy
+  help              Print this message or the help of the given subcommand(s)
+  install-terminfo  Core terminal install-terminfo command proxy
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help terminal
+exit 0 stdout
+Terminal capability tools and diagnostics
+
+Usage: bmux terminal [OPTIONS] <COMMAND>
+
+Commands:
+  doctor            Core terminal doctor command proxy
+  help              Print this message or the help of the given subcommand(s)
+  install-terminfo  Core terminal install-terminfo command proxy
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux terminal doctor --help
+exit 0 stdout
+Core terminal doctor command proxy
+
+Usage: bmux terminal doctor [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux terminal doctor -h
+exit 0 stdout
+Core terminal doctor command proxy
+
+Usage: bmux terminal doctor [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help terminal doctor
+exit 0 stdout
+Core terminal doctor command proxy
+
+Usage: bmux terminal doctor [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux terminal install-terminfo --help
+exit 0 stdout
+Core terminal install-terminfo command proxy
+
+Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux terminal install-terminfo -h
+exit 0 stdout
+Core terminal install-terminfo command proxy
+
+Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help terminal install-terminfo
+exit 0 stdout
+Core terminal install-terminfo command proxy
+
+Usage: bmux terminal install-terminfo [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
 
 $ bmux sandbox --help
 exit 0 stdout
@@ -20045,45 +20144,6 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux close-active-floating-pane --help
-exit 0 stdout
-Close the active floating pane
-
-Usage: bmux close-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux close-active-floating-pane -h
-exit 0 stdout
-Close the active floating pane
-
-Usage: bmux close-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help close-active-floating-pane
-exit 0 stdout
-Close the active floating pane
-
-Usage: bmux close-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
 $ bmux connect --help
 exit 0 stdout
 Attach to a saved host, or pair this device with a host
@@ -20140,6 +20200,45 @@ Options:
       --name <ALIAS>                Name to save the host as (with --pair)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux close-active-floating-pane --help
+exit 0 stdout
+Close the active floating pane
+
+Usage: bmux close-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux close-active-floating-pane -h
+exit 0 stdout
+Close the active floating pane
+
+Usage: bmux close-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help close-active-floating-pane
+exit 0 stdout
+Close the active floating pane
+
+Usage: bmux close-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

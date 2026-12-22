@@ -1,7 +1,7 @@
 use bmux_cli_schema::{
     Command, ConfigCommand, ConfigProfilesCommand, ConfigScopeCommand, KeymapCommand, LogsCommand,
-    RecordingEventKindArg, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg, SandboxStatusArg,
-    ServerAutostartCommand, ServerCommand, SlotCommand, TerminalCommand,
+    RecordingEventKindArg, RenderCommand, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg,
+    SandboxStatusArg, ServerAutostartCommand, ServerCommand, SlotCommand, TerminalCommand,
 };
 use bmux_config::{BmuxConfig, SandboxCleanupSource};
 use bmux_error::Result;
@@ -252,6 +252,9 @@ pub(super) fn built_in_handler_for_command(command: &Command) -> BuiltInHandlerI
         Command::Keymap { command } => match command {
             KeymapCommand::Doctor { .. } => BuiltInHandlerId::KeymapDoctor,
             KeymapCommand::Explain { .. } => BuiltInHandlerId::KeymapExplain,
+        },
+        Command::Render { command } => match command {
+            RenderCommand::Backends { .. } => BuiltInHandlerId::RenderBackends,
         },
         Command::Terminal { command } => match command {
             TerminalCommand::Doctor { .. } => BuiltInHandlerId::TerminalDoctor,
@@ -590,6 +593,12 @@ pub(super) async fn dispatch_built_in_command(
                 command: KeymapCommand::Explain { key, mode, json },
             },
         ) => run_keymap_explain(key, mode.as_deref(), *json),
+        (
+            BuiltInHandlerId::RenderBackends,
+            Command::Render {
+                command: RenderCommand::Backends { check, json },
+            },
+        ) => super::render_cli::run_render_backends(*check, *json).await,
         (
             BuiltInHandlerId::TerminalDoctor,
             Command::Terminal {

@@ -85,7 +85,7 @@ pub(crate) async fn run_playbook_with_host(
     host: Arc<dyn HostAdapter>,
 ) -> Result<bmux_playbook::types::PlaybookResult> {
     let managed = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
-    let run = bmux_playbook::run(playbook, target_server, options, host);
+    let run = Box::pin(bmux_playbook::run(playbook, target_server, options, host));
     if managed {
         return run.await;
     }

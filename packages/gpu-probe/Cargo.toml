@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics"]
+description = "Lists GPU adapters for `bmux render backends`, apart from the bmux executable"
+edition     = { workspace = true }
+keywords    = ["adapter", "bmux", "gpu", "wgpu"]
+license     = { workspace = true }
+name        = "bmux_gpu_probe"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "bmux-gpu-probe"
+path = "src/main.rs"
+
+[dependencies]
+bmux_gpu           = { workspace = true }
+bmux_render_policy = { workspace = true }
+serde_json         = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_gpu/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
+]

@@ -15,9 +15,11 @@ version     = { workspace = true }
 bmux_config_composition = { workspace = true }
 bmux_config_doc         = { workspace = true }
 bmux_config_doc_derive  = { workspace = true }
+bmux_cpu_dispatch       = { workspace = true }
 bmux_event_models       = { workspace = true, features = ["serde"] }
 bmux_ipc                = { workspace = true }
 bmux_keybind            = { workspace = true }
+bmux_render_policy      = { workspace = true }
 bmux_slots              = { workspace = true }
 
 # External dependencies
@@ -41,6 +43,8 @@ fail-on-warnings = [
     "bmux_event_models/fail-on-warnings",
     "bmux_keybind/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
+    "bmux_cpu_dispatch/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
     "bmux_slots/fail-on-warnings",
     "bmux_config_doc/fail-on-warnings",
     "bmux_config_composition/fail-on-warnings",

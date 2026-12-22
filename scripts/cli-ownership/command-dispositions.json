@@ -18,7 +18,8 @@
     "plugin": "Manifest declares the native plugin command or alias. Exposure does not imply activation or authorize a core fallback.",
     "namespace": "Dispatch-only prefix composed from the child owners; do not transfer a whole mixed namespace to one plugin.",
     "hidden": "Manifest command is not exposed in the CLI. Do not turn an internal binding into a public leaf.",
-    "migration": "Domain behavior belongs to the declared plugin; no parallel static leaf or proxy to the removed handler. See docs/development/cli-command-ownership-audit.md."
+    "migration": "Domain behavior belongs to the declared plugin; no parallel static leaf or proxy to the removed handler. See docs/development/cli-command-ownership-audit.md.",
+    "render": "List the machine's rendering hardware and what the configuration makes of it, for choosing hardware before anything draws; it runs no plugin. See packages/cli/src/runtime/render_cli.rs."
   },
   "paths": {
     "access": {
@@ -3728,6 +3729,19 @@
         }
       ],
       "frozen_help": true
+    },
+    "render": {
+      "disposition": "retain-core",
+      "owner": "core",
+      "reason": "render",
+      "schema": "Command::Render"
+    },
+    "render backends": {
+      "disposition": "retain-core",
+      "owner": "core",
+      "reason": "render",
+      "schema": "RenderCommand::Backends",
+      "core": "RenderBackends"
     },
     "reset-order": {
       "disposition": "retain-plugin",
