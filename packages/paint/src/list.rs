@@ -33,15 +33,25 @@ pub struct DisplayList {
     pub slots: BTreeMap<NodeId, u32>,
     /// Link indices by link element.
     pub(crate) link_index: BTreeMap<NodeId, u32>,
-    /// The fragments with metadata items (focus targets, anchors, links), in tree order:
-    /// projections add the document's metadata from these in this order.
-    pub meta_order: Vec<usize>,
+    /// The fragments with metadata items (focus targets, anchors, links), in tree order,
+    /// found when first asked for after a change ([`Self::meta_order`]).
+    pub(crate) meta_order: MetaOrder,
     /// What builds derived from nodes and styles, kept while the source says nothing
     /// changed ([`crate::PaintSource::memo_epoch`]).
     pub(crate) memo: crate::build::Memo,
 }
 
 impl DisplayList {
+    /// The fragments of `tree` (the tree this list was built from) with metadata items
+    /// (focus targets, anchors, links), in tree order: projections add the document's
+    /// metadata from these in this order.
+    #[must_use]
+    pub fn meta_order(&self, tree: &bmux_layout::tree::FragmentTree) -> &[usize] {
+        self.meta_order
+            .0
+            .get_or_init(|| crate::build::meta_order(self, tree))
+    }
+
     /// Start from what `previous` (a list of the same document, before a new layout of it
     /// at another size) derived from the document: its links and what its builds kept
     /// ([`crate::PaintSource::memo_epoch`]), so building this list reads geometry alone
@@ -65,6 +75,24 @@ impl NodeItems {
         } else {
             &self.meta_children
         }
+    }
+}
+
+/// [`DisplayList::meta_order`], found on demand.
+#[derive(Debug, Clone, Default)]
+pub struct MetaOrder(std::cell::OnceCell<Vec<usize>>);
+
+impl MetaOrder {
+    /// Forget the order (the list changed).
+    pub(crate) fn reset(&mut self) {
+        self.0 = std::cell::OnceCell::new();
+    }
+}
+
+impl PartialEq for MetaOrder {
+    /// Derived from the items: lists with the same items are equal whether they found it.
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 

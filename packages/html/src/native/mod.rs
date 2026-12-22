@@ -351,7 +351,7 @@ impl NativePage {
     fn focus_permutation(
         &mut self,
         key: Vec<(NodeId, i32)>,
-        list: &bmux_paint::DisplayList,
+        (tree, list): (&FragmentTree, &bmux_paint::DisplayList),
     ) -> Vec<usize> {
         let version = self.native.dom.order_version();
         let mut cached = self
@@ -394,7 +394,7 @@ impl NativePage {
                 let rank =
                     |node: NodeId| (node.0, order.get(&node.0).copied().unwrap_or(usize::MAX));
                 cached.ranks.extend(key.iter().map(|&(node, _)| rank(node)));
-                cached.ranks.extend(focus_targets(list).map(rank));
+                cached.ranks.extend(focus_targets(list, tree).map(rank));
                 cached
                     .ranks
                     .extend(self.frames.keys().map(|&node| rank(node)));
@@ -1285,7 +1285,7 @@ impl NativePage {
             .iter()
             .map(|focusable| (focusable.node, focusable.tab_index))
             .collect();
-        let permutation = self.focus_permutation(key, list);
+        let permutation = self.focus_permutation(key, (tree, list));
         let mut unsorted: Vec<Option<crate::models::Focusable>> =
             std::mem::take(&mut snapshot.focusables)
                 .into_iter()
@@ -1876,8 +1876,11 @@ fn document_extent(tree: &FragmentTree, snapshot: &LayoutSnapshot, cell: CellSiz
 }
 
 /// The nodes of the focus targets `list` paints, hidden or not.
-fn focus_targets(list: &bmux_paint::DisplayList) -> impl Iterator<Item = NodeId> + '_ {
-    list.meta_order.iter().flat_map(move |&index| {
+fn focus_targets<'a>(
+    list: &'a bmux_paint::DisplayList,
+    tree: &FragmentTree,
+) -> impl Iterator<Item = NodeId> + 'a {
+    list.meta_order(tree).iter().flat_map(move |&index| {
         list.nodes[index]
             .items
             .iter()

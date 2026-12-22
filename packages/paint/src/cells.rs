@@ -191,7 +191,7 @@ pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> P
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
-    for &index in &list.meta_order {
+    for &index in list.meta_order(tree) {
         for item in projector.items(index) {
             if crate::build::adds_metadata(item) {
                 ops.clear();
@@ -223,7 +223,7 @@ pub fn project_metadata(list: &DisplayList, tree: &FragmentTree, cell: CellSize)
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
-    for &index in &list.meta_order {
+    for &index in list.meta_order(tree) {
         for item in projector.items(index) {
             if crate::build::adds_metadata(item) {
                 ops.clear();

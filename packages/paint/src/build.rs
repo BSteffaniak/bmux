@@ -195,12 +195,12 @@ fn update_with(
                 node.meta_all = !flat.children.is_empty();
                 node.subtree = node.subtree.wrapping_add(1);
             }
-            list.meta_order = meta_order(list, tree);
+            list.meta_order.reset();
             return;
         }
         meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
         if meta_moved {
-            list.meta_order = meta_order(list, tree);
+            list.meta_order.reset();
         }
         return;
     };
@@ -244,13 +244,13 @@ fn update_with(
     list.memo = memo;
     meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
     if meta_moved {
-        list.meta_order = meta_order(list, tree);
+        list.meta_order.reset();
     }
 }
 
 /// The fragments with metadata items in tree order, found through the fragments with
 /// metadata below them.
-fn meta_order(list: &DisplayList, tree: &FragmentTree) -> Vec<usize> {
+pub fn meta_order(list: &DisplayList, tree: &FragmentTree) -> Vec<usize> {
     let mut out = Vec::new();
     if tree.get(0).is_none() {
         return out;
