@@ -58,6 +58,18 @@ impl Frames {
             .find(|state| state.frame.realm == realm)
     }
 
+    /// The shown frame whose layout id is `frame`.
+    pub fn by_layout(&self, frame: bmux_html_models::FrameId) -> Option<Rc<State>> {
+        if frame == bmux_html_models::FrameId::TOP {
+            return None;
+        }
+        self.states
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|state| state.frame.layout == frame)
+    }
+
     /// Every live browsing context below the top-level one, in creation order.
     pub fn nested(&self) -> Vec<Rc<State>> {
         self.states
@@ -156,6 +168,9 @@ pub struct FrameInfo {
     pub scripts: bool,
     /// Its base URL is its parent's (`srcdoc`, `about:blank`), not its own URL.
     pub inherits_base: bool,
+    /// Its id in the page's layout (`FrameId::TOP` for the top-level document, or a frame
+    /// that is not shown): host events at its nodes carry it.
+    pub layout: bmux_html_models::FrameId,
     /// Child contexts by `<iframe>` element (`None`: the host has no frame for it).
     pub children: RefCell<BTreeMap<NodeId, Option<Rc<State>>>>,
     /// All contexts of the page.
@@ -175,6 +190,7 @@ impl FrameInfo {
             origin,
             scripts: true,
             inherits_base: false,
+            layout: bmux_html_models::FrameId::TOP,
             children: RefCell::new(BTreeMap::new()),
             frames,
         }
@@ -274,6 +290,7 @@ fn new_state(
             origin,
             scripts: document.scripts,
             inherits_base,
+            layout: document.frame,
             children: RefCell::new(BTreeMap::new()),
             frames: Rc::clone(&frames),
         },

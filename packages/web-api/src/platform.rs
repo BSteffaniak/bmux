@@ -914,17 +914,38 @@ impl<E: JsEngine> WebPlatform<E> {
     ///
     /// * Scripts stopped (a bound was exceeded).
     pub fn dispatch_event(&mut self, event: &DomEvent) -> Result<bool, Stopped> {
-        let result = self.turn(|rt, _| {
-            let detail = detail_object(rt, &event.detail)?;
-            let args = vec![
-                rt.string(&event.kind)?,
-                rt.number(number(event.target)),
-                rt.boolean(event.bubbles),
-                rt.boolean(event.cancelable),
-                detail,
-            ];
-            let ok = engine_call(rt, "dispatch", args)?;
-            Ok(Some(rt.to_bool(&ok)))
+        // An event at a frame document's node (its id carries the frame) runs in the frame's
+        // realm, at the node's id in its own document.
+        let frame = event.target.frame();
+        let local = |node: NodeId| (node.frame() == frame).then(|| node.local());
+        let target = event.target.local();
+        let detail = match &event.detail {
+            EventDetail::Focus { related } => EventDetail::Focus {
+                related: related.and_then(local),
+            },
+            other => other.clone(),
+        };
+        let result = self.turn(|rt, state| {
+            let realm = if frame == bmux_html_models::FrameId::TOP {
+                state.frame.realm
+            } else {
+                match state.frame.frames.by_layout(frame) {
+                    Some(child) => child.frame.realm,
+                    None => return Ok(Some(true)),
+                }
+            };
+            crate::runtime::in_realm(rt, realm, || {
+                let detail = detail_object(rt, &detail)?;
+                let args = vec![
+                    rt.string(&event.kind)?,
+                    rt.number(number(target)),
+                    rt.boolean(event.bubbles),
+                    rt.boolean(event.cancelable),
+                    detail,
+                ];
+                let ok = engine_call(rt, "dispatch", args)?;
+                Ok(Some(rt.to_bool(&ok)))
+            })
         })?;
         Ok(result.unwrap_or(true))
     }
@@ -937,6 +958,25 @@ impl<E: JsEngine> WebPlatform<E> {
     /// * Scripts stopped (a bound was exceeded).
     pub fn set_visibility(&mut self, hidden: bool) -> Result<(), Stopped> {
         self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
+    }
+
+    /// Navigate the shown frame `frame` (a link followed in its document) to `href`.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn navigate_frame(
+        &mut self,
+        frame: bmux_html_models::FrameId,
+        href: &str,
+    ) -> Result<(), Stopped> {
+        self.turn(|rt, state| {
+            state
+                .frame
+                .frames
+                .by_layout(frame)
+                .map_or(Ok(()), |child| crate::frames::navigate(rt, &child, href))
+        })
     }
 
     /// A window for the top-level context a link with `rel=opener` opens at `href`: its

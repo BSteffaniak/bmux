@@ -25,6 +25,9 @@ pub struct FrameDocument {
     pub opaque_origin: bool,
     /// Whether scripts may run in it (`sandbox` without `allow-scripts`: no).
     pub scripts: bool,
+    /// The frame's id in the page's layout ([`FrameId::TOP`] when it is not shown): the
+    /// host's events at its nodes carry it ([`NodeId::frame`]).
+    pub frame: bmux_html_models::FrameId,
 }
 
 impl std::fmt::Debug for FrameDocument {

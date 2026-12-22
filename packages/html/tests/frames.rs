@@ -318,3 +318,84 @@ fn fetched_frames_follow_their_response_headers() {
 frames_suite!(simulator, HtmlEngine::simulator());
 #[cfg(feature = "native")]
 frames_suite!(native, HtmlEngine::native());
+
+/// Input over a frame shown in its `<iframe>` goes to the frame's document (the native
+/// backend composes frames into the page's layout).
+#[cfg(feature = "native")]
+mod frame_input {
+    use super::*;
+    use bmux_html::models::{CellPoint, InputEvent};
+
+    fn load(source: &str) -> bmux_html::Document {
+        let document = HtmlEngine::native()
+            .with_resolver(Arc::new(assets))
+            .load(source, Some(BASE), PagePolicy::default())
+            .expect("load");
+        let _ = document.layout(Viewport::new(60, 20));
+        document
+    }
+
+    /// The cell of the first text run reading `text` in the page's latest layout.
+    fn cell_of_text(document: &bmux_html::Document, text: &str) -> CellPoint {
+        let snapshot = document.layout(Viewport::new(60, 20));
+        let run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.text.contains(text))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no run reading {text:?}: {:?}",
+                    snapshot.runs.iter().map(|r| &r.text).collect::<Vec<_>>()
+                )
+            });
+        CellPoint::new(run.origin.col, run.origin.row)
+    }
+
+    #[test]
+    fn clicks_keys_and_links_reach_the_frame_document() {
+        let document = load(
+            r#"<body><p>top</p><iframe id=f width=400 height=160 srcdoc="<button id=b onclick='parent.clicked = (parent.clicked || 0) + 1'>press</button> <input id=i onfocus='parent.focused = true'> <a href=child.html>go</a>"></iframe></body>"#,
+        );
+        let press = cell_of_text(&document, "press");
+        document
+            .dispatch(InputEvent::Click { point: press })
+            .unwrap();
+        assert_eq!(eval(&document, "String(window.clicked)"), "1");
+        // A click on the input focuses it in the frame; typing goes there.
+        let snapshot = document.layout(Viewport::new(60, 20));
+        let input = snapshot
+            .focusables
+            .iter()
+            .find(|f| {
+                f.node.frame() != bmux_html::models::FrameId::TOP
+                    && f.role == bmux_html::models::FocusRole::Input
+            })
+            .expect("the frame's input is a focus target");
+        document
+            .dispatch(InputEvent::Click {
+                point: CellPoint::new(input.rect.col, input.rect.row),
+            })
+            .unwrap();
+        document
+            .dispatch(InputEvent::Text { text: "hey".into() })
+            .unwrap();
+        assert_eq!(
+            eval(
+                &document,
+                "[window.focused, document.getElementById('f').contentDocument.getElementById('i').value].join()"
+            ),
+            "true,hey"
+        );
+        // A link in the frame navigates the frame.
+        let go = cell_of_text(&document, "go");
+        let outcome = document.dispatch(InputEvent::Click { point: go }).unwrap();
+        assert!(outcome.activations.is_empty(), "{outcome:?}");
+        assert_eq!(
+            eval(
+                &document,
+                "String(document.getElementById('f').contentWindow.childValue)"
+            ),
+            "42"
+        );
+    }
+}

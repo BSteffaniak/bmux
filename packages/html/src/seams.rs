@@ -929,6 +929,21 @@ pub trait ScriptEngine {
         Ok(0)
     }
 
+    /// Navigate the frame document `frame` (a link followed in it) to `href`. The default
+    /// does nothing.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn navigate_frame(
+        &mut self,
+        frame: crate::models::FrameId,
+        href: &str,
+    ) -> Result<(), HtmlError> {
+        let _ = (frame, href);
+        Ok(())
+    }
+
     /// The bitmap size of a `<canvas>` element scripts draw on.
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
 

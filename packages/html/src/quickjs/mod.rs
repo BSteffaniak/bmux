@@ -260,10 +260,10 @@ pub struct PageHost {
 impl PageHost {
     /// Show `page` (a frame's document) in the `<iframe>` `element`, under a new frame id
     /// (past `FrameId::MAX` frames a frame runs but does not show).
-    fn show_frame(&self, element: NodeId, page: &SharedPage) {
+    fn show_frame(&self, element: NodeId, page: &SharedPage) -> bmux_html_models::FrameId {
         let id = self.frame_ids.get().saturating_add(1);
         if id > bmux_html_models::FrameId::MAX {
-            return;
+            return bmux_html_models::FrameId::TOP;
         }
         self.frame_ids.set(id);
         if let Ok(mut parent) = self.page.try_borrow_mut() {
@@ -275,6 +275,7 @@ impl PageHost {
                 },
             );
         }
+        bmux_html_models::FrameId(id)
     }
 
     fn sweep_canvases(&self) {
@@ -702,7 +703,7 @@ impl WebHost for PageHost {
             }
         };
         let page = pages(&source, assets.clone());
-        self.show_frame(element, &page);
+        let frame = self.show_frame(element, &page);
         let host = Rc::new(Self {
             page,
             assets,
@@ -737,6 +738,7 @@ impl WebHost for PageHost {
             url,
             inherits_origin: inherit && !opaque,
             opaque_origin: opaque,
+            frame,
             scripts,
         })
     }
@@ -1505,6 +1507,16 @@ impl ScriptEngine for QuickJs {
     fn set_hidden(&mut self, hidden: bool) -> Result<(), HtmlError> {
         self.platform
             .set_visibility(hidden)
+            .map_err(|error| stopped(&error))
+    }
+
+    fn navigate_frame(
+        &mut self,
+        frame: crate::models::FrameId,
+        href: &str,
+    ) -> Result<(), HtmlError> {
+        self.platform
+            .navigate_frame(frame, href)
             .map_err(|error| stopped(&error))
     }
 

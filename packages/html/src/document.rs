@@ -15,7 +15,7 @@ use crate::assets::AssetLoader;
 use crate::controls;
 use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
-    ErrorKind, Focusable, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
+    ErrorKind, Focusable, FrameId, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
     LayoutSnapshot, LinkRegion, Modifiers, NodeId, PixelSize, PointerAction, PointerButton,
     RasterImage, ScrollGranularity, ScrollRequest, Viewport, WindowEvent,
 };
@@ -77,6 +77,9 @@ pub struct Hosted {
     /// Whether the document repainted its latest snapshot (after scrolling) since the host
     /// last laid it out: the host's copy is stale.
     pub repainted: bool,
+    /// The frame document input is being handled in ([`in_frame`]): `page` is the frame's,
+    /// node ids are its own, and events go to it.
+    pub frame_scope: Option<FrameId>,
 }
 
 impl Hosted {
@@ -104,6 +107,7 @@ impl Hosted {
             scripts_pending: false,
             reveal: None,
             repainted: false,
+            frame_scope: None,
         }
     }
 
@@ -194,12 +198,23 @@ impl Hosted {
         let _ = catch_unwind(AssertUnwindSafe(move || drop(engine)));
     }
 
-    /// Fire a DOM event; returns whether its default action should run.
+    /// Fire a DOM event; returns whether its default action should run. In a frame scope the
+    /// event is at the frame document's node (the engine routes it to the frame's realm).
     fn fire(&mut self, event: &DomEvent) -> bool {
         if self.script.is_none() {
             return true;
         }
-        self.script(|engine| engine.dispatch_event(event))
+        let Some(frame) = self.frame_scope else {
+            return self
+                .script(|engine| engine.dispatch_event(event))
+                .unwrap_or(true);
+        };
+        let mut event = event.clone();
+        event.target = event.target.in_frame(frame);
+        if let EventDetail::Focus { related } = &mut event.detail {
+            *related = related.map(|node| node.in_frame(frame));
+        }
+        self.script(|engine| engine.dispatch_event(&event))
             .unwrap_or(true)
     }
 
@@ -1408,7 +1423,27 @@ fn set_focus(hosted: &mut Hosted, node: Option<NodeId>) {
     }
     let previous = hosted.focus;
     hosted.focus = node;
-    hosted.page.borrow_mut().focus_changed(node);
+    let framed = |node: Option<NodeId>| node.map(NodeId::frame).filter(|&f| f != FrameId::TOP);
+    if hosted.frame_scope.is_none() && (framed(previous).is_some() || framed(node).is_some()) {
+        // Focus in a frame document: its page knows its own focused node; the page shows the
+        // frame's (its `<iframe>` is not focused itself).
+        hosted
+            .page
+            .borrow_mut()
+            .focus_changed(node.filter(|n| n.frame() == FrameId::TOP));
+        if let Some(frame) = framed(previous).filter(|&f| Some(f) != framed(node))
+            && let Some(page) = frame_page(&hosted.page, frame)
+        {
+            page.borrow_mut().focus_changed(None);
+        }
+        if let (Some(frame), Some(node)) = (framed(node), node)
+            && let Some(page) = frame_page(&hosted.page, frame)
+        {
+            page.borrow_mut().focus_changed(Some(node.local()));
+        }
+    } else {
+        hosted.page.borrow_mut().focus_changed(node);
+    }
     if let Some(previous) = previous {
         hosted.fire(&DomEvent {
             kind: "blur".into(),
@@ -1554,6 +1589,111 @@ fn submit(hosted: &mut Hosted, form: NodeId, submitter: Option<NodeId>) {
 /// An element's activation behavior after an uncancelled click.
 /// A link's default action: a link to another browsing context (`target`) asks the host for
 /// one; other links are reported for the host to follow (a fragment scrolls its target in).
+/// A key at the focused element, in its frame's document when it is in one.
+fn focused_key(hosted: &mut Hosted, name: &str, modifiers: Modifiers) {
+    match hosted
+        .focus
+        .map(NodeId::frame)
+        .filter(|&f| f != FrameId::TOP)
+    {
+        Some(frame) => {
+            in_frame(hosted, frame, |hosted| key(hosted, name, modifiers));
+        }
+        None => key(hosted, name, modifiers),
+    }
+}
+
+/// Typed text at the focused element, in its frame's document when it is in one.
+fn focused_text(hosted: &mut Hosted, text: &str) {
+    match hosted.focus {
+        Some(node) if node.frame() != FrameId::TOP => {
+            in_frame(hosted, node.frame(), |hosted| {
+                edit(hosted, node.local(), Some(text));
+            });
+        }
+        Some(node) => {
+            edit(hosted, node, Some(text));
+        }
+        None => {}
+    }
+}
+
+/// The page of frame `frame` among `page`'s frames and theirs.
+fn frame_page(page: &SharedPage, frame: FrameId) -> Option<SharedPage> {
+    let frames = page.borrow().frames();
+    for (_, sub) in frames {
+        if sub.id == frame {
+            return Some(sub.page);
+        }
+        if let Some(found) = frame_page(&sub.page, frame) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Handle input in the document of `frame` with `body`: the frame's page stands in for the
+/// page, node ids are the frame document's own, and events fired go to the frame
+/// ([`Hosted::fire`]). The page's pointer, hover and focus state stays its own outside the
+/// frame; what `body` changes in the frame is kept, namespaced by the frame. `None` when the
+/// page has no such frame.
+fn in_frame<R>(
+    hosted: &mut Hosted,
+    frame: FrameId,
+    body: impl FnOnce(&mut Hosted) -> R,
+) -> Option<R> {
+    let page = frame_page(&hosted.page, frame)?;
+    let localize = |node: Option<NodeId>| node.filter(|n| n.frame() == frame).map(NodeId::local);
+    let tag = |node: Option<NodeId>| node.map(|n| n.in_frame(frame));
+    let (focus, pressed, hovered) = (hosted.focus, hosted.pressed, hosted.hovered);
+    let dragging = hosted.dragging.clone();
+    let saved_page = std::mem::replace(&mut hosted.page, page);
+    let saved_scope = hosted.frame_scope.replace(frame);
+    let saved_snapshot = hosted.snapshot.take();
+    hosted.focus = localize(focus);
+    hosted.pressed = localize(pressed);
+    hosted.hovered = localize(hovered);
+    hosted.dragging = dragging
+        .clone()
+        .filter(|(node, _)| node.frame() == frame)
+        .map(|(node, value)| (node.local(), value));
+    let result = body(hosted);
+    // A state the frame changed is the frame's; one it left alone stays as it was.
+    let merge = |before: Option<NodeId>, inside: Option<NodeId>| {
+        if inside == localize(before) {
+            before
+        } else {
+            tag(inside).or_else(|| before.filter(|n| n.frame() != frame))
+        }
+    };
+    let focus_inside = hosted.focus;
+    hosted.focus = merge(focus, focus_inside);
+    hosted.pressed = merge(pressed, hosted.pressed);
+    hosted.hovered = merge(hovered, hosted.hovered);
+    hosted.dragging = match hosted.dragging.take() {
+        Some((node, value)) => Some((node.in_frame(frame), value)),
+        None => dragging.filter(|(node, _)| node.frame() != frame),
+    };
+    hosted.page = saved_page;
+    hosted.frame_scope = saved_scope;
+    hosted.snapshot = saved_snapshot;
+    Some(result)
+}
+
+/// A link's URL: resolved against the document base (a frame document's own in a frame
+/// scope).
+fn link_url(hosted: &Hosted, href: &str) -> String {
+    if hosted.frame_scope.is_some() {
+        let base = hosted.page.borrow().base_url().to_string();
+        if let Ok(base) = bmux_web_fetch::Url::parse(&base)
+            && let Ok(url) = bmux_web_fetch::Url::parse_with_base(href, Some(&base))
+        {
+            return url.as_str().to_string();
+        }
+    }
+    hosted.assets.resolve_href(href)
+}
+
 fn follow_link(hosted: &mut Hosted, node: NodeId) {
     let (href, target, rel) = {
         let page = hosted.page.borrow();
@@ -1578,7 +1718,7 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
             || rel
                 .split_ascii_whitespace()
                 .any(|r| r == "noopener" || r == "noreferrer");
-        let href = hosted.assets.resolve_href(&href);
+        let href = link_url(hosted, &href);
         // With an opener, the page keeps a window for the new context.
         let handle = if noopener {
             0
@@ -1595,9 +1735,25 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
         });
         return;
     }
+    if let Some(frame) = hosted.frame_scope
+        && !target.eq_ignore_ascii_case("_top")
+        && !target.eq_ignore_ascii_case("_parent")
+    {
+        // A link in a frame document navigates the frame (a fragment only scrolls it).
+        set_focus(hosted, Some(node));
+        if let Some(fragment) = href.strip_prefix('#') {
+            if let Some(target) = fragment_target(hosted, fragment) {
+                reveal_node(hosted, target, ScrollAlign::Start);
+            }
+        } else {
+            let url = link_url(hosted, &href);
+            let _ = hosted.script(|engine| engine.navigate_frame(frame, &url));
+        }
+        return;
+    }
     hosted.activations.push(Activation::Link {
         node,
-        href: hosted.assets.resolve_href(&href),
+        href: link_url(hosted, &href),
     });
     set_focus(hosted, Some(node));
     // A fragment link scrolls its target into view (the host still decides about the
@@ -2172,6 +2328,12 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
             button,
             modifiers,
         } => pointer(hosted, *action, *point, *button, *modifiers),
+        InputEvent::Activate { node } if node.frame() != FrameId::TOP => {
+            let local = node.local();
+            in_frame(hosted, node.frame(), |hosted| {
+                dispatch(hosted, &InputEvent::Activate { node: local });
+            });
+        }
         InputEvent::Activate { node } => {
             let at = center_px(hosted, *node);
             if activator(hosted, *node).is_none() && focus_target(hosted, *node).is_some() {
@@ -2204,12 +2366,8 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
         InputEvent::Key {
             key: name,
             modifiers,
-        } => key(hosted, name, *modifiers),
-        InputEvent::Text { text } => {
-            if let Some(node) = hosted.focus {
-                edit(hosted, node, Some(text));
-            }
-        }
+        } => focused_key(hosted, name, *modifiers),
+        InputEvent::Text { text } => focused_text(hosted, text),
     }
     process_requests(hosted);
     let mut dirty = script_dirty(hosted);
@@ -2228,6 +2386,10 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
 /// The element under a document cell: the deepest laid-out element, or the
 /// link painted there.
 fn target_at(hosted: &mut Hosted, point: CellPoint) -> Option<NodeId> {
+    if hosted.frame_scope.is_some() {
+        // A frame document: its page's own latest layout (the page laid it out for the frame).
+        return hosted.page.borrow().hit_test(point);
+    }
     let snapshot = fresh_snapshot(hosted);
     let hit = snapshot
         .as_deref()
@@ -2259,6 +2421,20 @@ fn pointer(
         if action == PointerAction::Up {
             end_range_drag(hosted);
         }
+    }
+    // A press, release or move over a frame's document is the frame's input.
+    let frame_hit = if hosted.dragging.is_none() {
+        hosted.page.borrow().frame_at(point)
+    } else {
+        None
+    };
+    if let Some(hit) = frame_hit {
+        let frame = hit.frame;
+        let local = hit.point;
+        in_frame(hosted, frame, |hosted| {
+            pointer(hosted, action, local, button, modifiers);
+        });
+        return;
     }
     let target = target_at(hosted, point);
     if action == PointerAction::Move {
