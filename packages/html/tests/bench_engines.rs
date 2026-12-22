@@ -271,16 +271,35 @@ mod gates {
         for _ in 0..runs {
             run(name);
         }
+        // The engine writes its profile when the document's worker thread drops it, after
+        // the document is gone: wait for the file to settle.
+        let mut last = None;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(50));
+            let len = std::fs::metadata(&path).ok().map(|m| m.len());
+            if len.is_some() && len == last {
+                break;
+            }
+            last = len;
+        }
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
         let mut by_script = std::collections::BTreeMap::<String, u64>::new();
         let mut by_function = std::collections::BTreeMap::<String, u64>::new();
+        let mut ops = std::collections::BTreeMap::<String, u64>::new();
+        let mut pairs = std::collections::BTreeMap::<String, u64>::new();
         for line in text.lines() {
             let mut fields = line.splitn(3, '\t');
             let (Some(count), Some(script)) = (fields.next(), fields.next()) else {
                 continue;
             };
             let count = count.parse::<u64>().unwrap_or(0);
+            if script == "op" || script == "pair" {
+                let key = fields.next().unwrap_or("").to_string();
+                let table = if script == "op" { &mut ops } else { &mut pairs };
+                *table.entry(key).or_default() += count;
+                continue;
+            }
             *by_script.entry(script.to_string()).or_default() += count;
             if script.starts_with("bmux:") && script != "bmux:evaluate" {
                 let function = fields.next().unwrap_or("");
@@ -313,6 +332,48 @@ mod gates {
         println!("\n| web platform function | instructions |\n| --- | ---: |");
         for (function, n) in functions.iter().take(25) {
             println!("| {function} | {:.1}% |", percent(*n));
+        }
+        print_ops(&ops, &pairs, runs);
+    }
+
+    /// Prints executed instructions by variant, and the pairs around `Mov`.
+    fn print_ops(
+        ops: &std::collections::BTreeMap<String, u64>,
+        pairs: &std::collections::BTreeMap<String, u64>,
+        runs: usize,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        let total = ops.values().sum::<u64>().max(1);
+        #[allow(clippy::cast_precision_loss)] // Instruction counts.
+        let percent = |n: u64| n as f64 * 100.0 / total as f64;
+        let per_run = |n: u64| n / u64::try_from(runs.max(1)).unwrap_or(1);
+        println!(
+            "\n| instruction ({} executed per run) | count per run | share |\n| --- | ---: | ---: |",
+            per_run(total)
+        );
+        let mut rows: Vec<(&String, &u64)> = ops.iter().collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(*row.1));
+        for (op, n) in rows.iter().take(40) {
+            println!("| {op} | {} | {:.2}% |", per_run(**n), percent(**n));
+        }
+        println!("\n| pair | count per run | share of all |\n| --- | ---: | ---: |");
+        let mut all: Vec<(&String, &u64)> = pairs.iter().collect();
+        all.sort_by_key(|row| std::cmp::Reverse(*row.1));
+        for (pair, n) in all.iter().take(40) {
+            println!("| {pair} | {} | {:.2}% |", per_run(**n), percent(**n));
+        }
+        for (title, side) in [("before Mov", 1), ("after Mov", 0)] {
+            println!("\n| pair ({title}) | count per run | share of all |\n| --- | ---: | ---: |");
+            let mut rows: Vec<(&String, &u64)> = pairs
+                .iter()
+                .filter(|(k, _)| k.split(' ').nth(side) == Some("Mov"))
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(*row.1));
+            for (pair, n) in rows.iter().take(25) {
+                println!("| {pair} | {} | {:.2}% |", per_run(**n), percent(**n));
+            }
         }
     }
 

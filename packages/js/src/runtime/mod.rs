@@ -345,6 +345,10 @@ pub struct Runtime {
     /// short native-to-script calls are sampled like long runs).
     #[cfg(feature = "script-profile")]
     pub(crate) profile_ticks: u64,
+    /// Instructions run under the script profile by variant, and by (previous, current)
+    /// variant pair, plus the previous variant.
+    #[cfg(feature = "script-profile")]
+    pub(crate) op_profile: Option<Box<OpProfile>>,
     /// Whether the step limit is the host's (not only the script profile's).
     pub(crate) host_step_limit: bool,
     pub(crate) global_lex: GlobalLexTable,
@@ -452,6 +456,8 @@ impl Runtime {
             script_profile: None,
             #[cfg(feature = "script-profile")]
             profile_ticks: 0,
+            #[cfg(feature = "script-profile")]
+            op_profile: None,
             host_step_limit: options.max_steps.is_some(),
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
@@ -755,6 +761,16 @@ impl Runtime {
     /// function running then (the interrupt and deadline checks run as often meanwhile). `false` stops counting and drops the counts.
     pub fn set_script_profile(&mut self, on: bool) {
         self.script_profile = on.then(BTreeMap::new);
+        #[cfg(feature = "script-profile")]
+        {
+            self.op_profile = on.then(|| {
+                Box::new(OpProfile {
+                    counts: vec![0; 256],
+                    pairs: vec![0; 256 * 256],
+                    prev: 0xFF,
+                })
+            });
+        }
         // Sampled on the step-limited path (every 64 instructions), so the normal one pays
         // nothing.
         self.step_limited = on || self.host_step_limit;
@@ -778,7 +794,18 @@ impl Runtime {
                         };
                         (format!("{}\t{name}@{}", code.script_name(), code.span.0), n)
                     })
-                    .collect()
+                    .collect::<Vec<_>>()
+            })
+            .map(|rows| {
+                #[cfg(feature = "script-profile")]
+                let rows = {
+                    let mut rows = rows;
+                    if let Some(ops) = self.op_profile.as_mut() {
+                        rows.extend(ops.take());
+                    }
+                    rows
+                };
+                rows
             })
             .unwrap_or_default()
     }
@@ -1253,5 +1280,42 @@ impl Runtime {
             self.heap.pins.clear();
             self.pin_base = 0;
         }
+    }
+}
+
+/// Executed instructions by variant while the script profile runs.
+#[cfg(feature = "script-profile")]
+pub(crate) struct OpProfile {
+    counts: Vec<u64>,
+    pairs: Vec<u64>,
+    prev: u8,
+}
+
+#[cfg(feature = "script-profile")]
+impl OpProfile {
+    /// Counts the instruction at `pc` of `bytes`.
+    pub(crate) fn record(&mut self, bytes: &[u8], pc: usize) {
+        let v = crate::bytecode::variant_index(bytes, pc);
+        self.counts[usize::from(v)] += 1;
+        self.pairs[usize::from(self.prev) * 256 + usize::from(v)] += 1;
+        self.prev = v;
+    }
+
+    /// The counts as script-profile rows (`op\t<variant>` and `pair\t<a> <b>`), reset.
+    fn take(&mut self) -> Vec<(String, u64)> {
+        let name = |v: usize| crate::bytecode::variant_name(v);
+        let mut rows = Vec::new();
+        for (v, n) in self.counts.iter_mut().enumerate() {
+            if *n > 0 {
+                rows.push((format!("op\t{}", name(v)), std::mem::take(n)));
+            }
+        }
+        for (i, n) in self.pairs.iter_mut().enumerate() {
+            if *n > 0 {
+                rows.push((format!("pair\t{} {}", name(i / 256), name(i % 256)), std::mem::take(n)));
+            }
+        }
+        self.prev = 0xFF;
+        rows
     }
 }

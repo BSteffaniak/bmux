@@ -664,6 +664,25 @@ const fn opcode_base(variant: usize) -> u8 {
     s as u8
 }
 
+/// The variant index of the instruction at `pc` of `code` (past a width prefix); 0xFF for
+/// a byte that is not an opcode.
+#[cfg(feature = "script-profile")]
+pub(crate) fn variant_index(code: &[u8], pc: usize) -> u8 {
+    let mut op = code.get(pc).copied().unwrap_or(0xFF);
+    if op == op::WIDE || op == op::EXTRA_WIDE {
+        op = code.get(pc + 1).copied().unwrap_or(0xFF);
+    }
+    OPS[usize::from(op)].0
+}
+
+/// The name of variant `v` (see [`variant_index`]).
+#[cfg(feature = "script-profile")]
+pub(crate) fn variant_name(v: usize) -> String {
+    VARIANTS
+        .get(v)
+        .map_or_else(|| "-".to_string(), |v| format!("{v:?}"))
+}
+
 const _: () = {
     let mut s = 0usize;
     let mut k = 0;

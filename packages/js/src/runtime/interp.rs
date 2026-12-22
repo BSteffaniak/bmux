@@ -252,6 +252,10 @@ impl Runtime {
                     self.steps_left -= 1;
                     tick = tick.wrapping_add(1);
                     #[cfg(feature = "script-profile")]
+                    if let Some(ops) = self.op_profile.as_mut() {
+                        ops.record(bytes, pc);
+                    }
+                    #[cfg(feature = "script-profile")]
                     if self.script_profile.is_some() {
                         self.profile_ticks = self.profile_ticks.wrapping_add(1);
                         if self.profile_ticks.trailing_zeros() >= 6 {
