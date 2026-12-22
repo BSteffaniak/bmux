@@ -361,6 +361,11 @@ fn main() {
         .position(|a| a == "--filter")
         .and_then(|at| args.get(at + 1))
         .cloned();
+    // A test runner listing tests (`--list`, as nextest does) gets none: this harness runs
+    // only on request. Any other output breaks the runner's listing.
+    if args.iter().any(|a| a == "--list") {
+        return;
+    }
     if !all && filter.is_none() {
         println!("test262_quickjs: pass --all or --filter <path>");
         return;

@@ -612,7 +612,11 @@ fn main() {
             return;
         }
     }
-    let _ = args;
+    // A test runner listing tests (`--list`, as nextest does) gets none: this harness has
+    // no tests, only the modes above. Any other output breaks the runner's listing.
+    if args.iter().any(|a| a == "--list") {
+        return;
+    }
     println!(
         "bench_engines: pass --bench, --metrics, --check-baseline, --update-baseline or \
          --profile <workload> (needs the native and quickjs or bmux_js features)"

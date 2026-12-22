@@ -505,6 +505,11 @@ fn check() {
 }
 
 fn main() {
+    // A test runner listing tests (`--list`, as nextest does) gets none: this harness runs
+    // only on request, and any other output breaks the runner's listing.
+    if std::env::args().any(|a| a == "--list") {
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| {
         args.iter()

@@ -331,6 +331,11 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
 }
 
 fn main() {
+    // A test runner listing tests (`--list`, as nextest does) gets none: this harness runs
+    // only on request, and any other output breaks the runner's listing.
+    if std::env::args().any(|a| a == "--list") {
+        return;
+    }
     let args = args();
     let bundle = load_bundle();
     let order: Vec<String> = bundle
