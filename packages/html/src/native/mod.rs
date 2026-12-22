@@ -1606,6 +1606,7 @@ impl NativePage {
             let margin = rows.end.saturating_sub(rows.start).max(1);
             rows.start.saturating_sub(margin)..rows.end.saturating_add(margin)
         });
+        painter.set_parallel(self.parallel.clone());
         painter.set_window(root_rows.as_ref().map(|rows| {
             #[allow(clippy::cast_precision_loss)]
             // Rows are far below f32 precision limits.
