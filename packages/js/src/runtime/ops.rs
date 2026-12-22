@@ -104,15 +104,12 @@ impl Runtime {
         let o = self.heap.obj_mut(g);
         match key {
             PropertyKey::Index(i) => {
-                let before = o.element_slots();
                 o.put_element(i, Slot::Data(Val::from(v)), attrs);
                 if let ObjectKind::Array { length, .. } = &mut o.kind
                     && i >= *length
                 {
                     *length = i + 1;
                 }
-                let grown = o.element_slots().saturating_sub(before);
-                self.heap.note_growth(grown * 16);
             }
             PropertyKey::Atom(a) => o.put_named(shapes, a, Slot::Data(Val::from(v)), attrs),
         }

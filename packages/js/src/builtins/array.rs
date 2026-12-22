@@ -613,6 +613,31 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let v = arg(args, 0);
     let start = rel(rt, &arg(args, 1), len, 0)?;
     let end = rel(rt, &arg(args, 2), len, len)?;
+    // A plain dense array filled from within its dense part: the stores, in bulk (each is an
+    // ordinary data element on an array whose prototypes have none), bounded like the loop.
+    if plain_dense(rt, o).is_some_and(|d| start <= d.len() as u64) {
+        let v = Val::from(&v);
+        let mut k = start;
+        while k < end {
+            let stop = end.min(k + 65_536);
+            let n = stop - k;
+            rt.native_ticks(n, usize::try_from(n * 8).unwrap_or(usize::MAX))?;
+            let (from, to) = (
+                usize::try_from(k).unwrap_or(usize::MAX),
+                usize::try_from(stop).unwrap_or(usize::MAX),
+            );
+            if let Some(d) = rt.heap.obj_mut_storing(o, &v).elements.dense_mut() {
+                if d.len() < to {
+                    d.resize_with(to, || Val::EMPTY);
+                }
+                for slot in &mut d[from..to] {
+                    *slot = v.clone();
+                }
+            }
+            k = stop;
+        }
+        return Ok(Value::Object(o));
+    }
     for k in start..end {
         rt.native_tick()?;
         set_i(rt, o, k, v.clone())?;
@@ -956,7 +981,6 @@ fn push(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         if let ObjectKind::Array { length, .. } = &mut o.kind {
             *length = n;
         }
-        rt.heap.note_growth(args.len() * 16);
         return Ok(Value::from(n));
     }
     let (o, len) = this_obj(rt, this)?;

@@ -193,9 +193,23 @@ pub struct Atoms {
     /// comparison per tree level (a tenth of some page profiles).
     map: std::collections::HashMap<ConstStr, Atom, UnitsHashBuilder>,
     registry: BTreeMap<Box<[u16]>, Atom>,
+    /// The `malloc` bytes of the string atoms interned here (estimated; see
+    /// [`Atoms::heap_bytes`]).
+    bytes: usize,
     /// The string cell of each string atom that has been used as a value (raw handles, 0 for
     /// none): an atom's cell is its interned string in the heap, a root while the atom lives.
     cells: Vec<u32>,
+}
+
+/// The estimated `malloc` bytes of one string atom of `units` code units: its string (one
+/// allocation of at least 64 bytes), its entry and its index slot.
+const fn atom_bytes(units: usize) -> usize {
+    let text = if units * 2 + 24 > 64 {
+        units * 2 + 24
+    } else {
+        64
+    };
+    text + std::mem::size_of::<Entry>() + 2 * std::mem::size_of::<(ConstStr, Atom)>() + 5
 }
 
 /// A fast, deterministic hasher for UTF-16 keys (FNV-1a over the code units, then a final
@@ -284,6 +298,7 @@ impl Atoms {
             collectable: Vec::new(),
             map: std::collections::HashMap::default(),
             registry: BTreeMap::new(),
+            bytes: 0,
             cells: Vec::new(),
         };
         for s in PREINTERNED {
@@ -318,6 +333,7 @@ impl Atoms {
             entries,
             map: std::collections::HashMap::default(),
             registry: base.registry.clone(),
+            bytes: 0,
             cells: Vec::new(),
             base: Some(base),
         }
@@ -390,6 +406,7 @@ impl Atoms {
         let s = ConstStr::from_slice(units);
         self.entries.push(Entry::Str(s.clone()));
         self.collectable.push(false);
+        self.bytes += atom_bytes(units.len());
         self.map.insert(s, atom);
         atom
     }
@@ -411,6 +428,7 @@ impl Atoms {
         let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
         self.entries.push(Entry::Str(s.clone()));
         self.collectable.push(false);
+        self.bytes += atom_bytes(s.units().len());
         self.map.insert(s.clone(), atom);
         atom
     }
@@ -435,6 +453,7 @@ impl Atoms {
         let s = ConstStr::from_slice(units);
         self.entries.push(Entry::Str(s.clone()));
         self.collectable.push(true);
+        self.bytes += atom_bytes(units.len());
         self.map.insert(s, atom);
         atom
     }
@@ -468,12 +487,20 @@ impl Atoms {
     /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
     /// Returns how many were freed. Freed ids are never handed out again, so an id that
     /// escaped marking can never come to name a different string.
+    /// The `malloc` bytes of the string atoms interned since the table started (estimated:
+    /// the strings, their entries and their index slots), which count against the heap bound.
+    #[must_use]
+    pub const fn heap_bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn sweep(&mut self, marks: &[bool]) -> usize {
         let mut freed = 0;
         for (i, c) in self.collectable.iter_mut().enumerate() {
             if *c && !marks.get(i).copied().unwrap_or(true) {
                 if let Entry::Str(s) = std::mem::replace(&mut self.entries[i], Entry::Free) {
                     self.map.remove(s.units());
+                    self.bytes = self.bytes.saturating_sub(atom_bytes(s.units().len()));
                 }
                 if let Some(cell) = self.cells.get_mut(i) {
                     *cell = 0;

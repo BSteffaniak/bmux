@@ -304,7 +304,6 @@ fn map_set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
     if let Some(d) = data(rt, this, Coll::Map) {
         d.set(key, arg(args, 0), arg(args, 1));
     }
-    rt.heap.note_growth(64);
     Ok(this.clone())
 }
 
@@ -479,7 +478,6 @@ fn set_add(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
     {
         d.set(key, k, Value::Undefined);
     }
-    rt.heap.note_growth(48);
     Ok(this.clone())
 }
 

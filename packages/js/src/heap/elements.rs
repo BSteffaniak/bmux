@@ -112,6 +112,8 @@ impl DenseVec {
         let cap32 = u32::try_from(cap).expect("fewer than 2^32 dense elements");
         let new = Self::layout(cap);
         let old = Self::layout(self.capacity());
+        let old_size = if self.0.is_some() { old.size() } else { 0 };
+        super::external::note(new.size().saturating_sub(old_size));
         // SAFETY: a fresh allocation or a reallocation of this vector's own buffer with its
         // layout; the head is written before it is read; the layout's 8-byte alignment covers
         // the head.
@@ -207,6 +209,13 @@ impl DenseVec {
     }
 
     /// Releases spare capacity.
+    /// Lowers the capacity to `cap` (at least the length; no effect if it is not lower).
+    pub fn shrink_to(&mut self, cap: usize) {
+        if cap < self.capacity() {
+            self.reserve_exact(cap);
+        }
+    }
+
     pub fn shrink_to_fit(&mut self) {
         if self.is_empty() {
             *self = Self::EMPTY;
@@ -226,6 +235,8 @@ impl DenseVec {
         if len == 0 || u32::try_from(2 * cap).is_err() {
             return values.into_iter().map(Val::from).collect();
         }
+        // The vector's buffer becomes element storage (see `heap::external`).
+        super::external::note(cap * std::mem::size_of::<Value>());
         let mut values = std::mem::ManuallyDrop::new(values);
         let base = values.as_mut_ptr();
         // SAFETY: the buffer holds `cap` 16-byte values (8-aligned); its `16 * cap` bytes are

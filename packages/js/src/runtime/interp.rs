@@ -2388,7 +2388,6 @@ impl Runtime {
             }
             *length += 1;
             o.put_element(i, Slot::Data(Val::from(v)), crate::shape::WEC);
-            self.heap.note_growth(16);
         }
         Ok(())
     }
@@ -2987,7 +2986,6 @@ impl Runtime {
         {
             *length = i + 1;
         }
-        self.heap.note_growth(8);
         true
     }
 
@@ -4290,7 +4288,7 @@ impl Runtime {
         if self.heap.private_index(*g, *a).is_some() {
             return self.type_error("cannot initialize private member twice on the same object");
         }
-        self.heap.privates_mut(*g).push((*a, e));
+        self.heap.push_private(*g, (*a, e));
         Ok(())
     }
 

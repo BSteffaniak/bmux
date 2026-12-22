@@ -9,6 +9,7 @@
 //! could be segregated by age).
 
 mod elements;
+pub(crate) mod external;
 mod slots;
 mod space;
 mod strings;
@@ -202,22 +203,28 @@ const YOUNG_BYTES: usize = 1 << 20;
 /// The least old-generation size a major collection waits for.
 const MIN_MAJOR_LIMIT: usize = 1 << 20;
 
+/// The bytes a sparse element holds (see [`external`]).
+pub const SPARSE_ENTRY: usize = external::btree_entry::<u32, (Slot, crate::shape::Attrs)>();
+
+/// The bytes of an object's private-element list besides its entries (its table slot).
+const PRIVATES_ENTRY: usize = 2 * std::mem::size_of::<(u32, Vec<(Atom, PrivateElement)>)>();
+
 /// The `malloc` memory an object owns outside its cell (estimated), for collection pacing:
 /// cells are counted exactly by the space.
 fn external_size(o: &Object) -> usize {
     let props = match &o.props {
         Props::Shaped(_) => 0,
-        Props::Dict(d) => 64 + d.capacity() * 48,
+        Props::Dict(d) => d.heap_bytes(),
     };
     let elems = match o.elements.view() {
         ElemsRef::Dense(v) => 8 + v.capacity() * 8,
-        ElemsRef::Sparse(m) => m.len() * 64,
+        ElemsRef::Sparse(m) => std::mem::size_of::<Sparse>() + m.len() * SPARSE_ENTRY,
     };
     let kind = match &o.kind {
         ObjectKind::Map(m)
         | ObjectKind::Set(m)
         | ObjectKind::WeakMap(m)
-        | ObjectKind::WeakSet(m) => m.entries.len() * 64,
+        | ObjectKind::WeakSet(m) => m.heap_bytes(),
         ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
         ObjectKind::ArrayBuffer(b) => b.bytes.len(),
         _ => 0,
@@ -282,8 +289,19 @@ impl Heap {
     /// them.
     #[inline]
     #[must_use]
-    pub const fn allocated_since_gc(&self) -> usize {
-        self.allocated_since_gc + self.space.allocated() + self.widened_bytes.get()
+    pub fn allocated_since_gc(&self) -> usize {
+        self.allocated_since_gc
+            + self.space.allocated()
+            + self.widened_bytes.get()
+            + external::pending()
+    }
+
+    /// The estimated live bytes ([`Heap::bytes`]) plus the storage grown outside the cell
+    /// heap since the last collection (see [`external`]): what the heap bound limits.
+    #[inline]
+    #[must_use]
+    pub fn bytes_now(&self) -> usize {
+        self.bytes.saturating_add(external::pending())
     }
 
     /// Allocates an object with `slots` inline property slots (0: the default for its kind).
@@ -341,6 +359,17 @@ impl Heap {
             self.privates.get(&g.raw()).map_or(&[], Vec::as_slice)
         } else {
             &[]
+        }
+    }
+
+    /// Adds a private element to object `g`, noting the growth (see [`external`]).
+    pub fn push_private(&mut self, g: Gc, entry: (Atom, PrivateElement)) {
+        let list = self.privates_mut(g);
+        let cap = list.capacity();
+        list.push(entry);
+        external::note_vec::<(Atom, PrivateElement)>(cap, list.capacity());
+        if cap == 0 {
+            external::note(PRIVATES_ENTRY);
         }
     }
 
@@ -872,7 +901,14 @@ impl Heap {
                 ObjectKind::DataView(v) => refs.push(v.buffer),
             }
         }
-        self.space.cell_bytes(g) + external_size(o)
+        let privates = if o.has_private() {
+            self.privates.get(&g.raw()).map_or(0, |p| {
+                PRIVATES_ENTRY + p.capacity() * std::mem::size_of::<(Atom, PrivateElement)>()
+            })
+        } else {
+            0
+        };
+        self.space.cell_bytes(g) + external_size(o) + privates
     }
 
     /// Processes the mark worklist.
@@ -1071,8 +1107,13 @@ impl Heap {
         self.space.begin_sweep(self.marked, self.minor);
         let freed = self.freed_before;
         let young_allocated = self.allocated_since_gc();
+        // A major collection measured every survivor's outside storage again
+        // (`external_size`); a minor one only the young cells', so what grew outside the heap
+        // stays counted with the old generation (young cells' growth then counts twice until
+        // the next major collection, which keeps the bound conservative).
+        let external = external::take();
         if self.minor {
-            self.old_bytes += live_bytes;
+            self.old_bytes += live_bytes + external;
             // Most of the young generation surviving means minor collections only move work
             // forward (every survivor is traced again by the next major one): collect the
             // young generation less often until survival drops.

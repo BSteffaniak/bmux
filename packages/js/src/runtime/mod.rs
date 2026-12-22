@@ -926,10 +926,21 @@ impl Runtime {
     /// budget and the heap limit only. Address-space pressure (`Heap::near_capacity`, which
     /// reads the cage's commit state) is left to the periodic safe point every few thousand
     /// instructions, as checking it here cost a return about 30 instructions.
+    /// Storage grown outside the cell heap counts in `allocated_since_gc`, so it reaches a
+    /// safe point here and [`Runtime::maybe_gc`] checks the full bound (`bound_bytes`) there.
     #[inline]
     pub(crate) fn gc_due_fast(&self) -> bool {
         self.heap.allocated_since_gc() > self.heap.gc_threshold
             || self.max_heap.is_some_and(|max| self.heap.bytes > max)
+    }
+
+    /// The bytes the heap bound limits: the cell heap's live estimate, storage grown outside
+    /// it since the last collection, and the atom table.
+    #[inline]
+    fn bound_bytes(&self) -> usize {
+        self.heap
+            .bytes_now()
+            .saturating_add(self.atoms.heap_bytes())
     }
 
     /// Whether [`Runtime::maybe_gc`] would collect.
@@ -937,7 +948,7 @@ impl Runtime {
     pub(crate) fn gc_due(&self) -> bool {
         self.heap.allocated_since_gc() > self.heap.gc_threshold
             || self.heap.near_capacity()
-            || self.max_heap.is_some_and(|max| self.heap.bytes > max)
+            || self.max_heap.is_some_and(|max| self.bound_bytes() > max)
     }
 
     /// A collection check at an interpreter safe point: every live value of the current
@@ -973,6 +984,13 @@ impl Runtime {
         }
     }
 
+    /// [`Runtime::native_tick`] for `steps` iterations at once that store `extra` bytes more
+    /// (a bulk fill): charges the steps and checks the interrupt, the deadline and the heap
+    /// bound with those bytes, without collecting.
+    pub(crate) fn native_ticks(&mut self, steps: u64, extra: usize) -> JsResult<()> {
+        self.native_bound(steps, extra)
+    }
+
     /// The checks of [`Runtime::native_tick`]: `steps` charged, the interrupt, the deadline,
     /// and the heap bound with `extra` bytes more (without collecting).
     fn native_bound(&mut self, steps: u64, extra: usize) -> JsResult<()> {
@@ -996,7 +1014,7 @@ impl Runtime {
         }
         if self
             .max_heap
-            .is_some_and(|max| self.heap.bytes.saturating_add(extra) > max)
+            .is_some_and(|max| self.bound_bytes().saturating_add(extra) > max)
         {
             return Err(Throw::Terminate(Termination::HeapLimit));
         }
@@ -1008,7 +1026,7 @@ impl Runtime {
     pub(crate) fn check_heap_room(&self, bytes: usize) -> JsResult<()> {
         if self
             .max_heap
-            .is_some_and(|max| self.heap.bytes.saturating_add(bytes) > max)
+            .is_some_and(|max| self.bound_bytes().saturating_add(bytes) > max)
         {
             return Err(Throw::Terminate(Termination::HeapLimit));
         }
@@ -1020,10 +1038,10 @@ impl Runtime {
     /// the caller holds must be rooted.
     pub(crate) fn reserve_heap(&mut self, bytes: usize) -> JsResult<()> {
         if let Some(max) = self.max_heap
-            && self.heap.bytes.saturating_add(bytes) > max
+            && self.bound_bytes().saturating_add(bytes) > max
         {
             self.gc();
-            if self.heap.bytes.saturating_add(bytes) > max {
+            if self.bound_bytes().saturating_add(bytes) > max {
                 return Err(Throw::Terminate(Termination::HeapLimit));
             }
         }
@@ -1058,10 +1076,10 @@ impl Runtime {
             }
         }
         if let Some(max) = self.max_heap
-            && self.heap.bytes > max
+            && self.bound_bytes() > max
         {
             self.gc();
-            if self.heap.bytes > max {
+            if self.bound_bytes() > max {
                 return Err(Throw::Terminate(Termination::HeapLimit));
             }
         }
@@ -1071,7 +1089,8 @@ impl Runtime {
     pub(crate) fn gc(&mut self) {
         self.key_cache = [None; KEY_CACHE_SIZE];
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
-        let major = self.heap.major_due() || self.max_heap.is_some_and(|max| self.heap.bytes > max);
+        let major =
+            self.heap.major_due() || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
         self.heap.prepare_collection(!major);
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();

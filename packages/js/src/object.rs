@@ -68,6 +68,27 @@ impl Dict {
         self.entries.len()
     }
 
+    /// The `malloc` bytes of the dictionary (its box, entries and index; see
+    /// `heap::external`).
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.entries.capacity() * std::mem::size_of::<Option<(Atom, Slot, Attrs)>>()
+            + self.map.len() * crate::heap::external::btree_entry::<Atom, usize>()
+    }
+
+    /// Appends an entry, noting the growth (see `heap::external`).
+    fn push(&mut self, key: Atom, slot: Slot, attrs: Attrs) {
+        let cap = self.entries.capacity();
+        self.map.insert(key, self.entries.len());
+        self.entries.push(Some((key, slot, attrs)));
+        crate::heap::external::note_vec::<Option<(Atom, Slot, Attrs)>>(
+            cap,
+            self.entries.capacity(),
+        );
+        crate::heap::external::note(crate::heap::external::btree_entry::<Atom, usize>());
+    }
+
     /// The keys, in insertion order.
     pub fn keys(&self) -> impl Iterator<Item = Atom> + '_ {
         self.entries.iter().flatten().map(|(k, _, _)| *k)
@@ -273,6 +294,13 @@ impl MapKey {
 }
 
 impl MapData {
+    /// The `malloc` bytes of the entries and their index (see `heap::external`).
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        self.entries.capacity() * std::mem::size_of::<Option<(Value, Value)>>()
+            + self.index.len() * crate::heap::external::btree_entry::<MapKey, usize>()
+    }
+
     /// Finds an entry position by its normalized key ([`MapKey::from_value`]).
     #[must_use]
     pub fn find(&self, key: &MapKey) -> Option<usize> {
@@ -291,9 +319,12 @@ impl MapData {
             }
             return;
         }
+        let cap = self.entries.capacity();
         self.index.insert(mk, self.entries.len());
         self.entries.push(Some((key, value)));
         self.live += 1;
+        crate::heap::external::note_vec::<Option<(Value, Value)>>(cap, self.entries.capacity());
+        crate::heap::external::note(crate::heap::external::btree_entry::<MapKey, usize>());
     }
 
     /// Deletes; returns whether an entry existed.
@@ -1023,10 +1054,10 @@ impl Object {
         if let Props::Shaped(slots) = &mut self.props {
             let keys = shapes.keys(self.meta.shape());
             let mut d = Dict::default();
-            for (i, ((k, a), s)) in keys.into_iter().zip(slots.take()).enumerate() {
-                d.map.insert(k, i);
-                d.entries.push(Some((k, s, a)));
+            for ((k, a), s) in keys.into_iter().zip(slots.take()) {
+                d.push(k, s, a);
             }
+            crate::heap::external::note(std::mem::size_of::<Dict>());
             self.props = Props::Dict(Box::new(d));
         }
     }
@@ -1101,8 +1132,7 @@ impl Object {
                 if self.meta.is(META_PROTO) {
                     shapes.bump_epoch();
                 }
-                d.map.insert(key, d.entries.len());
-                d.entries.push(Some((key, slot, attrs)));
+                d.push(key, slot, attrs);
             }
         }
     }
@@ -1126,13 +1156,19 @@ impl Object {
         }
     }
 
-    /// Releases spare capacity of the element storage (survivors of a collection rarely keep
-    /// growing; property slots are sized from the allocation site instead).
+    /// Releases most spare capacity of the element storage (survivors of a collection rarely
+    /// keep growing; property slots are sized from the allocation site instead). An eighth of
+    /// the length stays as room: an array still growing would otherwise reallocate on its next
+    /// append after every collection, and each reallocation, counted as allocation, would bring
+    /// the next collection forward.
     pub fn trim(&mut self) {
-        if let Some(v) = self.elements.dense_mut()
-            && v.capacity() > v.len()
-        {
-            v.shrink_to_fit();
+        if let Some(v) = self.elements.dense_mut() {
+            let (len, cap) = (v.len(), v.capacity());
+            if len == 0 {
+                v.shrink_to_fit();
+            } else if cap > len + len / 8 {
+                v.shrink_to(len + len / 8);
+            }
         }
     }
 
@@ -1230,6 +1266,7 @@ impl Object {
                     m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(e), WEC));
                 }
             }
+            crate::heap::external::note(m.len() * crate::heap::SPARSE_ENTRY);
             self.elements = Elements::sparse(Box::new(m));
         }
     }
@@ -1253,8 +1290,10 @@ impl Object {
             }
             self.make_sparse();
         }
-        if let Some(m) = self.elements.sparse_mut() {
-            m.insert(i, (slot, attrs));
+        if let Some(m) = self.elements.sparse_mut()
+            && m.insert(i, (slot, attrs)).is_none()
+        {
+            crate::heap::external::note(crate::heap::SPARSE_ENTRY);
         }
     }
 
