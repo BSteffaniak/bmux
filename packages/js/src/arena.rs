@@ -15,7 +15,9 @@ use std::ptr::NonNull;
 const FIRST_CHUNK: usize = 64 * 1024;
 
 /// The largest chunk made for small allocations (bigger requests get a chunk of their own size).
-const MAX_CHUNK: usize = 4 * 1024 * 1024;
+/// Small, so a big parse's unused tail is small too: chunks double from [`FIRST_CHUNK`] to this,
+/// then a large tree takes several of this size.
+const MAX_CHUNK: usize = 256 * 1024;
 
 /// Chunks are aligned for any arena value.
 const CHUNK_ALIGN: usize = 16;
@@ -283,10 +285,9 @@ impl Arena {
         self.current.set(0);
         self.used.set(0);
         self.kept.get_mut().clear();
-        // Keep at most a few chunks (the largest ones) so one huge parse does not pin its
-        // memory for the runtime's lifetime.
         // Keep the first chunk only, so one big parse does not pin its memory for the
-        // runtime's lifetime (the next big parse grows it again).
+        // runtime's lifetime (keeping more was measured: it raised the pages' peaks more than
+        // it saved in allocator calls).
         self.chunks.get_mut().truncate(1);
     }
 
