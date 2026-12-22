@@ -176,6 +176,7 @@ pub fn layout_multicol(
                 }
                 let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
                 let items = std::mem::take(&mut part.children);
+                let fragmenting = crate::probe::stage(crate::probe::Stage::Fragmentation);
                 let end = total.max(fragmentation::content_end(&items));
                 let points =
                     fragmentation::break_points(&items, tree, fragmentation::Fragmentainer::Column);
@@ -211,6 +212,7 @@ pub fn layout_multicol(
                             .map(|(origin, fragment)| (origin + offset, fragment)),
                     );
                 }
+                drop(fragmenting);
                 // Baselines and static positions stay in the first column.
                 if out.first_baseline.is_none() {
                     out.first_baseline = part.first_baseline.map(|v| v + top);

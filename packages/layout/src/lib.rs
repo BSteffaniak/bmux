@@ -657,6 +657,8 @@ impl LayoutTree {
         measurer: &dyn TextMeasurer,
         spec: &mut dyn FnMut(&PageRequest<'_>) -> PageSpec,
     ) -> Vec<Page> {
+        // Laying out (`paged_flow`) is its own stage inside.
+        let _stage = probe::stage(probe::Stage::Fragmentation);
         let mode = self.boxes.writing_mode();
         let rtl = self
             .boxes
@@ -770,6 +772,7 @@ impl LayoutTree {
             AvailableSpace::Definite(area.width),
             AvailableSpace::Definite(area.height),
         );
+        let layout = probe::stage(probe::Stage::Layout);
         let document = if resume.is_some() {
             // Caches of its own: the resumed content is not the document's.
             let kept = std::mem::take(&mut self.cache);
@@ -779,6 +782,7 @@ impl LayoutTree {
         } else {
             self.layout_logical(viewport, measurer)
         };
+        drop(layout);
         let inline = if self.boxes.writing_mode().is_vertical() {
             area.height
         } else {

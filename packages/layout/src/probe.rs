@@ -24,17 +24,21 @@ pub enum Stage {
     Projection,
     /// The cell painter's metadata pass (focus targets, anchors, links).
     Metadata,
+    /// Fragmenting laid-out content (`crate::fragmentation`): break points, column
+    /// balancing and cutting, in multi-column layout and pagination.
+    Fragmentation,
 }
 
 impl Stage {
     /// Every stage, in the order a layout and paint run them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Job,
         Self::Layout,
         Self::FragmentTree,
         Self::Items,
         Self::Projection,
         Self::Metadata,
+        Self::Fragmentation,
     ];
 
     /// A short lowercase name.
@@ -47,6 +51,7 @@ impl Stage {
             Self::Items => "items",
             Self::Projection => "projection",
             Self::Metadata => "metadata",
+            Self::Fragmentation => "fragment",
         }
     }
 }

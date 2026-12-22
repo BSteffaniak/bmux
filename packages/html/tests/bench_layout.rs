@@ -25,6 +25,11 @@
 //!   elements (content in a scroll pane; `flex1` with `flex: 1` panes), a 20 000 element page
 //!   the root scrolls, and that page with `content-visibility: auto` sections; `-window`
 //!   pages lay out against a root window of the first 40 rows.
+//! * `relayout/multicol-2k/...`: the same steps on a page of about 2 000 elements in a
+//!   three-column multi-column container (column content is laid out whole and balanced).
+//! * `print/PAGE`: printing (`Document::paginate`) on A4 pages of 8x16 px cells: print
+//!   styles, a layout of its own and fragmentation onto pages, each page painted. Pages:
+//!   the docs page and the root-scrolled page of about 2 000 elements.
 //! * `query/PAGE/QUERY-cold` right after a layout at a new width, and `-warm` again with
 //!   nothing changed: find (one match, many), focus steps, a fragment anchor, `links_in`.
 //!
@@ -42,8 +47,8 @@ use std::time::{Duration, Instant};
 
 use bmux_bench::allocations;
 use bmux_bench::instructions::InstructionCounter;
-use bmux_html::Document;
-use bmux_html::models::{CellRect, Viewport};
+use bmux_html::models::{CellPixels, CellRect, Viewport};
+use bmux_html::{Document, PrintSetup};
 use bmux_layout::probe::Stage;
 
 use pages::{DOCS, content_visible, load, root_scrolled, synthetic_docs};
@@ -336,6 +341,9 @@ fn queries(name: &str, source: &str, window: bool, options: &Options, report: &m
 /// A page: its name, its source and whether it lays out against a root window.
 type Page = (&'static str, fn() -> String, bool);
 
+/// A page to print: its name and its source.
+type Printed = (&'static str, fn() -> String);
+
 /// The query cases' names after their page.
 const QUERIES: [&str; 12] = [
     "find-one-cold",
@@ -387,7 +395,56 @@ fn measure(options: &Options) -> Report {
             queries(name, &root_scrolled(1500), window, options, &mut report);
         }
     }
+    // Fragmentation cases (after the others, so what runs before those stays the same).
+    let multicol_pages: [Page; 2] = [
+        ("multicol-2k", || multicol(150), false),
+        ("multicol-2k-window", || multicol(150), true),
+    ];
+    for (name, source, window) in multicol_pages {
+        if options.wants(&format!("relayout/{name}/"), &["alternating", "new-width"]) {
+            relayout(name, &source(), window, options, &mut report);
+        }
+    }
+    let print_pages: [Printed; 2] = [
+        ("docs", || DOCS.to_string()),
+        ("root-2k", || root_scrolled(150)),
+    ];
+    for (name, source) in print_pages {
+        let label = format!("print/{name}");
+        if options.keeps(&label) {
+            print_case(&label, &source(), options, &mut report);
+        }
+    }
     report
+}
+
+/// [`root_scrolled`]'s sections in a three-column multi-column container.
+fn multicol(sections: usize) -> String {
+    root_scrolled(sections)
+        .replacen(
+            "<body>",
+            "<body><div style=\"columns:3;column-gap:16px\">",
+            1,
+        )
+        .replacen("</body>", "</div></body>", 1)
+}
+
+/// Printing a page: one `paginate` per step, after a screen layout.
+fn print_case(label: &str, source: &str, options: &Options, report: &mut Report) {
+    let document = load(source);
+    document.set_layout_threads(1).unwrap();
+    let _ = document.layout(Viewport::new(120, 40));
+    let mut collect = Collect::default();
+    for _ in 0..options.steps {
+        let pages = collect.run(|| {
+            document
+                .paginate(PrintSetup::a4(CellPixels::new(8, 16)))
+                .unwrap()
+                .expect("native paginates")
+        });
+        assert!(!pages.is_empty());
+    }
+    collect.finish(label.to_string(), report);
 }
 
 fn print(report: &Report) {
