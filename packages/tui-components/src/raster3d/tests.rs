@@ -1,3 +1,5 @@
+mod prepared;
+
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 

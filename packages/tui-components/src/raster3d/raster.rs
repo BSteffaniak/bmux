@@ -9,6 +9,9 @@ use super::transform::{Affine, transform_normal};
 use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
 
+mod prepared;
+pub use prepared::PreparedMesh;
+
 /// Sub-pixel precision of projected vertices: 1/256 pixel.
 const SUBPIXEL_BITS: u32 = 8;
 const SUBPIXEL: f64 = 256.0;
@@ -103,11 +106,46 @@ struct Setup {
     emissive: f64,
     tint: Option<[f64; 3]>,
     eye: Vec3,
-    mirrored: bool,
     material: Material,
     containment: Containment,
     /// The share of pixels kept (screen-door transparency), `1` for all.
     coverage: f64,
+}
+
+impl Setup {
+    fn new(
+        view: &View,
+        environment: &Environment,
+        material: Material,
+        tint: Option<Rgb>,
+        containment: Containment,
+        coverage: f64,
+    ) -> Self {
+        let emissive = if material.emissive.is_finite() {
+            material.emissive.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            light: Light::new(environment),
+            emissive,
+            tint: tint
+                .map(|tint| [tint.r, tint.g, tint.b].map(|channel| f64::from(channel) / 255.0)),
+            eye: view.camera().eye,
+            material,
+            containment,
+            coverage: if coverage.is_nan() {
+                0.0
+            } else {
+                coverage.clamp(0.0, 1.0)
+            },
+        }
+    }
+}
+
+fn face_normal([a, b, c]: [Vec3; 3], mirrored: bool) -> Option<Vec3> {
+    let cross = (b - a).cross(c - a);
+    (if mirrored { -cross } else { cross }).normalized()
 }
 
 /// The light of a frame, prepared once.
@@ -150,11 +188,15 @@ impl Light {
     }
 }
 
-/// Caller-owned scratch for drawing meshes, reused across frames: after the largest mesh has
-/// been drawn once, drawing allocates nothing.
+/// Caller-owned scratch, reused across frames.
+///
+/// Vertex scratch grows to the largest mesh drawn. Prepared meshes crossing the
+/// frustum also use one byte per vertex for plane tests, reused up to the largest
+/// such mesh.
 #[derive(Debug, Clone, Default)]
 pub struct Rasterizer {
     transformed: Vec<Transformed>,
+    outcodes: Vec<u8>,
     /// [`Self::light`]'s scratch.
     pub(super) lighting: super::effects::LightScratch,
     pub(super) stats: RasterStats,
@@ -166,6 +208,7 @@ impl Rasterizer {
     pub const fn new() -> Self {
         Self {
             transformed: Vec::new(),
+            outcodes: Vec::new(),
             lighting: super::effects::LightScratch::new(),
             stats: RasterStats {
                 instances_drawn: 0,
@@ -256,33 +299,23 @@ impl Rasterizer {
                         .and_then(|(matrix, normal)| transform_normal(matrix, normal)),
                 }
             }));
-        let emissive = if material.emissive.is_finite() {
-            material.emissive.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let setup = Setup {
-            light: Light::new(environment),
-            emissive,
-            tint: instance
-                .tint
-                .map(|tint| [tint.r, tint.g, tint.b].map(|channel| f64::from(channel) / 255.0)),
-            eye: view.camera().eye,
-            mirrored: affine.determinant() < 0.0,
+        let mirrored = affine.determinant() < 0.0;
+        let setup = Setup::new(
+            view,
+            environment,
             material,
+            instance.tint,
             containment,
-            coverage: if coverage.is_nan() {
-                0.0
-            } else {
-                coverage.clamp(0.0, 1.0)
-            },
-        };
+            coverage,
+        );
         if setup.coverage <= 0.0 {
             return;
         }
         for triangle in mesh.triangles() {
             self.stats.triangles_submitted += 1;
-            if !self.triangle(frame, view, &setup, mesh, triangle) {
+            if !self.triangle::<false>(frame, view, &setup, mesh, triangle, |points| {
+                face_normal(points, mirrored)
+            }) {
                 self.stats.triangles_culled += 1;
             }
         }
@@ -311,13 +344,14 @@ impl Rasterizer {
 
     /// Cull, light, clip and fill one triangle of the instance being drawn; false when it was
     /// culled.
-    fn triangle(
+    fn triangle<const PREPARED: bool>(
         &mut self,
         frame: &mut FrameBuffer,
         view: &View,
         setup: &Setup,
         mesh: &Mesh,
         triangle: &Triangle,
+        normal_for: impl FnOnce([Vec3; 3]) -> Option<Vec3>,
     ) -> bool {
         let indices = triangle
             .indices
@@ -335,10 +369,7 @@ impl Rasterizer {
         }) {
             return false;
         }
-        // The world-space face normal; a mirroring transform reverses the winding.
-        let cross = (second.world - first.world).cross(third.world - first.world);
-        let cross = if setup.mirrored { -cross } else { cross };
-        let Some(mut normal) = cross.normalized() else {
+        let Some(mut normal) = normal_for(corners.map(|corner| corner.world)) else {
             return false;
         };
         let back = normal.dot(first.world - setup.eye) >= 0.0;
@@ -348,9 +379,16 @@ impl Rasterizer {
             }
             normal = -normal;
         }
-        // Outcodes: a triangle outside one plane is dropped, one crossing any is clipped.
-        let mut crossing = false;
-        if setup.containment != Containment::Inside {
+        let crossing = if setup.containment == Containment::Inside {
+            false
+        } else if PREPARED {
+            let [a, b, c] = indices.map(|i| self.outcodes[i]);
+            if a & b & c != 0 {
+                return false;
+            }
+            a | b | c != 0
+        } else {
+            let mut crossing = false;
             for plane in view.planes() {
                 let outside = corners
                     .iter()
@@ -361,7 +399,8 @@ impl Rasterizer {
                 }
                 crossing |= outside > 0;
             }
-        }
+            crossing
+        };
         let colors: [[f64; 3]; 3] = std::array::from_fn(|corner| {
             let base = triangle
                 .color
