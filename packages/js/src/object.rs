@@ -1448,6 +1448,16 @@ impl Object {
             ElemsRef::Sparse(_) => None,
         }
     }
+
+    /// Whether the object has no elements. An object never given element storage (the
+    /// intrinsic prototypes, typically) answers from one word; storage emptied but kept
+    /// answers from the storage.
+    #[inline]
+    #[must_use]
+    pub fn has_no_elements(&self) -> bool {
+        self.elements.is_unallocated() || self.dense().is_some_and(DenseVec::is_empty)
+    }
+
     /// Generic own property lookup for any key.
     #[must_use]
     pub fn get_own(&self, shapes: &Shapes, key: PropertyKey) -> Option<OwnProperty> {

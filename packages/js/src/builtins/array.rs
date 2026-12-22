@@ -142,13 +142,11 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&crate::heap::DenseVec> {
         return None;
     }
     let ap = rt.heap.obj(rt.intrinsics.array_prototype);
-    if !ap.dense().is_some_and(crate::heap::DenseVec::is_empty)
-        || ap.proto != Some(rt.intrinsics.object_prototype)
-    {
+    if ap.proto != Some(rt.intrinsics.object_prototype) || !ap.has_no_elements() {
         return None;
     }
     let op = rt.heap.obj(rt.intrinsics.object_prototype);
-    if !op.dense().is_some_and(crate::heap::DenseVec::is_empty) || op.proto.is_some() {
+    if op.proto.is_some() || !op.has_no_elements() {
         return None;
     }
     obj.dense()

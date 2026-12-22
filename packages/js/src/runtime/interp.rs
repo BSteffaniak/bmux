@@ -3143,7 +3143,7 @@ impl Runtime {
         while let Some(p) = proto {
             let o = self.heap.obj(p);
             if !matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
-                || !o.dense().is_some_and(crate::heap::DenseVec::is_empty)
+                || !o.has_no_elements()
             {
                 return false;
             }
