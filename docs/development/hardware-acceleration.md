@@ -833,3 +833,67 @@ arithmetic, so there are no tiers.
 - The image residency uses it in place of SipHash. A pane chooses those bytes and
   could make two images collide, so `Residency::find` compares the bytes on every
   hit, as it did before.
+
+## HW9: raster3d on the GPU
+
+`packages/raster3d-gpu` (`bmux_raster3d_gpu`) draws everything `CpuBackend` draws, but cells.
+Its README describes the API, the textures it leaves for later passes, and the tolerances.
+`bmux_tui` and `bmux_tui_components` do not depend on it or on wgpu: a program links it and
+hands its backend over.
+
+```rust
+let settings = config.rendering.settings(Consumer::Raster3d);
+let backend: Box<dyn RenderBackend> = Box::new(AutoBackend::new(&settings));
+```
+
+### How the GPU draws
+
+- **What needs `f64` stays on the CPU.** Each instance's matrix is taken to camera space, and its
+  mesh's origin to the middle of its bounds, before rounding to `f32`. Quads, sprites and streaks
+  are few, and are cut and projected on the CPU.
+- **Meshes are sent once**, with each face's normal and colour in its vertices, and kept up to a
+  budget. A frame sends one buffer: instances, quads, shapes, lights, settings.
+- **The recorded order is kept.** Only neighbouring draws of one mesh are joined, so the first of
+  two draws at one depth stays, as on the CPU.
+- **Depth falls with `1 / z`** from the near plane to 0 at the far one. Biased quads may come
+  nearer than the near plane; the frame's depths are then scaled to leave room for them.
+- **One compute pass** does lights, fog and finish, in tiles of 16 x 16 that try only the lights
+  that reach them. Colours are whole numbers of 255 between steps, as on the CPU, so that light
+  does not multiply a different rounding. A scene that needs none of it has no pass.
+
+### Which draws
+
+With `backend = "auto"`, `AutoBackend` times five frames of each kind of view (stream, size,
+lit or not) on both, readback included, and takes the GPU if it needs less than 90% of the CPU's
+time. It does this once per kind. `"gpu"` takes the GPU for all it can draw, and `"cpu"` never
+looks for one.
+
+### How fast the GPU draws
+
+`tests/racer.rs` (`bench`), 12 views of the racer drawn 3 times, on a Ryzen 9 7945HX at a load of
+28, min / median ms that the caller waits for a frame. The Radeon 610M is the CPU's own graphics,
+with 2 compute units. Two runs; the second is shown.
+
+| Radeon 610M (RADV) | 1600 x 960, day | night | 3840 x 2160, day | night |
+| --- | ---: | ---: | ---: | ---: |
+| CPU, 8 threads | 3.99 / 4.34 | 5.46 / 6.51 | 13.15 / 15.09 | 21.16 / 23.19 |
+| CPU, 16 threads | 2.87 / 3.74 | 4.64 / 5.44 | 8.93 / 11.16 | 13.60 / 18.15 |
+| GPU, read back | 3.84 / 4.73 | 3.77 / 4.96 | 15.83 / 16.78 | 18.77 / 20.58 |
+| GPU, left there | 2.05 / 2.78 | 3.13 / 3.99 | 9.55 / 10.20 | 12.50 / 13.73 |
+| of that, the caller's work | 0.77 / 1.27 | 0.94 / 1.38 | 1.15 / 1.73 | 1.28 / 2.00 |
+| GPU timestamps | 1.10 / 1.45 | 1.68 / 2.39 | 7.94 / 8.38 | 10.74 / 11.49 |
+
+| lavapipe | 1600 x 960, day | night | 3840 x 2160, day | night |
+| --- | ---: | ---: | ---: | ---: |
+| CPU, 8 threads | 3.74 / 4.40 | 5.44 / 6.19 | 12.42 / 14.43 | 19.36 / 22.37 |
+| GPU, read back | 16.54 / 20.16 | 20.00 / 23.09 | 37.67 / 44.37 | 71.17 / 86.48 |
+| GPU, left there | 11.35 / 13.90 | 17.48 / 21.18 | 32.24 / 44.02 | 64.88 / 81.32 |
+
+- **Where the GPU loses.** Read back, this GPU loses both days to 8 threads by the median (by 9%
+  at 1.5 million pixels, 11% at 4K), and to 16 threads every view but the smaller night. lavapipe
+  loses everywhere, by 3 to 5 times, which is why it has to be asked for.
+- **Reading back** costs this GPU about as much again as drawing at 1.5 million pixels, and 6 ms
+  at 4K. Frames that stay on the GPU beat 8 CPU threads in every view.
+- Left alone, `AutoBackend` took the GPU for both views of 1.5 million pixels and the 4K night,
+  and the CPU for the 4K day.
+- No discrete GPU was measured: this machine's was faulted.

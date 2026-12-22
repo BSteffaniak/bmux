@@ -269,6 +269,6 @@ mod tests {
             .map(|at| mesh.push_vertex(at, Rgb::new(1, 2, 3)));
         mesh.push_triangle([corners[0], corners[1], corners[2]], None);
         mesh.push_triangle([corners[0], corners[1], corners[3]], None);
-        assert!(flatten(&mesh.into()).1.is_empty());
+        assert_eq!(flatten(&mesh.into()).1, [0; 0]);
     }
 }

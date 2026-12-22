@@ -422,7 +422,8 @@ mod tests {
             "threads  8",
             "simd     avx2, the best this CPU has (it has portable sse41 avx2)",
             "GPU adapter 1: Small (integrated, vulkan)\n              low power prefers integrated graphics",
-            "raster3d has no GPU renderer yet",
+            "with backend = \"auto\" they time both and keep the faster",
+            "html is laid out and painted on the CPU only",
         ] {
             assert!(text.contains(expected), "{expected:?} is not in\n{text}");
         }

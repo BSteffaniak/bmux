@@ -76,6 +76,7 @@ fn attributes(first: u32, formats: &[VertexFormat]) -> Vec<wgpu::VertexAttribute
         .collect()
 }
 
+#[allow(clippy::unnecessary_wraps)] // Pipelines take optional layouts.
 const fn layout(
     words: usize,
     step_mode: VertexStepMode,
@@ -143,29 +144,129 @@ fn drawing(device: &wgpu::Device, drawing: &Drawing<'_>) -> wgpu::RenderPipeline
     })
 }
 
+fn bindings(
+    device: &wgpu::Device,
+    label: &str,
+    entries: &[BindGroupLayoutEntry],
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries,
+    })
+}
+
+fn layouts(
+    device: &wgpu::Device,
+    label: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    })
+}
+
+fn module(device: &wgpu::Device, label: &str, source: Cow<'static, str>) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source),
+    })
+}
+
+/// What `resolve.wgsl` binds, and its pipelines: without lights, and with.
+fn resolving(device: &wgpu::Device) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 2]) {
+    let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+    let compute = ShaderStages::COMPUTE;
+    let read = buffer(BufferBindingType::Storage { read_only: true });
+    let resolve_layout = bindings(
+        device,
+        "raster3d resolve",
+        &[
+            entry(0, compute, buffer(BufferBindingType::Uniform)),
+            entry(1, compute, read),
+            entry(2, compute, read),
+            entry(3, compute, texture(unfiltered)),
+            entry(4, compute, texture(wgpu::TextureSampleType::Depth)),
+            entry(
+                5,
+                compute,
+                BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: TextureFormat::Rgba8Unorm,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+            ),
+        ],
+    );
+    let layout = layouts(device, "raster3d resolve", &[Some(&resolve_layout)]);
+    let shader = module(
+        device,
+        "raster3d resolve",
+        include_str!("shaders/resolve.wgsl").into(),
+    );
+    let pipelines = [0.0, 1.0].map(|lit| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("raster3d resolve"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("resolve"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("LIT", lit)],
+                ..wgpu::PipelineCompilationOptions::default()
+            },
+            cache: None,
+        })
+    });
+    (resolve_layout, pipelines)
+}
+
+/// The mesh pipelines, by [`mesh_index`].
+fn meshes(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    plain: &wgpu::PipelineLayout,
+) -> [wgpu::RenderPipeline; 5] {
+    let (x3, x4) = (VertexFormat::Float32x3, VertexFormat::Float32x4);
+    let (scalar, color, whole) = (
+        VertexFormat::Float32,
+        VertexFormat::Unorm8x4,
+        VertexFormat::Uint32,
+    );
+    let vertex = attributes(0, &[x3, x3, color]);
+    let instance = attributes(3, &[x4, x4, x4, x3, x3, x3, color, scalar, scalar, whole]);
+    let mesh_buffers = [
+        layout(VERTEX_WORDS, VertexStepMode::Vertex, &vertex),
+        layout(INSTANCE_WORDS, VertexStepMode::Instance, &instance),
+    ];
+    // A front face is seen counter-clockwise, unless its instance is mirrored.
+    let (back, front) = (Some(wgpu::Face::Back), Some(wgpu::Face::Front));
+    [
+        (["vertex", "solid"], back),
+        (["vertex", "solid"], front),
+        (["vertex", "dithered"], back),
+        (["vertex", "dithered"], front),
+        (["vertex_two_sided", "two_sided"], None),
+    ]
+    .map(|(entries, culled)| {
+        drawing(
+            device,
+            &Drawing {
+                label: "raster3d meshes",
+                module,
+                entries,
+                layout: plain,
+                buffers: &mesh_buffers,
+                culled,
+            },
+        )
+    })
+}
+
 impl Pipelines {
     pub fn new(device: &wgpu::Device) -> Self {
-        let bindings = |label, entries: &[BindGroupLayoutEntry]| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries,
-            })
-        };
-        let layouts = |label, layouts: &[Option<&wgpu::BindGroupLayout>]| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            })
-        };
-        let module = |label, source: Cow<'static, str>| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source),
-            })
-        };
-        let with_common = |label, source: &str| module(label, format!("{COMMON}\n{source}").into());
         let view_layout = bindings(
+            device,
             "raster3d view",
             &[entry(
                 0,
@@ -175,58 +276,20 @@ impl Pipelines {
         );
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let texture_layout = bindings(
+            device,
             "raster3d texture",
             &[entry(0, ShaderStages::FRAGMENT, texture(unfiltered))],
         );
-        let plain = layouts("raster3d", &[Some(&view_layout)]);
+        let plain = layouts(device, "raster3d", &[Some(&view_layout)]);
         let textured = layouts(
+            device,
             "raster3d textured",
             &[Some(&view_layout), Some(&texture_layout)],
         );
 
-        let (resolve_layout, resolve) = {
-            let compute = ShaderStages::COMPUTE;
-            let read = buffer(BufferBindingType::Storage { read_only: true });
-            let resolve_layout = bindings(
-                "raster3d resolve",
-                &[
-                    entry(0, compute, buffer(BufferBindingType::Uniform)),
-                    entry(1, compute, read),
-                    entry(2, compute, read),
-                    entry(3, compute, texture(unfiltered)),
-                    entry(4, compute, texture(wgpu::TextureSampleType::Depth)),
-                    entry(
-                        5,
-                        compute,
-                        BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: TextureFormat::Rgba8Unorm,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        },
-                    ),
-                ],
-            );
-            let layout = layouts("raster3d resolve", &[Some(&resolve_layout)]);
-            let shader = module(
-                "raster3d resolve",
-                include_str!("shaders/resolve.wgsl").into(),
-            );
-            let pipelines = [0.0, 1.0].map(|lit| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("raster3d resolve"),
-                    layout: Some(&layout),
-                    module: &shader,
-                    entry_point: Some("resolve"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("LIT", lit)],
-                        ..wgpu::PipelineCompilationOptions::default()
-                    },
-                    cache: None,
-                })
-            });
-            (resolve_layout, pipelines)
-        };
-
+        let (resolve_layout, resolve) = resolving(device);
+        let with_common =
+            |label, source: &str| module(device, label, format!("{COMMON}\n{source}").into());
         let mesh = with_common("raster3d mesh", include_str!("shaders/mesh.wgsl"));
         let quad = with_common("raster3d quad", include_str!("shaders/quad.wgsl"));
         let point = with_common("raster3d point", include_str!("shaders/point.wgsl"));
@@ -240,39 +303,9 @@ impl Pipelines {
             VertexFormat::Unorm8x4,
             VertexFormat::Uint32,
         );
-        let vertex = attributes(0, &[x3, x3, color]);
-        let instance = attributes(3, &[x4, x4, x4, x3, x3, x3, color, scalar, scalar, whole]);
-        let mesh_buffers = [
-            layout(VERTEX_WORDS, VertexStepMode::Vertex, &vertex),
-            layout(INSTANCE_WORDS, VertexStepMode::Instance, &instance),
-        ];
-        // A front face is seen counter-clockwise, unless its instance is mirrored.
-        let (back, front) = (Some(wgpu::Face::Back), Some(wgpu::Face::Front));
-        let meshes = [
-            (["vertex", "solid"], back),
-            (["vertex", "solid"], front),
-            (["vertex", "dithered"], back),
-            (["vertex", "dithered"], front),
-            (["vertex_two_sided", "two_sided"], None),
-        ]
-        .map(|(entries, culled)| {
-            drawing(
-                device,
-                &Drawing {
-                    label: "raster3d meshes",
-                    module: &mesh,
-                    entries,
-                    layout: &plain,
-                    buffers: &mesh_buffers,
-                    culled,
-                },
-            )
-        });
+        let meshes = meshes(device, &mesh, &plain);
         let corner = attributes(0, &[x4, x2, x3, whole, whole]);
-        let shape = attributes(
-            0,
-            &[x4, x4, x4, x4, x4, scalar, color, color, whole, whole],
-        );
+        let shape = attributes(0, &[x4, x4, x4, x4, x4, scalar, color, color, whole, whole]);
         Self {
             quads: drawing(
                 device,

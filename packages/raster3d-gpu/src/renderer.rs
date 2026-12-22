@@ -13,7 +13,7 @@ use crate::pipelines::Pipelines;
 use crate::prepare::{Prepared, Step, Sun};
 use crate::projection::Projection;
 use crate::resolve::{Resolve, has_finish, scene_needs_pass};
-use crate::targets::{Colors, SceneTargets, Wanted};
+use crate::targets::{Colors, Layers, SceneTargets, Wanted};
 use crate::timings::{END, START, Timings};
 use crate::words::{Words, word};
 
@@ -69,11 +69,19 @@ fn unsupported(why: impl Into<String>) -> RenderError {
 
 impl GpuRaster3d {
     /// A renderer on `context`. This compiles the shaders, which may take a while.
-    #[must_use]
-    pub fn new(context: &GpuContext) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Unsupported`] when the device cannot run them, as old OpenGL drivers
+    /// cannot.
+    pub fn new(context: &GpuContext) -> Result<Self, RenderError> {
         let device = context.device();
+        let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipelines = Pipelines::new(device);
-        Self {
+        if let Some(error) = switchy_async::owned::block_on(invalid.pop()) {
+            return Err(unsupported(one_line(&error)));
+        }
+        Ok(Self {
             context: context.clone(),
             assets: Assets::new(device, context.queue(), pipelines.texture_layout.clone()),
             pipelines,
@@ -81,7 +89,7 @@ impl GpuRaster3d {
             prepared: Prepared::default(),
             resolve: Resolve::default(),
             words: Words::default(),
-        }
+        })
     }
 
     /// The context it draws on.
@@ -139,7 +147,9 @@ impl GpuRaster3d {
 
         self.words.clear();
         let parts = Parts {
-            view: self.words.part(&view_words(scene, projection.as_ref(), samples)),
+            view: self
+                .words
+                .part(&view_words(scene, projection.as_ref(), samples)),
             instances: self.words.part(&self.prepared.instances),
             quads: self.words.part(&self.prepared.quads),
             shapes: self.words.part(&self.prepared.shapes),
@@ -185,54 +195,15 @@ impl GpuRaster3d {
             queries.map(|queries| (queries, passes.is_empty())),
             device,
         );
-        for (index, pass) in passes.iter().enumerate() {
-            let colors = |at| match at {
-                Colors::Drawn => Some(&layers.drawn),
-                Colors::Scene => layers.scene.as_ref(),
-                Colors::Shown => layers.shown.as_ref(),
-            };
-            let (Some(from), Some(to)) = (colors(pass.from), colors(pass.to)) else {
-                continue;
-            };
-            let part = |binding, range: &Range<u64>| wgpu::BindGroupEntry {
-                binding,
-                resource: binding_of(&buffer, range),
-            };
-            let view = |binding, view| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::TextureView(view),
-            };
-            let bound = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("raster3d resolve"),
-                layout: &self.pipelines.resolve_layout,
-                entries: &[
-                    part(0, &pass.settings),
-                    part(1, &pass.lights),
-                    part(2, &pass.tables),
-                    view(3, &from.view),
-                    view(4, &layers.depth.view),
-                    view(5, &to.view),
-                ],
-            });
-            let last = index + 1 == passes.len();
-            let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("raster3d resolve"),
-                timestamp_writes: queries.filter(|_| last).map(|query_set| {
-                    wgpu::ComputePassTimestampWrites {
-                        query_set,
-                        beginning_of_pass_write_index: None,
-                        end_of_pass_write_index: Some(END),
-                    }
-                }),
-            });
-            compute.set_pipeline(&self.pipelines.resolve[usize::from(pass.lit)]);
-            compute.set_bind_group(0, &bound, &[]);
-            compute.dispatch_workgroups(
-                to.texture.width().div_ceil(16),
-                to.texture.height().div_ceil(16),
-                1,
-            );
-        }
+        resolve(
+            encoder,
+            device,
+            &self.pipelines,
+            layers,
+            &buffer,
+            &passes,
+            queries,
+        );
         if let Some(timings) = &mut self.timings {
             timings.record(encoder);
         }
@@ -280,14 +251,28 @@ impl GpuRaster3d {
         let mut last = Colors::Drawn;
         let separate = wanted.scene || !finishing;
         if lighting && separate && (wanted.scene || wanted.shown) {
-            passes.push(self.pass(scene, projection, samples, (last, Colors::Scene), count, false));
+            passes.push(self.pass(
+                scene,
+                projection,
+                samples,
+                (last, Colors::Scene),
+                count,
+                false,
+            ));
             last = Colors::Scene;
         }
         let scene_at = wanted.scene.then_some(last);
         if finishing && wanted.shown {
             // Lights and fog are in already where the scene was asked for too.
             let lights = if last == Colors::Drawn { count } else { 0 };
-            passes.push(self.pass(scene, projection, samples, (last, Colors::Shown), lights, true));
+            passes.push(self.pass(
+                scene,
+                projection,
+                samples,
+                (last, Colors::Shown),
+                lights,
+                true,
+            ));
             last = Colors::Shown;
         }
         (passes, [scene_at, wanted.shown.then_some(last)])
@@ -310,11 +295,28 @@ impl GpuRaster3d {
             to,
             lit: lights > 0,
             settings: self.words.part(&self.resolve.settings),
-            lights: self
-                .words
-                .part(if lights > 0 { &self.resolve.lights } else { &[] }),
+            lights: self.words.part(if lights > 0 {
+                &self.resolve.lights
+            } else {
+                &[]
+            }),
             tables: self.words.part(&self.resolve.tables),
         }
+    }
+}
+
+/// `error` without the lines that lead to its cause.
+pub fn one_line(error: &wgpu::Error) -> String {
+    let text = error.to_string();
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let cause: Vec<_> = lines
+        .skip_while(|line| *line != "Caused by:")
+        .skip(1)
+        .collect();
+    if cause.is_empty() {
+        text
+    } else {
+        cause.join("; ")
     }
 }
 
@@ -322,7 +324,7 @@ fn count(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
 }
 
-fn binding_of<'b>(buffer: &'b wgpu::Buffer, range: &Range<u64>) -> wgpu::BindingResource<'b> {
+const fn binding_of<'b>(buffer: &'b wgpu::Buffer, range: &Range<u64>) -> wgpu::BindingResource<'b> {
     wgpu::BindingResource::Buffer(wgpu::BufferBinding {
         buffer,
         offset: range.start,
@@ -364,12 +366,72 @@ fn view_words(
     .collect()
 }
 
+/// The passes after the draws.
+fn resolve(
+    encoder: &mut wgpu::CommandEncoder,
+    device: &wgpu::Device,
+    pipelines: &Pipelines,
+    layers: &Layers,
+    buffer: &wgpu::Buffer,
+    passes: &[Pass],
+    queries: Option<&wgpu::QuerySet>,
+) {
+    for (index, pass) in passes.iter().enumerate() {
+        let colors = |at| match at {
+            Colors::Drawn => Some(&layers.drawn),
+            Colors::Scene => layers.scene.as_ref(),
+            Colors::Shown => layers.shown.as_ref(),
+        };
+        let (Some(from), Some(to)) = (colors(pass.from), colors(pass.to)) else {
+            continue;
+        };
+        let part = |binding, range: &Range<u64>| wgpu::BindGroupEntry {
+            binding,
+            resource: binding_of(buffer, range),
+        };
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let bound = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raster3d resolve"),
+            layout: &pipelines.resolve_layout,
+            entries: &[
+                part(0, &pass.settings),
+                part(1, &pass.lights),
+                part(2, &pass.tables),
+                view(3, &from.view),
+                view(4, &layers.depth.view),
+                view(5, &to.view),
+            ],
+        });
+        let last = index + 1 == passes.len();
+        let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("raster3d resolve"),
+            timestamp_writes: queries.filter(|_| last).map(|query_set| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(END),
+                }
+            }),
+        });
+        compute.set_pipeline(&pipelines.resolve[usize::from(pass.lit)]);
+        compute.set_bind_group(0, &bound, &[]);
+        compute.dispatch_workgroups(
+            to.texture.width().div_ceil(16),
+            to.texture.height().div_ceil(16),
+            1,
+        );
+    }
+}
+
 /// The pass that draws the scene.
 #[allow(clippy::too_many_arguments)] // Borrowed apart from the renderer, whose fields these are.
 fn draw(
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &Pipelines,
-    layers: &crate::targets::Layers,
+    layers: &Layers,
     scene: &SceneList,
     steps: &[Step],
     (buffer, parts): (&wgpu::Buffer, &Parts),
@@ -427,11 +489,28 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    pass.set_bind_group(0, &view, &[]);
+    replay(
+        &mut pass,
+        pipelines,
+        &layers.drawn.texture,
+        steps,
+        (buffer, parts),
+        headroom,
+    );
+}
+
+/// The draw calls.
+fn replay(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipelines: &Pipelines,
+    target: &wgpu::Texture,
+    steps: &[Step],
+    (buffer, parts): (&wgpu::Buffer, &Parts),
+    headroom: f64,
+) {
     #[allow(clippy::cast_precision_loss)] // At most 2^14.
-    let size = [
-        layers.drawn.texture.width() as f32,
-        layers.drawn.texture.height() as f32,
-    ];
+    let size = [target.width() as f32, target.height() as f32];
     // Quads biased nearer than the near plane need depths above everyone else's.
     #[allow(clippy::cast_possible_truncation)] // Rounding to the GPU's precision is the point.
     let farthest = (1.0 / headroom) as f32;
@@ -440,7 +519,6 @@ fn draw(
             pass.set_viewport(0.0, 0.0, size[0], size[1], 0.0, most);
         }
     };
-    pass.set_bind_group(0, &view, &[]);
     for step in steps {
         match step {
             Step::Mesh {
@@ -449,7 +527,7 @@ fn draw(
                 first,
                 count,
             } => {
-                deepen(&mut pass, farthest);
+                deepen(pass, farthest);
                 pass.set_pipeline(pipelines.mesh(*kind));
                 pass.set_vertex_buffer(0, buffers.buffer.slice(..buffers.indices_at));
                 pass.set_vertex_buffer(1, buffer.slice(parts.instances.clone()));
@@ -465,14 +543,14 @@ fn draw(
                 count,
                 ..
             } => {
-                deepen(&mut pass, 1.0);
+                deepen(pass, 1.0);
                 pass.set_pipeline(&pipelines.quads);
                 pass.set_bind_group(1, texture, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(parts.quads.clone()));
                 pass.draw(*first..first + count, 0..1);
             }
             Step::Shapes { first, count } => {
-                deepen(&mut pass, 1.0);
+                deepen(pass, 1.0);
                 pass.set_pipeline(&pipelines.shapes);
                 pass.set_vertex_buffer(0, buffer.slice(parts.shapes.clone()));
                 pass.draw(0..6, *first..first + count);

@@ -150,9 +150,9 @@ impl Prepared {
             return Ok(());
         }
         self.stats.instances_drawn += 1;
-        let coverage = draw.coverage.clamp(0.0, 1.0);
         // NaN shows nothing.
-        if !(coverage > 0.0) {
+        let coverage = share(draw.coverage.min(1.0));
+        if draw.coverage.is_nan() || coverage <= 0.0 {
             return Ok(());
         }
         self.stats.triangles_submitted += draw.mesh.triangles().len() as u64;
@@ -555,7 +555,7 @@ impl Span {
         } else {
             range(center * scale, radius * scale)
         };
-        let limit = f64::from(size) * scale - 1.0;
+        let limit = f64::from(size).mul_add(scale, -1.0);
         if !(first.is_finite() && last.is_finite()) || last < 0.0 || first > limit {
             return None;
         }
@@ -588,15 +588,14 @@ struct Shape {
 const STREAK: u32 = 2;
 
 /// `streak` on the view; `None` when nothing of it shows.
-fn streak_shape(
-    streak: &Streak,
-    projection: &Projection<'_>,
-    samples: [u16; 2],
-) -> Option<Shape> {
+fn streak_shape(streak: &Streak, projection: &Projection<'_>, samples: [u16; 2]) -> Option<Shape> {
     let view = projection.view;
     let camera = view.camera();
     let mut ends = [streak.from, streak.to].map(|end| view.to_camera(end));
-    if !(streak.coverage > 0.0) || !ends.iter().flatten().all(|value| value.is_finite()) {
+    if streak.coverage.is_nan()
+        || streak.coverage <= 0.0
+        || !ends.iter().flatten().all(|value| value.is_finite())
+    {
         return None;
     }
     // Cut to the near and far planes, moving the end outside along the segment.

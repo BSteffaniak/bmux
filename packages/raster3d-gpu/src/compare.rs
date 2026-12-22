@@ -17,7 +17,9 @@ pub const SNAPPED: f64 = 1.0 / 32.0;
 /// The most pixels that may show neither what they should nor what a neighbour should, as a
 /// share of all.
 pub const STRAYS: f64 = 0.001;
-/// The most pixels whose depth may be outside what is around them, as a share of all. More than
+/// The most pixels whose depth may be outside what is around them, as a share of all.
+///
+/// More than
 /// [`STRAYS`]: rasterizers find a depth from its triangle's plane in `f32`, and that of a
 /// sliver seen edge on is steep enough to be off by 1 part in 10,000.
 pub const STRAY_DEPTHS: f64 = 0.005;
@@ -25,7 +27,7 @@ pub const STRAY_DEPTHS: f64 = 0.005;
 pub const SAME_TAGS: f64 = 0.995;
 
 /// How two frames differ.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Difference {
     /// Pixels compared.
     pub pixels: u64,
@@ -102,7 +104,10 @@ pub fn compare(
             let mut strays = false;
             if let (Some(a), Some(b)) = (reference.pixel(x, y), drawn.pixel(x, y)) {
                 let near = |a: bmux_color::Rgb| {
-                    a.r.abs_diff(b.r).max(a.g.abs_diff(b.g)).max(a.b.abs_diff(b.b)) <= COLOR
+                    a.r.abs_diff(b.r)
+                        .max(a.g.abs_diff(b.g))
+                        .max(a.b.abs_diff(b.b))
+                        <= COLOR
                 };
                 if !near(a) {
                     difference.colors += 1;

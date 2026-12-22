@@ -86,10 +86,8 @@ impl Timings {
                 continue;
             }
             let read = self.ring.take(pending.ticket, |read| {
-                let mut words = read.bytes.chunks_exact(8).map(|word| {
-                    word.try_into().map_or(0, u64::from_le_bytes)
-                });
-                [words.next().unwrap_or(0), words.next().unwrap_or(0)]
+                let words = read.bytes.as_chunks().0;
+                [0, 1].map(|at| words.get(at).copied().map_or(0, u64::from_le_bytes))
             });
             match read {
                 Ok(Ok([start, end])) => {

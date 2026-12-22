@@ -2,11 +2,24 @@
 //! renderer's bits with (`raster3d/golden_tests.rs`), but for the decals: there several may lie in
 //! one plane at one depth, which only rounding decides between. Here each has a height of its own.
 
+// Each test binary uses part of this.
+#![allow(dead_code)]
+
+use std::path::Path;
+use std::sync::Arc;
+
 use bmux_color::Rgb;
+use bmux_gpu::policy::{AdapterRequest, AdapterSelector, GpuClass};
+use bmux_gpu::{ContextOptions, GpuContext};
+use bmux_raster3d_gpu::GpuBackend;
+use bmux_raster3d_gpu::compare::compare;
 use bmux_tui::geometry::Size;
+use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui_components::raster3d::{
-    DirectionalLight, Environment, Fog, Instance, Material, Mesh, PointLight, Recorder, Shading,
-    Sprite, Streak, Texture, TextureMaterial, TexturedQuad, Transform, View,
+    Background, ColorGrade, CpuBackend, DirectionalLight, Environment, Fog, FrameBuffer, Instance,
+    Material, Mesh, PointLight, Recorder, RenderBackend, RenderSpec, Rendered, SceneList, Shading,
+    SkyGradient, SpeedLines, Sprite, Stars, Streak, Texture, TextureMaterial, TexturedQuad,
+    Transform, View,
 };
 use bmux_tui_components::world::{Camera, Vec3};
 
@@ -316,3 +329,142 @@ pub const SIZES: [(Size, [u16; 2]); 4] = [
     (Size::new(40, 12), [8, 16]),
 ];
 
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// `BMUX_GPU_TESTS=off` skips the tests that need an adapter. Nothing else does: a machine
+/// without one fails them.
+pub fn skipped() -> bool {
+    variable("BMUX_GPU_TESTS").is_some_and(|value| value == "off")
+}
+
+/// The adapter to test on: a software one, or `BMUX_RASTER3D_GPU`.
+pub fn request() -> AdapterRequest {
+    variable("BMUX_RASTER3D_GPU").map_or_else(
+        || AdapterRequest {
+            class: GpuClass::Software,
+            ..AdapterRequest::default()
+        },
+        |adapter| AdapterRequest {
+            class: GpuClass::Any,
+            adapter: AdapterSelector::parse(&adapter),
+            ..AdapterRequest::default()
+        },
+    )
+}
+
+/// A context to test on, unless the tests are skipped.
+pub fn context() -> Option<GpuContext> {
+    if skipped() {
+        return None;
+    }
+    let context = GpuContext::create(&request(), &ContextOptions::default(), None)
+        .expect("these tests need a software Vulkan driver (lavapipe); BMUX_GPU_TESTS=off skips")
+        .context;
+    eprintln!("{}", context.summary());
+    Some(context)
+}
+
+/// Keep `frame` as a portable pixmap, with `marks` in red over it darkened if there are any.
+pub fn dump(name: &str, frame: &FrameBuffer, marks: &[(u16, u16)]) {
+    let Some(dir) = variable("BMUX_RASTER3D_DUMP") else {
+        return;
+    };
+    let size = frame.pixels();
+    let mut bytes = format!("P6 {} {} 255\n", size.width, size.height).into_bytes();
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let color = frame.pixel(x, y).expect("a pixel");
+            if marks.is_empty() {
+                bytes.extend([color.r, color.g, color.b]);
+            } else if marks.contains(&(x, y)) {
+                bytes.extend([255, 0, 0]);
+            } else {
+                bytes.extend([color.r / 4, color.g / 4, color.b / 4]);
+            }
+        }
+    }
+    std::fs::write(Path::new(&dir).join(name), bytes).expect("written");
+}
+
+/// The image of `rendered` as a frame of colours alone.
+fn pictured(rendered: &Rendered) -> FrameBuffer {
+    let Some(ImagePayload::Pixels {
+        bytes,
+        width,
+        height,
+        format: ImagePixelFormat::Rgba8,
+    }) = rendered.image()
+    else {
+        panic!("an image was asked for");
+    };
+    let side = |side: u32| u16::try_from(side).expect("a view's");
+    let mut frame = FrameBuffer::new();
+    let (colors, _, _) = frame.buffers_mut(Size::new(side(*width), side(*height)));
+    for (color, pixel) in colors.iter_mut().zip(bytes.as_chunks().0) {
+        *color = u32::from_le_bytes(*pixel);
+    }
+    frame
+}
+
+/// Draw `scene` on the CPU and on `gpu`, and say how the frames or the finished images differ,
+/// if by too much.
+pub fn disagreement(gpu: &mut GpuBackend, scene: &Arc<SceneList>, name: &str) -> Option<String> {
+    let spec = RenderSpec::new().frame().image(ImagePixelFormat::Rgba8);
+    let reference = CpuBackend::new().render(scene, &spec).expect("drawn");
+    let drawn = gpu.render(scene, &spec).expect("drawn");
+    let frames = [&reference, &drawn].map(|drawn| (**drawn.frame().expect("asked for")).clone());
+    let images = [&reference, &drawn].map(pictured);
+    [("frame", frames), ("image", images)]
+        .into_iter()
+        .find_map(|(kind, [reference, drawn])| {
+            let mut strays = Vec::new();
+            let difference =
+                compare(&reference, &drawn, |x, y| strays.push((x, y))).expect("of one size");
+            difference.verdict().err().map(|error| {
+                dump(&format!("{name}-{kind}-cpu.ppm"), &reference, &[]);
+                dump(&format!("{name}-{kind}-gpu.ppm"), &drawn, &[]);
+                dump(&format!("{name}-{kind}-strays.ppm"), &reference, &strays);
+                format!("{name} {kind}: {error}")
+            })
+        })
+}
+
+/// A finish of everything, different for each `seed`.
+pub fn finish(seed: u64, view: &View, recorder: &mut Recorder) {
+    let mut random = Seeded(!seed);
+    let height = f64::from(view.pixels().height);
+    if !random.one_in(4) {
+        recorder.background(Background::Gradient(SkyGradient {
+            horizon: random.color(),
+            zenith: random.color(),
+            horizon_row: random.range(-0.2, 1.3) * height,
+            rise: random.range(0.1, 1.0) * height,
+            stars: (!random.one_in(3)).then(|| Stars {
+                color: random.color(),
+                amount: random.range(0.1, 1.0),
+                size: [
+                    u16::try_from(random.below(5)).expect("few"),
+                    u16::try_from(random.below(5)).expect("few"),
+                ],
+                shift: i64::from(random.below(2000)) - 1000,
+            }),
+        }));
+    }
+    if !random.one_in(3) {
+        recorder.speed_lines(Some(SpeedLines {
+            color: random.color(),
+            strength: random.range(0.1, 1.0),
+            phase: random.range(0.0, 9.0),
+        }));
+    }
+    if random.one_in(2) {
+        let gamma = random.range(0.5, 2.0);
+        recorder.grade(Some(ColorGrade::from_fn(|level| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // In 0..=255.
+            let graded = libm::round(libm::pow(f64::from(level) / 255.0, gamma) * 255.0) as u8;
+            graded
+        })));
+    }
+}

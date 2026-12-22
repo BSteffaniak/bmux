@@ -6,6 +6,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod assets;
+mod auto;
 mod backend;
 mod check;
 pub mod compare;
@@ -18,6 +19,7 @@ mod targets;
 mod timings;
 mod words;
 
+pub use auto::{AutoBackend, Choice, Report};
 pub use backend::GpuBackend;
 pub use check::{check, check_scene};
 pub use projection::DepthScale;

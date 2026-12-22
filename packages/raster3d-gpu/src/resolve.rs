@@ -29,9 +29,7 @@ pub fn scene_needs_pass(scene: &SceneList) -> bool {
 pub fn has_finish(finish: &Finish) -> bool {
     finish.background != Background::Sky
         || finish.grade.is_some()
-        || finish
-            .speed_lines
-            .is_some_and(|lines| lines.strength > 0.0)
+        || finish.speed_lines.is_some_and(|lines| lines.strength > 0.0)
 }
 
 fn color(color: bmux_color::Rgb) -> [f64; 3] {
@@ -43,7 +41,8 @@ impl Resolve {
     pub fn light(&mut self, view: &View, lights: &[PointLight]) -> u32 {
         self.lights.clear();
         for light in lights {
-            self.lights.extend(prepared(view, light).into_iter().flatten());
+            self.lights
+                .extend(prepared(view, light).into_iter().flatten());
         }
         u32::try_from(self.lights.len() / LIGHT_WORDS).unwrap_or(u32::MAX)
     }
@@ -161,12 +160,11 @@ impl Resolve {
 fn fog(fog: Fog) -> (u32, [f64; 2]) {
     const NONE: (u32, [f64; 2]) = (0, [0.0; 2]);
     match fog {
-        Fog::None => NONE,
         Fog::Linear { start, end } if !(start.is_finite() && end.is_finite()) => NONE,
         Fog::Linear { start, end } if end > start => (1, [start, 1.0 / (end - start)]),
         Fog::Linear { start, .. } => (2, [start, 0.0]),
         Fog::Exponential { density } if density.is_finite() && density > 0.0 => (3, [density, 0.0]),
-        Fog::Exponential { .. } => NONE,
+        Fog::None | Fog::Exponential { .. } => NONE,
     }
 }
 
@@ -174,10 +172,8 @@ fn fog(fog: Fog) -> (u32, [f64; 2]) {
 /// nothing.
 fn prepared(view: &View, light: &PointLight) -> Option<[u32; LIGHT_WORDS]> {
     let radius = light.radius;
-    let shines = radius.is_finite()
-        && radius > 0.0
-        && light.intensity.is_finite()
-        && light.intensity > 0.0;
+    let shines =
+        radius.is_finite() && radius > 0.0 && light.intensity.is_finite() && light.intensity > 0.0;
     if !shines || !view.sphere_visible(light.position, radius) {
         return None;
     }

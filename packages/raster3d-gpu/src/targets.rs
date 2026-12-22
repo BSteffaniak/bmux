@@ -104,7 +104,7 @@ impl SceneTargets {
     ///
     /// Everything keeps its size in pixels, so the scene is the same one, only finer: a sprite
     /// that covers one pixel covers all its samples. The screen door of dithered draws is one
-    /// sample fine, so averaging makes it a transparency; the sky's rows, stars and speed lines
+    /// sample fine, so averaging makes it a transparency; the sky's rows and its stars
     /// are those of the pixel.
     #[must_use]
     pub fn with_samples(context: &GpuContext, samples: [u16; 2]) -> Self {

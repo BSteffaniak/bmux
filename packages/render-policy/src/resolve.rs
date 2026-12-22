@@ -35,6 +35,8 @@ pub enum CpuPath {
     OneThread(&'static str),
     /// It uses this many threads unless told otherwise, whatever the machine.
     Fixed(usize),
+    /// It uses every thread the machine offers up to this many, unless told otherwise.
+    AtMost(usize),
     /// It uses every thread the machine offers unless told otherwise.
     AllThreads,
 }
@@ -81,10 +83,13 @@ impl Consumer {
                 ),
             },
             Self::Raster3d => Support {
-                gpu: GpuPath::None("raster3d has no GPU renderer yet"),
-                threads: CpuPath::OneThread("raster3d draws on one thread"),
-                no_simd: Some("raster3d has no SIMD kernels yet"),
-                caveat: None,
+                gpu: GpuPath::Optional,
+                // bmux_tui_components' own default, if the machine has as many.
+                threads: CpuPath::AtMost(8),
+                no_simd: None,
+                caveat: Some(
+                    "applies to programs that draw 3D scenes and pass these settings on; with backend = \"auto\" they time both and keep the faster",
+                ),
             },
             Self::Html => Support {
                 gpu: GpuPath::None("html is laid out and painted on the CPU only"),
@@ -320,6 +325,10 @@ fn threads(
             because(source, format_args!("cpu_threads = {asked}")),
         ),
         CpuPath::Fixed(threads) => Decided::new(threads, format!("{} default", consumer.name())),
+        CpuPath::AtMost(threads) => Decided::new(
+            machine.threads.clamp(1, threads.max(1)),
+            format!("{} default", consumer.name()),
+        ),
         CpuPath::AllThreads => Decided::new(machine.threads.max(1), "every available thread"),
     }
 }
@@ -400,6 +409,13 @@ mod tests {
         assert_eq!(bterm.target.value, Target::Gpu(1));
         assert!(bterm.target.reason.contains("low power"));
         assert!(bterm.warnings.is_empty(), "{:?}", bterm.warnings);
+        let raster3d = resolve(Consumer::Raster3d, &Settings::default(), &machine);
+        assert_eq!(raster3d.target.value, Target::Gpu(1));
+        assert_eq!(
+            (raster3d.cpu_threads.value, raster3d.simd.value),
+            (8, Tier::Avx2Fma)
+        );
+        assert!(raster3d.warnings.is_empty(), "{:?}", raster3d.warnings);
         let html = resolve(Consumer::Html, &Settings::default(), &machine);
         assert_eq!(html.target.value, Target::Cpu);
         assert_eq!(html.cpu_threads.value, 4);

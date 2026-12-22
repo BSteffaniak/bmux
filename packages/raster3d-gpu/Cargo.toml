@@ -21,6 +21,21 @@ bytemuck            = { workspace = true }
 switchy_async       = { workspace = true, features = ["owned-driver"] }
 switchy_log         = { workspace = true }
 
+[dev-dependencies]
+bytemuck      = { workspace = true, features = ["extern_crate_alloc"] }
+bmux_keyboard = { workspace = true }
+# The `city_racer` example, whose frames the tests and the benchmark draw.
+bmux_tui_components = { workspace = true, features = [
+    "bar-chart",
+    "dialog",
+    "menu",
+    "plane",
+    "progress-bar",
+    "raster3d",
+    "sparkline",
+] }
+libm = { workspace = true }
+
 [features]
 default = []
 fail-on-warnings = [

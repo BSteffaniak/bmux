@@ -105,7 +105,7 @@ impl<'v> Projection<'v> {
     }
 
     /// The world direction `v` in camera space.
-    pub fn turn(&self, v: Vec3) -> Camera {
+    pub const fn turn(&self, v: Vec3) -> Camera {
         let basis = &self.view.lens().basis;
         [basis.right.dot(v), basis.up.dot(v), basis.forward.dot(v)]
     }

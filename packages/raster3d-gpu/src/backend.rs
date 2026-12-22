@@ -14,7 +14,7 @@ use bmux_tui_components::raster3d::{
 };
 
 use crate::projection::DepthScale;
-use crate::renderer::GpuRaster3d;
+use crate::renderer::{GpuRaster3d, one_line};
 use crate::targets::{SceneTargets, Wanted};
 
 /// Uncollected frames kept before the oldest is dropped.
@@ -64,16 +64,19 @@ struct Job {
 
 impl GpuBackend {
     /// A backend on `context`. This compiles the shaders, which may take a while.
-    #[must_use]
-    pub fn new(context: &GpuContext) -> Self {
-        Self {
-            renderer: GpuRaster3d::new(context),
+    ///
+    /// # Errors
+    ///
+    /// As [`GpuRaster3d::new`].
+    pub fn new(context: &GpuContext) -> Result<Self, RenderError> {
+        Ok(Self {
+            renderer: GpuRaster3d::new(context)?,
             targets: BTreeMap::new(),
             waiting: VecDeque::new(),
             spare: Vec::new(),
             submitted: 0,
             timeout: TIMEOUT,
-        }
+        })
     }
 
     /// Count the GPU as hung when a frame takes longer than `timeout` (5 seconds unless told).
@@ -92,6 +95,14 @@ impl GpuBackend {
     #[must_use]
     pub fn waiting(&self) -> usize {
         self.waiting.len()
+    }
+
+    /// Drop the frame of `ticket`, if it waits.
+    pub(crate) fn give_up(&mut self, ticket: Ticket) {
+        let at = self.waiting.iter().position(|job| job.ticket == ticket);
+        if let Some(job) = at.and_then(|at| self.waiting.remove(at)) {
+            self.drop_job(job);
+        }
     }
 
     fn ring(&mut self) -> Ring {
@@ -212,7 +223,9 @@ impl GpuBackend {
             self.read(colors, |read| fill(frame_colors, &read, |word| word))?;
             let scale = job.depth_scale;
             self.read(depths, |read| {
-                fill(frame_depths, &read, |word| scale.inverse(f32::from_bits(word)));
+                fill(frame_depths, &read, |word| {
+                    scale.inverse(f32::from_bits(word))
+                });
             })?;
             self.read(tags, |read| fill(frame_tags, &read, |word| word))?;
             rendered = rendered.with_frame(Arc::new(frame));
@@ -251,8 +264,10 @@ fn image_bytes(read: &Readback<'_>, format: ImagePixelFormat) -> Arc<[u8]> {
             match format {
                 ImagePixelFormat::Rgba8 => to.copy_from_slice(from),
                 ImagePixelFormat::Rgb8 => {
-                    for (to, from) in to.chunks_exact_mut(3).zip(from.chunks_exact(4)) {
-                        to.copy_from_slice(&from[..3]);
+                    for (to, [r, g, b, _]) in
+                        to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0)
+                    {
+                        *to = [*r, *g, *b];
                     }
                 }
             }
@@ -276,11 +291,7 @@ impl RenderBackend for GpuBackend {
         Ok(())
     }
 
-    fn submit(
-        &mut self,
-        scene: &Arc<SceneList>,
-        spec: &RenderSpec,
-    ) -> Result<Ticket, RenderError> {
+    fn submit(&mut self, scene: &Arc<SceneList>, spec: &RenderSpec) -> Result<Ticket, RenderError> {
         self.supports(spec)?;
         let context = self.renderer.context().clone();
         if context.is_lost() {
@@ -313,14 +324,15 @@ impl RenderBackend for GpuBackend {
         for part in parts.chain(job.image.iter_mut().map(|(part, _)| part)) {
             part.ring.submitted(&part.ticket, submission.clone());
         }
-        let error = switchy_async::owned::block_on(invalid.pop());
-        let error = error.or(switchy_async::owned::block_on(memory.pop()));
+        let invalid = switchy_async::owned::block_on(invalid.pop());
+        let memory = switchy_async::owned::block_on(memory.pop());
+        let error = invalid.or(memory);
         if let Some(error) = error {
             self.drop_job(job);
             return Err(if context.is_lost() {
                 self.lost()
             } else {
-                RenderError::Failed(error.to_string())
+                RenderError::Failed(one_line(&error))
             });
         }
         if self.waiting.len() == MAX_WAITING
