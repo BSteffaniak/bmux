@@ -187,6 +187,7 @@ fn update_with(
     changes: &TreeChanges,
     dirty: &[usize],
 ) {
+    let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Items);
     let size = tree.document_size();
     list.width = size.width;
     list.height = size.height;

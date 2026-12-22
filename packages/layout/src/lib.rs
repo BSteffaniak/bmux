@@ -29,6 +29,7 @@ pub mod geom;
 pub mod index;
 pub mod input;
 pub mod markup;
+pub mod probe;
 pub mod simple;
 pub mod snap;
 pub mod style;
@@ -602,8 +603,12 @@ impl LayoutTree {
         measurer: &dyn TextMeasurer,
         scroll: &ScrollState,
     ) -> FragmentTree {
-        let document = self.layout_document(viewport, measurer);
+        let document = {
+            let _stage = probe::stage(probe::Stage::Layout);
+            self.layout_document(viewport, measurer)
+        };
         self.restyled.clear();
+        let _stage = probe::stage(probe::Stage::FragmentTree);
         FragmentTree::new(&document, &self.boxes, viewport, scroll)
     }
 
@@ -617,8 +622,12 @@ impl LayoutTree {
         scroll: &ScrollState,
         tree: &mut FragmentTree,
     ) {
-        let document = self.layout_document(viewport, measurer);
+        let document = {
+            let _stage = probe::stage(probe::Stage::Layout);
+            self.layout_document(viewport, measurer)
+        };
         let restyled = std::mem::take(&mut self.restyled);
+        let _stage = probe::stage(probe::Stage::FragmentTree);
         tree.update(&document, &self.boxes, viewport, scroll, &restyled);
     }
 

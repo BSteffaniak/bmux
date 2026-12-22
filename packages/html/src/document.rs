@@ -1047,7 +1047,11 @@ fn run_worker(
             drop(job);
             continue;
         };
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| job(page))) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(feature = "native")]
+            let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Job);
+            job(page);
+        })) {
             *crash.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(panic_message(payload.as_ref()));
             // The page may be in an inconsistent state; dropping it may panic too.

@@ -421,6 +421,35 @@ resized and back) reuses its fragment tree, display list and cell cache:
 docs page went from 87 ms to 0.08 ms. A layout at a width not seen before lays
 out, syncs and paints the whole document (about 200 ms there).
 
+#### Layout and paint gate (`bench_layout`)
+
+`tests/bench_layout.rs` counts what layout and paint cost in instructions
+retired and allocator calls (`bmux_bench`'s per-thread `InstructionCounter`,
+inherited by the threads a layout starts, and `CountingAllocator`), which
+machine load does not move, per page and case: a layout alternating between two
+widths and at a new width on the docs page, synthetic docs pages of 2 000 and
+20 000 elements, a 20 000 element page the root scrolls and its
+`content-visibility` variant, each whole and against a root window, and
+whole-document queries (find, focus steps, anchors, `links_in`) cold after a
+new width and warm. Each case also splits its counts by stage (layout, fragment
+tree, display items, projection, metadata and the rest), from stage boundaries
+`bmux_layout::probe` reports to a hook only benchmarks install.
+
+```sh
+cargo test --release -p bmux_html --features native --test bench_layout -- --metrics
+cargo test --release -p bmux_html --features native --test bench_layout -- --check-baseline
+cargo test --release -p bmux_html --features native --test bench_layout -- --update-baseline
+cargo test --release -p bmux_html --features native --test bench_layout -- --wall
+```
+
+`--check-baseline` fails when a case's instructions or allocator calls per step
+grow more than 3% (and by more than 200 K instructions or 200 calls, the noise
+of the smallest cases) over `tests/bench/baseline-layout.txt`; stage lines are
+reported, not gated. Layout and paint changes run it before landing, with the
+script engines' gates (`bench_engines --check-baseline`), and refresh the
+baseline with `--update-baseline` when they improve the counts. `--wall`
+prints wall-clock medians of the same steps (not a gate).
+
 ### Known gaps
 
 * Structural changes (nodes inserted or removed, shadow roots, slot assignment,

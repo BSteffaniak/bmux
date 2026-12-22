@@ -44,8 +44,14 @@ name              = "bench_engines"
 path              = "tests/bench_engines.rs"
 required-features = ["native", "quickjs"]
 
+[[test]]
+harness           = false
+name              = "bench_layout"
+path              = "tests/bench_layout.rs"
+required-features = ["native"]
+
 [dev-dependencies]
-# bench_engines: allocator-call and instruction counters.
+# bench_engines, bench_layout: allocator-call and instruction counters.
 bmux_bench = { workspace = true }
 # Encodes PNG fixtures for the image island tests.
 bmux_raster = { workspace = true }

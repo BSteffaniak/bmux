@@ -128,6 +128,7 @@ fn placements(tree: &FragmentTree, cell: CellSize) -> Vec<Placement> {
 /// projected before.
 #[must_use]
 pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+    let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Projection);
     let mut projector = Projector::new(list, tree, cell);
     let mut ops = Vec::new();
     for index in shown_metadata(list, tree, &mut projector.select()) {
@@ -188,6 +189,7 @@ fn shown_metadata(list: &DisplayList, tree: &FragmentTree, filter: &mut Select<'
 /// show.
 #[must_use]
 pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+    let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Projection);
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
@@ -220,6 +222,7 @@ pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> P
 /// projected: whole-document queries (focus traversal, fragment targets) read this.
 #[must_use]
 pub fn project_metadata(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+    let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Metadata);
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
@@ -253,6 +256,7 @@ pub fn project_fragments(
     fragments: &[usize],
     metadata: bool,
 ) -> Projected {
+    let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Projection);
     let mut projector = Projector::new(list, tree, cell);
     projector.cull = false;
     let mut ops = Vec::new();
@@ -844,6 +848,7 @@ impl CellPainter {
         snapshot.anchors.reserve(anchors);
         let mut visited = 0usize;
         // The document's metadata, in tree order, then what the layers show, in paint order.
+        let stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Metadata);
         if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
             let mut filter = projector.select();
             let (span, _) =
@@ -852,6 +857,8 @@ impl CellPainter {
         } else {
             self.meta.spans.clear();
         }
+        drop(stage);
+        let _stage = bmux_layout::probe::stage(bmux_layout::probe::Stage::Projection);
         let selection = projector.selection();
         let mut marks = Vec::new();
         for &index in &selection {
