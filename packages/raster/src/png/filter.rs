@@ -143,8 +143,7 @@ pub(crate) fn filter_adaptive(
         let mut start = 0;
         while start < row.len() && total <= best.0 {
             let end = (start + SEGMENT).min(row.len());
-            apply_range(filter, bpp, prev, row, trial, start, end);
-            total += cost(&trial[start..end]);
+            total += filter_range(filter, bpp, prev, row, trial, start, end);
             start = end;
         }
         if start == row.len() && total <= best.0 {
@@ -203,12 +202,12 @@ fn paeth_bytes(a: u8, b: u8, c: u8) -> u8 {
 
 #[cfg(test)]
 pub(crate) fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
-    apply_range(filter, bpp, prev, row, out, 0, row.len());
+    filter_range(filter, bpp, prev, row, out, 0, row.len());
 }
 
-/// [`apply`] for the bytes `start..end` of the row only (the filters read the unfiltered
-/// row and previous row, so any range can be filtered on its own).
-fn apply_range(
+/// Filter the bytes `start..end` of the row only (the filters read the unfiltered row and
+/// previous row, so any range can be filtered on its own), returning their [`cost`].
+fn filter_range(
     filter: u8,
     bpp: usize,
     prev: &[u8],
@@ -216,10 +215,11 @@ fn apply_range(
     out: &mut [u8],
     start: usize,
     end: usize,
-) {
+) -> u64 {
     // Bytes of the first pixel have no left neighbor.
     let n = bpp.min(row.len());
-    for i in start..end.min(n) {
+    let first = start..end.min(n);
+    for i in first.clone() {
         let up = prev[i];
         out[i] = row[i].wrapping_sub(match filter {
             1 => 0,
@@ -227,43 +227,147 @@ fn apply_range(
             _ => up,
         });
     }
+    let total = if first.is_empty() {
+        0
+    } else {
+        cost(&out[first])
+    };
     let start = start.max(n);
     if start >= end {
-        return;
+        return total;
     }
-    let out = &mut out[start..end];
-    let cur = &row[start..end];
-    let left = &row[start - n..end - n];
-    let up = &prev[start..end];
-    let up_left = &prev[start - n..end - n];
-    match filter {
-        1 => {
-            for ((o, &r), &l) in out.iter_mut().zip(cur).zip(left) {
-                *o = r.wrapping_sub(l);
-            }
-        }
-        2 => {
-            for ((o, &r), &p) in out.iter_mut().zip(cur).zip(up) {
-                *o = r.wrapping_sub(p);
-            }
-        }
-        3 => {
-            for (((o, &r), &l), &p) in out.iter_mut().zip(cur).zip(left).zip(up) {
-                // The floor of the mean without widening.
-                *o = r.wrapping_sub((l & p) + ((l ^ p) >> 1));
-            }
-        }
-        _ => {
-            let (out, out_rest) = out.as_chunks_mut::<LANES>();
-            let (cur, cur_rest) = cur.as_chunks::<LANES>();
-            let (left, left_rest) = left.as_chunks::<LANES>();
-            let (up, up_rest) = up.as_chunks::<LANES>();
-            let (up_left, up_left_rest) = up_left.as_chunks::<LANES>();
-            for ((((o, c), l), u), d) in out.iter_mut().zip(cur).zip(left).zip(up).zip(up_left) {
-                for j in 0..LANES {
-                    o[j] = c[j].wrapping_sub(paeth_bytes(l[j], u[j], d[j]));
+    total
+        + filter_bytes(
+            filter,
+            &row[start..end],
+            Neighbors {
+                left: &row[start - n..end - n],
+                up: &prev[start..end],
+                up_left: &prev[start - n..end - n],
+            },
+            &mut out[start..end],
+        )
+}
+
+/// The bytes a filter predicts each byte of a range from, each as long as the range.
+#[derive(Clone, Copy)]
+struct Neighbors<'a> {
+    left: &'a [u8],
+    up: &'a [u8],
+    up_left: &'a [u8],
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma = avx2::filter_bytes, Sse41 = sse41::filter_bytes];
+    /// Apply `filter` to `cur`, whose bytes all have their `near` neighbors, returning the
+    /// [`cost`] of `out`.
+    fn filter_bytes(filter: u8, cur: &[u8], near: Neighbors<'_>, out: &mut [u8]) -> u64 {
+        match filter {
+            1 => {
+                for ((o, &r), &l) in out.iter_mut().zip(cur).zip(near.left) {
+                    *o = r.wrapping_sub(l);
                 }
             }
+            2 => {
+                for ((o, &r), &p) in out.iter_mut().zip(cur).zip(near.up) {
+                    *o = r.wrapping_sub(p);
+                }
+            }
+            3 => {
+                for (((o, &r), &l), &p) in out.iter_mut().zip(cur).zip(near.left).zip(near.up) {
+                    // The floor of the mean without widening.
+                    *o = r.wrapping_sub((l & p) + ((l ^ p) >> 1));
+                }
+            }
+            _ => {
+                let (out, out_rest) = out.as_chunks_mut::<LANES>();
+                let (cur, cur_rest) = cur.as_chunks::<LANES>();
+                let (left, left_rest) = near.left.as_chunks::<LANES>();
+                let (up, up_rest) = near.up.as_chunks::<LANES>();
+                let (up_left, up_left_rest) = near.up_left.as_chunks::<LANES>();
+                for ((((o, c), l), u), d) in out.iter_mut().zip(cur).zip(left).zip(up).zip(up_left)
+                {
+                    for j in 0..LANES {
+                        o[j] = c[j].wrapping_sub(paeth_bytes(l[j], u[j], d[j]));
+                    }
+                }
+                for ((((o, &r), &a), &b), &c) in out_rest
+                    .iter_mut()
+                    .zip(cur_rest)
+                    .zip(left_rest)
+                    .zip(up_rest)
+                    .zip(up_left_rest)
+                {
+                    *o = r.wrapping_sub(paeth_bytes(a, b, c));
+                }
+            }
+        }
+        cost(out)
+    }
+}
+
+/// The filters with intrinsics: left to itself the compiler widens the comparisons and the
+/// cost, and newer instructions gain nothing. Each tier's module names its register's
+/// operations alike.
+#[cfg(target_arch = "x86_64")]
+macro_rules! filters {
+    ($feature:literal, $lanes:literal) => {
+        use super::Neighbors;
+
+        /// [`super::filter_bytes`].
+        #[target_feature(enable = $feature)]
+        pub(super) fn filter_bytes(
+            filter: u8,
+            cur: &[u8],
+            near: Neighbors<'_>,
+            out: &mut [u8],
+        ) -> u64 {
+            match filter {
+                // Closures take on the features of the function they are in.
+                1 => filter_with(cur, near, out, |left, _, _| left, |left, _, _| left),
+                2 => filter_with(cur, near, out, |_, up, _| up, |_, up, _| up),
+                3 => filter_with(
+                    cur,
+                    near,
+                    out,
+                    |l, u, _| average(l, u),
+                    |l, u, _| (l & u) + ((l ^ u) >> 1),
+                ),
+                _ => filter_with(cur, near, out, |l, u, d| paeth(l, u, d), super::paeth_bytes),
+            }
+        }
+
+        /// Subtract what `predict` makes of the neighbors (`predict_byte` for a tail shorter
+        /// than a register) and sum the cost.
+        #[target_feature(enable = $feature)]
+        #[inline]
+        fn filter_with(
+            cur: &[u8],
+            near: Neighbors<'_>,
+            out: &mut [u8],
+            predict: impl Fn(Reg, Reg, Reg) -> Reg,
+            predict_byte: impl Fn(u8, u8, u8) -> u8,
+        ) -> u64 {
+            let (cur, cur_rest) = cur.as_chunks::<$lanes>();
+            let (left, left_rest) = near.left.as_chunks::<$lanes>();
+            let (up, up_rest) = near.up.as_chunks::<$lanes>();
+            let (up_left, up_left_rest) = near.up_left.as_chunks::<$lanes>();
+            let (out, out_rest) = out.as_chunks_mut::<$lanes>();
+            let mut sum = zero();
+            for ((((o, c), l), u), d) in out.iter_mut().zip(cur).zip(left).zip(up).zip(up_left) {
+                let value = sub(load(c), predict(load(l), load(u), load(d)));
+                // The sums stay in 64-bit lanes: no overflow.
+                sum = add_u64(sum, sum_bytes(abs(value), zero()));
+                store(o, value);
+            }
+            let mut sums = [0; $lanes];
+            store(&mut sums, sum);
+            let mut total = sums
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&lane| u64::from_le_bytes(lane))
+                .sum();
             for ((((o, &r), &a), &b), &c) in out_rest
                 .iter_mut()
                 .zip(cur_rest)
@@ -271,14 +375,86 @@ fn apply_range(
                 .zip(up_rest)
                 .zip(up_left_rest)
             {
-                *o = r.wrapping_sub(paeth_bytes(a, b, c));
+                *o = r.wrapping_sub(predict_byte(a, b, c));
+                total += u64::from(o.cast_signed().unsigned_abs());
             }
+            total
         }
-    }
+
+        #[target_feature(enable = $feature)]
+        #[inline]
+        fn load(bytes: &[u8; $lanes]) -> Reg {
+            // SAFETY: `bytes` is a register's length of readable bytes; the load needs no
+            // alignment.
+            // simulation-safe: only what is loaded reaches a result, not the address.
+            unsafe { load_unaligned(bytes.as_ptr().cast()) }
+        }
+
+        #[target_feature(enable = $feature)]
+        #[inline]
+        fn store(bytes: &mut [u8; $lanes], value: Reg) {
+            // SAFETY: `bytes` is a register's length of writable bytes; the store needs no
+            // alignment.
+            unsafe { store_unaligned(bytes.as_mut_ptr().cast(), value) }
+        }
+
+        /// The mean rounded down: `mean_up` rounds up, by the low bit of the sum.
+        #[target_feature(enable = $feature)]
+        #[inline]
+        fn average(left: Reg, up: Reg) -> Reg {
+            sub(mean_up(left, up), and(xor(left, up), splat(1)))
+        }
+
+        /// [`super::paeth_bytes`].
+        #[target_feature(enable = $feature)]
+        #[inline]
+        fn paeth(a: Reg, b: Reg, c: Reg) -> Reg {
+            let (a_below, b_below) = (saturating_sub(c, a), saturating_sub(c, b));
+            let pa = or(b_below, saturating_sub(b, c));
+            let pb = or(a_below, saturating_sub(a, c));
+            let same_side = equal(equal(a_below, zero()), equal(b_below, zero()));
+            let apart = or(saturating_sub(pa, pb), saturating_sub(pb, pa));
+            let pc = select(apart, saturating_add(pa, pb), same_side);
+            let least = min(pb, pc);
+            let b_or_c = select(c, b, equal(least, pb));
+            select(b_or_c, a, equal(min(least, pa), pa))
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use std::arch::x86_64::{
+        __m256i as Reg, _mm256_abs_epi8 as abs, _mm256_add_epi64 as add_u64,
+        _mm256_adds_epu8 as saturating_add, _mm256_and_si256 as and, _mm256_avg_epu8 as mean_up,
+        _mm256_blendv_epi8 as select, _mm256_cmpeq_epi8 as equal,
+        _mm256_loadu_si256 as load_unaligned, _mm256_min_epu8 as min, _mm256_or_si256 as or,
+        _mm256_sad_epu8 as sum_bytes, _mm256_set1_epi8 as splat, _mm256_setzero_si256 as zero,
+        _mm256_storeu_si256 as store_unaligned, _mm256_sub_epi8 as sub,
+        _mm256_subs_epu8 as saturating_sub, _mm256_xor_si256 as xor,
+    };
+
+    filters!("avx2", 32);
+}
+
+#[cfg(target_arch = "x86_64")]
+mod sse41 {
+    use std::arch::x86_64::{
+        __m128i as Reg, _mm_abs_epi8 as abs, _mm_add_epi64 as add_u64,
+        _mm_adds_epu8 as saturating_add, _mm_and_si128 as and, _mm_avg_epu8 as mean_up,
+        _mm_blendv_epi8 as select, _mm_cmpeq_epi8 as equal, _mm_loadu_si128 as load_unaligned,
+        _mm_min_epu8 as min, _mm_or_si128 as or, _mm_sad_epu8 as sum_bytes, _mm_set1_epi8 as splat,
+        _mm_setzero_si128 as zero, _mm_storeu_si128 as store_unaligned, _mm_sub_epi8 as sub,
+        _mm_subs_epu8 as saturating_sub, _mm_xor_si128 as xor,
+    };
+
+    filters!("sse4.1", 16);
 }
 
 #[cfg(test)]
 mod tests {
+    use bmux_cpu_dispatch::testing::{assert_tiers_equal, for_each_tier};
+
     use super::*;
 
     #[test]
@@ -340,6 +516,39 @@ mod tests {
                 let least = costs.iter().map(|&(c, _)| c).min().unwrap();
                 assert_eq!(cost(&filtered), least, "bpp {bpp} width {width}");
             }
+        }
+    }
+
+    /// Every tier filters alike and costs what it wrote, over Paeth inputs with every `a` and
+    /// `b` for many `c`, and over lengths around a register.
+    #[test]
+    fn every_tier_filters_alike() {
+        let all: Vec<u8> = (0..65536 * 2).map(|i| (i / 2 % 256) as u8).collect();
+        let pairs: Vec<u8> = (0..65536 * 2).map(|i| (i / 512) as u8).collect();
+        let cur: Vec<u8> = (0..all.len()).map(|i| (i * i * 13 + i / 7) as u8).collect();
+        let run = |filter, up_left: &[u8], len: usize| {
+            let mut out = vec![0; len];
+            let near = Neighbors {
+                left: &all[..len],
+                up: &pairs[..len],
+                up_left: &up_left[..len],
+            };
+            let total = filter_bytes(filter, &cur[..len], near, &mut out);
+            assert_eq!(total, cost(&out));
+            (total, out)
+        };
+        for c in (0..=255).step_by(3) {
+            let up_left = vec![c; all.len()];
+            let expected: Vec<u8> = (0..all.len())
+                .map(|i| cur[i].wrapping_sub(paeth_predictor(all[i], pairs[i], c)))
+                .collect();
+            for_each_tier(|tier| assert!(run(4, &up_left, all.len()).1 == expected, "{tier} {c}"));
+        }
+        for filter in 1..=4 {
+            assert_tiers_equal(
+                |&len| run(filter, &cur, len),
+                [0, 1, 31, 32, 33, 63, 64, 95, 512, 4099],
+            );
         }
     }
 
