@@ -192,7 +192,7 @@ fn contained(style: &ComputedValues) -> bool {
 /// quotes, by element and kind. `other` writes the items that read neither.
 pub fn resolve(
     dom: &Arena,
-    nodes: &BTreeMap<u64, NodeStyle>,
+    nodes: &super::style::StyleSlots,
     root: Id,
     mut other: impl FnMut(Id, &ContentItem, &mut String),
 ) -> Vec<(Id, Generated, String)> {
@@ -208,7 +208,7 @@ pub fn resolve(
         match step {
             Step::Enter(element, scope) => {
                 let bits = element.to_bits();
-                let Some(entry) = nodes.get(&bits) else {
+                let Some(entry) = nodes.get(bits) else {
                     continue;
                 };
                 let style = &*entry.source;
@@ -247,7 +247,7 @@ pub fn resolve(
             }
             Step::Exit(element, saved) => {
                 let bits = element.to_bits();
-                if let Some(after) = nodes.get(&bits).and_then(|entry| entry.after.as_ref()) {
+                if let Some(after) = nodes.get(bits).and_then(|entry| entry.after.as_ref()) {
                     state.apply(after, bits, false);
                     if reads_state(&after.reset.content)
                         && let Some(text) = state.text(

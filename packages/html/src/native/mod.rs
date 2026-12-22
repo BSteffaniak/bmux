@@ -506,7 +506,7 @@ impl NativePage {
         self.replaced_loads = self.images.completions;
         let mut moved = Vec::new();
         for bits in ids {
-            let content = if self.styles.nodes.contains_key(&bits) {
+            let content = if self.styles.nodes.contains_key(bits) {
                 self.replaced_content(bits, cell)
             } else {
                 None
@@ -794,7 +794,7 @@ impl NativePage {
         let has_boxes =
             |boxes: &LayoutTree, key: u64| !boxes.box_tree().boxes_of(NodeKey(key)).is_empty();
         for &bits in &changes.restyled {
-            let Some(entry) = self.styles.nodes.get(&bits) else {
+            let Some(entry) = self.styles.nodes.get(bits) else {
                 return false;
             };
             let Some(id) = Id::from_bits(bits) else {

@@ -110,6 +110,126 @@ pub const fn split_key(key: u64) -> (Option<Id>, Option<Generated>) {
     (Id::from_bits(key & !GENERATED_MASK), generated)
 }
 
+/// Prepared styles by element (id bits), stored by the element's arena slot.
+///
+/// Layout, paint and every query read an element's style many times per frame (box tree
+/// sources, display items, generated content), so this is a dense table instead of the
+/// ordered maps used elsewhere: a slot index (the low half of an id's bits) leads to the
+/// entry in one step, where a `BTreeMap` over tens of thousands of elements walks a dozen
+/// nodes through cold memory per lookup. Entries are kept packed (removal moves the last
+/// one into the hole), so iteration is over live styles only, in no particular order.
+#[derive(Debug, Default)]
+pub struct StyleSlots {
+    /// Position in `entries` plus one, by slot index (0: none).
+    slots: Vec<u32>,
+    entries: Vec<(u64, NodeStyle)>,
+}
+
+/// An id's arena slot index (the low half of its bits).
+#[allow(clippy::cast_possible_truncation)]
+// The low 32 bits of an id are its slot index.
+const fn slot_of(bits: u64) -> usize {
+    bits as u32 as usize
+}
+
+impl StyleSlots {
+    fn position(&self, bits: u64) -> Option<usize> {
+        let at = (*self.slots.get(slot_of(bits))? as usize).checked_sub(1)?;
+        (self.entries[at].0 == bits).then_some(at)
+    }
+
+    /// The style of the element with these id bits.
+    #[must_use]
+    pub fn get(&self, bits: u64) -> Option<&NodeStyle> {
+        self.position(bits).map(|at| &self.entries[at].1)
+    }
+
+    /// Whether the element has a style.
+    #[must_use]
+    pub fn contains_key(&self, bits: u64) -> bool {
+        self.position(bits).is_some()
+    }
+
+    /// Set the element's style; returns the one it replaced.
+    pub fn insert(&mut self, bits: u64, style: NodeStyle) -> Option<NodeStyle> {
+        if let Some(at) = self.position(bits) {
+            return Some(std::mem::replace(&mut self.entries[at].1, style));
+        }
+        let slot = slot_of(bits);
+        if self.slots.len() <= slot {
+            self.slots.resize(slot + 1, 0);
+        }
+        // A stale entry of an older id in the same slot goes first.
+        if let Some(at) = self.slots[slot].checked_sub(1) {
+            let old = self.entries[at as usize].0;
+            self.remove(old);
+        }
+        self.entries.push((bits, style));
+        self.slots[slot] = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        None
+    }
+
+    /// Drop the element's style; returns it.
+    pub fn remove(&mut self, bits: u64) -> Option<NodeStyle> {
+        let at = self.position(bits)?;
+        self.slots[slot_of(bits)] = 0;
+        let (_, style) = self.entries.swap_remove(at);
+        if let Some(&(moved, _)) = self.entries.get(at) {
+            self.slots[slot_of(moved)] = u32::try_from(at + 1).unwrap_or(u32::MAX);
+        }
+        Some(style)
+    }
+
+    /// How many elements have styles.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no element has a style.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Drop every style.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.entries.clear();
+    }
+
+    /// Keep the styles `keep` says yes to.
+    pub fn retain(&mut self, mut keep: impl FnMut(&u64, &mut NodeStyle) -> bool) {
+        self.entries.retain_mut(|(bits, style)| keep(bits, style));
+        self.slots.iter_mut().for_each(|slot| *slot = 0);
+        for (at, (bits, _)) in self.entries.iter().enumerate() {
+            self.slots[slot_of(*bits)] = u32::try_from(at + 1).unwrap_or(u32::MAX);
+        }
+    }
+
+    /// The elements with styles (id bits).
+    pub fn keys(&self) -> impl Iterator<Item = &u64> {
+        self.entries.iter().map(|(bits, _)| bits)
+    }
+
+    /// The elements with their styles.
+    pub fn iter(&self) -> impl Iterator<Item = (&u64, &NodeStyle)> {
+        self.entries.iter().map(|(bits, style)| (bits, style))
+    }
+}
+
+impl<'a> IntoIterator for &'a StyleSlots {
+    type Item = (&'a u64, &'a NodeStyle);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (u64, NodeStyle)>,
+        fn(&'a (u64, NodeStyle)) -> (&'a u64, &'a NodeStyle),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter().map(|(bits, style)| (bits, style))
+    }
+}
+
 /// The computed styles of one element prepared for layout and paint.
 #[derive(Debug, Clone)]
 pub struct NodeStyle {
@@ -193,7 +313,7 @@ pub struct Styles {
     /// queries, viewport units, imports).
     viewport_dependent: bool,
     /// Prepared styles by element id bits.
-    pub nodes: BTreeMap<u64, NodeStyle>,
+    pub nodes: StyleSlots,
     /// Generated content text by layout key.
     pub generated: BTreeMap<u64, String>,
     /// Bumped whenever a prepared style changes.
@@ -373,7 +493,7 @@ impl Styles {
             viewport_dependent: false,
             prepared: None,
             counter_readers: std::collections::BTreeSet::new(),
-            nodes: BTreeMap::new(),
+            nodes: StyleSlots::default(),
             generated: BTreeMap::new(),
             generation: 0,
             changes: StyleChanges::default(),
@@ -392,7 +512,7 @@ impl Styles {
 
     /// The prepared style of an element.
     pub fn get(&self, element: Id) -> Option<&NodeStyle> {
-        self.nodes.get(&element.to_bits())
+        self.nodes.get(element.to_bits())
     }
 
     /// The page's computed style of an element: its own sheets and the user-agent sheet,
@@ -517,7 +637,7 @@ impl Styles {
     /// prepared. Returns whether any changed.
     fn resolve_counters(&mut self, dom: &Arena, root: Id) -> bool {
         self.counter_readers
-            .retain(|bits| self.nodes.contains_key(bits));
+            .retain(|bits| self.nodes.contains_key(*bits));
         if self.counter_readers.is_empty() {
             return false;
         }
@@ -555,7 +675,7 @@ impl Styles {
 
     /// Whether a pseudo-element's text comes from [`Self::resolve_counters`].
     fn reads_counters(&self, element: Id, kind: Generated) -> bool {
-        self.nodes.get(&element.to_bits()).is_some_and(|entry| {
+        self.nodes.get(element.to_bits()).is_some_and(|entry| {
             let style = match kind {
                 Generated::BeforeText => entry.before.as_ref(),
                 Generated::AfterText => entry.after.as_ref(),
@@ -804,7 +924,7 @@ impl Styles {
         let primary = Arc::clone(&styles.primary);
         let fresh = self
             .nodes
-            .get(&bits)
+            .get(bits)
             .is_none_or(|entry| !Arc::ptr_eq(&entry.source, &primary));
         if fresh {
             let body = dom.is_html_element(element, "body");
@@ -825,7 +945,7 @@ impl Styles {
             } else {
                 None
             };
-            if self.nodes.contains_key(&bits) {
+            if self.nodes.contains_key(bits) {
                 self.changes.restyled.push(bits);
             } else {
                 self.changes.structural = true;
@@ -846,7 +966,7 @@ impl Styles {
             *changed = true;
             if self
                 .nodes
-                .get(&bits)
+                .get(bits)
                 .is_some_and(super::counters::needs_resolve)
             {
                 self.counter_readers.insert(bits);
@@ -933,7 +1053,7 @@ impl Styles {
             }
             let before = self
                 .nodes
-                .get(&bits)
+                .get(bits)
                 .map(|entry| entry.layout.reset.display.is_none());
             let Some(descend) = self.prepare_one(dom, element, cell, &mut cache, &mut changed)
             else {
@@ -979,7 +1099,7 @@ impl Styles {
             if !dom.node(parent).is_element() {
                 return true;
             }
-            match self.nodes.get(&parent.to_bits()) {
+            match self.nodes.get(parent.to_bits()) {
                 Some(entry) if !entry.layout.reset.display.is_none() => at = parent,
                 _ => return false,
             }
@@ -991,7 +1111,7 @@ impl Styles {
     /// any.
     fn drop_style(&mut self, element: Id) -> bool {
         let bits = element.to_bits();
-        let mut had = self.nodes.remove(&bits).is_some();
+        let mut had = self.nodes.remove(bits).is_some();
         for kind in [
             Generated::BeforeText,
             Generated::AfterText,
@@ -1012,7 +1132,7 @@ impl Styles {
     /// Generated content text for an element's pseudo-elements (but those reading counters
     /// or quotes: [`Self::resolve_counters`]). Returns whether it changed.
     fn generate(&mut self, dom: &Arena, element: Id) -> bool {
-        let Some(entry) = self.nodes.get(&element.to_bits()) else {
+        let Some(entry) = self.nodes.get(element.to_bits()) else {
             return false;
         };
         let reads = |style: &ComputedValues| super::counters::reads_state(&style.reset.content);
