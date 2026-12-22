@@ -7,6 +7,15 @@
 //! instruction reads, jump targets and exception handler ranges land on instruction
 //! boundaries, and execution cannot run off the end. The interpreter relies on it: it reads
 //! registers and operands without bounds checks.
+//!
+//! [`ScopeCheck`] adds the scope chain: it follows every path through a function, tracking the
+//! environments the function pushes, so every environment access names an existing environment
+//! and slot. Accesses past the function's own environments become needs on the chain around it,
+//! which every place that creates a closure of the code must meet, up to the script (which has
+//! none around it) or the module (whose environment the module record sizes).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::{Const, FunctionCode, Instr, OperandKind, Variant, decode};
 
@@ -201,4 +210,189 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
         }
     }
     Ok(())
+}
+/// The environments a function's code needs around it.
+///
+/// By depth from its closure's environment: `needs[k]` is the slot count the `k`th enclosing environment must at least
+/// have. Empty for code that reaches no outer environment.
+pub type EnvNeeds = Box<[u32]>;
+
+/// The environment chain shapes the scope analysis tracks: persistent stacks of the slot
+/// counts of the environments the function pushed itself (`with` environments have none),
+/// interned so equal stacks have equal ids.
+struct Stacks {
+    /// (parent id, slot count); id 0 is the empty stack.
+    nodes: Vec<(u32, u32)>,
+    depth: Vec<u32>,
+    find: BTreeMap<(u32, u32), u32>,
+}
+
+impl Stacks {
+    fn new() -> Self {
+        Self {
+            nodes: vec![(0, 0)],
+            depth: vec![0],
+            find: BTreeMap::new(),
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // Far below 2^32 shapes.
+    fn push(&mut self, parent: u32, size: u32) -> u32 {
+        if let Some(&id) = self.find.get(&(parent, size)) {
+            return id;
+        }
+        let id = self.nodes.len() as u32;
+        self.nodes.push((parent, size));
+        self.depth.push(self.depth[parent as usize] + 1);
+        self.find.insert((parent, size), id);
+        id
+    }
+
+    /// The stack `n` environments shallower (`None` past the function's own).
+    fn pop(&self, mut id: u32, n: u32) -> Option<u32> {
+        for _ in 0..n {
+            if id == 0 {
+                return None;
+            }
+            id = self.nodes[id as usize].0;
+        }
+        Some(id)
+    }
+}
+
+/// The scope-chain part of the verifier: walks every path through the code, tracking which
+/// environments the function has pushed (by `PushEnv` / `PushWith`, popped by `PopEnv` and
+/// by exception handlers), so every `GetEnv` / `SetEnv` is proven to name an existing
+/// environment and slot. Accesses past the function's own environments become `needs` on
+/// the environments around it, which the creator of every closure of this code
+/// (`NewClosure`, `CreateClass`) must provide: `child` gives a nested function's needs.
+///
+/// # Errors
+///
+/// The first instruction that can reach a missing environment or slot, pop an environment
+/// the function did not push, or meets a join with a different chain of environments.
+fn scopes(
+    f: &FunctionCode,
+    child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
+) -> Result<EnvNeeds, VerifyError> {
+    let code = &f.code[..];
+    let mut st = Stacks::new();
+    // The chain at each instruction start (`u32::MAX` while unreached).
+    let mut at = vec![u32::MAX; code.len()];
+    let mut needs: Vec<u32> = Vec::new();
+    let mut work = vec![(0usize, 0u32)];
+    while let Some((pc, s)) = work.pop() {
+        let err = |what| VerifyError { at: pc, what };
+        match at.get(pc) {
+            None => return Err(err("jump target is not an instruction")),
+            Some(&u32::MAX) => at[pc] = s,
+            Some(&seen) if seen == s => continue,
+            Some(_) => return Err(err("paths join with different environments")),
+        }
+        let (i, next) = decode(code, pc).ok_or_else(|| err("undecodable instruction"))?;
+        let depth = st.depth[s as usize];
+        // An access `d` environments out at slot `slot` (`None`: the environment only).
+        let mut reach = |d: u16, slot: Option<u16>, st: &Stacks| -> Result<(), VerifyError> {
+            let d = u32::from(d);
+            let want = slot.map_or(0, |x| u32::from(x) + 1);
+            if d < depth {
+                let id = st.pop(s, d).ok_or_else(|| err("environment depth"))?;
+                if st.nodes[id as usize].1 < want {
+                    return Err(err("environment slot out of range"));
+                }
+            } else {
+                let k = (d - depth) as usize;
+                if needs.len() <= k {
+                    needs.resize(k + 1, 0);
+                }
+                needs[k] = needs[k].max(want);
+            }
+            Ok(())
+        };
+        let mut s2 = s;
+        match i {
+            Instr::GetEnv { depth: d, slot, .. } | Instr::SetEnv { depth: d, slot, .. } => {
+                reach(d, Some(slot), &st)?;
+            }
+            Instr::PushEnv { size, .. } => s2 = st.push(s, u32::from(size)),
+            Instr::PushWith { .. } => s2 = st.push(s, 0),
+            Instr::PopEnv => {
+                s2 = st
+                    .pop(s, 1)
+                    .ok_or_else(|| err("pops an environment it did not push"))?;
+            }
+            Instr::NewClosure { idx, .. } | Instr::CreateClass { idx, .. } => {
+                let inner = match f.consts.get(idx as usize) {
+                    Some(Const::Function(c)) => child(c)?,
+                    Some(Const::Class(c)) => child(&c.constructor)?,
+                    _ => None,
+                };
+                // A closure made here sees this chain: the current environment is its
+                // depth 0.
+                for (k, &want) in inner.iter().flat_map(|n| n.iter().enumerate()) {
+                    let k = u16::try_from(k).map_err(|_| err("environment depth"))?;
+                    let slot = want
+                        .checked_sub(1)
+                        .map(|x| u16::try_from(x).unwrap_or(u16::MAX));
+                    reach(k, slot, &st)?;
+                }
+            }
+            _ => {}
+        }
+        // Exception handlers covering this instruction resume at their depth.
+        for h in f.handlers() {
+            if (h.start as usize) <= pc && pc < h.end as usize {
+                let d = u32::from(h.env_depth);
+                if d > depth {
+                    return Err(err("exception handler depth"));
+                }
+                let hs = st
+                    .pop(s, depth - d)
+                    .ok_or_else(|| err("exception handler depth"))?;
+                work.push((h.target as usize, hs));
+            }
+        }
+        let mut labels = Vec::new();
+        let mut i = i;
+        i.for_each_index_mut(|kind, x| {
+            if kind == OperandKind::Label {
+                labels.push(*x as usize);
+            }
+        });
+        for l in labels {
+            work.push((l, s2));
+        }
+        if !ends_flow(i.variant()) {
+            work.push((next, s2));
+        }
+    }
+    Ok(needs.into_boxed_slice())
+}
+
+/// Scope-chain verification of a function and everything nested in it, each function
+/// analysed once.
+#[derive(Debug, Default)]
+pub struct ScopeCheck {
+    memo: RefCell<BTreeMap<usize, EnvNeeds>>,
+}
+
+impl ScopeCheck {
+    /// `f`'s needs on its surrounding environments (`None` for a placeholder not compiled
+    /// yet, whose code is checked when it is compiled).
+    ///
+    /// # Errors
+    ///
+    /// The first scope error in `f` or a function nested in it.
+    pub fn needs(&self, f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
+        if f.code.is_empty() {
+            return Ok(None);
+        }
+        let key = std::ptr::from_ref(f) as usize;
+        if let Some(n) = self.memo.borrow().get(&key) {
+            return Ok(Some(n.clone()));
+        }
+        let n = scopes(f, &|c| self.needs(c))?;
+        self.memo.borrow_mut().insert(key, n.clone());
+        Ok(Some(n))
+    }
 }

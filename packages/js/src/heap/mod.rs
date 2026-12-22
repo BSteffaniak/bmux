@@ -553,6 +553,12 @@ impl Heap {
         e
     }
 
+    /// Whether `g` is a live environment with a slot `i`.
+    #[must_use]
+    pub fn has_env_slot(&self, g: Gc, i: usize) -> bool {
+        self.space.env(g).is_some_and(|e| i < e.slots.len())
+    }
+
     /// Mutably borrows an environment.
     ///
     /// # Panics

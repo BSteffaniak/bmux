@@ -356,6 +356,7 @@ impl<'a, 's> Compiler<'a, 's> {
             script: Rc::new(crate::bytecode::Script {
                 source: Some(source.clone()),
                 name: script_name,
+                from_cache: false,
             }),
             source,
             completion_reg: None,
@@ -373,6 +374,16 @@ impl<'a, 's> Compiler<'a, 's> {
     /// A name for text that is not in the tree.
     fn name(&self, text: &str) -> Name<'s> {
         Name(self.arena.alloc_str(text))
+    }
+
+    /// Marks the code compiled here as coming from a code cache's placeholders (see
+    /// [`crate::bytecode::Script::from_cache`]).
+    pub fn mark_from_cache(&mut self) {
+        self.script = Rc::new(crate::bytecode::Script {
+            source: self.script.source.clone(),
+            name: self.script.name.clone(),
+            from_cache: true,
+        });
     }
 
     // ----- function contexts -----

@@ -165,9 +165,8 @@ bugs it found have regression tests (`tests/engine.rs`, `fuzz_regressions`).
 
 `--mode bytecode-mutation` compiles each program to code-cache bytes, damages them a few bytes
 at a time (64 variants a program) and loads them: the loader and the verifier must reject them
-or the engine must run them to some end, never crash. Panics (memory-safe, from checked
-accesses the verifier does not cover, such as an environment depth beyond the scope chain or
-an environment slot past its bindings) are counted and fail the run under `--strict`:
+or the engine must run them to some end, never crash or panic (`--strict` fails on a panic;
+five minutes of it, 771 200 damaged loads of which 182 073 were accepted and run, had none):
 
 ```sh
 cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
@@ -440,7 +439,13 @@ The verifier (`bytecode::verify`) checks code before it runs:
 - names, constants and inline cache sites exist, and constants have the kind the instruction
   expects;
 - jump and handler targets are instruction starts;
-- the last instruction cannot fall through.
+- the last instruction cannot fall through;
+- every environment access names an existing environment and slot (`ScopeCheck` follows every
+  path, tracking the environments the function pushes and pops, including at exception
+  handlers; accesses past the function's own environments become needs that every
+  `NewClosure` / `CreateClass` site must meet, up to the script, which has no environment
+  around it, or the module, whose record sizes its environment). Code compiled later from a
+  code cache's placeholders is checked against its closure's real environment chain.
 
 It runs on everything the code cache loads and, in debug builds, on everything the compiler
 emits (in release builds it would cost about 1% of a cold react run). The dispatch loop relies

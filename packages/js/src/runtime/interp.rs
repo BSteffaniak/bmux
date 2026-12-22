@@ -1236,6 +1236,10 @@ impl Runtime {
                 Instr::GetRef { dst, base, name } => {
                     let v = if let Some(n) = r!(base).as_number() {
                         let (e, i) = env_ref(n);
+                        // A reference from `ResolveRef` (code from bytes may forge one).
+                        if !self.heap.has_env_slot(e, i) {
+                            return self.type_error("invalid binding reference");
+                        }
                         let v = self.heap.env(e).slots[i].get();
                         if v.is_empty() {
                             let n = self.atoms.debug_name(Atom(name));
@@ -1262,6 +1266,9 @@ impl Runtime {
                     let v = r!(src).get();
                     if let Some(n) = r!(base).as_number() {
                         let (e, i) = env_ref(n);
+                        if !self.heap.has_env_slot(e, i) {
+                            return self.type_error("invalid binding reference");
+                        }
                         self.set_env_binding(e, i, Atom(name), v, code.strict, false)?;
                     } else if let Some(o) = r!(base).as_object() {
                         // SetMutableBinding of an object environment checks the binding still
@@ -1386,12 +1393,14 @@ impl Runtime {
                     r!(dst) = Val::from(v);
                 }
                 Instr::Concat { dst, src, count } => {
-                    let parts: Vec<JsStr> = (0..count)
-                        .map(|i| match r!(src + i).get() {
-                            Value::String(s) => s,
-                            _ => unreachable!("Concat operands are strings"),
-                        })
-                        .collect();
+                    // The compiler converts every operand first; code from bytes is not trusted to.
+                    let mut parts: Vec<JsStr> = Vec::with_capacity(usize::from(count));
+                    for i in 0..count {
+                        match r!(src + i).get() {
+                            Value::String(s) => parts.push(s),
+                            _ => return self.type_error("Concat operand is not a string"),
+                        }
+                    }
                     let s = self.heap.concat_many(&parts);
                     r!(dst) = Val::string(s);
                 }

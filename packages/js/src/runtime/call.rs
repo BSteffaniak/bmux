@@ -383,6 +383,11 @@ impl Runtime {
             if c.lazy.is_some() {
                 return self.syntax_error("function source is unavailable");
             }
+            // So can placeholder data naming outer bindings: code compiled from a code cache's
+            // placeholder is verified against the environments its closure really has.
+            if code.script.from_cache && !self.meets_scopes(&c, env) {
+                return self.syntax_error("function source is unavailable");
+            }
             let _ = lazy.compiled.set(c.clone());
             c
         };
@@ -400,6 +405,11 @@ impl Runtime {
         let Some(source) = code.source().cloned() else {
             return self.syntax_error("function source is unavailable");
         };
+        // Placeholder offsets from a code cache are checked against the source first.
+        let on_char = |at: u32| source.is_char_boundary(at as usize);
+        if !on_char(lazy.offset) || !on_char(code.span.0) || !on_char(code.span.1) {
+            return self.syntax_error("function source is unavailable");
+        }
         let header = crate::parser::LazyHeader {
             name: lazy.binding_name.clone(),
             kind: code.kind,
@@ -422,6 +432,10 @@ impl Runtime {
                     source.clone(),
                     code.script_name().clone(),
                 );
+                if code.script.from_cache {
+                    // What this compiles keeps the mark: its placeholders came from the cache.
+                    c.mark_from_cache();
+                }
                 c.compile_lazy(func, code, lazy)
             });
         self.put_arena(arena);
@@ -430,6 +444,29 @@ impl Runtime {
             Ok(c) => Ok(c),
             Err(e) => self.syntax_error(&e.message),
         }
+    }
+
+    /// Whether `code` verifies and the environment chain from `env` has every environment
+    /// and slot it reaches outside itself.
+    fn meets_scopes(&self, code: &FunctionCode, env: Option<Gc>) -> bool {
+        if crate::bytecode::verify::verify(code).is_err() {
+            return false;
+        }
+        let Ok(needs) = crate::bytecode::verify::ScopeCheck::default().needs(code) else {
+            return false;
+        };
+        let mut e = env;
+        for &n in needs.iter().flatten() {
+            let Some(g) = e else {
+                return false;
+            };
+            let env = self.heap.env(g);
+            if env.slots.len() < n as usize {
+                return false;
+            }
+            e = env.parent;
+        }
+        true
     }
 
     /// Pushes a bytecode frame. `this` is the raw receiver.

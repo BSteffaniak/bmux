@@ -470,6 +470,14 @@ impl Loader<'_, '_> {
         let feedback = Feedback::new(self.r.u32()?, self.r.u32()?);
         let has_source = self.bool()?;
         let span = (self.r.u32()?, self.r.u32()?);
+        // Spans index the source (`Function.prototype.toString`, lazy compilation).
+        let src = self.script.source.as_deref().unwrap_or("");
+        if span.0 > span.1
+            || !src.is_char_boundary(span.0 as usize)
+            || !src.is_char_boundary(span.1 as usize)
+        {
+            return None;
+        }
         let needs_args = self.bool()?;
         let is_class_constructor = self.bool()?;
         let is_derived = self.bool()?;
@@ -762,10 +770,12 @@ fn load(
         script: Rc::new(crate::bytecode::Script {
             source: None,
             name: Rc::from(""),
+            from_cache: true,
         }),
         bare: Rc::new(crate::bytecode::Script {
             source: None,
             name: Rc::from(""),
+            from_cache: true,
         }),
     };
     if l.r.u32()? != VERSION {
@@ -776,14 +786,36 @@ fn load(
     l.script = Rc::new(crate::bytecode::Script {
         source: Some(Rc::from(source)),
         name: name.clone(),
+        from_cache: true,
     });
-    l.bare = Rc::new(crate::bytecode::Script { source: None, name });
+    l.bare = Rc::new(crate::bytecode::Script {
+        source: None,
+        name,
+        from_cache: true,
+    });
     let code = l.function()?;
     // A script or module body runs as it is: it cannot be a placeholder compiled on a call.
     if code.lazy.is_some() {
         return None;
     }
     let info = if module { Some(l.module_info()?) } else { None };
+    // The environments the code reaches outside itself: none around a script, the module
+    // environment (sized by the record) around a module.
+    let needs = crate::bytecode::verify::ScopeCheck::default()
+        .needs(&code)
+        .ok()?
+        .unwrap_or_default();
+    let room = info
+        .as_ref()
+        .map_or(&[][..], |i| std::slice::from_ref(&i.env_flags));
+    if needs.len() > room.len()
+        || needs
+            .iter()
+            .zip(room)
+            .any(|(&n, flags)| n as usize > flags.len())
+    {
+        return None;
+    }
     l.r.done().then_some((code, info))
 }
 

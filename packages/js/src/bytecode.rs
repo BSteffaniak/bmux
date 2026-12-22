@@ -1975,6 +1975,9 @@ pub struct Script {
     pub source: Option<Rc<str>>,
     /// The script or module name, for errors.
     pub name: Rc<str>,
+    /// The code came from bytes (a code cache), so what is compiled later from its
+    /// placeholders is verified before it runs (their recorded data may be damaged).
+    pub from_cache: bool,
 }
 
 impl FunctionCode {
@@ -2007,7 +2010,9 @@ impl FunctionCode {
 /// compiler's output with the verifier).
 pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) {
     #[cfg(debug_assertions)]
-    if let Err(e) = verify::verify(f) {
+    if let Err(e) =
+        verify::verify(f).and_then(|()| verify::ScopeCheck::default().needs(f).map(drop))
+    {
         panic!(
             "the compiler emitted {e} in {:?}:\n{}",
             f.name.to_rust_string(),
