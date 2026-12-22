@@ -305,6 +305,10 @@ pub struct Compiler<'a, 's> {
     spare_binds: Vec<Vec<(Name<'s>, BindKind)>>,
     /// Scratch for placeholders' outward name tables.
     outer_scratch: Vec<(crate::bytecode::SourceName, OuterRef)>,
+    /// Name lists kept for reuse.
+    spare_name_spans: Vec<Vec<(Name<'s>, crate::lexer::Span)>>,
+    spare_names: Vec<Vec<Name<'s>>>,
+    spare_fn_refs: Vec<Vec<&'s Function<'s>>>,
 }
 
 /// A function context's growable buffers, reused from one function to the next: compiled code
@@ -366,6 +370,9 @@ pub(crate) struct Parts<'s> {
     spare_buffers: Vec<FnBuffers<'s>>,
     spare_binds: Vec<Vec<(Name<'s>, BindKind)>>,
     outer_scratch: Vec<(crate::bytecode::SourceName, OuterRef)>,
+    spare_name_spans: Vec<Vec<(Name<'s>, crate::lexer::Span)>>,
+    spare_names: Vec<Vec<Name<'s>>>,
+    spare_fn_refs: Vec<Vec<&'s Function<'s>>>,
     analysis: Option<analysis::Parts>,
 }
 
@@ -387,6 +394,17 @@ impl<'s> Parts<'s> {
                 .map(crate::arena::recycle)
                 .collect(),
             outer_scratch,
+            spare_name_spans: self
+                .spare_name_spans
+                .into_iter()
+                .map(crate::arena::recycle)
+                .collect(),
+            spare_names: self.spare_names.into_iter().map(crate::arena::recycle).collect(),
+            spare_fn_refs: self
+                .spare_fn_refs
+                .into_iter()
+                .map(crate::arena::recycle)
+                .collect(),
             analysis: self.analysis,
         }
     }
@@ -402,6 +420,9 @@ impl Drop for Compiler<'_, '_> {
             spare_buffers: std::mem::take(&mut self.spare_buffers),
             spare_binds: std::mem::take(&mut self.spare_binds),
             outer_scratch: std::mem::take(&mut self.outer_scratch),
+            spare_name_spans: std::mem::take(&mut self.spare_name_spans),
+            spare_names: std::mem::take(&mut self.spare_names),
+            spare_fn_refs: std::mem::take(&mut self.spare_fn_refs),
             analysis: Some(
                 std::mem::replace(&mut self.analysis, Analysis::new("", self.arena)).into_parts(),
             ),
@@ -481,12 +502,31 @@ impl<'a, 's> Compiler<'a, 's> {
             spare_buffers: parts.spare_buffers,
             spare_binds: parts.spare_binds,
             outer_scratch: parts.outer_scratch,
+            spare_name_spans: parts.spare_name_spans,
+            spare_names: parts.spare_names,
+            spare_fn_refs: parts.spare_fn_refs,
         }
     }
 
     /// A name for text that is not in the tree.
     fn name(&self, text: &str) -> Name<'s> {
         Name(self.arena.alloc_str(text))
+    }
+
+    /// A name for a static property key (UTF-16 text from the tree), decoded into the arena.
+    fn key_name(&self, key: &crate::ast::PropKey<'s>) -> Option<Name<'s>> {
+        let crate::ast::PropKey::Name(units) = key else {
+            return None;
+        };
+        let mut buf = [0_u8; 64];
+        if units.len() <= buf.len() && units.iter().all(|&u| u < 0x80) {
+            for (b, &u) in buf.iter_mut().zip(units.iter()) {
+                *b = u8::try_from(u).unwrap_or(b'?');
+            }
+            let text = std::str::from_utf8(&buf[..units.len()]).unwrap_or_default();
+            return Some(self.name(text));
+        }
+        Some(self.name(&String::from_utf16_lossy(units)))
     }
 
     // ----- function contexts -----
@@ -1547,13 +1587,18 @@ impl<'s> Compiler<'_, 's> {
             u16::try_from(func.params.iter().filter(|p| !p.rest).count()).unwrap_or(u16::MAX);
         // Parameter registers come first.
         self.regs(param_count);
-        let mut param_names: Vec<(Name<'s>, crate::lexer::Span)> = Vec::new();
+        // The name lists come from (and go back to) the compiler's spare buffers.
+        let mut param_names = self.spare_name_spans.pop().unwrap_or_default();
+        param_names.clear();
         for p in func.params {
             p.pattern.bound_names(&mut param_names);
         }
-        let body_vars = stmt::var_declared_names(func.body, true);
-        let body_fns = stmt::top_function_decls(func.body);
-        let body_lex = stmt::lexical_bindings(func.body);
+        let mut body_vars = self.spare_names.pop().unwrap_or_default();
+        stmt::var_declared_names_into(func.body, true, &mut body_vars);
+        let mut body_fns = self.spare_fn_refs.pop().unwrap_or_default();
+        stmt::top_function_decls_into(func.body, &mut body_fns);
+        let mut body_lex = self.spare_binds.pop().unwrap_or_default();
+        stmt::lexical_bindings_into(func.body, &mut body_lex);
         // A body function or lexical declaration named `arguments` replaces the object only
         // without parameter expressions (which could observe it).
         let arguments_shadowed = param_names.iter().any(|(n, _)| &**n == "arguments")
@@ -1566,7 +1611,8 @@ impl<'s> Compiler<'_, 's> {
             && func.kind != FunctionKind::ClassInitializer
             && !arguments_shadowed
             && (func.uses_arguments || func.has_direct_eval);
-        let mut fn_names: Vec<(Name<'s>, BindKind)> = Vec::new();
+        let mut fn_names = self.spare_binds.pop().unwrap_or_default();
+        fn_names.clear();
         for (n, _) in &param_names {
             fn_names.push((*n, BindKind::Var));
         }
@@ -1614,7 +1660,8 @@ impl<'s> Compiler<'_, 's> {
         }
         // Simple, uncaptured parameters use their argument registers directly.
         let mut scope = self.new_scope(ScopeKind::Function);
-        let mut pre_bound = Vec::new();
+        let mut pre_bound = self.spare_names.pop().unwrap_or_default();
+        pre_bound.clear();
         if simple {
             for (i, (n, _)) in param_names.iter().enumerate() {
                 if !self.is_captured(n) {
@@ -1631,11 +1678,11 @@ impl<'s> Compiler<'_, 's> {
                 }
             }
         }
-        let remaining: Vec<(Name<'s>, BindKind)> = fn_names
-            .into_iter()
-            .filter(|(n, _)| !pre_bound.contains(n))
-            .collect();
+        fn_names.retain(|(n, _)| !pre_bound.contains(n));
+        let remaining = fn_names;
         self.open_scope(ScopeKind::Function, &remaining, true);
+        self.give_names(pre_bound);
+        self.give_binds(remaining);
         {
             let top = self.f().scopes.last_mut().expect("scope");
             for (k, v) in scope.bindings.items.drain(..) {
@@ -1842,7 +1889,33 @@ impl<'s> Compiler<'_, 's> {
             let handlers = c.extra.take().map_or_else(Box::default, |e| e.handlers);
             c.extra = crate::bytecode::Extra::new(handlers, names);
         }
+        param_names.clear();
+        if self.spare_name_spans.len() < 16 {
+            self.spare_name_spans.push(param_names);
+        }
+        self.give_names(body_vars);
+        body_fns.clear();
+        if self.spare_fn_refs.len() < 16 {
+            self.spare_fn_refs.push(body_fns);
+        }
+        self.give_binds(body_lex);
         Ok(code)
+    }
+
+    /// Keeps a name list for reuse.
+    fn give_names(&mut self, mut v: Vec<Name<'s>>) {
+        v.clear();
+        if self.spare_names.len() < 16 {
+            self.spare_names.push(v);
+        }
+    }
+
+    /// Keeps a binding list for reuse.
+    fn give_binds(&mut self, mut v: Vec<(Name<'s>, BindKind)>) {
+        v.clear();
+        if self.spare_binds.len() < 64 {
+            self.spare_binds.push(v);
+        }
     }
 
     /// Stores into the nearest function-level (variable scope) binding named `name`.

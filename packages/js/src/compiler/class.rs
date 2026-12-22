@@ -205,7 +205,7 @@ impl<'s> Compiler<'_, 's> {
                             Some(f) => {
                                 self.field_name = match &mem.key {
                                     PropKey::Private(n) => Some(self.name(&format!("#{n}"))),
-                                    key => key.static_name().map(|s| self.name(&s)),
+                                    key => self.key_name(key),
                                 };
                                 let code = self.compile_function(f, None)?;
                                 self.field_name = None;
@@ -244,7 +244,7 @@ impl<'s> Compiler<'_, 's> {
                     if key.is_some() {
                         self.field_name = match &mem.key {
                             PropKey::Private(n) => Some(self.name(&format!("#{n}"))),
-                            k => k.static_name().map(|s| self.name(&s)),
+                            k => self.key_name(k),
                         };
                     }
                     let code = self.compile_function(f, None)?;

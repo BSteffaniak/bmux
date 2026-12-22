@@ -633,6 +633,15 @@ impl<'a> Parser<'a> {
         out
     }
 
+    /// Returns a list buffer that did not go into the arena to its pool.
+    pub fn give_back<T: Pooled<'a>>(&self, mut items: Vec<T>) {
+        items.clear();
+        let mut pool = T::pool(&self.pools).borrow_mut();
+        if pool.len() < 32 {
+            pool.push(items);
+        }
+    }
+
     /// An empty list, reusing a buffer from its pool (lists end up in the arena through
     /// [`Self::slice`], which returns the buffer).
     pub fn take_vec<T: Pooled<'a>>(&self) -> Vec<T> {

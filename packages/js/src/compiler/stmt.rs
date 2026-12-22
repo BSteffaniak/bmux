@@ -11,9 +11,15 @@ use crate::bytecode::{Const, Handler, Instr, Reg};
 /// block-level function names are included.
 pub fn var_declared_names<'s>(body: &'s [Stmt<'s>], annex_b: bool) -> Vec<Name<'s>> {
     let mut out = Vec::new();
-    each_var_declared(body, annex_b, &mut |n| out.push(n));
-    dedup_names(&mut out);
+    var_declared_names_into(body, annex_b, &mut out);
     out
+}
+
+/// [`var_declared_names`] into `out` (emptied first).
+pub fn var_declared_names_into<'s>(body: &'s [Stmt<'s>], annex_b: bool, out: &mut Vec<Name<'s>>) {
+    out.clear();
+    each_var_declared(body, annex_b, &mut |n| out.push(n));
+    dedup_names(out);
 }
 
 /// Calls `f` with each `VarDeclaredNames` entry of `body` (repeats included).
@@ -119,20 +125,41 @@ fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut dyn FnMut(Name<'s>), annex_b: boo
 
 /// Top-level function declarations (hoisted, var-scoped).
 pub fn top_function_decls<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
-    let mut out: Vec<&'s Function<'s>> = Vec::new();
+    let mut out = Vec::new();
+    top_function_decls_into(body, &mut out);
+    out
+}
+
+/// [`top_function_decls`] into `out` (emptied first).
+pub fn top_function_decls_into<'s>(body: &'s [Stmt<'s>], out: &mut Vec<&'s Function<'s>>) {
+    out.clear();
     each_top_function(body, &mut |f| out.push(f));
+    if out.len() <= 32 {
+        // Drop each declaration a later one of the same name replaces.
+        let mut i = 0;
+        while i < out.len() {
+            let replaced = out[i]
+                .name
+                .is_some_and(|n| out[i + 1..].iter().any(|g| g.name == Some(n)));
+            if replaced {
+                out.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        return;
+    }
+    let all = std::mem::take(out);
     // A later declaration with the same name replaces an earlier one: keep each name's last
     // declaration, in the order of those last declarations.
     let mut seen: std::collections::HashSet<&str, crate::atoms::UnitsHashBuilder> =
         std::collections::HashSet::default();
-    let mut kept: Vec<&'s Function<'s>> = Vec::with_capacity(out.len());
-    for f in out.into_iter().rev() {
+    for f in all.into_iter().rev() {
         if f.name.as_deref().is_none_or(|n| seen.insert(n)) {
-            kept.push(f);
+            out.push(f);
         }
     }
-    kept.reverse();
-    kept
+    out.reverse();
 }
 
 /// Calls `f` with each top-level function declaration of `body` (repeats included).
@@ -173,8 +200,14 @@ pub fn lexically_declared_names<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, bool
 /// Lexical bindings (let / const / class) directly in a statement list.
 pub fn lexical_bindings<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, BindKind)> {
     let mut out = Vec::new();
-    each_lexical(body, &mut |n, k| out.push((n, k)));
+    lexical_bindings_into(body, &mut out);
     out
+}
+
+/// [`lexical_bindings`] into `out` (emptied first).
+pub fn lexical_bindings_into<'s>(body: &'s [Stmt<'s>], out: &mut Vec<(Name<'s>, BindKind)>) {
+    out.clear();
+    each_lexical(body, &mut |n, k| out.push((n, k)));
 }
 
 /// Calls `f` with each lexical binding directly in `body`.

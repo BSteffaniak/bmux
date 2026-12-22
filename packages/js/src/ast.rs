@@ -296,16 +296,6 @@ pub enum PropKey<'a> {
     Private(Name<'a>),
 }
 
-impl PropKey<'_> {
-    /// The static string value, if the key is a literal name.
-    #[must_use]
-    pub fn static_name(&self) -> Option<String> {
-        match self {
-            Self::Name(s) => Some(String::from_utf16_lossy(s)),
-            _ => None,
-        }
-    }
-}
 
 /// Function parameters.
 #[derive(Debug, Clone, Copy)]

@@ -283,19 +283,18 @@ impl<'a> Parser<'a> {
                     Some(c) if c.start == start => c.items,
                     other => {
                         self.arrow_cover = other;
+                        let mut v = self.take_vec();
                         match *inner {
-                            Expr::Seq(items, _) => items
-                                .iter()
-                                .map(|expr| ExprOrSpread {
-                                    expr: *expr,
-                                    spread: false,
-                                })
-                                .collect(),
-                            e => vec![ExprOrSpread {
+                            Expr::Seq(items, _) => v.extend(items.iter().map(|expr| ExprOrSpread {
+                                expr: *expr,
+                                spread: false,
+                            })),
+                            e => v.push(ExprOrSpread {
                                 expr: e,
                                 spread: false,
-                            }],
+                            }),
                         }
+                        v
                     }
                 };
                 (items, false)
@@ -309,7 +308,11 @@ impl<'a> Parser<'a> {
                 && self.async_arrow_cover == Some(start)
                 && matches!(callee, Expr::Ident(n, _) if &**n == "async") =>
             {
-                (args.to_vec(), true)
+                {
+                    let mut v = self.take_vec();
+                    v.extend_from_slice(args);
+                    (v, true)
+                }
             }
             _ => return self.unexpected(),
         };
@@ -328,7 +331,7 @@ impl<'a> Parser<'a> {
         self.cover_init_error = None;
         let mut params = self.take_vec();
         let n = items.len();
-        for (i, item) in items.into_iter().enumerate() {
+        for (i, item) in items.iter().copied().enumerate() {
             let pattern = self.expr_to_binding_pattern(item.expr)?;
             if item.spread {
                 if i + 1 != n {
@@ -343,6 +346,7 @@ impl<'a> Parser<'a> {
                 rest: item.spread,
             });
         }
+        self.give_back(items);
         self.parse_arrow_function(start, params, is_async, false)
     }
 
@@ -1316,10 +1320,14 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Paren(self.alloc(Expr::Seq(&[], span)), span));
         }
         let inner = if items.len() == 1 {
-            items.pop().map_or(Expr::Null(span), |i| i.expr)
+            let e = items.pop().map_or(Expr::Null(span), |i| i.expr);
+            self.give_back(items);
+            e
         } else {
             let s = Span::new(start + 1, self.prev_end.saturating_sub(1));
-            let exprs: Vec<Expr<'a>> = items.into_iter().map(|i| i.expr).collect();
+            let mut exprs: Vec<Expr<'a>> = self.take_vec();
+            exprs.extend(items.iter().map(|i| i.expr));
+            self.give_back(items);
             Expr::Seq(self.slice(exprs), s)
         };
         if !self.is(Punct::Arrow)

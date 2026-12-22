@@ -954,9 +954,7 @@ impl<'s> Compiler<'_, 's> {
                     let k = self.reg();
                     self.property_key(key, k)?;
                     let v = self.reg();
-                    let static_name = key.static_name();
-                    if let Some(n) = &static_name {
-                        let n: Name<'s> = self.name(n);
+                    if let Some(n) = self.key_name(key) {
                         self.expr_named(value, v, Some(&n))?;
                     } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
                         self.expr(value, v)?;

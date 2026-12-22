@@ -30,7 +30,8 @@ struct Writer<'a> {
     out: Vec<u8>,
     atoms: &'a Atoms,
     table: BTreeMap<Atom, u32>,
-    strings: Vec<Vec<u16>>,
+    /// The table's atoms in index order (their text is written at the end).
+    strings: Vec<Atom>,
 }
 
 impl Writer<'_> {
@@ -69,11 +70,7 @@ impl Writer<'_> {
     fn atom_index(&mut self, a: Atom) -> u32 {
         let next = u32::try_from(self.table.len()).unwrap_or(u32::MAX);
         *self.table.entry(a).or_insert_with(|| {
-            let units = self
-                .atoms
-                .string(a)
-                .map_or_else(Vec::new, |s| s.units().to_vec());
-            self.strings.push(units);
+            self.strings.push(a);
             next
         })
     }
@@ -366,8 +363,9 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
     let strings = std::mem::take(&mut w.strings);
     let at = w.out.len();
     w.len(strings.len());
-    for s in &strings {
-        w.units(s);
+    let atoms = w.atoms;
+    for a in &strings {
+        w.units(atoms.string(*a).map_or(&[][..], |s| s.units()));
     }
     w.u32(u32::try_from(at).unwrap_or(u32::MAX));
     w.out

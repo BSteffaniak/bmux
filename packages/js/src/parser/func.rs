@@ -737,9 +737,10 @@ impl<'a> Parser<'a> {
             }
             let key_start = self.start();
             let (key, _ident) = self.parse_property_key()?;
-            let key_name = match &key {
-                PropKey::Name(n) => Some(String::from_utf16_lossy(n)),
-                _ => None,
+            // Whether the key is the literal name `text` (compared as UTF-16, no copy).
+            let key_is = |text: &str| match &key {
+                PropKey::Name(n) => n.iter().copied().eq(text.encode_utf16()),
+                _ => false,
             };
             if let PropKey::Private(n) = &key
                 && &**n == "constructor"
@@ -754,7 +755,7 @@ impl<'a> Parser<'a> {
                     Some(false) => FunctionKind::Setter,
                     None => FunctionKind::Method,
                 };
-                let is_ctor = !is_static && key_name.as_deref() == Some("constructor");
+                let is_ctor = !is_static && key_is("constructor");
                 if is_ctor {
                     if kind != FunctionKind::Method || is_async || is_generator {
                         return self
@@ -771,7 +772,7 @@ impl<'a> Parser<'a> {
                     constructor = Some(self.parse_method(start, ck, false, false, true)?);
                     continue;
                 }
-                if is_static && key_name.as_deref() == Some("prototype") {
+                if is_static && key_is("prototype") {
                     return self.error("static `prototype` method", key_start);
                 }
                 if let PropKey::Private(n) = &key {
@@ -799,8 +800,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // Field.
-            if key_name.as_deref() == Some("constructor")
-                || (is_static && key_name.as_deref() == Some("prototype"))
+            if key_is("constructor")
+                || (is_static && key_is("prototype"))
             {
                 return self.error("invalid field name", key_start);
             }
