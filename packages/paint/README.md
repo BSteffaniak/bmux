@@ -33,6 +33,12 @@ Everything document-specific (styles of elements and pseudo-elements, semantics,
 content) comes from the `PaintSource` trait; `bmux_html`'s native backend implements it over
 `bmux_dom` and its prepared `bmux_css` styles (`packages/html/src/native/paint.rs`).
 
+Builds keep what they derive from the document per element (semantics, the converted
+style, the table role) and per text run (style, background, link, anchors) while
+`PaintSource::memo_epoch` holds and no fragment was marked dirty, and a list for a new
+layout at another width starts from the previous list's (`DisplayList::inherit`): such a
+build reads geometry alone.
+
 ## Outputs
 
 * **Cell projection** (`cells::project`): snaps the list to the terminal grid as a
@@ -47,6 +53,9 @@ content) comes from the `PaintSource` trait; `bmux_html`'s native backend implem
   common with it) are left out, so a scrolled container costs what it shows; focus targets,
   anchors and links still cover the whole document. `cells::node_rects` gives the cells a
   node paints (node rectangles and hit tests).
+  The first paint of an item that replaced one (a relayout rebuilt it), or of a new
+  painter, moves its text runs into the snapshot instead of copying them, leaving its
+  cached projection hollow until a later paint uses it again.
   `cells::CellPainter` keeps each item's projection as replayable ops (cells, runs, rules,
   link and focus geometry, with clips applied on replay) and shifts them by whole cells
   while its layer scrolls, so a scroll step projects only newly exposed items (or items

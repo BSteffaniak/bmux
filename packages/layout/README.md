@@ -217,6 +217,13 @@ every purpose but their offsets, which are relative to the group. Code that walk
   `FlowGroups::min_children`; set `LayoutConfig::flow_groups` to `FlowGroups::NEVER` to
   disable grouping.
 
+### Garbage
+
+A layout keeps the cached outputs, line sets and flow and group records it replaces in a
+trash instead of freeing their fragment subtrees in the layout (freeing a subtree costs
+about what building it did); hosts drop it when idle with `LayoutTree::collect_garbage`,
+and a layout drops it itself when no host did for three layouts.
+
 ### FragmentTree
 
 Fragments live in a slab: an index stays the same while layout keeps producing the same
