@@ -135,12 +135,95 @@ fn check_operands(
     bad
 }
 
+/// What an instruction does to the environment chain (all the scope analysis reads).
+#[derive(Clone, Copy)]
+enum EnvEffect {
+    /// Nothing.
+    None,
+    /// Reads or writes slot `slot` of the environment `depth` out.
+    Reach { depth: u16, slot: u16 },
+    /// Pushes an environment of this many slots (0 for `with`).
+    Push(u32),
+    /// Pops the current environment.
+    Pop,
+    /// Makes a closure of this constant's code (a function or a class).
+    Closure(u32),
+}
+
+const fn env_effect(i: &Instr) -> EnvEffect {
+    match *i {
+        Instr::GetEnv { depth, slot, .. } | Instr::SetEnv { depth, slot, .. } => {
+            EnvEffect::Reach { depth, slot }
+        }
+        Instr::PushEnv { size, .. } => EnvEffect::Push(size as u32),
+        Instr::PushWith { .. } => EnvEffect::Push(0),
+        Instr::PopEnv => EnvEffect::Pop,
+        Instr::NewClosure { idx, .. } | Instr::CreateClass { idx, .. } => EnvEffect::Closure(idx),
+        _ => EnvEffect::None,
+    }
+}
+
+/// The code a closure-making constant holds.
+fn closure_code(c: Option<&Const>) -> Option<&FunctionCode> {
+    match c? {
+        Const::Function(c) => Some(c),
+        Const::Class(c) => Some(&c.constructor),
+        _ => None,
+    }
+}
+
 /// Checks `f`'s encoded code against its tables.
 ///
 /// # Errors
 ///
 /// Returns the first problem found.
 pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
+    check(f, None)
+}
+
+/// [`verify`], and `f`'s needs on the environments around it (what [`ScopeCheck::needs`]
+/// finds) from the same pass when that is enough.
+///
+/// It is enough when the code pushes no environment of its own and the code of the closures it
+/// makes is not compiled yet (a placeholder is checked when it is): every instruction then
+/// runs with the closure's environment current, so each access is a need as it stands.
+/// `None` for code the full analysis must follow path by path.
+///
+/// # Errors
+///
+/// Returns the first problem found.
+pub fn verify_with_needs(f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
+    let mut needs = Some(Vec::new());
+    check(f, Some(&mut needs))?;
+    Ok(needs.map(Vec::into_boxed_slice))
+}
+
+/// Notes what `i` needs of the environments around the function in `needs` (set to `None`
+/// once the function turns out to push an environment or to make a compiled closure).
+fn note_needs(f: &FunctionCode, i: &Instr, needs: &mut Option<Vec<u32>>) {
+    let Some(list) = needs else {
+        return;
+    };
+    match env_effect(i) {
+        EnvEffect::None => {}
+        EnvEffect::Reach { depth, slot } => {
+            let d = usize::from(depth);
+            if list.len() <= d {
+                list.resize(d + 1, 0);
+            }
+            list[d] = list[d].max(u32::from(slot) + 1);
+        }
+        EnvEffect::Push(_) | EnvEffect::Pop => *needs = None,
+        EnvEffect::Closure(idx) => {
+            if closure_code(f.consts.get(idx as usize)).is_some_and(|c| !c.code().is_empty()) {
+                *needs = None;
+            }
+        }
+    }
+}
+
+/// [`verify`], collecting needs (see [`verify_with_needs`]) when asked to.
+fn check(f: &FunctionCode, mut needs: Option<&mut Option<Vec<u32>>>) -> Result<(), VerifyError> {
     let code = f.code();
     if f.param_regs() > f.num_regs() {
         return Err(VerifyError {
@@ -176,6 +259,9 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
         if let Some(what) = check_operands(f, &mut i, pc, &mut targets) {
             return Err(err(what));
         }
+        if let Some(n) = needs.as_deref_mut() {
+            note_needs(f, &i, n);
+        }
         last = i.variant();
         pc = next;
     }
@@ -207,6 +293,13 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
                 at: h.start as usize,
                 what: "exception handler range",
             });
+        }
+        // A handler that resumes deeper than the closure's environment is the full
+        // analysis's to judge.
+        if h.env_depth != 0
+            && let Some(n) = needs.as_deref_mut()
+        {
+            *n = None;
         }
     }
     Ok(())
@@ -310,22 +403,19 @@ fn scopes(
             Ok(())
         };
         let mut s2 = s;
-        match i {
-            Instr::GetEnv { depth: d, slot, .. } | Instr::SetEnv { depth: d, slot, .. } => {
-                reach(d, Some(slot), &st)?;
-            }
-            Instr::PushEnv { size, .. } => s2 = st.push(s, u32::from(size)),
-            Instr::PushWith { .. } => s2 = st.push(s, 0),
-            Instr::PopEnv => {
+        match env_effect(&i) {
+            EnvEffect::None => {}
+            EnvEffect::Reach { depth: d, slot } => reach(d, Some(slot), &st)?,
+            EnvEffect::Push(size) => s2 = st.push(s, size),
+            EnvEffect::Pop => {
                 s2 = st
                     .pop(s, 1)
                     .ok_or_else(|| err("pops an environment it did not push"))?;
             }
-            Instr::NewClosure { idx, .. } | Instr::CreateClass { idx, .. } => {
-                let inner = match f.consts.get(idx as usize) {
-                    Some(Const::Function(c)) => child(c)?,
-                    Some(Const::Class(c)) => child(&c.constructor)?,
-                    _ => None,
+            EnvEffect::Closure(idx) => {
+                let inner = match closure_code(f.consts.get(idx as usize)) {
+                    Some(c) => child(c)?,
+                    None => None,
                 };
                 // A closure made here sees this chain: the current environment is its
                 // depth 0.
@@ -337,7 +427,6 @@ fn scopes(
                     reach(k, slot, &st)?;
                 }
             }
-            _ => {}
         }
         // Exception handlers covering this instruction resume at their depth. A forward jump
         // cannot throw (only backward jumps are collection safe points, and what those raise
@@ -356,16 +445,12 @@ fn scopes(
                 work.push((h.target as usize, hs));
             }
         }
-        let mut labels = Vec::new();
         let mut i = i;
         i.for_each_index_mut(|kind, x| {
             if kind == OperandKind::Label {
-                labels.push(*x as usize);
+                work.push((*x as usize, s2));
             }
         });
-        for l in labels {
-            work.push((l, s2));
-        }
         if !ends_flow(i.variant()) {
             work.push((next, s2));
         }

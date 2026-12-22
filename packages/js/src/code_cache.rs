@@ -789,11 +789,23 @@ impl Loader<'_> {
             self.checked = Some(checked);
         } else if f.body.is_some() {
             // Bytes from outside are checked before anything runs them.
-            crate::bytecode::verify::verify(&f).ok()?;
-            let needs = crate::bytecode::verify::ScopeCheck::default()
-                .needs(&f)
-                .ok()?
-                .unwrap_or_default();
+            let full = || {
+                crate::bytecode::verify::ScopeCheck::default()
+                    .needs(&f)
+                    .ok()
+                    .map(Option::unwrap_or_default)
+            };
+            let needs = match crate::bytecode::verify::verify_with_needs(&f).ok()? {
+                Some(needs) => {
+                    // The one-pass needs are at least the full analysis's wherever it accepts
+                    // the code (more only for accesses no path reaches).
+                    debug_assert!(full().is_none_or(|n| {
+                        n.len() <= needs.len() && n.iter().zip(&needs).all(|(a, b)| a <= b)
+                    }));
+                    needs
+                }
+                None => full()?,
+            };
             let checked = Arc::new(Checked {
                 code: Arc::clone(&f.body.as_ref()?.code),
                 positions: f.positions()?.clone(),
