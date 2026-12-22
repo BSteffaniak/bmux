@@ -918,6 +918,17 @@ pub trait ScriptEngine {
         Ok(())
     }
 
+    /// A window for a top-level context a link (with `rel=opener`) is opening at `href`: its
+    /// handle for [`crate::models::Activation::OpenWindow`] (0: none; the default).
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn link_window(&mut self, href: &str) -> Result<u64, HtmlError> {
+        let _ = href;
+        Ok(0)
+    }
+
     /// The bitmap size of a `<canvas>` element scripts draw on.
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
 

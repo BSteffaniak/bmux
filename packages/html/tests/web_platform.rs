@@ -186,7 +186,13 @@ macro_rules! web_platform_suite {
                 let outcome = document
                     .dispatch(InputEvent::Click { point: cell_of(&document, "named") })
                     .unwrap();
-                assert_eq!(opens(outcome.activations), ["https://app.test/site/next.html|docs|false"]);
+                assert_eq!(opens(outcome.activations.clone()), ["https://app.test/site/next.html|docs|false"]);
+                // A link with an opener gets a window handle for the new context.
+                assert!(
+                    outcome.activations.iter().any(|a| matches!(a, Activation::OpenWindow { noopener: false, handle, .. } if *handle > 0)),
+                    "{:?}",
+                    outcome.activations
+                );
             }
 
             #[test]

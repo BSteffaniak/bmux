@@ -4768,6 +4768,8 @@
     nodeWrapper(id) { return wrap(id) || null; },
     // This page was opened by another: `window.opener`.
     opened() { W().opened(); },
+    // A link with rel=opener opens a context: a window for it, by handle.
+    linkWindow(href) { return W().linkPageWindow(href); },
     // A message from a linked page (see windows.js).
     windowMessage(handle, data, origin, targetOrigin) {
       const ours = location.origin;

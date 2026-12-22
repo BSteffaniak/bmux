@@ -939,6 +939,21 @@ impl<E: JsEngine> WebPlatform<E> {
         self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
     }
 
+    /// A window for the top-level context a link with `rel=opener` opens at `href`: its
+    /// handle (see [`WebHost::open_window`]), linked with the new page's `opener`.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn link_window(&mut self, href: &str) -> Result<u64, Stopped> {
+        let handle = self.turn(|rt, _| {
+            let handle = engine_call(rt, "linkWindow", vec![rt.string(href)?])?;
+            rt.to_number(&handle)
+        })?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small handle.
+        Ok(handle.max(0.0) as u64)
+    }
+
     /// Another top-level context opened this page: `window.opener` becomes a window for it
     /// (handle 0), which messages from it come from and `postMessage` goes to (through the
     /// host; see [`WebHost::post_to_window`]).

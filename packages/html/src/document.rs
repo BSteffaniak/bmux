@@ -1578,11 +1578,20 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
             || rel
                 .split_ascii_whitespace()
                 .any(|r| r == "noopener" || r == "noreferrer");
+        let href = hosted.assets.resolve_href(&href);
+        // With an opener, the page keeps a window for the new context.
+        let handle = if noopener {
+            0
+        } else {
+            hosted
+                .script(|engine| engine.link_window(&href))
+                .unwrap_or(0)
+        };
         hosted.activations.push(Activation::OpenWindow {
-            href: hosted.assets.resolve_href(&href),
+            href,
             target,
             noopener,
-            handle: 0,
+            handle,
         });
         return;
     }

@@ -135,6 +135,7 @@
       return pageWindow(handle, url || "about:blank");
     },
     opened() { pageWindow(0, ""); },
+    linkPageWindow(href) { const handle = nextPageWindow++; pageWindow(handle, href); return handle; },
     opener() { const w = pageWindows.get(0); return w ? w.window : null; },
     forgetOpener() { pageWindows.delete(0); },
     pageWindowFor(handle) { const entry = pageWindows.get(handle); return entry ? entry.window : null; },

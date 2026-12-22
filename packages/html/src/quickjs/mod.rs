@@ -1508,6 +1508,12 @@ impl ScriptEngine for QuickJs {
             .map_err(|error| stopped(&error))
     }
 
+    fn link_window(&mut self, href: &str) -> Result<u64, HtmlError> {
+        self.platform
+            .link_window(href)
+            .map_err(|error| stopped(&error))
+    }
+
     fn window_event(&mut self, event: &crate::models::WindowEvent) -> Result<(), HtmlError> {
         let result = match event {
             crate::models::WindowEvent::Opened => self.platform.opened(),
