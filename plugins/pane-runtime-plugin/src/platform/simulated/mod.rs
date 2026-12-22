@@ -64,6 +64,11 @@ pub(crate) fn watch_process(_pid: u32, _event: super::ProcessEvent) -> bool {
     false
 }
 
+/// Nor about exits: each pane's waiter waits for its own.
+pub(crate) fn watch_exit(_pid: u32, _event: super::ExitEvent) -> bool {
+    false
+}
+
 /// Block until `pid` (our child) has exited, without reaping it.
 pub(crate) fn wait_for_exit_without_reaping(pid: u32) {
     // Polled on the run's clock: the simulated kernel has no waitid.

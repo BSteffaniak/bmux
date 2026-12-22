@@ -1104,15 +1104,120 @@ fn image_budget_limit(settings: &bmux_pane_runtime_plugin_api::PaneImageSettings
 /// A pane waiter's work, until its thread (or a startup failure) takes it.
 type PaneWaiterWork = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
-fn supervision_join(
-    threads: &mut [Option<switchy_thread::thread::JoinHandle<()>>],
+/// A pane's leader waiter, run on a thread of its own (on systems without a process watch),
+/// or on one started when the process watch tells its leader exited.
+enum Supervisor {
+    Thread(switchy_thread::thread::JoinHandle<()>),
+    AtExit(Arc<AtExitWaiter>),
+}
+
+impl From<switchy_thread::thread::JoinHandle<()>> for Supervisor {
+    fn from(thread: switchy_thread::thread::JoinHandle<()>) -> Self {
+        Self::Thread(thread)
+    }
+}
+
+impl Supervisor {
+    /// Wait for the work to finish; whether it panicked.
+    fn join(self) -> bool {
+        match self {
+            Self::Thread(thread) => thread.join().is_err(),
+            Self::AtExit(waiter) => waiter.join(),
+        }
+    }
+}
+
+/// A waiter whose thread starts once its leader exited: until then the pane holds no thread
+/// waiting for it (the process watch's one thread waits for every pane's leader).
+#[derive(Default)]
+struct AtExitWaiter {
+    state: Mutex<AtExitState>,
+    changed: switchy_thread::sync::Condvar,
+}
+
+#[derive(Default)]
+enum AtExitState {
+    /// The leader has not exited.
+    #[default]
+    Waiting,
+    /// The waiter's thread runs.
+    Running(switchy_thread::thread::JoinHandle<()>),
+    /// The work ran without a thread of its own (none could start); whether it panicked.
+    Done(bool),
+}
+
+impl AtExitWaiter {
+    /// Watch `pid`, running `work` on a new thread named `name` once it exited. `None` where the
+    /// system cannot watch it: the caller waits on a thread of its own.
+    fn watch(pid: u32, name: String, work: PaneWaiterWork) -> Option<Arc<Self>> {
+        let waiter = Arc::new(Self::default());
+        let started = Arc::clone(&waiter);
+        let watched = crate::platform::watch_exit(
+            pid,
+            Box::new(move || {
+                let thread_work = Arc::clone(&work);
+                let spawned = switchy_thread::thread::Builder::new()
+                    .name(name)
+                    .spawn(move || run_waiter_work(&thread_work));
+                let state = match spawned {
+                    Ok(thread) => AtExitState::Running(thread),
+                    // The work still runs (the leader's exit is observed, reaped and
+                    // announced), here on the watching thread.
+                    Err(_) => AtExitState::Done(
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            run_waiter_work(&work);
+                        }))
+                        .is_err(),
+                    ),
+                };
+                *started
+                    .state
+                    .lock()
+                    .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = state;
+                started.changed.notify_all();
+            }),
+        );
+        watched.then_some(waiter)
+    }
+
+    fn join(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
+        let mut state = self
+            .changed
+            .wait_while(state, |state| matches!(state, AtExitState::Waiting))
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
+        match std::mem::replace(&mut *state, AtExitState::Done(false)) {
+            AtExitState::Running(thread) => thread.join().is_err(),
+            AtExitState::Done(panicked) => panicked,
+            AtExitState::Waiting => unreachable!("waited until the leader exited"),
+        }
+    }
+}
+
+/// Run a pane waiter's work, unless something else (a startup failure) took it.
+fn run_waiter_work(work: &PaneWaiterWork) {
+    let work = work.lock().ok().and_then(|mut work| work.take());
+    if let Some(work) = work {
+        work();
+    }
+}
+
+fn supervision_join<T: Into<Supervisor>>(
+    threads: &mut [Option<T>],
 ) -> bmux_plugin_sdk::rt::JoinHandle<std::result::Result<(), String>> {
-    let handles: Vec<_> = threads.iter_mut().filter_map(Option::take).collect();
+    let handles: Vec<Supervisor> = threads
+        .iter_mut()
+        .filter_map(Option::take)
+        .map(Into::into)
+        .collect();
     // This owner retains every unreaped handle across the observer deadline.
     bmux_plugin_sdk::rt::spawn_blocking(move || {
         let mut panicked = false;
         for thread in handles {
-            panicked |= thread.join().is_err();
+            panicked |= thread.join();
         }
         if panicked {
             Err("pane supervision thread panicked".into())
@@ -9252,18 +9357,24 @@ impl SessionRuntimeManager {
                 }
             }))));
             let waiter_work_for_thread = Arc::clone(&waiter_work);
-            let child_waiter = switchy_thread::thread::Builder::new()
-                .name(format!("bmux-server-pane-{pane_id}-wait"))
-                .spawn(move || {
-                    let work = waiter_work_for_thread
-                        .lock()
-                        .ok()
-                        .and_then(|mut work| work.take());
-                    if let Some(work) = work {
-                        work();
-                    }
+            // Where the system tells of exits, the waiter's thread starts only once the leader
+            // exited; elsewhere it waits on a thread of its own.
+            let child_waiter = target_pid
+                .and_then(|pid| {
+                    AtExitWaiter::watch(
+                        pid,
+                        format!("bmux-server-pane-{pane_id}-wait"),
+                        Arc::clone(&waiter_work),
+                    )
                 })
-                .ok();
+                .map(Supervisor::AtExit)
+                .or_else(|| {
+                    switchy_thread::thread::Builder::new()
+                        .name(format!("bmux-server-pane-{pane_id}-wait"))
+                        .spawn(move || run_waiter_work(&waiter_work_for_thread))
+                        .ok()
+                        .map(Supervisor::Thread)
+                });
             if child_waiter.is_none() {
                 warn!(%pane_id, "failed spawning pane process waiter thread");
             }
@@ -10074,8 +10185,8 @@ impl SessionRuntimeManager {
             {
                 writer.fail("projection stopped before real EOF");
             }
-            let mut threads = vec![child_waiter, reader_thread];
-            threads.extend(capture_owner.take().into_iter().map(Some));
+            let mut threads = vec![child_waiter, reader_thread.map(Supervisor::Thread)];
+            threads.extend(capture_owner.take().into_iter().map(|owner| Some(owner.into())));
             let mut join = supervision_join(&mut threads);
             // Shutdown observers own inactivity policy; elapsed time alone does
             // not make a retained cleanup join a failure.
@@ -16253,6 +16364,37 @@ mod tests {
         assert_eq!(pane.execution.outcome.lock().unwrap().0, Some(0));
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (17, 73));
         assert!(pane.meta.launch.is_some());
+    }
+
+    /// Where the system tells of exits, a pane's leader waiter holds no thread until its leader
+    /// exits; then its work runs once and the join sees it finish.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_leader_waiter_starts_its_thread_only_once_the_leader_exits() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let work: PaneWaiterWork = Arc::new(Mutex::new(Some(Box::new({
+            let ran = Arc::clone(&ran);
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            }
+        }))));
+        let waiter = AtExitWaiter::watch(child.id(), "pane-wait-test".into(), work)
+            .expect("this system tells of exits");
+        switchy_thread::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(*waiter.state.lock().unwrap(), AtExitState::Waiting),
+            "no thread while the leader runs"
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        child.kill().unwrap();
+        let join = Supervisor::AtExit(Arc::clone(&waiter));
+        assert!(!join.join(), "the work did not panic");
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        let _ = child.wait();
     }
 
     /// A pane's grid keeps the scrollback the runtime was configured with

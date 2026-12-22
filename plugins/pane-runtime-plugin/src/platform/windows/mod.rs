@@ -26,6 +26,11 @@ pub(crate) fn watch_process(_pid: u32, _event: super::ProcessEvent) -> bool {
     false
 }
 
+/// A Windows pane's waiter waits on its own process handle.
+pub(crate) fn watch_exit(_pid: u32, _event: super::ExitEvent) -> bool {
+    false
+}
+
 /// Windows process handles stay valid after exit, so there is no pid to fence.
 pub(crate) const fn wait_for_exit_without_reaping(_pid: u32) {}
 

@@ -18,7 +18,7 @@ pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 pub(crate) use inspection::send_process_signal_command;
 pub(crate) use inspection::{resolve_process_working_directory, send_process_signal};
 pub(crate) use members::foreground_group_members;
-pub(crate) use watch::watch_process;
+pub(crate) use watch::{watch_exit, watch_process};
 // `process_table` (targets without a per-group listing) and tests use it.
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub(crate) use probe::bounded_probe_output;
