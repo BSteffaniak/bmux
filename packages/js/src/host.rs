@@ -434,6 +434,56 @@ impl Runtime {
     }
 
     /// A new error object from the named global constructor (`Error` when it is missing).
+    /// A host object of the embedder's `class` holding `data` in its internal slot, with
+    /// prototype `proto` (an ordinary object otherwise).
+    pub fn new_host_object(&mut self, proto: Option<&Value>, class: u32, data: u64) -> Value {
+        let proto = proto.and_then(Value::as_object);
+        let g = self.alloc(crate::object::Object::new(
+            proto,
+            crate::object::ObjectKind::Host { class, data },
+        ));
+        Value::Object(g)
+    }
+
+    /// The class and internal slot of a host object ([`Runtime::new_host_object`]).
+    #[must_use]
+    pub fn host_object(&self, value: &Value) -> Option<(u32, u64)> {
+        match value {
+            Value::Object(g) => match self.heap.obj(*g).kind {
+                crate::object::ObjectKind::Host { class, data } => Some((class, data)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The object the embedder's weak table holds under `key` (a DOM node's wrapper), if a
+    /// collection has not freed it. The table does not keep its objects alive.
+    #[must_use]
+    pub fn host_wrapper(&self, key: u64) -> Option<Value> {
+        self.heap.host_weak(key).map(Value::Object)
+    }
+
+    /// Holds `value` (an object) weakly under `key` in the embedder's weak table; other
+    /// values remove the entry.
+    pub fn set_host_wrapper(&mut self, key: u64, value: &Value) {
+        match value {
+            Value::Object(g) => self.heap.set_host_weak(key, *g),
+            _ => self.heap.remove_host_weak(key),
+        }
+    }
+
+    /// Removes `key` from the embedder's weak table.
+    pub fn remove_host_wrapper(&mut self, key: u64) {
+        self.heap.remove_host_weak(key);
+    }
+
+    /// The keys whose objects collections freed from the embedder's weak table since the
+    /// last call (the embedder releases what they named).
+    pub fn take_freed_host_keys(&mut self) -> Vec<u64> {
+        self.heap.take_freed_host_keys()
+    }
+
     pub fn new_error(&mut self, name: &str, message: &str) -> Value {
         let proto = match name {
             "TypeError" => self.intrinsics.type_error_prototype,

@@ -677,6 +677,14 @@ pub struct RegExpStringIteratorData {
 pub enum ObjectKind {
     /// An ordinary object.
     Ordinary,
+    /// A host object: an ordinary object with an internal slot the embedder reads (a DOM
+    /// wrapper's node id), see [`crate::Runtime::new_host_object`].
+    Host {
+        /// The embedder's class of the object.
+        class: u32,
+        /// The internal slot.
+        data: u64,
+    },
     /// An Array exotic object.
     Array {
         /// The `length`.

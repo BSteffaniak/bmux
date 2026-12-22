@@ -13,6 +13,7 @@ mod space;
 mod strings;
 
 pub use slots::{CellBox, EnvSlots, PackedSlot, SlotVec};
+use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
@@ -86,6 +87,11 @@ pub struct Heap {
     widened_bytes: std::cell::Cell<usize>,
     /// The weak containers marked in this collection (processed after marking).
     weak_seen: Vec<Gc>,
+    /// The embedder's weak table: key to object, cleared of dead objects by each
+    /// collection (see `Runtime::host_wrapper`).
+    host_weak: BTreeMap<u64, Gc>,
+    /// Keys of `host_weak` entries collections cleared, until the embedder takes them.
+    freed_host_keys: Vec<u64>,
     /// Whether new objects and environments are pinned too (not while native code runs, which
     /// roots its objects in the runtime's scratch list).
     pub(crate) pin_objects: bool,
@@ -199,6 +205,8 @@ impl Heap {
             weak_seen: Vec::new(),
             widened: std::cell::RefCell::default(),
             widened_bytes: std::cell::Cell::new(0),
+            host_weak: BTreeMap::new(),
+            freed_host_keys: Vec::new(),
             pin_objects: false,
             worklist: Vec::new(),
             finalized: Vec::new(),
@@ -253,7 +261,7 @@ impl Heap {
         }
         let inline = match (&o.props, &o.kind) {
             (Props::Shaped(s), _) if s.capacity() > 0 => 0,
-            (_, ObjectKind::Ordinary) => INITIAL_SLOTS,
+            (_, ObjectKind::Ordinary | ObjectKind::Host { .. }) => INITIAL_SLOTS,
             (_, ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)) => 3,
             (_, ObjectKind::Error(_)) => 2,
             _ => 0,
@@ -741,6 +749,7 @@ impl Heap {
                 | ObjectKind::WeakMap(_)
                 | ObjectKind::WeakSet(_)
                 | ObjectKind::Ordinary
+                | ObjectKind::Host { .. }
                 | ObjectKind::Array { .. }
                 | ObjectKind::Error(_)
                 | ObjectKind::Boolean(_)
@@ -786,8 +795,41 @@ impl Heap {
         }
     }
 
+    /// The embedder's weak entry for `key`.
+    pub(crate) fn host_weak(&self, key: u64) -> Option<Gc> {
+        self.host_weak.get(&key).copied()
+    }
+
+    /// Sets the embedder's weak entry for `key` to the live object `g`.
+    pub(crate) fn set_host_weak(&mut self, key: u64, g: Gc) {
+        self.host_weak.insert(key, g);
+    }
+
+    /// Removes the embedder's weak entry for `key`.
+    pub(crate) fn remove_host_weak(&mut self, key: u64) {
+        self.host_weak.remove(&key);
+    }
+
+    /// The keys of weak entries collections cleared since the last call.
+    pub(crate) fn take_freed_host_keys(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.freed_host_keys)
+    }
+
     /// Clears weak references to unmarked objects and collects finalization callbacks.
     fn clear_weak(&mut self) {
+        // The embedder's weak table only ever holds live objects: each collection drops the
+        // dead (before the lazy sweep, while mark bits still say who lives).
+        if !self.host_weak.is_empty() {
+            let space = &self.space;
+            let freed = &mut self.freed_host_keys;
+            self.host_weak.retain(|&key, &mut g| {
+                let live = space.is_marked(g);
+                if !live {
+                    freed.push(key);
+                }
+                live
+            });
+        }
         let weak = std::mem::take(&mut self.weak_seen);
         for g in weak {
             let dead =
