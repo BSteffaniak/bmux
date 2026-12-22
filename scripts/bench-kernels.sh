@@ -5,6 +5,7 @@
 #
 #   scripts/bench-kernels.sh [raster|image|tui|grid|racer]...
 #
+# BENCH_FILTER=TEXT times only the raster kernels whose name contains TEXT.
 # BMUX_CPU_TIER=portable (sse41, avx2, ...) times another SIMD level of dispatched kernels.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -27,7 +28,7 @@ echo "load average: $(uptime | sed 's/.*average[s]*: //')"
 echo
 for group in "$@"; do
     case "$group" in
-        raster) run -p bmux_raster --features formats --lib bench::bench_kernels ;;
+        raster) run -p bmux_raster --features formats,vector --lib bench::bench_kernels ;;
         image) run -p bmux_image --test bench_base64 bench_kernels ;;
         tui) run -p bmux_tui --lib fingerprint::bench::bench_kernels ;;
         grid) run -p bmux_terminal_grid --test bench_parser bench_kernels ;;

@@ -118,6 +118,7 @@ impl Transform {
     /// Apply to a point.
     #[allow(clippy::many_single_char_names)] // Affine matrix entries are conventionally a..f.
     #[must_use]
+    #[inline(always)] // Into the row kernels of shaders.
     pub const fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         let [a, b, c, d, e, f] = self.m;
         (a.mul_add(x, c.mul_add(y, e)), b.mul_add(x, d.mul_add(y, f)))
@@ -368,11 +369,13 @@ impl PathSink for Path {
     }
 }
 
+pub mod blur;
 pub mod composite;
 pub mod fill;
 pub mod gradient;
 pub mod stroke;
 
+pub use crate::lanes::round_positive;
 pub use composite::{BlendMode, Paint, Pixmap};
 pub use fill::{FillRule, Mask, rasterize, rasterize_in};
 pub use gradient::{Gradient, GradientShape, GradientStop, Interpolation, Spread};

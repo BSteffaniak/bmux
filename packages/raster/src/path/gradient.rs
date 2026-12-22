@@ -7,6 +7,7 @@
 //! solve and a table lookup.
 
 use super::{Point, Transform};
+use crate::lanes::round_positive;
 
 /// How a gradient continues outside its 0..=1 parameter range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,6 +89,7 @@ pub struct Gradient {
     spread: Spread,
     /// Device space to gradient space.
     inverse: Transform,
+    /// The colours along the gradient, and transparent for where it is undefined.
     lut: Vec<[u8; 4]>,
 }
 
@@ -135,7 +137,7 @@ impl Gradient {
         } else {
             stops.to_vec()
         };
-        let mut lut = Vec::with_capacity(LUT_SIZE);
+        let mut lut = Vec::with_capacity(LUT_SIZE + 1);
         for i in 0..LUT_SIZE {
             #[allow(clippy::cast_precision_loss)] // Table indices are small.
             let t = i as f32 / (LUT_SIZE - 1) as f32;
@@ -145,6 +147,7 @@ impl Gradient {
             }
             lut.push(premultiplied(c));
         }
+        lut.push([0; 4]);
         Some(Self {
             shape,
             spread,
@@ -157,10 +160,24 @@ impl Gradient {
     /// conical gradient is undefined).
     #[must_use]
     pub fn color_at(&self, x: f32, y: f32) -> [u8; 4] {
+        self.lut[self.index_at(x, y) as usize]
+    }
+
+    /// The colours at the device points from (`x`, `y`) on, one apart.
+    pub(super) fn row(&self, x: f32, y: f32, out: &mut [[u8; 4]]) {
+        color_row(self, x, y, out);
+    }
+
+    /// The place in `lut` of the colour at the device point (`x`, `y`).
+    #[inline(always)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn index_at(&self, x: f32, y: f32) -> u32 {
         let (gx, gy) = self.inverse.apply(x, y);
-        let Some(t) = self.parameter(gx, gy) else {
-            return [0; 4];
-        };
+        let t = self.parameter(gx, gy);
         let t = match self.spread {
             Spread::Pad => t.clamp(0.0, 1.0),
             Spread::Repeat => t - t.floor(),
@@ -169,27 +186,24 @@ impl Gradient {
                 if m > 1.0 { 2.0 - m } else { m }
             }
         };
-        if !t.is_finite() {
-            return [0; 4];
+        if t.is_finite() {
+            (round_positive(t * (LUT_SIZE - 1) as f32) as u32).min(LUT_SIZE as u32 - 1)
+        } else {
+            LUT_SIZE as u32
         }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let i = ((t * (LUT_SIZE - 1) as f32).round() as usize).min(LUT_SIZE - 1);
-        self.lut[i]
     }
 
-    fn parameter(&self, x: f32, y: f32) -> Option<f32> {
+    /// The gradient parameter at a point in gradient space, NaN where it is undefined.
+    #[inline(always)]
+    fn parameter(&self, x: f32, y: f32) -> f32 {
         match self.shape {
             GradientShape::Linear { start, end } => {
                 let (dx, dy) = (end.x - start.x, end.y - start.y);
                 let len2 = dx.mul_add(dx, dy * dy);
                 if len2 <= f32::EPSILON {
-                    return Some(1.0);
+                    return 1.0;
                 }
-                Some((x - start.x).mul_add(dx, (y - start.y) * dy) / len2)
+                (x - start.x).mul_add(dx, (y - start.y) * dy) / len2
             }
             GradientShape::Radial {
                 start,
@@ -208,26 +222,46 @@ impl Gradient {
                 #[allow(clippy::cast_possible_truncation)]
                 if a.abs() < 1e-9 {
                     if b.abs() < 1e-12 {
-                        return None;
+                        return f32::NAN;
                     }
                     let t = c / (2.0 * b);
-                    return radius_ok(t).then_some(t as f32);
+                    return if radius_ok(t) { t as f32 } else { f32::NAN };
                 }
                 let disc = b.mul_add(b, -(a * c));
                 if disc < 0.0 {
-                    return None;
+                    return f32::NAN;
                 }
                 let s = disc.sqrt();
                 let (t1, t2) = ((b + s) / a, (b - s) / a);
                 let (hi, lo) = if t1 > t2 { (t1, t2) } else { (t2, t1) };
                 #[allow(clippy::cast_possible_truncation)]
                 if radius_ok(hi) {
-                    Some(hi as f32)
+                    hi as f32
                 } else if radius_ok(lo) {
-                    Some(lo as f32)
+                    lo as f32
                 } else {
-                    None
+                    f32::NAN
                 }
+            }
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// [`Gradient::row`].
+    fn color_row(gradient: &Gradient, x: f32, y: f32, out: &mut [[u8; 4]]) {
+        const LANES: usize = 8;
+        let lut = gradient.lut.as_slice();
+        // The places first, side by side, then the look-ups.
+        let mut places = [0; LANES];
+        #[allow(clippy::cast_precision_loss)] // Pixel coordinates are small.
+        for (n, out) in out.chunks_mut(LANES).enumerate() {
+            for (i, place) in places.iter_mut().enumerate() {
+                *place = gradient.index_at(x + (n * LANES + i) as f32, y);
+            }
+            for (out, &place) in out.iter_mut().zip(&places) {
+                *out = lut[place as usize];
             }
         }
     }
@@ -262,6 +296,8 @@ fn premultiplied(c: [f32; 4]) -> [u8; 4] {
 
 #[cfg(test)]
 mod tests {
+    use bmux_cpu_dispatch::testing::assert_tiers_equal;
+
     use super::*;
 
     fn stops() -> Vec<GradientStop> {
@@ -275,6 +311,54 @@ mod tests {
                 color: [0.0, 0.0, 1.0, 1.0],
             },
         ]
+    }
+
+    #[test]
+    fn every_tier_colors_a_row_alike() {
+        let circles = |x, y, start_radius, end_radius| GradientShape::Radial {
+            start: Point::new(x, y),
+            start_radius,
+            end: Point::new(40.0, 30.0),
+            end_radius,
+        };
+        let shapes = [
+            GradientShape::Linear {
+                start: Point::new(11.0, 7.0),
+                end: Point::new(60.0, 31.0),
+            },
+            GradientShape::Linear {
+                start: Point::new(3.0, 3.0),
+                end: Point::new(3.0, 3.0),
+            },
+            circles(30.0, 28.0, 2.0, 35.0),
+            // A cone, undefined outside; a strip; nothing at all.
+            circles(5.0, 5.0, 1.0, 9.0),
+            circles(5.0, 5.0, 9.0, 9.0),
+            circles(40.0, 30.0, 9.0, 9.0),
+        ];
+        let transform = Transform {
+            m: [1.3, 0.2, -0.4, 0.9, 5.0, -3.0],
+        };
+        let gradients = shapes.into_iter().flat_map(|shape| {
+            [Spread::Pad, Spread::Reflect, Spread::Repeat]
+                .map(|spread| Gradient::new(shape, &stops(), spread, &transform).unwrap())
+        });
+        assert_tiers_equal(
+            |gradient| {
+                let mut colors = Vec::new();
+                for y in 0..60_u8 {
+                    let y = f32::from(y) * 1.7 + 0.5;
+                    let mut row = [[0; 4]; 99];
+                    gradient.row(-20.5, y, &mut row);
+                    for (x, color) in (0..99_u8).zip(row) {
+                        assert_eq!(color, gradient.color_at(f32::from(x) - 20.5, y));
+                    }
+                    colors.extend(row);
+                }
+                colors
+            },
+            gradients,
+        );
     }
 
     #[test]

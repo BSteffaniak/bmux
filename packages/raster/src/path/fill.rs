@@ -11,6 +11,7 @@
 //! Hinting is not applied (outlines are rendered unhinted, as on macOS).
 
 use super::{Path, Transform};
+use crate::lanes::round_positive;
 
 /// Vertical samples per pixel.
 pub const SUBSAMPLES: usize = 16;
@@ -79,7 +80,6 @@ pub fn rasterize(path: &Path, transform: &Transform, fill: FillRule) -> Mask {
 /// Rasterize like [`rasterize`], limiting the mask to the pixel rectangle `bounds`
 /// (`[left, top, right, bottom]`, exclusive right and bottom), as a canvas or clip does.
 #[must_use]
-#[allow(clippy::too_many_lines)] // One scanline loop; splitting it obscures the data flow.
 pub fn rasterize_in(
     path: &Path,
     transform: &Transform,
@@ -153,61 +153,7 @@ pub fn rasterize_in(
     }
     edges.sort_by(|a, b| a.y0.total_cmp(&b.y0));
     let mut data = vec![0u8; width * height];
-    let mut cover = vec![0.0f32; width + 2];
-    let mut diff = vec![0.0f32; width + 2];
-    let mut crossings: Vec<(f32, i32)> = Vec::new();
-    let mut active: Vec<usize> = Vec::new();
-    let mut next_edge = 0usize;
-    #[allow(clippy::cast_precision_loss)]
-    let weight = 1.0 / SUBSAMPLES as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let width_f = width as f32;
-    for row in 0..height {
-        cover.fill(0.0);
-        diff.fill(0.0);
-        for sub in 0..SUBSAMPLES {
-            #[allow(clippy::cast_precision_loss)]
-            let y = (sub as f32 + 0.5).mul_add(weight, row as f32);
-            while next_edge < edges.len() && edges[next_edge].y0 <= y {
-                active.push(next_edge);
-                next_edge += 1;
-            }
-            active.retain(|&i| edges[i].y1 > y);
-            crossings.clear();
-            for &i in &active {
-                let e = edges[i];
-                if e.y0 <= y && y < e.y1 {
-                    let t = (y - e.y0) / (e.y1 - e.y0);
-                    crossings.push(((e.x1 - e.x0).mul_add(t, e.x0), e.dir));
-                }
-            }
-            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut winding = 0i32;
-            for k in 0..crossings.len() {
-                winding += crossings[k].1;
-                let inside = match fill {
-                    FillRule::NonZero => winding != 0,
-                    FillRule::EvenOdd => winding % 2 != 0,
-                };
-                if inside && k + 1 < crossings.len() {
-                    let a = crossings[k].0.clamp(0.0, width_f);
-                    let b = crossings[k + 1].0.clamp(0.0, width_f);
-                    add_span(&mut cover, &mut diff, a, b, weight);
-                }
-            }
-        }
-        let mut run = 0.0f32;
-        let out = &mut data[row * width..(row + 1) * width];
-        for (x, px) in out.iter_mut().enumerate() {
-            run += diff[x];
-            let c = (run + cover[x]).clamp(0.0, 1.0);
-            // In 0..=255 after clamping.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                *px = (c * 255.0).round() as u8;
-            }
-        }
-    }
+    scan_rows(&edges, fill, width, &mut data);
     #[allow(clippy::cast_possible_truncation)] // Bounded by MAX_SIDE-sized geometry.
     Mask {
         width,
@@ -218,6 +164,97 @@ pub fn rasterize_in(
     }
 }
 
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// Coverage of each row of `data` (`width` bytes) by the area inside `edges`, which are sorted
+    /// by their top.
+    fn scan_rows(edges: &[Edge], fill: FillRule, width: usize, data: &mut [u8]) {
+        let mut cover = vec![0.0f32; width + 2];
+        let mut diff = vec![0.0f32; width + 2];
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
+        let mut active: Vec<usize> = Vec::new();
+        let mut next_edge = 0usize;
+        #[allow(clippy::cast_precision_loss)]
+        let weight = 1.0 / SUBSAMPLES as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let width_f = width as f32;
+        for (row, out) in data.chunks_exact_mut(width).enumerate() {
+            let mut painted = false;
+            for sub in 0..SUBSAMPLES {
+                #[allow(clippy::cast_precision_loss)]
+                let y = (sub as f32 + 0.5).mul_add(weight, row as f32);
+                while next_edge < edges.len() && edges[next_edge].y0 <= y {
+                    active.push(next_edge);
+                    next_edge += 1;
+                }
+                active.retain(|&i| edges[i].y1 > y);
+                crossings.clear();
+                for &i in &active {
+                    let e = edges[i];
+                    if e.y0 <= y && y < e.y1 {
+                        let t = (y - e.y0) / (e.y1 - e.y0);
+                        crossings.push(((e.x1 - e.x0).mul_add(t, e.x0), e.dir));
+                    }
+                }
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut winding = 0i32;
+                for pair in crossings.windows(2) {
+                    winding += pair[0].1;
+                    let inside = match fill {
+                        FillRule::NonZero => winding != 0,
+                        FillRule::EvenOdd => winding % 2 != 0,
+                    };
+                    if inside {
+                        let a = pair[0].0.clamp(0.0, width_f);
+                        let b = pair[1].0.clamp(0.0, width_f);
+                        add_span(&mut cover, &mut diff, a, b, weight);
+                        painted = true;
+                    }
+                }
+            }
+            if painted {
+                write_coverage(&cover[..width], &diff[..width], out);
+                cover.fill(0.0);
+                diff.fill(0.0);
+            }
+        }
+    }
+}
+
+/// Turn a row's partial coverage and the changes of its whole coverage into bytes.
+#[inline(always)]
+fn write_coverage(cover: &[f32], diff: &[f32], out: &mut [u8]) {
+    const LANES: usize = 16;
+    // In 0..=255 after clamping.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = |c: f32| round_positive(c.clamp(0.0, 1.0) * 255.0) as u8;
+    let mut run = 0.0f32;
+    let (blocks, rest) = out.as_chunks_mut::<LANES>();
+    let done = blocks.len() * LANES;
+    for ((out, cover), diff) in blocks
+        .iter_mut()
+        .zip(cover.as_chunks::<LANES>().0)
+        .zip(diff.as_chunks::<LANES>().0)
+    {
+        // Between the ends of spans, where nothing changes, pixels do not wait for each other.
+        if diff.iter().fold(0, |bits, d| bits | d.to_bits()) == 0 {
+            for (px, cover) in out.iter_mut().zip(cover) {
+                *px = byte(run + cover);
+            }
+        } else {
+            for ((px, cover), diff) in out.iter_mut().zip(cover).zip(diff) {
+                run += diff;
+                *px = byte(run + cover);
+            }
+        }
+    }
+    for ((px, cover), diff) in rest.iter_mut().zip(&cover[done..]).zip(&diff[done..]) {
+        run += diff;
+        *px = byte(run + cover);
+    }
+}
+
+#[inline(always)]
 fn add_span(cover: &mut [f32], diff: &mut [f32], a: f32, b: f32, w: f32) {
     if b <= a {
         return;
@@ -243,6 +280,8 @@ fn add_span(cover: &mut [f32], diff: &mut [f32], a: f32, b: f32, w: f32) {
 
 #[cfg(test)]
 mod tests {
+    use bmux_cpu_dispatch::testing::assert_tiers_equal;
+
     use super::*;
     use crate::path::PathSink;
 
@@ -254,6 +293,37 @@ mod tests {
         p.line_to(x0, y1);
         p.close();
         p
+    }
+
+    #[test]
+    fn every_tier_covers_alike() {
+        // A curl crossing itself, wide enough for whole blocks inside and out.
+        let mut path = Path::new();
+        path.move_to(3.3, 40.1);
+        for i in 0..14_u8 {
+            let at = |n: u8| f32::from(n.wrapping_mul(97)) * 0.61;
+            path.curve_to(
+                at(i),
+                at(i + 40),
+                at(i + 3),
+                at(i + 90),
+                at(i + 7),
+                at(i + 5),
+            );
+        }
+        path.close();
+        assert_tiers_equal(
+            |&(fill, scale)| {
+                let transform = Transform::scale(scale, scale * 0.7);
+                rasterize_in(&path, &transform, fill, Some([10, -5, 700, 200]))
+            },
+            [
+                (FillRule::NonZero, 0.07),
+                (FillRule::NonZero, 1.0),
+                (FillRule::EvenOdd, 1.3),
+                (FillRule::NonZero, 5.1),
+            ],
+        );
     }
 
     #[test]

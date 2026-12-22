@@ -1,5 +1,6 @@
 //! RGBA8 sampling and source-over compositing in encoded channel space.
 use crate::Raster;
+use crate::lanes::round_positive;
 use std::io::{Error, Result};
 
 mod bands;
@@ -230,15 +231,6 @@ fn add_tap(sum: &mut [f32; 4], pixel: [f32; 4], weight: f32) {
     for (sum, sample) in sum.iter_mut().zip(pixel) {
         *sum += sample * weight;
     }
-}
-
-/// A value of at least zero rounded to an integer, halves up (`round`, which the oldest CPUs
-/// need a library call for).
-#[inline(always)]
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // Callers clamp.
-fn round_positive(v: f32) -> i32 {
-    let whole = v as i32;
-    whole + i32::from(v - whole as f32 >= 0.5)
 }
 
 bmux_cpu_dispatch::dispatch! {
@@ -497,16 +489,6 @@ mod resize_cancellation_tests {
                 assert!(actual.rgba == expected, "{tier} {width}x{height}");
             });
         }
-    }
-
-    #[test]
-    fn rounding_matches_round() {
-        for v in (0..=1020).map(|i| i as f32 / 4.) {
-            for v in [v.next_down().max(0.), v, v.next_up()] {
-                assert_eq!(round_positive(v), v.round() as i32, "{v}");
-            }
-        }
-        assert_eq!(round_positive(f32::NAN), 0);
     }
 
     #[test]

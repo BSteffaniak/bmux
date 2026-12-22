@@ -22,9 +22,17 @@ fn wanted(label: &str) -> bool {
     std::env::var("BENCH_FILTER").map_or(true, |filter| label.contains(&filter))
 }
 
-/// Time `work` if it is [`wanted`].
-fn report_throughput(label: &str, bytes: usize, work: impl FnMut()) {
-    if wanted(label) {
+/// Time `work` if it is [`wanted`], or only do it `BENCH_RUNS` times, to count cycles with
+/// `perf stat`.
+fn report_throughput(label: &str, bytes: usize, mut work: impl FnMut()) {
+    if !wanted(label) {
+        return;
+    }
+    if let Ok(runs) = std::env::var("BENCH_RUNS") {
+        for _ in 0..runs.parse().expect("a number of runs") {
+            work();
+        }
+    } else {
         bmux_cpu_dispatch::testing::report_throughput(label, bytes, work);
     }
 }
@@ -101,11 +109,97 @@ fn bench_kernels() {
         },
     );
 
+    #[cfg(feature = "vector")]
+    bench_vector();
+
     let bytes: Vec<u8> = source.rgba.iter().copied().cycle().take(16 << 20).collect();
     report_throughput("CRC-32, 16 MiB", bytes.len(), || {
         black_box(switchy_deflate::crc32(black_box(&bytes)));
     });
     report_throughput("Adler-32, 16 MiB", bytes.len(), || {
         black_box(switchy_deflate::adler32(black_box(&bytes)));
+    });
+}
+
+/// Filling paths: the shapes of a page or chart, and small text.
+#[cfg(feature = "vector")]
+fn bench_vector() {
+    use crate::path::composite::{BlendMode, Paint, Pixmap, fill_mask, fill_path};
+    use crate::path::{
+        FillRule, Gradient, GradientShape, GradientStop, Path, PathSink, Point, Spread, Transform,
+        rasterize,
+    };
+
+    const SIDE: f32 = 1000.;
+    let circle = |radius: f32| {
+        let (r, k) = (radius, radius * 0.552_284_8);
+        let mut path = Path::new();
+        path.move_to(r, 0.);
+        path.curve_to(r, k, k, r, 0., r);
+        path.curve_to(-k, r, -r, k, -r, 0.);
+        path.curve_to(-r, -k, -k, -r, 0., -r);
+        path.curve_to(k, -r, r, -k, r, 0.);
+        path.close();
+        path
+    };
+    let center = Transform::translate(SIDE / 2., SIDE / 2.);
+    let big = circle(SIDE / 2. - 3.);
+    let mut canvas = Pixmap::new(SIDE as usize, SIDE as usize);
+    canvas.data.fill(200);
+    let bytes = canvas.data.len();
+    report_throughput("path coverage, circle 1000x1000", bytes, || {
+        black_box(rasterize(&big, &center, FillRule::NonZero));
+    });
+    let mask = rasterize(&big, &center, FillRule::NonZero);
+    let stops = [(0., [1., 0.2, 0., 1.]), (1., [0., 0.3, 1., 0.5])]
+        .map(|(offset, color)| GradientStop { offset, color });
+    let gradient =
+        |shape| Gradient::new(shape, &stops, Spread::Pad, &Transform::IDENTITY).expect("stops");
+    let linear = gradient(GradientShape::Linear {
+        start: Point::new(100., 50.),
+        end: Point::new(800., 900.),
+    });
+    let radial = gradient(GradientShape::Radial {
+        start: Point::new(400., 450.),
+        start_radius: 10.,
+        end: Point::new(500., 500.),
+        end_radius: 480.,
+    });
+    let color = Paint::Solid([90, 20, 10, 128]);
+    for (label, paint, mode) in [
+        ("fill solid", color, BlendMode::SourceOver),
+        ("fill multiply", color, BlendMode::Multiply),
+        ("fill luminosity", color, BlendMode::Luminosity),
+        (
+            "fill linear gradient",
+            Paint::Gradient(&linear),
+            BlendMode::SourceOver,
+        ),
+        (
+            "fill radial gradient",
+            Paint::Gradient(&radial),
+            BlendMode::SourceOver,
+        ),
+    ] {
+        report_throughput(&format!("{label}, circle 1000x1000"), bytes, || {
+            fill_mask(&mut canvas, &mask, paint, mode, None);
+        });
+    }
+    let mode = BlendMode::SourceOver;
+    let small = circle(5.);
+    report_throughput("fill path, 2000 circles 10x10", 2000 * 400, || {
+        for i in 0..2000 {
+            let at = |step: i32| (i * step % 980 + 10) as f32 + 0.3;
+            let place = Transform::translate(at(37), at(61));
+            fill_path(
+                &mut canvas,
+                &small,
+                &place,
+                FillRule::NonZero,
+                color,
+                mode,
+                None,
+            );
+        }
     });
 }
