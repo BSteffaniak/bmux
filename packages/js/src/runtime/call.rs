@@ -864,8 +864,17 @@ impl Runtime {
     #[cold]
     #[inline(never)]
     fn call_callback_slow(&mut self, cb: &mut Callback, args: &[Val]) -> JsResult<Value> {
-        let list: Vec<Value> = args.iter().map(Val::get).collect();
-        let r = self.call(&cb.f, &cb.this, &list);
+        // Built-ins pass at most four arguments: no list is allocated.
+        let mut buf: [Value; 4] = [const { Value::Undefined }; 4];
+        let r = if args.len() <= buf.len() {
+            for (slot, a) in buf.iter_mut().zip(args) {
+                *slot = a.get();
+            }
+            self.call(&cb.f, &cb.this, &buf[..args.len()])
+        } else {
+            let list: Vec<Value> = args.iter().map(Val::get).collect();
+            self.call(&cb.f, &cb.this, &list)
+        };
         if !cb.resolved {
             // The first call compiled it.
             self.resolve_callback(cb);
