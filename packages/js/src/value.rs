@@ -230,6 +230,8 @@ const TAG_BIGINT: u64 = 0xFFFD << TAG_SHIFT;
 const TAG_MASK: u64 = 0xFFFF << TAG_SHIFT;
 const PAYLOAD: u64 = (1 << TAG_SHIFT) - 1;
 const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
+/// The first of the four compact codes of the immediates (handles stay below it).
+const COMPACT_IMM: u32 = (1 << 30) - 4;
 
 impl Val {
     /// `undefined`.
@@ -395,6 +397,73 @@ impl Val {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0 == TAG_IMM | 4
+    }
+
+    /// The value's 4-byte compact element code, if it has one (see [`Val::from_compact`]):
+    /// a 31-bit integer, a hole, an object or string handle under `2^30 - 4`, or one of the
+    /// four immediates. Other doubles (fractions, -0, NaN, large integers), symbols and
+    /// `BigInt`s have none.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn to_compact(&self) -> Option<u32> {
+        let b = self.0;
+        if b < TAG_IMM {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let i = f64::from_bits(b) as i32;
+            #[allow(clippy::cast_sign_loss)]
+            let c = ((i as u32) << 1) | 1;
+            // The code keeps `i` (31 bits), and `i` is the number exactly (not -0).
+            #[allow(clippy::cast_possible_wrap)]
+            return if (c as i32) >> 1 == i && (i as f64).to_bits() == b {
+                Some(c)
+            } else {
+                None
+            };
+        }
+        #[allow(clippy::cast_possible_truncation)] // Compared against 30-bit bounds first.
+        let p = (b & PAYLOAD) as u32;
+        let small = b & PAYLOAD < COMPACT_IMM as u64;
+        match b & TAG_MASK {
+            TAG_OBJECT if small => Some(p << 2),
+            TAG_STRING if small => Some((p << 2) | 2),
+            TAG_IMM if p < 4 => Some((COMPACT_IMM + p) << 2),
+            TAG_IMM if p == 4 => Some(0),
+            _ => None,
+        }
+    }
+
+    /// The value of compact element code `c` (from [`Val::to_compact`]): low bit 1 a 31-bit
+    /// integer; `..10` a string handle; `..00` an object handle, with 0 the hole and the four
+    /// codes from `2^30 - 4` the immediates `undefined`, `null`, `false` and `true`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_compact(c: u32) -> Self {
+        if c & 1 != 0 {
+            #[allow(clippy::cast_possible_wrap)]
+            return Self(((c as i32 >> 1) as f64).to_bits());
+        }
+        let p = c >> 2;
+        if c & 2 != 0 {
+            Self(TAG_STRING | p as u64)
+        } else if p.wrapping_sub(1) < COMPACT_IMM - 1 {
+            Self(TAG_OBJECT | p as u64)
+        } else if p == 0 {
+            Self::EMPTY
+        } else {
+            Self(TAG_IMM | (p - COMPACT_IMM) as u64)
+        }
+    }
+
+    /// The heap cell compact element code `c` refers to (an object or a string), if any.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn compact_cell(c: u32) -> Option<Gc> {
+        let p = c >> 2;
+        if c & 1 == 0 && (c & 2 != 0 || p.wrapping_sub(1) < COMPACT_IMM - 1) {
+            Some(Gc::from_raw(p))
+        } else {
+            None
+        }
     }
 
     /// `ToBoolean` when it needs no heap access (everything but strings and `BigInt`s).

@@ -1173,8 +1173,7 @@ impl Runtime {
                 }
                 (ObjectKind::Array { .. } | ObjectKind::Ordinary, PropertyKey::Index(i)) => {
                     if let Some(vec) = o.elements.dense_vec()
-                        && (i as usize) < vec.len()
-                        && !vec[i as usize].is_empty()
+                        && vec.get(i as usize).is_some_and(|e| !e.is_empty())
                     {
                         o.try_put_dense(i, Val::from(v));
                         return Ok(true);

@@ -82,6 +82,12 @@ const CASES: &[&str] = &[
     "var a = []; a.length = 4294967295; a.entries().next().done",
     "var a = []; a.length = 2 ** 32 - 1; a.push(1)",
     "var a = []; a.length = 2 ** 32 - 1; a.concat(a).length",
+    // Around the dense-element limit (2^29 - 1 values): stores past it are sparse.
+    "var a = []; a.length = 2 ** 29 + 8; a.fill(1).length",
+    "var a = []; a.length = 2 ** 29 + 8; a[2 ** 29 + 1] = 1; a.length",
+    "var a = []; for (var i = 0; ; i++) a.push(i, 0.5)",
+    "Array.from({ length: 2 ** 29 + 1 }, function (_, i) { return i; }).length",
+    "var a = [1]; a.length = 2 ** 29; a.push(2); a.length",
 ];
 
 fn bounded() -> Runtime {

@@ -14,7 +14,7 @@ mod slots;
 mod space;
 mod strings;
 
-pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Sparse};
+pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Iter as DenseIter, Sparse};
 pub use slots::{CellBox, EnvSlots, PackedSlot, Relocate, SlotVec};
 use std::collections::BTreeMap;
 
@@ -208,7 +208,7 @@ fn external_size(o: &Object) -> usize {
         Props::Dict(d) => d.heap_bytes(),
     };
     let elems = match o.elements.view() {
-        ElemsRef::Dense(v) => 8 + v.capacity() * 8,
+        ElemsRef::Dense(v) => v.heap_bytes(),
         ElemsRef::Sparse(m) => std::mem::size_of::<Sparse>() + m.len() * SPARSE_ENTRY,
     };
     let kind = match &o.kind {
@@ -709,7 +709,7 @@ impl Heap {
             }
             match o.elements.view() {
                 ElemsRef::Dense(v) => {
-                    refs.extend(v.iter().filter_map(crate::value::Val::as_cell));
+                    v.for_each_cell(|g| refs.push(g));
                 }
                 ElemsRef::Sparse(m) => {
                     for (s, _) in m.values() {

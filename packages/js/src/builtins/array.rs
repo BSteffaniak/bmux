@@ -128,7 +128,7 @@ fn key(rt: &mut Runtime, i: u64) -> PropertyKey {
 /// prototype chain is the intrinsic `Array.prototype` and `Object.prototype` with no indexed
 /// properties. Element reads and writes on it need no prototype lookups: a hole reads as
 /// `undefined` and is absent.
-fn plain_dense(rt: &Runtime, o: Gc) -> Option<&[Val]> {
+fn plain_dense(rt: &Runtime, o: Gc) -> Option<&crate::heap::DenseVec> {
     let obj = rt.heap.obj(o);
     if !matches!(
         obj.kind,
@@ -142,13 +142,13 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&[Val]> {
         return None;
     }
     let ap = rt.heap.obj(rt.intrinsics.array_prototype);
-    if !ap.dense().is_some_and(<[Val]>::is_empty)
+    if !ap.dense().is_some_and(crate::heap::DenseVec::is_empty)
         || ap.proto != Some(rt.intrinsics.object_prototype)
     {
         return None;
     }
     let op = rt.heap.obj(rt.intrinsics.object_prototype);
-    if !op.dense().is_some_and(<[Val]>::is_empty) || op.proto.is_some() {
+    if !op.dense().is_some_and(crate::heap::DenseVec::is_empty) || op.proto.is_some() {
         return None;
     }
     obj.dense()
@@ -163,7 +163,7 @@ fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
             .ok()
             .and_then(|i| d.get(i))
             .filter(|v| !v.is_empty())
-            .map_or(Value::Undefined, Val::get));
+            .map_or(Value::Undefined, Val::into_value));
     }
     let k = key(rt, i);
     rt.get(o, k)
@@ -172,7 +172,7 @@ fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
 fn has_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<bool> {
     rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
-        return Ok(usize::try_from(i).is_ok_and(|i| d.get(i).is_some_and(|v| !v.is_empty())));
+        return Ok(usize::try_from(i).is_ok_and(|i| d.has(i)));
     }
     let k = key(rt, i);
     rt.has_property(o, k)
@@ -183,7 +183,7 @@ fn set_i(rt: &mut Runtime, o: Gc, i: u64, v: Value) -> JsResult<()> {
         && usize::try_from(i).is_ok_and(|i| i < d.len())
     {
         if let Some(d) = rt.heap.obj_mut(o).elements.dense_mut() {
-            d[usize::try_from(i).unwrap_or(0)] = Val::from(v);
+            d.set(usize::try_from(i).unwrap_or(0), Val::from(v));
         }
         return Ok(());
     }
@@ -537,8 +537,7 @@ fn present_i(rt: &mut Runtime, o: Gc, k: u64) -> JsResult<Option<Val>> {
         return Ok(usize::try_from(k)
             .ok()
             .and_then(|i| d.get(i))
-            .filter(|v| !v.is_empty())
-            .cloned());
+            .filter(|v| !v.is_empty()));
     }
     if !has_i(rt, o, k)? {
         return Ok(None);
@@ -645,12 +644,7 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
                 usize::try_from(stop).unwrap_or(usize::MAX),
             );
             if let Some(d) = rt.heap.obj_mut_storing(o, &v).elements.dense_mut() {
-                if d.len() < to {
-                    d.resize_with(to, || Val::EMPTY);
-                }
-                for slot in &mut d[from..to] {
-                    *slot = v.clone();
-                }
+                d.fill(from, to, &v);
             }
             k = stop;
         }
@@ -967,7 +961,7 @@ fn pop(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResu
         let last = d
             .get(length as usize - 1)
             .filter(|v| !v.is_empty())
-            .map_or(Value::Undefined, Val::get);
+            .map_or(Value::Undefined, Val::into_value);
         set_plain_len(rt, *g, length - 1);
         return Ok(last);
     }
@@ -1103,7 +1097,7 @@ fn set_plain_len(rt: &mut Runtime, o: Gc, n: u32) {
     let obj = rt.heap.obj_mut(o);
     if let Some(d) = obj.elements.dense_mut() {
         d.truncate(n as usize);
-        while d.last().is_some_and(Val::is_empty) {
+        while d.last().is_some_and(|v| v.is_empty()) {
             d.pop();
         }
     }
@@ -1180,6 +1174,30 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     let fin = rel(rt, &arg(args, 1), len, len)?;
     let count = fin.saturating_sub(k);
     let a = species_create(rt, o, count)?;
+    // A plain dense array copied into a new plain array: the values' bytes, holes included
+    // (each would be skipped and left a hole), without a lookup per element.
+    if let Some(d) = plain_dense(rt, o)
+        && let (Ok(start), Ok(end)) = (usize::try_from(k), usize::try_from(fin))
+    {
+        let target = rt.heap.obj(a);
+        if matches!(
+            target.kind,
+            ObjectKind::Array {
+                length_writable: true,
+                ..
+            }
+        ) && target.extensible()
+            && target.elements.is_unallocated()
+        {
+            let copy = d.slice(start, end);
+            let target = rt.heap.obj_mut(a);
+            target.elements = crate::object::Elements::dense(copy);
+            if let ObjectKind::Array { length, .. } = &mut target.kind {
+                *length = u32::try_from(count).unwrap_or(u32::MAX);
+            }
+            return Ok(Value::Object(a));
+        }
+    }
     let mut n = 0;
     for i in k..fin {
         if let Some(v) = present_i(rt, o, i)? {

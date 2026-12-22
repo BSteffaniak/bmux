@@ -734,7 +734,6 @@ impl Runtime {
                                         | ObjectKind::TypedArray(_)
                                 )
                             {
-                                let v = v.clone();
                                 set_r!(dst, v);
                                 continue;
                             }
@@ -1701,7 +1700,6 @@ impl Runtime {
                                     | ObjectKind::TypedArray(_)
                             )
                         {
-                            let v = v.clone();
                             r!(dst) = v;
                             break 'body;
                         }
@@ -1711,7 +1709,7 @@ impl Runtime {
                             && i < u32::MAX
                             && matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
                             && o.dense()
-                                .is_some_and(|d| d.get(i as usize).is_none_or(Val::is_empty))
+                                .is_some_and(|d| d.get(i as usize).is_none_or(|v| v.is_empty()))
                             && self.protos_without_elements(o.proto)
                         {
                             r!(dst) = Val::UNDEFINED;
@@ -2431,7 +2429,7 @@ impl Runtime {
                 length_writable: true,
             },
         );
-        o.elements = crate::object::Elements::dense(crate::heap::DenseVec::from_values(values));
+        o.elements = crate::object::Elements::from_values(values);
         self.heap.alloc(o)
     }
 
@@ -2978,7 +2976,7 @@ impl Runtime {
                     && let Some(v) = d.get(i as usize)
                     && !v.is_empty()
                 {
-                    return Ok(v.get());
+                    return Ok(v.into_value());
                 }
             }
         }
@@ -3015,14 +3013,11 @@ impl Runtime {
             return false;
         };
         let idx = i as usize;
-        if let Some(slot) = d.get_mut(idx)
-            && !slot.is_empty()
-        {
-            *slot = value;
+        if d.set_present(idx, value.clone()) {
             return true;
         }
         // A hole or the next index: an ordinary addition when no prototype has elements.
-        if idx > d.len() || !o.extensible() {
+        if idx > d.len() || idx >= crate::heap::DenseVec::MAX_LEN || !o.extensible() {
             return false;
         }
         let proto = o.proto;
@@ -3032,9 +3027,10 @@ impl Runtime {
         let o = self.heap.obj_mut_storing(g, &value);
         if let Some(d) = o.elements.dense_mut() {
             if idx == d.len() {
-                d.push(value);
+                let pushed = d.try_push(value);
+                debug_assert!(pushed, "checked against the dense limit");
             } else {
-                d[idx] = value;
+                d.set(idx, value);
             }
         }
         if let ObjectKind::Array { length, .. } = &mut o.kind
@@ -3052,7 +3048,7 @@ impl Runtime {
         while let Some(p) = proto {
             let o = self.heap.obj(p);
             if !matches!(o.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
-                || !o.dense().is_some_and(<[Val]>::is_empty)
+                || !o.dense().is_some_and(crate::heap::DenseVec::is_empty)
             {
                 return false;
             }
@@ -4723,7 +4719,7 @@ impl Runtime {
                 map: Box::new(map),
             },
         );
-        o.elements = crate::object::Elements::dense(crate::heap::DenseVec::from_values(args));
+        o.elements = crate::object::Elements::from_values(args);
         let g = self.heap.alloc(o);
         self.define_value(
             g,
@@ -4933,7 +4929,7 @@ impl Runtime {
                 if let Some(v) = d.get(index as usize)
                     && !v.is_empty()
                 {
-                    let v = v.get();
+                    let v = v.into_value();
                     if let ObjectKind::ArrayIterator { index, .. } =
                         &mut self.heap.obj_mut(*ig).kind
                     {

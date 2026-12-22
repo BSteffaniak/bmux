@@ -1257,8 +1257,8 @@ impl Object {
     pub fn get_element(&self, i: u32) -> Option<OwnProperty> {
         match self.elements.view() {
             ElemsRef::Dense(v) => v.get(i as usize).and_then(|e| {
-                (!e.is_empty()).then(|| OwnProperty {
-                    slot: Slot::Data(e.clone()),
+                (!e.is_empty()).then_some(OwnProperty {
+                    slot: Slot::Data(e),
                     attrs: WEC,
                 })
             }),
@@ -1272,11 +1272,7 @@ impl Object {
     fn make_sparse(&mut self) {
         if let Some(v) = self.elements.dense_mut() {
             let mut m = BTreeMap::new();
-            for (i, e) in std::mem::replace(v, DenseVec::EMPTY)
-                .iter()
-                .cloned()
-                .enumerate()
-            {
+            for (i, e) in std::mem::replace(v, DenseVec::EMPTY).iter().enumerate() {
                 if !e.is_empty() {
                     m.insert(u32::try_from(i).unwrap_or(u32::MAX), (Slot::Data(e), WEC));
                 }
@@ -1294,13 +1290,19 @@ impl Object {
             {
                 let idx = i as usize;
                 if idx < v.len() {
-                    v[idx] = val.clone();
+                    v.set(idx, val.clone());
                     return;
                 }
-                if i - u32::try_from(v.len()).unwrap_or(u32::MAX) <= MAX_DENSE_GAP {
-                    v.resize_with(idx, || Val::EMPTY);
-                    v.push(val.clone());
-                    return;
+                // Past the dense limit, the elements go sparse.
+                if i - u32::try_from(v.len()).unwrap_or(u32::MAX) <= MAX_DENSE_GAP
+                    && idx < DenseVec::MAX_LEN
+                {
+                    if idx > v.len() {
+                        v.resize_holes(idx);
+                    }
+                    if v.try_push(val.clone()) {
+                        return;
+                    }
                 }
             }
             self.make_sparse();
@@ -1326,14 +1328,16 @@ impl Object {
         let extensible = self.meta.is(META_EXTENSIBLE);
         if let Some(vec) = self.elements.dense_mut() {
             let idx = i as usize;
+            if vec.set_present(idx, v.clone()) {
+                return true;
+            }
             if idx < vec.len() {
-                if !vec[idx].is_empty() || extensible {
-                    vec[idx] = v;
+                if extensible {
+                    vec.set(idx, v);
                     return true;
                 }
             } else if idx == vec.len() && extensible {
-                vec.push(v);
-                return true;
+                return vec.try_push(v);
             }
         }
         false
@@ -1344,10 +1348,10 @@ impl Object {
         match self.elements.view_mut() {
             ElemsMut::Dense(v) => {
                 let idx = i as usize;
-                if idx < v.len() && !v[idx].is_empty() {
-                    v[idx] = Val::EMPTY;
+                if v.get(idx).is_some_and(|e| !e.is_empty()) {
+                    v.set(idx, Val::EMPTY);
                     if idx + 1 == v.len() {
-                        while v.last().is_some_and(Val::is_empty) {
+                        while v.last().is_some_and(|e| e.is_empty()) {
                             v.pop();
                         }
                     }
@@ -1364,6 +1368,9 @@ impl Object {
     #[must_use]
     pub fn element_keys(&self) -> Vec<u32> {
         match self.elements.view() {
+            ElemsRef::Dense(v) if v.is_packed() => {
+                (0..u32::try_from(v.len()).unwrap_or(0)).collect()
+            }
             ElemsRef::Dense(v) => v
                 .iter()
                 .enumerate()
@@ -1403,9 +1410,9 @@ impl Object {
 
     /// Dense element vector, if the elements are dense.
     #[must_use]
-    pub const fn dense(&self) -> Option<&[Val]> {
+    pub const fn dense(&self) -> Option<&DenseVec> {
         match self.elements.view() {
-            ElemsRef::Dense(v) => Some(v.as_slice()),
+            ElemsRef::Dense(v) => Some(v),
             ElemsRef::Sparse(_) => None,
         }
     }
