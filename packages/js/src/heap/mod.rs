@@ -1064,7 +1064,7 @@ impl Heap {
             self.trace();
         }
         self.clear_weak();
-        if self.minor && self.gc_interval.is_some() {
+        if self.gc_interval.is_some() {
             self.verify_generations();
         }
         // The remembered set is consumed: the cells it named are traced (minor) or every
@@ -1231,8 +1231,9 @@ impl Heap {
             || self.near_capacity()
     }
 
-    /// GC-stress check after a minor collection's marking: every live cell's children are
-    /// live, so no old cell points at an unmarked young cell the barrier missed.
+    /// GC-stress check after a collection's marking: every live cell's children are live, so
+    /// no old cell points at an unmarked young cell the barrier missed (minor), and no live
+    /// cell, an adopted immortal one included, at an unmarked one (major).
     ///
     /// # Panics
     ///

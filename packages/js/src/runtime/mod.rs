@@ -1138,7 +1138,7 @@ impl Runtime {
 
     /// Runs a full collection now.
     pub fn collect_garbage(&mut self) {
-        self.gc();
+        self.collect(true);
     }
 
     /// Live interned names (atoms) and hidden-class shapes, for memory diagnostics. A full
@@ -1342,10 +1342,16 @@ impl Runtime {
     }
 
     pub(crate) fn gc(&mut self) {
+        self.collect(false);
+    }
+
+    /// A collection: a major one when `full` (an explicit request) or when one is due.
+    fn collect(&mut self, full: bool) {
         self.key_cache = [None; KEY_CACHE_SIZE];
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
-        let major =
-            self.heap.major_due() || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
+        let major = full
+            || self.heap.major_due()
+            || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
         self.heap.prepare_collection(!major);
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();
