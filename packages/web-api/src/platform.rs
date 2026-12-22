@@ -548,6 +548,10 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
             rt.set(&object, "kind", rt.string("focus")?)?;
             rt.set(&object, "related", rt.number(related.map_or(-1.0, number)))?;
         }
+        EventDetail::ContentVisibilityAutoStateChange { skipped } => {
+            rt.set(&object, "kind", rt.string("cv")?)?;
+            rt.set(&object, "skipped", rt.boolean(*skipped))?;
+        }
         EventDetail::SecurityPolicyViolation(violation) => {
             rt.set(&object, "kind", rt.string("csp")?)?;
             for (name, value) in [

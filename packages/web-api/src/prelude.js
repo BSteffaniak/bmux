@@ -488,6 +488,13 @@
       this.reason = init.reason;
     }
   }
+  // CSS Contain 2 §4.1: fired at a `content-visibility: auto` element when it starts or
+  // stops skipping its contents.
+  const cvSkipped = Symbol("skipped");
+  class ContentVisibilityAutoStateChangeEvent extends Event {
+    constructor(type, init) { super(type, init); this[cvSkipped] = !!(init && init.skipped); }
+    get skipped() { return this[cvSkipped]; }
+  }
   class PopStateEvent extends Event {
     constructor(type, init) { super(type, init); this.state = init && init.state !== undefined ? init.state : null; this.hasUAVisualTransition = false; }
   }
@@ -4748,7 +4755,7 @@
     WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,
     Headers, Request, Response, XMLHttpRequest, MessageChannel, MessagePort, Window: function Window() {},
-    PromiseRejectionEvent, Blob, File, FileReader, FormData, Performance, PerformanceEntry, PerformanceMark,
+    PromiseRejectionEvent, ContentVisibilityAutoStateChangeEvent, Blob, File, FileReader, FormData, Performance, PerformanceEntry, PerformanceMark,
     PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming, PerformancePaintTiming,
     PerformanceTiming, PerformanceNavigation, PerformanceObserver, PerformanceObserverEntryList,
   });
@@ -4844,6 +4851,8 @@
       ev = new FocusEvent(type, { bubbles, cancelable, relatedTarget: wrap(d.related) });
     } else if (d.kind === "csp") {
       ev = new SecurityPolicyViolationEvent(type, Object.assign({ bubbles, cancelable, violatedDirective: d.effectiveDirective }, d));
+    } else if (d.kind === "cv") {
+      ev = new ContentVisibilityAutoStateChangeEvent(type, { bubbles, cancelable, skipped: d.skipped });
     } else if (type === "submit") {
       ev = new SubmitEvent(type, { bubbles, cancelable, submitter: wrap(d.submitter) });
     } else {

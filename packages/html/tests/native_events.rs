@@ -110,3 +110,50 @@ fn propagation_handlers_once_and_passive_defaults() {
     assert_eq!(document.evaluate("report()").unwrap(), "1,true");
     assert!(log(&document).contains("wheel:false"));
 }
+
+#[test]
+fn content_visibility_auto_reports_its_state_changes() {
+    let mut page = String::from(
+        "<!DOCTYPE html><style>section { content-visibility: auto; \
+         contain-intrinsic-size: auto 2em }</style><body style='margin:0'>",
+    );
+    for index in 0..100 {
+        page.push_str(&format!(
+            "<section id=s{index}><p>Section {index}</p></section>"
+        ));
+    }
+    page.push_str(
+        "<script>window.log = []; for (const s of document.querySelectorAll('section')) \
+         s.addEventListener('contentvisibilityautostatechange', (e) => log.push(e.target.id \
+         + ':' + e.skipped + ':' + (e instanceof ContentVisibilityAutoStateChangeEvent) + ':' \
+         + e.bubbles));</script></body>",
+    );
+    let document = HtmlEngine::native()
+        .load(&page, None, PagePolicy::default())
+        .unwrap();
+    document.set_root_window(Some(0..20)).unwrap();
+    for _ in 0..4 {
+        let _ = document.layout(Viewport::new(60, 20));
+    }
+    let first = log(&document);
+    assert!(first.contains("s0:false:true:false"), "{first}");
+    assert!(first.contains("s90:true:true:false"), "{first}");
+    assert_eq!(first.split(' ').count(), 100, "one each: {first}");
+    document.evaluate("log.length = 0").unwrap();
+    // The window moves down: the first sections skip, those it reaches show.
+    document.set_root_window(Some(180..200)).unwrap();
+    for _ in 0..4 {
+        let _ = document.layout(Viewport::new(60, 20));
+    }
+    let moved = log(&document);
+    assert!(moved.contains("s0:true"), "{moved}");
+    assert!(moved.contains("s80:false"), "{moved}");
+    assert!(
+        !moved.contains("s50:"),
+        "unchanged ones stay quiet: {moved}"
+    );
+    let constructed = document
+        .evaluate("new ContentVisibilityAutoStateChangeEvent('x', { skipped: true }).skipped")
+        .unwrap();
+    assert_eq!(constructed, "true");
+}

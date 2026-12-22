@@ -121,7 +121,34 @@ struct Progress {
     pending: bool,
     /// Lay the next layout out whole (a whole-document query needs it).
     whole: bool,
+    /// The skipped contents changed since the latest layout: lay out again even when
+    /// nothing else changed.
+    stale: bool,
 }
+
+/// A target the host reveals ([`LayoutEngine::keep_relevant`]).
+#[derive(Debug)]
+struct Revealed {
+    target: Id,
+    /// Whether a layout showed it, and the root window it had.
+    shown: bool,
+    window: Option<std::ops::Range<u32>>,
+}
+
+/// The elements taking part in `content-visibility` at a style generation.
+#[derive(Debug, Default)]
+struct Visibility {
+    generation: u64,
+    /// `content-visibility: auto` elements (id bits).
+    auto: Vec<u64>,
+    /// Elements with `contain-intrinsic-size: auto …` in either axis (id bits), with
+    /// their `content-visibility`.
+    intrinsic: BTreeMap<u64, bmux_css::properties::keywords::ContentVisibility>,
+}
+
+/// How many times [`NativePage::relayout`] lays out again for contents that came into the
+/// root window or left it.
+const SKIP_PASSES: usize = 3;
 
 /// A document in the native backend.
 pub struct NativePage {
@@ -186,8 +213,20 @@ pub struct NativePage {
     root_window: Option<std::ops::Range<u32>>,
     /// Progressive layout ([`Self::progressive_stop`]).
     progress: Progress,
-    /// The `content-visibility: auto` elements (id bits) at a style generation.
-    auto_visibility: Option<(u64, Vec<u64>)>,
+    /// The elements taking part in `content-visibility` at a style generation.
+    auto_visibility: Option<Visibility>,
+    /// The elements with `contain-intrinsic-size: auto …` (id bits) whose contents the
+    /// latest layout laid out: their sizes in it are remembered.
+    shown_contents: Vec<u64>,
+    /// Whether each `content-visibility: auto` element (id bits) skipped its contents in
+    /// the latest layout.
+    skip_states: BTreeMap<u64, bool>,
+    /// The skipping of `content-visibility: auto` elements (id bits) as last reported
+    /// ([`LayoutEngine::take_skip_changes`]); one not here was never reported.
+    skip_reported: BTreeMap<u64, bool>,
+    /// The target the host reveals ([`LayoutEngine::keep_relevant`]), relevant to the user
+    /// until the root window moves after the layout that showed it (the window then).
+    revealed: Option<Revealed>,
     /// Layouts no longer kept, dropped at the next [`Page::tick`] (dropping one takes about
     /// as long as a tenth of a layout of it, better spent once the page is idle).
     trash: Vec<Laid>,
@@ -261,6 +300,10 @@ impl NativePage {
             root_window: None,
             progress: Progress::default(),
             auto_visibility: None,
+            shown_contents: Vec::new(),
+            skip_states: BTreeMap::new(),
+            skip_reported: BTreeMap::new(),
+            revealed: None,
             paint_epoch: 0,
         };
         if !scripting {
@@ -875,7 +918,9 @@ impl NativePage {
         cell: CellSize,
         focused: Option<Id>,
     ) -> Result<Kept, HtmlError> {
-        let unchanged = self.laid_key == Some(self.layout_key(viewport)) && !self.progress.pending;
+        let unchanged = self.laid_key == Some(self.layout_key(viewport))
+            && !self.progress.pending
+            && !self.progress.stale;
         let loads_changed = self
             .laid_key
             .is_some_and(|(_, _, loads, _)| loads != self.images.completions);
@@ -1001,76 +1046,159 @@ impl NativePage {
         out
     }
 
-    /// What the latest layout showed: DOM version, style generation, image loads, viewport.
-    /// The `content-visibility: auto` elements whose contents skip layout: those whose box
-    /// in `laid` (the latest layout) is off the root window and its margin, or that were
-    /// not laid out yet. Without a root window, or for whole-document needs, none (the host
-    /// shows the whole document). With the remembered sizes of those laid out whole.
-    fn content_skips(
-        &mut self,
-        laid: Option<(&FragmentTree, CellSize)>,
-    ) -> bmux_layout::ContentSkips {
+    /// The elements that take part in `content-visibility` at the current style
+    /// generation (see [`Visibility`]).
+    fn visibility(&mut self) -> &Visibility {
         use bmux_css::properties::keywords::ContentVisibility;
         let generation = self.styles.generation;
         if self
             .auto_visibility
             .as_ref()
-            .is_none_or(|(at, _)| *at != generation)
+            .is_none_or(|visibility| visibility.generation != generation)
         {
-            let auto = self
-                .styles
-                .nodes
-                .iter()
-                .filter(|(_, style)| {
-                    style.layout.reset.content_visibility == ContentVisibility::Auto
-                })
-                .map(|(&bits, _)| bits)
-                .collect();
-            self.auto_visibility = Some((generation, auto));
+            let mut visibility = Visibility {
+                generation,
+                ..Visibility::default()
+            };
+            for (&bits, style) in &self.styles.nodes {
+                let reset = &style.layout.reset;
+                if reset.content_visibility == ContentVisibility::Auto {
+                    visibility.auto.push(bits);
+                }
+                if reset.contain_intrinsic_width.auto || reset.contain_intrinsic_height.auto {
+                    visibility.intrinsic.insert(bits, reset.content_visibility);
+                }
+            }
+            self.auto_visibility = Some(visibility);
         }
+        self.auto_visibility.get_or_insert_with(Visibility::default)
+    }
+
+    /// The flat-tree inclusive ancestors (id bits) of what makes `content-visibility:
+    /// auto` contents relevant to the user wherever they are (CSS Contain 2 §4.1): the
+    /// focused element, the selection's ends, top-layer and `:target` elements, and the
+    /// target the host is revealing ([`LayoutEngine::keep_relevant`]).
+    fn relevant_paths(&mut self) -> std::collections::BTreeSet<u64> {
+        let dom = &mut self.native.dom;
+        let document = dom.document();
+        let mut starts: Vec<Id> = dom.top_layer_and_targets();
+        starts.extend(dom.focused_element(document));
+        starts.extend(dom.selection_anchor(document).map(|point| point.node));
+        starts.extend(dom.selection_focus(document).map(|point| point.node));
+        starts.extend(self.revealed.as_ref().map(|revealed| revealed.target));
+        let mut out = std::collections::BTreeSet::new();
+        for start in starts {
+            let mut node = Some(start);
+            while let Some(at) = node.filter(|&at| dom.is_alive(at)) {
+                if !out.insert(at.to_bits()) {
+                    break;
+                }
+                node = dom.flat_tree_parent(at);
+            }
+        }
+        out
+    }
+
+    /// The `content-visibility: auto` elements whose contents skip layout: those not
+    /// relevant to the user, which is when their box in `laid` (the latest layout) is off
+    /// the root window and its margin (or was not laid out yet), and nothing in them is
+    /// focused, selected, in the top layer, targeted or being revealed. Without a root
+    /// window, or for whole-document needs, none (the host shows the whole document).
+    ///
+    /// With the last remembered sizes (CSS Sizing 4 §6.4) of the elements with
+    /// `contain-intrinsic-size: auto …`: the content-box size `laid` gave each that laid its
+    /// contents out, kept while its contents skip, and forgotten once it no longer says
+    /// `auto` (or is gone).
+    fn content_skips(
+        &mut self,
+        laid: Option<(&FragmentTree, CellSize)>,
+    ) -> bmux_layout::ContentSkips {
+        self.visibility();
         let mut skips = bmux_layout::ContentSkips::default();
-        let auto = self
-            .auto_visibility
-            .as_ref()
-            .map_or(&[][..], |(_, auto)| auto.as_slice());
-        let Some(rows) = self.root_window.clone().filter(|_| !self.progress.whole) else {
+        let Some(visibility) = self.auto_visibility.take() else {
             return skips;
         };
         if let Some(boxes) = self.boxes.as_ref() {
-            skips
+            skips.remembered = boxes
+                .skipped_contents()
                 .remembered
-                .clone_from(&boxes.skipped_contents().remembered);
+                .iter()
+                .filter(|(key, _)| visibility.intrinsic.contains_key(&key.0))
+                .map(|(&key, &size)| (key, size))
+                .collect();
         }
-        let margin = rows.end.saturating_sub(rows.start).max(1);
-        let cell_h = laid.map_or(1.0, |(_, cell)| cell.height);
-        #[allow(clippy::cast_precision_loss)]
-        // Rows are far below f32 precision limits.
-        let (top, bottom) = (
-            rows.start.saturating_sub(margin) as f32 * cell_h,
-            rows.end.saturating_add(margin) as f32 * cell_h,
-        );
-        let was_skipped = self
-            .boxes
-            .as_ref()
-            .map(|boxes| boxes.skipped_contents().skipped.clone())
-            .unwrap_or_default();
-        for &bits in auto {
-            let key = NodeKey(bits);
-            let rect = laid.and_then(|(tree, _)| {
-                let &index = tree.fragments_of(key).first()?;
-                Some((tree.rect(index), tree.content_rect(index)))
-            });
-            let relevant = rect.is_some_and(|(rect, _)| rect.y < bottom && rect.bottom() > top);
-            if relevant {
-                // Laid out with its contents: its size is remembered.
-                if let Some((_, content)) = rect.filter(|_| !was_skipped.contains(&key)) {
-                    skips.remembered.insert(key, content.size());
+        if let Some((tree, _)) = laid {
+            for &bits in &self.shown_contents {
+                if !visibility.intrinsic.contains_key(&bits) {
+                    continue;
                 }
-            } else {
-                skips.skipped.insert(key);
+                let key = NodeKey(bits);
+                if let Some(&index) = tree.fragments_of(key).first() {
+                    skips
+                        .remembered
+                        .insert(key, tree.content_rect(index).size());
+                }
             }
         }
+        let window = self.root_window.clone().filter(|_| !self.progress.whole);
+        if let Some(rows) = window
+            && !visibility.auto.is_empty()
+        {
+            let forced = self.relevant_paths();
+            let margin = rows.end.saturating_sub(rows.start).max(1);
+            let cell_h = laid.map_or(1.0, |(_, cell)| cell.height);
+            #[allow(clippy::cast_precision_loss)]
+            // Rows are far below f32 precision limits.
+            let (top, bottom) = (
+                rows.start.saturating_sub(margin) as f32 * cell_h,
+                rows.end.saturating_add(margin) as f32 * cell_h,
+            );
+            for &bits in &visibility.auto {
+                let key = NodeKey(bits);
+                let near = laid.is_some_and(|(tree, _)| {
+                    tree.fragments_of(key).first().is_some_and(|&index| {
+                        let rect = tree.rect(index);
+                        rect.y < bottom && rect.bottom() > top
+                    })
+                });
+                if !near && !forced.contains(&bits) {
+                    skips.skipped.insert(key);
+                }
+            }
+        }
+        self.auto_visibility = Some(visibility);
         skips
+    }
+
+    /// Note which elements with `contain-intrinsic-size: auto …` the layout just made laid
+    /// their contents out (their sizes are remembered from it), and which
+    /// `content-visibility: auto` elements started or stopped skipping their contents
+    /// since the previous layout (`contentvisibilityautostatechange`).
+    fn note_contents(&mut self) {
+        use bmux_css::properties::keywords::ContentVisibility;
+        self.visibility();
+        let (Some(visibility), Some(boxes)) = (self.auto_visibility.as_ref(), self.boxes.as_ref())
+        else {
+            return;
+        };
+        let skipped = &boxes.skipped_contents().skipped;
+        self.shown_contents = visibility
+            .intrinsic
+            .iter()
+            .filter(|&(&bits, &cv)| match cv {
+                ContentVisibility::Visible => true,
+                ContentVisibility::Hidden => false,
+                ContentVisibility::Auto => !skipped.contains(&NodeKey(bits)),
+            })
+            .map(|(&bits, _)| bits)
+            .collect();
+        if self.skip_states.len() > visibility.auto.len() {
+            self.skip_states.clear();
+        }
+        for &bits in &visibility.auto {
+            self.skip_states
+                .insert(bits, skipped.contains(&NodeKey(bits)));
+        }
     }
 
     /// Where the root's flow may stop (progressive layout): below the root window and its
@@ -1290,8 +1418,41 @@ impl NativePage {
         printed
     }
 
-    /// Lay out (when anything changed) for `viewport`.
+    /// Lay out (when anything changed) for `viewport`. Contents that came into the root
+    /// window or left it (`content-visibility: auto`) change what the layout skips: it
+    /// lays out again with them a bounded number of times, so a frame never shows
+    /// contents skipped that the window shows (and the rest goes on as pending).
     fn relayout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
+        let mut snapshot = self.relayout_once(viewport)?;
+        for _ in 0..SKIP_PASSES {
+            if !self.skips_moved() {
+                return Ok(snapshot);
+            }
+            self.progress.stale = true;
+            snapshot = self.relayout_once(viewport)?;
+        }
+        if self.skips_moved() {
+            self.progress.pending = true;
+            snapshot.pending = true;
+        }
+        Ok(snapshot)
+    }
+
+    /// Whether what the latest layout skips differs from what it shows calls for.
+    fn skips_moved(&mut self) -> bool {
+        if self.progress.whole {
+            return false;
+        }
+        let laid = self.laid.take();
+        let next = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
+        self.laid = laid;
+        self.boxes
+            .as_ref()
+            .is_some_and(|boxes| boxes.skipped_contents().skipped != next.skipped)
+    }
+
+    /// One layout pass of [`Self::relayout`].
+    fn relayout_once(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.viewport = viewport;
         self.restyle(viewport);
         let cell = CellSize {
@@ -1304,11 +1465,23 @@ impl NativePage {
             self.built = Some(key);
         }
         let laid_key = self.layout_key(viewport);
+        // The revealed target stays relevant until the window moves on after showing it.
+        if let Some(revealed) = self.revealed.as_mut() {
+            if !revealed.shown {
+                revealed.shown = true;
+                revealed.window.clone_from(&self.root_window);
+            } else if revealed.window != self.root_window {
+                self.revealed = None;
+            }
+        }
         // `content-visibility: auto` contents off the root window skip layout and paint.
         let laid = self.laid.take();
         let skips = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
         self.laid = laid;
-        if let Some(boxes) = self.boxes.as_mut() {
+        if let Some(boxes) = self.boxes.as_mut()
+            && *boxes.skipped_contents() != skips
+        {
+            self.progress.stale |= boxes.skipped_contents().skipped != skips.skipped;
             boxes.set_skipped_contents(skips);
         }
         let focused = self.native.dom.focused_element(self.native.dom.document());
@@ -1318,6 +1491,8 @@ impl NativePage {
             mut painter,
             extent,
         } = self.place_tree(viewport, cell, focused)?;
+        self.progress.stale = false;
+        self.note_contents();
         // Only the root content rows the host shows, with as many again above and below.
         let root_rows = self.root_window.clone().map(|rows| {
             let margin = rows.end.saturating_sub(rows.start).max(1);
@@ -1385,18 +1560,6 @@ impl NativePage {
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
-        // Contents that came into the root window (or left it) show from the next layout.
-        let laid = self.laid.take();
-        let next = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
-        self.laid = laid;
-        if self
-            .boxes
-            .as_ref()
-            .is_some_and(|boxes| boxes.skipped_contents().skipped != next.skipped)
-        {
-            self.progress.pending = true;
-            snapshot.pending = true;
-        }
         Ok(snapshot)
     }
 
@@ -1536,7 +1699,16 @@ impl NativePage {
 
     /// Lay out again if the document changed since the latest layout.
     fn ensure_layout(&mut self) {
-        if self.needs_layout() {
+        // Skipped contents are relevant to whole-document queries (find in page, focus
+        // navigation, fragments: CSS Contain 2 §4.1): lay them out.
+        let skipping = self
+            .boxes
+            .as_ref()
+            .is_some_and(|boxes| !boxes.skipped_contents().skipped.is_empty());
+        if skipping {
+            self.progress.stale = true;
+        }
+        if self.needs_layout() || skipping {
             // Whole-document queries: no progressive stop.
             self.progress.whole = true;
             let _ = self.relayout(self.viewport);
@@ -2346,11 +2518,42 @@ impl LayoutEngine for NativePage {
         block: crate::seams::ScrollAlign,
         inline: crate::seams::ScrollAlign,
     ) -> bool {
-        self.reveal(node, block, inline)
+        let moved = self.reveal(node, block, inline);
+        self.keep_relevant(node);
+        moved
     }
 
     fn take_scrolled(&mut self) -> Vec<NodeId> {
         self.take_scrolled_nodes()
+    }
+
+    fn keep_relevant(&mut self, node: NodeId) {
+        if let Some(id) = self.id(node) {
+            self.revealed = Some(Revealed {
+                target: id,
+                shown: false,
+                window: None,
+            });
+            self.progress.stale = true;
+        }
+    }
+
+    fn take_skip_changes(&mut self) -> Vec<(NodeId, bool)> {
+        // Net changes since the last report: a state that flipped and back is not one.
+        let mut out = Vec::new();
+        for (&bits, &skipped) in &self.skip_states {
+            if self.skip_reported.insert(bits, skipped) != Some(skipped)
+                && let Some(id) = Id::from_bits(bits).filter(|&id| self.native.dom.is_alive(id))
+            {
+                out.push((ext(id), skipped));
+            }
+        }
+        if self.skip_reported.len() > self.skip_states.len() {
+            let states = &self.skip_states;
+            self.skip_reported
+                .retain(|bits, _| states.contains_key(bits));
+        }
+        out
     }
 
     fn full_snapshot(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
@@ -2469,6 +2672,7 @@ impl LayoutEngine for NativePage {
 
     fn needs_layout(&self) -> bool {
         self.progress.pending
+            || self.progress.stale
             || self.parser.is_some()
             || self.native.dom.has_pending_invalidations()
             || self.frames_need(|page| page.needs_layout())
@@ -3012,6 +3216,138 @@ mod tests {
         .expect("layout");
         assert_eq!(hidden.runs.len(), 0);
         assert_eq!(hidden.rows, 400);
+    }
+
+    /// 200 sections with ids `s0`.. and a link each, styled `style`.
+    fn cv_sections(style: &str) -> String {
+        let mut body =
+            format!("<!DOCTYPE html><style>section {{ {style} }}</style><body style='margin:0'>");
+        for index in 0..200 {
+            let _ = write!(
+                body,
+                "<section id=s{index}><h2 style='margin:0'>Heading {index}</h2><p style='margin:0'>\
+                 Text {index} that wraps over two lines at sixty columns of width, more or less \
+                 <a id=a{index} href='#s{index}'>link{index}</a>.</p></section>"
+            );
+        }
+        body
+    }
+
+    /// Lay out until nothing is pending.
+    fn settle(page: &mut NativePage, viewport: Viewport) -> LayoutSnapshot {
+        let mut snapshot = page.relayout(viewport).expect("layout");
+        for _ in 0..6 {
+            if !snapshot.pending {
+                break;
+            }
+            snapshot = page.relayout(viewport).expect("layout");
+        }
+        assert!(!snapshot.pending);
+        snapshot
+    }
+
+    fn shows(snapshot: &LayoutSnapshot, text: &str) -> bool {
+        snapshot.runs.iter().any(|run| run.text.contains(text))
+    }
+
+    /// Whether the element with id `id` skips its contents in the latest layout.
+    fn skips(page: &NativePage, id: &str) -> bool {
+        let element = page.id(element_of(page, id)).expect("element");
+        page.boxes
+            .as_ref()
+            .expect("boxes")
+            .skipped_contents()
+            .skipped
+            .contains(&NodeKey(element.to_bits()))
+    }
+
+    #[test]
+    fn relevant_content_visibility_contents_lay_out_wherever_they_are() {
+        let viewport = Viewport::new(60, 20);
+        let auto = cv_sections("content-visibility: auto; contain-intrinsic-size: auto 2em");
+        let plain = page(&cv_sections("")).relayout(viewport).expect("layout");
+        let mut windowed = page(&auto);
+        windowed.set_root_window(Some(0..20));
+        let _ = settle(&mut windowed, viewport);
+        assert!(skips(&windowed, "s150"));
+        assert!(!skips(&windowed, "s0"));
+        // Every `auto` element reports its first state.
+        let changes = windowed.take_skip_changes();
+        assert_eq!(changes.len(), 200);
+        assert!(changes.iter().filter(|(_, skipped)| *skipped).count() > 180);
+        // Focus inside a far section makes it relevant (CSS Contain 2 §4.1).
+        let link = element_of(&windowed, "a150");
+        windowed.native.dom.set_focused_element(
+            windowed.native.dom.document(),
+            windowed.id(link),
+            false,
+        );
+        let _ = settle(&mut windowed, viewport);
+        assert!(!skips(&windowed, "s150"), "the focused section lays out");
+        let section = element_of(&windowed, "s150");
+        assert_eq!(windowed.take_skip_changes(), vec![(section, false)]);
+        windowed
+            .native
+            .dom
+            .set_focused_element(windowed.native.dom.document(), None, false);
+        let _ = settle(&mut windowed, viewport);
+        assert!(skips(&windowed, "s150"));
+        assert_eq!(windowed.take_skip_changes(), vec![(section, true)]);
+        // A target the host reveals stays relevant until its window moves on.
+        windowed.keep_relevant(element_of(&windowed, "s120"));
+        assert!(windowed.needs_layout());
+        windowed.set_root_window(Some(500..520));
+        let _ = settle(&mut windowed, viewport);
+        assert!(!skips(&windowed, "s120"));
+        windowed.set_root_window(Some(0..20));
+        let moved = settle(&mut windowed, viewport);
+        assert!(skips(&windowed, "s120"));
+        // A whole-document query lays every `auto` section out (they are remembered at
+        // their real sizes from then on), so the document's length is exact after it.
+        assert!(moved.rows < plain.rows);
+        let found = windowed
+            .full_snapshot(SnapshotOffsets::Origin)
+            .expect("snapshot");
+        assert!(
+            shows(&found, "Text 199 "),
+            "find in page sees skipped contents"
+        );
+        let after = settle(&mut windowed, viewport);
+        assert_eq!(after.rows, plain.rows, "remembered sizes keep the extent");
+        assert!(skips(&windowed, "s150"), "and they skip again");
+        // A section that no longer says `auto` forgets its remembered size.
+        let s199 = element_of(&windowed, "s199");
+        windowed
+            .set_attribute(s199, "style", "contain-intrinsic-size: 7em")
+            .expect("style");
+        let forgot = settle(&mut windowed, viewport);
+        assert_eq!(forgot.rows, plain.rows - 3 + 7);
+    }
+
+    #[test]
+    fn hidden_contents_are_not_found_focused_or_listed() {
+        let viewport = Viewport::new(60, 20);
+        let mut hidden = page(&cv_sections(
+            "content-visibility: hidden; contain-intrinsic-size: 2em",
+        ));
+        let _ = hidden.relayout(viewport).expect("layout");
+        let whole = hidden
+            .full_snapshot(SnapshotOffsets::Origin)
+            .expect("snapshot");
+        assert_eq!(crate::snapshot::find(&whole, "Text").len(), 0);
+        assert_eq!(whole.links.len(), 0);
+        let metadata = hidden
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        assert_eq!(metadata.focusables.len(), 0);
+        assert!(
+            metadata
+                .anchors
+                .iter()
+                .all(|anchor| !anchor.name.starts_with('a'))
+        );
+        // `hidden` never fires the `auto` state event.
+        assert_eq!(hidden.take_skip_changes().len(), 0);
     }
 
     #[test]

@@ -538,6 +538,12 @@ pub enum EventDetail {
     },
     /// A `securitypolicyviolation` event (CSP 3): a `SecurityPolicyViolationEvent`.
     SecurityPolicyViolation(Box<ViolationDetail>),
+    /// A `contentvisibilityautostatechange` event (CSS Contain 2 §4.1): a
+    /// `ContentVisibilityAutoStateChangeEvent`.
+    ContentVisibilityAutoStateChange {
+        /// Whether the element now skips its contents.
+        skipped: bool,
+    },
 }
 
 /// The fields of a `SecurityPolicyViolationEvent` (CSP 3 section 5.1), as its report carries

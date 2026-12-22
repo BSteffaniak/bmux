@@ -694,6 +694,7 @@ impl Document {
     pub fn reveal_match(&self, found: &DocumentMatch) -> Result<Option<CellRect>, HtmlError> {
         let found = found.clone();
         self.with_page(move |hosted| {
+            hosted.page.borrow_mut().keep_relevant(found.found.context);
             let (cw, ch) = cell_px(hosted);
             for target in &found.scrolls {
                 hosted.page.borrow_mut().set_scroll_offset(
@@ -893,6 +894,7 @@ impl Document {
     pub fn reveal_target(&self, target: &DocumentTarget) -> Result<CellRect, HtmlError> {
         let target = target.clone();
         self.with_page(move |hosted| {
+            hosted.page.borrow_mut().keep_relevant(target.node);
             let (cw, ch) = cell_px(hosted);
             for scroll in &target.scrolls {
                 hosted.page.borrow_mut().set_scroll_offset(
@@ -1248,6 +1250,7 @@ fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent
 /// at scroll containers that moved.
 fn process_requests(hosted: &mut Hosted) {
     deliver_csp_violations(hosted);
+    fire_skip_changes(hosted);
     // Scroll listeners may request more (and scroll again): a bounded number of rounds.
     for _ in 0..SCROLL_EVENT_ROUNDS {
         carry_out_requests(hosted);
@@ -1317,6 +1320,27 @@ fn carry_out_requests(hosted: &mut Hosted) {
         }
     }
     hosted.requests.clear();
+}
+
+/// Fire `contentvisibilityautostatechange` at each `content-visibility: auto` element
+/// that started or stopped skipping its contents (CSS Contain 2 §4.1; it does not
+/// bubble).
+fn fire_skip_changes(hosted: &mut Hosted) {
+    let changes = hosted.page.borrow_mut().take_skip_changes();
+    if hosted.script.is_none() {
+        return;
+    }
+    for (target, skipped) in changes {
+        if hosted.page.borrow().is_connected(target) {
+            hosted.fire(&DomEvent {
+                kind: "contentvisibilityautostatechange".to_string(),
+                target,
+                bubbles: false,
+                cancelable: false,
+                detail: EventDetail::ContentVisibilityAutoStateChange { skipped },
+            });
+        }
+    }
 }
 
 /// Fire `scroll` at every scroll container that moved (CSSOM View: it does not bubble at

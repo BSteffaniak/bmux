@@ -390,6 +390,21 @@ pub trait LayoutEngine {
         Vec::new()
     }
 
+    /// The host is about to show `node` (a find match, fragment or focus target it
+    /// reveals): from the next layout on, its `content-visibility: auto` ancestors are
+    /// relevant to the user and lay their contents out (CSS Contain 2 §4.1), until the
+    /// host's window moves on after showing it.
+    fn keep_relevant(&mut self, node: NodeId) {
+        let _ = node;
+    }
+
+    /// The `content-visibility: auto` elements whose skipping of their contents differs
+    /// from the last call's report (every one the first time it is laid out), with
+    /// whether they skip now (for `contentvisibilityautostatechange` events).
+    fn take_skip_changes(&mut self) -> Vec<(NodeId, bool)> {
+        Vec::new()
+    }
+
     /// The whole document as the latest layout paints it, with the painted items that
     /// [`Self::layout`]'s snapshot leaves out because a clip hides them entirely (text a
     /// scroll container has scrolled away, say), each cut by its clip, and the scroll
