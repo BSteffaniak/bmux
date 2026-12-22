@@ -365,6 +365,30 @@ pub trait LayoutEngine {
         None
     }
 
+    /// The islands (images, SVG, canvas) printed page `index` of the latest
+    /// [`Self::paginate`] with a raster scale draws, with their size in device pixels at
+    /// `scale` (none by default).
+    fn printed_islands(&self, index: usize, scale: f32) -> Vec<(IslandId, PixelSize)> {
+        let _ = (index, scale);
+        Vec::new()
+    }
+
+    /// Printed page `index` of the latest [`Self::paginate`] with a raster scale, drawn in
+    /// pixels at `scale` with `islands` holding its islands' pixels and with its
+    /// page-margin boxes. `None` by default.
+    fn printed_raster(
+        &self,
+        index: usize,
+        scale: f32,
+        islands: &BTreeMap<IslandId, RasterImage>,
+    ) -> Option<RasterImage> {
+        let _ = (index, scale, islands);
+        None
+    }
+
+    /// Drop what the latest [`Self::paginate`] kept for [`Self::printed_raster`].
+    fn release_print(&mut self) {}
+
     /// Whether scrolling changed what the latest layout painted without changing geometry:
     /// the next [`Self::layout`] repaints (cheaply) rather than lays out.
     fn needs_paint(&self) -> bool {
@@ -397,8 +421,8 @@ pub struct PrintSetup {
     pub cell: crate::models::CellPixels,
     /// The host's color scheme.
     pub color_scheme: crate::models::ColorScheme,
-    /// Also draw each page's pixels, at this many device pixels per CSS px (page-margin
-    /// boxes and images are left out of the pixels).
+    /// Also draw each page's pixels, at this many device pixels per CSS px, with its
+    /// images and page-margin boxes.
     pub raster: Option<f32>,
 }
 

@@ -552,13 +552,41 @@ impl Document {
     /// margins, `:first` / `:left` / `:right`, named pages) with `setup`'s page size and
     /// margins where they say `auto`, and each page is painted to cells. Lay the document
     /// out first (its scripts run on the first layout); its screen layout is rebuilt on the
-    /// next layout. `None` when the backend cannot paginate.
+    /// next layout. With `setup.raster`, each page is also drawn in pixels, with its images
+    /// (decoded through the rasterizer as screenshots draw them) and page-margin boxes.
+    /// `None` when the backend cannot paginate.
     ///
     /// # Errors
     ///
     /// * The engine has crashed.
     pub fn paginate(&self, setup: PrintSetup) -> Result<Option<Vec<PrintedPage>>, HtmlError> {
-        self.with_page(move |hosted| hosted.page.borrow_mut().paginate(&setup))
+        self.with_page(move |hosted| {
+            let mut pages = hosted.page.borrow_mut().paginate(&setup);
+            if let (Some(pages), Some(scale)) = (pages.as_mut(), setup.raster) {
+                let max_px = hosted.assets.policy().limits.island_max_px;
+                for (index, page) in pages.iter_mut().enumerate() {
+                    let wanted = hosted.page.borrow().printed_islands(index, scale);
+                    let mut islands = std::collections::BTreeMap::new();
+                    for (island, size) in wanted {
+                        if islands.contains_key(&island) {
+                            continue;
+                        }
+                        let Ok(content) = island_content(hosted, island) else {
+                            continue;
+                        };
+                        if let Some(rasterizer) = hosted.rasterizer.as_mut()
+                            && let Ok(image) =
+                                rasterizer.rasterize(&content, bound_pixels(size, max_px))
+                        {
+                            islands.insert(island, image);
+                        }
+                    }
+                    page.raster = hosted.page.borrow().printed_raster(index, scale, &islands);
+                }
+            }
+            hosted.page.borrow_mut().release_print();
+            pages
+        })
     }
 
     /// Find `query` (ASCII case-insensitive) anywhere in the document's text, including

@@ -62,6 +62,26 @@ impl Default for RasterOptions {
     }
 }
 
+/// A box drawn over a rasterized list, outside the document's fragments (a printed page's
+/// page-margin boxes): its background, border and lines of text, in the list's px.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoration {
+    /// The border box.
+    pub rect: Rect,
+    /// The background.
+    pub background: Option<Rgba>,
+    /// Border widths (top, right, bottom, left).
+    pub border_widths: [f32; 4],
+    /// The border color (the foreground without one).
+    pub border_color: Option<Rgba>,
+    /// Lines of text with their origin (left, baseline), in order.
+    pub text: Vec<(String, (f32, f32))>,
+    /// The font size in px.
+    pub font_size: f32,
+    /// Text attributes.
+    pub style: TextStyle,
+}
+
 /// Draw `list` (built from `tree`) into a new pixmap, with `tree`'s layers where its
 /// scroll offsets put them.
 #[must_use]
@@ -70,6 +90,18 @@ pub fn rasterize(
     tree: &FragmentTree,
     options: &RasterOptions,
     islands: &dyn IslandPixels,
+) -> Pixmap {
+    rasterize_decorated(list, tree, options, islands, &[])
+}
+
+/// [`rasterize`], then `decorations` over it.
+#[must_use]
+pub fn rasterize_decorated(
+    list: &DisplayList,
+    tree: &FragmentTree,
+    options: &RasterOptions,
+    islands: &dyn IslandPixels,
+    decorations: &[Decoration],
 ) -> Pixmap {
     let area = options
         .area
@@ -146,6 +178,9 @@ pub fn rasterize(
                 clip,
             ),
         }
+    }
+    for decoration in decorations {
+        painter.decoration(decoration);
     }
     painter.pixmap
 }
@@ -249,6 +284,30 @@ impl Painter<'_> {
             BlendMode::SourceOver,
             mask.as_ref(),
         );
+    }
+
+    fn decoration(&mut self, item: &Decoration) {
+        let r = item.rect;
+        if let Some(background) = item.background {
+            self.fill_rect(r, background, 1.0, None);
+        }
+        let [top, right, bottom, left] = item.border_widths;
+        let color = item.border_color.unwrap_or(self.options.foreground);
+        for edge in [
+            Rect::new(r.x, r.y, r.width, top),
+            Rect::new(r.x + r.width - right, r.y, right, r.height),
+            Rect::new(r.x, r.y + r.height - bottom, r.width, bottom),
+            Rect::new(r.x, r.y, left, r.height),
+        ] {
+            self.fill_rect(edge, color, 1.0, None);
+        }
+        let mut style = item.style;
+        if style.color.is_none() {
+            style.color = Some(self.options.foreground);
+        }
+        for (line, origin) in &item.text {
+            self.glyphs(line, *origin, item.font_size, None, style, 1.0, Some(r));
+        }
     }
 
     fn fill_rect(&mut self, rect: Rect, rgba: Rgba, opacity: f32, clip: Option<Rect>) {

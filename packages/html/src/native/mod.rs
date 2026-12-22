@@ -136,6 +136,9 @@ pub struct NativePage {
     laid: Option<Laid>,
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
+    /// The latest print's pages kept for drawing them in pixels (until the next print or
+    /// [`DocumentPage::release_print`]).
+    printed: Vec<print::PrintedPaint>,
     viewport: Viewport,
     geometry: std::cell::RefCell<Option<Geometry>>,
     /// The script geometry layout's measurer (its faces and shaped words persist).
@@ -197,6 +200,7 @@ impl NativePage {
             next_dispatch: 1,
             laid: None,
             laid_key: None,
+            printed: Vec::new(),
             viewport: Viewport::new(80, 24),
             geometry: std::cell::RefCell::new(None),
             geometry_fonts: fonts::SystemFontMeasurer::default(),
@@ -1054,6 +1058,7 @@ impl NativePage {
             spec
         });
         let count = pages.len();
+        self.printed.clear();
         let printed = pages
             .iter()
             .map(|page| {
@@ -1063,7 +1068,7 @@ impl NativePage {
                     boxes.box_tree(),
                     (page_box, count),
                     cell,
-                    setup.raster,
+                    setup.raster.is_some(),
                 )
             })
             .collect();
@@ -1866,6 +1871,23 @@ impl LayoutEngine for NativePage {
         Some(self.print(setup))
     }
 
+    fn printed_islands(&self, index: usize, scale: f32) -> Vec<(IslandId, PixelSize)> {
+        self.kept_islands(index, scale)
+    }
+
+    fn printed_raster(
+        &self,
+        index: usize,
+        scale: f32,
+        islands: &BTreeMap<IslandId, RasterImage>,
+    ) -> Option<RasterImage> {
+        self.print_raster(index, scale, islands)
+    }
+
+    fn release_print(&mut self) {
+        self.printed = Vec::new();
+    }
+
     fn full_metadata(&mut self, offsets: SnapshotOffsets) -> Option<LayoutSnapshot> {
         self.ensure_layout();
         self.whole_snapshot(offsets, true)
@@ -1929,7 +1951,8 @@ impl Page for NativePage {
             laid.list.nodes.iter().flat_map(|node| &node.items).any(|item| {
                     matches!(item, bmux_paint::DisplayItem::Island(found) if found.island == island)
                 })
-        }) {
+        }) && !self.printed_shows(island)
+        {
             return Err(missing());
         }
         let id = Id::from_bits(island.0)
