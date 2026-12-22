@@ -894,6 +894,7 @@ with 2 compute units. Two runs; the second is shown.
   loses everywhere, by 3 to 5 times, which is why it has to be asked for.
 - **Reading back** costs this GPU about as much again as drawing at 1.5 million pixels, and 6 ms
   at 4K. Frames that stay on the GPU beat 8 CPU threads in every view.
-- Left alone, `AutoBackend` took the GPU for both views of 1.5 million pixels and the 4K night,
-  and the CPU for the 4K day.
+- Left alone, `AutoBackend` took the GPU in every view of three runs but one: the 4K day, where
+  the two are nearly even and the CPU was once measured faster. At a load of 35 the CPU's threads
+  wait for others and the GPU gains: its medians, read back, beat 8 threads in every view.
 - No discrete GPU was measured: this machine's was faulted.
