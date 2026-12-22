@@ -53,6 +53,30 @@ impl HostImageCapabilities {
         }
     }
 
+    /// These capabilities with `protocol` as the only one, so that images are sent with it
+    /// whatever else the host supports; with none if it does not support `protocol`.
+    #[must_use]
+    pub const fn only(mut self, protocol: ImageProtocol) -> Self {
+        self.kitty_graphics &= matches!(protocol, ImageProtocol::KittyGraphics);
+        self.sixel &= matches!(protocol, ImageProtocol::Sixel);
+        self.iterm2_inline &= matches!(protocol, ImageProtocol::ITerm2);
+        self
+    }
+
+    /// What the host shows of pictures, for whoever chooses how to draw one. Only protocols
+    /// this build encodes count.
+    #[must_use]
+    pub fn graphics(&self) -> bmux_tui::capabilities::TerminalGraphics {
+        let known = self.cell_pixel_width != 0 && self.cell_pixel_height != 0;
+        bmux_tui::capabilities::TerminalGraphics {
+            presenter: false,
+            kitty: self.kitty_graphics && cfg!(feature = "kitty"),
+            sixel: self.sixel && cfg!(feature = "sixel"),
+            iterm2: self.iterm2_inline && cfg!(feature = "iterm2"),
+            cell: known.then_some([self.cell_pixel_width, self.cell_pixel_height]),
+        }
+    }
+
     /// Whether any image protocol is available.
     pub fn any_supported(&self) -> bool {
         self.sixel || self.kitty_graphics || self.iterm2_inline

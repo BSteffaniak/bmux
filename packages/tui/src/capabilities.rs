@@ -148,6 +148,183 @@ impl TerminalOutputFeatures {
     }
 }
 
+/// How well a terminal is known to draw a set of glyphs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GlyphSupport {
+    /// Nothing says that it does.
+    #[default]
+    Unknown,
+    /// It has them, or nearly every font does, but whether they show, and fill their cell
+    /// without gaps, depends on its version or its fonts: good enough to ask for, not to pick
+    /// unasked.
+    Likely,
+    /// It draws them itself, to the cell's edges, whatever its font.
+    Drawn,
+}
+
+impl GlyphSupport {
+    /// The support's name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Likely => "likely",
+            Self::Drawn => "drawn by the terminal",
+        }
+    }
+}
+
+/// Which mosaic glyphs, finer than half blocks, a terminal shows. (Half blocks are taken for
+/// granted.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalGlyphs {
+    /// Quadrants, 2 × 2 (`U+2596` to `U+259F`).
+    pub quadrants: GlyphSupport,
+    /// Sextants, 2 × 3 (`U+1FB00` to `U+1FB3B`, Unicode 13).
+    pub sextants: GlyphSupport,
+    /// Octants, 2 × 4 (`U+1CD00` to `U+1CDE5`, Unicode 16, and 26 older glyphs).
+    pub octants: GlyphSupport,
+    /// Braille patterns, 2 × 4 dots (`U+2800` to `U+28FF`).
+    pub braille: GlyphSupport,
+}
+
+impl TerminalGlyphs {
+    /// The environment variable in which a user says what the terminal draws, for one that is
+    /// not known or cannot be seen (inside a multiplexer): names of these fields, comma
+    /// separated, or `none`. It replaces what is detected.
+    pub const VARIABLE: &'static str = "BMUX_TERMINAL_GLYPHS";
+
+    /// Every glyph, drawn by the terminal.
+    pub const ALL: Self = Self {
+        quadrants: GlyphSupport::Drawn,
+        sextants: GlyphSupport::Drawn,
+        octants: GlyphSupport::Drawn,
+        braille: GlyphSupport::Drawn,
+    };
+
+    /// Detect glyphs from the current process environment.
+    #[must_use]
+    pub fn detect() -> Self {
+        Self::detect_with(|name| std::env::var(name).ok())
+    }
+
+    /// Detect glyphs from an explicit environment lookup.
+    ///
+    /// Terminals that draw a set themselves are known by name, and by version where the
+    /// environment has one and it matters (Ghostty draws octants from 1.2, `WezTerm` after its
+    /// release of February 2024). Where a set came with some version the environment does not
+    /// tell (octants in kitty and foot, sextants in Alacritty, either in VTE), it is
+    /// [`GlyphSupport::Likely`]. Inside a multiplexer, a bmux pane included, the terminals that
+    /// show the screen are not known and may be several: only what nearly every font has is
+    /// likely there. The Linux console has 512 glyphs and none of these.
+    #[must_use]
+    pub fn detect_with(mut value: impl FnMut(&str) -> Option<String>) -> Self {
+        use GlyphSupport::{Drawn, Likely, Unknown};
+
+        if let Some(said) = value(Self::VARIABLE) {
+            return Self::parse(&said);
+        }
+        let term = value("TERM").unwrap_or_default().to_ascii_lowercase();
+        if matches!(term.as_str(), "" | "dumb" | "linux") {
+            return Self::default();
+        }
+        // In nearly every monospace font, or one it falls back to.
+        let fonts = Self {
+            quadrants: Likely,
+            braille: Likely,
+            ..Self::default()
+        };
+        if ["TMUX", "STY", "ZELLIJ", "BMUX_PANE"]
+            .iter()
+            .any(|name| value(name).is_some())
+            || term.starts_with("screen")
+            || term.starts_with("tmux")
+        {
+            return fonts;
+        }
+        let program = value("TERM_PROGRAM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let version = value("TERM_PROGRAM_VERSION").unwrap_or_default();
+        let drawn = |octants: GlyphSupport| Self {
+            octants,
+            ..Self::ALL
+        };
+        if program == "ghostty" || term == "xterm-ghostty" {
+            let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+            let version = (parts.next().flatten(), parts.next().flatten());
+            let octants = version >= (Some(1), Some(2));
+            return drawn(if octants { Drawn } else { Likely });
+        }
+        if program == "wezterm" || term == "wezterm" || value("WEZTERM_PANE").is_some() {
+            // Its versions are dates: `20240203-110809-5046fc22`.
+            let date = version.split('-').next().and_then(|date| date.parse().ok());
+            let octants = date.is_some_and(|date: u32| date > 20_240_203);
+            return drawn(if octants { Drawn } else { Unknown });
+        }
+        if program == "kitty" || term == "xterm-kitty" || value("KITTY_WINDOW_ID").is_some() {
+            return drawn(Likely);
+        }
+        if program == "foot" || term.starts_with("foot") {
+            return drawn(Likely);
+        }
+        if program == "alacritty"
+            || term.starts_with("alacritty")
+            || value("ALACRITTY_WINDOW_ID").is_some()
+        {
+            return Self {
+                quadrants: Drawn,
+                sextants: Likely,
+                ..fonts
+            };
+        }
+        if value("VTE_VERSION").is_some() {
+            return Self {
+                quadrants: Drawn,
+                sextants: Likely,
+                octants: Likely,
+                ..fonts
+            };
+        }
+        fonts
+    }
+
+    fn parse(said: &str) -> Self {
+        let mut glyphs = Self::default();
+        for name in said.split(',') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "all" => return Self::ALL,
+                "quadrants" => glyphs.quadrants = GlyphSupport::Drawn,
+                "sextants" => glyphs.sextants = GlyphSupport::Drawn,
+                "octants" => glyphs.octants = GlyphSupport::Drawn,
+                "braille" => glyphs.braille = GlyphSupport::Drawn,
+                _ => {}
+            }
+        }
+        glyphs
+    }
+}
+
+/// How a presenter shows pictures of pixels, if it does.
+///
+/// `bmux_image` detects a terminal's (`HostImageCapabilities::graphics`) and encodes for it; a
+/// presenter that draws images itself (a window, a browser) says so. What is presented
+/// elsewhere as well (another viewer, a recording) still needs cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts: a target has any mix of them.
+pub struct TerminalGraphics {
+    /// The presenter draws image contributions itself, at its own resolution.
+    pub presenter: bool,
+    /// The kitty graphics protocol.
+    pub kitty: bool,
+    /// Sixels.
+    pub sixel: bool,
+    /// iTerm2's inline images (`OSC 1337`).
+    pub iterm2: bool,
+    /// A cell's size in pixels, where known.
+    pub cell: Option<[u16; 2]>,
+}
+
 /// How an ANSI encoder writes styles: colors reduced to a depth, the features the host shows,
 /// and the hyperlinks the cells name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -417,6 +594,59 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn glyphs_are_known_by_terminal_and_never_through_a_multiplexer() {
+        use GlyphSupport::{Drawn, Likely, Unknown};
+
+        let detect = |values: &[(&str, &str)]| {
+            let values: BTreeMap<_, _> = values.iter().copied().collect();
+            let glyphs =
+                TerminalGlyphs::detect_with(|name| values.get(name).map(|&value| value.to_owned()));
+            [
+                glyphs.quadrants,
+                glyphs.sextants,
+                glyphs.octants,
+                glyphs.braille,
+            ]
+        };
+        let fonts = [Likely, Unknown, Unknown, Likely];
+        assert_eq!(detect(&[]), [Unknown; 4]);
+        assert_eq!(detect(&[("TERM", "linux")]), [Unknown; 4]);
+        assert_eq!(detect(&[("TERM", "xterm-256color")]), fonts);
+        let ghostty = ("TERM", "xterm-ghostty");
+        for (version, octants) in [("1.1.3", Likely), ("1.2.0", Drawn), ("2.0", Drawn)] {
+            let found = detect(&[ghostty, ("TERM_PROGRAM_VERSION", version)]);
+            assert_eq!(found, [Drawn, Drawn, octants, Drawn], "{version}");
+        }
+        assert_eq!(detect(&[ghostty, ("TMUX", "/tmp/tmux")]), fonts);
+        assert_eq!(detect(&[ghostty, ("BMUX_PANE", "1")]), fonts);
+        assert_eq!(
+            detect(&[("TERM", "xterm-kitty")]),
+            [Drawn, Drawn, Likely, Drawn]
+        );
+        for (version, octants) in [
+            ("20240203-110809-5046fc22", Unknown),
+            ("20250101-000000-00000000", Drawn),
+        ] {
+            let found = detect(&[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "WezTerm"),
+                ("TERM_PROGRAM_VERSION", version),
+            ]);
+            assert_eq!(found, [Drawn, Drawn, octants, Drawn], "{version}");
+        }
+        // The user knows better, a pane included.
+        let said = ("BMUX_TERMINAL_GLYPHS", "octants, Braille");
+        assert_eq!(
+            detect(&[ghostty, ("BMUX_PANE", "1"), said]),
+            [Unknown, Unknown, Drawn, Drawn]
+        );
+        assert_eq!(
+            detect(&[ghostty, ("BMUX_TERMINAL_GLYPHS", "none")]),
+            [Unknown; 4]
+        );
+    }
 
     fn detect(values: &[(&str, &str)]) -> TerminalCapabilities {
         let values = values
