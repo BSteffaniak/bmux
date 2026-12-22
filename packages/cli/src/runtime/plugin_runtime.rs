@@ -1,5 +1,7 @@
 mod kernel_policy;
+mod live;
 mod owned_frontends;
+pub(super) use live::{LivePlugin, LivePlugins, PluginSnapshot};
 pub(super) use owned_frontends::OwnedFrontends;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
@@ -2424,7 +2426,7 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
 /// task's cooperative budget ran out every poll would answer pending with an
 /// immediate wake: a livelock of the calling task.
 pub(super) async fn dispatch_loaded_plugin_event_off_runtime(
-    loaded_plugins: &std::sync::Arc<Vec<ProductionPlugin>>,
+    loaded_plugins: &PluginSnapshot,
     event: PluginEvent,
 ) -> Result<()> {
     let plugins = std::sync::Arc::clone(loaded_plugins);
@@ -2461,10 +2463,10 @@ pub(super) fn dispatch_loaded_plugin_event(
 }
 
 pub(super) async fn plugin_event_bridge_loop(
-    loaded_plugins: std::sync::Arc<Vec<ProductionPlugin>>,
+    live_plugins: LivePlugins,
     mut shutdown_rx: switchy_async::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    if loaded_plugins.is_empty() {
+    if live_plugins.snapshot().is_empty() {
         return Ok(());
     }
 
@@ -2530,7 +2532,7 @@ pub(super) async fn plugin_event_bridge_loop(
                     if is_pane_output_plugin_event(&event) {
                         continue;
                     }
-                    let plugins = std::sync::Arc::clone(&loaded_plugins);
+                    let plugins = live_plugins.snapshot();
                     let event = plugin_event_from_server_event(&event)?;
                     // A synchronous plugin callback can wait on services backed by
                     // server.run(). Never block that sibling future's polling task.

@@ -445,7 +445,10 @@ fn server_start_future_size_diagnostic() {
         "plugin_bridge bytes={}",
         super::dispatch::future_size(|| {
             let (_, rx) = switchy_async::sync::watch::channel(false);
-            plugin_event_bridge_loop(std::sync::Arc::new(Vec::new()), rx)
+            plugin_event_bridge_loop(
+                crate::runtime::plugin_runtime::LivePlugins::new(Vec::new()),
+                rx,
+            )
         })
     );
 }
@@ -714,7 +717,7 @@ async fn run_server_start_inner(
     // its activation settings.
     let config = with_pane_runtime_terminal(config, &paths, pane_shell_integration_override)?;
     switchy_log::info!("server.startup.plugins.load.begin");
-    let loaded_plugins = std::sync::Arc::new(load_enabled_plugins(
+    let live_plugins = super::plugin_runtime::LivePlugins::new(load_enabled_plugins(
         &config,
         &paths,
         &registry,
@@ -725,6 +728,8 @@ async fn run_server_start_inner(
         &provider_definitions,
         runtime_owner.as_ref(),
     )?);
+    // The set startup activates; nothing changes it before the server runs.
+    let loaded_plugins = live_plugins.snapshot();
     switchy_log::info!(
         plugin_count = loaded_plugins.len(),
         "server.startup.plugins.load.complete"
@@ -758,7 +763,7 @@ async fn run_server_start_inner(
         &config,
         &paths,
         &registry,
-        &loaded_plugins,
+        &live_plugins,
         runtime_owner.as_ref(),
     )?;
     register_express_interactive_service_routes(&server)?;
@@ -1021,10 +1026,8 @@ async fn run_server_start_inner(
     } else {
         let (plugin_bridge_shutdown_tx, plugin_bridge_shutdown_rx) =
             switchy_async::sync::watch::channel(false);
-        let plugin_bridge = plugin_event_bridge_loop(
-            std::sync::Arc::clone(&loaded_plugins),
-            plugin_bridge_shutdown_rx,
-        );
+        let plugin_bridge =
+            plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
         switchy_async::pin!(plugin_bridge);
         switchy_async::select! {
             result = single_terminal => {
@@ -1047,6 +1050,8 @@ async fn run_server_start_inner(
     // which can take time. A pinned reference would keep the future alive.
     drop(managed_idle_context);
     drop(server_loop);
+    // Stop what runs now, which may no longer be what startup activated.
+    let loaded_plugins = live_plugins.snapshot();
     if let Err(error) = dispatch_loaded_plugin_event_off_runtime(
         &loaded_plugins,
         plugin_system_event("server_stopping"),

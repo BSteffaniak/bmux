@@ -2303,7 +2303,7 @@ pub(super) fn register_plugin_service_handlers(
     config: &BmuxConfig,
     paths: &ConfigPaths,
     registry: &PluginRegistry,
-    loaded_plugins: &Arc<Vec<super::plugin_runtime::ProductionPlugin>>,
+    live_plugins: &super::plugin_runtime::LivePlugins,
     runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
 ) -> Result<()> {
     let enabled_plugins = super::plugin_runtime::backend_enabled_plugins(config, registry)?;
@@ -2341,7 +2341,8 @@ pub(super) fn register_plugin_service_handlers(
         runtime_owner,
     )?;
     let command_connection_info = connection_info.clone();
-    let command_instances = Arc::clone(loaded_plugins);
+    let command_instances = live_plugins.clone();
+    let loaded_plugins = live_plugins.snapshot();
 
     // `run_plugin` runs a command on the host; an admitted (remote) stream may
     // run only commands whose manifests declare an access class it holds.
@@ -2365,7 +2366,7 @@ pub(super) fn register_plugin_service_handlers(
         move |_route, invoke_context, payload| {
             let command_state = command_state.clone();
             let connection = command_connection_info.clone();
-            let command_instances = Arc::clone(&command_instances);
+            let command_instances = command_instances.snapshot();
             async move {
                 let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
                 let payload = if checked {
@@ -2462,14 +2463,14 @@ pub(super) fn register_plugin_service_handlers(
             server.declare_service_access(declared)?;
         }
 
-        let index = loaded_plugins
-            .iter()
-            .position(|loaded| loaded.declaration.id.as_str() == provider_plugin_id)
-            .with_context(|| {
-                format!("service provider '{provider_plugin_id}' has no active startup instance")
-            })?;
-        // Services retain the same startup instance, never a second factory
-        // invocation whose state differs from activation and registrations.
+        // Services run on the instance the host activated, never a second
+        // factory invocation whose state differs from activation and
+        // registrations. Each call resolves it, so a route serves whichever
+        // instance is current.
+        bmux_error::ensure!(
+            live_plugins.get(&provider_plugin_id).is_some(),
+            "service provider '{provider_plugin_id}' has no active startup instance"
+        );
         let required_capabilities = provider
             .declaration
             .required_capabilities
@@ -2484,8 +2485,7 @@ pub(super) fn register_plugin_service_handlers(
             .map(ToString::to_string)
             .collect();
         let provider = ProviderRoute(Arc::new(ProviderRouteData {
-            loaded: Arc::clone(loaded_plugins),
-            index,
+            live: live_plugins.clone(),
             plugin_id: provider.declaration.id.as_str().to_string(),
             required_capabilities,
             provided_capabilities,
@@ -2510,12 +2510,10 @@ pub(super) fn register_plugin_service_handlers(
                 async move {
                     let started_at = Instant::now();
                     let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
+                    let instance = provider.instance()?;
                     let (service_context, _retained) =
-                        provider.context(route, &invoke_context, payload)?;
-                    let response = provider
-                        .instance()
-                        .invoke_service(service_context, authority)
-                        .await?;
+                        provider.context(&instance, route, &invoke_context, payload)?;
+                    let response = instance.invoke_service(service_context, authority).await?;
                     let elapsed_us = started_at.elapsed().as_micros();
                     switchy_log::trace!(
                         target: "bmux_cli::plugin_service",
@@ -2538,10 +2536,10 @@ pub(super) fn register_plugin_service_handlers(
                 let provider = streaming.clone();
                 async move {
                     let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
+                    let instance = provider.instance()?;
                     let (service_context, _retained) =
-                        provider.context(route, &invoke_context, payload)?;
-                    let response = provider
-                        .instance()
+                        provider.context(&instance, route, &invoke_context, payload)?;
+                    let response = instance
                         .invoke_service_streaming(service_context, authority, events)
                         .await?;
                     provider_output(response)
@@ -2557,8 +2555,7 @@ pub(super) fn register_plugin_service_handlers(
 /// incoming service dispatch clones a pointer instead of the entire config,
 /// declaration, and service table.
 struct ProviderRouteData {
-    loaded: Arc<Vec<super::plugin_runtime::ProductionPlugin>>,
-    index: usize,
+    live: super::plugin_runtime::LivePlugins,
     plugin_id: String,
     required_capabilities: Vec<String>,
     provided_capabilities: Vec<String>,
@@ -2572,14 +2569,21 @@ struct ProviderRouteData {
     plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
 }
 
-/// One provider plugin's server routes: the startup instance and what its
-/// service contexts are built from.
+/// One provider plugin's server routes: where its current instance is found
+/// and what its service contexts are built from.
 #[derive(Clone)]
 struct ProviderRoute(Arc<ProviderRouteData>);
 
 impl ProviderRoute {
-    fn instance(&self) -> &super::plugin_runtime::ProductionPlugin {
-        &self.0.loaded[self.0.index]
+    /// The provider's current instance. Refused before anything is dispatched
+    /// when the host no longer runs the plugin.
+    fn instance(&self) -> Result<super::plugin_runtime::LivePlugin> {
+        self.0.live.get(&self.0.plugin_id).ok_or_else(|| {
+            bmux_plugin_sdk::PluginError::RejectedBeforeDispatch {
+                details: format!("plugin '{}' is not running", self.0.plugin_id),
+            }
+            .into()
+        })
     }
 
     /// The provider's context for one invocation, with the optional kernel
@@ -2588,6 +2592,7 @@ impl ProviderRoute {
     /// immediately and use direct `AuthenticatedServiceInvocation` authority).
     fn context(
         &self,
+        instance: &super::plugin_runtime::ProductionPlugin,
         route: bmux_server::ServiceRoute,
         invoke_context: &ServiceInvokeContext,
         payload: Vec<u8>,
@@ -2655,7 +2660,7 @@ impl ProviderRoute {
             cancellation: bmux_plugin_sdk::CancellationToken::default().with_remaining(remaining),
             host_kernel_bridge: None,
         };
-        if self.instance().is_scoped() {
+        if instance.is_scoped() {
             return Ok((service_context, None));
         }
         let retained = RetainedKernelContext::register(invoke_context.clone())?;
