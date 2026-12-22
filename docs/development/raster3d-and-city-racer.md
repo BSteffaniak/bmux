@@ -687,7 +687,8 @@ pixel size is dominated by filling, clearing and fogging pixels: 8 × 16 at 200 
 30 fps frame but not a 60 fps one, so the window scales its density to a pixel budget (then a
 million pixels; 2.5 million since the renderer uses vector instructions and threads, see
 [hardware acceleration](hardware-acceleration.md)). The image is copied twice a frame (the
-buffer's bytes, then the shared payload): 9.5 MB allocated a frame at 8 × 16.
+buffer's bytes, then the shared payload): 9.5 MB allocated a frame at 8 × 16 (then; the payload's
+buffer is reused now, and a frame allocates 0.25 MB).
 
 **perf-render's `racer` bench** (macOS baseline, `docs/perf-baselines/render/racer-macos.json`;
 fixed 30 fps clock, 120 measured frames), per frame:
@@ -936,8 +937,8 @@ Timed by phase at night at 8 × 16 (single frames, the same load), the lights we
 to 50 ms to 5 to 8 ms, the city's fill from 17 to 20 ms to 6 to 9 ms, and the image from
 4.7 ms to 1.9 ms; begin (0.5 ms), fog (1.9 ms), the cars and the ground (about 1.5 ms) are
 unchanged. A night frame at full resolution is under 25 ms with the machine shared (about
-20 ms of it the dense view), against the ~20 ms aimed at; at the bterm window's default
-budget of a million pixels that is about 15 ms, inside a 30 fps frame. The rain's output grew 2% (79,690 bytes a
+20 ms of it the dense view), against the ~20 ms aimed at; at the bterm window's then
+default budget of a million pixels that is about 15 ms, inside a 30 fps frame. The rain's output grew 2% (79,690 bytes a
 frame against 77,894: streaks cross more cells than dots did); the other scenarios' bytes
 are unchanged.
 
