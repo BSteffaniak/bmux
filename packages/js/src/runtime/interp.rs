@@ -21,14 +21,28 @@ use crate::string::{ConstStr, JsStr};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
 // The dispatch loop starts on a 64-byte boundary, whatever code the linker puts before it: its
-// own text section, aligned by this directive. Without it, an unrelated change elsewhere in
-// the crate moved `exec` by 16 bytes and changed the cycles of whole workloads by 10-15% (its
-// instructions unchanged). Rust has no stable function alignment attribute yet.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+// own text section, aligned by these directives (the section takes the largest alignment in
+// it, and `exec` is all it holds). Without it, an unrelated change elsewhere in the crate moved
+// `exec` by 16 bytes and changed the cycles of whole workloads by 10-15% (its instructions
+// unchanged). Rust has no stable function alignment attribute yet. ELF (Linux, Android) and
+// Mach-O (Apple) on x86_64 and AArch64; elsewhere `exec` keeps the default alignment.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "android")
+))]
 std::arch::global_asm!(
-    ".pushsection .text.bmux_js_exec,\"ax\",@progbits",
+    ".pushsection .text.bmux_js_exec,\"ax\",%progbits",
     ".p2align 6",
     ".popsection"
+);
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_vendor = "apple"
+))]
+std::arch::global_asm!(
+    ".section __TEXT,__bmux_js_exec,regular,pure_instructions",
+    ".p2align 6",
+    ".text"
 );
 
 /// What [`Runtime::exec`] does after [`Runtime::exec_slow`].
@@ -192,8 +206,18 @@ impl Runtime {
         clippy::float_cmp
     )] // The dispatch loop.
     #[cfg_attr(
-        all(target_arch = "x86_64", target_os = "linux"),
+        all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            any(target_os = "linux", target_os = "android")
+        ),
         unsafe(link_section = ".text.bmux_js_exec")
+    )]
+    #[cfg_attr(
+        all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_vendor = "apple"
+        ),
+        unsafe(link_section = "__TEXT,__bmux_js_exec,regular,pure_instructions")
     )]
     fn exec(&mut self, entry: usize) -> JsResult<Value> {
         self.sync_realm();
