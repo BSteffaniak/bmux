@@ -535,6 +535,9 @@ fn service_invocation_error_code(error: &bmux_error::Error) -> ErrorCode {
     }
 }
 
+/// The operation name a route registers to handle every operation of its interface.
+const WILDCARD_OPERATION: &str = "*";
+
 impl ServiceRegistry {
     /// The streaming handler for `route` (exact operation, else the
     /// interface's wildcard). Streams cross checked BPDL boundaries only.
@@ -552,11 +555,15 @@ impl ServiceRegistry {
             )
             .into());
         }
-        let mut wildcard = route.clone();
-        wildcard.operation = "*".to_string();
         self.stream_handlers
             .get(route)
-            .or_else(|| self.stream_handlers.get(&wildcard))
+            .or_else(|| {
+                let wildcard = ServiceRoute {
+                    operation: WILDCARD_OPERATION.to_owned(),
+                    ..route.clone()
+                };
+                self.stream_handlers.get(&wildcard)
+            })
             .cloned()
             .ok_or_else(|| {
                 bmux_error::err!(
@@ -568,12 +575,16 @@ impl ServiceRegistry {
             })
     }
 
+    /// The invocation of `route` (its exact operation, else the interface's
+    /// wildcard), or the route and payload back when nothing handles it. The
+    /// route moves into its handler: finding it allocates nothing beyond the
+    /// wildcard operation's name.
     fn dispatch(
         &self,
-        route: &ServiceRoute,
+        mut route: ServiceRoute,
         context: ServiceInvokeContext,
         payload: Vec<u8>,
-    ) -> std::result::Result<ServiceInvokeFuture, Vec<u8>> {
+    ) -> std::result::Result<ServiceInvokeFuture, (ServiceRoute, Vec<u8>)> {
         let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
         if checked
             && bmux_plugin_sdk::service_contract::interface_id_for(&route.interface_id, &payload)
@@ -586,8 +597,8 @@ impl ServiceRegistry {
                 )
             }));
         }
-        if let Some(handler) = self.handlers.get(route).cloned() {
-            if checked && !self.checked_handlers.contains(route) {
+        if let Some(handler) = self.handlers.get(&route) {
+            if checked && !self.checked_handlers.contains(&route) {
                 return Ok(Box::pin(async {
                     Err(ServiceCompatibilityError(
                         "service handler has no checked BPDL contract boundary",
@@ -595,25 +606,26 @@ impl ServiceRegistry {
                     .into())
                 }));
             }
-            return Ok(handler(route.clone(), context, payload));
+            return Ok(handler(route, context, payload));
         }
-        let mut wildcard = route.clone();
-        wildcard.operation = "*".to_string();
-        if checked
-            && self.handlers.contains_key(&wildcard)
-            && !self.checked_handlers.contains(&wildcard)
-        {
-            return Ok(Box::pin(async {
+        // Look the wildcard up under the route itself, its operation swapped
+        // out for the lookup and back.
+        let operation = std::mem::replace(&mut route.operation, WILDCARD_OPERATION.to_owned());
+        let wildcard = self
+            .handlers
+            .get(&route)
+            .map(|handler| (Arc::clone(handler), self.checked_handlers.contains(&route)));
+        route.operation = operation;
+        match wildcard {
+            Some((_, false)) if checked => Ok(Box::pin(async {
                 Err(ServiceCompatibilityError(
                     "service handler has no checked BPDL contract boundary",
                 )
                 .into())
-            }));
+            })),
+            Some((handler, _)) => Ok(handler(route, context, payload)),
+            None => Err((route, payload)),
         }
-        if let Some(handler) = self.handlers.get(&wildcard).cloned() {
-            return Ok(handler(route.clone(), context, payload));
-        }
-        Err(payload)
     }
 }
 
@@ -847,7 +859,7 @@ impl ServiceInvokeContext {
                     .service_registry
                     .lock()
                     .map_err(|_| bmux_error::err!("service registry unavailable"))?
-                    .dispatch(&route, self.clone(), payload)
+                    .dispatch(route, self.clone(), payload)
                     .ok()
                     .context("bound in-process selected service unavailable")?;
                 return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
@@ -878,7 +890,7 @@ impl ServiceInvokeContext {
                     .service_registry
                     .lock()
                     .map_err(|_| bmux_error::err!("service registry unavailable"))?
-                    .dispatch(&route, self.clone(), payload)
+                    .dispatch(route, self.clone(), payload)
                     .ok()
                     .context("host internal service unavailable")?;
                 return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
@@ -1273,13 +1285,13 @@ async fn invoke_service_output_as(
             .service_registry
             .lock()
             .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
-        registry.dispatch(&route, invoke_context, payload)
+        registry.dispatch(route, invoke_context, payload)
     };
     let registry_us = registry_timer.map_or(0, |t| t.elapsed_us());
     let resolver_timer = timing_enabled.then(PhaseTimer::start);
     let invocation = match dispatch {
         Ok(invocation) => Some(invocation),
-        Err(payload) => {
+        Err((route, payload)) => {
             if bmux_plugin_sdk::service_contract::is_checked(&payload) {
                 return Err(ServiceCompatibilityError(
                     "no checked BPDL provider registered for service route",
@@ -4874,13 +4886,13 @@ async fn dispatch_request(
                         .service_registry
                         .lock()
                         .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
-                    registry.dispatch(&route, invoke_context, payload)
+                    registry.dispatch(route, invoke_context, payload)
                 };
                 let registry_us = registry_started.elapsed().as_micros();
                 let resolver_started = std::time::Instant::now();
                 let invocation = match dispatch {
                     Ok(invocation) => Some(invocation),
-                    Err(payload) => {
+                    Err((route, payload)) => {
                         let resolver = state
                             .service_resolver
                             .lock()
