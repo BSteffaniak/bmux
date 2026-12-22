@@ -1000,12 +1000,18 @@ impl NativePage {
         let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
         self.progress.pending = boxes.partial();
         let _ = tree.take_changes();
-        if !self.paint_dirty.is_empty() || self.paint_all {
+        let clean = self.paint_dirty.is_empty() && !self.paint_all;
+        if !clean {
             self.paint_epoch += 1;
         }
         self.paint_dirty.clear();
         self.paint_all = false;
-        let list = bmux_paint::build_deferred(&tree);
+        let mut list = bmux_paint::build_deferred(&tree);
+        // The layout kept at the width before (a new width: `place_tree`) painted the same
+        // document: what its list derived from it still holds.
+        if clean && let Some(retained) = self.retained.as_ref() {
+            list.inherit(&retained.list);
+        }
         Ok(Kept {
             tree,
             list,

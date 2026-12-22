@@ -41,6 +41,20 @@ pub struct DisplayList {
     pub(crate) memo: crate::build::Memo,
 }
 
+impl DisplayList {
+    /// Start from what `previous` (a list of the same document, before a new layout of it
+    /// at another size) derived from the document: its links and what its builds kept
+    /// ([`crate::PaintSource::memo_epoch`]), so building this list reads geometry alone
+    /// where nothing else changed. `previous` stays as it was.
+    pub fn inherit(&mut self, previous: &Self) {
+        if self.links.is_empty() {
+            self.links.clone_from(&previous.links);
+            self.link_index.clone_from(&previous.link_index);
+            self.memo.clone_from(&previous.memo);
+        }
+    }
+}
+
 /// One fragment's items.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeItems {
