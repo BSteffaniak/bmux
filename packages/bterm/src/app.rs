@@ -222,6 +222,11 @@ pub trait AttachWorker: 'static {
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()>;
     fn detach(&mut self);
     fn check(&mut self) -> Result<bool>;
+    /// Whether events are held back for the attachment (its queue was full): the window
+    /// wakes soon to offer them again (from [`Self::check`]).
+    fn input_backlogged(&self) -> bool {
+        false
+    }
     /// Pixel mapping becomes usable only after the corresponding full output.
     /// Mapped pointer events retain this complete identity until canonical dequeue;
     /// viewport and cell metrics alone cannot authorize queued interaction.
@@ -260,6 +265,168 @@ impl PresentationViewport {
             .context("presentation viewport generation exhausted")?;
         Ok(())
     }
+}
+
+/// How soon events held back for a full attachment queue are offered again.
+const INPUT_BACKLOG_RETRY: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Most events held back for a full attachment queue. Pointer motion and scrolling coalesce,
+/// so this fills only with keys and clicks typed faster than the attachment drains them.
+const MAX_INPUT_BACKLOG: usize = 1024;
+
+/// Events for the attachment held back while its bounded queue is full. A full queue is
+/// backpressure, never a reason to close the window: events wait here in order and are offered
+/// again on the next wake. Pointer motion coalesces (the latest position wins) and scrolling
+/// sums, so a stalled attachment does not grow the backlog with them. Only a closed queue (the
+/// attachment ended) is an error.
+#[derive(Default)]
+struct InputBacklog(std::collections::VecDeque<bmux_cli::attach::NativeAttachEvent>);
+
+impl InputBacklog {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Offer `event` after everything held back, holding it too if the queue is full.
+    fn deliver(
+        &mut self,
+        handle: &bmux_cli::attach::NativeAttachHandle,
+        event: bmux_cli::attach::NativeAttachEvent,
+    ) -> Result<()> {
+        self.deliver_traced(handle, event, None)
+    }
+
+    /// [`Self::deliver`] with a key's latency trace, which rides with the event when it is
+    /// offered at once (a held event's trace is dropped: its latency is the backlog's).
+    fn deliver_traced(
+        &mut self,
+        handle: &bmux_cli::attach::NativeAttachHandle,
+        event: bmux_cli::attach::NativeAttachEvent,
+        trace: Option<bmux_plugin_sdk::perf_telemetry::trace::KeyTrace>,
+    ) -> Result<()> {
+        self.flush(handle)?;
+        if !self.0.is_empty() {
+            self.hold(event);
+            return Ok(());
+        }
+        match handle.offer_traced(event, trace) {
+            Ok(()) => Ok(()),
+            Err(bmux_cli::attach::NativeOfferError::Full(event)) => {
+                self.hold(*event);
+                Ok(())
+            }
+            Err(bmux_cli::attach::NativeOfferError::Closed(_)) => {
+                bail!("BMUX attachment input queue closed")
+            }
+        }
+    }
+
+    /// Offer held events in order until the queue is full again.
+    fn flush(&mut self, handle: &bmux_cli::attach::NativeAttachHandle) -> Result<()> {
+        while let Some(event) = self.0.pop_front() {
+            match handle.offer(event) {
+                Ok(()) => {}
+                Err(bmux_cli::attach::NativeOfferError::Full(event)) => {
+                    self.0.push_front(*event);
+                    break;
+                }
+                Err(bmux_cli::attach::NativeOfferError::Closed(_)) => {
+                    bail!("BMUX attachment input queue closed")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn hold(&mut self, event: bmux_cli::attach::NativeAttachEvent) {
+        if let Some(last) = self.0.back_mut()
+            && coalesce_pointer(last, &event)
+        {
+            return;
+        }
+        if self.0.len() >= MAX_INPUT_BACKLOG {
+            if let Some(motion) = self.0.iter().position(is_pointer_motion) {
+                self.0.remove(motion);
+            } else if is_pointer_motion(&event) {
+                return;
+            } else {
+                eprintln!("bterm: attachment input backlog full; dropping {event:?}");
+                return;
+            }
+        }
+        self.0.push_back(event);
+    }
+}
+
+fn is_pointer_motion(event: &bmux_cli::attach::NativeAttachEvent) -> bool {
+    matches!(
+        event,
+        bmux_cli::attach::NativeAttachEvent::PointerAt {
+            event: bmux_cli::attach::NativePanePointer::Motion { .. },
+            ..
+        }
+    )
+}
+
+/// Merge `next` into `last` when both are pointer motion (the latest wins) or scrolling with
+/// the same modifiers (the deltas add up) for the same presentation.
+fn coalesce_pointer(
+    last: &mut bmux_cli::attach::NativeAttachEvent,
+    next: &bmux_cli::attach::NativeAttachEvent,
+) -> bool {
+    use bmux_cli::attach::{NativeAttachEvent::PointerAt, NativePanePointer};
+    let (
+        PointerAt {
+            identity: last_identity,
+            point: last_point,
+            event: last_event,
+        },
+        PointerAt {
+            identity,
+            point,
+            event,
+        },
+    ) = (last, next)
+    else {
+        return false;
+    };
+    if *last_identity != *identity {
+        return false;
+    }
+    match (&mut *last_event, event) {
+        (NativePanePointer::Motion { .. }, NativePanePointer::Motion { .. }) => {}
+        (
+            NativePanePointer::Scroll {
+                delta_x: last_x,
+                delta_y: last_y,
+                modifiers: last_modifiers,
+            },
+            NativePanePointer::Scroll {
+                delta_x,
+                delta_y,
+                modifiers,
+            },
+        ) if *last_modifiers == *modifiers => {
+            *last_x = last_x.saturating_add(*delta_x);
+            *last_y = last_y.saturating_add(*delta_y);
+            *last_point = *point;
+            return true;
+        }
+        _ => return false,
+    }
+    // Motion: the latest wins.
+    *last_point = *point;
+    *last_event = *event;
+    true
+}
+
+/// The window title while presentation is failing and the renderer is being rebuilt.
+const RECOVERING_TITLE: &str = "Bterm (display error, recovering)";
+
+/// How long to wait before rebuilding the renderer again after `attempts` failed rebuilds:
+/// doubling from a quarter second, at most four seconds.
+fn recovery_delay(attempts: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(250 << attempts.saturating_sub(1).min(4))
 }
 
 #[derive(Default)]
@@ -308,6 +475,15 @@ pub struct Application<W: AttachWorker> {
     retained_output: Option<bmux_frontend_runtime::presentation::PreparedDelivery>,
     metrics: Option<WindowMetrics>,
     retry: RetryBudget,
+    /// How the window's surface paces presentation (`[bterm.window].present_mode`).
+    present_policy: bterm_native_renderer::PresentPolicy,
+    /// When presentation keeps failing, the renderer is rebuilt rather than the window
+    /// closed: the next attempt, while one is pending.
+    recovery_due: Option<std::time::Instant>,
+    /// Failed renderer rebuilds in a row, for backoff.
+    recovery_attempts: u32,
+    /// Whether the window title shows [`RECOVERING_TITLE`].
+    recovering_title: bool,
     clipboard: Result<
         bterm_native_platform::clipboard::Clipboard,
         bterm_native_platform::clipboard::ClipboardError,
@@ -402,6 +578,10 @@ impl<W: AttachWorker> Application<W> {
             retained_output: None,
             metrics: None,
             retry: RetryBudget::default(),
+            present_policy: bterm_native_renderer::PresentPolicy::default(),
+            recovery_due: None,
+            recovery_attempts: 0,
+            recovering_title: false,
             clipboard: bterm_native_platform::clipboard::Clipboard::new(),
             idle: IdleWindow::new(),
         })
@@ -414,6 +594,7 @@ impl<W: AttachWorker> Application<W> {
         store: Option<crate::zoom_preferences::PreferenceStore>,
     ) -> Result<Self> {
         let mut application = Self::new(worker)?;
+        application.present_policy = native.window.present_mode.policy();
         application.typography = crate::window_typography::WindowTypography::new(native, store)?;
         Ok(application)
     }
@@ -488,6 +669,81 @@ impl<W: AttachWorker> Application<W> {
         if self.active && self.typography.animating(now) {
             context.request_redraw_at(now + std::time::Duration::from_millis(16));
         }
+        Ok(())
+    }
+
+    fn create_renderer(&self, context: &WindowContext<'_>) -> Result<NativeRenderer> {
+        let metrics = context.metrics();
+        let mut renderer = self
+            .runtime
+            .block_on(NativeRenderer::with_present_policy(
+                std::sync::Arc::new(context.surface_target()),
+                RendererOptions {
+                    size: metrics.physical_size,
+                    scale_factor: metrics.scale_factor as f32,
+                    font_size: self
+                        .typography
+                        .resolved(std::time::Instant::now(), metrics.scale_factor as f32)
+                        .font_size,
+                },
+                self.present_policy,
+            ))
+            .context("initialize native renderer")?;
+        renderer.set_typography(
+            self.typography
+                .resolved(std::time::Instant::now(), metrics.scale_factor as f32),
+        )?;
+        renderer.set_telemetry_enabled(
+            std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
+        );
+        let (mode, latency) = renderer.presentation_config();
+        eprintln!(
+            "bterm: surface present mode {} ({mode}), max frame latency {latency}",
+            renderer.present_mode_name()
+        );
+        Ok(renderer)
+    }
+
+    /// Presentation failed past its retries: rebuild the renderer (a lost device or surface
+    /// is the usual cause) instead of closing the window, keeping the attachment alive. The
+    /// window title says so until a frame is shown again. A failed rebuild is tried again
+    /// later, backing off to a few seconds.
+    fn recover_renderer(&mut self, context: &mut WindowContext<'_>, reason: &str) -> Result<()> {
+        let now = std::time::Instant::now();
+        self.recovery_due = None;
+        if !self.active || context.metrics().physical_size.is_empty() {
+            return Ok(());
+        }
+        eprintln!("bterm: native presentation failing ({reason}); rebuilding the renderer");
+        context.set_title(RECOVERING_TITLE);
+        self.recovering_title = true;
+        self.renderer = None;
+        self.metrics = None;
+        self.worker.invalidate_presentation();
+        context.invalidate_accessibility();
+        self.last_output = None;
+        self.retained_output = None;
+        self.retry = RetryBudget::default();
+        let renderer = match self.create_renderer(context) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                self.recovery_attempts = self.recovery_attempts.saturating_add(1);
+                let delay = recovery_delay(self.recovery_attempts);
+                eprintln!(
+                    "bterm: renderer rebuild failed: {error:#}; trying again in {}ms",
+                    delay.as_millis()
+                );
+                self.recovery_due = Some(now + delay);
+                context.request_wake_at(now + delay);
+                return Ok(());
+            }
+        };
+        self.renderer = Some(renderer);
+        let metrics = context.metrics();
+        self.resize(metrics)?;
+        self.worker
+            .event(PlatformEvent::Resized(metrics), self.viewport)?;
+        context.request_redraw();
         Ok(())
     }
 
@@ -622,28 +878,7 @@ impl<W: AttachWorker> Application<W> {
             PlatformEvent::Resumed => {
                 context.set_ime_enabled(true);
                 let metrics = context.metrics();
-                let mut renderer = self
-                    .runtime
-                    .block_on(NativeRenderer::new(
-                        std::sync::Arc::new(context.surface_target()),
-                        RendererOptions {
-                            size: metrics.physical_size,
-                            scale_factor: metrics.scale_factor as f32,
-                            font_size: self
-                                .typography
-                                .resolved(std::time::Instant::now(), metrics.scale_factor as f32)
-                                .font_size,
-                        },
-                    ))
-                    .context("initialize native renderer")?;
-                renderer.set_typography(
-                    self.typography
-                        .resolved(std::time::Instant::now(), metrics.scale_factor as f32),
-                )?;
-                renderer.set_telemetry_enabled(
-                    std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
-                );
-                self.renderer = Some(renderer);
+                self.renderer = Some(self.create_renderer(context)?);
                 self.resize(metrics)?;
                 self.active = true;
                 if self.output.is_none() {
@@ -701,9 +936,16 @@ impl<W: AttachWorker> Application<W> {
                     context.exit();
                     return Ok(());
                 }
+                if self
+                    .recovery_due
+                    .is_some_and(|due| std::time::Instant::now() >= due)
+                {
+                    self.recover_renderer(context, "an earlier rebuild failed")?;
+                }
                 if self.retry.take_due(std::time::Instant::now()) {
                     self.worker.retry_presentation(self.viewport.generation)?;
                 }
+                let mut recover = None;
                 if let Some(output) = &self.output {
                     if let Some(pending) = output.try_recv() {
                         bmux_plugin_sdk::perf_telemetry::trace::mark(
@@ -769,7 +1011,8 @@ impl<W: AttachWorker> Application<W> {
                                 worker.presented_output(delivery);
                                 // The receipt lets CLI publish its committed target after
                                 // this callback returns. Poll restoration on a later turn.
-                                context.request_redraw_at(std::time::Instant::now() + std::time::Duration::from_millis(16));
+                                // A wake, not a redraw: a redraw would present this frame again.
+                                context.request_wake_at(std::time::Instant::now() + std::time::Duration::from_millis(16));
                                 *semantic_generation = semantic_generation.saturating_add(1);
                                 if let Err(error) = context.commit_projected_accessibility(
                                     *semantic_generation,
@@ -887,13 +1130,19 @@ impl<W: AttachWorker> Application<W> {
                                         let _ = proxy.wake();
                                     });
                                 } else {
-                                    bail!(
-                                        "native presentation recovery exhausted after 3 retries: {error}"
-                                    );
+                                    recover = Some(error);
                                 }
                             }
                         } else {
                             self.retry = RetryBudget::default();
+                            if self.recovery_attempts > 0 || self.recovery_due.is_some() {
+                                self.recovery_attempts = 0;
+                                self.recovery_due = None;
+                            }
+                            if self.recovering_title {
+                                self.recovering_title = false;
+                                context.set_title(&WindowOptions::default().title);
+                            }
                         }
                     } else if replay_retained(
                         &event,
@@ -908,12 +1157,27 @@ impl<W: AttachWorker> Application<W> {
                     {
                         // Exposure redraws replay the actual retained output;
                         // they never acknowledge a new interaction revision.
-                        renderer.present_shared(std::sync::Arc::clone(&retained.prepared))?;
-                        self.idle.replays += 1;
+                        if let Err(error) =
+                            renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
+                        {
+                            // Not fatal: drop the retained frame and ask for a fresh one,
+                            // whose failures go through the retry and recovery path.
+                            eprintln!("bterm: exposure redraw failed: {error}");
+                            self.retained_output = None;
+                            self.worker.retry_presentation(self.viewport.generation)?;
+                        } else {
+                            self.idle.replays += 1;
+                        }
                     }
+                }
+                if let Some(reason) = recover {
+                    self.recover_renderer(context, &reason)?;
                 }
             }
             event => self.worker.event(event, self.viewport)?,
+        }
+        if self.worker.input_backlogged() {
+            context.request_wake_at(std::time::Instant::now() + INPUT_BACKLOG_RETRY);
         }
         if let Some(last) = self.last_output {
             let actions = context
@@ -1105,6 +1369,7 @@ pub fn run() -> Result<()> {
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
+            backlog: InputBacklog::default(),
         },
         WindowOptions {
             decorations,
@@ -1330,6 +1595,8 @@ struct BmuxWorker {
         PresentationIdentity,
         std::sync::Arc<bmux_tui::presentation::PreparedPresentation>,
     )>,
+    /// Events held back while the attachment's queue is full (see [`InputBacklog`]).
+    backlog: InputBacklog,
 }
 
 impl AttachWorker for BmuxWorker {
@@ -1830,9 +2097,13 @@ impl AttachWorker for BmuxWorker {
             )
             .then(bterm_native_platform::stats::take_key_trace)
             .flatten();
-            handle.try_send_traced(event, trace)?;
+            self.backlog.deliver_traced(handle, event, trace)?;
         }
         Ok(())
+    }
+
+    fn input_backlogged(&self) -> bool {
+        !self.backlog.is_empty()
     }
 
     fn accessibility(
@@ -1841,14 +2112,17 @@ impl AttachWorker for BmuxWorker {
         action: bterm_native_platform::accessibility::AccessibilityAction,
     ) -> Result<()> {
         if let Some(handle) = &self.handle {
-            handle.try_send(bmux_cli::attach::NativeAttachEvent::Accessibility {
-                epoch: identity.epoch,
-                attached_id: identity.attached_id,
-                viewport_generation: identity.viewport_generation,
-                revision: identity.revision,
-                semantic_id: action.semantic_id,
-                action: action.action,
-            })?;
+            self.backlog.deliver(
+                handle,
+                bmux_cli::attach::NativeAttachEvent::Accessibility {
+                    epoch: identity.epoch,
+                    attached_id: identity.attached_id,
+                    viewport_generation: identity.viewport_generation,
+                    revision: identity.revision,
+                    semantic_id: action.semantic_id,
+                    action: action.action,
+                },
+            )?;
         }
         Ok(())
     }
@@ -1890,9 +2164,12 @@ impl AttachWorker for BmuxWorker {
 
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()> {
         if let Some(handle) = &self.handle {
-            handle.try_send(bmux_cli::attach::NativeAttachEvent::RetryPresentation {
-                viewport_generation,
-            })?;
+            self.backlog.deliver(
+                handle,
+                bmux_cli::attach::NativeAttachEvent::RetryPresentation {
+                    viewport_generation,
+                },
+            )?;
         }
         Ok(())
     }
@@ -1911,6 +2188,9 @@ impl AttachWorker for BmuxWorker {
     }
 
     fn check(&mut self) -> Result<bool> {
+        if let Some(handle) = &self.handle {
+            self.backlog.flush(handle)?;
+        }
         if let Some(result) = &self.result {
             match result.try_recv() {
                 Ok(result) => {
@@ -2109,6 +2389,119 @@ fn projection_cells(pixels: u32, cell: f32) -> Result<u16> {
 mod tests {
     use super::*;
 
+    fn pointer(
+        identity: PresentationIdentity,
+        x: f64,
+        event: bmux_cli::attach::NativePanePointer,
+    ) -> bmux_cli::attach::NativeAttachEvent {
+        bmux_cli::attach::NativeAttachEvent::PointerAt {
+            identity,
+            point: [x, 1.0],
+            event,
+        }
+    }
+
+    /// A full attachment queue holds events back in order instead of failing; motion
+    /// coalesces to the latest and scrolling sums; only a closed queue is an error.
+    #[test]
+    fn full_attach_queue_holds_input_back_and_coalesces_pointer_motion() {
+        use bmux_cli::attach::{NativeAttachEvent, NativePanePointer};
+        let (handle, host) =
+            bmux_cli::attach::NativeAttachHost::channel(80, 24, 1, |_| Ok(())).unwrap();
+        let mut filled = 0;
+        while handle.offer(NativeAttachEvent::PasteFromClipboard).is_ok() {
+            filled += 1;
+        }
+        assert!(filled > 0);
+        let identity = PresentationIdentity {
+            epoch: switchy_uuid::Uuid::nil(),
+            revision: 1,
+            attached_id: switchy_uuid::Uuid::nil(),
+            viewport_generation: 1,
+        };
+        let motion = NativePanePointer::Motion {
+            drag: None,
+            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+        };
+        let scroll = |delta_y| NativePanePointer::Scroll {
+            delta_x: 0,
+            delta_y,
+            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+        };
+        let mut backlog = InputBacklog::default();
+        for x in 0..50 {
+            backlog
+                .deliver(&handle, pointer(identity, f64::from(x), motion))
+                .unwrap();
+        }
+        assert_eq!(backlog.0.len(), 1, "motion coalesces");
+        assert!(matches!(
+            backlog.0.back(),
+            Some(NativeAttachEvent::PointerAt { point, .. }) if point[0] == 49.0
+        ));
+        backlog.deliver(&handle, NativeAttachEvent::Close).unwrap();
+        backlog
+            .deliver(&handle, pointer(identity, 3.0, scroll(2)))
+            .unwrap();
+        backlog
+            .deliver(&handle, pointer(identity, 4.0, scroll(-5)))
+            .unwrap();
+        assert_eq!(backlog.0.len(), 3, "a key between motions keeps its order");
+        assert!(matches!(
+            backlog.0.back(),
+            Some(NativeAttachEvent::PointerAt {
+                event: NativePanePointer::Scroll { delta_y: -3, .. },
+                ..
+            })
+        ));
+        // Still full: flushing keeps everything, in order.
+        backlog.flush(&handle).unwrap();
+        assert_eq!(backlog.0.len(), 3);
+        drop(host);
+        assert!(
+            backlog.flush(&handle).is_err(),
+            "a closed queue is an error"
+        );
+    }
+
+    #[test]
+    fn input_backlog_is_bounded_dropping_motion_first() {
+        use bmux_cli::attach::{NativeAttachEvent, NativePanePointer};
+        let identity = PresentationIdentity {
+            epoch: switchy_uuid::Uuid::nil(),
+            revision: 1,
+            attached_id: switchy_uuid::Uuid::nil(),
+            viewport_generation: 1,
+        };
+        let motion = NativePanePointer::Motion {
+            drag: None,
+            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+        };
+        let mut backlog = InputBacklog::default();
+        backlog.hold(pointer(identity, 0.0, motion));
+        for _ in 1..MAX_INPUT_BACKLOG {
+            backlog.hold(NativeAttachEvent::PasteFromClipboard);
+        }
+        assert_eq!(backlog.0.len(), MAX_INPUT_BACKLOG);
+        backlog.hold(NativeAttachEvent::Close);
+        assert_eq!(backlog.0.len(), MAX_INPUT_BACKLOG);
+        assert!(!backlog.0.iter().any(is_pointer_motion), "motion made room");
+        assert!(matches!(backlog.0.back(), Some(NativeAttachEvent::Close)));
+        backlog.hold(pointer(identity, 1.0, motion));
+        assert!(
+            !backlog.0.iter().any(is_pointer_motion),
+            "new motion is dropped when full"
+        );
+    }
+
+    #[test]
+    fn renderer_rebuilds_back_off_to_a_few_seconds() {
+        assert_eq!(recovery_delay(1), std::time::Duration::from_millis(250));
+        assert_eq!(recovery_delay(2), std::time::Duration::from_millis(500));
+        assert_eq!(recovery_delay(5), std::time::Duration::from_secs(4));
+        assert_eq!(recovery_delay(50), std::time::Duration::from_secs(4));
+    }
+
     #[test]
     fn wake_never_replays_but_exposure_requires_current_drawable_output() {
         let redraw = &PlatformEvent::RedrawRequested;
@@ -2219,6 +2612,7 @@ mod tests {
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
+            backlog: InputBacklog::default(),
         }
     }
 

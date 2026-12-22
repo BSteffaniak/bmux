@@ -334,6 +334,32 @@ fn bmux_overlays_entire_bterm_family_but_not_native_settings() {
 }
 
 #[test]
+fn present_mode_defaults_to_auto_and_accepts_immediate() {
+    let mut input = inputs();
+    let resolved = input.resolve().unwrap();
+    assert_eq!(
+        resolved.native.window.present_mode,
+        crate::configuration::PresentMode::Auto
+    );
+    assert_eq!(
+        resolved.native.window.present_mode.policy(),
+        bterm_native_renderer::PresentPolicy::LowLatency
+    );
+    input.bterm = family(
+        "/bterm.toml",
+        "[bterm.window]\npresent_mode = \"immediate\"\n",
+    );
+    let resolved = input.resolve().unwrap();
+    assert_eq!(
+        resolved.native.window.present_mode.policy(),
+        bterm_native_renderer::PresentPolicy::Immediate
+    );
+    assert!(resolved.native.window.decorations);
+    input.bterm = family("/invalid.toml", "[bterm.window]\npresent_mode = \"fast\"\n");
+    assert!(input.resolve().is_err());
+}
+
+#[test]
 fn defaults_once_and_invalid_native_settings_fail() {
     let mut input = inputs();
     assert!(input.resolve().unwrap().native.window.decorations);

@@ -507,6 +507,15 @@ pub enum NativeAttachEvent {
 
 pub use super::native_input_metrics::{QueueLatencySnapshot, QueueMetricsSnapshot};
 
+/// Why [`NativeAttachHandle::offer`] did not queue an event, with the event.
+#[derive(Debug)]
+pub enum NativeOfferError {
+    /// The queue is full: the attachment has not caught up yet.
+    Full(Box<NativeAttachEvent>),
+    /// The attachment has ended.
+    Closed(Box<NativeAttachEvent>),
+}
+
 /// Bounded command sender. Closing all senders explicitly detaches the view.
 #[derive(Clone)]
 pub struct NativeAttachHandle(
@@ -664,6 +673,35 @@ impl NativeAttachHandle {
     /// # Errors
     /// Returns explicit queue backpressure or closed-receiver errors.
     pub fn try_send_traced(&self, event: NativeAttachEvent, trace: Option<KeyTrace>) -> Result<()> {
+        self.offer_traced(event, trace)
+            .map_err(|error| match error {
+                NativeOfferError::Full(_) => {
+                    bmux_error::err!("native attach input queue: no available capacity")
+                }
+                NativeOfferError::Closed(_) => {
+                    bmux_error::err!("native attach input queue: channel closed")
+                }
+            })
+    }
+    /// Queue `event` without waiting, handing it back when the queue is full
+    /// (the host may keep it and offer it again, or coalesce it with later
+    /// events) or closed (the attachment ended).
+    ///
+    /// # Errors
+    /// The queue is full or closed; the event comes back in the error.
+    pub fn offer(&self, event: NativeAttachEvent) -> std::result::Result<(), NativeOfferError> {
+        self.offer_traced(event, None)
+    }
+    /// [`Self::offer`] for a key being traced (see [`Self::try_send_traced`]). A trace
+    /// whose event comes back is dropped with it.
+    ///
+    /// # Errors
+    /// The queue is full or closed; the event comes back in the error.
+    pub fn offer_traced(
+        &self,
+        event: NativeAttachEvent,
+        trace: Option<KeyTrace>,
+    ) -> std::result::Result<(), NativeOfferError> {
         self.invalidate_pointer_authority(&event);
         let attempt = self.2.begin_attempt();
         match self.0.try_reserve() {
@@ -676,17 +714,13 @@ impl NativeAttachHandle {
                 });
                 Ok(())
             }
-            Err(error) => {
-                let reason = match error {
-                    switchy_async::sync::mpsc::error::TrySendError::Full(()) => {
-                        super::native_input_metrics::Rejection::Full
-                    }
-                    switchy_async::sync::mpsc::error::TrySendError::Closed(()) => {
-                        super::native_input_metrics::Rejection::Closed
-                    }
-                };
-                attempt.reject(reason);
-                Err(bmux_error::err!("native attach input queue: {error}"))
+            Err(switchy_async::sync::mpsc::error::TrySendError::Full(())) => {
+                attempt.reject(super::native_input_metrics::Rejection::Full);
+                Err(NativeOfferError::Full(Box::new(event)))
+            }
+            Err(switchy_async::sync::mpsc::error::TrySendError::Closed(())) => {
+                attempt.reject(super::native_input_metrics::Rejection::Closed);
+                Err(NativeOfferError::Closed(Box::new(event)))
             }
         }
     }

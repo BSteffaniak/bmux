@@ -642,3 +642,59 @@ fn large_images_show_a_view_at_pixel_resolution() {
     }
     assert_eq!(renderer.gpu.image_texture_count(), 0);
 }
+
+/// An unchanged frame is not drawn or presented again; an exposure shows it again.
+#[test]
+fn unchanged_output_is_presented_only_for_an_exposure() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let frame = prepare(area, PictureCapabilities::default(), |_| {});
+    renderer.present_shared(frame.clone()).unwrap();
+    assert_eq!(renderer.presented_frames(), 1);
+    let before = renderer.readback().unwrap();
+    renderer.present_shared(frame.clone()).unwrap();
+    assert_eq!(renderer.presented_frames(), 1, "nothing changed");
+    renderer.present_exposure(frame.clone()).unwrap();
+    assert_eq!(renderer.presented_frames(), 2, "an exposure presents again");
+    assert_eq!(renderer.readback().unwrap(), before);
+    renderer.verify_retained_output(&frame).unwrap();
+}
+
+/// An image that cannot be decoded shows a placeholder instead of failing the frame, and
+/// everything around it still draws.
+#[test]
+fn malformed_images_show_a_placeholder_and_the_frame_still_draws() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let destination = Rect::new(2, 2, 4, 2);
+    let frame = prepare(area, PictureCapabilities::default(), |cx| {
+        cx.push_image(ImageContribution::Present(ImagePlacement {
+            key: ImageKey::new("broken"),
+            payload: ImagePayload::Png {
+                bytes: b"not a png".to_vec().into(),
+                width: 2,
+                height: 2,
+            },
+            destination,
+            allocation: None,
+            clip: destination,
+            fit: ImageFit::Stretch,
+            lifecycle: ImageLifecycle::Frame,
+            z: 0,
+        }));
+    });
+    assert_eq!(frame.image_scene().placements().count(), 1);
+    let [cw, ch] = renderer.cell_size();
+    let (x, y) = ((3.5 * cw) as u32, (2.5 * ch) as u32);
+    renderer
+        .present_shared(prepare(area, PictureCapabilities::default(), |_| {}))
+        .unwrap();
+    let without = pixel(&renderer.readback().unwrap(), x, y);
+    renderer.present_shared(frame).unwrap();
+    let with = pixel(&renderer.readback().unwrap(), x, y);
+    assert_ne!(with, without, "the placeholder shows where the image would");
+}

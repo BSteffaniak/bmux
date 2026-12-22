@@ -19,5 +19,6 @@ pub type SurfaceTarget = std::sync::Arc<dyn wgpu::DisplayAndWindowHandle>;
 pub use bmux_frontend_runtime::geometry::PhysicalSize;
 pub use native::PICTURE_CAPABILITIES;
 pub use renderer::{
-    FrameTelemetry, NativeRenderer, PresentReport, RenderError, RendererOptions, TelemetrySummary,
+    FrameTelemetry, NativeRenderer, PresentPolicy, PresentReport, RenderError, RendererOptions,
+    TelemetrySummary,
 };

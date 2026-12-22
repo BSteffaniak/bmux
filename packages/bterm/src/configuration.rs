@@ -336,11 +336,40 @@ impl Default for CompanionConfiguration {
 #[serde(default, deny_unknown_fields)]
 pub struct WindowConfiguration {
     pub decorations: bool,
+    /// How the window's surface paces frames.
+    pub present_mode: PresentMode,
 }
 
 impl Default for WindowConfiguration {
     fn default() -> Self {
-        Self { decorations: true }
+        Self {
+            decorations: true,
+            present_mode: PresentMode::default(),
+        }
+    }
+}
+
+/// `[bterm.window].present_mode`: how the window's surface paces frames.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PresentMode {
+    /// The lowest-latency mode that never tears: mailbox where supported, else vsync with
+    /// one frame queued.
+    #[default]
+    Auto,
+    /// Show each frame as soon as it is drawn, without waiting for vertical blank: lowest
+    /// latency, but frames may tear. Falls back to `auto` where unsupported.
+    Immediate,
+}
+
+impl PresentMode {
+    /// The renderer's present policy for this setting.
+    #[must_use]
+    pub const fn policy(self) -> bterm_native_renderer::PresentPolicy {
+        match self {
+            Self::Auto => bterm_native_renderer::PresentPolicy::LowLatency,
+            Self::Immediate => bterm_native_renderer::PresentPolicy::Immediate,
+        }
     }
 }
 

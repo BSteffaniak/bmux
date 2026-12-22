@@ -41,6 +41,18 @@ impl Default for RendererOptions {
         }
     }
 }
+/// How a window's surface paces presentation (see `gpu::choose_present_mode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentPolicy {
+    /// The lowest-latency mode that never tears: Mailbox where the surface supports it, else
+    /// Fifo with one frame queued.
+    #[default]
+    LowLatency,
+    /// Present without waiting for vertical blank (may tear), where the surface supports it;
+    /// otherwise as [`Self::LowLatency`].
+    Immediate,
+}
+
 /// Output has been submitted and the acquired surface image presented. Not a scene commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentReport {
@@ -66,6 +78,10 @@ pub enum RenderError {
     #[error("window is minimized")]
     Suspended,
 }
+/// What an image that cannot be drawn (malformed, beyond the size limits, or with no room
+/// left in this frame's atlas) shows instead: a dim translucent box, so the frame still draws.
+const IMAGE_PLACEHOLDER: [f32; 4] = [0.25, 0.25, 0.25, 0.6];
+
 /// Window-owned GPU resources and reconstructible raster caches. Drop releases both.
 pub struct NativeRenderer {
     gpu: Gpu,
@@ -81,6 +97,14 @@ pub struct NativeRenderer {
 }
 impl NativeRenderer {
     pub async fn new(target: SurfaceTarget, options: RendererOptions) -> Result<Self, RenderError> {
+        Self::with_present_policy(target, options, PresentPolicy::default()).await
+    }
+    /// As [`Self::new`], with the surface paced by `policy`.
+    pub async fn with_present_policy(
+        target: SurfaceTarget,
+        options: RendererOptions,
+        policy: PresentPolicy,
+    ) -> Result<Self, RenderError> {
         let typography = RendererTypography {
             font_size: options.font_size,
             ..Default::default()
@@ -89,7 +113,7 @@ impl NativeRenderer {
         let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
         let cell = geometry.cell_size;
         let ascent = geometry.baseline;
-        let gpu = Gpu::new(target, options.size).await?;
+        let gpu = Gpu::new(target, options.size, policy).await?;
         Ok(Self {
             gpu,
             text,
@@ -136,6 +160,12 @@ impl NativeRenderer {
             damage: DamageTracker::default(),
             telemetry: None,
         })
+    }
+
+    /// Frames submitted for output so far, for tests.
+    #[cfg(test)]
+    pub(crate) const fn presented_frames(&self) -> u64 {
+        self.gpu.presented
     }
 
     /// How many vertex runs the last frame split into, for tests.
@@ -234,6 +264,11 @@ impl NativeRenderer {
     pub fn presentation_config(&self) -> (u32, u32) {
         self.gpu.presentation_config()
     }
+    /// The surface's present mode, by name ("mailbox", "fifo", "immediate", ...).
+    #[must_use]
+    pub fn present_mode_name(&self) -> &'static str {
+        self.gpu.present_mode_name()
+    }
     /// Poll lifetime counters and last-128-attempt percentiles, including failures.
     /// Summary calculation is bounded and happens only when requested by the caller.
     pub fn telemetry_summary(&self) -> Option<TelemetrySummary> {
@@ -254,10 +289,39 @@ impl NativeRenderer {
         &mut self,
         prepared: std::sync::Arc<PreparedPresentation>,
     ) -> Result<PresentReport, RenderError> {
+        self.present_output(prepared, false)
+    }
+
+    /// Show the retained output again after the window system lost what it showed (an
+    /// exposure). `prepared` is the output last presented: unchanged cells are not drawn
+    /// again, only the retained composition is copied to the surface.
+    ///
+    /// # Errors
+    /// As [`Self::present_shared`].
+    pub fn present_exposure(
+        &mut self,
+        prepared: std::sync::Arc<PreparedPresentation>,
+    ) -> Result<PresentReport, RenderError> {
+        self.present_output(prepared, true)
+    }
+
+    fn present_output(
+        &mut self,
+        prepared: std::sync::Arc<PreparedPresentation>,
+        exposure: bool,
+    ) -> Result<PresentReport, RenderError> {
         let enabled = self.telemetry.is_some();
         let mut measurement = Measurement::new(enabled);
         self.gpu.begin_telemetry(enabled);
-        let mut result = self.present_inner(&prepared, &mut measurement);
+        let mut result = self.present_inner(&prepared, &mut measurement, exposure);
+        // A frame that overflowed a full atlas has scheduled the atlas's reset: draw it
+        // again at once against the empty atlas, rather than failing the frame.
+        if result.is_err() && self.gpu.atlas_evictable() {
+            self.damage.invalidate();
+            measurement = Measurement::new(enabled);
+            self.gpu.begin_telemetry(enabled);
+            result = self.present_inner(&prepared, &mut measurement, exposure);
+        }
         if result.is_err() {
             self.damage.invalidate();
         }
@@ -306,13 +370,22 @@ impl NativeRenderer {
         let Some((rect, clip)) = image_geometry(placement, origin, cell, winning_clip) else {
             return Ok(());
         };
-        let key = images::cache_key(&placement.payload)?;
-        let (image, cache_hit) = self.images.get_with_status(key)?;
+        let decoded =
+            images::cache_key(&placement.payload).and_then(|key| self.images.get_with_status(key));
+        let Ok((image, cache_hit)) = decoded else {
+            return self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip);
+        };
         if cache_hit {
             measurement.sample.image_cache_hits += 1;
         } else {
             measurement.sample.image_cache_misses += 1;
             measurement.sample.image_decode_count += 1;
+        }
+        if self
+            .gpu
+            .atlas_cannot_fit(image.width, image.height, &image.rgba)
+        {
+            return self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip);
         }
         let uv = self
             .gpu
@@ -324,6 +397,7 @@ impl NativeRenderer {
         &mut self,
         prepared: &PreparedPresentation,
         measurement: &mut Measurement,
+        exposure: bool,
     ) -> Result<PresentReport, RenderError> {
         if self.options.size.is_empty() {
             return Err(RenderError::Suspended);
@@ -436,6 +510,14 @@ impl NativeRenderer {
         } else {
             self.prepare_native_pictures(prepared, measurement)?
         };
+        // Nothing changed and the surface still shows the retained composition: presenting
+        // would only copy the same pixels again (and wait for a surface image to do it).
+        if regions.is_empty() && !exposure && self.gpu.retained_valid() {
+            return Ok(PresentReport {
+                generation: 0,
+                telemetry: None,
+            });
+        }
         for region in regions {
             self.gpu.set_damage_clip(region);
             self.gpu.quad(region, None, [0.0, 0.0, 0.0, 1.0], region)?;
@@ -727,16 +809,26 @@ impl NativeRenderer {
         if self.draw_large_image(placement, rect, clip, measurement)? {
             return Ok(());
         }
-        let key = images::cache_key(&placement.payload)?;
+        let Ok(key) = images::cache_key(&placement.payload) else {
+            return self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip);
+        };
         let uv = match uploaded.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let (image, cache_hit) = self.images.get_with_status(key)?;
+                let Ok((image, cache_hit)) = self.images.get_with_status(key) else {
+                    return self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip);
+                };
                 if cache_hit {
                     measurement.sample.image_cache_hits += 1;
                 } else {
                     measurement.sample.image_cache_misses += 1;
                     measurement.sample.image_decode_count += 1;
+                }
+                if self
+                    .gpu
+                    .atlas_cannot_fit(image.width, image.height, &image.rgba)
+                {
+                    return self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip);
                 }
                 let uv = self
                     .gpu
@@ -772,7 +864,16 @@ impl NativeRenderer {
                 let (_, _, mut rgba) = images::decode(&placement.payload)?;
                 images::premultiply(&mut rgba);
                 Ok(rgba)
-            })?;
+            });
+        let bind = match bind {
+            // A malformed or oversized image is shown as missing, not a failed frame. (A
+            // failed decode leaves no texture claiming the payload.)
+            Err(RenderError::Image(_) | RenderError::Capacity(_)) if decoded => {
+                self.gpu.quad(rect, None, IMAGE_PLACEHOLDER, clip)?;
+                return Ok(true);
+            }
+            bind => bind?,
+        };
         let Some(bind) = bind else {
             return Ok(false);
         };

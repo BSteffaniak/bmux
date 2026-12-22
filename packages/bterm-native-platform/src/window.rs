@@ -163,6 +163,7 @@ pub struct WindowContext<'a> {
     proxy: &'a PlatformProxy,
     accessibility: &'a mut crate::accessibility::AccessibilityAdapter,
     redraw_deadline: &'a Cell<Option<Instant>>,
+    wake_deadline: &'a Cell<Option<Instant>>,
 }
 
 impl WindowContext<'_> {
@@ -236,6 +237,14 @@ impl WindowContext<'_> {
     pub fn request_redraw(&self) {
         self.window.request_redraw();
     }
+
+    /// Schedule at most one future [`PlatformEvent::Wake`], retaining the earliest
+    /// outstanding deadline. For work that must be serviced later but draws nothing by
+    /// itself (polling queued output, retries): unlike [`Self::request_redraw_at`], it never
+    /// makes the window system ask for a redraw.
+    pub fn request_wake_at(&self, deadline: Instant) {
+        schedule_redraw(self.wake_deadline, deadline);
+    }
     pub fn exit(&self) {
         self.event_loop.exit();
     }
@@ -284,6 +293,7 @@ struct Host<A> {
     shown: bool,
     input: crate::input::InputAdapter,
     redraw_deadline: Cell<Option<Instant>>,
+    wake_deadline: Cell<Option<Instant>>,
     error: Option<PlatformError>,
 }
 
@@ -304,6 +314,7 @@ impl<A: WindowApplication> Host<A> {
             proxy: &self.proxy,
             accessibility,
             redraw_deadline: &self.redraw_deadline,
+            wake_deadline: &self.wake_deadline,
         };
         if let Err(err) = self.application.event(&mut context, event) {
             self.error = Some(err);
@@ -322,21 +333,34 @@ impl<A: WindowApplication> Host<A> {
 impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         crate::stats::count_iteration();
-        if self.active
-            && self.error.is_none()
-            && let Some(deadline) = self.redraw_deadline.get()
+        if !self.active || self.error.is_some() {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .wake_deadline
+            .get()
+            .is_some_and(|deadline| deadline <= now)
         {
-            if deadline <= Instant::now() {
-                self.redraw_deadline.set(None);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
-                return;
+            self.wake_deadline.set(None);
+            crate::stats::count_wake();
+            // May schedule further deadlines, read below.
+            self.dispatch(event_loop, PlatformEvent::Wake);
+        }
+        if let Some(deadline) = self.redraw_deadline.get()
+            && deadline <= now
+        {
+            self.redraw_deadline.set(None);
+            if let Some(window) = &self.window {
+                window.request_redraw();
             }
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        let next = [self.redraw_deadline.get(), self.wake_deadline.get()]
+            .into_iter()
+            .flatten()
+            .min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -379,6 +403,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
         if self.active {
             self.active = false;
             self.redraw_deadline.set(None);
+            self.wake_deadline.set(None);
             self.input = crate::input::InputAdapter::default();
             if let Some(adapter) = self.accessibility.as_mut() {
                 adapter.invalidate();
@@ -532,6 +557,7 @@ fn run_prepared(
         shown: false,
         input: crate::input::InputAdapter::default(),
         redraw_deadline: Cell::new(None),
+        wake_deadline: Cell::new(None),
         accessibility: None,
         error: None,
     };

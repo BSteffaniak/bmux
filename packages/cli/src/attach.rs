@@ -10,7 +10,7 @@ pub use bmux_plugin::prompt::PromptPort;
 
 pub use crate::runtime::attach::runtime::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativeClipboardRequest,
-    NativePanePointer, NativePaneZoomRefresh, NativePaneZoomRequestReceipt,
+    NativeOfferError, NativePanePointer, NativePaneZoomRefresh, NativePaneZoomRequestReceipt,
     NativePaneZoomRequestStatus, NativePaneZoomTarget, PresentationEventsTap, QueueLatencySnapshot,
     QueueMetricsSnapshot, run_native_with_client,
 };

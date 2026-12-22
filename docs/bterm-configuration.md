@@ -68,7 +68,8 @@ not disable BMUX itself or erase BMUX settings provided in the Bterm file.
 
 ## Superset file example
 
-The native configuration type currently accepts `[bterm.window].decorations`.
+The native configuration type accepts `[bterm.window].decorations` and
+`[bterm.window].present_mode`.
 The shared resolver also accepts ordinary BMUX fields in the same document:
 
 ```toml
@@ -77,6 +78,19 @@ scrollback_limit = 5000
 
 [bterm.window]
 decorations = false
+```
+
+`[bterm.window].present_mode` chooses how the window paces frames. The default,
+`"auto"`, uses the lowest-latency mode that never tears: mailbox presentation where
+the graphics driver supports it, otherwise vsync with a single frame queued.
+`"immediate"` shows each frame as soon as it is drawn, without waiting for vertical
+blank, for the least latency at the cost of possible tearing; where the driver
+cannot present immediately it falls back to `"auto"`. Bterm logs the mode it chose
+on startup (`bterm: surface present mode ...`).
+
+```toml
+[bterm.window]
+present_mode = "immediate"
 ```
 
 This file controls new windows, not an existing window's native chrome.

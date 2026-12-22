@@ -1,6 +1,6 @@
 //! Private bounded texture upload and a single alpha-blended quad batch.
 use crate::SurfaceTarget;
-use crate::renderer::{FrameTelemetry, RenderError, telemetry::elapsed_ns};
+use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
@@ -81,6 +81,28 @@ impl AtlasCache {
     fn check_frame(&self) -> Result<(), RenderError> {
         self.frame_error
             .map_or(Ok(()), |message| Err(RenderError::Capacity(message)))
+    }
+    /// Whether `admit` would accept this bitmap now (already held, or room for it).
+    fn fits(&self, width: u32, height: u32, bytes: &[u8]) -> bool {
+        if self.frame_error.is_some()
+            || width == 0
+            || height == 0
+            || width > ATLAS
+            || height > ATLAS
+        {
+            return false;
+        }
+        let mut shelf = self.shelf;
+        if shelf[0] + width > ATLAS {
+            shelf = [0, shelf[1] + shelf[2], 0];
+        }
+        let room = shelf[1] + height <= ATLAS
+            && self.count < MAX_CACHE_ENTRIES
+            && bytes.len() <= MAX_CACHE_BYTES - self.pixel_bytes;
+        room || self
+            .entries
+            .get(&ContentKey::new(width, height, bytes))
+            .is_some_and(|entries| entries.iter().any(|entry| entry.pixels.as_ref() == bytes))
     }
     fn admit(&mut self, key: ContentKey, bytes: &[u8]) -> Result<([u32; 2], bool), RenderError> {
         self.check_frame()?;
@@ -188,6 +210,11 @@ pub(crate) struct Gpu {
     atlas: AtlasCache,
     white_initialized: bool,
     completion_failure: Option<String>,
+    /// The last frame's submission, until a later frame (or readback) has seen it complete.
+    in_flight: Option<wgpu::SubmissionIndex>,
+    /// Frames submitted for output, for tests.
+    #[cfg(test)]
+    pub(crate) presented: u64,
     size: PhysicalSize,
     failure: Arc<Mutex<Option<String>>>,
     telemetry: Option<FrameTelemetry>,
@@ -350,8 +377,39 @@ fn instance_descriptor() -> wgpu::InstanceDescriptor {
     descriptor
 }
 
+/// The present mode a window surface supporting `supported` uses under `policy`: Immediate
+/// when asked for and supported, else Mailbox (newest frame shown at the next vblank, no
+/// tearing, never blocks), else Fifo (always supported; queued to one frame, see
+/// [`SURFACE_FRAME_LATENCY`]). `get_default_config` would pick the driver's first mode, which
+/// is often Fifo with two frames queued: up to two refresh intervals between a keystroke's
+/// frame and the display.
+pub(crate) fn choose_present_mode(
+    supported: &[wgpu::PresentMode],
+    policy: PresentPolicy,
+) -> wgpu::PresentMode {
+    if policy == PresentPolicy::Immediate && supported.contains(&wgpu::PresentMode::Immediate) {
+        wgpu::PresentMode::Immediate
+    } else if supported.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::Fifo
+    }
+}
+
+/// Frames a window surface queues ahead of the display. One: the renderer draws on demand, so
+/// a deeper queue only adds latency.
+const SURFACE_FRAME_LATENCY: u32 = 1;
+
+/// How long the next frame waits at most for the previous frame's GPU work before treating
+/// completion as uncertain (see [`require_completion`]).
+const COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Gpu {
-    pub async fn new(target: SurfaceTarget, size: PhysicalSize) -> Result<Self, RenderError> {
+    pub async fn new(
+        target: SurfaceTarget,
+        size: PhysicalSize,
+        policy: PresentPolicy,
+    ) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(instance_descriptor());
         let surface = instance
             .create_surface(target.clone())
@@ -368,6 +426,7 @@ impl Gpu {
             &adapter,
             Some(WindowSurface { surface, target }),
             size,
+            policy,
         )
         .await
     }
@@ -392,7 +451,7 @@ impl Gpu {
                     RenderError::Device(format!("{error}; software fallback: {fallback}"))
                 })?,
         };
-        Self::with_adapter(instance, &adapter, None, size).await
+        Self::with_adapter(instance, &adapter, None, size, PresentPolicy::default()).await
     }
 
     async fn with_adapter(
@@ -400,6 +459,7 @@ impl Gpu {
         adapter: &wgpu::Adapter,
         window: Option<WindowSurface>,
         size: PhysicalSize,
+        policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -435,13 +495,16 @@ impl Gpu {
                 .surface
                 .get_default_config(adapter, size.width.max(1), size.height.max(1))
                 .ok_or_else(|| RenderError::Device("no compatible surface format".into()))?;
-            config.format = window
-                .surface
-                .get_capabilities(adapter)
+            let capabilities = window.surface.get_capabilities(adapter);
+            config.format = capabilities
                 .formats
-                .into_iter()
+                .iter()
+                .copied()
                 .find(wgpu::TextureFormat::is_srgb)
                 .ok_or_else(|| RenderError::Device("surface has no sRGB output format".into()))?;
+            // Every later configure (resize, outdated, lost, suboptimal) reuses this config.
+            config.present_mode = choose_present_mode(&capabilities.present_modes, policy);
+            config.desired_maximum_frame_latency = SURFACE_FRAME_LATENCY;
             window.surface.configure(&device, &config);
             config
         } else {
@@ -549,6 +612,9 @@ impl Gpu {
             atlas: AtlasCache::default(),
             white_initialized: false,
             completion_failure: None,
+            in_flight: None,
+            #[cfg(test)]
+            presented: 0,
             size,
             failure,
             telemetry: None,
@@ -570,6 +636,22 @@ impl Gpu {
             return Err(RenderError::Device(error.clone()));
         }
         Ok(())
+    }
+    /// Wait (bounded) for the last frame's GPU work. A timeout or failure leaves completion
+    /// uncertain, which is sticky (see [`require_completion`]).
+    fn await_previous(&mut self) -> Result<(), RenderError> {
+        let Some(submission) = self.in_flight.take() else {
+            return Ok(());
+        };
+        let waited = self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(COMPLETION_TIMEOUT),
+        });
+        require_completion(
+            waited.map(|_| ()).map_err(|error| error.to_string()),
+            &mut self.completion_failure,
+        )?;
+        self.check_failure()
     }
     pub fn resize(&mut self, size: PhysicalSize) {
         self.size = size;
@@ -596,6 +678,33 @@ impl Gpu {
             self.config.present_mode as u32,
             self.config.desired_maximum_frame_latency,
         )
+    }
+    /// The surface's present mode, by name.
+    pub fn present_mode_name(&self) -> &'static str {
+        match self.config.present_mode {
+            wgpu::PresentMode::Mailbox => "mailbox",
+            wgpu::PresentMode::Fifo => "fifo",
+            wgpu::PresentMode::FifoRelaxed => "fifo-relaxed",
+            wgpu::PresentMode::Immediate => "immediate",
+            wgpu::PresentMode::AutoVsync => "auto-vsync",
+            wgpu::PresentMode::AutoNoVsync => "auto-no-vsync",
+        }
+    }
+    /// Whether the retained composition holds the last presented frame.
+    pub const fn retained_valid(&self) -> bool {
+        self.retained_valid
+    }
+    /// Whether this frame failed on an atlas full of earlier frames' bitmaps, which the next
+    /// [`Self::begin`] evicts: drawing the frame again then can succeed.
+    pub const fn atlas_evictable(&self) -> bool {
+        self.atlas.reset_pending && !self.atlas.fresh_frame
+    }
+    /// Whether an RGBA bitmap of `width` x `height` (`bytes` long) can never be admitted this
+    /// frame: the atlas holds only this frame's bitmaps and has no room left for it. (In an
+    /// atlas holding earlier frames' bitmaps, admission failing evicts them instead; see
+    /// [`Self::atlas_evictable`].)
+    pub(crate) fn atlas_cannot_fit(&self, width: u32, height: u32, bytes: &[u8]) -> bool {
+        self.atlas.fresh_frame && !self.atlas.fits(width, height, bytes)
     }
     pub fn begin_telemetry(&mut self, enabled: bool) {
         self.telemetry = enabled.then(FrameTelemetry::default);
@@ -1220,6 +1329,15 @@ impl Gpu {
                 )));
             }
         };
+        // The previous frame's GPU work, waited for here rather than before presenting it: by
+        // now it has normally finished, and its frame reached the display without the CPU
+        // sitting between submit and present.
+        let wait_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
+        let previous = self.await_previous();
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.gpu_wait_ns = elapsed_ns(wait_start);
+        }
+        previous?;
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let scene_vertices = self.vertices.len() as u32;
@@ -1364,18 +1482,9 @@ impl Gpu {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
         let validation = validation_scope.pop();
-        let wait_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let waited = self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(2)),
-        });
-        if let Some(telemetry) = &mut self.telemetry {
-            telemetry.gpu_wait_ns = elapsed_ns(wait_start);
-        }
-        require_completion(
-            waited.map(|_| ()).map_err(|error| error.to_string()),
-            &mut self.completion_failure,
-        )?;
+        self.in_flight = Some(submission);
+        // wgpu validates on the CPU as commands are recorded and submitted, so the scope's
+        // result is ready now: no GPU wait stands between this frame and its present.
         let validation_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let validation_error = switchy_async::owned::block_on(validation);
         if let Some(telemetry) = &mut self.telemetry {
@@ -1392,6 +1501,13 @@ impl Gpu {
         let suboptimal = output.as_ref().is_some_and(|(_, suboptimal)| *suboptimal);
         if let Some((frame, _)) = output {
             self.queue.present(frame);
+        }
+        // Run completion callbacks (device loss among them) without blocking; the next frame
+        // waits for this one's work before reusing anything (see `await_previous`).
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        #[cfg(test)]
+        {
+            self.presented += 1;
         }
         self.retained_valid = true;
         self.pictures.textures.commit();
@@ -1740,6 +1856,56 @@ mod tests {
         assert_eq!(cache.count, 0);
         assert!(cache.entries.is_empty());
         assert_eq!(put(&mut cache, 1, 1, &[2; 4]).0, [1, 0]);
+    }
+
+    #[test]
+    fn fits_matches_admission_and_only_a_fresh_frame_cannot_fit() {
+        let mut cache = AtlasCache::default();
+        cache.begin();
+        assert!(cache.fresh_frame);
+        assert!(cache.fits(1, 1, &[1; 4]));
+        put(&mut cache, 1, 1, &[1; 4]);
+        // The shelf is full: a new bitmap does not fit, one already held does.
+        cache.shelf = [ATLAS, ATLAS - 1, 1];
+        assert!(!cache.fits(1, 1, &[2; 4]));
+        assert!(cache.fits(1, 1, &[1; 4]));
+        assert!(!cache.fits(0, 1, &[]));
+        // A later frame over the same full atlas: admission evicts instead.
+        cache.begin();
+        assert!(!cache.fresh_frame);
+        assert!(!cache.fits(1, 1, &[2; 4]));
+        assert!(
+            cache
+                .admit(ContentKey::new(1, 1, &[2; 4]), &[2; 4])
+                .is_err()
+        );
+        assert!(cache.reset_pending && !cache.fresh_frame);
+        // Once a frame failed, nothing fits until the next begin.
+        assert!(!cache.fits(1, 1, &[1; 4]));
+    }
+
+    #[test]
+    fn present_mode_prefers_mailbox_then_fifo_and_immediate_only_on_request() {
+        use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+        let all = [Fifo, FifoRelaxed, Immediate, Mailbox];
+        assert_eq!(
+            choose_present_mode(&all, PresentPolicy::LowLatency),
+            Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&all, PresentPolicy::Immediate),
+            Immediate
+        );
+        assert_eq!(
+            choose_present_mode(&[Fifo, Immediate], PresentPolicy::LowLatency),
+            Fifo
+        );
+        assert_eq!(
+            choose_present_mode(&[Fifo, Mailbox], PresentPolicy::Immediate),
+            Mailbox
+        );
+        assert_eq!(choose_present_mode(&[Fifo], PresentPolicy::Immediate), Fifo);
+        assert_eq!(choose_present_mode(&[], PresentPolicy::LowLatency), Fifo);
     }
 
     #[test]
