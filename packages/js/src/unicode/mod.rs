@@ -167,9 +167,15 @@ pub fn string_property(name: &str) -> Option<StringProperty> {
     };
     let mut singles = Vec::new();
     let mut seqs = Vec::new();
-    for (_, s, q) in parts {
+    for &(_, s, q) in parts {
+        let mut q = q;
         singles.extend_from_slice(s);
-        seqs.extend_from_slice(q);
+        // Each sequence: its length, then its code points.
+        while let Some((&n, rest)) = q.split_first() {
+            let (seq, more) = rest.split_at(n as usize);
+            seqs.push(seq);
+            q = more;
+        }
     }
     Some((singles, seqs))
 }

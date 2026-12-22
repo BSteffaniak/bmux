@@ -436,7 +436,10 @@ fn generate_unicode_tables() {
     }
     out.push_str(
         "/// Properties of strings: (name, single code points, longer sequences).\n\
-         pub static STRING_PROPERTIES: &[(&str, &[(u32, u32)], &[&[u32]])] = &[\n",
+         ///\n\
+         /// The sequences are one stream, each its length and then its code points: a slice per\n\
+         /// sequence would cost a load-time relocation each.\n\
+         pub static STRING_PROPERTIES: &[(&str, &[(u32, u32)], &[u32])] = &[\n",
     );
     for (name, (mut singles, seqs)) in props {
         singles.sort_unstable();
@@ -444,11 +447,11 @@ fn generate_unicode_tables() {
         write_range_body(&mut out, &singles);
         out.push_str("    ], &[\n");
         for s in &seqs {
-            out.push_str("        &[");
+            write!(out, "        {}, ", s.len()).unwrap();
             for c in s {
                 write!(out, "0x{c:X}, ").unwrap();
             }
-            out.push_str("],\n");
+            out.push('\n');
         }
         out.push_str("    ]),\n");
     }
