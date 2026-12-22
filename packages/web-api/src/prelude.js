@@ -1406,14 +1406,14 @@
     for (const part of URL_PARTS) {
       Object.defineProperty(cls.prototype, part, {
         configurable: true,
-        get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref)[part]; } catch (e) { return ""; } },
-        set(v) { const h = this.getAttribute("href"); let u; try { u = new URL(h === null ? "" : h, locationHref); } catch (e) { return; } u[part] = v; this.setAttribute("href", u.href); },
+        get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref())[part]; } catch (e) { return ""; } },
+        set(v) { const h = this.getAttribute("href"); let u; try { u = new URL(h === null ? "" : h, baseHref()); } catch (e) { return; } u[part] = v; this.setAttribute("href", u.href); },
       });
     }
-    Object.defineProperty(cls.prototype, "origin", { configurable: true, get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref).origin; } catch (e) { return ""; } } });
+    Object.defineProperty(cls.prototype, "origin", { configurable: true, get() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref()).origin; } catch (e) { return ""; } } });
   }
   class HTMLAnchorElement extends HTMLElement {
-    get href() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, locationHref).href; } catch (e) { return h; } }
+    get href() { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref()).href; } catch (e) { return h; } }
     set href(v) { this.setAttribute("href", v); }
     get text() { return this.textContent; }
     set text(v) { this.textContent = v; }
@@ -1766,7 +1766,7 @@
   class HTMLIFrameElement extends HTMLElement {
     get contentWindow() { return H.frameWindow(this[ID]); }
     get contentDocument() { return H.frameDocument(this[ID]); }
-    get src() { const v = this.getAttribute("src"); return v === null || v === "" ? "" : new URL(v, locationHref).href; }
+    get src() { const v = this.getAttribute("src"); return v === null || v === "" ? "" : new URL(v, baseHref()).href; }
     set src(v) { this.setAttribute("src", v); }
     get srcdoc() { return this.getAttribute("srcdoc") || ""; }
     set srcdoc(v) { this.setAttribute("srcdoc", v); }
@@ -3022,7 +3022,11 @@
   // navigations (and traversal past this document's entries) belong to the
   // host; same-document ones (fragments, pushState) happen here and are
   // reported to the host as URL changes.
-  let locationHref = H.resolve("");
+  let locationHref = H.documentUrl();
+  // The document base URL: the document URL, except in a `srcdoc` / `about:blank` frame,
+  // whose base is its parent's.
+  const inheritedBase = H.inheritedBase();
+  const baseHref = () => inheritedBase === null ? locationHref : inheritedBase;
   const entries = [{ url: locationHref, state: null }];
   let entryIndex = 0;
   const URL_PUSH = 0, URL_REPLACE = 1, URL_TRAVERSE = 2;
@@ -3053,7 +3057,7 @@
   }
   function navigate(href, replace) {
     let url;
-    try { url = new URL(String(href), locationHref).href; } catch (e) {
+    try { url = new URL(String(href), baseHref()).href; } catch (e) {
       throw new DOMException("Failed to navigate: '" + href + "' is not a valid URL.", "SyntaxError");
     }
     if (isFragmentNavigation(url)) navigateFragment(url, replace);
@@ -3118,7 +3122,7 @@
     let href = locationHref;
     if (url !== undefined && url !== null) {
       let parsed;
-      try { parsed = new URL(String(url), locationHref); } catch (e) {
+      try { parsed = new URL(String(url), baseHref()); } catch (e) {
         throw new DOMException("Failed to execute '" + (replace ? "replaceState" : "pushState") + "' on 'History': '" + url + "' is not a valid URL.", "SyntaxError");
       }
       const current = new URL(locationHref);
@@ -3148,7 +3152,7 @@
     sendBeacon(url, data) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
       let parsed;
-      try { parsed = new URL(String(url), locationHref); } catch (e) {
+      try { parsed = new URL(String(url), baseHref()); } catch (e) {
         throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.");
       }
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
@@ -3205,7 +3209,7 @@
       for (const frame of G.document.querySelectorAll("iframe")) {
         if (frame.getAttribute("name") === target) {
           const w = frame.contentWindow;
-          if (url && w) w.location.href = new URL(url, locationHref).href;
+          if (url && w) w.location.href = new URL(url, baseHref()).href;
           return noopener ? null : frame.contentWindow;
         }
       }
@@ -3669,7 +3673,7 @@
     static parse(u, b) { try { return new URL(u, b); } catch (e) { return null; } }
     static createObjectURL(obj) {
       if (!(obj instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-      const url = "blob:" + new URL(locationHref).origin + "/" + G.crypto.randomUUID();
+      const url = "blob:" + location.origin + "/" + G.crypto.randomUUID();
       blobUrls.set(url, obj);
       H.blobRegister(url, obj[BYTES], obj.type);
       return url;
@@ -4029,14 +4033,14 @@
       return r;
     }
     static error() { const r = new Response(null, { status: 200 }); r.status = 0; r.type = "error"; return r; }
-    static redirect(url, status) { const r = new Response(null, { status: status || 302 }); r.headers.set("location", new URL(url, locationHref).href); return r; }
+    static redirect(url, status) { const r = new Response(null, { status: status || 302 }); r.headers.set("location", new URL(url, baseHref()).href); return r; }
   }
   Object.assign(Response.prototype, BodyMethods);
   class Request {
     constructor(input, init) {
       init = init || {};
       const base = input instanceof Request ? input : null;
-      this.url = base ? base.url : new URL(String(input), locationHref).href;
+      this.url = base ? base.url : new URL(String(input), baseHref()).href;
       this.method = String(init.method || (base ? base.method : "GET")).toUpperCase();
       this.headers = new Headers(init.headers || (base ? base.headers : undefined));
       this.signal = init.signal || (base ? base.signal : null) || new AbortController().signal;
@@ -4128,7 +4132,7 @@
     }
     open(method, url, async) {
       this._method = String(method).toUpperCase();
-      this._url = new URL(String(url), locationHref).href;
+      this._url = new URL(String(url), baseHref()).href;
       this._async = async !== false;
       this._headers = {};
       this._send++;
@@ -4744,7 +4748,7 @@
     if (t && t.toLowerCase() !== "_self") return false;
     if (H.getAttr(link[ID], "download") !== undefined) return false;
     let url;
-    try { url = new URL(H.getAttr(link[ID], "href"), locationHref); } catch (e) { return false; }
+    try { url = new URL(H.getAttr(link[ID], "href"), baseHref()); } catch (e) { return false; }
     if (!isFragmentNavigation(url.href)) return false;
     navigateFragment(url.href, false);
     return true;

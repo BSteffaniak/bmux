@@ -154,6 +154,8 @@ pub struct FrameInfo {
     pub origin: String,
     /// Whether its scripts run.
     pub scripts: bool,
+    /// Its base URL is its parent's (`srcdoc`, `about:blank`), not its own URL.
+    pub inherits_base: bool,
     /// Child contexts by `<iframe>` element (`None`: the host has no frame for it).
     pub children: RefCell<BTreeMap<NodeId, Option<Rc<State>>>>,
     /// All contexts of the page.
@@ -172,6 +174,7 @@ impl FrameInfo {
             parent: None,
             origin,
             scripts: true,
+            inherits_base: false,
             children: RefCell::new(BTreeMap::new()),
             frames,
         }
@@ -255,12 +258,13 @@ fn new_state(
         frames.origin_of(&document.url)
     };
     let host = Rc::clone(&document.host);
+    let inherits_base = document.url.starts_with("about:");
     let state = Rc::new(State {
         modules: Rc::new(crate::modules::PageModules::new(Rc::clone(&document.host))),
         fault: Rc::clone(&parent.fault),
-        // `srcdoc` and `about:blank` documents resolve against (and report) their parent's
-        // base URL.
-        document_url: RefCell::new((!document.inherits_origin).then_some(document.url)),
+        // `srcdoc` and `about:blank` documents report their own URL and resolve against their
+        // parent's base URL (`inherits_base`).
+        document_url: RefCell::new(Some(document.url)),
         compile_hooked: parent.compile_hooked,
         compile_active: Rc::clone(&parent.compile_active),
         frame: FrameInfo {
@@ -269,6 +273,7 @@ fn new_state(
             parent: Some((parent.frame.id, element)),
             origin,
             scripts: document.scripts,
+            inherits_base,
             children: RefCell::new(BTreeMap::new()),
             frames: Rc::clone(&frames),
         },
@@ -587,6 +592,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
         let href = call.arg(1).map_or(Ok(String::new()), |v| rt.to_string(v))?;
         navigate(rt, &target, &href)?;
         Ok(rt.undefined())
+    });
+    // The document URL (`location.href`, `document.URL`) and, for a frame whose base URL is
+    // its parent's, that base (`null` otherwise: the base follows the document URL).
+    native!("documentUrl", |rt, s, call| rt.string(&s.url()));
+    native!("inheritedBase", |rt, s, call| if s.frame.inherits_base {
+        rt.string(&s.base_url())
+    } else {
+        Ok(rt.null())
     });
     // This context's own origin as `location.origin` / `window.origin` show it.
     native!("frameOrigin", |rt, s, call| rt

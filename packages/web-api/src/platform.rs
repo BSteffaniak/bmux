@@ -69,9 +69,23 @@ impl State {
             .unwrap_or_else(|| self.host.resolve(""))
     }
 
-    /// Resolve `href` against the current document URL.
+    /// The document's base URL: its URL, except for a `srcdoc` or `about:blank` frame, whose
+    /// base is its parent's.
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        if self.frame.inherits_base {
+            self.host.resolve("")
+        } else {
+            self.url()
+        }
+    }
+
+    /// Resolve `href` against the document's base URL.
     #[must_use]
     pub fn resolve(&self, href: &str) -> String {
+        if self.frame.inherits_base {
+            return self.host.resolve(href);
+        }
         let Some(url) = self.document_url.borrow().clone() else {
             return self.host.resolve(href);
         };
@@ -312,7 +326,8 @@ fn script_source(state: &State, node: NodeId) -> Option<(String, String)> {
             );
             return None;
         }
-        return Some((text, format!("{}#inline-{}", state.url(), node.0)));
+        // Named after the base URL: an inline module's imports resolve against it.
+        return Some((text, format!("{}#inline-{}", state.base_url(), node.0)));
     };
     let url = state.resolve(&src);
     match host.fetch_script_element(node, &url) {
@@ -335,7 +350,7 @@ pub fn run_script_element<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, nod
         ScriptKind::Data => false,
         ScriptKind::ImportMap => {
             let text = state.host.text_content(node);
-            match state.modules.add_import_map(&text, &state.url()) {
+            match state.modules.add_import_map(&text, &state.base_url()) {
                 Ok(()) => true,
                 Err(message) => {
                     state.host.log(ConsoleLevel::Error, message);

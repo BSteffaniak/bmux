@@ -227,6 +227,22 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn srcdoc_and_blank_frames_report_their_url_and_resolve_against_the_parent() {
+                let document = load(
+                    r#"<body><iframe id=s srcdoc="<a id=a href='child.html'>x</a>"></iframe><iframe id=b></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "{ const s = document.getElementById('s').contentWindow, b = document.getElementById('b').contentWindow;
+                           [s.location.href, s.document.URL, s.document.getElementById('a').href, s.document.baseURI,
+                            b.location.href, s.location.origin, new s.URL('x', s.document.baseURI).href].join(' ') }"
+                    ),
+                    "about:srcdoc about:srcdoc https://app.test/site/child.html https://app.test/site/ about:blank https://app.test https://app.test/site/x"
+                );
+            }
+
+            #[test]
             fn window_open_navigates_a_frame_by_name() {
                 let document = load(r#"<body><iframe name=side srcdoc="<i>x</i>"></iframe></body>"#);
                 assert_eq!(
