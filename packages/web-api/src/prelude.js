@@ -4542,8 +4542,9 @@
   };
 
   // ---------- Intl subset (the engine has no Intl) ----------
-  // Only engines without Intl build the subset.
-  if (typeof G.Intl === "undefined") {
+  // Only engines without Intl build the subset. An `in` test, not a read: an engine that
+  // creates `Intl` on first access (bmux_js) keeps it uncreated on pages that never use it.
+  if (!("Intl" in G)) {
     function groupDigits(int, sep) { return int.replace(/\B(?=(\d{3})+(?!\d))/g, sep); }
     class NumberFormat {
       constructor(locales, options) {
