@@ -583,6 +583,41 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
     assert_eq!(lines, vec!["partial-3", "after"]);
 }
 
+/// The committed relay keeps the screen only: a program scrolling thousands of lines through
+/// synchronized updates leaves the live grid its history and the relay none, while replicas
+/// fed through the relay still see each finished frame and mark the history they lack.
+#[test]
+fn committed_sync_relay_keeps_no_second_copy_of_history() {
+    let mut source = TerminalGridStream::new(40, 4, GridLimits::default()).unwrap();
+    source.grid_mut().set_retain_committed_sync_frame(true);
+    let mut puller = CommittedPuller::new();
+    assert_eq!(source.grid().committed_sync_frame_bytes(), 0);
+
+    for frame in 0..200 {
+        let mut chunk = b"\x1b[?2026h".to_vec();
+        for line in 0..20 {
+            chunk.extend_from_slice(format!("frame {frame} line {line} padding text\r\n").as_bytes());
+        }
+        chunk.extend_from_slice(format!("done {frame}\x1b[?2026l").as_bytes());
+        source.process(&chunk);
+        puller.pull(&mut source).expect("each finished frame is delivered");
+    }
+
+    assert!(source.grid().history_line_count() > 3_000);
+    let live = source.grid().retained_capacity_bytes().unwrap();
+    let relay = source.grid().committed_sync_frame_bytes();
+    assert!(relay > 0, "the relay exists once synchronized updates are used");
+    assert!(
+        relay * 20 < live,
+        "the relay ({relay} bytes) must not copy the live grid's history ({live} bytes)"
+    );
+    assert!(puller.text().contains("done 199"));
+    assert!(
+        puller.replica.grid.history_truncated(),
+        "a replica sent no history lines knows it lacks the source's history"
+    );
+}
+
 /// Kitty keyboard flags reach replicas in a frame section of their own, present only while a
 /// program holds flags: other frames stay the encoding replicas before the protocol apply.
 #[test]

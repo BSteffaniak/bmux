@@ -448,7 +448,7 @@ impl TerminalGrid {
         {
             write_line(out, &line.cells());
         }
-        put(out, self.main_history.len() as u64);
+        put(out, self.main_history.len().max(self.relayed_history) as u64);
         if pending {
             write_line(out, &self.pending_history_cells);
         }
@@ -471,7 +471,9 @@ impl TerminalGrid {
     ///
     /// When [`Self::set_retain_committed_sync_frame`] is enabled and the program has used
     /// synchronized updates (DEC mode 2026), frames are relayed through the committed snapshot so
-    /// an in-progress update is never sent while a finished frame is available.
+    /// an in-progress update is never sent while a finished frame is available. The snapshot
+    /// keeps the screen only: relayed frames carry no history lines whatever
+    /// `max_history_lines` allows, and the replica marks the history it lacks truncated.
     pub fn write_committed_frame_since(
         &mut self,
         base: ReplicaCursor,
@@ -732,6 +734,9 @@ impl TerminalGrid {
             self.push_history_line(LogicalLine::from_slice(&cells));
         }
         let retained = input.size()?;
+        if self.limits.scrollback_rows == 0 {
+            self.relayed_history = retained;
+        }
         // Lines the grid pushed that this frame does not carry leave a gap in the replica's
         // history; a reset frame starts it over, marked only by what it skips.
         let skipped = if reset {

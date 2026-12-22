@@ -963,6 +963,12 @@ const fn next_palette_compact_after(len: usize) -> usize {
     }
 }
 
+/// The committed relay grid keeps the screen only (see `TerminalGrid::sync_committed_grid`).
+const COMMITTED_SYNC_GRID_LIMITS: GridLimits = GridLimits { scrollback_rows: 0 };
+
+/// Encoding scratch a committed relay keeps between frames; a larger one is released.
+const COMMITTED_SYNC_SCRATCH_RETAINED_BYTES: usize = 16 * 1024;
+
 /// Snapshot of the grid as of its last finished synchronized update (or last committed read),
 /// kept as a relay replica so downstream clients receive clean delta frames without ever seeing
 /// an in-progress update.
@@ -1002,6 +1008,11 @@ pub struct TerminalGrid {
     main_history: VecDeque<LogicalLine>,
     history_bytes: usize,
     history_truncated: bool,
+    /// How many history lines the source of the last frame applied retains, when this grid
+    /// keeps none itself (a screen-only relay, see `sync_committed_grid`): its frames tell
+    /// replicas the source's count, so they mark what they lack as truncated as they would
+    /// from the source.
+    relayed_history: usize,
     /// Text of history lines dropped since last taken, while collected.
     evicted_text: Option<String>,
     /// The style printing last interned, and its id: printed runs share one style.
@@ -1408,6 +1419,7 @@ impl TerminalGrid {
             main_history: VecDeque::new(),
             history_bytes: 0,
             history_truncated: false,
+            relayed_history: 0,
             evicted_text: None,
             interned_style: None,
             synchronized: SynchronizedUpdates::default(),
@@ -1508,6 +1520,7 @@ impl TerminalGrid {
                 .sum::<usize>()
                 .saturating_add(history_cells_bytes(&pending_history_cells)),
             history_truncated: snapshot.history_truncated.unwrap_or(true),
+            relayed_history: 0,
             // Collection is the caller's runtime choice, not snapshotted state.
             evicted_text: None,
             interned_style: None,
@@ -2846,10 +2859,13 @@ impl TerminalGrid {
 
     pub(super) fn sync_committed_grid(&mut self) {
         let mut committed = self.synchronized.committed.take().unwrap_or_else(|| {
+            // Screen only: the relay holds the last finished frame, not a second copy of the
+            // history (`write_committed_frame_since` sends replicas no history lines through
+            // it; a history the replica lacks is fetched from the live grid as scrollback).
             let grid = Self::new(
                 u16::try_from(self.width).unwrap_or(u16::MAX),
                 u16::try_from(self.height).unwrap_or(u16::MAX),
-                self.limits,
+                COMMITTED_SYNC_GRID_LIMITS,
             )
             .expect("committed sync grid matches live grid dimensions");
             Box::new(CommittedSyncGrid {
@@ -2859,28 +2875,37 @@ impl TerminalGrid {
             })
         });
         if committed.from_source.epoch == 0 || committed.grid.revision != self.revision {
-            let _ = self.write_frame_since(
-                committed.from_source,
-                self.limits.scrollback_rows,
-                &mut committed.scratch,
-            );
+            let _ = self.write_frame_since(committed.from_source, 0, &mut committed.scratch);
             if committed
                 .grid
                 .apply_frame(&committed.scratch, &mut committed.from_source)
                 .is_err()
             {
                 committed.from_source = frame::ReplicaCursor::default();
-                let _ = self.write_frame_since(
-                    committed.from_source,
-                    self.limits.scrollback_rows,
-                    &mut committed.scratch,
-                );
+                let _ = self.write_frame_since(committed.from_source, 0, &mut committed.scratch);
                 let _ = committed
                     .grid
                     .apply_frame(&committed.scratch, &mut committed.from_source);
             }
+            // A full-screen redraw's frame is large; the next is usually a few rows.
+            committed.scratch.clear();
+            committed.scratch.shrink_to(COMMITTED_SYNC_SCRATCH_RETAINED_BYTES);
         }
         self.synchronized.committed = Some(committed);
+    }
+
+    /// Bytes this grid's committed relay snapshot holds (see
+    /// [`Self::set_retain_committed_sync_frame`]): none until a program uses synchronized
+    /// updates.
+    #[must_use]
+    pub fn committed_sync_frame_bytes(&self) -> usize {
+        self.synchronized.committed.as_ref().map_or(0, |committed| {
+            committed
+                .grid
+                .retained_capacity_bytes()
+                .unwrap_or(usize::MAX)
+                .saturating_add(committed.scratch.capacity())
+        })
     }
 
     pub(crate) fn bump_revision(&mut self) {
@@ -4638,6 +4663,7 @@ impl TerminalGrid {
             limits: self.limits,
             history_bytes: self.history_bytes,
             history_truncated: self.history_truncated,
+            relayed_history: self.relayed_history,
             // A bounded copy for presentation does not carry collected text.
             evicted_text: None,
             interned_style: None,
