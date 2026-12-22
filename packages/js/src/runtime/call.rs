@@ -195,6 +195,68 @@ impl Runtime {
         r
     }
 
+    /// For a call of `callee` with `this` and the arguments in `start .. start + argc` of the
+    /// value stack: when it forwards to a bytecode function (not a class constructor) the
+    /// interpreter can run in place, that target, its `this` and its arguments (a range of
+    /// the value stack, or a list). `Function.prototype.call` takes its `this` and arguments
+    /// from the call's; `Function.prototype.apply` from its first argument and the
+    /// array-like second (`CreateListFromArrayLike`, which may run getters and throw); a
+    /// bound function without bound arguments its bound `this` and the call's arguments.
+    #[allow(clippy::type_complexity)] // A one-off tuple of the forwarded call's parts.
+    pub(crate) fn forwarded_call(
+        &mut self,
+        callee: Gc,
+        this: &Val,
+        start: usize,
+        argc: usize,
+    ) -> JsResult<Option<(Gc, Val, usize, usize, Option<Vec<Value>>)>> {
+        let bytecode = |rt: &Self, g: Gc| matches!(&rt.heap.obj(g).kind, ObjectKind::Function(c) if !c.code.is_class_constructor);
+        match &self.heap.obj(callee).kind {
+            ObjectKind::Native(n) => {
+                let NativeImpl::Builtin(f) = n.imp else {
+                    return Ok(None);
+                };
+                if n.realm != self.realm {
+                    return Ok(None);
+                }
+                let Some(target) = this.as_object().filter(|&t| bytecode(self, t)) else {
+                    return Ok(None);
+                };
+                let this_arg = if argc > 0 {
+                    self.stack[start].clone()
+                } else {
+                    Val::UNDEFINED
+                };
+                if std::ptr::fn_addr_eq(f, crate::builtins::function::CALL) {
+                    let skip = usize::from(argc > 0);
+                    Ok(Some((target, this_arg, start + skip, argc - skip, None)))
+                } else if std::ptr::fn_addr_eq(f, crate::builtins::function::APPLY) {
+                    let array = if argc > 1 {
+                        self.stack[start + 1].get()
+                    } else {
+                        Value::Undefined
+                    };
+                    let list = if array.is_nullish() {
+                        Vec::new()
+                    } else {
+                        self.list_from_array_like(&array)?
+                    };
+                    Ok(Some((target, this_arg, start, 0, Some(list))))
+                } else {
+                    Ok(None)
+                }
+            }
+            ObjectKind::Bound(b) if b.args.is_empty() && bytecode(self, b.target) => Ok(Some((
+                b.target,
+                Val::from(b.this.clone()),
+                start,
+                argc,
+                None,
+            ))),
+            _ => Ok(None),
+        }
+    }
+
     /// Calls `imp` as a function (no `new.target`).
     #[inline]
     fn invoke_native(

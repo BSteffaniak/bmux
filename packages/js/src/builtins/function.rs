@@ -81,6 +81,14 @@ fn function_ctor(
     rt.create_dynamic_function(args, nt, crate::runtime::DynamicKind::Normal)
 }
 
+/// `Function.prototype.call`, which the interpreter recognizes to call a bytecode target in
+/// place.
+pub const CALL: crate::object::NativeFnPtr = call;
+
+/// `Function.prototype.apply`, which the interpreter recognizes to call a bytecode target in
+/// place.
+pub const APPLY: crate::object::NativeFnPtr = apply;
+
 fn call(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     if !rt.is_callable(this) {
         return rt.type_error("Function.prototype.call called on non-function");

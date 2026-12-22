@@ -595,3 +595,38 @@ fn local_handles_keep_values_alive_until_their_scope_ends() {
     assert!(roots.local_value(kept).is_none());
     assert!(roots.locals_peak() >= 2);
 }
+
+#[test]
+fn call_apply_and_bound_functions_run_their_bytecode_targets_in_place() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let v = rt
+        .eval_script(
+            r#"
+            function f(a, b) { return [this === undefined ? 'u' : typeof this, a, b, arguments.length].join(); }
+            function s(a) { 'use strict'; return this; }
+            var log = [];
+            var arrayLike = { length: 2, get 0() { log.push('get0'); return 1; }, 1: 2 };
+            var out = [
+                f.call(),
+                f.call(1, 2),
+                f.call({}, 1, 2, 3),
+                s.call(5),
+                f.apply(null, arrayLike),
+                f.apply({}, undefined),
+                f.bind('x')(9),
+                f.bind('x', 1)(2),
+            ];
+            var thrown = '';
+            try { f.apply(null, 1); } catch (e) { thrown = e.constructor.name; }
+            function deep(n) { return n === 0 ? 'ok' : deep.call(null, n - 1); }
+            out.join('|') + '|' + log.join() + '|' + thrown + '|' + deep(300);
+            "#,
+            "t.js",
+        )
+        .unwrap();
+    let Value::String(s) = v else { panic!("{v:?}") };
+    assert_eq!(
+        rt.string_text(s),
+        "object,,,0|object,2,,1|object,1,2,3|5|object,1,2,2|object,,,0|object,9,,1|object,1,2,2|get0|TypeError|ok"
+    );
+}

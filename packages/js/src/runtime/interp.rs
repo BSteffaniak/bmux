@@ -11,7 +11,7 @@ use crate::bytecode::{BinOp, Const, ErrorKind, FunctionCode, IcEntry, IcKind, In
 use crate::heap::MAX_INLINE_SLOTS;
 use crate::heap::{Env, EnvSlots};
 use crate::object::{
-    Closure, FieldRecord, ForInData, IterKind, Object, ObjectKind, PrivateElement, Slot,
+    Closure, FieldRecord, ForInData, IterKind, NativeImpl, Object, ObjectKind, PrivateElement, Slot,
 };
 use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use crate::string::{ConstStr, JsStr};
@@ -530,27 +530,70 @@ impl Runtime {
                         reload!();
                         continue;
                     }
+                    // `f.call(...)` / `f.apply(...)` and bound functions without bound
+                    // arguments whose target is bytecode: the target's frame is pushed here,
+                    // so it runs in this loop rather than in a nested one.
                     // A native function in this realm: called with its arguments straight
                     // from the registers, which root them (as they root the callee and
-                    // `this`).
-                    if let Some(g) = r!(callee).as_object()
-                        && let ObjectKind::Native(n) = &self.heap.obj(g).kind
-                        && n.realm == self.realm
-                    {
-                        let imp = n.imp.clone();
+                    // `this`). `f.call(...)` / `f.apply(...)` and bound functions without
+                    // bound arguments whose target is bytecode push the target's frame here
+                    // instead, so it runs in this loop rather than in a nested one.
+                    let Some(g) = r!(callee).as_object() else {
+                        slow!();
+                    };
+                    let (native, forwards) = match &self.heap.obj(g).kind {
+                        ObjectKind::Native(n) if n.realm == self.realm => {
+                            let forwards = matches!(n.imp, NativeImpl::Builtin(f)
+                                if std::ptr::fn_addr_eq(f, crate::builtins::function::CALL)
+                                    || std::ptr::fn_addr_eq(f, crate::builtins::function::APPLY));
+                            (Some(n.imp.clone()), forwards)
+                        }
+                        ObjectKind::Bound(_) => (None, true),
+                        _ => slow!(),
+                    };
+                    if forwards {
                         self.frames[fi].pc = next;
-                        let t = r!(this).get();
-                        let v = self.call_native_from_stack(
-                            &imp,
+                        let this_value = r!(this).clone();
+                        if let Some((target, this_arg, from, count, list)) = self.forwarded_call(
                             g,
-                            &t,
+                            &this_value,
                             base + args as usize,
                             argc as usize,
-                        )?;
-                        r!(dst) = Val::from(v);
-                        continue;
+                        )? {
+                            match list {
+                                None => self.push_closure_frame_from_stack(
+                                    target,
+                                    this_arg,
+                                    from,
+                                    count,
+                                    Ret::Reg(dst),
+                                )?,
+                                Some(list) => self.push_closure_frame(
+                                    target,
+                                    this_arg.into_value(),
+                                    &list,
+                                    Value::Undefined,
+                                    Ret::Reg(dst),
+                                    false,
+                                )?,
+                            }
+                            reload!();
+                            continue;
+                        }
                     }
-                    slow!();
+                    let Some(imp) = native else {
+                        slow!();
+                    };
+                    self.frames[fi].pc = next;
+                    let t = r!(this).get();
+                    let v = self.call_native_from_stack(
+                        &imp,
+                        g,
+                        &t,
+                        base + args as usize,
+                        argc as usize,
+                    )?;
+                    r!(dst) = Val::from(v);
                 }
                 Instr::Return { src } => {
                     let frame = &self.frames[fi];

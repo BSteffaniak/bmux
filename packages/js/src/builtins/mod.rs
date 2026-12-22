@@ -8,7 +8,7 @@ mod date;
 mod error;
 mod es2025;
 mod from_async;
-mod function;
+pub mod function;
 mod global;
 mod iterator;
 mod iterator_helpers;
