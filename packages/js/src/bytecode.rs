@@ -1362,6 +1362,8 @@ pub enum IcKind {
     Proto,
     /// A getter at `slot` of `holder` (the receiver itself when `holder` is 0).
     Getter,
+    /// A setter at `slot` of `holder` (the receiver itself when `holder` is 0).
+    Setter,
     /// Adding a property: the receiver moves to shape `holder` and the value goes to `slot`.
     Transition,
     /// A dictionary-mode slot of the global object (the key at `slot` is checked).

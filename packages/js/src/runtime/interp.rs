@@ -137,6 +137,7 @@ impl Runtime {
                 let v = Value::Object(p);
                 return match frame.ret {
                     Ret::Native => Ok(Some(v)),
+                    Ret::Discard => Ok(None),
                     Ret::Reg(r) => {
                         let base = self.frames.last().map_or(0, |f| f.base);
                         self.stack[base + r as usize] = Val::from(v);
@@ -154,6 +155,7 @@ impl Runtime {
     fn deliver(&mut self, ret: Ret, v: Value) -> Option<Value> {
         match ret {
             Ret::Native => Some(v),
+            Ret::Discard => None,
             Ret::Reg(r) => {
                 let base = self.frames.last().map_or(0, |f| f.base);
                 self.stack[base + r as usize] = Val::from(v);
@@ -1589,6 +1591,23 @@ impl Runtime {
                             break 'body;
                         }
                     }
+                    // A cached setter that is bytecode runs in this loop (its result is dropped).
+                    if let Some(g) = r!(obj).as_object()
+                        && let Some(f) =
+                            self.cached_bytecode_setter(g, code.feedback.prop(ic), Atom(name))
+                    {
+                        let v = r!(src).get();
+                        self.push_closure_frame(
+                            f,
+                            Value::Object(g),
+                            &[v],
+                            Value::Undefined,
+                            Ret::Discard,
+                            false,
+                        )?;
+                        reload!();
+                        break 'body;
+                    }
                     let (o, v) = (r!(obj).get(), r!(src).get());
                     self.set_prop_ic(&o, Atom(name), v, ic, &code)?;
                 }
@@ -2039,7 +2058,7 @@ impl Runtime {
                             // [[Construct]] checks the result after leaving the callee: the
                             // error comes from the caller's realm.
                             let realm = match ret {
-                                Ret::Reg(_) => self
+                                Ret::Reg(_) | Ret::Discard => self
                                     .frames
                                     .last()
                                     .map_or(self.run_caller_realm, |f| f.realm),
@@ -2081,6 +2100,7 @@ impl Runtime {
                     }
                     match ret {
                         Ret::Native => return Ok(Flow::Done(v.into_value())),
+                        Ret::Discard => {}
                         Ret::Reg(r) => {
                             let base = self.frames.last().map_or(0, |f| f.base);
                             self.stack[base + r as usize] = v;
@@ -2476,6 +2496,71 @@ impl Runtime {
         None
     }
 
+    /// Records a setter found for `name` on `g` or its prototypes in set site `ic`.
+    fn note_setter_ic(&self, g: Gc, name: Atom, ic: u32, code: &FunctionCode) {
+        let recv = self.heap.obj(g);
+        let Some(shape) = recv.shape() else {
+            return;
+        };
+        let proto = proto_key(recv.proto);
+        let mut cur = g;
+        for _ in 0..16 {
+            let o = self.heap.obj(cur);
+            if !ic_kind_ok(&o.kind) {
+                return;
+            }
+            if let Some((slot, p)) = o.get_named(&self.shapes, name) {
+                if let Slot::Accessor { set: Some(_), .. } = p.slot {
+                    let holder = if cur == g { 0 } else { cur.index() + 1 };
+                    code.feedback.set_prop(
+                        ic,
+                        IcEntry {
+                            kind: IcKind::Setter,
+                            shape: shape + 1,
+                            slot,
+                            holder,
+                            proto,
+                            epoch: self.shapes.epoch(),
+                        },
+                    );
+                }
+                return;
+            }
+            match o.proto {
+                Some(p) => cur = p,
+                None => return,
+            }
+        }
+    }
+
+    /// The setter that inline cache entry `e` names for receiver `g` (as
+    /// [`Runtime::cached_bytecode_getter`]).
+    fn cached_bytecode_setter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
+        let recv = self.heap.obj(g);
+        if e.kind != IcKind::Setter || recv.shape().map(|s| s + 1) != Some(e.shape) {
+            return None;
+        }
+        let holder = if e.holder == 0 {
+            recv
+        } else if e.epoch == self.shapes.epoch() && proto_key(recv.proto) == e.proto {
+            self.heap.obj(Gc::new(e.holder - 1))
+        } else {
+            return None;
+        };
+        let Some(Slot::Accessor { set: Some(f), .. }) = holder
+            .slot_at(e.slot)
+            .or_else(|| holder.dict_slot_at(e.slot, name))
+        else {
+            return None;
+        };
+        match &self.heap.obj(f).kind {
+            ObjectKind::Function(c) if !c.code.is_class_constructor && c.realm == self.realm => {
+                Some(f)
+            }
+            _ => None,
+        }
+    }
+
     /// The getter that inline cache entry `e` names for receiver `g`, when it still applies
     /// and the getter is a plain bytecode function (so its frame can run in the loop).
     fn cached_bytecode_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
@@ -2735,6 +2820,7 @@ impl Runtime {
                 }
             }
         }
+        self.note_setter_ic(g, name, ic, code);
         self.put_v(obj, PropertyKey::Atom(name), v, code.strict)
     }
 

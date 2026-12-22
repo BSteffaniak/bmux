@@ -100,6 +100,8 @@ pub(crate) enum Ret {
     Reg(u16),
     /// Back to the Rust caller of `run`.
     Native,
+    /// Nowhere: the result is dropped (a setter run for an assignment).
+    Discard,
 }
 
 /// An activation record.
