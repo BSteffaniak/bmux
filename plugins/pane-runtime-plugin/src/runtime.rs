@@ -454,13 +454,6 @@ impl PaneRuntimeHost {
         }
     }
 
-    fn record(&self, kind: RecordingEventKind, payload: RecordingPayload, meta: RecordMeta) {
-        let Some(handle) = self.recording_sink() else {
-            return;
-        };
-        handle.0.record(kind, payload, meta);
-    }
-
     pub(crate) fn recording_sink(&self) -> Option<RecordingSinkHandle> {
         self.recording.clone()
     }
@@ -9610,15 +9603,17 @@ impl SessionRuntimeManager {
                                             pane_id,
                                         });
                                     }
+                                    // An image is copied for recording only while
+                                    // something records images.
                                     for event in &image_events {
-                                        host.record(
+                                        host.record_lazily(
                                             RecordingEventKind::PaneImage,
-                                            image_event_to_recording_payload(event),
                                             RecordMeta {
                                                 session_id: Some(session_id.0),
                                                 pane_id: Some(pane_id),
                                                 client_id: None,
                                             },
+                                            || image_event_to_recording_payload(event),
                                         );
                                     }
                                     drop(registry);
@@ -9731,15 +9726,15 @@ impl SessionRuntimeManager {
                                     );
                                 }
                                 if !reply.is_empty() {
-                                    host.record(
+                                    host.record_lazily(
                                         RecordingEventKind::ProtocolReplyRaw,
-                                        RecordingPayload::Bytes {
-                                            data: reply.clone(),
-                                        },
                                         RecordMeta {
                                             session_id: Some(session_id.0),
                                             pane_id: Some(pane_id),
                                             client_id: None,
+                                        },
+                                        || RecordingPayload::Bytes {
+                                            data: reply.clone(),
                                         },
                                     );
                                     // Written by the pane's input task, in order with its

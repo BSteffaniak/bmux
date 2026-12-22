@@ -232,7 +232,9 @@ struct DisplaySegmentWriter {
         feature = "image-kitty",
         feature = "image-iterm2"
     ))]
-    last_image_count: usize,
+    /// Digest of the image set last written to this segment (none written yet: the empty
+    /// set's): a frame showing the same images writes them again only in a new segment.
+    last_images: u64,
 }
 
 /// Owns the capture clock, segment rotation, and pruning, and delegates every
@@ -431,6 +433,26 @@ impl Drop for DisplayCaptureWriter {
     }
 }
 
+/// A digest of an image set: equal sets (same images, placements and bytes) have equal digests.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn image_set_digest(images: &[bmux_attach_image_protocol::AttachPaneImage]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    images.len().hash(&mut hasher);
+    for image in images {
+        match bmux_codec::to_vec(image) {
+            Ok(encoded) => encoded.hash(&mut hasher),
+            // An image that does not encode is never taken to be the same as another.
+            Err(_) => return u64::MAX ^ hasher.finish(),
+        }
+    }
+    hasher.finish()
+}
+
 impl DisplaySegmentWriter {
     /// Swap in a new output file, flushing whatever is still buffered for the
     /// outgoing one first.
@@ -442,6 +464,15 @@ impl DisplaySegmentWriter {
     fn replace_output(&mut self, file: std::fs::File) -> Result<()> {
         self.flush()?;
         self.writer = Some(BufWriter::new(Box::new(file)));
+        // The new segment states the images shown again, as it does the screen.
+        #[cfg(any(
+            feature = "image-sixel",
+            feature = "image-kitty",
+            feature = "image-iterm2"
+        ))]
+        {
+            self.last_images = image_set_digest(&[]);
+        }
         Ok(())
     }
 
@@ -499,11 +530,11 @@ impl DisplaySegmentWriter {
             feature = "image-iterm2"
         ))]
         if let DisplayTrackEvent::ImageUpdate { images } = &event {
-            let count = images.len();
-            if count == 0 && self.last_image_count == 0 {
+            let digest = image_set_digest(images);
+            if digest == self.last_images {
                 return Ok(RecordOutcome::Skipped);
             }
-            self.last_image_count = count;
+            self.last_images = digest;
         }
         let envelope = DisplayTrackEnvelope { mono_ns, event };
         let writer = self
@@ -561,7 +592,7 @@ impl DisplayCaptureFileWriter {
                     feature = "image-kitty",
                     feature = "image-iterm2"
                 ))]
-                last_image_count: 0,
+                last_images: image_set_digest(&[]),
             },
             recording_path: recording_path.to_path_buf(),
             client_id,
@@ -1221,5 +1252,49 @@ mod tests {
             writer.segment_index, 0,
             "a skipped write must not trigger rotation"
         );
+    }
+
+    /// A frame showing the images the segment last recorded records nothing more; a change,
+    /// or a new segment, records them.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    #[test]
+    fn unchanged_images_are_recorded_once_per_segment() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
+        let (mut writer, client_id) = rolling_writer(dir.path());
+        let image = |row: u16| bmux_attach_image_protocol::AttachPaneImage {
+            id: 1,
+            protocol: bmux_attach_image_protocol::AttachImageProtocol::Sixel,
+            raw_data: std::sync::Arc::from(vec![7_u8; 4096]),
+            compression: bmux_attach_image_protocol::CompressionId::None,
+            position_row: row,
+            position_col: 0,
+            cell_rows: 2,
+            cell_cols: 2,
+            pixel_width: 16,
+            pixel_height: 32,
+        };
+        let update = |images: Vec<_>, writer: &mut DisplayCaptureFileWriter| {
+            writer
+                .segment
+                .write(DisplayTrackEvent::ImageUpdate { images }, SECOND_NS)
+                .expect("image update succeeds")
+        };
+        assert_eq!(update(vec![image(0)], &mut writer), RecordOutcome::Written);
+        assert_eq!(update(vec![image(0)], &mut writer), RecordOutcome::Skipped);
+        assert_eq!(update(vec![image(1)], &mut writer), RecordOutcome::Written);
+        let next = display_track_segment_path(dir.path(), client_id, 1);
+        let file = open_display_track_file(&next).expect("next segment opens");
+        writer.segment.replace_output(file).expect("segment swaps");
+        assert_eq!(
+            update(vec![image(1)], &mut writer),
+            RecordOutcome::Written,
+            "a new segment records the images shown"
+        );
+        assert_eq!(update(Vec::new(), &mut writer), RecordOutcome::Written);
+        assert_eq!(update(Vec::new(), &mut writer), RecordOutcome::Skipped);
     }
 }

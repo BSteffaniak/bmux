@@ -108,11 +108,29 @@ struct ActiveRecording {
     seq: AtomicU64,
     event_count: Arc<AtomicU64>,
     payload_bytes: Arc<AtomicU64>,
-    sender: mpsc::SyncSender<RecordingEventEnvelope>,
+    sender: mpsc::SyncSender<QueuedEvent>,
+    /// Whether the writer keeps a process capture's live output file, which takes output
+    /// events' bytes as well as their frames.
+    live_output: bool,
     capture_failed: Arc<AtomicBool>,
     progress: writer_ack::WriterPublisher,
     writer: Option<thread::JoinHandle<Result<RecordingSummary>>>,
     path: PathBuf,
+}
+
+/// An event on its way to the writer: encoded once, when its size was checked, with what the
+/// writer reads of it besides its frame.
+#[derive(Debug)]
+struct QueuedEvent {
+    seq: u64,
+    wall_epoch_ms: u64,
+    kind: RecordingEventKind,
+    /// [`payload_size`] of its payload.
+    payload_bytes: u64,
+    /// An output event's bytes, for a process capture's live output file.
+    live_output: Option<Vec<u8>>,
+    /// The encoded envelope, written as one frame.
+    encoded: Vec<u8>,
 }
 
 /// What a recording with these settings keeps, as the host bridge filters.
@@ -299,7 +317,7 @@ impl RecordingRuntime {
         };
         write_manifest(&manifest_path, &summary)?;
 
-        let (tx, rx) = mpsc::sync_channel::<RecordingEventEnvelope>(RECORDING_QUEUE_CAPACITY);
+        let (tx, rx) = mpsc::sync_channel::<QueuedEvent>(RECORDING_QUEUE_CAPACITY);
         let capture_failed = Arc::new(AtomicBool::new(false));
         let writer_capture_failed = Arc::clone(&capture_failed);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -359,6 +377,7 @@ impl RecordingRuntime {
             event_count,
             payload_bytes,
             sender: tx,
+            live_output: self.process_capture,
             capture_failed,
             progress,
             writer: Some(writer),
@@ -615,10 +634,9 @@ impl RecordingRuntime {
         if active.capture_failed.load(Ordering::SeqCst) {
             bmux_error::bail!("recording capture previously failed; output is incomplete");
         }
-        let encoded_size = bmux_codec::to_vec(&envelope)
-            .context("failed encoding bounded recording event")?
-            .len();
-        if encoded_size > usize::try_from(MAX_RECORDING_PAYLOAD_BYTES)? {
+        let encoded =
+            bmux_codec::to_vec(&envelope).context("failed encoding bounded recording event")?;
+        if encoded.len() > usize::try_from(MAX_RECORDING_PAYLOAD_BYTES)? {
             active.capture_failed.store(true, Ordering::SeqCst);
             writer_ack::fail(
                 &active.progress,
@@ -626,9 +644,26 @@ impl RecordingRuntime {
             );
             bmux_error::bail!("recording event exceeds bounded capture payload limit");
         }
+        let payload_bytes = payload_size(&envelope.payload);
+        let live_output = match envelope.payload {
+            RecordingPayload::Bytes { data }
+                if active.live_output && kind == RecordingEventKind::PaneOutputRaw =>
+            {
+                Some(data)
+            }
+            _ => None,
+        };
+        let queued = QueuedEvent {
+            seq,
+            wall_epoch_ms: envelope.wall_epoch_ms,
+            kind,
+            payload_bytes,
+            live_output,
+            encoded,
+        };
         // The independent writer never takes the runtime lock. Blocking here
         // applies bounded backpressure rather than silently dropping output.
-        if let Err(error) = active.sender.send(envelope) {
+        if let Err(error) = active.sender.send(queued) {
             active.capture_failed.store(true, Ordering::SeqCst);
             writer_ack::fail(&active.progress, "recording capture queue unavailable");
             bmux_error::bail!("recording capture queue unavailable: {error}; output is incomplete");
@@ -741,26 +776,31 @@ impl RecordingRuntime {
 /// requested window, or the cut output cannot be written.
 pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary> {
     let segment_names = list_segment_names(&plan.source_dir)?;
-    let mut events = Vec::new();
-    for name in &segment_names {
-        let path = plan.source_dir.join(name);
-        let mut segment_events = read_recording_events(&path)?;
-        events.append(&mut segment_events);
-    }
-
-    events.retain(|event| {
+    let kept = |event: &RecordingEventEnvelope| {
         (plan.window.start..=plan.window.end).contains(&event.wall_epoch_ms)
             && !(plan.without_input && event.kind == RecordingEventKind::PaneInputRaw)
-    });
-    if events.is_empty() {
+    };
+    // The window's first event, found before anything is written: a window without events
+    // leaves no cut directory behind.
+    let mut first = None;
+    for name in &segment_names {
+        for_each_recording_event(&plan.source_dir.join(name), |event| {
+            if kept(&event) {
+                first = Some(event);
+                return Ok(Flow::Stop);
+            }
+            Ok(Flow::Continue)
+        })?;
+        if first.is_some() {
+            break;
+        }
+    }
+    let Some(first) = first else {
         bmux_error::bail!("rolling recording has no events in the requested window")
-    }
-
-    let first_mono_ns = events.first().map_or(0, |event| event.mono_ns);
-    for (index, event) in events.iter_mut().enumerate() {
-        event.seq = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
-        event.mono_ns = event.mono_ns.saturating_sub(first_mono_ns);
-    }
+    };
+    let first_mono_ns = first.mono_ns;
+    let started_epoch_ms = first.wall_epoch_ms;
+    drop(first);
 
     crate::durable::private_directory(&plan.output_root).with_context(|| {
         format!(
@@ -778,12 +818,24 @@ pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary>
         )
     })?;
 
-    let segments = write_recording_events_with_rotation(&cut_dir, &events, plan.segment_mb)?;
-    let event_count = u64::try_from(events.len()).unwrap_or(u64::MAX);
-    let payload_bytes = events
-        .iter()
-        .map(|event| payload_size(&event.payload))
-        .sum::<u64>();
+    // One event at a time, from one segment at a time: a cut holds neither the window's events
+    // nor more than the segment it reads.
+    let mut output = RotatingSegments::open(&cut_dir, plan.segment_mb)?;
+    let mut event_count = 0_u64;
+    let mut payload_bytes = 0_u64;
+    for name in &segment_names {
+        for_each_recording_event(&plan.source_dir.join(name), |mut event| {
+            if kept(&event) {
+                event_count = event_count.saturating_add(1);
+                event.seq = event_count;
+                event.mono_ns = event.mono_ns.saturating_sub(first_mono_ns);
+                payload_bytes = payload_bytes.saturating_add(payload_size(&event.payload));
+                output.write(&event)?;
+            }
+            Ok(Flow::Continue)
+        })?;
+    }
+    let segments = output.finish()?;
     let summary = RecordingSummary {
         id,
         name: plan.name,
@@ -796,9 +848,7 @@ pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary>
             .into_iter()
             .filter(|kind| !(plan.without_input && *kind == RecordingEventKind::PaneInputRaw))
             .collect(),
-        started_epoch_ms: events
-            .first()
-            .map_or_else(epoch_millis_now, |event| event.wall_epoch_ms),
+        started_epoch_ms,
         ended_epoch_ms: Some(plan.window.end),
         event_count,
         payload_bytes,
@@ -873,7 +923,7 @@ fn normalize_recording_name(name: Option<String>) -> Result<Option<String>> {
 
 #[allow(clippy::too_many_arguments)]
 fn writer_loop(
-    rx: &mpsc::Receiver<RecordingEventEnvelope>,
+    rx: &mpsc::Receiver<QueuedEvent>,
     recording_dir: &Path,
     manifest_path: &Path,
     mut summary: RecordingSummary,
@@ -919,7 +969,7 @@ fn writer_loop(
                     progress,
                 )?;
                 written_seq = event.seq;
-                let payload_sz = payload_size(&event.payload);
+                let payload_sz = event.payload_bytes;
                 event_count.fetch_add(1, Ordering::SeqCst);
                 payload_bytes.fetch_add(payload_sz, Ordering::SeqCst);
                 segment_bytes = segment_bytes.saturating_add(payload_sz);
@@ -1033,10 +1083,10 @@ fn open_next_recording_segment(
 }
 
 fn receive_writer_event(
-    rx: &mpsc::Receiver<RecordingEventEnvelope>,
+    rx: &mpsc::Receiver<QueuedEvent>,
     rolling_retention: bool,
     flush_deadline: Option<Instant>,
-) -> std::result::Result<RecordingEventEnvelope, mpsc::RecvTimeoutError> {
+) -> std::result::Result<QueuedEvent, mpsc::RecvTimeoutError> {
     // Rolling retention has an idle timer. Other recordings arm a single
     // batching deadline only while dirty; idle writers block on events.
     if rolling_retention {
@@ -1051,19 +1101,19 @@ fn receive_writer_event(
 fn persist_event_and_acknowledge_output(
     writer: &mut BufWriter<std::fs::File>,
     raw: Option<&mut BufWriter<std::fs::File>>,
-    event: &RecordingEventEnvelope,
+    event: &QueuedEvent,
     raw_watermark: &mut u64,
     flush_deadline: &mut Option<Instant>,
     progress: &writer_ack::WriterPublisher,
 ) -> Result<()> {
-    write_frame(writer, event)
+    write_encoded_frame(writer, &event.encoded)
         .map_err(|error| bmux_error::err!("recording write_frame failed: {error}"))?;
     let has_raw_sink = raw.is_some();
     append_live_output(raw, event)?;
     flush_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
     if has_raw_sink
         && event.kind == RecordingEventKind::PaneOutputRaw
-        && let RecordingPayload::Bytes { data } = &event.payload
+        && let Some(data) = &event.live_output
     {
         flush_segment(writer, progress, event.seq)?;
         *flush_deadline = None;
@@ -1078,12 +1128,24 @@ fn persist_event_and_acknowledge_output(
     Ok(())
 }
 
+/// Write an encoded envelope as one length-prefixed frame (as [`write_frame`] does).
+fn write_encoded_frame(writer: &mut impl Write, encoded: &[u8]) -> std::io::Result<()> {
+    let len = u32::try_from(encoded.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("frame too large: {} bytes exceeds u32::MAX", encoded.len()),
+        )
+    })?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(encoded)
+}
+
 fn append_live_output(
     raw: Option<&mut BufWriter<std::fs::File>>,
-    event: &RecordingEventEnvelope,
+    event: &QueuedEvent,
 ) -> Result<()> {
     if event.kind == RecordingEventKind::PaneOutputRaw
-        && let RecordingPayload::Bytes { data } = &event.payload
+        && let Some(data) = &event.live_output
         && let Some(raw) = raw
     {
         raw.write_all(data)?;
@@ -1255,6 +1317,7 @@ fn list_segment_names(recording_dir: &Path) -> Result<Vec<String>> {
     Ok(indexed.into_iter().map(|(_, name)| name).collect())
 }
 
+#[cfg(test)]
 fn read_recording_events(path: &Path) -> Result<Vec<RecordingEventEnvelope>> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("failed reading recording segment {}", path.display()))?;
@@ -1267,52 +1330,122 @@ fn read_recording_events(path: &Path) -> Result<Vec<RecordingEventEnvelope>> {
     Ok(result.frames)
 }
 
-fn write_recording_events_with_rotation(
-    recording_dir: &Path,
-    events: &[RecordingEventEnvelope],
-    segment_mb: usize,
-) -> Result<Vec<String>> {
-    let segment_limit_bytes = (segment_mb as u64) * 1024 * 1024;
-    let mut segment_index = 0usize;
-    let mut segment_bytes = 0u64;
-    let mut segment_names = Vec::new();
+/// Whether to go on reading a segment's events.
+enum Flow {
+    Continue,
+    Stop,
+}
 
-    let mut segment_name = format!("events_{segment_index}.bin");
-    let mut writer = BufWriter::new(
-        crate::platform::open_append(&recording_dir.join(&segment_name)).with_context(|| {
-            format!(
-                "failed opening recording cut segment {}",
-                recording_dir.join(&segment_name).display()
+/// Hand each event of the segment at `path` to `each`, in order, one at a time (a truncated
+/// last frame, from a writer that stopped mid-frame, ends the segment).
+///
+/// # Errors
+/// The segment cannot be read, a frame does not decode, or `each` fails.
+fn for_each_recording_event(
+    path: &Path,
+    mut each: impl FnMut(RecordingEventEnvelope) -> Result<Flow>,
+) -> Result<()> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed reading recording segment {}", path.display()))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut frame = Vec::new();
+    let mut offset = 0_u64;
+    loop {
+        let mut len = [0_u8; 4];
+        if !read_exact_or_end(&mut reader, &mut len)
+            .with_context(|| format!("failed reading recording segment {}", path.display()))?
+        {
+            return Ok(());
+        }
+        let len = u32::from_le_bytes(len) as usize;
+        frame.clear();
+        let read = (&mut reader)
+            .take(len as u64)
+            .read_to_end(&mut frame)
+            .with_context(|| format!("failed reading recording segment {}", path.display()))?;
+        if read < len {
+            return Ok(());
+        }
+        let event: RecordingEventEnvelope = bmux_codec::from_bytes(&frame).map_err(|error| {
+            bmux_error::err!(
+                "failed parsing recording segment {}: codec deserialize failed at offset {}: {error}",
+                path.display(),
+                offset + 4
             )
-        })?,
-    );
-    segment_names.push(segment_name.clone());
-
-    for event in events {
-        write_frame(&mut writer, event)
-            .map_err(|error| bmux_error::err!("recording cut write_frame failed: {error}"))?;
-        segment_bytes = segment_bytes.saturating_add(payload_size(&event.payload));
-        if segment_limit_bytes > 0 && segment_bytes >= segment_limit_bytes {
-            writer.flush()?;
-            segment_index = segment_index.saturating_add(1);
-            segment_name = format!("events_{segment_index}.bin");
-            writer = BufWriter::new(
-                crate::platform::open_append(&recording_dir.join(&segment_name)).with_context(
-                    || {
-                        format!(
-                            "failed opening recording cut segment {}",
-                            recording_dir.join(&segment_name).display()
-                        )
-                    },
-                )?,
-            );
-            segment_names.push(segment_name.clone());
-            segment_bytes = 0;
+        })?;
+        offset += 4 + len as u64;
+        if matches!(each(event)?, Flow::Stop) {
+            return Ok(());
         }
     }
+}
 
-    writer.flush()?;
-    Ok(segment_names)
+/// Fill `buffer`; `false` when the reader ended first (a clean end, or a truncated frame).
+fn read_exact_or_end(reader: &mut impl std::io::Read, buffer: &mut [u8]) -> std::io::Result<bool> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => return Ok(false),
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+/// A cut's segments, written event by event and rotated by payload size.
+struct RotatingSegments<'a> {
+    recording_dir: &'a Path,
+    segment_limit_bytes: u64,
+    segment_bytes: u64,
+    segment_names: Vec<String>,
+    writer: BufWriter<std::fs::File>,
+}
+
+impl<'a> RotatingSegments<'a> {
+    fn open(recording_dir: &'a Path, segment_mb: usize) -> Result<Self> {
+        let segment_name = "events_0.bin".to_string();
+        let writer = Self::open_segment(recording_dir, &segment_name)?;
+        Ok(Self {
+            recording_dir,
+            segment_limit_bytes: (segment_mb as u64) * 1024 * 1024,
+            segment_bytes: 0,
+            segment_names: vec![segment_name],
+            writer,
+        })
+    }
+
+    fn open_segment(recording_dir: &Path, segment_name: &str) -> Result<BufWriter<std::fs::File>> {
+        let path = recording_dir.join(segment_name);
+        Ok(BufWriter::new(
+            crate::platform::open_append(&path).with_context(|| {
+                format!("failed opening recording cut segment {}", path.display())
+            })?,
+        ))
+    }
+
+    fn write(&mut self, event: &RecordingEventEnvelope) -> Result<()> {
+        write_frame(&mut self.writer, event)
+            .map_err(|error| bmux_error::err!("recording cut write_frame failed: {error}"))?;
+        self.segment_bytes = self
+            .segment_bytes
+            .saturating_add(payload_size(&event.payload));
+        if self.segment_limit_bytes > 0 && self.segment_bytes >= self.segment_limit_bytes {
+            self.writer.flush()?;
+            let segment_name = format!("events_{}.bin", self.segment_names.len());
+            self.writer = Self::open_segment(self.recording_dir, &segment_name)?;
+            self.segment_names.push(segment_name);
+            self.segment_bytes = 0;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<String>> {
+        self.writer.flush()?;
+        Ok(self.segment_names)
+    }
 }
 
 fn copy_owner_client_metadata(source_dir: &Path, dest_dir: &Path) -> Result<()> {
@@ -2867,6 +3000,81 @@ mod tests {
         assert!(cut.started_epoch_ms >= start);
 
         let _ = runtime.stop(None).expect("rolling recording should stop");
+    }
+
+    /// A cut streams the window's events from segment to segment: events outside the window
+    /// and a truncated last frame are left out, the kept ones renumbered from one and rebased to
+    /// the first, and the output rotated by size.
+    #[test]
+    fn a_cut_streams_events_across_segments() {
+        let root = temp_dir();
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let event = |seq: u64, wall: u64, bytes: usize| super::RecordingEventEnvelope {
+            seq,
+            mono_ns: seq * 1_000,
+            wall_epoch_ms: wall,
+            session_id: None,
+            pane_id: None,
+            client_id: None,
+            kind: RecordingEventKind::PaneOutputRaw,
+            payload: RecordingPayload::Bytes {
+                data: vec![u8::try_from(seq).unwrap(); bytes],
+            },
+        };
+        for (segment, range) in [(0_u64, 1..=4_u64), (1, 5..=8)] {
+            let mut file = fs::File::create(source.join(format!("events_{segment}.bin"))).unwrap();
+            for seq in range {
+                write_frame(&mut file, &event(seq, 100 + seq, 600 * 1024)).unwrap();
+            }
+            if segment == 1 {
+                // A writer stopped mid-frame.
+                std::io::Write::write_all(&mut file, &[9, 9, 0, 0, 1]).unwrap();
+            }
+        }
+        let plan = super::RecordingCutPlan {
+            source_dir: source,
+            output_root: root.join("cuts"),
+            name: None,
+            window: super::ResolvedCutWindow {
+                start: 103,
+                end: 107,
+                prepared_at: 110,
+            },
+            segment_mb: 1,
+            session_filter: None,
+            capture_input: false,
+            without_input: false,
+            profile: RecordingProfile::Functional,
+            event_kinds: vec![RecordingEventKind::PaneOutputRaw],
+        };
+        let cut = super::execute_recording_cut(plan).expect("the cut succeeds");
+        assert_eq!(cut.event_count, 5);
+        assert_eq!(cut.started_epoch_ms, 103);
+        assert_eq!(cut.payload_bytes, 5 * 600 * 1024);
+        assert_eq!(cut.segments.len(), 3, "rotated by size: {:?}", cut.segments);
+        let events = cut
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                super::read_recording_events(&Path::new(&cut.path).join(segment)).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let kept = events
+            .iter()
+            .map(|event| (event.seq, event.mono_ns, event.wall_epoch_ms))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            vec![
+                (1, 0, 103),
+                (2, 1_000, 104),
+                (3, 2_000, 105),
+                (4, 3_000, 106),
+                (5, 4_000, 107)
+            ]
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
