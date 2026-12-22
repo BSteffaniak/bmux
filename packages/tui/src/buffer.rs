@@ -163,6 +163,12 @@ impl Buffer {
         Cells::new(&self.cells, self.tables.get())
     }
 
+    /// Where the cells are stored, to tell a reused grid from a new one.
+    #[cfg(test)]
+    pub(crate) const fn storage(&self) -> *const () {
+        self.cells.as_ptr().cast()
+    }
+
     /// Return the cell at an absolute terminal point.
     #[must_use]
     pub fn get(&self, point: Point) -> Option<CellRef<'_>> {

@@ -843,8 +843,28 @@ impl<E: std::error::Error + 'static> std::error::Error for PresentationError<E> 
 /// A spare retired by a regional frame also records the regions where it may differ from the
 /// cells that frame committed, so the next regional frame brings it up to date by copying those
 /// regions instead of every cell.
+///
+/// A retired grid still shared when its frame is committed (an observer, or a native window's
+/// presenter, still holds the frame it was) is kept as lent, and becomes the spare once every
+/// other holder lets it go: a presenter that keeps its last frame no longer makes every frame
+/// allocate its grid.
 #[derive(Debug, Default)]
-struct SpareBuffer(std::sync::Mutex<Option<Spare>>);
+struct SpareBuffer(std::sync::Mutex<Spares>);
+
+/// A [`SpareBuffer`]'s grids.
+#[derive(Debug, Default)]
+struct Spares {
+    /// Ready to paint into.
+    ready: Option<Spare>,
+    /// Retired while still shared, oldest first, each with how it differs from the committed
+    /// cells.
+    lent: Vec<(Arc<Buffer>, Stale)>,
+}
+
+/// Retired grids kept while shared: a holder lets its frame go when it takes the next.
+const MAX_LENT_SPARES: usize = 2;
+/// Regions a stale spare records before it is taken as stale anywhere.
+const MAX_STALE_REGIONS: usize = 64;
 
 /// The picture cache prepared frames are painted with ([`crate::picture::cache`]), or none.
 /// Lent to each prepared frame and taken back after its paint; clones start empty with the same
@@ -963,6 +983,30 @@ enum Stale {
     },
 }
 
+impl Stale {
+    /// How a grid that differed from the committed cells as `self` says differs from them once
+    /// `next` changed them again.
+    fn then(&mut self, next: &Self) {
+        *self = match (std::mem::replace(self, Self::Unknown), next) {
+            (Self::Regions(mut regions), Self::Regions(next))
+                if regions.len() + next.len() <= MAX_STALE_REGIONS =>
+            {
+                regions.extend_from_slice(next);
+                Self::Regions(regions)
+            }
+            // Moving the grid's rows then copying every region painted since from the
+            // committed cells brings it up to date.
+            (Self::Moved { moves, mut painted }, Self::Regions(next))
+                if painted.len() + next.len() <= MAX_STALE_REGIONS =>
+            {
+                painted.extend_from_slice(next);
+                Self::Moved { moves, painted }
+            }
+            _ => Self::Unknown,
+        };
+    }
+}
+
 impl Clone for SpareBuffer {
     fn clone(&self) -> Self {
         Self::default()
@@ -970,22 +1014,65 @@ impl Clone for SpareBuffer {
 }
 
 impl SpareBuffer {
-    fn take(&self) -> Option<Spare> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Spares> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
     }
 
-    fn put(&self, buffer: Buffer) {
-        self.put_spare((buffer, Stale::Unknown));
+    /// The spare to paint into: the ready one, or a lent one nothing else holds any more.
+    fn take(&self) -> Option<Spare> {
+        let mut spares = self.lock();
+        if let Some(spare) = spares.ready.take() {
+            return Some(spare);
+        }
+        let index = spares
+            .lent
+            .iter()
+            .position(|(buffer, _)| Arc::strong_count(buffer) == 1)?;
+        let (buffer, stale) = spares.lent.remove(index);
+        match Arc::try_unwrap(buffer) {
+            Ok(buffer) => Some((buffer, stale)),
+            Err(buffer) => {
+                spares.lent.insert(index, (buffer, stale));
+                None
+            }
+        }
     }
 
     fn put_spare(&self, spare: Spare) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(spare);
+        self.lock().ready = Some(spare);
+    }
+
+    /// The committed cells changed by `changed` and `retired` were the cells before: keep it
+    /// as the spare, or as lent while its frame is still held elsewhere.
+    fn retire(&self, retired: Arc<Buffer>, changed: Stale) {
+        let mut spares = self.lock();
+        for (_, stale) in &mut spares.lent {
+            stale.then(&changed);
+        }
+        match Arc::try_unwrap(retired) {
+            Ok(buffer) => spares.ready = Some((buffer, changed)),
+            Err(shared) => {
+                if spares.lent.len() >= MAX_LENT_SPARES {
+                    spares.lent.remove(0);
+                }
+                spares.lent.push((shared, changed));
+            }
+        }
+    }
+
+    /// The committed cells changed in a way no spare records: every spare is stale anywhere.
+    fn invalidate(&self) {
+        let mut spares = self.lock();
+        let Spares { ready, lent } = &mut *spares;
+        for (_, stale) in ready.iter_mut() {
+            *stale = Stale::Unknown;
+        }
+        for (_, stale) in lent.iter_mut() {
+            *stale = Stale::Unknown;
+        }
+        drop(spares);
     }
 }
 
@@ -1279,6 +1366,8 @@ impl PresentationState {
         links: Arc<crate::link::LinkTable>,
     ) {
         self.previous = Some(Arc::new(buffer));
+        // Painted in place: no spare knows how it differs from these cells.
+        self.spare.invalidate();
         self.cursor = cursor;
         self.links = links;
     }
@@ -1315,12 +1404,8 @@ impl PresentationState {
 
     /// Invalidate cells without discarding interaction authority.
     pub fn reset(&mut self) {
-        if let Some(previous) = self
-            .previous
-            .take()
-            .and_then(|previous| Arc::try_unwrap(previous).ok())
-        {
-            self.spare.put(previous);
+        if let Some(previous) = self.previous.take() {
+            self.spare.retire(previous, Stale::Unknown);
         }
     }
     /// Change viewport and invalidate cells when its geometry changed.
@@ -1902,14 +1987,10 @@ impl PresentationState {
                     (None, true) => Stale::Regions(prepared.damage.retained_regions().to_vec()),
                     (None, false) => Stale::Unknown,
                 };
-                // The retired cells are reused only when nothing else (an observer still
-                // holding the frame) shares them.
-                if let Some(retired) = self
-                    .previous
-                    .replace(prepared.buffer)
-                    .and_then(|retired| Arc::try_unwrap(retired).ok())
-                {
-                    self.spare.put_spare((retired, changed));
+                // The retired cells are reused once nothing else (an observer still holding
+                // the frame) shares them.
+                if let Some(retired) = self.previous.replace(prepared.buffer) {
+                    self.spare.retire(retired, changed);
                 }
                 self.hits = prepared.hits;
                 self.focus = prepared.focus;
@@ -2266,6 +2347,73 @@ mod tests {
             fresh.write_line(Rect::new(0, 0, 6, 1), &crate::text::Line::raw(text));
             assert_eq!(retained, fresh, "{text:?}");
         }
+    }
+
+    /// A presenter that keeps the frame it shows until it takes the next (a native window)
+    /// shares each retired grid at commit: the grid is reused once it lets go, brought up to
+    /// date with the regions painted since, instead of a new grid per frame.
+    #[test]
+    fn retired_grids_still_shown_are_reused_once_let_go() {
+        let area = Rect::new(0, 0, 6, 2);
+        let mut state = PresentationState::new(area);
+        let mut shown: Option<PreparedPresentation> = None;
+        let mut present = |state: &mut PresentationState, text: &'static str, damage: Damage| {
+            let prepared = state.prepare(damage, |cx| {
+                cx.write_line(LocalRect::new(0, 0, 6, 1), &crate::text::Line::raw(text));
+            });
+            let mut taken = None;
+            state
+                .present_prepared(prepared, |frame, _| {
+                    taken = Some(frame.clone());
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            // The presenter lets the last frame go only once it has the new one.
+            shown = taken;
+            let retained = state.retained_buffer().unwrap();
+            let mut fresh = Buffer::empty(area);
+            fresh.write_line(Rect::new(0, 0, 6, 1), &crate::text::Line::raw(text));
+            assert_eq!(retained, &fresh, "{text:?}");
+            retained.storage()
+        };
+        let row = || Damage::Regions(vec![Rect::new(0, 0, 6, 1)]);
+        let first = present(&mut state, "abc", Damage::Full);
+        let second = present(&mut state, "界x", row());
+        assert_ne!(first, second, "the first grid was still shown");
+        assert_eq!(
+            present(&mut state, "de", row()),
+            first,
+            "reused once let go"
+        );
+        assert_eq!(present(&mut state, "界界界", row()), second);
+        assert_eq!(present(&mut state, "q", Damage::Full), first);
+        assert!(shown.is_some(), "the presenter holds the last frame");
+    }
+
+    /// Regions painted while a grid was lent accumulate, so it is brought up to date by
+    /// copying them; moves after regions (or too many regions) make it stale anywhere.
+    #[test]
+    fn stale_spares_compose_painted_regions() {
+        let region = |x| Rect::new(x, 0, 1, 1);
+        let mut stale = Stale::Regions(vec![region(0)]);
+        stale.then(&Stale::Regions(vec![region(1)]));
+        assert!(matches!(&stale, Stale::Regions(regions) if regions == &[region(0), region(1)]));
+        let mut moved = Stale::Moved {
+            moves: vec![(Rect::new(0, 0, 4, 4), 1)],
+            painted: vec![region(0)],
+        };
+        moved.then(&Stale::Regions(vec![region(2)]));
+        assert!(
+            matches!(&moved, Stale::Moved { painted, .. } if painted == &[region(0), region(2)])
+        );
+        moved.then(&Stale::Moved {
+            moves: Vec::new(),
+            painted: Vec::new(),
+        });
+        assert!(matches!(moved, Stale::Unknown));
+        let mut many = Stale::Regions(vec![region(0); MAX_STALE_REGIONS]);
+        many.then(&Stale::Regions(vec![region(1)]));
+        assert!(matches!(many, Stale::Unknown));
     }
 
     #[test]
