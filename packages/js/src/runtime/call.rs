@@ -1343,6 +1343,7 @@ impl Runtime {
     /// * A termination (step / heap limit). Exceptions in jobs are reported to the host via
     ///   the unhandled-error list and do not stop the queue.
     pub fn run_jobs_raw(&mut self) -> JsResult<()> {
+        let _running = crate::probe::phase(crate::probe::Phase::Run);
         while let Some(job) = self.jobs.pop_front() {
             let r = self.run_job(job);
             match r {
