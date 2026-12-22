@@ -150,6 +150,9 @@ pub(crate) struct GlobalLex {
     pub mutable: bool,
 }
 
+/// Entries in [`Runtime::key_cache`].
+const KEY_CACHE_SIZE: usize = 64;
+
 /// Most entries in [`Runtime::lookup_cache`] (a power of two).
 pub(crate) const LOOKUP_CACHE_SIZE: usize = 1 << 11;
 /// Entries a new runtime's [`Runtime::lookup_cache`] starts with (a power of two): every
@@ -411,6 +414,8 @@ pub struct Runtime {
     pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
     /// Stores into `lookup_cache` since it last grew.
     pub(crate) lookup_stores: u32,
+    /// Property keys made from string cells (see `key_js`), cleared by each collection.
+    pub(crate) key_cache: [Option<(u32, PropertyKey)>; KEY_CACHE_SIZE],
     pub(crate) persistent: BTreeMap<u64, Value>,
     pub(crate) next_persistent: u64,
     pub(crate) pending_exception: Option<Value>,
@@ -514,6 +519,7 @@ impl Runtime {
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
             lookup_stores: 0,
+            key_cache: [None; KEY_CACHE_SIZE],
             persistent: BTreeMap::new(),
             next_persistent: 0,
             pending_exception: None,
@@ -1059,6 +1065,7 @@ impl Runtime {
     }
 
     pub(crate) fn gc(&mut self) {
+        self.key_cache = [None; KEY_CACHE_SIZE];
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
         let major = self.heap.major_due() || self.max_heap.is_some_and(|max| self.heap.bytes > max);
         self.heap.prepare_collection(!major);
@@ -1409,6 +1416,21 @@ impl Runtime {
 
     /// The property key for a string.
     pub(crate) fn key_js(&mut self, s: JsStr) -> PropertyKey {
+        // Computed keys repeat (`bag[k]` with `k` from a small set of strings): the last key
+        // made from each string cell, by cell, until the next collection (which may free
+        // the cell or the atom).
+        let at = s.0.raw() as usize % KEY_CACHE_SIZE;
+        if let Some((cell, key)) = self.key_cache[at]
+            && cell == s.0.raw()
+        {
+            return key;
+        }
+        let key = self.key_js_uncached(s);
+        self.key_cache[at] = Some((s.0.raw(), key));
+        key
+    }
+
+    fn key_js_uncached(&mut self, s: JsStr) -> PropertyKey {
         let index = match self.heap.str_units(s) {
             crate::heap::StrUnits::Latin1(b) if b.len() <= 10 => {
                 let mut buf = [0_u16; 10];

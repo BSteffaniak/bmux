@@ -172,6 +172,12 @@ impl Runtime {
                     return None;
                 }
                 let s = self.atoms.string(a)?;
+                // A canonical numeric string starts with a digit, `-`, `I` (Infinity) or `N`
+                // (NaN): names like `length` are rejected without parsing them as numbers.
+                let first = *s.units().first()?;
+                if !matches!(first, 0x30..=0x39 | 0x2D | 0x49 | 0x4E) {
+                    return None;
+                }
                 if s.eq_str("-0") {
                     return Some(-0.0);
                 }
