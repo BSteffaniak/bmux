@@ -12,8 +12,8 @@ default until the switch gate below passes.
 | --- | --- | --- |
 | Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. Source text is scanned by bytes: punctuators by a byte switch, whitespace, comments, ASCII identifiers (a byte class table), plain decimal integers and ASCII string runs without per-character decoding, and tokens carry slices: identifiers are slices of the source (escaped ones are decoded into the parse's arena), string and template values are decoded through a reused buffer into the arena. |
 | Parser | `parser`, `ast`, `arena` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. The syntax tree is plain `Copy` data in a bump arena (`arena`) the runtime reuses from parse to parse: lists are built in pooled buffers and copied into it, closed scopes are reused, and a lazily compiled function's body is released from the arena as soon as the function is checked (its header data lives on in an owned `LazyFunction`), so a cold parse makes almost no allocator calls. |
-| Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
-| VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls, calls of native functions in the current realm (their arguments come straight from the caller's registers, which root them, so the call roots and keeps nothing), `f.call(...)`, `f.apply(...)` and bound functions without bound arguments whose target is bytecode (the target's frame is pushed in place, so it runs in the same loop rather than a nested one), conversions to a string or property key of a value that already is one, plain returns, and the return of a frame entered from Rust (a callback or getter ends its activation without the slow path); everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
+| Compiler | `compiler`, `bytecode::encode` | AST to register bytecode, emitted as `Instr` values and encoded at the end of each function into the variable-length byte stream described under "Bytecode". Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
+| VM | `runtime::interp` | Register machine over verified byte code (operands and registers are read without bounds checks) with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls, calls of native functions in the current realm (their arguments come straight from the caller's registers, which root them, so the call roots and keeps nothing), `f.call(...)`, `f.apply(...)` and bound functions without bound arguments whose target is bytecode (the target's frame is pushed in place, so it runs in the same loop rather than a nested one), conversions to a string or property key of a value that already is one, plain returns, and the return of a frame entered from Rust (a callback or getter ends its activation without the slow path); everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
 | Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects, strings, symbols and `BigInt`s in the negative quiet-NaN space with a 32-bit payload (a cell handle or an atom). Every payload is plain data, so copying a value copies eight bytes: there is no reference counting anywhere in the value representation. Holes and TDZ bindings are the empty tag. |
 | Heap | `heap`, `heap::space`, `object`, `shape` | Precise, generational (non-moving) mark-sweep over variable-size cells (minor collections mark only young cells, starting from the roots and the old cells the write barrier in `Heap::obj_mut` / `env_mut` remembered; the sweep is lazy: allocation sweeps a region of its size class before taking a fresh one, and the next collection finishes what is left first): an 8-byte header (kind word, mark / free-list word) and the payload, in segregated size classes over 256 KiB regions of a 32 GiB virtual-memory cage; `Gc` is the cell's 32-bit offset from the cage base in 8-byte units. Explicit roots; collection once as many bytes were allocated as survived (at least 1 MiB), trimming survivors' spare capacity; collection only at interpreter safe points; every cell allocated since the current activation's last safe point is pinned (Rust code may hold new objects, strings and `BigInt`s in locals while it runs more script: a getter, a `then` lookup, a callback), and a top-level activation that ends keeps only its result pinned; native code roots its new objects in the scratch list instead; ephemeron handling for `WeakMap`. Function `prototype` objects are created on first access. Objects use shared shapes (hidden classes; a shape's single transition is stored inline, lookup tables only for shapes looked up often) and switch to dictionary mode after deletes or many properties; dense / sparse element storage. |
 | Strings | `string`, `heap::strings`, `atoms` | String and `BigInt` values are heap cells (`JsStr` / `JsBigInt` are 4-byte handles, read through the heap). A flat string cell holds its code units inline after an 8-byte head (length, cached hash): one byte each when every unit is below 256 (a one-byte, Latin-1 cell), UTF-16 otherwise; readers take the cell's own form (`Heap::str_units`, and one-byte haystacks go to the regexp engine as they are), and `units()` widens a one-byte string into a copy the heap keeps until the next collection; concatenations of 256 units or more build a rope cell, flattened on first read (iteratively, through the space's `&self` allocation, so readers need only `&Heap`). Compile-time strings (`ConstStr`, reference-counted, outside any heap) remember the atom they were interned as per runtime, so a literal costs one field read; an atom's string cell is made on first use and lives as long as the atom, and a runtime string interned as a property name becomes its atom's cell. Array-index keys never reach the atom table. Interned names are found through a hash map (an in-crate FNV hasher). Template literals and `+` chains that start with a string literal compile to one `Concat` instruction over a register block (each operand converted right after it is evaluated, as the specification orders it), so the pieces are copied once into one cell; slices, concatenations and padding copy straight into the new cell; the one-unit ASCII strings are shared cells; integers are spelled into their cell without a Rust `String`; substring search skips eight units at a time to the needle's first unit; named gets on string primitives cache `String.prototype`'s methods in the site's inline cache. `JSON.parse` scans one-byte text as bytes, allocates escape-free strings straight from the source and builds objects through the shape tree: after an object's first key (remembered from the previous object) the shape's single transition predicts the next key, matched by comparing its text rather than interning, and the object takes its slots and final shape at once. `JSON.stringify` takes a plain object's keys from its shape and reads its slots while the shape holds, reads dense array elements directly, and skips the `toJSON` lookup on plain objects whose prototype chain is known (per prototype epoch) to lack it. |
@@ -161,8 +161,18 @@ cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_diff
 
 Mismatches are written to `target/fuzz/<seed>.js`. A mismatch where node agrees with `bmux_js`
 is a QuickJS deviation and is only counted. Without arguments the test runs 300 programs. The
-bugs it found have regression tests (`tests/engine.rs`, `fuzz_regressions`). A bytecode-mutation
-mode waits for the bytecode verifier (Track J2).
+bugs it found have regression tests (`tests/engine.rs`, `fuzz_regressions`).
+
+`--mode bytecode-mutation` compiles each program to code-cache bytes, damages them a few bytes
+at a time (64 variants a program) and loads them: the loader and the verifier must reject them
+or the engine must run them to some end, never crash. Panics (memory-safe, from checked
+accesses the verifier does not cover, such as an environment depth beyond the scope chain or
+an environment slot past its bindings) are counted and fail the run under `--strict`:
+
+```sh
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
+    --mode bytecode-mutation --seconds 600 [--strict] [--trace]
+```
 
 ## test262
 
@@ -389,8 +399,9 @@ survivor is often still growing, or about to die; the header's second flag bit r
 
 `code_cache` serializes compiled scripts and modules (with their static module records) to
 bytes any runtime can load without parsing or compiling: names travel as a string table that is
-interned on load, instruction encodings come from the macro that defines `Instr`, inline caches
-start empty, and bytes from another format version (`VERSION`) are rejected.
+interned on load (and a function's name table is rebuilt from it), instruction bytes are copied as
+they are and checked by the bytecode verifier before anything runs, inline caches start
+unallocated, and bytes from another format version (`VERSION`) are rejected.
 `Runtime::eval_script_keeping_bytes` / `eval_script_bytes` and the `ModuleCodeCache` hook expose
 it; `Runtime::set_script_code_cache` and `set_module_code_cache` let the runtime look scripts and
 modules up itself. Lazily compiled functions are written as their compiled code once compiled and
@@ -398,6 +409,90 @@ as placeholders before, and code offered to a cache is offered again when the ru
 if functions in it were compiled since, so a warm load starts with what the previous one ran
 compiled. `bmux_web_api`'s `BmuxJsEngine` keeps a process-wide LRU (sources of 16 KiB and more,
 192 MiB at most) shared in shape with its QuickJS bytecode cache.
+
+## Bytecode (Track J2)
+
+The compiler emits the in-memory `Instr` enum through `emit` / `here` / `patch` /
+`mark_position`, with jump targets and exception handler ranges as instruction indices. At the
+end of each function the encoder (`bytecode::encode`) turns that list into the byte stream the
+interpreter runs (`FunctionCode::code`):
+
+- One opcode byte, then the operands. Operators and flags are folded into the opcode
+  (`Bin { op: Add, .. }`, each `Un` operator and each `JmpCmp` operator and branch sense have
+  opcodes of their own), so `a + b` is four bytes.
+- Registers, counts, indices, immediates and jump offsets take one byte. A `Wide` prefix makes
+  the next instruction's scaled operands two bytes, `ExtraWide` four. Environment slots take
+  two bytes even in a narrow instruction (large scopes have hundreds of bindings). Jumps are
+  relative to the instruction's first byte, and their widths are found by relaxation.
+- Names are indices into a per-function name table (`FunctionCode::names`), inline cache sites
+  are numbered per kind, and handler ranges and source positions are byte offsets (positions
+  are delta-encoded bytes, `Positions`).
+
+The instruction set and its encoding come from one macro (`define_instrs`): each field's type
+names its operand kind (`Reg`, `OptReg`, `RegBlock`, `Label`, `NameIx`, `ConstIx`, `IcIx`,
+`Slot16`, immediates, folded operators).
+
+The verifier (`bytecode::verify`) checks code before it runs:
+
+- every instruction decodes;
+- register operands, and the register blocks an instruction uses (call arguments, `Concat`
+  operands, the second register of a pair), lie below the frame's register count;
+- names, constants and inline cache sites exist, and constants have the kind the instruction
+  expects;
+- jump and handler targets are instruction starts;
+- the last instruction cannot fall through.
+
+It runs on everything the code cache loads and, in debug builds, on everything the compiler
+emits (in release builds it would cost about 1% of a cold react run). The dispatch loop relies
+on it: it decodes operands and reads and writes registers without bounds checks. A frame's
+`pc` is always an instruction start (the entry, the end of a decoded instruction, or a
+verified jump or handler target), and the stack holds the top frame's registers while it runs.
+`fuzz_differential --mode bytecode-mutation` (see "Fuzzing") damages code-cache bytes to test
+both: 316 352 damaged loads (88 127 accepted and run) crashed nothing.
+
+The dispatch loop matches on the opcode byte. Each fast path decodes its instruction from a
+constant opcode, so decoding folds into a few byte loads, with arms per operator for the
+arithmetic, comparison and compare-and-branch opcodes. Wide forms of the common instructions
+(moves, constants, environment access, jumps) have fast paths too; every other instruction,
+wide or not, and every fast path's miss go to `exec_slow`, which gets the decoded `Instr`.
+An earlier version expanded every fast path for both operand widths; the doubled loop made
+the narrow paths slower (property-access +8%) through register pressure.
+
+Inline caches (`Feedback`) are allocated when a function is warm, as one exact-size array: a
+property-site entry, then a global-site entry per site. Before that sites record nothing, and
+each would-be recording counts toward a budget of one more than the number of sites: a
+function's second run allocates them, and code that runs once never does. Against allocating
+them at once this costs 0.2% of a cold react run's instructions and saves a quarter of their
+memory.
+
+`bytecode::stats` counts compiled code process-wide (functions, instructions, bytes, wide
+instructions, the tables, the inline caches, placeholders of functions not compiled yet); the
+benches' `--metrics` print them as `CODE` rows.
+
+### Track J2 progress
+
+J0 against the baseline before the track (one cold run; pages, then workloads):
+
+| step | pages, instructions | workloads, instructions | react compiled code |
+| --- | --- | --- | --- |
+| before | | | 50 136 instructions × 16 bytes, a 24-byte cache entry per site from the start |
+| 1. encoding, verifier, lazy feedback | -1.3% (virtual-list) to +1.0% (router); react +0.65% | navier-stokes -27%, crypto -19%, richards -9%, arrays -8%, string-ops -7.7%, deltablue -6.8%, closures -6.2%, raytrace -5.4%, property-access -3.6%, hooks -2.8%; classes +0.4%, markdown +0.2% | 185 KiB of instructions (3.78 bytes each, 8% wide), 357 KiB of tables, 63 KiB of inline caches |
+
+Allocator calls moved by under 0.7% everywhere. The pages' remaining cost is the encoder (about
+2% of a cold react run's instructions, against 0.1% for the old `finish_fn`), which the faster
+loop pays back on everything but the shortest pages.
+
+What the compiled code is made of on react-todomvc: 1 191 compiled functions, whose records
+(about 190 bytes each, with their constants, names, handlers and positions) are the 357 KiB of
+tables, and 1 061 placeholders of functions never called (509 KiB: the record plus the lazy
+compilation data). String constants repeated across a script's functions on this tree (react-dom 1 249 for 713
+distinct texts, mermaid 34 175 for 16 465); the compiler's per-compilation string pool (Track J2
+front end) shares their storage.
+Mermaid's instructions average 5.1 bytes, because half of them are wide: functions with up to
+1 005 registers, constant pools past 255 entries, and integers past ±127.
+
+Not done yet from the track: quickening and protectors
+(milestone 2), superinstructions, the int32 tag decision and leaner frames (milestone 3).
 
 ## Measurement (Track J0)
 

@@ -15,8 +15,11 @@
 //! ```
 //!
 //! A mismatch is written to `--out` (default `target/fuzz`) as `<seed>.js` with both outputs,
-//! and the run fails. A bytecode-mutation mode against a verifier is left for when the engine
-//! has one. Without arguments the test runs a short smoke pass (a few hundred programs).
+//! and the run fails. `--mode bytecode-mutation` compiles each program to
+//! code-cache bytes, damages them a few bytes at a time and loads the result: the loader and
+//! the bytecode verifier must reject it or the engine must run it to some completion, never
+//! crash; panics (memory-safe, but a host would lose its document) are counted and fail the
+//! run under `--strict`. Without arguments the test runs a short smoke pass (a few hundred programs).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -642,6 +645,7 @@ struct Args {
     seconds: u64,
     seed: u64,
     gc: bool,
+    mutate: bool,
     out: PathBuf,
     print: Option<u64>,
     count: Option<u64>,
@@ -652,6 +656,7 @@ fn args() -> Args {
         seconds: 0,
         seed: 1,
         gc: false,
+        mutate: false,
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fuzz"),
         print: None,
         count: None,
@@ -663,7 +668,10 @@ fn args() -> Args {
         match argv[i].as_str() {
             "--seconds" => a.seconds = next.parse().unwrap_or(60),
             "--seed" => a.seed = next.parse().unwrap_or(1),
-            "--mode" => a.gc = next == "gc-stress",
+            "--mode" => {
+                a.gc = next == "gc-stress";
+                a.mutate = next == "bytecode-mutation";
+            }
             "--out" => a.out = PathBuf::from(next),
             "--print" => a.print = next.parse().ok(),
             "--count" => a.count = next.parse().ok(),
@@ -686,6 +694,10 @@ fn main() {
             run_bmux(&src, None),
             run_quickjs(&src)
         );
+        return;
+    }
+    if a.mutate {
+        mutation_main(&a);
         return;
     }
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
@@ -732,4 +744,75 @@ fn main() {
         if a.gc { "gc-stress" } else { "differential" }
     );
     assert_eq!(failures, 0, "mismatches written to {}", a.out.display());
+}
+
+/// `--mode bytecode-mutation`: every program's code-cache bytes are damaged (a few random
+/// bytes replaced, flipped or nudged) and loaded again, many times per program.
+fn mutation_main(a: &Args) {
+    let strict = std::env::args().any(|x| x == "--strict");
+    let trace = std::env::args().any(|x| x == "--trace");
+    let deadline = Instant::now() + Duration::from_secs(a.seconds);
+    let limit = a
+        .count
+        .unwrap_or(if a.seconds == 0 { 40 } else { u64::MAX });
+    let (mut programs, mut loads, mut accepted, mut panics) = (0u64, 0u64, 0u64, 0u64);
+    let mut seed = a.seed;
+    let mut first_panics = Vec::new();
+    // Panics are expected outcomes here; keep their messages out of the output.
+    let hook = std::panic::take_hook();
+    if !trace {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
+    while programs < limit && (a.seconds == 0 || Instant::now() < deadline) {
+        let src = generate(seed);
+        let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions::default());
+        let (_, bytes) = rt.eval_script_keeping_bytes(&src, "fuzz.js");
+        drop(rt);
+        let Some(bytes) = bytes else {
+            seed += 1;
+            programs += 1;
+            continue;
+        };
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for k in 0..64 {
+            if trace {
+                eprintln!("load {seed} {k}");
+            }
+            let mut m = bytes.clone();
+            for _ in 0..=rng.below(3) {
+                let at = rng.below(m.len());
+                match rng.below(3) {
+                    0 => m[at] = u8::try_from(rng.below(256)).unwrap_or(0),
+                    1 => m[at] ^= 1 << rng.below(8),
+                    _ => m[at] = m[at].wrapping_add(if rng.below(2) == 0 { 1 } else { 255 }),
+                }
+            }
+            loads += 1;
+            let outcome = std::panic::catch_unwind(|| {
+                let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
+                    max_steps: Some(200_000),
+                    max_heap_bytes: Some(64 << 20),
+                    ..bmux_js::RuntimeOptions::default()
+                });
+                rt.eval_script_bytes(&m, &src).is_some()
+            });
+            match outcome {
+                Ok(true) => accepted += 1,
+                Ok(false) => {}
+                Err(_) => {
+                    panics += 1;
+                    if first_panics.len() < 10 {
+                        first_panics.push(seed);
+                    }
+                }
+            }
+        }
+        seed += 1;
+        programs += 1;
+    }
+    std::panic::set_hook(hook);
+    println!(
+        "{programs} programs, {loads} damaged loads, {accepted} accepted and run, {panics} panics (seeds {first_panics:?}) (bytecode-mutation mode)"
+    );
+    assert!(!strict || panics == 0, "{panics} panics");
 }
