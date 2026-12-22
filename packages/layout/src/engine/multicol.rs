@@ -56,14 +56,9 @@ enum Segment {
 }
 
 /// The shortest column height that fits the content into `n` columns (column balancing).
-fn balanced_height(
-    items: &[(Point, std::sync::Arc<crate::fragment::Fragment>)],
-    info: &dyn fragmentation::BreakInfo,
-    points: &[fragmentation::BreakPoint],
-    end: f32,
-    n: usize,
-) -> f32 {
-    let fits = |height: f32| fragmentation::plan(items, info, points, end, height).len() <= n;
+fn balanced_height(content: &fragmentation::Content<'_>, n: usize) -> f32 {
+    let end = content.end;
+    let fits = |height: f32| fragmentation::plan(content, height).len() <= n;
     #[allow(clippy::cast_precision_loss)]
     // Column counts are small.
     let mut lo = end / n as f32;
@@ -180,12 +175,20 @@ pub fn layout_multicol(
                 let end = total.max(fragmentation::content_end(&items));
                 let points =
                     fragmentation::break_points(&items, tree, fragmentation::Fragmentainer::Column);
+                let index = fragmentation::FlowIndex::new(&items, tree, &points);
+                let content = fragmentation::Content {
+                    items: &items,
+                    info: tree,
+                    points: &points,
+                    end,
+                    index: &index,
+                };
                 let limit = match (style.reset.column_fill, fill_height) {
                     (ColumnFill::Auto, Some(h)) if single_segment => h,
                     _ if n <= 1 => f32::INFINITY,
-                    _ => balanced_height(&items, tree, &points, end, n),
+                    _ => balanced_height(&content, n),
                 };
-                let slices = fragmentation::plan(&items, tree, &points, end, limit);
+                let slices = fragmentation::plan(&content, limit);
                 let height = if items.is_empty() {
                     total
                 } else {

@@ -681,7 +681,8 @@ impl LayoutTree {
         });
         let mut flow = self.paged_flow(first.area(), measurer, None);
         let mut pages = Vec::new();
-        let mut from = 0.0;
+        // Where the next page's part of the content starts, and where its content's top is.
+        let (mut start, mut from) = (0.0, 0.0);
         let mut forced = None;
         loop {
             let name = flow.name_at(from);
@@ -723,18 +724,20 @@ impl LayoutTree {
                     .and_then(|anchor| fragmentation::locate(&flow.items, &anchor))
                     .unwrap_or(from)
                     .clamp(0.0, flow.end);
+                start = from;
             }
             let info: &BoxTree = &self.boxes;
             let lead = if index == 0 {
                 0.0
             } else {
-                fragmentation::break_extra(&flow.items, info, from).1
+                flow.index.extra(from).1
             };
             let content = fragmentation::Content {
                 items: &flow.items,
                 info,
                 points: &flow.points,
                 end: flow.end,
+                index: &flow.index,
             };
             let next = fragmentation::next_break(
                 &content,
@@ -745,18 +748,21 @@ impl LayoutTree {
                     first: index == 0,
                 },
             );
-            let to = next.as_ref().map_or(flow.end, |p| p.y);
-            let slice = fragmentation::Slice {
-                start: from,
-                end: to.max(from),
-            };
+            let slice = fragmentation::Slice::until(
+                start,
+                from,
+                next.as_ref(),
+                flow.end,
+                page_area.height - lead,
+            );
             let sheet = sheet_of(&flow.items, info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
             };
             forced = next.forced;
-            from = to;
+            start = slice.end;
+            from = next.y.max(start);
         }
     }
 
@@ -792,11 +798,13 @@ impl LayoutTree {
         let points =
             fragmentation::break_points(&items, &self.boxes, fragmentation::Fragmentainer::Page);
         let end = fragmentation::content_end(&items);
+        let index = fragmentation::FlowIndex::new(&items, &self.boxes, &points);
         PagedFlow {
             inline,
             items,
             points,
             end,
+            index,
         }
     }
 
@@ -883,6 +891,7 @@ struct PagedFlow {
     items: Vec<(Point, Arc<Fragment>)>,
     points: Vec<fragmentation::BreakPoint>,
     end: f32,
+    index: fragmentation::FlowIndex,
 }
 
 impl PagedFlow {

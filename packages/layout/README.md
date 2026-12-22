@@ -102,11 +102,20 @@ is written for this engine (no Taffy dependency).
      `column` between columns, `always` both, the `page-break-*` aliases) and by a change
      of named page (`page`), and otherwise carry a penalty: class C, then orphans / widows,
      then `avoid` (`break-*: avoid*` between siblings or `break-inside` on an ancestor),
-     relaxed in that order (§4.4).
+     relaxed in that order (§4.4). `break-before` / `-after` values on a first / last child
+     propagate to its parent's edge (§3.1). A point is the gap between the content before
+     it (`end`) and after it (`y`, the next box's border edge): margins at an unforced break
+     are truncated, so a fragmentainer needs room for the content above `end` only.
+   - `FlowIndex` indexes content once (the boxes straddling each offset as ranges with
+     prefix sums, the next forced break and the earliest content end after each point), so
+     every query of a fragmentainer's planning costs `O(log n)`: a plan of content with `p`
+     break points costs `O(p log n)`, so column balancing (a bisection over plans) stays
+     near linear.
    - `next_break` ends a fragmentainer at its first forced break, else at the latest
-     lowest-penalty break that fits; with none, it slices the content at its end unless a
-     monolithic box is there (which then overflows whole). Forced breaks keep the next box's
-     margin; unforced ones truncate it. A forced break between siblings at the very start
+     lowest-penalty break before it that fits; with none, it slices the content at its end
+     unless a monolithic box is there (which then overflows whole). Forced breaks keep the
+     next box's margin; unforced ones truncate it (`Slice::origin` is where the next
+     fragmentainer's content starts). A forced break between siblings at the very start
      leaves the first fragmentainer empty.
    - `cut` gives a fragmentainer's content: fragments inside it whole, boxes straddling its
      edges sliced (`box-decoration-break: slice` drops the border and padding on cut

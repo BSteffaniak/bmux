@@ -32,6 +32,7 @@
 //! Flow groups are looked through. Content is not laid out again per fragmentainer, so a
 //! box's inline size cannot change between fragmentainers.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use bmux_css::properties::keywords::{BreakBetween, BreakInside};
@@ -138,8 +139,13 @@ pub mod penalty {
 /// One break opportunity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreakPoint {
-    /// Its block offset.
+    /// Where the content after it starts: the next box's border edge, or its margin edge
+    /// at a forced break (which keeps the margin, §5.2).
     pub y: f32,
+    /// Where the content before it ends (at most `y`). Between siblings the gap holds only
+    /// the margins between them, truncated at an unforced break: a fragmentainer it ends
+    /// needs room for the content above `end` only.
+    pub end: f32,
     /// Whether (and onto which page side) it is forced.
     pub forced: Option<Forced>,
     /// Its penalty when unforced (see [`penalty`]).
@@ -154,17 +160,51 @@ pub struct BreakPoint {
 /// A block-axis range of the content that one fragmentainer holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slice {
-    /// Where the fragmentainer's content starts.
+    /// Where the fragmentainer's part of the content starts (the previous one's end):
+    /// fragments starting from here on are its own.
     pub start: f32,
+    /// Where its content's top sits (at least `start`): after an unforced break, the next
+    /// box's border edge, so the truncated margin before it takes no space.
+    pub origin: f32,
     /// Where it ends (the next fragmentainer's start).
     pub end: f32,
 }
 
 impl Slice {
+    /// The slice from `start` to `end` whose content starts at `start`.
+    #[must_use]
+    pub const fn new(start: f32, end: f32) -> Self {
+        Self {
+            start,
+            origin: start,
+            end,
+        }
+    }
+
+    /// The slice of a fragmentainer owning content from `start`, whose content starts at
+    /// `origin` with room for `limit` of it, ended by `next` (`None`: at the content's `end`).
+    /// An unforced break whose gap reaches past the room ends the slice where the room
+    /// does (or where the content before the break does, if later).
+    #[must_use]
+    pub fn until(start: f32, origin: f32, next: Option<&BreakPoint>, end: f32, limit: f32) -> Self {
+        let to = next.map_or(end, |p| {
+            if p.forced.is_some() {
+                p.y
+            } else {
+                p.y.min((origin + limit).max(p.end))
+            }
+        });
+        Self {
+            start,
+            origin,
+            end: to.max(origin),
+        }
+    }
+
     /// The block size of the content it holds.
     #[must_use]
     pub fn height(&self) -> f32 {
-        self.end - self.start
+        self.end - self.origin
     }
 }
 
@@ -181,14 +221,59 @@ const fn in_flow(fragment: &Fragment) -> bool {
 }
 
 /// The children of a fragment with groups looked through, as offsets from the fragment.
-fn children(fragment: &Fragment) -> impl Iterator<Item = (Point, &Arc<Fragment>)> {
-    fragment.ungrouped_children().into_iter()
+fn children(fragment: &Fragment) -> Ungrouped<'_> {
+    Ungrouped {
+        current: fragment.children.iter(),
+        at: Point::ZERO,
+        stack: Vec::new(),
+    }
+}
+
+/// [`children`]: a walk of a fragment's children through groups that allocates only for
+/// groups.
+struct Ungrouped<'f> {
+    current: std::slice::Iter<'f, Child>,
+    /// The offset of the fragment holding `current` from the walked fragment.
+    at: Point,
+    /// The child lists (and their offsets) of the groups' holders being walked.
+    stack: Vec<(std::slice::Iter<'f, Child>, Point)>,
+}
+
+impl<'f> Iterator for Ungrouped<'f> {
+    type Item = (Point, &'f Arc<Fragment>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(child) = self.current.next() {
+                let offset = self.at + child.offset;
+                if child.fragment.is_group() {
+                    let holder =
+                        std::mem::replace(&mut self.current, child.fragment.children.iter());
+                    self.stack.push((holder, self.at));
+                    self.at = offset;
+                    continue;
+                }
+                return Some((offset, &child.fragment));
+            }
+            let (holder, at) = self.stack.pop()?;
+            self.current = holder;
+            self.at = at;
+        }
+    }
 }
 
 fn box_breaks(info: &dyn BreakInfo, fragment: &Fragment) -> BoxBreaks {
     fragment
         .box_id
         .map_or_else(|| NoBreakInfo.breaks(BoxId(0)), |id| info.breaks(id))
+}
+
+/// The block extent of `f` at `top` with what overflows it.
+fn reach(f: &Fragment, top: f32) -> (f32, f32) {
+    (
+        top + f.overflow.y.min(0.0),
+        top + f.overflow.bottom().max(f.size.height),
+    )
 }
 
 /// What a `break-before` / `-after` value does between fragmentainers of `kind`.
@@ -218,10 +303,63 @@ const fn avoids_inside(value: BreakInside, kind: Fragmentainer) -> bool {
     }
 }
 
+/// A box's block-start or block-end edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Start,
+    End,
+}
+
+/// What the children at `fragment`'s `side` (its first or last in-flow children, and
+/// theirs) say about the break at that edge: `break-before` / `-after` values propagate
+/// from a first / last child to its parent (CSS Fragmentation 3 §3.1). The forced break
+/// they ask for, and whether they avoid one.
+fn edge(
+    fragment: &Fragment,
+    info: &dyn BreakInfo,
+    kind: Fragmentainer,
+    side: Edge,
+) -> (Option<Forced>, bool) {
+    if !breakable(fragment, info) || fragment.children.is_empty() {
+        return (None, false);
+    }
+    let flow = || children(fragment).filter(|(_, child)| in_flow(child));
+    // The first (last) child to start, and the children beside it.
+    let extreme = match side {
+        Edge::Start => flow().map(|(at, _)| at.y).fold(f32::INFINITY, f32::min),
+        Edge::End => flow().map(|(at, _)| at.y).fold(f32::NEG_INFINITY, f32::max),
+    };
+    if !extreme.is_finite() {
+        return (None, false);
+    }
+    let mut out = (None, false);
+    for (at, child) in flow() {
+        let in_row = match side {
+            Edge::Start => at.y <= extreme + EPSILON,
+            Edge::End => at.y >= extreme - EPSILON || at.y + child.size.height > extreme + EPSILON,
+        };
+        if !in_row {
+            continue;
+        }
+        let breaks = box_breaks(info, child);
+        let value = match side {
+            Edge::Start => breaks.before,
+            Edge::End => breaks.after,
+        };
+        let (forced, avoid) = between(value, kind);
+        let (inner, inner_avoid) = edge(child, info, kind, side);
+        out.0 = out.0.or(forced).or(inner);
+        out.1 |= avoid || inner_avoid;
+    }
+    out
+}
+
 /// A row of in-flow siblings whose block ranges overlap.
 struct Row<'a> {
     top: f32,
     bottom: f32,
+    /// Where its content ends: its bottom, or its items' overflow past it.
+    reach: f32,
     items: Vec<(Point, &'a Arc<Fragment>, BoxBreaks)>,
 }
 
@@ -242,14 +380,17 @@ fn rows_of<'a>(
     for (offset, fragment, breaks) in sorted {
         let top = y + offset.y;
         let bottom = top + fragment.size.height;
+        let reach = bottom.max(top + fragment.overflow.bottom());
         match rows.last_mut() {
             Some(row) if top < row.bottom - EPSILON => {
                 row.bottom = row.bottom.max(bottom);
+                row.reach = row.reach.max(reach);
                 row.items.push((offset, fragment, breaks));
             }
             _ => rows.push(Row {
                 top,
                 bottom,
+                reach,
                 items: vec![(offset, fragment, breaks)],
             }),
         }
@@ -280,9 +421,16 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    fn push(&mut self, y: f32, forced: Option<Forced>, penalty: u8, page: Option<Arc<str>>) {
+    fn push(
+        &mut self,
+        (end, y): (f32, f32),
+        forced: Option<Forced>,
+        penalty: u8,
+        page: Option<Arc<str>>,
+    ) {
         self.out.push(BreakPoint {
             y,
+            end: end.min(y),
             forced,
             penalty,
             page,
@@ -319,14 +467,18 @@ impl Collector<'_> {
             for (_, fragment, breaks) in &row.items {
                 let (f, a) = between(breaks.before, self.kind);
                 forced = forced.or(f);
-                avoided |= a;
+                // `avoid` on a first child propagates to its parent's edge (§3.1; a forced
+                // value there is the child's own break point, pushed inside).
+                avoided |= a || edge(fragment, self.info, self.kind, Edge::Start).1;
                 margin = margin.max(fragment.margin.top);
             }
             if index > 0 {
-                for (_, _, breaks) in &rows[index - 1].items {
+                for (_, fragment, breaks) in &rows[index - 1].items {
                     let (f, a) = between(breaks.after, self.kind);
-                    forced = forced.or(f);
-                    avoided |= a;
+                    // `break-after` on a last child propagates to its parent (§3.1).
+                    let (inner, inner_avoid) = edge(fragment, self.info, self.kind, Edge::End);
+                    forced = forced.or(f).or(inner);
+                    avoided |= a || inner_avoid;
                 }
                 if self.kind == Fragmentainer::Page && row_page != previous_page {
                     forced = forced.or(Some(Forced::Next));
@@ -349,12 +501,15 @@ impl Collector<'_> {
             } else {
                 row.top
             };
+            // The content before the break ends with the previous row (its margins are
+            // truncated at the break).
+            let end = if index > 0 { rows[index - 1].reach } else { at };
             // The break before a box's first row is the one at the box's own edge (a forced
             // one propagates to it).
             if index > 0 {
-                self.push(at, forced, penalty, row_page.clone());
+                self.push((end, at), forced, penalty, row_page.clone());
             } else if top_level || forced.is_some() {
-                self.push(at, forced, penalty::NONE, row_page.clone());
+                self.push((end, at), forced, penalty::NONE, row_page.clone());
                 if let Some(last) = self.out.last_mut() {
                     last.leading = true;
                 }
@@ -371,7 +526,7 @@ impl Collector<'_> {
         // as the initial containing block, whose size is not their content's).
         if class_c && let Some(last) = rows.last() {
             self.push(
-                last.bottom,
+                (last.reach, last.bottom),
                 None,
                 if avoid {
                     penalty::AVOID
@@ -444,6 +599,8 @@ pub fn break_points(
         match merged.last_mut() {
             Some(last) if (last.y - point.y).abs() < EPSILON => {
                 last.forced = last.forced.or(point.forced);
+                // The content before ends where the latest of them says it does.
+                last.end = last.end.max(point.end).min(last.y);
                 last.leading &= point.leading;
                 last.penalty = last.penalty.max(point.penalty);
                 if point.page.is_some() {
@@ -477,24 +634,32 @@ pub fn content_end(items: &[(Point, Arc<Fragment>)]) -> f32 {
 /// The space that boxes straddling `y` take on either side of a break there: cloned
 /// decorations and repeated table footers (before the break), and cloned decorations and
 /// repeated table headers (after it).
+///
+/// This walks the content; [`FlowIndex::extra`] answers the same for content queried
+/// often.
 #[must_use]
 pub fn break_extra(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f32) -> (f32, f32) {
     fn visit(f: &Fragment, top: f32, y: f32, info: &dyn BreakInfo, out: &mut (f32, f32)) {
-        let bottom = top + f.size.height;
-        if !breakable(f, info) || top >= y - EPSILON || bottom <= y + EPSILON {
+        let (reach_top, reach_bottom) = reach(f, top);
+        if !breakable(f, info) || reach_top >= y - EPSILON || reach_bottom <= y + EPSILON {
             return;
         }
-        if box_breaks(info, f).clone {
+        // Its own decorations and table parts count when its box straddles `y`; what
+        // overflows it (the initial containing block's contents) may straddle `y` anyway.
+        let own = top < y - EPSILON && top + f.size.height > y + EPSILON;
+        if own && box_breaks(info, f).clone {
             out.0 += f.border.bottom + f.padding.bottom;
             out.1 += f.border.top + f.padding.top;
         }
         for (offset, child) in children(f) {
             let child_top = top + offset.y;
             match box_breaks(info, child).table_part {
-                TablePart::Header if child_top + child.size.height <= y + EPSILON => {
+                TablePart::Header if own && child_top + child.size.height <= y + EPSILON => {
                     out.1 += child.size.height;
                 }
-                TablePart::Footer if child_top >= y - EPSILON => out.0 += child.size.height,
+                TablePart::Footer if own && child_top >= y - EPSILON => {
+                    out.0 += child.size.height;
+                }
                 _ => visit(child, child_top, y, info, out),
             }
         }
@@ -507,19 +672,271 @@ pub fn break_extra(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f3
 }
 
 /// Whether a monolithic fragment among `items` straddles `y` (so content cannot be sliced
-/// there).
+/// there), walking the content ([`FlowIndex::monolithic`] answers it indexed).
+#[cfg(test)]
 fn monolithic_at(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f32) -> bool {
     fn visit(f: &Fragment, top: f32, y: f32, info: &dyn BreakInfo) -> bool {
-        let bottom = top + f.size.height;
-        if top >= y - EPSILON || bottom <= y + EPSILON {
-            return false;
-        }
         if !breakable(f, info) {
-            return true;
+            return top < y - EPSILON && top + f.size.height > y + EPSILON;
+        }
+        let (reach_top, reach_bottom) = reach(f, top);
+        if reach_top >= y - EPSILON || reach_bottom <= y + EPSILON {
+            return false;
         }
         children(f).any(|(offset, child)| visit(child, top + offset.y, y, info))
     }
     items.iter().any(|(origin, f)| visit(f, origin.y, y, info))
+}
+
+/// The block offsets a chain of straddling boxes allows: a range with open or closed ends.
+#[derive(Debug, Clone, Copy)]
+struct Range {
+    lo: f32,
+    lo_open: bool,
+    hi: f32,
+    hi_open: bool,
+}
+
+impl Range {
+    const ALL: Self = Self {
+        lo: f32::NEG_INFINITY,
+        lo_open: true,
+        hi: f32::INFINITY,
+        hi_open: true,
+    };
+
+    /// The range with offsets below `lo` (or at it, when `open`) left out.
+    fn above(mut self, lo: f32, open: bool) -> Self {
+        if lo.total_cmp(&self.lo).then(if open {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        }) == Ordering::Greater
+        {
+            self.lo = lo;
+            self.lo_open = open;
+        }
+        self
+    }
+
+    /// The range with offsets above `hi` (or at it, when `open`) left out.
+    fn below(mut self, hi: f32, open: bool) -> Self {
+        if hi.total_cmp(&self.hi).then(if open {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }) == Ordering::Less
+        {
+            self.hi = hi;
+            self.hi_open = open;
+        }
+        self
+    }
+
+    /// The offsets where a box from `top` to `bottom` straddles a break, too.
+    fn straddling(self, top: f32, bottom: f32) -> Self {
+        self.above(top + EPSILON, true)
+            .below(bottom - EPSILON, true)
+    }
+
+    fn is_empty(self) -> bool {
+        match self.lo.total_cmp(&self.hi) {
+            Ordering::Greater => true,
+            Ordering::Equal => self.lo_open || self.hi_open,
+            Ordering::Less => false,
+        }
+    }
+}
+
+/// What a straddling box adds at a break: space before it, space after it, and whether it
+/// is monolithic.
+type Adds = [f64; 3];
+
+/// Range ends sorted, with the sums of what the ranges add up to each.
+#[derive(Debug, Default)]
+struct Ends {
+    at: Vec<f32>,
+    /// `sums[i]`: what the first `i` ranges add.
+    sums: Vec<Adds>,
+}
+
+impl Ends {
+    fn new(mut ends: Vec<(f32, Adds)>) -> Self {
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut sums = Vec::with_capacity(ends.len() + 1);
+        let mut sum = [0.0; 3];
+        sums.push(sum);
+        for (_, adds) in &ends {
+            for (total, add) in sum.iter_mut().zip(adds) {
+                *total += add;
+            }
+            sums.push(sum);
+        }
+        Self {
+            at: ends.into_iter().map(|(at, _)| at).collect(),
+            sums,
+        }
+    }
+
+    /// What the ranges whose end is below `y` (or at it, when `at_too`) add.
+    fn below(&self, y: f32, at_too: bool) -> Adds {
+        let count = if at_too {
+            self.at.partition_point(|&at| at <= y)
+        } else {
+            self.at.partition_point(|&at| at < y)
+        };
+        self.sums[count]
+    }
+}
+
+/// An index of content to fragment, built once ([`FlowIndex::new`]).
+///
+/// Each query a fragmentainer's planning makes costs `O(log n)` instead of a walk of the content: what
+/// boxes straddling an offset add there ([`break_extra`]), whether a monolithic box
+/// straddles it, the first forced break from a point on, and how early the content before
+/// later points can end.
+#[derive(Debug, Default)]
+pub struct FlowIndex {
+    /// Lower ends of the ranges, open and closed.
+    lo: [Ends; 2],
+    /// Upper ends of the ranges, open and closed.
+    hi: [Ends; 2],
+    /// Per break point, the index of the first forced one at or after it.
+    next_forced: Vec<usize>,
+    /// Per break point, the lowest `end` of it and the points after it.
+    min_end: Vec<f32>,
+}
+
+impl FlowIndex {
+    /// Indexes `items` (and their break `points`, [`break_points`]).
+    #[must_use]
+    pub fn new(
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        points: &[BreakPoint],
+    ) -> Self {
+        /// The ranges of offsets where `f` (at `top`, inside straddling boxes allowing
+        /// `range`) and the boxes inside it add to a break.
+        fn collect(
+            f: &Fragment,
+            top: f32,
+            range: Range,
+            info: &dyn BreakInfo,
+            out: &mut Vec<(Range, Adds)>,
+        ) {
+            let own = range.straddling(top, top + f.size.height);
+            if !breakable(f, info) {
+                if !own.is_empty() {
+                    out.push((own, [0.0, 0.0, 1.0]));
+                }
+                return;
+            }
+            let (reach_top, reach_bottom) = reach(f, top);
+            let range = range.straddling(reach_top, reach_bottom);
+            if range.is_empty() {
+                return;
+            }
+            if box_breaks(info, f).clone && !own.is_empty() {
+                out.push((
+                    own,
+                    [
+                        f64::from(f.border.bottom + f.padding.bottom),
+                        f64::from(f.border.top + f.padding.top),
+                        0.0,
+                    ],
+                ));
+            }
+            for (offset, child) in children(f) {
+                let child_top = top + offset.y;
+                let height = f64::from(child.size.height);
+                match box_breaks(info, child).table_part {
+                    // A header above the break repeats after it; a footer below it repeats
+                    // before it. Otherwise they are boxes like any other.
+                    TablePart::Header => {
+                        let part = own.above(child_top + child.size.height - EPSILON, false);
+                        if !part.is_empty() {
+                            out.push((part, [0.0, height, 0.0]));
+                        }
+                    }
+                    TablePart::Footer => {
+                        let part = own.below(child_top + EPSILON, false);
+                        if !part.is_empty() {
+                            out.push((part, [height, 0.0, 0.0]));
+                        }
+                    }
+                    TablePart::None => {}
+                }
+                collect(child, child_top, range, info, out);
+            }
+        }
+        let mut ranges = Vec::new();
+        for (origin, fragment) in items {
+            collect(fragment, origin.y, Range::ALL, info, &mut ranges);
+        }
+        let mut lo = [Vec::new(), Vec::new()];
+        let mut hi = [Vec::new(), Vec::new()];
+        for (range, adds) in ranges {
+            lo[usize::from(!range.lo_open)].push((range.lo, adds));
+            hi[usize::from(!range.hi_open)].push((range.hi, adds));
+        }
+        let [lo_open, lo_closed] = lo;
+        let [hi_open, hi_closed] = hi;
+        let mut next_forced = vec![points.len(); points.len() + 1];
+        let mut min_end = vec![f32::INFINITY; points.len() + 1];
+        for (index, point) in points.iter().enumerate().rev() {
+            next_forced[index] = if point.forced.is_some() {
+                index
+            } else {
+                next_forced[index + 1]
+            };
+            min_end[index] = point.end.min(min_end[index + 1]);
+        }
+        Self {
+            lo: [Ends::new(lo_open), Ends::new(lo_closed)],
+            hi: [Ends::new(hi_open), Ends::new(hi_closed)],
+            next_forced,
+            min_end,
+        }
+    }
+
+    /// What the boxes straddling `y` add there.
+    fn adds(&self, y: f32) -> Adds {
+        // Ranges whose lower end admits `y`, less those whose upper end does not.
+        let [lo_open, lo_closed] = &self.lo;
+        let [hi_open, hi_closed] = &self.hi;
+        let parts = [
+            (lo_open.below(y, false), true),
+            (lo_closed.below(y, true), true),
+            (hi_open.below(y, true), false),
+            (hi_closed.below(y, false), false),
+        ];
+        let mut out = [0.0; 3];
+        for (adds, admitted) in parts {
+            for (total, add) in out.iter_mut().zip(adds) {
+                if admitted {
+                    *total += add;
+                } else {
+                    *total -= add;
+                }
+            }
+        }
+        out
+    }
+
+    /// [`break_extra`] at `y`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    // Sums of f32 values.
+    pub fn extra(&self, y: f32) -> (f32, f32) {
+        let adds = self.adds(y);
+        (adds[0].max(0.0) as f32, adds[1].max(0.0) as f32)
+    }
+
+    /// Whether a monolithic box straddles `y`.
+    #[must_use]
+    pub fn monolithic(&self, y: f32) -> bool {
+        self.adds(y)[2] > 0.5
+    }
 }
 
 /// Content to fragment: fragments at block offsets, where their styles come from, their
@@ -534,12 +951,14 @@ pub struct Content<'a> {
     pub points: &'a [BreakPoint],
     /// Where they end ([`content_end`]).
     pub end: f32,
+    /// Their index ([`FlowIndex::new`] of these items and points).
+    pub index: &'a FlowIndex,
 }
 
 /// One fragmentainer's place in the content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Window {
-    /// Where its content starts.
+    /// Where its content starts (its slice's `origin`).
     pub from: f32,
     /// Space its start takes before content (cloned decorations, repeated table headers of
     /// boxes continuing into it: [`break_extra`]'s second value).
@@ -553,16 +972,14 @@ pub struct Window {
 /// Where the fragmentainer `window` ends in `content`.
 ///
 /// Returns the break that ends it (`None` when the rest of the content fits). Breaks that
-/// fit are preferred by penalty;
-/// when none fits, the content is sliced at the fragmentainer's end if nothing monolithic
-/// is there, and otherwise overflows to the next break point.
+/// fit (the content before them, with what boxes straddling them add, fits) are preferred
+/// by penalty, and none past the first forced break is taken; when none fits, the content
+/// is sliced at the fragmentainer's end if nothing monolithic is there, and otherwise
+/// overflows to the next break point. [`Slice::until`] gives the slice it ends.
 #[must_use]
 pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
     let Content {
-        items,
-        info,
-        points,
-        end,
+        points, end, index, ..
     } = *content;
     let Window {
         from,
@@ -570,40 +987,39 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
         height,
         first,
     } = window;
+    let near = points.partition_point(|p| p.y <= from - EPSILON);
+    let start = points.partition_point(|p| p.y <= from + EPSILON);
     // A forced break between siblings at the very start of the content still breaks (the
     // first fragmentainer stays empty, §4.1); one at a box's leading edge there does not.
     if first
-        && let Some(forced) = points
+        && let Some(forced) = points[near..start.max(near)]
             .iter()
             .find(|p| (p.y - from).abs() < EPSILON && p.forced.is_some() && !p.leading)
     {
         return Some(forced.clone());
     }
+    // The candidates: points after the start and before the end of the content.
+    let stop = points.partition_point(|p| p.y < end - EPSILON).max(start);
     let limit = height - lead;
-    let extra = |y: f32| break_extra(items, info, y).0;
-    let candidates = || {
-        points
-            .iter()
-            .filter(move |p| p.y > from + EPSILON && p.y < end - EPSILON)
-    };
-    let fits = |p: &BreakPoint| p.y - from + extra(p.y) <= limit + EPSILON;
-    if let Some(forced) = candidates().find(|p| p.forced.is_some())
-        && fits(forced)
-    {
-        return Some(forced.clone());
+    let fits = |p: &BreakPoint| p.end - from + index.extra(p.y).0 <= limit + EPSILON;
+    let forced = index.next_forced[start].min(stop);
+    if forced < stop && fits(&points[forced]) {
+        return Some(points[forced].clone());
     }
     if end - from <= limit + EPSILON {
         return None;
     }
     let mut best: Option<&BreakPoint> = None;
-    for point in candidates() {
-        if point.y - from > limit + EPSILON {
+    for (point, min_end) in points[start..forced]
+        .iter()
+        .zip(&index.min_end[start..forced])
+    {
+        // No later point can fit when the content before every one of them ends past the
+        // fragmentainer.
+        if min_end - from > limit + EPSILON {
             break;
         }
-        if point.forced.is_some() || !fits(point) {
-            continue;
-        }
-        if best.is_none_or(|b| point.penalty <= b.penalty) {
+        if fits(point) && best.is_none_or(|b| point.penalty <= b.penalty) {
             best = Some(point);
         }
     }
@@ -613,11 +1029,12 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
     // Nothing fits: slice the content at the fragmentainer's end when it may break there.
     let mut at = from + limit;
     for _ in 0..4 {
-        at = from + limit - extra(at);
+        at = from + limit - index.extra(at).0;
     }
-    if at > from + EPSILON && at < end - EPSILON && !monolithic_at(items, info, at) {
+    if at > from + EPSILON && at < end - EPSILON && !index.monolithic(at) {
         return Some(BreakPoint {
             y: at,
+            end: at,
             forced: None,
             penalty: penalty::NONE,
             page: None,
@@ -625,55 +1042,42 @@ pub fn next_break(content: &Content<'_>, window: Window) -> Option<BreakPoint> {
         });
     }
     // Otherwise the content at the start overflows whole.
-    candidates().next().cloned()
+    points[start..stop].first().cloned()
 }
 
-/// Splits content from `start` to `end` into fragmentainers of one block size `height` at
-/// `points` (see [`next_break`]). Returns one slice per fragmentainer used (at least one).
+/// Splits `content` into fragmentainers of one block size `height` (see [`next_break`]).
+/// Returns one slice per fragmentainer used (at least one).
 #[must_use]
-pub fn plan(
-    items: &[(Point, Arc<Fragment>)],
-    info: &dyn BreakInfo,
-    points: &[BreakPoint],
-    end: f32,
-    height: f32,
-) -> Vec<Slice> {
+pub fn plan(content: &Content<'_>, height: f32) -> Vec<Slice> {
     let mut slices = Vec::new();
-    let mut from = 0.0;
+    let (mut start, mut origin) = (0.0, 0.0);
     loop {
         let lead = if slices.is_empty() {
             0.0
         } else {
-            break_extra(items, info, from).1
-        };
-        let content = Content {
-            items,
-            info,
-            points,
-            end,
+            content.index.extra(origin).1
         };
         let next = next_break(
-            &content,
+            content,
             Window {
-                from,
+                from: origin,
                 lead,
                 height,
                 first: slices.is_empty(),
             },
         );
-        let to = next.as_ref().map_or(end, |p| p.y);
-        slices.push(Slice {
-            start: from,
-            end: to.max(from),
-        });
-        if next.is_none() {
+        let slice = Slice::until(start, origin, next.as_ref(), content.end, height - lead);
+        let Some(next) = next else {
+            slices.push(slice);
             return slices;
-        }
-        from = to;
+        };
+        start = slice.end;
+        origin = next.y.max(start);
+        slices.push(slice);
     }
 }
 
-/// The content of `items` that one fragmentainer holds, positioned from its start.
+/// The content of `items` that one fragmentainer holds, positioned from its origin.
 #[must_use]
 pub fn cut(
     items: &[(Point, Arc<Fragment>)],
@@ -688,7 +1092,7 @@ pub fn cut(
     pieces
         .into_iter()
         .zip(below)
-        .map(|((at, piece, _), below)| (Point::new(at.x, at.y - slice.start + below), piece))
+        .map(|((at, piece, _), below)| (Point::new(at.x, at.y - slice.origin + below), piece))
         .collect()
 }
 
@@ -749,15 +1153,21 @@ fn piece(
         return None;
     }
     let breaks = box_breaks(info, fragment);
-    let piece_top = top.clamp(slice.start, slice.end);
-    let piece_bottom = bottom.clamp(piece_top, slice.end);
     let cut_top = top < slice.start - EPSILON;
+    // A box continuing from the previous fragmentainer starts at this one's origin.
+    let piece_top = if cut_top {
+        slice.origin
+    } else {
+        top.max(slice.start)
+    }
+    .min(slice.end);
+    let piece_bottom = bottom.clamp(piece_top, slice.end);
     let cut_bottom = bottom > slice.end + EPSILON;
     let mut out = Fragment::clone(fragment);
     // Cloned decorations stay on cut edges (and take space); sliced ones go.
     let (lead, trail) = if breaks.clone {
         (
-            if cut_top {
+            if cut_top && bottom > slice.start + EPSILON {
                 fragment.border.top + fragment.padding.top
             } else {
                 0.0
@@ -973,4 +1383,126 @@ pub fn locate(items: &[(Point, Arc<Fragment>)], anchor: &Anchor) -> Option<f32> 
     items
         .iter()
         .find_map(|(origin, f)| visit(f, origin.y, anchor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{AvailableSpace, Size};
+
+    /// Appends formatted text.
+    fn push(out: &mut String, args: std::fmt::Arguments<'_>) {
+        use std::fmt::Write as _;
+        let _ = out.write_fmt(args);
+    }
+
+    /// A small deterministic generator (xorshift64*).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Random block content: nested boxes with decorations (some cloned), text, tables with
+    /// repeated parts, images and scroll containers (monolithic).
+    fn block(rng: &mut Rng, depth: u32, out: &mut String) {
+        for _ in 0..=rng.below(4) {
+            match rng.below(if depth > 3 { 3 } else { 6 }) {
+                0 => {
+                    let words = rng.below(12) + 1;
+                    out.push_str(r#"<p style="margin:5px 0">"#);
+                    for word in 0..words {
+                        push(out, format_args!("w{word} "));
+                    }
+                    out.push_str("</p>");
+                }
+                1 => push(out, format_args!(r#"<img width="20" height="{}">"#, rng.below(60) + 5)),
+                2 => push(out, format_args!(
+                    r#"<div style="height:{}px;overflow:auto"><div style="height:200px"></div></div>"#,
+                    rng.below(50) + 5
+                )),
+                3 => out.push_str(
+                    "<table><thead><tr><td>h</td></tr></thead><tbody><tr><td>a</td></tr><tr><td>b</td></tr><tr><td>c</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>",
+                ),
+                _ => {
+                    let clone = if rng.below(2) == 0 {
+                        "box-decoration-break:clone;"
+                    } else {
+                        ""
+                    };
+                    push(out, format_args!(
+                        r#"<div style="{clone}padding:{}px 0;border-top:{}px solid;border-bottom:{}px solid;margin:{}px 0">"#,
+                        rng.below(6),
+                        rng.below(4),
+                        rng.below(4),
+                        rng.below(12)
+                    ));
+                    block(rng, depth + 1, out);
+                    out.push_str("</div>");
+                }
+            }
+        }
+    }
+
+    /// The index answers what walking the content does, at every edge and in between.
+    #[test]
+    fn the_flow_index_answers_as_a_walk_does() {
+        let mut rng = Rng(0x5eed_f00d);
+        // How often the queries found something (the content must exercise them).
+        let (mut extras, mut monoliths) = (0, 0);
+        for _ in 0..60 {
+            let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+            block(&mut rng, 0, &mut markup);
+            markup.push_str("</div>");
+            let (source, _) = crate::markup::parse(&markup);
+            let mut layout = crate::LayoutTree::new(&source);
+            let document = layout.layout_logical(
+                Size::new(
+                    AvailableSpace::Definite(100.0),
+                    AvailableSpace::Definite(100.0),
+                ),
+                &crate::text::MonospaceMeasurer::ahem(),
+            );
+            let items = vec![(Point::ZERO, document)];
+            let info = &layout.boxes;
+            let points = break_points(&items, info, Fragmentainer::Page);
+            let index = FlowIndex::new(&items, info, &points);
+            let end = content_end(&items);
+            let mut ys: Vec<f32> = points.iter().flat_map(|p| [p.y, p.end]).collect();
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            // Small test offsets.
+            ys.extend((0..200).map(|_| rng.below((end * 4.0) as u64 + 1) as f32 / 4.0));
+            for y in ys {
+                for y in [y - 0.005, y, y + 0.005, y - 0.02, y + 0.02] {
+                    let walked = break_extra(&items, info, y);
+                    let indexed = index.extra(y);
+                    extras += usize::from(indexed.0 > 0.0 || indexed.1 > 0.0);
+                    monoliths += usize::from(index.monolithic(y));
+                    assert!(
+                        (walked.0 - indexed.0).abs() < 1e-3 && (walked.1 - indexed.1).abs() < 1e-3,
+                        "extra at {y}: walked {walked:?}, indexed {indexed:?}\n{markup}"
+                    );
+                    assert_eq!(
+                        monolithic_at(&items, info, y),
+                        index.monolithic(y),
+                        "monolithic at {y}\n{markup}"
+                    );
+                }
+            }
+        }
+        assert!(extras > 100 && monoliths > 100, "{extras} {monoliths}");
+    }
 }

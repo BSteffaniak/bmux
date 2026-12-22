@@ -27,7 +27,7 @@
 //!   pages lay out against a root window of the first 40 rows.
 //! * `relayout/multicol-2k/...`: the same steps on a page of about 2 000 elements in a
 //!   three-column multi-column container (column content is laid out whole and balanced).
-//! * `print/PAGE`: printing (`Document::paginate`) on A4 pages of 8x16 px cells: print
+//! * `print/PAGE/a4`: printing (`Document::paginate`) on A4 pages of 8x16 px cells: print
 //!   styles, a layout of its own and fragmentation onto pages, each page painted. Pages:
 //!   the docs page and the root-scrolled page of about 2 000 elements.
 //! * `query/PAGE/QUERY-cold` right after a layout at a new width, and `-warm` again with
@@ -410,7 +410,7 @@ fn measure(options: &Options) -> Report {
         ("root-2k", || root_scrolled(150)),
     ];
     for (name, source) in print_pages {
-        let label = format!("print/{name}");
+        let label = format!("print/{name}/a4");
         if options.keeps(&label) {
             print_case(&label, &source(), options, &mut report);
         }

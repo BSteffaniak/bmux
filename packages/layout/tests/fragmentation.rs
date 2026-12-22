@@ -365,7 +365,6 @@ fn lines(page: &Fragment) -> Vec<(f32, f32)> {
 
 /// `break-after` on a last child propagates to its parent's end (CSS Fragmentation 3 §3.1).
 #[test]
-#[ignore = "F1: break-after on a last child does not propagate yet"]
 fn a_break_after_on_a_last_child_propagates() {
     let (pages, nodes) = pages(
         r#"<div><div><div style="height:10px;break-after:page"></div></div><div style="height:10px"></div></div>"#,
@@ -378,7 +377,6 @@ fn a_break_after_on_a_last_child_propagates() {
 /// Margins adjoining an unforced break are truncated (§5.2): the box after the break starts
 /// at the next page's top.
 #[test]
-#[ignore = "F2: a break between siblings is one offset, not the gap between them"]
 fn an_unforced_break_truncates_the_margin() {
     let (pages, nodes) = pages(
         r#"<div><div style="height:80px"></div><div style="margin-top:30px;height:40px"></div></div>"#,
@@ -442,5 +440,120 @@ fn fixed_boxes_repeat_on_every_page() {
     assert_eq!(pages.len(), 3);
     for page in &pages {
         assert_eq!(boxes(page, nodes[1]), vec![(0.0, 0.0, 10.0, 10.0)]);
+    }
+}
+
+/// Appends formatted text.
+fn push(out: &mut String, args: std::fmt::Arguments<'_>) {
+    use std::fmt::Write as _;
+    let _ = out.write_fmt(args);
+}
+
+/// A small deterministic generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Random flow content with numbered words: paragraphs, nested boxes with margins and
+/// decorations (sliced or cloned), break controls, orphans / widows and small images. Sizes
+/// stay small enough that a first-child chain (which has no break point inside before its
+/// first line, CSS Fragmentation 3 §4.1) always fits a 100px page.
+fn random_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
+    const BREAKS: [&str; 6] = [
+        "",
+        "break-before:page;",
+        "break-after:page;",
+        "break-inside:avoid;",
+        "break-before:avoid;",
+        "break-after:avoid;",
+    ];
+    for _ in 0..=rng.below(4) {
+        let breaks = if rng.below(4) == 0 {
+            BREAKS[usize::try_from(rng.below(6)).unwrap_or(0)]
+        } else {
+            ""
+        };
+        match rng.below(if depth > 2 { 2 } else { 4 }) {
+            0 => {
+                push(
+                    out,
+                    format_args!(
+                        r#"<p style="{breaks}margin:{}px 0;orphans:{};widows:{}">"#,
+                        rng.below(8),
+                        rng.below(3) + 1,
+                        rng.below(3) + 1
+                    ),
+                );
+                for _ in 0..=rng.below(20) {
+                    *word += 1;
+                    push(out, format_args!("w{word} "));
+                }
+                out.push_str("</p>");
+            }
+            1 => push(
+                out,
+                format_args!(
+                    r#"<div style="{breaks}"><img width="20" height="{}"></div>"#,
+                    rng.below(30) + 5
+                ),
+            ),
+            _ => {
+                let clone = if rng.below(2) == 0 {
+                    "box-decoration-break:clone;"
+                } else {
+                    ""
+                };
+                push(
+                    out,
+                    format_args!(
+                        r#"<div style="{breaks}{clone}padding:{}px 0;border-top:{}px solid;border-bottom:{}px solid;margin:{}px 0">"#,
+                        rng.below(5),
+                        rng.below(3),
+                        rng.below(3),
+                        rng.below(6)
+                    ),
+                );
+                random_flow(rng, depth + 1, word, out);
+                out.push_str("</div>");
+            }
+        }
+    }
+}
+
+/// Over random content, pages hold every word once and in order, and no line crosses a
+/// page's edges.
+#[test]
+fn random_content_pages_keep_every_line_whole_and_once() {
+    let mut rng = Rng(0x0dd_ba11);
+    for _ in 0..300 {
+        let mut word = 0;
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        random_flow(&mut rng, 0, &mut word, &mut markup);
+        markup.push_str("</div>");
+        let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        let expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
+        assert_eq!(words(&pages), expected, "{markup}");
+        for (index, page) in pages.iter().enumerate() {
+            for (y, height) in lines(&page.fragment) {
+                assert!(
+                    y >= -0.01 && y + height <= PAGE.height + 0.01,
+                    "page {index}: a line at {y} ({height} tall)\n{markup}"
+                );
+            }
+        }
     }
 }
