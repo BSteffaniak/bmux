@@ -10,6 +10,56 @@ bmux doctor
 bmux perf status --json
 ```
 
+## Rendering Hardware
+
+List the GPU adapters, CPU threads and SIMD levels this machine has, what each
+renderer uses and why:
+
+```bash
+bmux render backends
+bmux render backends --check   # also draw a test pattern on every adapter
+bmux render backends --json
+```
+
+Choose or rule out hardware in `bmux.toml`:
+
+```toml
+[rendering]
+backend = "auto"                # auto, gpu or cpu
+adapter = "nvidia"              # auto, an index from the listing, or words to match
+exclude_adapters = ["software"] # never used, written like adapter
+power = "low"                   # low: integrated graphics first; high: discrete first
+cpu_threads = 0                 # 0 lets each renderer choose
+simd = "auto"                   # auto, off or a level from the listing
+
+[rendering.bterm]               # also [rendering.raster3d] and [rendering.html]
+adapter = "gl radeon"
+```
+
+An adapter's words match its name, driver, kind (`discrete`, `integrated`,
+`virtual`, `software`) or API (`vulkan`, `metal`, `dx12`, `gl`), and all of them
+must match. An index can change when drivers are added or removed; words do not.
+
+For one run, `BMUX_RENDER_BACKEND`, `BMUX_RENDER_ADAPTER`,
+`BMUX_RENDER_EXCLUDE_ADAPTERS`, `BMUX_RENDER_POWER`, `BMUX_RENDER_CPU_THREADS`
+and `BMUX_RENDER_SIMD` override these; with a renderer's name in the middle
+(`BMUX_RENDER_BTERM_ADAPTER`) only for that renderer. `BMUX_GPU=off`, `software`
+or `hardware` is a shorthand, and wgpu's own `WGPU_ADAPTER_NAME`,
+`WGPU_POWER_PREF` and `WGPU_BACKEND` work too.
+
+`simd` under `[rendering]` also limits the SIMD kernels of the CLI and the server,
+from their next start. `BMUX_CPU_TIER` limits every kernel for one run, over any
+other setting.
+
+The listing's `note` and `warning` lines say where a setting has no effect: a
+renderer without a GPU path stays on the CPU whatever `backend` says.
+
+The adapters come from `bmux-gpu-probe`, a program installed beside `bmux`;
+`bmux` itself loads no graphics driver. Without the probe the listing says that
+it is missing and where it belongs. A source build makes it with `cargo build`
+or `cargo xtask build`; after `cargo build --bin bmux` alone, add
+`cargo build -p bmux_gpu_probe`.
+
 ## Daemon Startup
 
 `bmux server start --daemon` waits until verified readiness or startup failure,

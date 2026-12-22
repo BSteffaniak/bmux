@@ -192,3 +192,120 @@ The x86-64 build runs about twice the instructions. In `racer/drive-pixels` 24%
 of them are inside `fma` itself (`perf record -e instructions:u`), not counting
 what each call makes its caller save and reload. The macOS file predates the
 racer's last change (`4618c91b1`), so the two do not draw exactly the same frames.
+
+## HW7: GPU context, adapter choice and `[rendering]`
+
+Three crates, so that only programs that draw link a graphics API:
+
+| Crate | Links wgpu | What it does |
+|---|---|---|
+| `bmux_render_policy` | no | Settings with their sources, adapter ranking, and `resolve`: what a renderer runs on and why. Pure functions. |
+| `bmux_gpu` | yes | Enumeration, the device, loss and retry, self-checks, readback, pipeline cache. |
+| `bmux_gpu_probe` | yes | The `bmux-gpu-probe` executable behind `bmux render backends`. |
+
+The user's side (settings, variables, the command) is in
+[operations.md](../operations.md#rendering-hardware).
+
+### Using it from a renderer
+
+```rust
+use bmux_gpu::{ContextOptions, SharedGpu, check_device};
+use bmux_render_policy::{Consumer, gpu_request};
+
+// The merged settings: defaults, [rendering], [rendering.<consumer>], environment.
+let settings = config.rendering.settings(Consumer::Raster3d);
+// None: draw on the CPU and leave the GPU alone.
+let Some(request) = gpu_request(Consumer::Raster3d, &settings) else { return cpu() };
+let gpu = SharedGpu::process();
+let context = gpu.acquire("raster3d", &request, &ContextOptions::default())?;
+gpu.self_check("raster3d", &context, |context| {
+    check_device(context)?;
+    compare_with_the_cpu_renderer(context)
+})?;
+```
+
+- `gpu_request` applies the same rules as `resolve`, so the listing is true. A
+  renderer that also has a CPU path gets hardware adapters only unless the user
+  asks for more; bterm, which has none, gets a software adapter for
+  `backend = "cpu"`.
+- An error means "draw on the CPU for now". Asking again each frame is cheap:
+  a driver is touched only when the retry wait is over.
+- `acquire_for_window` takes a `WindowTarget` and returns the surface with the
+  context: an OpenGL adapter comes from another instance than a Vulkan one, so a
+  surface cannot be made in advance.
+- `SharedGpu::prefer(Power::High)` before the first `acquire` asks for the faster
+  GPU for everyone. A renderer whose settings rule out the shared adapter gets a
+  context of its own; compare `ContextId`s before sharing a texture.
+- Check `context.is_lost()` each frame (one atomic load). The context owns the
+  device's error and loss callbacks: do not replace them; use error scopes, or
+  `take_error`.
+- Log `context.summary()`: one line with adapter, kind, API, driver, reason and
+  granted features.
+- When a renderer gains a GPU path, threads or SIMD kernels, or starts to follow
+  these settings, change its entry in `Consumer::support`. Settings, warnings and
+  the listing follow from it.
+
+### CPU threads and SIMD
+
+- SIMD levels are `bmux_cpu_dispatch`'s. `[rendering] simd` limits every kernel of
+  a bmux process: the CLI and the server set it before the first kernel runs. A
+  renderer with settings of its own wraps its work in
+  `with_limit(settings.simd.value, ...)`. `BMUX_CPU_TIER` beats both.
+- `resolve(...).cpu_threads.value` is the thread count to use. For HTML:
+  `document.set_layout_threads(n)`.
+
+### Choosing an adapter
+
+`choose` ranks hardware by `power` (integrated first for `low`, discrete first
+for `high`), then devices of unknown kind, virtual ones, and software. Among
+equals Vulkan, Metal and Direct3D 12 come before OpenGL. OpenGL is started only
+when the others offer nothing better than a software adapter, or a setting names
+one of its adapters. An adapter that cannot draw to the window or gives no device
+is passed over, with a warning.
+
+### Loss and self-checks
+
+After a loss or a failed device the next attempt waits 2 s, doubling to 120 s,
+and stops after 6 failures in a row; a context that lived 5 minutes clears the
+count. A request no adapter fits is not repeated in the session. A self-check
+runs once per renderer and adapter and session; a difference or a panic keeps
+that renderer, and only it, off that adapter for the session, with a log warning
+and an entry in `SharedGpu::checks`.
+
+### Why the probe is a separate program
+
+`bmux` is a headless program: `bterm_architecture` forbids it, its server and its
+client from depending on wgpu, even optionally. The size and start time alone
+would not have decided it (release build, x86-64 Linux):
+
+| | `bmux` | wgpu linked into it | `bmux-gpu-probe` |
+|---|---|---|---|
+| Size | 398.8 MB | 401.5 MB (+2.7 MB, 0.7%) | 5.2 MB |
+| `bmux --version`, median of 80, two rounds | 160 and 75 ms | 146 and 71 ms | |
+
+The start times were taken in turns on a busy machine: their difference is noise.
+
+The probe also keeps a crashing driver out of `bmux`: the listing reports a crash
+as that adapter's failure. `bmux` looks for it only beside its own executable.
+When it is missing, the listing says so, with the path, and gives the adapters as
+unknown (`null` in JSON), never as none.
+
+Everything that ships `bmux` ships it: releases (`bin-packages` in
+`clippier.toml`), `cargo xtask build`, `stage` and `install` (slots included) and
+the Bterm bundle. `cargo build` makes it too; `cargo build -p bmux_cli` does not.
+
+Static musl builds cannot load drivers, so their probe finds no adapter; the
+listing says that too.
+
+Drivers are loaded by one thread at a time (`adapters::instance`): the Vulkan
+loader crashes when two threads look for drivers at once, which the crate's own
+tests hit.
+
+### Tested on
+
+A Ryzen 9 7945HX's Radeon 610M (RADV, Mesa 25.2.6), lavapipe (LLVM 21.1.7) and
+the same Radeon through OpenGL: enumeration, naming each by index, and drawing
+and computing the check pattern on each. Live discrete selection was **not run**: the
+machine's RTX 4070 was in an error state (`nvidia-smi`: "GPU requires reset") and
+its Vulkan driver did not load. Discrete ranking is covered by unit tests over
+adapter lists.
