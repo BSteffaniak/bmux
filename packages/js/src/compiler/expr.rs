@@ -107,7 +107,9 @@ pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
             (match &**target {
                 Pattern::Ident(n, _) => &**n == name,
                 Pattern::Expr(t) => match t.unparen() {
-                    Expr::Member { object, prop: p, .. } => assigns(object, name) || prop(p),
+                    Expr::Member {
+                        object, prop: p, ..
+                    } => assigns(object, name) || prop(p),
                     _ => true,
                 },
                 _ => true,
@@ -1055,6 +1057,35 @@ impl<'s> Compiler<'_, 's> {
         }
     }
 
+    /// The register holding a literal property's value: a local's own (read after the key),
+    /// or a new one, with an anonymous function named after the key in `k`.
+    fn property_value(
+        &mut self,
+        key: &'s PropKey<'s>,
+        k: Reg,
+        value: &'s Expr<'s>,
+    ) -> CResult<Reg> {
+        if let Some(v) = self.stable_local(value, &|_| false) {
+            return Ok(v);
+        }
+        let v = self.reg();
+        if let Some(n) = self.key_name(key) {
+            self.expr_named(value, v, Some(&n))?;
+        } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
+            self.expr(value, v)?;
+        } else {
+            self.expr(value, v)?;
+            if value.is_anonymous_function() {
+                self.emit(Instr::SetFunctionName {
+                    func: v,
+                    name: k,
+                    prefix: 0,
+                });
+            }
+        }
+        Ok(v)
+    }
+
     fn object_literal(&mut self, props: &'s [Prop<'s>], dst: Reg) -> CResult<()> {
         // Built in place, like array literals: `dst` is a temporary or a `let` / `const`
         // binding being initialized, which no property value can read.
@@ -1088,27 +1119,7 @@ impl<'s> Compiler<'_, 's> {
                     if named.is_none() {
                         self.property_key(key, k)?;
                     }
-                    // A local's value is read after the key, in its own register.
-                    let v = if let Some(v) = self.stable_local(value, &|_| false) {
-                        v
-                    } else {
-                        let v = self.reg();
-                        if let Some(n) = self.key_name(key) {
-                            self.expr_named(value, v, Some(&n))?;
-                        } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
-                            self.expr(value, v)?;
-                        } else {
-                            self.expr(value, v)?;
-                            if value.is_anonymous_function() {
-                                self.emit(Instr::SetFunctionName {
-                                    func: v,
-                                    name: k,
-                                    prefix: 0,
-                                });
-                            }
-                        }
-                        v
-                    };
+                    let v = self.property_value(key, k, value)?;
                     if let Some(name) = named {
                         let ic = self.ic();
                         self.emit(Instr::DefineNamed {
@@ -1353,7 +1364,9 @@ impl<'s> Compiler<'_, 's> {
                         MemberRef::Named { obj, name }
                     }
                     // A read-modify-write converts the key in its register.
-                    MemberProp::Computed(k) if !read_first && let Some(key) = self.stable_local(k, &value_assigns) => {
+                    MemberProp::Computed(k)
+                        if !read_first && let Some(key) = self.stable_local(k, &value_assigns) =>
+                    {
                         MemberRef::Keyed { obj, key }
                     }
                     MemberProp::Computed(k) => {

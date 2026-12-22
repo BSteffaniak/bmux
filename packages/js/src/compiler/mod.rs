@@ -987,7 +987,7 @@ impl<'a, 's> Compiler<'a, 's> {
                     Loc::Reg(reg) if !matches!(b.kind, BindKind::Import(_)) => Some((
                         reg,
                         b.kind,
-                        b.kind.lexical() && !(b.initialized && !scope.no_tdz_elision),
+                        b.kind.lexical() && (!b.initialized || scope.no_tdz_elision),
                     )),
                     _ => None,
                 };

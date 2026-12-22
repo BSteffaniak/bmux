@@ -780,7 +780,8 @@ impl Runtime {
     /// script's name, a tab, and the function's name (`(anonymous)` for none) and source
     /// offset.
     pub fn take_script_profile(&mut self) -> Vec<(String, u64)> {
-        self.script_profile
+        let rows = self
+            .script_profile
             .as_mut()
             .map(|profile| {
                 std::mem::take(profile)
@@ -796,18 +797,24 @@ impl Runtime {
                     })
                     .collect::<Vec<_>>()
             })
-            .map(|rows| {
-                #[cfg(feature = "script-profile")]
-                let rows = {
-                    let mut rows = rows;
-                    if let Some(ops) = self.op_profile.as_mut() {
-                        rows.extend(ops.take());
-                    }
-                    rows
-                };
-                rows
-            })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.with_op_profile(rows)
+    }
+
+    /// `rows` and the executed-instruction counts (see `OpProfile`), which are reset.
+    #[cfg(feature = "script-profile")]
+    fn with_op_profile(&mut self, mut rows: Vec<(String, u64)>) -> Vec<(String, u64)> {
+        if let Some(ops) = self.op_profile.as_mut() {
+            rows.extend(ops.take());
+        }
+        rows
+    }
+
+    /// `rows` (nothing else is counted without the `script-profile` feature).
+    #[cfg(not(feature = "script-profile"))]
+    #[allow(clippy::unused_self)] // Same shape as the profiling build's.
+    const fn with_op_profile(&self, rows: Vec<(String, u64)>) -> Vec<(String, u64)> {
+        rows
     }
 
     /// Sets the module loader used by `import` declarations and `import()`.
@@ -1312,7 +1319,10 @@ impl OpProfile {
         }
         for (i, n) in self.pairs.iter_mut().enumerate() {
             if *n > 0 {
-                rows.push((format!("pair\t{} {}", name(i / 256), name(i % 256)), std::mem::take(n)));
+                rows.push((
+                    format!("pair\t{} {}", name(i / 256), name(i % 256)),
+                    std::mem::take(n),
+                ));
             }
         }
         self.prev = 0xFF;

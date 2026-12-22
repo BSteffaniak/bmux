@@ -93,10 +93,7 @@ impl<'s> Compiler<'_, 's> {
         }
         let (n, default) = match &p.value {
             Pattern::Ident(n, _) => (n, None),
-            Pattern::Assign(t, d) if mode == BindMode::Init => match &**t {
-                Pattern::Ident(n, _) => (n, Some(d)),
-                _ => return Ok(false),
-            },
+            Pattern::Assign(Pattern::Ident(n, _), d) if mode == BindMode::Init => (n, Some(d)),
             _ => return Ok(false),
         };
         let reg = match mode {

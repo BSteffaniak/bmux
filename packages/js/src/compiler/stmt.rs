@@ -592,57 +592,61 @@ impl<'s> Compiler<'_, 's> {
         }
     }
 
+    /// What `compile_jump` needs of jump entry `i` for `route` (its lists are not copied).
+    fn jump_step(&self, i: usize, route: &Route<'s>) -> JumpStep {
+        match &self.fr().jumps[i] {
+            Jump::Target {
+                labels,
+                is_loop,
+                is_switch_or_loop,
+                env_depth,
+                ..
+            } => {
+                let matches = match route {
+                    Route::Break(None) => *is_switch_or_loop,
+                    Route::Break(Some(l)) => labels.contains(l),
+                    Route::Continue(None) => *is_loop,
+                    Route::Continue(Some(l)) => *is_loop && labels.contains(l),
+                    Route::Return => false,
+                };
+                JumpStep::Target {
+                    matches,
+                    env_depth: *env_depth,
+                }
+            }
+            Jump::Finally {
+                kind_reg,
+                value_reg,
+                env_depth,
+                ..
+            } => JumpStep::Finally {
+                kind_reg: *kind_reg,
+                value_reg: *value_reg,
+                env_depth: *env_depth,
+            },
+            Jump::IterClose {
+                iter,
+                is_async,
+                done,
+            } => JumpStep::IterClose {
+                iter: *iter,
+                is_async: *is_async,
+                done: *done,
+            },
+            Jump::Completion { to, from } => JumpStep::Completion {
+                to: *to,
+                from: *from,
+            },
+        }
+    }
+
     /// Emits a break / continue / return, routing through finally blocks and closing
     /// iterators of `for-of` loops that are exited.
     pub(super) fn compile_jump(&mut self, route: Route<'s>, value: Option<Reg>) {
         let depth_now = self.fr().env_depth;
         let n = self.fr().jumps.len();
         for i in (0..n).rev() {
-            // The entry's plain fields (its lists are not copied).
-            let entry = match &self.fr().jumps[i] {
-                Jump::Target {
-                    labels,
-                    is_loop,
-                    is_switch_or_loop,
-                    env_depth,
-                    ..
-                } => {
-                    let matches = match &route {
-                        Route::Break(None) => *is_switch_or_loop,
-                        Route::Break(Some(l)) => labels.contains(l),
-                        Route::Continue(None) => *is_loop,
-                        Route::Continue(Some(l)) => *is_loop && labels.contains(l),
-                        Route::Return => false,
-                    };
-                    JumpStep::Target {
-                        matches,
-                        env_depth: *env_depth,
-                    }
-                }
-                Jump::Finally {
-                    kind_reg,
-                    value_reg,
-                    env_depth,
-                    ..
-                } => JumpStep::Finally {
-                    kind_reg: *kind_reg,
-                    value_reg: *value_reg,
-                    env_depth: *env_depth,
-                },
-                Jump::IterClose {
-                    iter,
-                    is_async,
-                    done,
-                } => JumpStep::IterClose {
-                    iter: *iter,
-                    is_async: *is_async,
-                    done: *done,
-                },
-                Jump::Completion { to, from } => JumpStep::Completion {
-                    to: *to,
-                    from: *from,
-                },
-            };
+            let entry = self.jump_step(i, &route);
             match entry {
                 JumpStep::Target { matches, env_depth } => {
                     if matches {

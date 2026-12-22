@@ -474,6 +474,22 @@ memory.
 instructions, the tables, the inline caches, placeholders of functions not compiled yet); the
 benches' `--metrics` print them as `CODE` rows.
 
+Registers are allocated in one pass, as a stack: temporaries take the lowest free register and
+are released when their expression is done, and an expression compiles into the destination
+its consumer names. Operands read a local's own register instead of a copy whenever nothing
+evaluated before the read can assign it (`stable_local`, conservatively through `assigns`):
+callees, call receivers, `new` targets, member-store objects and keys, returned values,
+object literal values and values stored to other bindings. `let` / `const` initializers,
+`for-in` keys of `var` targets and named destructuring targets write straight into the
+binding (a `var` only from an initializer that writes its register last, so a `catch` still
+sees the old value if it throws), object literals build in place, and `&&` / `||` in
+conditions jump on each operand (pending jumps are chained through their target fields).
+Call arguments stay one contiguous block above every live register. On a cold react-todomvc
+run this took executed bytecode instructions from 438 127 to 396 790 and `Mov` from 15.8% to
+10.5% of them; nearly all remaining moves copy arguments into the block. The counts come from
+`bench_engines --scripts <page>` built with `script-profile`, which prints executed
+instructions and instruction pairs.
+
 ### Track J2 progress
 
 J0 against the baseline before the track (one cold run; pages, then workloads):
@@ -1008,8 +1024,7 @@ What remains, in order of expected effect:
   and mermaid's from 729 731 to 498 937 (the front end made about 56 K of
   react's calls before). What remains: a tree-free preparse (lazy bodies are
   still built, in the arena, before being dropped); collecting references while parsing (capture
-  analysis walks each lazily compiled function's body once more); the single-pass register
-  allocator; a validation-only parse in `switchy_regex` (validating a literal builds its syntax
+  analysis walks each lazily compiled function's body once more); a validation-only parse in `switchy_regex` (validating a literal builds its syntax
   tree, about nine allocations each); fewer persistent allocations
   per function (code, constants, lazy data and outward references are separate allocations);
   and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
