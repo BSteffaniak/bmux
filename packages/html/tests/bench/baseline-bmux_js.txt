@@ -1,12 +1,12 @@
 # bmux_js page gates: one cold run each (bench_engines --update-baseline).
 # --check-baseline fails on a >3% regression of either count.
 # name instructions allocator-calls
-react-todomvc 326389033 100556
-preact-todomvc 185929943 63661
-vue-todomvc 322061275 73357
-router 254935931 63409
-virtual-list 712395210 502704
-chart.js 1583169445 410890
-d3 373479262 85983
-mermaid 3108678628 467566
-blank-pages 787255254 679382
+react-todomvc 326354792 100564
+preact-todomvc 185951191 63666
+vue-todomvc 322059881 73387
+router 254927561 63415
+virtual-list 712827911 502712
+chart.js 1583235563 410903
+d3 373468735 85995
+mermaid 3108288341 467733
+blank-pages 787101320 679380
