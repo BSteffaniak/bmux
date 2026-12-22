@@ -610,6 +610,7 @@ impl FragmentTree {
             tree: self,
             boxes,
             pending: Vec::new(),
+            scratch: ChildScratch::default(),
         };
         let placed = sync.place(
             root,
@@ -1664,6 +1665,16 @@ struct Sync<'a> {
     boxes: &'a BoxTree,
     /// Placed fragments to index by node once the tree is whole (tree order needs it).
     pending: Vec<usize>,
+    /// Working lists of [`Self::children`], reused from one fragment to the next.
+    scratch: ChildScratch,
+}
+
+/// The working lists [`Sync::children`] matches old child slots to new children with.
+#[derive(Default)]
+struct ChildScratch {
+    taken: Vec<bool>,
+    unmatched: Vec<usize>,
+    leftover: Vec<usize>,
 }
 
 impl Sync<'_> {
@@ -1996,10 +2007,14 @@ impl Sync<'_> {
         // fragment identity (fragments moved), else reuse the slots left over in order.
         let middle_old = &old[start..end_old];
         let middle_new = &new[start..end_new];
+        let mut scratch = std::mem::take(&mut self.scratch);
         let mut slots: Vec<Option<usize>> = Vec::with_capacity(new.len());
         slots.extend(old[..start].iter().map(|&s| Some(s)));
-        let mut taken = vec![false; middle_old.len()];
-        let mut unmatched_new = Vec::new();
+        let taken = &mut scratch.taken;
+        taken.clear();
+        taken.resize(middle_old.len(), false);
+        let unmatched_new = &mut scratch.unmatched;
+        unmatched_new.clear();
         for (at, child) in middle_new.iter().enumerate() {
             match middle_old.get(at) {
                 Some(&slot) if same(self.tree, slot, child) => {
@@ -2023,7 +2038,7 @@ impl Sync<'_> {
                     );
                 }
             }
-            for &position in &unmatched_new {
+            for &position in unmatched_new.iter() {
                 let child = &new[position];
                 if let Some(at) = spare.remove(&(Arc::as_ptr(&child.fragment) as usize)) {
                     taken[at] = true;
@@ -2032,22 +2047,30 @@ impl Sync<'_> {
             }
         }
         // The slots left over, in their old order (reused in order for new fragments).
-        let mut leftover: Vec<usize> = middle_old
-            .iter()
-            .zip(&taken)
-            .filter(|&(_, &taken)| !taken)
-            .map(|(&slot, _)| slot)
-            .collect();
+        let leftover = &mut scratch.leftover;
+        leftover.clear();
+        leftover.extend(
+            middle_old
+                .iter()
+                .zip(taken.iter())
+                .filter(|&(_, &taken)| !taken)
+                .map(|(&slot, _)| slot),
+        );
         leftover.reverse();
         for slot in &mut slots {
             if slot.is_none() {
                 *slot = leftover.pop();
             }
         }
-        for slot in leftover {
+        for &slot in leftover.iter() {
             self.free(slot);
         }
-        let mut children = Vec::with_capacity(new.len());
+        // Back for the children's own matching, before placing them.
+        self.scratch = scratch;
+        // The old list's allocation holds the new one.
+        let mut children = old;
+        children.clear();
+        children.reserve(new.len());
         for (child, slot) in new.iter().zip(slots) {
             children.push(self.place(slot, &child.fragment, child.offset, context));
         }

@@ -1708,7 +1708,8 @@ fn layout_lines(
         // Fragments.
         let mut frames: Vec<(usize, Vec<Child>)> = std::mem::take(&mut scratch.frames);
         frames.clear();
-        frames.push((0, Vec::new()));
+        // The line's own children: at most one per placed piece.
+        frames.push((0, Vec::with_capacity(placed.len())));
         for &item in &open_at_start {
             let index = box_of_item
                 .iter()
