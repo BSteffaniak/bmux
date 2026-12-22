@@ -75,9 +75,12 @@ impl Default for LayoutConfig {
 ///
 /// A block container with at least `min_children` children lays them out in runs of about
 /// `size` children (run boundaries follow the children's box ids, so inserting or removing
-/// a child changes only its run): each run is laid out, cached and replayed as one unit and
-/// becomes one group fragment, so a change inside a container of `n` children costs about
-/// `size + n / size` instead of `n`. Grouping never changes where anything is laid out.
+/// a child changes only its run), and those runs in runs of about `size` runs, over a few
+/// levels (enough that a top-level run holds about 65 536 children): each run is laid out,
+/// cached and replayed as one unit and becomes one group fragment (holding its children or
+/// its runs' groups), so a change inside a container of `n` children costs about
+/// `levels * size` replays instead of `n`. Grouping never changes where anything is laid
+/// out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlowGroups {
     /// The fewest children a container groups (`usize::MAX`: never).
@@ -98,7 +101,7 @@ impl Default for FlowGroups {
     fn default() -> Self {
         Self {
             min_children: 256,
-            size: 64,
+            size: 16,
         }
     }
 }
@@ -214,6 +217,8 @@ impl LayoutTree {
             for id in garbage {
                 self.cache[id.index()] = BoxCache::default();
             }
+            // Its children changed in ways its child log does not say.
+            self.cache[root.index()].child_log.forget();
             self.invalidate(root);
         }
         if self.boxes.garbage() * 2 > self.boxes.len() {
@@ -241,12 +246,16 @@ impl LayoutTree {
         let &[id] = self.boxes.boxes_of(parent) else {
             return false;
         };
-        let Some((added, garbage)) = self.boxes.splice_children(source, id, inserted, removed)
-        else {
+        let Some(spliced) = self.boxes.splice_children(source, id, inserted, removed) else {
             return false;
         };
         self.cache.resize_with(self.boxes.len(), BoxCache::default);
-        for dead in garbage {
+        // Runs of children are known by their ends: removals inside must be noted.
+        for &gone in &spliced.removed {
+            self.cache[id.index()].child_log.note_removed(gone);
+        }
+        let added = spliced.added;
+        for dead in spliced.garbage {
             self.cache[dead.index()] = BoxCache::default();
         }
         let none = std::collections::BTreeSet::new();

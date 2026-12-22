@@ -546,15 +546,15 @@ impl BoxTree {
     /// such box, or collapsible white space. List items (whose markers count their
     /// siblings), inline-level and table-internal boxes, `display: contents` and parents
     /// with inline content are not, nor changes that would merge or feed anonymous blocks.
-    /// Returns the boxes added (roots of new subtrees) and the boxes left unused, or
-    /// `None` (nothing changed) when the changes are not simple.
+    /// Returns the boxes added (roots of new subtrees), the children removed and the boxes
+    /// left unused, or `None` (nothing changed) when the changes are not simple.
     pub(crate) fn splice_children<S: LayoutSource + ?Sized>(
         &mut self,
         source: &S,
         parent: BoxId,
         inserted: &[NodeKey],
         removed: &[NodeKey],
-    ) -> Option<(Vec<BoxId>, Vec<BoxId>)> {
+    ) -> Option<Spliced> {
         let p = self.get(parent);
         let parent_node = p.node?;
         if p.kind != BoxKind::Block || p.inline_content || p.pseudo.is_some() || p.parent.is_none()
@@ -575,13 +575,14 @@ impl BoxTree {
             })
             .collect::<Option<Vec<_>>>()?;
         self.check_splice(parent, &gone, &inserting, &anchors)?;
-        // Remove.
-        let original = std::mem::take(&mut self.boxes[parent.index()].children);
-        let mut children = original.clone();
+        // Remove (in place: the edits are undone if an insertion turns out not simple).
+        let mut children = std::mem::take(&mut self.boxes[parent.index()].children);
+        let mut edits: Vec<(usize, Option<BoxId>)> = Vec::new();
         let mut garbage = Vec::new();
         for &id in &gone {
-            if let Some(at) = children.iter().position(|&c| c == id) {
+            if let Some(at) = children.iter().rposition(|&c| c == id) {
                 children.remove(at);
+                edits.push((at, Some(id)));
             }
             garbage.extend(self.subtree(id));
         }
@@ -610,7 +611,10 @@ impl BoxTree {
             let at = insertion_point(&builder.boxes, &children, anchor)
                 .filter(|_| simple_child(builder.b(id)));
             match at {
-                Some(at) => children.insert(at, id),
+                Some(at) => {
+                    children.insert(at, id);
+                    edits.push((at, None));
+                }
                 None => failed = true,
             }
             added.push(id);
@@ -625,7 +629,15 @@ impl BoxTree {
                     self.forget(g);
                 }
             }
-            self.boxes[parent.index()].children = original;
+            for (at, removed) in edits.into_iter().rev() {
+                match removed {
+                    Some(id) => children.insert(at, id),
+                    None => {
+                        children.remove(at);
+                    }
+                }
+            }
+            self.boxes[parent.index()].children = children;
             return None;
         }
         for &g in &garbage {
@@ -634,7 +646,11 @@ impl BoxTree {
         self.boxes[parent.index()].children = children;
         self.boxes[parent.index()].stamp = next_stamp();
         self.garbage += garbage.len();
-        Some((added, garbage))
+        Some(Spliced {
+            added,
+            removed: gone,
+            garbage,
+        })
     }
 
     /// The boxes of `removed` nodes, each a simple child of `parent` (nodes without boxes
@@ -762,9 +778,30 @@ impl BoxTree {
         anchors: &[Option<BoxId>],
     ) -> Option<()> {
         let anonymous = |id: BoxId| id != PLACEHOLDER && self.get(id).node.is_none();
-        let mut children = self.get(parent).children.clone();
+        let original = &self.get(parent).children;
+        // One child added or removed (the usual change): checked on the list as it is.
+        match (gone, inserting, anchors) {
+            (&[id], [], []) => {
+                let at = original.iter().rposition(|&c| c == id)?;
+                return (at == 0 || !anonymous(original[at - 1])).then_some(());
+            }
+            ([], &[(_, kind)], &[anchor]) => {
+                let at = insertion_point(&self.boxes, original, anchor)?;
+                let before = at.checked_sub(1).map(|i| original[i]);
+                let after = original.get(at).copied();
+                let fails = match kind {
+                    Insert::Block => false,
+                    Insert::OutOfFlow => before.is_some_and(anonymous),
+                    Insert::Space => after.is_some_and(anonymous),
+                } || (anchor.is_none()
+                    && original.first().is_some_and(|&id| anonymous(id)));
+                return (!fails).then_some(());
+            }
+            _ => {}
+        }
+        let mut children = original.clone();
         for &id in gone {
-            let at = children.iter().position(|&c| c == id)?;
+            let at = children.iter().rposition(|&c| c == id)?;
             if at > 0 && anonymous(children[at - 1]) {
                 return None;
             }
@@ -1189,8 +1226,19 @@ fn insertion_point(
                     .count(),
             )
         },
-        |anchor| children.iter().position(|&c| c == anchor).map(|at| at + 1),
+        // Anchors are usually near the end (children appended).
+        |anchor| children.iter().rposition(|&c| c == anchor).map(|at| at + 1),
     )
+}
+
+/// What [`BoxTree::splice_children`] changed.
+pub(crate) struct Spliced {
+    /// The roots of the new subtrees.
+    pub added: Vec<BoxId>,
+    /// The children removed.
+    pub removed: Vec<BoxId>,
+    /// The boxes left unused.
+    pub garbage: Vec<BoxId>,
 }
 
 /// Whether a box can be added to or removed from a block container's block-level children

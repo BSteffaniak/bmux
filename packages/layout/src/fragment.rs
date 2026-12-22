@@ -173,6 +173,25 @@ impl Fragment {
         matches!(self.kind, FragmentKind::Group)
     }
 
+    /// The children with groups (which may hold groups) looked through, with their
+    /// offsets from this fragment.
+    #[must_use]
+    pub fn ungrouped_children(&self) -> Vec<(Point, &Arc<Self>)> {
+        fn visit<'f>(fragment: &'f Fragment, at: Point, out: &mut Vec<(Point, &'f Arc<Fragment>)>) {
+            for child in &fragment.children {
+                let offset = at + child.offset;
+                if child.fragment.is_group() {
+                    visit(&child.fragment, offset, out);
+                } else {
+                    out.push((offset, &child.fragment));
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.children.len());
+        visit(self, Point::ZERO, &mut out);
+        out
+    }
+
     /// The union of what the children contribute to scrollable overflow, relative to the
     /// border-box origin (groups contribute their children's).
     fn children_extent(&self) -> Option<Rect> {

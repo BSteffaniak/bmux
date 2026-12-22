@@ -1944,8 +1944,17 @@ impl Sync<'_> {
         let flat = &tree.fragments[index];
         let own = Rect::from_origin_size(Point::ZERO, flat.fragment.size);
         let group = flat.fragment.is_group();
-        // Sticky children stick inside their parent's content box (a group's parent's).
-        let content = flat.holder.filter(|_| group).map_or_else(
+        // Sticky children stick inside their parent's content box (a group's parent's,
+        // through the groups that hold it).
+        let mut offset = flat.offset;
+        let mut holder = flat.holder.filter(|_| group);
+        while let Some(up) = holder.map(|h| &tree.fragments[h])
+            && up.fragment.is_group()
+        {
+            offset = offset + up.offset;
+            holder = up.holder;
+        }
+        let content = holder.map_or_else(
             || {
                 own.deflate(&flat.fragment.border)
                     .deflate(&flat.fragment.padding)
@@ -1954,7 +1963,7 @@ impl Sync<'_> {
                 tree.fragments[parent]
                     .fragment
                     .content_rect()
-                    .translate(Point::new(-flat.offset.x, -flat.offset.y))
+                    .translate(Point::new(-offset.x, -offset.y))
             },
         );
         // A group has no box of its own.

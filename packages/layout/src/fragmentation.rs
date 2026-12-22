@@ -182,21 +182,7 @@ const fn in_flow(fragment: &Fragment) -> bool {
 
 /// The children of a fragment with groups looked through, as offsets from the fragment.
 fn children(fragment: &Fragment) -> impl Iterator<Item = (Point, &Arc<Fragment>)> {
-    fragment.children.iter().flat_map(|child| {
-        let grouped = child.fragment.is_group();
-        let inner: Box<dyn Iterator<Item = (Point, &Arc<Fragment>)>> = if grouped {
-            Box::new(
-                child
-                    .fragment
-                    .children
-                    .iter()
-                    .map(move |c| (child.offset + c.offset, &c.fragment)),
-            )
-        } else {
-            Box::new(std::iter::once((child.offset, &child.fragment)))
-        };
-        inner
-    })
+    fragment.ungrouped_children().into_iter()
 }
 
 fn box_breaks(info: &dyn BreakInfo, fragment: &Fragment) -> BoxBreaks {

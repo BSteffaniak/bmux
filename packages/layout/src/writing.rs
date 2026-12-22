@@ -218,14 +218,8 @@ fn transpose(
             fragment: Arc::new(transpose(child, mode, rect, sides)),
         });
     };
-    for child in &fragment.children {
-        if child.fragment.is_group() {
-            for inner in &child.fragment.children {
-                push(child.offset + inner.offset, &inner.fragment);
-            }
-        } else {
-            push(child.offset, &child.fragment);
-        }
+    for (offset, child) in fragment.ungrouped_children() {
+        push(offset, child);
     }
     out.children = children;
     out

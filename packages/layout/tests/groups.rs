@@ -332,10 +332,10 @@ fn a_change_in_a_wide_container_lays_out_its_group_only() {
         },
     );
     let stats = engine.layout.stats();
-    // The changed child, its ancestors and the children of its group, about 64 of them
+    // The changed child, its ancestors and the runs and children around it, a few dozen
     // replayed; the other groups replay whole.
     assert!(stats.layouts < 10, "{stats:?}");
-    assert!(stats.cache_hits < 400, "{stats:?}");
+    assert!(stats.cache_hits < 100, "{stats:?}");
     let changes = engine.tree.take_changes();
     assert!(changes.changed.len() < 20, "{}", changes.changed.len());
 }

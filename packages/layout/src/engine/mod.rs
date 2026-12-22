@@ -224,11 +224,16 @@ pub struct BoxCache {
 }
 
 impl BoxCache {
-    fn lookup(&self, key: &CacheKey, mode: Mode) -> Option<&Output> {
-        self.entries
+    /// The output stored for `key`, kept as the most recently used entry (entries used
+    /// on every layout outlive a stream of one-off keys).
+    fn lookup(&mut self, key: &CacheKey, mode: Mode) -> Option<&Output> {
+        let at = self
+            .entries
             .iter()
-            .find(|(k, out)| k == key && (mode == Mode::Size || out.fragment.is_some()))
-            .map(|(_, out)| out)
+            .position(|(k, out)| k == key && (mode == Mode::Size || out.fragment.is_some()))?;
+        let entry = self.entries.remove(at);
+        self.entries.push(entry);
+        self.entries.last().map(|(_, out)| out)
     }
 
     fn store(&mut self, key: CacheKey, output: Output) {

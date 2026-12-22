@@ -3,15 +3,18 @@
 //! A block container with many children (see [`crate::FlowGroups`]) splits them into runs
 //! whose boundaries depend only on the children's box ids (a child ends a run when its id
 //! hashes to a boundary, or when the run grows too long), so inserting or removing a child
-//! changes only the run it falls in. Each run is flowed like the children it holds, in the
-//! container's formatting context, and its fragments become the children of one
-//! [`FragmentKind::Group`](crate::fragment::FragmentKind::Group) fragment.
+//! changes only the run it falls in. The runs are themselves split into runs the same way
+//! (a run of runs ends after a run whose last child hashes to a rarer boundary), over
+//! a few levels. Each run is flowed like the children it holds, in the container's
+//! formatting context, and its fragments (its children's, or its runs' groups) become the
+//! children of one [`FragmentKind::Group`](crate::fragment::FragmentKind::Group) fragment.
 //!
-//! Each run's [`Flow`] is recorded with the children it covers. On the next layout a run
-//! whose children are the same boxes, none of which changed since (the container's
-//! [`ChildLog`] says which did), replays its record: the group fragment is reused whole,
-//! moved to where the run starts now, without looking at its children. Runs that changed
-//! are flowed again child by child, replaying the per-child records that still apply.
+//! Each run's [`Flow`] is recorded. On the next layout a run that holds the same children,
+//! none of which changed since (the container's [`ChildLog`] says which did), replays its
+//! record: its group fragment is reused whole, moved to where the run starts now, without
+//! looking at what it holds. A run that changed is flowed again run by run (or child by
+//! child), replaying what still applies, so a change among `n` children costs about
+//! `levels * size` replays however large `n` is.
 //!
 //! Intrinsic sizes are summarized per run the same way ([`intrinsic_groups`]).
 
@@ -26,14 +29,27 @@ use crate::fragment::{Child, Fragment};
 use crate::geom::Point;
 use crate::style::StyleExt;
 
-/// The children of a box whose cached layout was dropped, most recent last: a group
-/// record made before one of them changed no longer applies.
+/// The levels of runs for runs of about `size`: enough that runs of the top level hold
+/// about 65 536 children (runs of children, runs of those, and so on), at most 4.
+fn levels(size: usize) -> u32 {
+    let size = u64::try_from(size.max(2)).unwrap_or(u64::MAX);
+    let mut levels = 1;
+    let mut span = size;
+    while span < 1 << 16 && levels < 4 {
+        span = span.saturating_mul(size);
+        levels += 1;
+    }
+    levels
+}
+
+/// The changes to the children of a box, most recent last: children whose cached layout
+/// was dropped, and children removed. A run recorded before one of them no longer applies.
 #[derive(Debug, Clone, Default)]
 pub struct ChildLog {
     /// The number of changes noted so far.
     seq: u64,
-    /// The latest changes (sequence number, child).
-    entries: Vec<(u64, BoxId)>,
+    /// The latest changes (sequence number, child, whether it was removed).
+    entries: Vec<(u64, BoxId, bool)>,
     /// Changes up to this sequence number may have been dropped from `entries`.
     floor: u64,
 }
@@ -44,9 +60,26 @@ const CHILD_LOG: usize = 64;
 impl ChildLog {
     /// Note that `child`'s cached layout was dropped.
     pub fn note(&mut self, child: BoxId) {
+        self.push(child, false);
+    }
+
+    /// Note that `child` was removed from the children.
+    pub fn note_removed(&mut self, child: BoxId) {
+        self.push(child, true);
+    }
+
+    /// Note that the children changed in ways not noted: no record made before applies.
+    pub fn forget(&mut self) {
+        self.seq += 1;
+        self.entries.clear();
+        self.floor = self.seq;
+    }
+
+    fn push(&mut self, child: BoxId, removed: bool) {
         self.seq += 1;
         if let Some(last) = self.entries.last_mut()
             && last.1 == child
+            && last.2 == removed
         {
             last.0 = self.seq;
             return;
@@ -54,7 +87,7 @@ impl ChildLog {
         if self.entries.len() >= CHILD_LOG {
             self.floor = self.entries.remove(0).0;
         }
-        self.entries.push((self.seq, child));
+        self.entries.push((self.seq, child, removed));
     }
 
     /// The sequence number of the latest change.
@@ -62,73 +95,210 @@ impl ChildLog {
         self.seq
     }
 
-    /// The children changed after `seq`, or `None` when the log no longer reaches back
-    /// that far.
-    /// Whether none of `children` changed after `seq` (`false` when the log no longer
-    /// reaches back that far), with the changes after the last `seq` asked about memoized
-    /// in `memo`.
-    fn unchanged_since(
-        &self,
-        seq: u64,
-        (children, (low, high)): (&[BoxId], (u32, u32)),
-        memo: &mut Option<(u64, Option<Vec<BoxId>>)>,
-    ) -> bool {
-        if memo.as_ref().is_none_or(|(at, _)| *at != seq) {
-            *memo = Some((seq, self.changed_since(seq)));
-        }
-        memo.as_ref()
-            .and_then(|(_, changed)| changed.as_ref())
-            .is_some_and(|changed| {
-                changed
-                    .iter()
-                    .all(|child| child.0 < low || child.0 > high || !children.contains(child))
-            })
-    }
-
-    fn changed_since(&self, seq: u64) -> Option<Vec<BoxId>> {
+    /// Whether a change after `seq` (a removal, with `removals`) is of a child `holds`
+    /// accepts, or `None` when the log no longer reaches back that far.
+    fn touches(&self, seq: u64, removals: bool, holds: impl Fn(BoxId) -> bool) -> Option<bool> {
         (seq >= self.floor).then(|| {
             self.entries
                 .iter()
-                .filter(|&&(at, _)| at > seq)
-                .map(|&(_, child)| child)
-                .collect()
+                .rev()
+                .take_while(|&&(at, _, _)| at > seq)
+                .any(|&(_, child, removed)| (removed || !removals) && holds(child))
         })
     }
 }
 
-/// What one run of children did to its container's flow.
-#[derive(Debug)]
-pub struct GroupFlow {
-    /// The children of the run.
-    children: Box<[BoxId]>,
+/// What identifies a run among the children without looking at all of them.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    /// The number of children.
+    len: usize,
+    first: BoxId,
+    last: BoxId,
     /// The smallest and largest of their ids.
     bounds: (u32, u32),
+    /// Whether it ended at a boundary of its own (not at the end of the children): the
+    /// same children starting a run again make the same run.
+    ended: bool,
+}
+
+/// A run of children (the lowest level) or of runs, with what was recorded for it.
+#[derive(Debug)]
+pub struct Node<P> {
+    shape: Shape,
+    kids: Kids<P>,
+    payload: P,
+}
+
+#[derive(Debug)]
+enum Kids<P> {
+    Children(Box<[BoxId]>),
+    Runs(Vec<Run<P>>),
+}
+
+/// One run's record, with the [`ChildLog`] sequence number its children were last known
+/// unchanged at.
+type Run<P> = (u64, Arc<Node<P>>);
+
+impl<P> Node<P> {
+    /// Whether `id` is one of the run's children.
+    fn holds(&self, id: BoxId) -> bool {
+        let (low, high) = self.shape.bounds;
+        id.0 >= low
+            && id.0 <= high
+            && match &self.kids {
+                Kids::Children(ids) => ids.contains(&id),
+                Kids::Runs(runs) => runs.iter().any(|(_, run)| run.holds(id)),
+            }
+    }
+
+    /// Whether the run's children are `children`.
+    fn same_children(&self, children: &[BoxId]) -> bool {
+        match &self.kids {
+            Kids::Children(ids) => **ids == *children,
+            Kids::Runs(runs) => {
+                let mut at = 0;
+                runs.iter().all(|(_, run)| {
+                    let len = run.shape.len;
+                    let same = children
+                        .get(at..at + len)
+                        .is_some_and(|ids| run.same_children(ids));
+                    at += len;
+                    same
+                }) && at == children.len()
+            }
+        }
+    }
+
+    /// The runs it holds, known unchanged since `seq` at least.
+    fn runs(&self, seq: u64) -> Vec<Run<P>> {
+        match &self.kids {
+            Kids::Children(_) => Vec::new(),
+            Kids::Runs(runs) => runs
+                .iter()
+                .map(|(at, run)| ((*at).max(seq), Arc::clone(run)))
+                .collect(),
+        }
+    }
+}
+
+/// The shape of the run made of `runs`.
+fn shape_of<P>(runs: &[Run<P>], ended: bool) -> Shape {
+    let first = &runs[0].1.shape;
+    let last = &runs[runs.len() - 1].1.shape;
+    Shape {
+        len: runs.iter().map(|(_, run)| run.shape.len).sum(),
+        first: first.first,
+        last: last.last,
+        bounds: runs.iter().fold((u32::MAX, 0), |(low, high), (_, run)| {
+            (low.min(run.shape.bounds.0), high.max(run.shape.bounds.1))
+        }),
+        ended,
+    }
+}
+
+/// The shape of the run of `ids`.
+fn shape_of_children(ids: &[BoxId], size: usize) -> Shape {
+    Shape {
+        len: ids.len(),
+        first: ids[0],
+        last: ids[ids.len() - 1],
+        bounds: id_bounds(ids),
+        ended: ends_run(ids, size),
+    }
+}
+
+/// The children being laid out and what tells their runs apart.
+struct Walk<'c> {
+    children: &'c [BoxId],
+    log: &'c ChildLog,
+    /// The log's sequence number now.
+    now: u64,
+    size: usize,
+    /// Whether the child list is the one the records were made for.
+    same: bool,
+}
+
+impl Walk<'_> {
+    /// Whether a run of `level` ends after `child`.
+    fn boundary(&self, child: BoxId, level: u32) -> bool {
+        let size = u64::try_from(self.size).unwrap_or(u64::MAX);
+        mix(child.0).is_multiple_of(size.saturating_pow(level))
+    }
+
+    /// Whether `run` (known unchanged since `seq`) holds the children from `pos` on, as
+    /// the run starting there would.
+    fn aligned<P>(&self, pos: usize, run: &Node<P>, seq: u64) -> bool {
+        let shape = &run.shape;
+        let end = pos + shape.len;
+        if end > self.children.len()
+            || !(shape.ended || end == self.children.len())
+            || self.children[pos] != shape.first
+            || self.children[end - 1] != shape.last
+        {
+            return false;
+        }
+        if self.same {
+            return true;
+        }
+        match &run.kids {
+            Kids::Children(ids) => **ids == self.children[pos..end],
+            // A child inserted inside would push the last one out of place, so the same
+            // ends and no removal are the same children.
+            Kids::Runs(_) => self
+                .log
+                .touches(seq, true, |child| run.holds(child))
+                .map_or_else(|| run.same_children(&self.children[pos..end]), |t| !t),
+        }
+    }
+
+    /// Whether none of `run`'s children changed since `seq`.
+    fn untouched<P>(&self, run: &Node<P>, seq: u64) -> bool {
+        self.log.touches(seq, false, |child| run.holds(child)) == Some(false)
+    }
+
+    /// The candidate in the first few of `candidates` that is the run at `pos`.
+    fn find<P>(&self, pos: usize, candidates: &[Run<P>]) -> Option<usize> {
+        candidates
+            .iter()
+            .take(4)
+            .position(|(seq, run)| self.aligned(pos, run, *seq))
+    }
+
+    /// How many of `candidates` a new run ending with `last` replaced.
+    fn replaced<P>(candidates: &[Run<P>], last: BoxId) -> usize {
+        candidates
+            .iter()
+            .take(4)
+            .position(|(_, run)| run.shape.last == last)
+            .map_or(0, |skip| skip + 1)
+    }
+}
+
+/// What a run did to its container's flow.
+#[derive(Debug)]
+pub struct FlowPayload {
     /// Whether no child's size depends on the containing block's height (the run lays
     /// out the same in a containing block of another height).
     height_free: bool,
     /// The run's record, when it can be replayed.
     flow: Option<Flow>,
-    /// The children's own records.
+    /// The children's own records (runs of children only).
     flows: Vec<Arc<ChildFlow>>,
 }
 
+/// The records of one flow's runs.
+type Runs = Vec<Run<FlowPayload>>;
+
 /// The group records of a container for the last few containing blocks, each with the
-/// [`ChildLog`] sequence number its children were last known unchanged at.
+/// container's child list stamp.
 #[derive(Debug, Clone, Default)]
 pub struct GroupRecords {
-    /// Per containing block: the container's child list stamp and the runs.
     records: Vec<(FlowKey, u64, Runs)>,
 }
 
-/// One run's record, with the [`ChildLog`] sequence number its children were last known
-/// unchanged at.
-type Run = (u64, Arc<GroupFlow>);
-
-/// The run records of one flow.
-type Runs = Vec<Run>;
-
 impl GroupRecords {
-    fn get(&self, key: FlowKey) -> Option<(&[Run], u64)> {
+    fn get(&self, key: FlowKey) -> Option<(&[Run<FlowPayload>], u64)> {
         self.records
             .iter()
             .find(|(k, _, _)| *k == key)
@@ -136,7 +306,7 @@ impl GroupRecords {
     }
 
     /// The records of the latest containing block differing from `key` in height alone.
-    fn compatible(&self, key: FlowKey) -> Option<(&[Run], u64)> {
+    fn compatible(&self, key: FlowKey) -> Option<(&[Run<FlowPayload>], u64)> {
         self.records
             .iter()
             .rev()
@@ -153,8 +323,8 @@ impl GroupRecords {
     }
 }
 
-/// Where the run starting at `start` ends: after a child whose id hashes to a boundary,
-/// or after `4 * size` children.
+/// Where the run of children starting at `start` ends: after a child whose id hashes to a
+/// boundary, or after `4 * size` children.
 fn run_end(children: &[BoxId], start: usize, size: usize) -> usize {
     let longest = start + 4 * size;
     for (at, child) in children.iter().enumerate().skip(start) {
@@ -187,31 +357,17 @@ fn id_bounds(ids: &[BoxId]) -> (u32, u32) {
     })
 }
 
-/// Whether a run ends after `child`.
+/// Whether a run of children ends after `child`.
 fn boundary(child: BoxId, size: usize) -> bool {
     mix(child.0).is_multiple_of(u64::try_from(size).unwrap_or(u64::MAX))
 }
 
-/// The run starting at `start`: an old run in `window` (the old runs after the last one
-/// matched) whose children start there and that ended at a boundary is the same run, found
-/// without hashing its children; else the run is found from the ids. Returns its end and
-/// the position in `window` of the old run with the same children, if any.
-fn next_run(
-    children: &[BoxId],
-    start: usize,
-    size: usize,
-    window: &[&[BoxId]],
-) -> (usize, Option<usize>) {
-    let rest = &children[start..];
-    if let Some(skip) = window
-        .iter()
-        .position(|old| rest.starts_with(old) && ends_run(old, size))
-    {
-        return (start + window[skip].len(), Some(skip));
-    }
-    let end = run_end(children, start, size);
-    let ids = &children[start..end];
-    (end, window.iter().position(|old| *old == ids))
+/// A flow of a wide container's children.
+struct FlowWalk<'c> {
+    walk: Walk<'c>,
+    /// Whether the records are of this containing block (else of one of another height).
+    exact: bool,
+    cb: FlowCb,
 }
 
 /// Lays out the children of a wide block container in runs of about `size`, each as one
@@ -229,123 +385,209 @@ pub fn layout_flow_groups(
     let cache = &mut e.cache[container.index()];
     let previous = std::mem::take(&mut cache.groups);
     let log = cache.child_log.clone();
-    let now = log.seq();
     // Records of another height apply to the runs whose children do not depend on it.
     let ((old, old_stamp), exact) = previous.get(key).map_or_else(
         || (previous.compatible(key).unwrap_or((&[], 0)), false),
         |old| (old, true),
     );
     let container_box = tree.get(container);
-    let children = &container_box.children;
-    // The same child list: the same runs, in order, found without looking at the ids.
-    let same = old_stamp == container_box.stamp();
+    let walk = FlowWalk {
+        walk: Walk {
+            children: &container_box.children,
+            log: &log,
+            now: log.seq(),
+            size,
+            same: old_stamp == container_box.stamp(),
+        },
+        exact,
+        cb,
+    };
     let mut records = Vec::new();
     let mut cursor = 0;
-    let mut memo = None;
-    let mut start = 0;
-    while start < children.len() {
-        let window = old
-            .get(cursor..)
-            .map_or(&[][..], |rest| &rest[..rest.len().min(4)]);
-        let (end, matched) = match window.first() {
-            Some((_, group)) if same && start + group.children.len() <= children.len() => {
-                (start + group.children.len(), Some(0))
-            }
-            _ => {
-                let mut candidates: [&[BoxId]; 4] = [&[]; 4];
-                for (slot, (_, group)) in candidates.iter_mut().zip(window) {
-                    *slot = &group.children;
-                }
-                next_run(children, start, size, &candidates[..window.len()])
-            }
-        };
-        let ids = &children[start..end];
-        start = end;
-        if let Some(skip) = matched {
-            let (seq, group) = &window[skip];
-            cursor += skip + 1;
-            if (exact || group.height_free)
-                && log.unchanged_since(*seq, (ids, group.bounds), &mut memo)
-                && let Some(flow) = &group.flow
-                && super::block::replay_flow(e, flow, bfc, out)
-            {
-                records.push((now, Arc::clone(group)));
-                continue;
-            }
-        }
-        // Flow the run child by child, with the child records of the old runs nearby.
-        let nearby: Vec<Arc<ChildFlow>> = match matched {
-            _ if !exact => Vec::new(),
-            Some(skip) => window[skip].1.flows.clone(),
-            None => window
-                .iter()
-                .take(2)
-                .flat_map(|(_, group)| group.flows.iter().cloned())
-                .collect(),
-        };
-        if matched.is_none()
-            && let Some(skip) = window
-                .iter()
-                .position(|(_, group)| group.children.last() == ids.last())
-        {
-            cursor += skip + 1;
-        }
-        let start = FlowStart::new(bfc);
-        let origin = Point::new(0.0, start.pos());
-        let mut part = FlowOut::default();
-        let flows = super::block::flow_children(e, ids, (&nearby, true), bfc, cb, &mut part);
-        if !part.children.is_empty() {
-            let group = Fragment::group(
-                part.children
-                    .drain(..)
-                    .map(|(point, fragment)| Child {
-                        offset: point - origin,
-                        fragment,
-                    })
-                    .collect(),
-            );
-            part.children.push((origin, Arc::new(group)));
-        }
-        let flow = start.finish(bfc, &part);
-        out.append(&mut part);
-        let height_free = ids
-            .iter()
-            .all(|&child| !super::block::depends_on_height(tree.get(child)));
-        records.push((
-            now,
-            Arc::new(GroupFlow {
-                children: ids.into(),
-                bounds: id_bounds(ids),
-                height_free,
-                flow,
-                flows,
-            }),
-        ));
+    let mut pos = 0;
+    while pos < walk.walk.children.len() {
+        let candidates = old.get(cursor..).unwrap_or(&[]);
+        let (run, consumed) = flow_run(e, &walk, (levels(size), pos), candidates, bfc, out);
+        cursor += consumed;
+        pos += run.1.shape.len;
+        records.push(run);
     }
     let mut kept = previous;
     kept.put(key, container_box.stamp(), records);
     e.cache[container.index()].groups = kept;
 }
 
-/// What one run of children contributes to its container's intrinsic inline size, when it
-/// holds no floats: the largest contribution, and the first child's when it establishes an
+/// Lays out the run of `level` starting at `pos`, replaying the candidate (old runs of
+/// that level from about there on) that is the same run, when it applies. Returns the
+/// run's record and how many candidates it replaced.
+fn flow_run(
+    e: &mut Engine<'_>,
+    w: &FlowWalk<'_>,
+    (level, pos): (u32, usize),
+    candidates: &[Run<FlowPayload>],
+    bfc: &mut Bfc,
+    out: &mut FlowOut,
+) -> (Run<FlowPayload>, usize) {
+    let now = w.walk.now;
+    if let Some(skip) = w.walk.find(pos, candidates) {
+        let (seq, run) = &candidates[skip];
+        if (w.exact || run.payload.height_free)
+            && w.walk.untouched(run, *seq)
+            && let Some(flow) = &run.payload.flow
+            && super::block::replay_flow(e, flow, bfc, out)
+        {
+            return ((now, Arc::clone(run)), skip + 1);
+        }
+        let node = flow_new_run(e, w, (level, pos), Some((*seq, run)), candidates, bfc, out);
+        return ((now, Arc::new(node)), skip + 1);
+    }
+    let node = flow_new_run(e, w, (level, pos), None, candidates, bfc, out);
+    let replaced = Walk::replaced(candidates, node.shape.last);
+    ((now, Arc::new(node)), replaced)
+}
+
+/// Lays out the run of `level` at `pos` part by part: `same` is the old run with the same
+/// children, if any, else `candidates` are the old runs about there.
+fn flow_new_run(
+    e: &mut Engine<'_>,
+    w: &FlowWalk<'_>,
+    (level, pos): (u32, usize),
+    same: Option<(u64, &Arc<Node<FlowPayload>>)>,
+    candidates: &[Run<FlowPayload>],
+    bfc: &mut Bfc,
+    out: &mut FlowOut,
+) -> Node<FlowPayload> {
+    let tree = e.tree;
+    let children = w.walk.children;
+    let size = w.walk.size;
+    let start = FlowStart::new(bfc);
+    let origin = Point::new(0.0, start.pos());
+    let mut part = FlowOut::default();
+    let (shape, kids, height_free, flows) = if level <= 1 {
+        let end = same.map_or_else(
+            || run_end(children, pos, size),
+            |(_, run)| pos + run.shape.len,
+        );
+        let ids = &children[pos..end];
+        // Flow the run child by child, with the child records of the old runs nearby.
+        let nearby: Vec<Arc<ChildFlow>> = match same {
+            _ if !w.exact => Vec::new(),
+            Some((_, run)) => run.payload.flows.clone(),
+            None => candidates
+                .iter()
+                .take(2)
+                .flat_map(|(_, run)| run.payload.flows.iter().cloned())
+                .collect(),
+        };
+        let flows = super::block::flow_children(e, ids, (&nearby, true), bfc, w.cb, &mut part);
+        let height_free = ids
+            .iter()
+            .all(|&child| !super::block::depends_on_height(tree.get(child)));
+        (
+            shape_of_children(ids, size),
+            Kids::Children(ids.into()),
+            height_free,
+            flows,
+        )
+    } else {
+        let parts: Runs = same.map_or_else(
+            || {
+                candidates
+                    .iter()
+                    .take(2)
+                    .flat_map(|(seq, run)| run.runs(*seq))
+                    .collect()
+            },
+            |(seq, run)| run.runs(seq),
+        );
+        let mut runs = Vec::new();
+        let mut cursor = 0;
+        let mut at = pos;
+        let mut ended = false;
+        while at < children.len() {
+            let candidates = parts.get(cursor..).unwrap_or(&[]);
+            let (run, consumed) = flow_run(e, w, (level - 1, at), candidates, bfc, &mut part);
+            cursor += consumed;
+            at += run.1.shape.len;
+            let last = run.1.shape.last;
+            runs.push(run);
+            if w.walk.boundary(last, level) || runs.len() >= 4 * size {
+                ended = true;
+                break;
+            }
+        }
+        let height_free = runs.iter().all(|(_, run)| run.payload.height_free);
+        (
+            shape_of(&runs, ended),
+            Kids::Runs(runs),
+            height_free,
+            Vec::new(),
+        )
+    };
+    if !part.children.is_empty() {
+        let group = Fragment::group(
+            part.children
+                .drain(..)
+                .map(|(point, fragment)| Child {
+                    offset: point - origin,
+                    fragment,
+                })
+                .collect(),
+        );
+        part.children.push((origin, Arc::new(group)));
+    }
+    let flow = start.finish(bfc, &part);
+    out.append(&mut part);
+    Node {
+        shape,
+        kids,
+        payload: FlowPayload {
+            height_free,
+            flow,
+            flows,
+        },
+    }
+}
+
+/// What a run contributes to its container's intrinsic inline size, when it holds no
+/// floats: the largest contribution, and the first in-flow child's when it establishes an
 /// independent formatting context (which adds the float run before it at max-content).
-#[derive(Debug)]
-pub struct IntrinsicGroup {
-    children: Box<[BoxId]>,
-    bounds: (u32, u32),
+#[derive(Debug, Clone, Copy)]
+pub struct Summary {
     best: f32,
     first: Option<f32>,
     /// Whether the run holds an in-flow child (which ends the float run before it).
     resets: bool,
 }
 
-/// The intrinsic group summaries of a container, per constraint, each with the
-/// [`ChildLog`] sequence number its children were last known unchanged at.
+impl Summary {
+    /// The summary of consecutive runs, or `None` when one holds a float.
+    fn of<P>(runs: &[Run<P>], summary: impl Fn(&P) -> Option<Self>) -> Option<Self> {
+        let mut out = Self {
+            best: 0.0,
+            first: None,
+            resets: false,
+        };
+        for (_, run) in runs {
+            let part = summary(&run.payload)?;
+            if !out.resets {
+                out.first = part.first;
+            }
+            out.resets |= part.resets;
+            out.best = out.best.max(part.best);
+        }
+        Some(out)
+    }
+}
+
+/// The intrinsic summaries of a container's runs (`None` for a run holding a float).
+type Summaries = Vec<Run<Option<Summary>>>;
+
+/// The intrinsic run summaries of a container, per constraint, with the container's child
+/// list stamp they were made at.
 #[derive(Debug, Clone, Default)]
 pub struct IntrinsicGroups {
-    groups: [Vec<(u64, Arc<IntrinsicGroup>)>; 2],
-    /// The container's child list stamp the summaries were made at.
+    groups: [Summaries; 2],
     stamps: [u64; 2],
 }
 
@@ -360,72 +602,153 @@ pub fn intrinsic_groups(e: &mut Engine<'_>, id: BoxId, constraint: Constraint, s
     };
     let cache = &mut e.cache[id.index()];
     let old = std::mem::take(&mut cache.intrinsic_groups.groups[slot]);
-    let same_list = cache.intrinsic_groups.stamps[slot] == tree.get(id).stamp();
-    let mut gaps = false;
     let log = cache.child_log.clone();
-    let now = log.seq();
-    let children = &tree.get(id).children;
+    let container = tree.get(id);
+    let walk = Walk {
+        children: &container.children,
+        log: &log,
+        now: log.seq(),
+        size,
+        same: cache.intrinsic_groups.stamps[slot] == container.stamp(),
+    };
     let mut kept = Vec::new();
     let mut cursor = 0;
-    let mut memo = None;
+    let mut pos = 0;
     let mut best: f32 = 0.0;
     let mut float_run: f32 = 0.0;
-    let mut start = 0;
-    while start < children.len() {
-        let window = old
-            .get(cursor..)
-            .map_or(&[][..], |rest| &rest[..rest.len().min(4)]);
-        let (end, same) = match window.first() {
-            Some((_, group)) if same_list && start + group.children.len() <= children.len() => {
-                (start + group.children.len(), Some(0))
-            }
-            _ => {
-                let mut candidates: [&[BoxId]; 4] = [&[]; 4];
-                for (slot, (_, group)) in candidates.iter_mut().zip(window) {
-                    *slot = &group.children;
-                }
-                next_run(children, start, size, &candidates[..window.len()])
-            }
-        };
-        let ids = &children[start..end];
-        start = end;
-        if let Some(skip) = same {
-            cursor += skip + 1;
-        }
-        let reused = same.filter(|&skip| {
-            log.unchanged_since(window[skip].0, (ids, window[skip].1.bounds), &mut memo)
-        });
-        let summary = reused.map_or_else(
-            || summarize(e, ids, constraint).map(Arc::new),
-            |skip| Some(Arc::clone(&window[skip].1)),
-        );
-        if let Some(group) = summary {
-            // No floats: the float run before applies to the first child only.
-            if let Some(first) = group.first {
-                best = best.max(float_run + first);
-            }
-            if group.resets {
-                float_run = 0.0;
-            }
-            best = best.max(group.best);
-            kept.push((now, group));
-        } else {
-            // No summary: the runs kept do not cover the children.
-            gaps = true;
-            for &child in ids {
-                contribute(e, child, constraint, &mut best, &mut float_run);
-            }
-        }
+    while pos < walk.children.len() {
+        let candidates = old.get(cursor..).unwrap_or(&[]);
+        let (run, consumed) = summary_run(e, &walk, (levels(size), pos), candidates, constraint);
+        cursor += consumed;
+        pos += run.1.shape.len;
+        apply(e, &run.1, constraint, (&mut best, &mut float_run));
+        kept.push(run);
     }
-    let stamp = tree.get(id).stamp();
     let summaries = &mut e.cache[id.index()].intrinsic_groups;
     summaries.groups[slot] = kept;
-    summaries.stamps[slot] = if gaps { 0 } else { stamp };
+    summaries.stamps[slot] = container.stamp();
     best
 }
 
-/// The summary of a run without floats, or `None` when it holds one.
-fn summarize(e: &mut Engine<'_>, ids: &[BoxId], constraint: Constraint) -> Option<IntrinsicGroup> {
+/// Adds a run's contribution to a block container's intrinsic inline size.
+fn apply(
+    e: &mut Engine<'_>,
+    run: &Node<Option<Summary>>,
+    constraint: Constraint,
+    (best, float_run): (&mut f32, &mut f32),
+) {
+    match (&run.payload, &run.kids) {
+        (Some(summary), _) => {
+            // No floats: the float run before applies to the first child only.
+            if let Some(first) = summary.first {
+                *best = best.max(*float_run + first);
+            }
+            if summary.resets {
+                *float_run = 0.0;
+            }
+            *best = best.max(summary.best);
+        }
+        (None, Kids::Children(ids)) => {
+            for &child in ids {
+                contribute(e, child, constraint, best, float_run);
+            }
+        }
+        (None, Kids::Runs(runs)) => {
+            for (_, part) in runs {
+                apply(e, part, constraint, (&mut *best, &mut *float_run));
+            }
+        }
+    }
+}
+
+/// The summary of the run of `level` starting at `pos`, reusing the candidate that is the
+/// same run when none of its children changed. Returns it and how many candidates it
+/// replaced.
+fn summary_run(
+    e: &mut Engine<'_>,
+    w: &Walk<'_>,
+    (level, pos): (u32, usize),
+    candidates: &[Run<Option<Summary>>],
+    constraint: Constraint,
+) -> (Run<Option<Summary>>, usize) {
+    let now = w.now;
+    if let Some(skip) = w.find(pos, candidates) {
+        let (seq, run) = &candidates[skip];
+        if w.untouched(run, *seq) {
+            return ((now, Arc::clone(run)), skip + 1);
+        }
+        let node = summarize_run(
+            e,
+            w,
+            (level, pos),
+            Some((*seq, run)),
+            candidates,
+            constraint,
+        );
+        return ((now, Arc::new(node)), skip + 1);
+    }
+    let node = summarize_run(e, w, (level, pos), None, candidates, constraint);
+    let replaced = Walk::replaced(candidates, node.shape.last);
+    ((now, Arc::new(node)), replaced)
+}
+
+/// Summarizes the run of `level` at `pos` part by part (see [`flow_new_run`]).
+fn summarize_run(
+    e: &mut Engine<'_>,
+    w: &Walk<'_>,
+    (level, pos): (u32, usize),
+    same: Option<(u64, &Arc<Node<Option<Summary>>>)>,
+    candidates: &[Run<Option<Summary>>],
+    constraint: Constraint,
+) -> Node<Option<Summary>> {
+    let children = w.children;
+    if level <= 1 {
+        let end = same.map_or_else(
+            || run_end(children, pos, w.size),
+            |(_, run)| pos + run.shape.len,
+        );
+        let ids = &children[pos..end];
+        return Node {
+            shape: shape_of_children(ids, w.size),
+            kids: Kids::Children(ids.into()),
+            payload: summarize(e, ids, constraint),
+        };
+    }
+    let parts: Summaries = same.map_or_else(
+        || {
+            candidates
+                .iter()
+                .take(2)
+                .flat_map(|(seq, run)| run.runs(*seq))
+                .collect()
+        },
+        |(seq, run)| run.runs(seq),
+    );
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    let mut at = pos;
+    let mut ended = false;
+    while at < children.len() {
+        let candidates = parts.get(cursor..).unwrap_or(&[]);
+        let (run, consumed) = summary_run(e, w, (level - 1, at), candidates, constraint);
+        cursor += consumed;
+        at += run.1.shape.len;
+        let last = run.1.shape.last;
+        runs.push(run);
+        if w.boundary(last, level) || runs.len() >= 4 * w.size {
+            ended = true;
+            break;
+        }
+    }
+    Node {
+        shape: shape_of(&runs, ended),
+        payload: Summary::of(&runs, |summary| *summary),
+        kids: Kids::Runs(runs),
+    }
+}
+
+/// The summary of a run of children, or `None` when it holds a float.
+fn summarize(e: &mut Engine<'_>, ids: &[BoxId], constraint: Constraint) -> Option<Summary> {
     let tree = e.tree;
     if ids.iter().any(|&child| tree.get(child).style.is_floated()) {
         return None;
@@ -445,9 +768,7 @@ fn summarize(e: &mut Engine<'_>, ids: &[BoxId], constraint: Constraint) -> Optio
         seen = true;
         best = best.max(contribution);
     }
-    Some(IntrinsicGroup {
-        children: ids.into(),
-        bounds: id_bounds(ids),
+    Some(Summary {
         best,
         first,
         resets: seen,
