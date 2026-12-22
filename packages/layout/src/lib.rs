@@ -757,7 +757,7 @@ impl LayoutTree {
                 spans: true,
             };
             let (next, slice) = fragmentation::fit(&content, window, start, &carry);
-            let sheet = sheet_of(&flow.items, &info, &slice, page_area);
+            let sheet = sheet_of(&flow, &info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
@@ -805,6 +805,24 @@ impl LayoutTree {
         } else {
             area.width
         };
+        // Boxes fixed to the viewport repeat on every page (CSS 2.1 §9.6.1): they are not
+        // content to fragment.
+        let is_fixed = |child: &Child| {
+            child.fragment.flags.out_of_flow
+                && child.fragment.box_id.is_some_and(|id| {
+                    self.boxes.get(id).style.reset.position
+                        == bmux_css::properties::keywords::Position::Fixed
+                })
+        };
+        let (document, fixed) = if document.children.iter().any(is_fixed) {
+            let mut flow = Fragment::clone(&document);
+            let (fixed, children) = flow.children.into_iter().partition(is_fixed);
+            flow.children = children;
+            flow.compute_overflow();
+            (Arc::new(flow), fixed)
+        } else {
+            (document, Vec::new())
+        };
         let items = vec![(Point::ZERO, document)];
         let points = fragmentation::break_points(&items, &info, fragmentation::Fragmentainer::Page);
         let end = fragmentation::content_end(&items);
@@ -816,6 +834,7 @@ impl LayoutTree {
             end,
             index,
             cache,
+            fixed,
         }
     }
 
@@ -907,6 +926,8 @@ struct PagedFlow {
     index: fragmentation::FlowIndex,
     /// The pagination's own caches, holding multi-column containers' column content.
     cache: Option<Vec<BoxCache>>,
+    /// The boxes fixed to the viewport (in the page area), repeated on every page.
+    fixed: Vec<Child>,
 }
 
 impl PagedFlow {
@@ -981,17 +1002,18 @@ const fn forced_side(forced: fragmentation::Forced, rtl: bool) -> Option<bool> {
     }
 }
 
-/// A page area of `size` (logical) holding the content of `slice`.
+/// A page area of `size` (logical) holding the content of `slice`, and the fixed boxes.
 fn sheet_of(
-    items: &[(Point, Arc<Fragment>)],
+    flow: &PagedFlow,
     info: &dyn fragmentation::BreakInfo,
     slice: &fragmentation::Slice,
     size: Size,
 ) -> Fragment {
     let mut sheet = Fragment::new(FragmentKind::Box, size);
-    sheet.children = fragmentation::cut(items, info, slice)
+    sheet.children = fragmentation::cut(&flow.items, info, slice)
         .into_iter()
         .map(|(offset, fragment)| Child { offset, fragment })
+        .chain(flow.fixed.iter().cloned())
         .collect();
     sheet.compute_overflow();
     sheet

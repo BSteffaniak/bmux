@@ -428,7 +428,6 @@ fn multicol_inside_pages_continues_in_new_columns() {
 
 /// Fixed boxes repeat on every page (CSS 2.1 §9.6.1).
 #[test]
-#[ignore = "F6: fixed boxes are not repeated on pages"]
 fn fixed_boxes_repeat_on_every_page() {
     let (pages, nodes) = pages(
         r#"<div><div style="position:fixed;top:0;left:0;width:10px;height:10px"></div><div style="height:250px"></div></div>"#,
@@ -571,7 +570,7 @@ fn random_flow(rng: &mut Rng, depth: u32, parallel: bool, word: &mut u32, out: &
 #[test]
 fn random_content_pages_keep_every_line_whole_and_once() {
     let mut rng = Rng(0x0dd_ba11);
-    for _ in 0..300 {
+    for _ in 0..documents(300) {
         let mut word = 0;
         let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
         random_flow(&mut rng, 0, false, &mut word, &mut markup);
@@ -599,7 +598,7 @@ fn random_content_pages_keep_every_line_whole_and_once() {
 #[test]
 fn parallel_flows_on_pages_keep_every_line_whole_and_once() {
     let mut rng = Rng(0x00f1_0a75);
-    for _ in 0..1000 {
+    for _ in 0..documents(1000) {
         let mut word = 0;
         let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
         random_flow(&mut rng, 0, true, &mut word, &mut markup);
@@ -662,4 +661,108 @@ fn parallel_flow_regressions_stay_inside_their_pages() {
             check_parallel_document(&markup, word);
         }
     }
+}
+
+/// A fixed box placed against the viewport's bottom sits at every page's bottom.
+#[test]
+fn fixed_boxes_sit_against_each_page() {
+    let (pages, nodes) = pages(
+        r#"<div><div style="height:150px"></div><div style="position:fixed;bottom:0;right:0;width:10px;height:10px"></div></div>"#,
+        PAGE,
+    );
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        assert_eq!(boxes(page, nodes[2]), vec![(90.0, 90.0, 10.0, 10.0)]);
+    }
+}
+
+/// Random content of a multi-column container with spanners at any depth of its formatting
+/// context.
+fn spanner_flow(rng: &mut Rng, depth: u32, word: &mut u32, out: &mut String) {
+    for _ in 0..=rng.below(4) {
+        match rng.below(if depth > 2 { 2 } else { 5 }) {
+            0 => {
+                push(
+                    out,
+                    format_args!(r#"<p style="margin:{}px 0">"#, rng.below(8)),
+                );
+                random_words(rng, 16, word, out);
+                out.push_str("</p>");
+            }
+            1 => {
+                push(
+                    out,
+                    format_args!(
+                        r#"<div style="column-span:all;margin:{}px 0;padding-top:{}px">"#,
+                        rng.below(6),
+                        rng.below(4)
+                    ),
+                );
+                random_words(rng, 10, word, out);
+                out.push_str("</div>");
+            }
+            2 => {
+                out.push_str(r#"<div style="float:left;width:20px">"#);
+                random_words(rng, 4, word, out);
+                out.push_str("</div>");
+            }
+            _ => {
+                push(
+                    out,
+                    format_args!(
+                        r#"<div style="padding:{}px 0;border-top:{}px solid;border-bottom:{}px solid;margin:{}px 0">"#,
+                        rng.below(5),
+                        rng.below(3),
+                        rng.below(3),
+                        rng.below(6)
+                    ),
+                );
+                spanner_flow(rng, depth + 1, word, out);
+                out.push_str("</div>");
+            }
+        }
+    }
+}
+
+/// Over random multi-column content with nested spanners, laid out on one page and over
+/// pages, every word shows once, and every line on a page stays inside it.
+#[test]
+fn nested_spanners_keep_every_word_once() {
+    let mut rng = Rng(0x5a_a4e5);
+    for _ in 0..documents(300) {
+        let mut word = 0;
+        let mut markup = String::from(
+            r#"<div style="font-size:10px;line-height:10px"><div style="columns:2;column-gap:0">"#,
+        );
+        spanner_flow(&mut rng, 0, &mut word, &mut markup);
+        markup.push_str("</div></div>");
+        let mut expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
+        expected.sort();
+        for height in [10_000.0, 100.0] {
+            let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+                size: Size::new(PAGE.width, height),
+                margins: Sides::ZERO,
+            });
+            let mut found = words(&pages);
+            found.sort();
+            assert_eq!(found, expected, "{height}\n{markup}");
+            for (index, page) in pages.iter().enumerate() {
+                for (y, h) in lines(&page.fragment) {
+                    assert!(
+                        y >= -0.01 && y + h <= height + 0.01,
+                        "page {index}: a line at {y} ({h} tall)\n{markup}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// How many random documents a randomized test checks: `default`, or
+/// `BMUX_LAYOUT_RANDOM_DOCUMENTS` to stress it.
+fn documents(default: usize) -> usize {
+    std::env::var("BMUX_LAYOUT_RANDOM_DOCUMENTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
