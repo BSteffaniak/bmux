@@ -168,14 +168,14 @@ impl Writer<'_> {
             ThisMode::Strict => 1,
             ThisMode::Sloppy => 2,
         });
-        self.u16(f.num_regs);
-        self.u16(f.param_regs);
+        self.u16(f.num_regs());
+        self.u16(f.param_regs());
         self.u32(f.feedback.props);
         self.u32(f.feedback.globals);
         self.bool(f.source().is_some());
         self.u32(f.span.0);
         self.u32(f.span.1);
-        self.bool(f.needs_args);
+        self.bool(f.needs_args());
         self.bool(f.is_class_constructor);
         self.bool(f.is_derived);
         self.bool(f.is_module);
@@ -188,10 +188,10 @@ impl Writer<'_> {
         // The body, length-prefixed so a loader can leave it for later.
         let at = self.out.len();
         self.u32(0);
-        self.len(f.code.len());
-        self.out.extend_from_slice(&f.code);
-        self.len(f.names.len());
-        for a in &f.names {
+        self.len(f.code().len());
+        self.out.extend_from_slice(f.code());
+        self.len(f.names().len());
+        for a in f.names() {
             self.atom(*a);
         }
         self.len(f.consts.len());
@@ -205,8 +205,11 @@ impl Writer<'_> {
             self.u32(h.target);
             self.u16(h.env_depth);
         }
-        self.len(f.positions.bytes().len());
-        self.out.extend_from_slice(f.positions.bytes());
+        let positions = f
+            .positions()
+            .map_or(&[][..], crate::bytecode::Positions::bytes);
+        self.len(positions.len());
+        self.out.extend_from_slice(positions);
         self.len(f.param_names().len());
         for a in f.param_names() {
             self.atom(*a);
@@ -587,20 +590,28 @@ impl Loader<'_> {
                 })))
             }
         };
+        // Only compiled code has a body: a placeholder (from source or cached) has none.
+        let body = lazy.is_none().then(|| {
+            Box::new(crate::bytecode::Body {
+                code,
+                names,
+                extra: crate::bytecode::Extra::new(handlers.into(), param_names.into()),
+                positions,
+            })
+        });
         let f = FunctionCode {
             name,
-            code,
-            names,
+            body,
             consts: consts.into(),
-            num_regs,
             length,
+            num_regs,
             param_regs,
+            needs_args,
             kind,
             is_async,
             is_generator,
             strict,
             this_mode,
-            extra: crate::bytecode::Extra::new(handlers.into(), param_names.into()),
             feedback,
             script: if has_source {
                 self.script.clone()
@@ -608,17 +619,15 @@ impl Loader<'_> {
                 self.bare.clone()
             },
             span,
-            needs_args,
             is_class_constructor,
             is_derived,
             is_module,
-            positions,
             lazy,
             slack: crate::bytecode::Slack::default(),
         };
         // Bytes from outside are checked before anything runs them.
         crate::bytecode::verify::verify(&f).ok()?;
-        crate::bytecode::stats::note_function(0, f.code.len(), 0, f.meta_bytes());
+        crate::bytecode::stats::note_function(0, f.code().len(), 0, f.meta_bytes());
         Some(Rc::new(f))
     }
 
@@ -1061,7 +1070,7 @@ mod tests {
         fresh.intern_str("shift the atom numbering");
         let back = deserialize(&bytes, &mut fresh, src).unwrap();
         assert_eq!(serialize(&back, &fresh), bytes);
-        assert_eq!(back.code, code.code);
+        assert_eq!(back.code(), code.code());
         assert!(deserialize(&bytes[..bytes.len() - 1], &mut fresh, src).is_none());
     }
 

@@ -649,7 +649,7 @@ impl Runtime {
         let is_async = code.is_async;
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Val::UNDEFINED);
+            .resize(base + code.num_regs() as usize, Val::UNDEFINED);
         let promise = if is_async {
             Some(self.new_promise_object())
         } else {

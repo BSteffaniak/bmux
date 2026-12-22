@@ -133,7 +133,7 @@ impl Runtime {
         }
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Val::UNDEFINED);
+            .resize(base + code.num_regs() as usize, Val::UNDEFINED);
         self.frames.push(Frame {
             code,
             pc: 0,
@@ -446,7 +446,7 @@ impl Runtime {
         }
         let base = self.stack.len();
         self.stack
-            .resize(base + code.num_regs as usize, Val::UNDEFINED);
+            .resize(base + code.num_regs() as usize, Val::UNDEFINED);
         self.frames.push(Frame {
             code,
             pc: 0,

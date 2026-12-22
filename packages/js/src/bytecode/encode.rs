@@ -255,13 +255,13 @@ pub fn disassemble(f: &super::FunctionCode) -> String {
     let _ = writeln!(
         out,
         "{} registers, {} names, {} constants",
-        f.num_regs,
-        f.names.len(),
+        f.num_regs(),
+        f.names().len(),
         f.consts.len()
     );
-    while pc < f.code.len() {
-        let Some((i, next)) = super::decode(&f.code, pc) else {
-            let _ = writeln!(out, "{pc:5}  <undecodable {:#04x}>", f.code[pc]);
+    while pc < f.code().len() {
+        let Some((i, next)) = super::decode(f.code(), pc) else {
+            let _ = writeln!(out, "{pc:5}  <undecodable {:#04x}>", f.code()[pc]);
             break;
         };
         let _ = writeln!(out, "{pc:5}  {i:?}");

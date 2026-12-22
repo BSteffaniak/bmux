@@ -702,26 +702,28 @@ impl<'a, 's> Compiler<'a, 's> {
         let enc = crate::bytecode::encode::encode(&mut ctx.instrs, &ctx.handlers, &ctx.positions);
         let code = Rc::new(FunctionCode {
             name,
-            code: enc.code,
-            names: enc.names,
+            body: Some(Box::new(crate::bytecode::Body {
+                code: enc.code,
+                names: enc.names,
+                extra: crate::bytecode::Extra::new(enc.handlers, Box::default()),
+                positions: enc.positions,
+            })),
             consts: consts.into_boxed_slice(),
-            num_regs,
             length,
+            num_regs,
             param_regs,
+            needs_args,
             kind: ctx.kind,
             is_async: ctx.is_async,
             is_generator: ctx.is_generator,
             strict: ctx.strict,
             this_mode,
-            extra: crate::bytecode::Extra::new(enc.handlers, Box::default()),
             feedback: crate::bytecode::Feedback::new(enc.prop_sites, enc.global_sites),
             script: self.script.clone(),
             span,
-            needs_args,
             is_class_constructor,
             is_derived: ctx.is_derived,
             is_module: ctx.is_module,
-            positions: enc.positions,
             lazy: None,
             slack: crate::bytecode::Slack::default(),
         });
@@ -1123,26 +1125,23 @@ impl<'a, 's> Compiler<'a, 's> {
         };
         let code = Rc::new(FunctionCode {
             name,
-            code: Box::new([]),
-            names: Box::new([]),
+            body: None,
             consts: Box::default(),
-            num_regs: 0,
             length: lazy.length,
+            num_regs: 0,
             param_regs: 0,
+            needs_args: false,
             kind: func.kind,
             is_async: func.is_async,
             is_generator: func.is_generator,
             strict: func.strict,
             this_mode,
-            extra: None,
             feedback: crate::bytecode::Feedback::default(),
             script: self.script.clone(),
             span: (func.span.start, func.span.end),
-            needs_args: false,
             is_class_constructor: false,
             is_derived: func.kind == FunctionKind::DerivedConstructor,
             is_module: false,
-            positions: crate::bytecode::Positions::default(),
             lazy: Some(Box::new(LazyCode {
                 offset: lazy.offset,
                 ctx: lazy.ctx,
@@ -1949,7 +1948,7 @@ impl<'s> Compiler<'_, 's> {
         self.completion_reg = saved_completion;
         let mut code = code;
         // Only a mapped arguments object reads the parameter names.
-        if mapped && let Some(c) = Rc::get_mut(&mut code) {
+        if mapped && let Some(c) = Rc::get_mut(&mut code).and_then(|c| c.body.as_deref_mut()) {
             let names: Box<[crate::value::Atom]> = param_names
                 .iter()
                 .map(|(n, _)| self.atoms.intern_str(n))

@@ -289,7 +289,10 @@ impl Runtime {
     /// The one-based (line, column) of instruction `pc` of `code`.
     fn code_position(&mut self, code: &FunctionCode, pc: u32) -> Option<(u32, u32)> {
         let source = code.source()?;
-        let offset = code.positions.at(pc).unwrap_or(code.span.0);
+        let offset = code
+            .positions()
+            .and_then(|p| p.at(pc))
+            .unwrap_or(code.span.0);
         let cache = &mut self.source_index;
         let i = cache
             .iter()

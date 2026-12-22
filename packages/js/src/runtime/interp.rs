@@ -187,7 +187,7 @@ impl Runtime {
         let mut next = self.frames[fi].pc;
         // The current function's instruction bytes. SAFETY: `code` holds the function, so the
         // bytes live as long as `code` keeps its value, and `reload!` replaces both together.
-        let mut bytes: &[u8] = unsafe { &*std::ptr::from_ref::<[u8]>(&code.code) };
+        let mut bytes: &[u8] = unsafe { &*std::ptr::from_ref::<[u8]>(code.code()) };
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
@@ -196,7 +196,7 @@ impl Runtime {
                 }
                 code = self.frames[fi].code.clone();
                 // SAFETY: as above.
-                bytes = unsafe { &*std::ptr::from_ref::<[u8]>(&code.code) };
+                bytes = unsafe { &*std::ptr::from_ref::<[u8]>(&code.code()) };
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
             }};
@@ -268,7 +268,7 @@ impl Runtime {
                 };
                 if check {
                     // Past the instruction, as before a slow path.
-                    self.frames[fi].pc = decode(&code.code, pc).map_or(pc + 1, |(_, n)| n);
+                    self.frames[fi].pc = decode(code.code(), pc).map_or(pc + 1, |(_, n)| n);
                     if self.interrupt.get() {
                         self.interrupt.set(false);
                         return Err(Throw::Terminate(Termination::Interrupted));
@@ -591,7 +591,7 @@ impl Runtime {
                         if let Some(g) = r!(obj).as_object() {
                             let o = self.heap.obj(g);
                             if let ObjectKind::Array { length, .. } = o.kind
-                                && code.names[name as usize] == names::LENGTH
+                                && code.names()[name as usize] == names::LENGTH
                             {
                                 set_r!(dst, Val::number(f64::from(length)));
                                 continue;
@@ -614,7 +614,7 @@ impl Runtime {
                                 }
                             }
                         } else if let Some(s) = r!(obj).as_str()
-                            && code.names[name as usize] == names::LENGTH
+                            && code.names()[name as usize] == names::LENGTH
                         {
                             #[allow(clippy::cast_precision_loss)] // String lengths are far below 2^53.
                             let n = s.len(&self.heap) as f64;
@@ -751,7 +751,7 @@ impl Runtime {
                         let Instr::GetGlobal { dst, name, ic } = i else {
                             unreachable!()
                         };
-                        if let Some(v) = self.global_ic_get(|| code.names[name as usize], ic, &code) {
+                        if let Some(v) = self.global_ic_get(|| code.names()[name as usize], ic, &code) {
                             set_r!(dst, v);
                             continue;
                         }
@@ -963,7 +963,7 @@ impl Runtime {
                             }
                         }
                         _ => {
-                            let Some((i, n)) = decode(&code.code, pc) else {
+                            let Some((i, n)) = decode(&code.code(), pc) else {
                                 unreachable!("verified code decodes");
                             };
                             next = n;
@@ -978,7 +978,7 @@ impl Runtime {
                         set_r!(dst, Val::number(f64::from(value)));
                     }
                     _ => {
-                        let Some((i, n)) = decode(&code.code, pc) else {
+                        let Some((i, n)) = decode(&code.code(), pc) else {
                             unreachable!("verified code decodes");
                         };
                         next = n;
@@ -1007,7 +1007,7 @@ impl Runtime {
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
         // Names arrive as indices into the function's name table.
         if let Some(n) = instr.atom_field() {
-            *n = code.names[*n as usize].0;
+            *n = code.names()[*n as usize].0;
         }
         let mut base = self.frames[fi].base;
         let mut next = self.frames[fi].pc;

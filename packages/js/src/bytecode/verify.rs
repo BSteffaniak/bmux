@@ -93,7 +93,7 @@ fn check_operands(
     pc: usize,
     targets: &mut Vec<(usize, u32)>,
 ) -> Option<&'static str> {
-    let regs = u32::from(f.num_regs);
+    let regs = u32::from(f.num_regs());
     let mut bad = None;
     i.for_each_reg(|r, optional| {
         if u32::from(r) >= regs && !(optional && r == u16::MAX) {
@@ -109,7 +109,7 @@ fn check_operands(
     let v = i.variant();
     i.for_each_index_mut(|kind, x| {
         let ok = match kind {
-            OperandKind::Name => (*x as usize) < f.names.len(),
+            OperandKind::Name => (*x as usize) < f.names().len(),
             OperandKind::Const => f.consts.get(*x as usize).is_some_and(|c| const_ok(v, c)),
             OperandKind::Ic => {
                 *x < if matches!(v, Variant::GetGlobal | Variant::SetGlobal) {
@@ -141,8 +141,8 @@ fn check_operands(
 ///
 /// Returns the first problem found.
 pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
-    let code = &f.code[..];
-    if f.param_regs > f.num_regs {
+    let code = f.code();
+    if f.param_regs() > f.num_regs() {
         return Err(VerifyError {
             at: 0,
             what: "more parameter registers than registers",
@@ -275,7 +275,7 @@ fn scopes(
     f: &FunctionCode,
     child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
 ) -> Result<EnvNeeds, VerifyError> {
-    let code = &f.code[..];
+    let code = f.code();
     let mut st = Stacks::new();
     // The chain at each instruction start (`u32::MAX` while unreached).
     let mut at = vec![u32::MAX; code.len()];
@@ -388,7 +388,7 @@ impl ScopeCheck {
     ///
     /// The first scope error in `f` or a function nested in it.
     pub fn needs(&self, f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
-        if f.code.is_empty() {
+        if f.code().is_empty() {
             return Ok(None);
         }
         let key = std::ptr::from_ref(f) as usize;

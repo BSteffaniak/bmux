@@ -1740,18 +1740,20 @@ pub enum ThisMode {
 pub struct FunctionCode {
     /// The function's name (may be empty).
     pub name: ConstStr,
-    /// The encoded instructions (see [`define_instrs`]); verified before they run.
-    pub code: Box<[u8]>,
-    /// The names instructions refer to (their `NameIx` operands index it).
-    pub names: Box<[Atom]>,
+    /// What only compiled code has (instructions, names, registers, handlers, positions);
+    /// `None` for a function not compiled yet, so placeholders stay small. Plain data, so
+    /// compiled bodies can be shared read-only (J5).
+    pub body: Option<Box<Body>>,
     /// Constants.
     pub consts: Box<[Const]>,
-    /// Register count.
-    pub num_regs: u16,
     /// Number of formal parameters before the first default or rest (the `length`).
     pub length: u32,
+    /// Register count (0 for a placeholder; kept here, not in the body, for calls).
+    pub num_regs: u16,
     /// Number of parameter registers (copied from arguments on entry).
     pub param_regs: u16,
+    /// Whether the frame must keep all actual arguments (arguments object / rest).
+    pub needs_args: bool,
     /// Kind.
     pub kind: FunctionKind,
     /// `async`.
@@ -1762,28 +1764,92 @@ pub struct FunctionCode {
     pub strict: bool,
     /// `this` binding mode.
     pub this_mode: ThisMode,
-    /// Exception handlers and mapped-arguments parameter names, which most functions lack.
-    pub extra: Option<Box<Extra>>,
     /// Inline caches, allocated once the function is warm.
     pub feedback: Feedback,
     /// The script or module the function belongs to (its source text and name).
     pub script: Rc<Script>,
     /// Byte range of this function in `source`.
     pub span: (u32, u32),
-    /// Whether the frame must keep all actual arguments (arguments object / rest).
-    pub needs_args: bool,
     /// Whether the function is a class constructor (`new` required).
     pub is_class_constructor: bool,
     /// Whether this is a derived class constructor.
     pub is_derived: bool,
     /// Whether the code is a module body.
     pub is_module: bool,
-    /// Source positions: (instruction byte offset, source byte offset), sparse and ascending.
-    pub positions: Positions,
     /// For a function not compiled yet: how to parse and compile it on its first call.
     pub lazy: Option<Box<LazyCode>>,
     /// Slack tracking for the objects this function makes as a constructor.
     pub slack: Slack,
+}
+
+/// The parts of a [`FunctionCode`] only compiled code has.
+#[derive(Debug, Default, Clone)]
+pub struct Body {
+    /// The encoded instructions (see [`define_instrs`]); verified before they run.
+    pub code: Box<[u8]>,
+    /// The names instructions refer to (their `NameIx` operands index it).
+    pub names: Box<[Atom]>,
+    /// Exception handlers and mapped-arguments parameter names, which most functions lack.
+    pub extra: Option<Box<Extra>>,
+    /// Source positions: (instruction byte offset, source byte offset), sparse and ascending.
+    pub positions: Positions,
+}
+
+// A body is plain data, so compiled code can be shared between runtimes (J5).
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<Body>();
+};
+
+impl FunctionCode {
+    /// The encoded instructions (empty for a placeholder).
+    #[inline]
+    #[must_use]
+    pub fn code(&self) -> &[u8] {
+        self.body.as_ref().map_or(&[], |b| &b.code)
+    }
+
+    /// The names instructions refer to.
+    #[inline]
+    #[must_use]
+    pub fn names(&self) -> &[Atom] {
+        self.body.as_ref().map_or(&[], |b| &b.names)
+    }
+
+    /// Register count (0 for a placeholder).
+    #[inline]
+    #[must_use]
+    pub const fn num_regs(&self) -> u16 {
+        self.num_regs
+    }
+
+    /// Number of parameter registers.
+    #[inline]
+    #[must_use]
+    pub const fn param_regs(&self) -> u16 {
+        self.param_regs
+    }
+
+    /// Whether frames keep their actual arguments.
+    #[inline]
+    #[must_use]
+    pub const fn needs_args(&self) -> bool {
+        self.needs_args
+    }
+
+    /// Handlers and parameter names, when the function has any.
+    #[inline]
+    #[must_use]
+    pub fn extra(&self) -> Option<&Extra> {
+        self.body.as_ref().and_then(|b| b.extra.as_deref())
+    }
+
+    /// Source positions (`None` for a placeholder).
+    #[inline]
+    #[must_use]
+    pub fn positions(&self) -> Option<&Positions> {
+        self.body.as_ref().map(|b| &b.positions)
+    }
 }
 
 /// Slack tracking: how many inline property slots to give the objects a constructor makes,
@@ -2150,13 +2216,13 @@ impl FunctionCode {
     /// Exception handlers (innermost first for nested ranges).
     #[must_use]
     pub fn handlers(&self) -> &[Handler] {
-        self.extra.as_ref().map_or(&[], |e| &e.handlers)
+        self.extra().as_ref().map_or(&[], |e| &e.handlers)
     }
 
     /// Simple parameter names (for mapped arguments objects).
     #[must_use]
     pub fn param_names(&self) -> &[Atom] {
-        self.extra.as_ref().map_or(&[], |e| &e.param_names)
+        self.extra().as_ref().map_or(&[], |e| &e.param_names)
     }
 }
 
@@ -2173,7 +2239,7 @@ pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) 
             encode::disassemble(f)
         );
     }
-    stats::note_function(instructions, f.code.len(), wide, f.meta_bytes());
+    stats::note_function(instructions, f.code().len(), wide, f.meta_bytes());
 }
 
 impl FunctionCode {
@@ -2182,14 +2248,14 @@ impl FunctionCode {
     #[must_use]
     pub fn meta_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + std::mem::size_of_val(&*self.names)
+            + std::mem::size_of_val(self.names())
             + std::mem::size_of_val(&*self.consts)
-            + self.extra.as_ref().map_or(0, |e| {
+            + self.extra().as_ref().map_or(0, |e| {
                 std::mem::size_of::<Extra>()
                     + std::mem::size_of_val(&*e.handlers)
                     + std::mem::size_of_val(&*e.param_names)
             })
-            + self.positions.bytes().len()
+            + self.positions().map_or(0, |p| p.bytes().len())
     }
 }
 

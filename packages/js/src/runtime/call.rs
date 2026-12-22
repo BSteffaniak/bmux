@@ -530,15 +530,15 @@ impl Runtime {
             }
             _ => Val::from(self.bind_this(&code, this)),
         };
-        let saved = if code.needs_args {
+        let saved = if code.needs_args() {
             self.stack.extend(args.iter().map(Val::from));
             args.len()
         } else {
             0
         };
         let base = self.stack.len();
-        let regs = code.num_regs as usize;
-        let n = args.len().min(code.param_regs as usize).min(regs);
+        let regs = code.num_regs() as usize;
+        let n = args.len().min(code.param_regs() as usize).min(regs);
         self.stack.reserve(regs);
         // SAFETY: `reserve` made room for `regs` more values, the first `n` are written from
         // the arguments and the rest with `undefined` before the length covers them (`Val`
@@ -642,7 +642,7 @@ impl Runtime {
             ThisMode::Sloppy if this.is_nullish() => Val::object(self.intrinsics.global),
             ThisMode::Sloppy => Val::from(self.bind_this(&code, this.into_value())),
         };
-        let (from, saved) = if code.needs_args {
+        let (from, saved) = if code.needs_args() {
             let at = self.stack.len();
             self.stack.extend_from_within(start..start + argc);
             (at, argc)
@@ -650,8 +650,8 @@ impl Runtime {
             (start, 0)
         };
         let base = self.stack.len();
-        let regs = code.num_regs as usize;
-        let n = argc.min(code.param_regs as usize).min(regs);
+        let regs = code.num_regs() as usize;
+        let n = argc.min(code.param_regs() as usize).min(regs);
         assert!(from + n <= base, "arguments lie in the caller's registers");
         self.stack.reserve(regs);
         // SAFETY: `reserve` made room for `regs` more values past `base`; the first `n` are
