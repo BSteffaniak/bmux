@@ -2590,9 +2590,17 @@ impl Runtime {
     #[inline]
     fn lookup_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
         let proto = proto_key(self.heap.obj(g).proto);
-        let (s, a, m) =
-            self.lookup_cache[lookup_index(shape, proto, name, self.lookup_cache.len())];
-        (s == shape + 1 && a == name.0 && m.proto == proto).then_some(m)
+        let found = lookup_probe(&self.lookup_cache, shape, proto, name);
+        #[cfg(test)]
+        {
+            let (h, miss) = self.lookup_stats.get();
+            self.lookup_stats.set(if found.is_some() {
+                (h + 1, miss)
+            } else {
+                (h, miss + 1)
+            });
+        }
+        found
     }
 
     /// The shared lookup cache's entry for a set of `name` on `g` (whose shape is `shape`):
@@ -2602,8 +2610,7 @@ impl Runtime {
     fn set_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
         let proto = proto_key(self.heap.obj(g).proto);
         let key = Atom(!name.0);
-        let (s, a, m) = self.lookup_cache[lookup_index(shape, proto, key, self.lookup_cache.len())];
-        (s == shape + 1 && a == key.0 && m.proto == proto).then_some(m)
+        lookup_probe(&self.lookup_cache, shape, proto, key)
     }
 
     /// Records a set entry for [`Runtime::set_cached`].
@@ -5181,7 +5188,10 @@ impl Runtime {
     #[inline]
     fn lookup_store(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
         let len = self.lookup_cache.len();
-        self.lookup_cache[lookup_index(shape, proto, name, len)] = (shape + 1, name.0, e);
+        lookup_insert(
+            &mut self.lookup_cache,
+            (shape + 1, name.0, IcEntry { proto, ..e }),
+        );
         self.lookup_stores += 1;
         if self.lookup_stores as usize > 2 * len && len < super::LOOKUP_CACHE_SIZE {
             self.grow_lookup_cache();
@@ -5194,7 +5204,7 @@ impl Runtime {
         let mut grown = vec![(0, 0, IcEntry::default()); len].into_boxed_slice();
         for &(s, a, e) in &*self.lookup_cache {
             if s != 0 {
-                grown[lookup_index(s - 1, e.proto, Atom(a), len)] = (s, a, e);
+                lookup_insert(&mut grown, (s, a, e));
             }
         }
         self.lookup_cache = grown;
@@ -5206,13 +5216,55 @@ impl Runtime {
 /// entries (a power of two). The prototype is part of the key because objects of different
 /// classes built the same way share a shape: keyed by shape alone, a site that sees several
 /// such classes would evict its own entries.
+///
+/// The three parts go into one 64-bit key, multiplied once by a Fibonacci-hashing constant, and
+/// the slot is the product's top bits, which depend on every bit of the key. (Multiplying each
+/// part on its own and taking low bits made the slot depend only on the parts' low bits, so
+/// moving prototypes to other cell indexes changed which entries collided: a prototype layout
+/// change once raised `get_prop_ic` misses fifteenfold.)
 #[inline]
 const fn lookup_index(shape: u32, proto: u32, name: Atom, len: usize) -> usize {
-    (shape.wrapping_mul(0x9E37_79B9)
-        ^ proto.wrapping_mul(0xC2B2_AE35)
-        ^ name.0.wrapping_mul(0x85EB_CA6B)) as usize
-        >> 4
-        & (len - 1)
+    let key = ((name.0 as u64) << 32 | shape as u64) ^ (proto as u64).rotate_left(21);
+    let h = (key ^ (key >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // The top `log2(len)` bits: below `len`, so the cast keeps them.
+    #[allow(clippy::cast_possible_truncation)]
+    let slot = (h >> (64 - len.trailing_zeros())) as usize;
+    slot
+}
+
+/// The cached entry for (shape, prototype, name) in a lookup cache: each triple has a pair of
+/// slots (two-way set associative), so two triples that hash alike do not evict each other on
+/// every use.
+#[inline]
+fn lookup_probe(
+    cache: &[(u32, u32, IcEntry)],
+    shape: u32,
+    proto: u32,
+    name: Atom,
+) -> Option<IcEntry> {
+    let at = lookup_index(shape, proto, name, cache.len()) & !1;
+    cache[at..at + 2]
+        .iter()
+        .find(|(s, a, m)| *s == shape + 1 && *a == name.0 && m.proto == proto)
+        .map(|&(_, _, m)| m)
+}
+
+/// Stores `entry` (shape + 1, name, entry with its prototype) in its pair of slots: over an
+/// entry for the same triple, else first, with the pair's previous first entry moved second
+/// (the oldest of the pair goes).
+#[inline]
+fn lookup_insert(cache: &mut [(u32, u32, IcEntry)], entry: (u32, u32, IcEntry)) {
+    let (s, a, e) = entry;
+    let at = lookup_index(s - 1, e.proto, Atom(a), cache.len()) & !1;
+    let same = |x: &(u32, u32, IcEntry)| x.0 == s && x.1 == a && x.2.proto == e.proto;
+    if same(&cache[at + 1]) {
+        cache[at + 1] = entry;
+    } else {
+        if !same(&cache[at]) {
+            cache[at + 1] = cache[at];
+        }
+        cache[at] = entry;
+    }
 }
 
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
@@ -5312,3 +5364,79 @@ const JMP_NOT_EQ: u8 = jmp_cmp(BinOp::NotEq, false);
 const JMP_NOT_EQ_IF: u8 = jmp_cmp(BinOp::NotEq, true);
 const JMP_STRICT_NOT_EQ: u8 = jmp_cmp(BinOp::StrictNotEq, false);
 const JMP_STRICT_NOT_EQ_IF: u8 = jmp_cmp(BinOp::StrictNotEq, true);
+
+#[cfg(test)]
+mod lookup_cache_tests {
+    use super::lookup_index;
+    use crate::value::Atom;
+    use crate::{Runtime, RuntimeOptions};
+
+    /// Slots a typical working set of (shape, prototype, name) triples takes in a table of
+    /// `len` entries, with its prototypes at cell indexes `base + i * stride`.
+    fn occupied(base: u32, stride: u32, len: usize) -> usize {
+        let mut used = vec![false; len];
+        for p in 0..8 {
+            for s in 0..6 {
+                for a in 0..4 {
+                    let slot = lookup_index(40 + s, base + p * stride + 1, Atom(900 + a), len);
+                    used[slot] = true;
+                }
+            }
+        }
+        used.iter().filter(|&&u| u).count()
+    }
+
+    /// 192 triples in 256 slots occupy about 135 of them when the slots are spread evenly;
+    /// wherever the prototypes sit (any base, the strides cells come in), the table must stay
+    /// close to that. (The previous index, built from the parts' low bits, dropped to a few
+    /// dozen slots for some layouts.)
+    #[test]
+    fn lookup_slots_spread_wherever_prototypes_sit() {
+        for stride in [1, 2, 4, 7, 8, 16, 56, 64, 256] {
+            for base in (0..4096).step_by(37) {
+                let n = occupied(base, stride, 256);
+                assert!(n >= 110, "stride {stride} base {base}: {n} of 256 slots");
+            }
+        }
+    }
+
+    /// Megamorphic sites (32 classes whose instances share a shape, six names) read through the
+    /// shared lookup cache; however many classes were made first (moving every prototype to
+    /// other cells: cells come in size classes, so only the same kind of cell moves them),
+    /// almost every read hits.
+    #[test]
+    fn lookup_cache_hit_rate_survives_shifted_allocation() {
+        for junk in (0..400).step_by(23) {
+            let mut rt = Runtime::new(RuntimeOptions::default());
+            let src = format!(
+                "var junk = []; for (var i = 0; i < {junk}; i++) junk.push(class {{ m() {{}} }});
+                 var classes = [];
+                 for (var c = 0; c < 32; c++) {{
+                   classes.push(class {{
+                     constructor(v) {{ this.x = v; this.y = v + 1; this.z = v + 2; }}
+                     get g() {{ return this.y; }}
+                     m() {{ return this.x; }}
+                     n() {{ return this.z; }}
+                   }});
+                 }}
+                 var objs = [];
+                 for (var k = 0; k < 128; k++) objs.push(new classes[k % 32](k));
+                 var s = 0;
+                 for (var r = 0; r < 100; r++)
+                   for (var k = 0; k < 128; k++) {{
+                     var o = objs[k];
+                     s += o.x + o.y + o.z + o.g + o.m() + o.n();
+                   }}
+                 s"
+            );
+            rt.eval_script(&src, "lookup.js").expect("script runs");
+            let (hits, misses) = rt.lookup_stats.get();
+            // Under 5% of lookups miss at every shift (about 0.5-2% measured; the previous
+            // direct-mapped cache missed 13-29%, and with this hash alone up to 20%).
+            assert!(
+                misses * 20 < hits + misses,
+                "{junk} classes first: {hits} hits, {misses} misses"
+            );
+        }
+    }
+}

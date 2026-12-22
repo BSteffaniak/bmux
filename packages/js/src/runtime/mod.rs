@@ -451,6 +451,10 @@ pub struct Runtime {
     /// all get sites: a site whose own inline cache holds another shape (a polymorphic site)
     /// finds the lookup here instead of walking shapes and prototypes again.
     pub(crate) lookup_cache: Box<[(u32, u32, crate::bytecode::IcEntry)]>,
+    /// Hits and misses of `lookup_cache` (tests check that its hit rate does not depend on
+    /// where prototypes sit in the heap).
+    #[cfg(test)]
+    pub(crate) lookup_stats: std::cell::Cell<(u32, u32)>,
     /// `instanceof` constructor checks by constructor (see `plain_has_instance_prototype`):
     /// shape + 1, prototype + 1, prototype epoch, `prototype` slot.
     pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
@@ -573,6 +577,8 @@ impl Runtime {
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
             lookup_stores: 0,
+            #[cfg(test)]
+            lookup_stats: std::cell::Cell::new((0, 0)),
             key_cache: [None; KEY_CACHE_SIZE],
             private_slots: [[0; 4]; PRIVATE_CACHE_SIZE],
             private_adds: [[0; 4]; PRIVATE_CACHE_SIZE],
