@@ -40,7 +40,38 @@ type Pending = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
 /// One input on its way to a pane's terminal.
 pub(crate) struct Delivery {
     pending: Pending,
+    /// How `pending` ended, once it has: a future waiting on it may be dropped after it
+    /// completed but before its caller saw the result (a select that picks another branch,
+    /// an injected yield), and `pending` must never be polled again.
+    outcome: Option<Outcome>,
     written: Arc<AtomicU64>,
+}
+
+/// A finished delivery's result, kept to hand out again.
+type Outcome = Result<(), (io::ErrorKind, String)>;
+
+/// Wait for `pending` to end, remembering how in `outcome`; once it has ended, its
+/// remembered result again. The outcome is recorded in the same poll that sees `pending`
+/// complete, so no yield (injected after an `.await`, or a select choosing another branch)
+/// can come between the two.
+async fn settle_pending(pending: &mut Pending, outcome: &mut Option<Outcome>) -> io::Result<()> {
+    std::future::poll_fn(|context| {
+        if let Some(outcome) = outcome.as_ref() {
+            return std::task::Poll::Ready(match outcome {
+                Ok(()) => Ok(()),
+                Err((kind, message)) => Err(io::Error::new(*kind, message.clone())),
+            });
+        }
+        let result = std::task::ready!(pending.as_mut().poll(context));
+        *outcome = Some(
+            result
+                .as_ref()
+                .copied()
+                .map_err(|error| (error.kind(), error.to_string())),
+        );
+        std::task::Poll::Ready(result)
+    })
+    .await
 }
 
 impl Delivery {
@@ -62,7 +93,11 @@ impl Delivery {
             bytes,
             Arc::clone(&written),
         ));
-        Self { pending, written }
+        Self {
+            pending,
+            outcome: None,
+            written,
+        }
     }
 
     /// Wait while the delivery makes progress: its result, or `None` once a
@@ -74,7 +109,7 @@ impl Delivery {
             // `inject_yields` cannot see inside `select!`: yield here by hand.
             switchy_async::task::yield_now().await;
             switchy_async::select! {
-                result = &mut self.pending => return Some(result),
+                result = settle_pending(&mut self.pending, &mut self.outcome) => return Some(result),
                 () = bmux_plugin_sdk::rt::time::sleep(STALL) => {
                     let now = self.written.load(Ordering::SeqCst);
                     if now == seen {
@@ -88,7 +123,7 @@ impl Delivery {
 
     /// Wait for a stalled delivery to end, however long its program takes to read.
     pub(crate) async fn finish(&mut self) -> io::Result<()> {
-        (&mut self.pending).await
+        settle_pending(&mut self.pending, &mut self.outcome).await
     }
 }
 
@@ -305,6 +340,37 @@ mod tests {
     use super::*;
     use switchy_thread::sync::Mutex;
     use switchy_thread::sync::atomic::AtomicBool;
+
+    /// A waiter dropped after the delivery ended (but before its caller took the result)
+    /// leaves the outcome for the next waiter: the delivery is never polled again.
+    #[switchy_async::test]
+    async fn a_finished_delivery_hands_out_its_outcome_again() {
+        let mut pending: Pending = Box::pin(async { Err(io::Error::other("broken pipe")) });
+        let mut outcome = None;
+        let first = settle_pending(&mut pending, &mut outcome).await.unwrap_err();
+        let again = settle_pending(&mut pending, &mut outcome).await.unwrap_err();
+        assert_eq!((first.kind(), first.to_string()), (again.kind(), again.to_string()));
+
+        let mut pending: Pending = Box::pin(async { Ok(()) });
+        let mut outcome = None;
+        // Completed, then dropped before anyone looked.
+        assert!(
+            futures_poll_once(settle_pending(&mut pending, &mut outcome)).is_some(),
+            "the delivery completes on its first poll"
+        );
+        assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
+        assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
+    }
+
+    /// Poll `future` once with a no-op waker, returning its output if ready.
+    fn futures_poll_once<F: Future>(future: F) -> Option<F::Output> {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(output) => Some(output),
+            std::task::Poll::Pending => None,
+        }
+    }
 
     /// What a test writer was given, shared with the test.
     #[derive(Clone, Default)]
