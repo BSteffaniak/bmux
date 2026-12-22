@@ -1,12 +1,14 @@
 //! Paints: solid colours, gradient shaders and pattern tiles.
 
-use bmux_raster::path::composite::{BlendMode as PdMode, Paint as RasterPaint, fill_mask};
+use bmux_raster::path::composite::{
+    BlendMode as PdMode, Paint as RasterPaint, Shader, fill_mask, fill_mask_with,
+};
 use bmux_raster::path::{
     Gradient, GradientShape, GradientStop, Mask, Pixmap, Point, Spread, Transform,
 };
 
 use crate::tree::{BaseGradient, Paint, Pattern, Rect, SpreadMethod, Units};
-use crate::values::{concat, view_box_transform};
+use crate::values::{concat, to_u8, view_box_transform};
 
 use super::Context;
 
@@ -47,11 +49,10 @@ pub fn fill_with(
                 end: Point::new(g.x2, g.y2),
             };
             if let Some(gradient) = gradient(&g.base, shape, opacity, ts, bbox) {
-                let shader = |x: f32, y: f32| gradient.color_at(x, y);
                 fill_mask(
                     canvas,
                     mask,
-                    RasterPaint::Shader(&shader),
+                    RasterPaint::Gradient(&gradient),
                     PdMode::SourceOver,
                     None,
                 );
@@ -65,11 +66,10 @@ pub fn fill_with(
                 end_radius: g.r,
             };
             if let Some(gradient) = gradient(&g.base, shape, opacity, ts, bbox) {
-                let shader = |x: f32, y: f32| gradient.color_at(x, y);
                 fill_mask(
                     canvas,
                     mask,
-                    RasterPaint::Shader(&shader),
+                    RasterPaint::Gradient(&gradient),
                     PdMode::SourceOver,
                     None,
                 );
@@ -181,93 +181,136 @@ fn fill_pattern(
     };
     super::render_group(ctx, &p.root, &concat(&tile_scale, &content), &mut tile);
     let (fx, fy) = (tw / rect.w, th / rect.h);
-    let shader = |x: f32, y: f32| {
-        let (u, v) = device_to_tile.apply(x, y);
-        let px = u.rem_euclid(rect.w) * fx;
-        let py = v.rem_euclid(rect.h) * fy;
-        // Nearest sampling keeps tile edges crisp (as resvg and Skia do for patterns).
-        let c = sample_image(
-            &tile.data,
-            tile_u32(tiw),
-            tile_u32(tih),
-            px,
-            py,
-            false,
-            true,
-        );
-        scale_color(c, opacity)
+    let shader = PatternShader {
+        pixels: Pixels {
+            data: &tile.data,
+            width: tile_u32(tiw),
+            height: tile_u32(tih),
+        },
+        device_to_tile,
+        size: (rect.w, rect.h),
+        scale: (fx, fy),
+        opacity,
     };
-    fill_mask(
-        canvas,
-        mask,
-        RasterPaint::Shader(&shader),
-        PdMode::SourceOver,
-        None,
-    );
+    fill_mask_with(canvas, mask, PdMode::SourceOver, None, &shader);
+}
+
+/// A rendered pattern tile, repeated.
+struct PatternShader<'a> {
+    pixels: Pixels<'a>,
+    device_to_tile: Transform,
+    /// The tile's size in pattern space.
+    size: (f32, f32),
+    /// Its pixels per unit of that.
+    scale: (f32, f32),
+    opacity: f32,
+}
+
+impl Shader for PatternShader<'_> {
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn color(&self, x: f32, y: f32) -> [u8; 4] {
+        let (u, v) = self.device_to_tile.apply(x, y);
+        let px = u.rem_euclid(self.size.0) * self.scale.0;
+        let py = v.rem_euclid(self.size.1) * self.scale.1;
+        // Nearest sampling keeps tile edges crisp (as resvg and Skia do for patterns).
+        scale_color(self.pixels.sample(px, py, false, true), self.opacity)
+    }
+}
+
+/// A raster image drawn with a transform.
+pub struct ImageShader<'a> {
+    pub pixels: Pixels<'a>,
+    /// Device space to the image's.
+    pub inverse: Transform,
+    pub smooth: bool,
+}
+
+impl Shader for ImageShader<'_> {
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn color(&self, x: f32, y: f32) -> [u8; 4] {
+        let (u, v) = self.inverse.apply(x, y);
+        self.pixels.sample(u, v, self.smooth, false)
+    }
 }
 
 fn tile_u32(v: usize) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn scale_color(c: [u8; 4], opacity: f32) -> [u8; 4] {
     if opacity >= 1.0 {
         return c;
     }
-    c.map(|v| crate::values::to_u8(f32::from(v) * opacity))
+    c.map(|v| to_u8(f32::from(v) * opacity))
 }
 
-/// Sample premultiplied pixels at image coordinates (`u`, `v`) (pixel centres at
-/// `i + 0.5`). Bilinear when `smooth`, nearest otherwise; `wrap` repeats the edges for
-/// tiles, otherwise edges clamp.
-#[allow(clippy::many_single_char_names)] // Geometry and colour formulas use conventional single-letter names.
-pub fn sample_image(
-    data: &[u8],
-    width: u32,
-    height: u32,
-    u: f32,
-    v: f32,
-    smooth: bool,
-    wrap: bool,
-) -> [u8; 4] {
-    let (w, h) = (i64::from(width), i64::from(height));
-    if w == 0 || h == 0 || !(u.is_finite() && v.is_finite()) {
-        return [0; 4];
+/// Premultiplied pixels to sample.
+pub struct Pixels<'a> {
+    pub data: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Pixels<'_> {
+    /// The colour at image coordinates (`u`, `v`) (pixel centres at `i + 0.5`). Bilinear when
+    /// `smooth`, nearest otherwise; `wrap` repeats the edges for tiles, otherwise edges clamp.
+    #[allow(clippy::many_single_char_names)] // Geometry and colour formulas use conventional single-letter names.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn sample(&self, u: f32, v: f32, smooth: bool, wrap: bool) -> [u8; 4] {
+        if self.width == 0 || self.height == 0 || !(u.is_finite() && v.is_finite()) {
+            return [0; 4];
+        }
+        // Bounded image coordinates.
+        #[allow(clippy::cast_possible_truncation)]
+        if !smooth {
+            return self.fetch(u.floor() as i64, v.floor() as i64, wrap);
+        }
+        let (x, y) = (u - 0.5, v - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        #[allow(clippy::cast_possible_truncation)]
+        let (ix, iy) = (x0 as i64, y0 as i64);
+        let fetch = |x, y| self.fetch(x, y, wrap);
+        let [p00, p10, p01, p11] = [
+            fetch(ix, iy),
+            fetch(ix + 1, iy),
+            fetch(ix, iy + 1),
+            fetch(ix + 1, iy + 1),
+        ]
+        .map(|p| p.map(f32::from));
+        let mix = |k: usize| {
+            let top = (p10[k] - p00[k]).mul_add(fx, p00[k]);
+            let bottom = (p11[k] - p01[k]).mul_add(fx, p01[k]);
+            to_u8((bottom - top).mul_add(fy, top))
+        };
+        // Not `from_fn`, which is not always inlined.
+        [mix(0), mix(1), mix(2), mix(3)]
     }
-    let fetch = |x: i64, y: i64| -> [f32; 4] {
+
+    /// The pixel at (`x`, `y`), or the one repeating or clamping leads to outside.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn fetch(&self, x: i64, y: i64, wrap: bool) -> [u8; 4] {
+        let (w, h) = (i64::from(self.width), i64::from(self.height));
         let (x, y) = if wrap {
-            (x.rem_euclid(w), y.rem_euclid(h))
+            // Most are inside, where no division is needed.
+            let inside = (0..w).contains(&x) && (0..h).contains(&y);
+            if inside {
+                (x, y)
+            } else {
+                (x.rem_euclid(w), y.rem_euclid(h))
+            }
         } else {
             (x.clamp(0, w - 1), y.clamp(0, h - 1))
         };
         // In range after wrapping / clamping.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let i = ((y * w + x) * 4) as usize;
-        [
-            f32::from(data[i]),
-            f32::from(data[i + 1]),
-            f32::from(data[i + 2]),
-            f32::from(data[i + 3]),
-        ]
-    };
-    // Bounded image coordinates.
-    #[allow(clippy::cast_possible_truncation)]
-    if !smooth {
-        let p = fetch(u.floor() as i64, v.floor() as i64);
-        return p.map(crate::values::to_u8);
+        let index = (y * w + x) as usize;
+        self.data.as_chunks::<4>().0[index]
     }
-    let (x, y) = (u - 0.5, v - 0.5);
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    #[allow(clippy::cast_possible_truncation)]
-    let (ix, iy) = (x0 as i64, y0 as i64);
-    let p00 = fetch(ix, iy);
-    let p10 = fetch(ix + 1, iy);
-    let p01 = fetch(ix, iy + 1);
-    let p11 = fetch(ix + 1, iy + 1);
-    std::array::from_fn(|k| {
-        let top = (p10[k] - p00[k]).mul_add(fx, p00[k]);
-        let bottom = (p11[k] - p01[k]).mul_add(fx, p01[k]);
-        crate::values::to_u8((bottom - top).mul_add(fy, top))
-    })
 }

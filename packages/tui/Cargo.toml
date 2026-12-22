@@ -16,6 +16,7 @@ version    = { workspace = true }
 [dependencies]
 bmux_cell_geometry = { workspace = true }
 bmux_color = { workspace = true }
+bmux_cpu_dispatch = { workspace = true }
 bmux_keyboard = { workspace = true, features = ["csi-u"] }
 bmux_plugin_ident = { workspace = true }
 bmux_raster = { workspace = true }
@@ -51,8 +52,6 @@ libc = { workspace = true }
 web-time = { workspace = true }
 
 [dev-dependencies]
-# Times the benchmarks.
-bmux_cpu_dispatch = { workspace = true }
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
 proptest          = { workspace = true }
@@ -62,6 +61,7 @@ default = []
 fail-on-warnings = [
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_color/fail-on-warnings",
+    "bmux_cpu_dispatch/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_plugin_ident/fail-on-warnings",
     "bmux_raster/fail-on-warnings",

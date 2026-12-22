@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use bmux_raster::path::blur::{Kernel, blur_columns, blur_rows};
 use bmux_raster::path::{Pixmap, Transform};
 
 use crate::tree::{
@@ -16,7 +17,7 @@ use crate::tree::{
 };
 use crate::values::{Color, concat, to_u8};
 
-use super::effects::{blend_pixel, source_over};
+use super::effects::blend_pixels;
 use super::{Context, render_group};
 
 /// Device pixel rectangle `[x0, y0, x1, y1)` relative to the filter region.
@@ -93,10 +94,14 @@ fn luts() -> &'static ([u8; 256], [u8; 256]) {
     })
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn unpremultiply(p: [u8; 4]) -> [u8; 4] {
     bmux_raster::path::composite::unpremultiply(p)
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn premultiply(p: [u8; 4]) -> [u8; 4] {
     bmux_raster::path::composite::premultiply(p)
 }
@@ -321,9 +326,11 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
                 let mut img = Img::new(w, h, space);
                 for input in inputs {
                     let (i, _) = get(input, &prev);
-                    for (dst, src) in img.pixels_mut().iter_mut().zip(i.data.as_chunks::<4>().0) {
-                        *dst = source_over(*dst, *src);
-                    }
+                    blend_pixels(
+                        img.pixels_mut(),
+                        i.data.as_chunks::<4>().0,
+                        BlendMode::Normal,
+                    );
                 }
                 img
             }
@@ -339,17 +346,7 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
             } => {
                 let (top, _) = get(input1, &prev);
                 let (mut bottom, _) = get(input2, &prev);
-                for (dst, src) in bottom
-                    .pixels_mut()
-                    .iter_mut()
-                    .zip(top.data.as_chunks::<4>().0)
-                {
-                    *dst = if *mode == BlendMode::Normal {
-                        source_over(*dst, *src)
-                    } else {
-                        blend_pixel(*dst, *src, *mode)
-                    };
-                }
+                blend_pixels(bottom.pixels_mut(), top.data.as_chunks::<4>().0, *mode);
                 bottom
             }
             PrimitiveKind::DropShadow {
@@ -371,13 +368,8 @@ pub fn apply(ctx: &Context, f: &Filter, ts: &Transform, bbox: Option<Rect>, laye
                 blur(&mut shadow, ux * sx, uy * sy);
                 let (ox2, oy2) = unit_scale(*dx, *dy);
                 let mut shadow = offset(&shadow, a.mul_add(ox2, c * oy2), bm.mul_add(ox2, d * oy2));
-                for (dst, src) in shadow
-                    .pixels_mut()
-                    .iter_mut()
-                    .zip(img.data.as_chunks::<4>().0)
-                {
-                    *dst = source_over(*dst, *src);
-                }
+                let above = img.data.as_chunks::<4>().0;
+                blend_pixels(shadow.pixels_mut(), above, BlendMode::Normal);
                 shadow
             }
             PrimitiveKind::ComponentTransfer { input, functions } => {
@@ -539,145 +531,13 @@ impl Geometry<'_> {
     }
 }
 
-/// Box blur of one line: window `[i - left, i + right]`, transparent outside.
-fn box_line(src: &[[u32; 4]], dst: &mut [[u32; 4]], left: usize, right: usize) {
-    let n = src.len();
-    let size = u32::try_from(left + right + 1).unwrap_or(u32::MAX);
-    let mut sum = [0u32; 4];
-    // Window for i = 0: [0, right].
-    for p in src.iter().take(right.min(n.saturating_sub(1)) + 1) {
-        for k in 0..4 {
-            sum[k] += p[k];
-        }
-    }
-    for (i, out) in dst.iter_mut().enumerate().take(n) {
-        for k in 0..4 {
-            out[k] = (sum[k] + size / 2) / size;
-        }
-        let add = i + right + 1;
-        if add < n {
-            for k in 0..4 {
-                sum[k] += src[add][k];
-            }
-        }
-        if i >= left {
-            let sub = i - left;
-            for k in 0..4 {
-                sum[k] -= src[sub][k];
-            }
-        }
-    }
-}
-
-fn gaussian_line(src: &[[u32; 4]], dst: &mut [[u32; 4]], kernel: &[f32]) {
-    let r = kernel.len() / 2;
-    let n = src.len();
-    for (i, out) in dst.iter_mut().enumerate().take(n) {
-        let mut acc = [0f32; 4];
-        for (j, &kw) in kernel.iter().enumerate() {
-            let Some(idx) = (i + j).checked_sub(r) else {
-                continue;
-            };
-            if idx >= n {
-                continue;
-            }
-            for k in 0..4 {
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    acc[k] = kw.mul_add(src[idx][k] as f32, acc[k]);
-                }
-            }
-        }
-        for k in 0..4 {
-            // Non-negative weighted sums of bytes.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                out[k] = acc[k].round().clamp(0.0, 255.0) as u32;
-            }
-        }
-    }
-}
-
-enum Pass {
-    Boxes(Vec<(usize, usize)>),
-    Kernel(Vec<f32>),
-}
-
-fn blur_pass(sigma: f32) -> Option<Pass> {
-    if sigma.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !sigma.is_finite() {
-        return None;
-    }
-    if sigma >= 2.0 {
-        let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor();
-        // Bounded by the region size in practice.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let d = (d as usize).clamp(1, 4096);
-        let boxes = if d % 2 == 1 {
-            let r = (d - 1) / 2;
-            vec![(r, r); 3]
-        } else {
-            let half = d / 2;
-            vec![(half, half - 1), (half - 1, half), (half, half)]
-        };
-        Some(Pass::Boxes(boxes))
-    } else {
-        // Bounded: sigma < 2.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let r = (sigma * 3.0).ceil() as usize;
-        #[allow(clippy::cast_precision_loss)]
-        let mut k: Vec<f32> = (0..=2 * r)
-            .map(|i| {
-                let x = i as f32 - r as f32;
-                libm::expf(-(x * x) / (2.0 * sigma * sigma))
-            })
-            .collect();
-        let sum: f32 = k.iter().sum();
-        for v in &mut k {
-            *v /= sum;
-        }
-        Some(Pass::Kernel(k))
-    }
-}
-
-fn run_pass(line: &mut Vec<[u32; 4]>, tmp: &mut Vec<[u32; 4]>, pass: &Pass) {
-    tmp.resize(line.len(), [0; 4]);
-    match pass {
-        Pass::Boxes(boxes) => {
-            for &(l, r) in boxes {
-                box_line(line, tmp, l, r);
-                std::mem::swap(line, tmp);
-            }
-        }
-        Pass::Kernel(k) => {
-            gaussian_line(line, tmp, k);
-            std::mem::swap(line, tmp);
-        }
-    }
-}
-
 fn blur(img: &mut Img, sx: f32, sy: f32) {
-    let (w, h) = (img.w, img.h);
-    let mut line = Vec::new();
-    let mut tmp = Vec::new();
-    if let Some(pass) = blur_pass(sx) {
-        for y in 0..h {
-            line.clear();
-            line.extend((0..w).map(|x| img.px(x, y).map(u32::from)));
-            run_pass(&mut line, &mut tmp, &pass);
-            for (x, p) in line.iter().enumerate() {
-                img.set(x, y, p.map(|v| u8::try_from(v.min(255)).unwrap_or(255)));
-            }
-        }
+    let width = img.w;
+    if let Some(kernel) = Kernel::new(sx) {
+        blur_rows(img.pixels_mut(), width, &kernel);
     }
-    if let Some(pass) = blur_pass(sy) {
-        for x in 0..w {
-            line.clear();
-            line.extend((0..h).map(|y| img.px(x, y).map(u32::from)));
-            run_pass(&mut line, &mut tmp, &pass);
-            for (y, p) in line.iter().enumerate() {
-                img.set(x, y, p.map(|v| u8::try_from(v.min(255)).unwrap_or(255)));
-            }
-        }
+    if let Some(kernel) = Kernel::new(sy) {
+        blur_columns(img.pixels_mut(), width, &kernel);
     }
 }
 
@@ -711,18 +571,27 @@ fn offset(img: &Img, dx: f32, dy: f32) -> Img {
 
 fn composite(i1: &Img, i2: &Img, op: CompositeOperator) -> Img {
     let mut out = Img::new(i1.w, i1.h, i1.space);
-    let f = |v: u8| f32::from(v) / 255.0;
-    for ((dst, s), d) in out
-        .pixels_mut()
-        .iter_mut()
-        .zip(i1.data.as_chunks::<4>().0)
-        .zip(i2.data.as_chunks::<4>().0)
-    {
+    let (above, below) = (i1.data.as_chunks::<4>().0, i2.data.as_chunks::<4>().0);
+    composite_pixels(above, below, op, out.pixels_mut());
+    out
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// `out` = `above` `op` `below`.
+    fn composite_pixels(
+        above: &[[u8; 4]],
+        below: &[[u8; 4]],
+        op: CompositeOperator,
+        out: &mut [[u8; 4]],
+    ) {
+        let f = |v: u8| f32::from(v) / 255.0;
+        for ((out, s), d) in out.iter_mut().zip(above).zip(below) {
         let (sa, da) = (f(s[3]), f(d[3]));
         let pd = |fa: f32, fb: f32| -> [u8; 4] {
             std::array::from_fn(|k| to_u8(f(s[k]).mul_add(fa, f(d[k]) * fb) * 255.0))
         };
-        *dst = match op {
+        *out = match op {
             CompositeOperator::Over => pd(1.0, 1.0 - sa),
             CompositeOperator::In => pd(da, 0.0),
             CompositeOperator::Out => pd(1.0 - da, 0.0),
@@ -744,8 +613,8 @@ fn composite(i1: &Img, i2: &Img, op: CompositeOperator) -> Img {
                 ]
             }
         };
+        }
     }
-    out
 }
 
 fn matrix_for(kind: &ColorMatrixKind) -> Option<[f32; 20]> {
@@ -814,8 +683,14 @@ fn matrix_for(kind: &ColorMatrixKind) -> Option<[f32; 20]> {
 }
 
 fn color_matrix(img: &mut Img, kind: &ColorMatrixKind) {
-    let m = matrix_for(kind);
-    for p in img.pixels_mut() {
+    apply_matrix(img.pixels_mut(), matrix_for(kind));
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// Multiply every colour by `m`, or turn its luminance to alpha without one.
+    fn apply_matrix(pixels: &mut [[u8; 4]], m: Option<[f32; 20]>) {
+    for p in pixels {
         let u = unpremultiply(*p);
         let c = u.map(|v| f32::from(v) / 255.0);
         let out = m.map_or_else(
@@ -840,6 +715,7 @@ fn color_matrix(img: &mut Img, kind: &ColorMatrixKind) {
         );
         let out = out.map(|v| to_u8(v.clamp(0.0, 1.0) * 255.0));
         *p = premultiply(out);
+    }
     }
 }
 
@@ -879,13 +755,18 @@ fn transfer(f: &TransferFunction, c: f32) -> f32 {
 }
 
 fn component_transfer(img: &mut Img, functions: &[TransferFunction; 4]) {
+    // What each function makes of each byte.
+    let tables = functions.each_ref().map(|function| {
+        let mut table = [0; 256];
+        for (v, out) in (0_u8..=255).zip(&mut table) {
+            let v = transfer(function, f32::from(v) / 255.0);
+            *out = to_u8(v.clamp(0.0, 1.0) * 255.0);
+        }
+        table
+    });
     for p in img.pixels_mut() {
         let u = unpremultiply(*p);
-        let out: [u8; 4] = std::array::from_fn(|k| {
-            let c = f32::from(u[k]) / 255.0;
-            to_u8(transfer(&functions[k], c).clamp(0.0, 1.0) * 255.0)
-        });
-        *p = premultiply(out);
+        *p = premultiply(std::array::from_fn(|k| tables[k][usize::from(u[k])]));
     }
 }
 

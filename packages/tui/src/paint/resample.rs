@@ -663,17 +663,18 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         options: ResampleOptions,
     ) -> Self {
         let visible = mapping.visible();
-        let mut samples =
-            Vec::with_capacity(usize::from(visible.width) * usize::from(visible.height));
-        for y in visible.y..visible.bottom() {
-            for x in visible.x..visible.right() {
-                samples.push(mapping.sample(i64::from(x), i64::from(y)));
-            }
+        let width = usize::from(visible.width);
+        let mut samples = vec![None; width * usize::from(visible.height)];
+        let rows = samples.chunks_exact_mut(width.max(1));
+        for (y, row) in (visible.y..visible.bottom()).zip(rows) {
+            // The cells' centres, as `PictureMapping::sample` maps them.
+            #[allow(clippy::cast_precision_loss)] // Below a cell coordinate's 65,536.
+            let x = |column: usize| f64::from(visible.x) + column as f64 + 0.5;
+            mapping.local_row(x, f64::from(y) + 0.5, row);
         }
         let axis_aligned = axis_aligned(mapping.terminal_projection());
         let (mut anchor_columns, mut anchor_rows) = (Vec::new(), Vec::new());
         if axis_aligned {
-            let width = usize::from(visible.width);
             anchor_columns = (visible.x..visible.right())
                 .zip(&samples)
                 .map(|(x, sample)| {

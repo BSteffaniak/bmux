@@ -788,16 +788,19 @@ pub fn warp_picture(
     let height = u32::from(visible.height) * u32::from(metrics.cell_height);
     let mut image = PixelImage::transparent(width, height);
     let bounds = draw.picture().bounds();
+    let mut locals = vec![None; width as usize];
     for py in 0..height {
         let row = visible.y + u16::try_from(py / u32::from(metrics.cell_height)).unwrap_or(0);
         let fy = f64::from(visible.y).mul_add(cell_height, f64::from(py) + 0.5) / cell_height;
-        for px in 0..width {
+        #[allow(clippy::cast_precision_loss)] // Pixel coordinates are far inside 2^52.
+        let fx = |px: usize| f64::from(visible.x).mul_add(cell_width, px as f64 + 0.5) / cell_width;
+        draw.mapping().local_row(fx, fy, &mut locals);
+        for (px, local) in (0..width).zip(&locals) {
             let column = visible.x + u16::try_from(px / u32::from(metrics.cell_width)).unwrap_or(0);
             if !draw.shows(Point::new(column, row)) {
                 continue;
             }
-            let fx = f64::from(visible.x).mul_add(cell_width, f64::from(px) + 0.5) / cell_width;
-            let Some([lx, ly]) = draw.mapping().local_point([fx, fy]) else {
+            let Some([lx, ly]) = *local else {
                 continue;
             };
             let tx = ((lx - f64::from(bounds.x)) * cell_width).floor();

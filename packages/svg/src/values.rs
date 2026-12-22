@@ -249,10 +249,12 @@ impl Color {
 }
 
 /// Round and clamp to a byte.
-pub const fn to_u8(v: f32) -> u8 {
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
+pub fn to_u8(v: f32) -> u8 {
     // Clamped to 0..=255 first.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let b = v.round().clamp(0.0, 255.0) as u8;
+    let b = bmux_raster::path::round_positive(v.clamp(0.0, 255.0)) as u8;
     b
 }
 

@@ -238,6 +238,11 @@ impl PictureMapping {
         self.terminal.unproject(terminal)
     }
 
+    /// [`Self::local_point`] of a row of points, each at `x` of its index and `y`.
+    pub(crate) fn local_row(&self, x: impl Fn(usize) -> f64, y: f64, out: &mut [Option<[f64; 2]>]) {
+        self.terminal.unproject_row(x, y, out);
+    }
+
     /// The local point the centre of terminal cell `(x, y)` samples, whether or not it is visible.
     #[must_use]
     pub fn sample(&self, x: i64, y: i64) -> Option<[f64; 2]> {

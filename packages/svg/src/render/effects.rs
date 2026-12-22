@@ -1,5 +1,6 @@
 //! Clip paths, masks, layer compositing and blend modes.
 
+use bmux_raster::path::composite::{BlendMode as PdMode, composite_row};
 use bmux_raster::path::{Mask, Pixmap, Transform};
 
 use crate::tree::{BlendMode, ClipPath, Group, Mask as SvgMask, MaskType, Node, Rect, Units};
@@ -204,42 +205,74 @@ pub fn apply_mask(
 
 /// Composite `layer` onto `canvas` with `opacity` and `mode`.
 pub fn composite_layer(canvas: &mut Pixmap, layer: &Pixmap, opacity: f32, mode: BlendMode) {
-    let op = opacity.clamp(0.0, 1.0);
-    for (dst, src) in canvas
-        .data
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(layer.data.as_chunks::<4>().0)
-    {
-        if src[3] == 0 {
-            continue;
+    let opacity = opacity.clamp(0.0, 1.0);
+    if canvas.width == 0 || layer.width == 0 {
+        return;
+    }
+    let mut colors = vec![[0; 4]; layer.width];
+    let mut cover = vec![0; layer.width];
+    let rows = canvas.data.chunks_exact_mut(canvas.width * 4);
+    for (row, src) in rows.zip(layer.data.chunks_exact(layer.width * 4)) {
+        fade_row(src.as_chunks::<4>().0, opacity, &mut colors, &mut cover);
+        if mode == BlendMode::Normal {
+            composite_row(row, &colors, &cover, PdMode::SourceOver);
+        } else {
+            blend_row(row.as_chunks_mut::<4>().0, &colors, &cover, mode);
         }
-        let s = if op < 1.0 {
-            src.map(|v| crate::values::to_u8(f32::from(v) * op))
-        } else {
-            *src
-        };
-        *dst = if mode == BlendMode::Normal {
-            source_over(*dst, s)
-        } else {
-            blend_pixel(*dst, s, mode)
-        };
     }
 }
 
-pub fn source_over(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
-    let inv = 255 - u16::from(src[3]);
-    std::array::from_fn(|i| {
-        let v = u16::from(src[i]) + (u16::from(dst[i]) * inv + 127) / 255;
-        u8::try_from(v.min(255)).unwrap_or(255)
-    })
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// `src` faded by `opacity`, with no coverage for what was transparent already.
+    fn fade_row(src: &[[u8; 4]], opacity: f32, out: &mut [[u8; 4]], cover: &mut [u8]) {
+        for (cover, src) in cover.iter_mut().zip(src) {
+            *cover = if src[3] == 0 { 0 } else { 255 };
+        }
+        if opacity < 1.0 {
+            for (out, v) in out.as_flattened_mut().iter_mut().zip(src.as_flattened()) {
+                *out = crate::values::to_u8(f32::from(*v) * opacity);
+            }
+        } else {
+            out.copy_from_slice(src);
+        }
+    }
 }
 
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// [`blend_pixel`] over a row, where there is coverage.
+    fn blend_row(dst: &mut [[u8; 4]], src: &[[u8; 4]], cover: &[u8], mode: BlendMode) {
+        for ((dst, src), &cover) in dst.iter_mut().zip(src).zip(cover) {
+            if cover != 0 {
+                *dst = blend_pixel(*dst, *src, mode);
+            }
+        }
+    }
+}
+
+/// Blend premultiplied `src` over the pixels `dst`, transparent ones included.
+pub fn blend_pixels(dst: &mut [[u8; 4]], src: &[[u8; 4]], mode: BlendMode) {
+    if mode == BlendMode::Normal {
+        composite_row(
+            dst.as_flattened_mut(),
+            src,
+            &vec![255; src.len()],
+            PdMode::SourceOver,
+        );
+    } else {
+        blend_row(dst, src, &vec![255; src.len()], mode);
+    }
+}
+
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn lum(c: [f32; 3]) -> f32 {
     0.11f32.mul_add(c[2], 0.3f32.mul_add(c[0], 0.59 * c[1]))
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn clip_color(c: [f32; 3]) -> [f32; 3] {
     let l = lum(c);
     let n = c[0].min(c[1]).min(c[2]);
@@ -254,15 +287,21 @@ fn clip_color(c: [f32; 3]) -> [f32; 3] {
     out
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
     let d = l - lum(c);
     clip_color(c.map(|v| v + d))
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn sat(c: [f32; 3]) -> f32 {
     c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     let max = c[0].max(c[1]).max(c[2]);
     let min = c[0].min(c[1]).min(c[2]);
@@ -272,11 +311,29 @@ fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     c.map(|v| (v - min) * s / (max - min))
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
+fn screen(cb: f32, cs: f32) -> f32 {
+    cb.mul_add(-cs, cb + cs)
+}
+
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
+fn hard_light(cb: f32, cs: f32) -> f32 {
+    if cs <= 0.5 {
+        cb * 2.0 * cs
+    } else {
+        screen(cb, 2.0f32.mul_add(cs, -1.0))
+    }
+}
+
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn separable(mode: BlendMode, cb: f32, cs: f32) -> f32 {
     match mode {
         BlendMode::Multiply => cb * cs,
-        BlendMode::Screen => cb.mul_add(-cs, cb + cs),
-        BlendMode::Overlay => separable(BlendMode::HardLight, cs, cb),
+        BlendMode::Screen => screen(cb, cs),
+        BlendMode::Overlay => hard_light(cs, cb),
         BlendMode::Darken => cb.min(cs),
         BlendMode::Lighten => cb.max(cs),
         BlendMode::ColorDodge => {
@@ -297,13 +354,7 @@ fn separable(mode: BlendMode, cb: f32, cs: f32) -> f32 {
                 1.0 - ((1.0 - cb) / cs).min(1.0)
             }
         }
-        BlendMode::HardLight => {
-            if cs <= 0.5 {
-                cb * 2.0 * cs
-            } else {
-                separable(BlendMode::Screen, cb, 2.0f32.mul_add(cs, -1.0))
-            }
-        }
+        BlendMode::HardLight => hard_light(cb, cs),
         BlendMode::SoftLight => {
             if cs <= 0.5 {
                 (2.0f32.mul_add(-cs, 1.0) * cb).mul_add(-(1.0 - cb), cb)
@@ -323,7 +374,9 @@ fn separable(mode: BlendMode, cb: f32, cs: f32) -> f32 {
 }
 
 /// Blend premultiplied `src` over `dst` with a separable or non-separable mode.
-pub fn blend_pixel(dst: [u8; 4], src: [u8; 4], mode: BlendMode) -> [u8; 4] {
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
+fn blend_pixel(dst: [u8; 4], src: [u8; 4], mode: BlendMode) -> [u8; 4] {
     let f = |v: u8| f32::from(v) / 255.0;
     let (sa, da) = (f(src[3]), f(dst[3]));
     let un = |c: [u8; 4], a: f32| -> [f32; 3] {
@@ -340,7 +393,11 @@ pub fn blend_pixel(dst: [u8; 4], src: [u8; 4], mode: BlendMode) -> [u8; 4] {
         BlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
         BlendMode::Color => set_lum(cs, lum(cb)),
         BlendMode::Luminosity => set_lum(cb, lum(cs)),
-        _ => std::array::from_fn(|i| separable(mode, cb[i], cs[i])),
+        // Not `from_fn`, which is not always inlined.
+        _ => {
+            let mix = |i: usize| separable(mode, cb[i], cs[i]);
+            [mix(0), mix(1), mix(2)]
+        }
     };
     let ao = f32::mul_add(sa, -da, sa + da);
     let mut out = [0u8; 4];

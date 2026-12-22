@@ -11,14 +11,16 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_css    = { workspace = true }
-bmux_fonts  = { workspace = true }
-bmux_raster = { workspace = true, features = ["vector"] }
-libm        = { workspace = true }
+bmux_cpu_dispatch = { workspace = true }
+bmux_css          = { workspace = true }
+bmux_fonts        = { workspace = true }
+bmux_raster       = { workspace = true, features = ["vector"] }
+libm              = { workspace = true }
 
 [features]
 default          = []
 fail-on-warnings = [
+    "bmux_cpu_dispatch/fail-on-warnings",
     "bmux_css/fail-on-warnings",
     "bmux_fonts/fail-on-warnings",
     "bmux_raster/fail-on-warnings",

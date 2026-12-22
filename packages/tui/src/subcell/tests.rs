@@ -814,3 +814,30 @@ fn strokes_equal_their_dots_set_one_by_one() {
         }
     }
 }
+
+#[test]
+fn every_tier_draws_the_same_lines() {
+    let digest = || {
+        let mut out = Vec::new();
+        for clip in [SubcellLineClip::Parametric, SubcellLineClip::default()] {
+            let mut raster = SubcellRaster::new(40, 20, SubcellMode::Braille).line_clip(clip);
+            for i in 0..90_u8 {
+                let at = |n: u8, range: f64| (f64::from(i.wrapping_mul(n)) / 180.0 - 0.2) * range;
+                let line = ((at(37, 80.0), at(91, 80.0)), (at(53, 80.0), at(29, 80.0)));
+                raster.line(line.0, line.1, ink());
+                if i % 6 == 0 {
+                    let cells = (0..20).flat_map(|y| (0..40).map(move |x| (x, y)));
+                    out.push(cells.map(|(x, y)| raster.mask(x, y)).collect::<Vec<_>>());
+                    raster.clear();
+                }
+            }
+        }
+        out
+    };
+    let mut first = None;
+    bmux_cpu_dispatch::testing::for_each_tier(|tier| {
+        let drawn = digest();
+        assert!(drawn.iter().flatten().any(|&mask| mask != 0));
+        assert_eq!(*first.get_or_insert_with(|| drawn.clone()), drawn, "{tier}");
+    });
+}

@@ -1,5 +1,6 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use bmux_cpu_dispatch::testing::{for_each_tier, report_header, report_throughput};
 use proptest::prelude::*;
 
 use super::*;
@@ -684,4 +685,66 @@ fn equality_compares_the_map_not_its_encoding() {
     // Different maps stay different.
     assert_ne!(Projection::offset(3, 4), Projection::offset(4, 3));
     assert_ne!(camera, Projection::scale(2.0).unwrap());
+}
+
+/// One of each kind, the last two with a horizon and parts.
+fn row_projections() -> [(&'static str, Projection); 5] {
+    let tilted = Projection::from_matrix([1.1, 0.2, 3.0, -0.1, 0.9, 5.0, 0.004, -0.02, 1.0]);
+    let tilted = tilted.unwrap();
+    [
+        ("translate", Projection::translate(3.0, -7.0).unwrap()),
+        ("scale", Projection::scale(1.7).unwrap()),
+        (
+            "affine",
+            Projection::from_matrix([1.1, 0.4, 3.0, -0.3, 0.9, 5.0, 0.0, 0.0, 1.0]).unwrap(),
+        ),
+        ("projective", tilted),
+        ("projective inverse", tilted.inverse().unwrap()),
+    ]
+}
+
+#[test]
+fn every_tier_unprojects_a_row_as_its_points() {
+    for (name, projection) in row_projections() {
+        let mut lost = 0;
+        for_each_tier(|tier| {
+            for y in (-60..90).step_by(7).map(f64::from).chain([f64::NAN]) {
+                let x = |i: usize| f64::from(u32::try_from(i).unwrap()).mul_add(1.5, -40.25);
+                let mut row = [None; 131];
+                projection.unproject_row(x, y, &mut row);
+                for (i, actual) in row.into_iter().enumerate() {
+                    let expected = projection.unproject([x(i), y]);
+                    lost += usize::from(expected.is_none());
+                    assert_eq!(
+                        actual.map(|p| p.map(f64::to_bits)),
+                        expected.map(|p| p.map(f64::to_bits)),
+                        "{tier} {name} at {}, {y}",
+                        x(i)
+                    );
+                }
+            }
+        });
+        assert!(lost > 0, "{name}: every point has a preimage");
+    }
+}
+
+/// For `scripts/bench-kernels.sh`.
+#[test]
+#[ignore = "benchmark"]
+fn bench_kernels() {
+    report_header();
+    let mut row = [None; 200];
+    for (name, projection) in row_projections() {
+        report_throughput(
+            &format!("unproject {name}, 200x60 cells"),
+            200 * 60 * 16,
+            || {
+                for y in 0..60 {
+                    let x = |i: usize| f64::from(u32::try_from(i).unwrap_or(0)) + 0.5;
+                    projection.unproject_row(x, f64::from(y) + 0.5, &mut row);
+                    std::hint::black_box(&mut row);
+                }
+            },
+        );
+    }
 }

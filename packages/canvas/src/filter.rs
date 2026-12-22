@@ -5,6 +5,8 @@ use bmux_css::syntax::{ComponentValue, Cursor, Token, parse_component_values, pr
 use bmux_css::values::color::{Color as CssColor, ColorContext};
 use bmux_css::values::units::{Unit, UnitCategory};
 
+use bmux_raster::path::blur::{Kernel, blur_columns, blur_rows};
+
 use crate::color::Rgba;
 use crate::composite::Layer;
 use crate::paint::to_premultiplied;
@@ -250,23 +252,57 @@ fn over(dst: &Layer, src: &Layer) -> Layer {
     let width = usize::try_from(right - i64::from(left)).unwrap_or(0);
     let height = usize::try_from(bottom - i64::from(top)).unwrap_or(0);
     let mut out = Layer::new(left, top, width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let (gx, gy) = (
-                i64::from(left) + i64::try_from(x).unwrap_or(0),
-                i64::from(top) + i64::try_from(y).unwrap_or(0),
-            );
-            let (s, d) = (src.get(gx, gy), dst.get(gx, gy));
-            out.data[y * width + x] = std::array::from_fn(|k| d[k].mul_add(1.0 - s[3], s[k]));
-        }
+    if width == 0 {
+        return out;
+    }
+    let column = |layer: &Layer| usize::try_from(i64::from(layer.left) - i64::from(left));
+    let (dst_column, src_column) = (column(dst).unwrap_or(0), column(src).unwrap_or(0));
+    for (y, row) in (i64::from(top)..).zip(out.data.chunks_exact_mut(width)) {
+        let below = dst.row(y);
+        row[dst_column..dst_column + below.len()].copy_from_slice(below);
+        let above = src.row(y);
+        over_row(&mut row[src_column..src_column + above.len()], above);
     }
     out
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Composite a row over another.
+    fn over_row(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = std::array::from_fn(|k| d[k].mul_add(1.0 - s[3], s[k]));
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// A row of a shadow moved by a part of a pixel, from the source's row and the one above it:
+    /// `color` by the alpha between the four pixels around.
+    fn blend_shadow_row(
+        row: &[[f32; 4]],
+        above: &[[f32; 4]],
+        part: (f32, f32),
+        color: [f32; 4],
+        out: &mut [[f32; 4]],
+    ) {
+        let alpha = |row: &[[f32; 4]], x: usize| row.get(x).map_or(0.0, |p| p[3]);
+        for (x, out) in out.iter_mut().enumerate() {
+            let before = x.wrapping_sub(1);
+            let (a, b) = (alpha(row, x), alpha(row, before));
+            let (c, d) = (alpha(above, x), alpha(above, before));
+            let top = (d - c).mul_add(part.0, c);
+            let bottom = (b - a).mul_add(part.0, a);
+            let alpha = (top - bottom).mul_add(part.1, bottom);
+            *out = color.map(|v| v * alpha);
+        }
+    }
 }
 
 /// The shadow of `layer`: its alpha painted with `color`, offset and blurred.
 #[must_use]
 pub fn shadow_layer(layer: &Layer, color: Rgba, offset: (f64, f64), sigma: f32) -> Layer {
-    let c = to_premultiplied(color);
     // Offsets are applied in whole and fractional pixels: whole pixels move the layer,
     // fractions resample bilinearly.
     let (fx, fy) = (offset.0.floor(), offset.1.floor());
@@ -280,24 +316,17 @@ pub fn shadow_layer(layer: &Layer, color: Rgba, offset: (f64, f64), sigma: f32) 
         out.left = layer.left.saturating_add(fx as i32);
         out.top = layer.top.saturating_add(fy as i32);
     }
-    for y in 0..out.height {
-        for x in 0..out.width {
-            let (sx, sy) = (
-                i64::from(layer.left) + i64::try_from(x).unwrap_or(0),
-                i64::from(layer.top) + i64::try_from(y).unwrap_or(0),
-            );
-            let alpha = if fractional {
-                let a = layer.get(sx, sy)[3];
-                let b = layer.get(sx - 1, sy)[3];
-                let cc = layer.get(sx, sy - 1)[3];
-                let d = layer.get(sx - 1, sy - 1)[3];
-                let top = (d - cc).mul_add(tx, cc);
-                let bottom = (b - a).mul_add(tx, a);
-                (top - bottom).mul_add(ty, bottom)
+    let c = to_premultiplied(color);
+    if out.width > 0 {
+        let rows = out.data.chunks_exact_mut(out.width);
+        for (y, row) in (i64::from(layer.top)..).zip(rows) {
+            if fractional {
+                blend_shadow_row(layer.row(y), layer.row(y - 1), (tx, ty), c, row);
             } else {
-                layer.get(sx, sy)[3]
-            };
-            out.data[y * out.width + x] = c.map(|v| v * alpha);
+                for (out, p) in row.iter_mut().zip(layer.row(y)) {
+                    *out = c.map(|v| v * p[3]);
+                }
+            }
         }
     }
     if sigma > 0.0 {
@@ -307,26 +336,16 @@ pub fn shadow_layer(layer: &Layer, color: Rgba, offset: (f64, f64), sigma: f32) 
     }
 }
 
-/// Box blur sizes approximating a Gaussian (SVG `feGaussianBlur`), or `None` for an exact
-/// kernel.
-fn box_sizes(sigma: f32) -> Option<usize> {
-    if sigma < 2.0 {
-        return None;
-    }
-    let d = (sigma * 3.0 * (core::f32::consts::TAU).sqrt() / 4.0 + 0.5).floor();
-    // Positive and bounded by the blur radius.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let d = d.max(1.0) as usize;
-    Some(d)
-}
-
 /// A Gaussian blur with standard deviation `sigma` px; the result grows by the blur extent.
 #[must_use]
 pub fn gaussian_blur(layer: &Layer, sigma: f32) -> Layer {
-    if sigma <= 0.0 || layer.width == 0 || layer.height == 0 {
+    let sigma = sigma.min(512.0);
+    let Some(kernel) = Kernel::new(sigma) else {
+        return layer.clone();
+    };
+    if layer.width == 0 || layer.height == 0 {
         return layer.clone();
     }
-    let sigma = sigma.min(512.0);
     // Positive and bounded.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let pad = (sigma * 3.0).ceil() as usize + 2;
@@ -337,28 +356,8 @@ pub fn gaussian_blur(layer: &Layer, sigma: f32) -> Layer {
         let row = &layer.data[y * layer.width..(y + 1) * layer.width];
         data[(y + pad) * width + pad..(y + pad) * width + pad + layer.width].copy_from_slice(row);
     }
-    let mut scratch = vec![[0.0f32; 4]; width.max(height)];
-    let mut line = vec![[0.0f32; 4]; width.max(height)];
-    // Horizontal passes.
-    for y in 0..height {
-        for x in 0..width {
-            line[x] = data[y * width + x];
-        }
-        blur_line(&mut line[..width], &mut scratch[..width], sigma);
-        for x in 0..width {
-            data[y * width + x] = line[x];
-        }
-    }
-    // Vertical passes.
-    for x in 0..width {
-        for y in 0..height {
-            line[y] = data[y * width + x];
-        }
-        blur_line(&mut line[..height], &mut scratch[..height], sigma);
-        for y in 0..height {
-            data[y * width + x] = line[y];
-        }
-    }
+    blur_rows(&mut data, width, &kernel);
+    blur_columns(&mut data, width, &kernel);
     let pad_i = i32::try_from(pad).unwrap_or(0);
     Layer {
         left: layer.left.saturating_sub(pad_i),
@@ -367,89 +366,6 @@ pub fn gaussian_blur(layer: &Layer, sigma: f32) -> Layer {
         height,
         data,
     }
-}
-
-fn blur_line(line: &mut [[f32; 4]], scratch: &mut [[f32; 4]], sigma: f32) {
-    if let Some(d) = box_sizes(sigma) {
-        let r = d / 2;
-        if d % 2 == 1 {
-            for _ in 0..3 {
-                box_blur(line, scratch, r, r);
-            }
-        } else {
-            box_blur(line, scratch, r, r - 1);
-            box_blur(line, scratch, r - 1, r);
-            box_blur(line, scratch, r, r);
-        }
-    } else {
-        exact_blur(line, scratch, sigma);
-    }
-}
-
-/// A box blur averaging `left` samples before and `right` after each position.
-fn box_blur(line: &mut [[f32; 4]], scratch: &mut [[f32; 4]], left: usize, right: usize) {
-    let n = line.len();
-    let size = left + right + 1;
-    #[allow(clippy::cast_precision_loss)] // Small kernel sizes.
-    let inv = 1.0 / size as f32;
-    let mut sum = [0.0f32; 4];
-    // Window for position 0 covers [-left, right].
-    for p in line.iter().take(right.min(n.saturating_sub(1)) + 1) {
-        for k in 0..4 {
-            sum[k] += p[k];
-        }
-    }
-    for (i, out) in scratch.iter_mut().enumerate().take(n) {
-        *out = sum.map(|v| v * inv);
-        let add = i + right + 1;
-        if add < n {
-            for k in 0..4 {
-                sum[k] += line[add][k];
-            }
-        }
-        if let Some(remove) = i.checked_sub(left)
-            && remove < n
-        {
-            for k in 0..4 {
-                sum[k] -= line[remove][k];
-            }
-        }
-    }
-    line.copy_from_slice(&scratch[..n]);
-}
-
-fn exact_blur(line: &mut [[f32; 4]], scratch: &mut [[f32; 4]], sigma: f32) {
-    // Positive and bounded (sigma < 2 here).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let radius = (sigma * 3.0).ceil() as usize;
-    #[allow(clippy::cast_precision_loss)] // Small radii.
-    let mut kernel: Vec<f32> = (0..=2 * radius)
-        .map(|i| {
-            let x = i as f32 - radius as f32;
-            libm::expf(-(x * x) / (2.0 * sigma * sigma))
-        })
-        .collect();
-    let total: f32 = kernel.iter().sum();
-    for w in &mut kernel {
-        *w /= total;
-    }
-    let n = line.len();
-    for (i, out) in scratch.iter_mut().enumerate().take(n) {
-        let mut acc = [0.0f32; 4];
-        for (j, w) in kernel.iter().enumerate() {
-            let Some(src) = (i + j).checked_sub(radius) else {
-                continue;
-            };
-            if src >= n {
-                continue;
-            }
-            for k in 0..4 {
-                acc[k] = line[src][k].mul_add(*w, acc[k]);
-            }
-        }
-        *out = acc;
-    }
-    line.copy_from_slice(&scratch[..n]);
 }
 
 /// Apply a colour-matrix style filter to unpremultiplied colours.
@@ -515,7 +431,15 @@ fn color_filter(layer: &mut Layer, op: &FilterOp) {
         }
         _ => None,
     };
-    for p in &mut layer.data {
+    filter_colors(&mut layer.data, op, matrix);
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// Apply the matrix, or else `op`, to every colour.
+    #[allow(clippy::cast_possible_truncation)] // Filter amounts are small ratios.
+    fn filter_colors(data: &mut [[f32; 4]], op: &FilterOp, matrix: Option<[f32; 9]>) {
+    for p in data {
         let a = p[3];
         if a <= 0.0 {
             continue;
@@ -545,6 +469,7 @@ fn color_filter(layer: &mut Layer, op: &FilterOp) {
         }
         let c = c.map(|x| x.clamp(0.0, 1.0));
         *p = [c[0] * alpha, c[1] * alpha, c[2] * alpha, alpha];
+    }
     }
 }
 

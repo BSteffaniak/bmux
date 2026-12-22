@@ -4,7 +4,7 @@ mod effects;
 mod filter;
 mod paint;
 
-use bmux_raster::path::composite::{BlendMode as PdMode, Paint as RasterPaint, fill_mask};
+use bmux_raster::path::composite::{BlendMode as PdMode, fill_mask_with};
 use bmux_raster::path::{FillRule, Mask, Path, Pixmap, Transform, rasterize_in, stroke};
 
 use crate::Tree;
@@ -181,26 +181,16 @@ fn render_image(ctx: &Context, image: &Image, ts: &Transform, canvas: &mut Pixma
                 let clip = coverage(&vr.to_path(), ts, FillRule::NonZero, true, canvas);
                 effects::intersect_masks(&mut mask, &clip);
             }
-            let smooth = image.rendering == ImageRendering::Smooth;
-            let shader = |x: f32, y: f32| {
-                let (u, v) = inverse.apply(x, y);
-                paint::sample_image(
-                    &raster.data,
-                    raster.width,
-                    raster.height,
-                    u,
-                    v,
-                    smooth,
-                    false,
-                )
+            let shader = paint::ImageShader {
+                pixels: paint::Pixels {
+                    data: &raster.data,
+                    width: raster.width,
+                    height: raster.height,
+                },
+                inverse,
+                smooth: image.rendering == ImageRendering::Smooth,
             };
-            fill_mask(
-                canvas,
-                &mask,
-                RasterPaint::Shader(&shader),
-                PdMode::SourceOver,
-                None,
-            );
+            fill_mask_with(canvas, &mask, PdMode::SourceOver, None, &shader);
         }
         ImageKind::Svg(tree) => {
             let size = tree.size();

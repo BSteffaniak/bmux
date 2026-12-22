@@ -176,6 +176,8 @@ impl Image {
     }
 
     /// The premultiplied pixel at integer coordinates (which must be in bounds), 0..1.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     fn texel(&self, x: usize, y: usize) -> [f32; 4] {
         let i = (y * self.width as usize + x) * 4;
         let d = &self.data[i..i + 4];
@@ -242,10 +244,14 @@ pub struct Region {
 }
 
 impl Image {
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     fn fetch(&self, x: i64, y: i64, region: Region, wrap: (Wrap, Wrap)) -> [f32; 4] {
         let resolve = |v: i64, lo: i64, hi: i64, mode: Wrap| -> Option<i64> {
             match mode {
                 Wrap::Clamp => Some(v.clamp(lo, hi - 1)),
+                // Most are inside, where no division is needed.
+                Wrap::Repeat if (lo..hi).contains(&v) => Some(v),
                 Wrap::Repeat => Some(lo + (v - lo).rem_euclid(hi - lo)),
                 Wrap::Transparent => (lo..hi).contains(&v).then_some(v),
             }
@@ -265,6 +271,8 @@ impl Image {
     }
 
     /// Sample at image-space position (`u`, `v`) (pixel centres at `.5`), premultiplied 0..1.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     #[must_use]
     #[allow(clippy::cast_possible_truncation)] // Sample coordinates are bounded by the caller.
     #[allow(clippy::many_single_char_names)] // Geometry names as in the HTML Standard.
@@ -293,11 +301,13 @@ impl Image {
                 let b = self.fetch(x0 + 1, y0, region, wrap);
                 let c = self.fetch(x0, y0 + 1, region, wrap);
                 let d = self.fetch(x0 + 1, y0 + 1, region, wrap);
-                std::array::from_fn(|k| {
+                let mix = |k: usize| {
                     let top = (b[k] - a[k]).mul_add(tx, a[k]);
                     let bottom = (d[k] - c[k]).mul_add(tx, c[k]);
                     (bottom - top).mul_add(ty, top)
-                })
+                };
+                // Not `from_fn`, which is not always inlined.
+                [mix(0), mix(1), mix(2), mix(3)]
             }
             Filter::Bicubic => {
                 let (fx, fy) = (u - 0.5, v - 0.5);
@@ -328,6 +338,8 @@ impl Image {
     }
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn catmull_rom(t: f32) -> [f32; 4] {
     let t2 = t * t;
     let t3 = t2 * t;

@@ -3,8 +3,10 @@
 //! A layer is the source image a drawing operation produces (premultiplied, floating
 //! point); it is composited onto the output bitmap through the clipping region.
 
-use bmux_raster::path::composite::composite;
-use bmux_raster::path::{BlendMode, Mask, Pixmap};
+use std::ops::Range;
+
+use bmux_raster::path::composite::{clip_row, composite_row};
+use bmux_raster::path::{BlendMode, Mask, Pixmap, round_positive};
 
 /// A `globalCompositeOperation` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -205,6 +207,14 @@ impl Layer {
         }
     }
 
+    /// The pixels of the row at device coordinate `y`, none outside.
+    pub(crate) fn row(&self, y: i64) -> &[[f32; 4]] {
+        match usize::try_from(y - i64::from(self.top)) {
+            Ok(y) if y < self.height => &self.data[y * self.width..(y + 1) * self.width],
+            _ => &[],
+        }
+    }
+
     /// Multiply every pixel by `alpha`.
     pub fn scale_alpha(&mut self, alpha: f32) {
         if (alpha - 1.0).abs() > f32::EPSILON {
@@ -223,14 +233,18 @@ impl Layer {
     }
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn to_byte(v: f32) -> u8 {
     // Clamped to 0..=255 first.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let byte = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    let byte = round_positive((v * 255.0).clamp(0.0, 255.0)) as u8;
     byte
 }
 
 /// Quantize a premultiplied float colour to bytes (colour channels never exceed alpha).
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 #[must_use]
 pub fn quantize(p: [f32; 4]) -> [u8; 4] {
     let a = to_byte(p[3]);
@@ -242,70 +256,75 @@ pub fn quantize(p: [f32; 4]) -> [u8; 4] {
     ]
 }
 
-fn lerp(a: u8, b: u8, t: u8) -> u8 {
-    if t == 255 {
-        return b;
-    }
-    let (a, b, t) = (i32::from(a), i32::from(b), i32::from(t));
-    u8::try_from(a + ((b - a) * t + 127 * (b - a).signum()) / 255).unwrap_or(0)
-}
-
-fn clip_at(clip: Option<&Mask>, x: usize, y: usize) -> u8 {
-    clip.map_or(255, |c| {
-        let cx = i64::try_from(x).unwrap_or(0) - i64::from(c.left);
-        let cy = i64::try_from(y).unwrap_or(0) - i64::from(c.top);
-        match (usize::try_from(cx), usize::try_from(cy)) {
-            (Ok(cx), Ok(cy)) => c.get(cx, cy),
-            _ => 0,
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// [`quantize`] a row.
+    fn quantize_row(row: &[[f32; 4]], out: &mut [[u8; 4]]) {
+        const PIXELS: usize = 8;
+        let (blocks, rest) = out.as_chunks_mut::<PIXELS>();
+        let (colors, last) = row.as_chunks::<PIXELS>();
+        for (out, colors) in blocks.iter_mut().zip(colors) {
+            let mut bytes = [0; PIXELS * 4];
+            for (byte, v) in bytes.iter_mut().zip(colors.as_flattened()) {
+                *byte = to_byte(*v);
+            }
+            for (i, out) in out.as_flattened_mut().iter_mut().enumerate() {
+                *out = bytes[i].min(bytes[i | 3]);
+            }
         }
-    })
+        for (out, color) in rest.iter_mut().zip(last) {
+            *out = quantize(*color);
+        }
+    }
 }
 
 /// Composite `layer` onto `surface` with `op`, through the clipping region `clip`.
 pub fn composite_layer(surface: &mut Pixmap, layer: &Layer, op: CompositeOp, clip: Option<&Mask>) {
-    let (sw, sh) = (
-        i64::try_from(surface.width).unwrap_or(0),
-        i64::try_from(surface.height).unwrap_or(0),
-    );
-    let (x0, y0, x1, y1) = if op.is_unbounded() {
-        (0, 0, sw, sh)
+    let width = surface.width;
+    let (columns, from) = overlap(layer.left, layer.width, width);
+    let (rows, from_row) = overlap(layer.top, layer.height, surface.height);
+    // A transparent source changes pixels outside the layer too, for some operators.
+    let (painted, painted_rows) = if op.is_unbounded() {
+        (0..width, 0..surface.height)
     } else {
-        let l = i64::from(layer.left);
-        let t = i64::from(layer.top);
-        (
-            l.max(0),
-            t.max(0),
-            (l + i64::try_from(layer.width).unwrap_or(0)).min(sw),
-            (t + i64::try_from(layer.height).unwrap_or(0)).min(sh),
-        )
+        (columns.clone(), rows.clone())
     };
+    if painted.is_empty() {
+        return;
+    }
     let mode = op.blend_mode();
-    for y in y0..y1 {
-        for x in x0..x1 {
-            // In bounds: 0 <= x < width, 0 <= y < height.
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-            let (ux, uy) = (x as usize, y as usize);
-            let c = clip_at(clip, ux, uy);
-            if c == 0 {
-                continue;
-            }
-            let src = quantize(layer.get(x, y));
-            if src[3] == 0 && !op.is_unbounded() {
-                continue;
-            }
-            let i = (uy * surface.width + ux) * 4;
-            let dst = [
-                surface.data[i],
-                surface.data[i + 1],
-                surface.data[i + 2],
-                surface.data[i + 3],
-            ];
-            let out = composite(dst, src, mode);
-            for k in 0..4 {
-                surface.data[i + k] = lerp(dst[k], out[k], c);
+    let mut colors = vec![[0; 4]; width];
+    let mut cover = vec![255; painted.len()];
+    let mut clipped = vec![0; if clip.is_some() { painted.len() } else { 0 }];
+    for y in painted_rows {
+        if rows.contains(&y) {
+            let start = (from_row + y - rows.start) * layer.width + from;
+            let row = &layer.data[start..start + columns.len()];
+            quantize_row(row, &mut colors[columns.clone()]);
+        } else {
+            colors.fill([0; 4]);
+        }
+        let colors = &colors[painted.clone()];
+        if !op.is_unbounded() {
+            for (cover, color) in cover.iter_mut().zip(colors) {
+                *cover = if color[3] == 0 { 0 } else { 255 };
             }
         }
+        let mut cover = cover.as_slice();
+        if let Some(clip) = clip {
+            clip_row(cover, clip, painted.start, y, &mut clipped);
+            cover = &clipped;
+        }
+        let pixels = (y * width + painted.start) * 4..(y * width + painted.end) * 4;
+        composite_row(&mut surface.data[pixels], colors, cover, mode);
     }
+}
+
+/// Where `size` pixels from `start` on lie within `len`, and how many come before it.
+fn overlap(start: i32, size: usize, len: usize) -> (Range<usize>, usize) {
+    let skipped = usize::try_from(-i64::from(start)).unwrap_or(0).min(size);
+    let start = usize::try_from(start).unwrap_or(0).min(len);
+    (start..len.min(start + size - skipped), skipped)
 }
 
 #[cfg(test)]

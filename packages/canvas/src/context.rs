@@ -18,7 +18,9 @@ use crate::error::CanvasError;
 use crate::filter::{FilterOp, apply_filters, filter_margin, parse_filter, shadow_layer};
 use crate::image::{Filter, Image, ImageData, Region, SmoothingQuality};
 use crate::matrix::Matrix;
-use crate::paint::{CanvasGradient, CanvasPattern, GradientKind, Repetition, Shader, Style};
+use crate::paint::{
+    CanvasGradient, CanvasPattern, GradientKind, Repetition, Shader, Style, paint_row,
+};
 use crate::path::{Path2D, Radius};
 use crate::text::{
     Direction, Font, FontKerning, FontProvider, ProviderHandle, TextAlign, TextBaseline,
@@ -1061,17 +1063,11 @@ impl Canvas2d {
         }
         let mask = rasterize_in(path, &Transform::IDENTITY, rule, Some(self.raster_bounds()));
         let mut layer = Layer::new(mask.left, mask.top, mask.width, mask.height);
-        for my in 0..mask.height {
-            for mx in 0..mask.width {
-                let cov = mask.data[my * mask.width + mx];
-                if cov == 0 {
-                    continue;
-                }
-                let x = f64::from(mask.left) + f64::from(u32::try_from(mx).unwrap_or(0)) + 0.5;
-                let y = f64::from(mask.top) + f64::from(u32::try_from(my).unwrap_or(0)) + 0.5;
-                let c = shader.at(x, y);
-                let k = f32::from(cov) / 255.0;
-                layer.data[my * mask.width + mx] = c.map(|v| v * k);
+        if mask.width > 0 {
+            let rows = layer.data.chunks_exact_mut(mask.width);
+            for ((y, out), cover) in (0_u32..).zip(rows).zip(mask.data.chunks_exact(mask.width)) {
+                let y = f64::from(mask.top) + f64::from(y) + 0.5;
+                paint_row(shader, mask.left, y, cover, out);
             }
         }
         self.render(layer);

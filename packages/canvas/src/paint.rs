@@ -102,6 +102,8 @@ impl CanvasGradient {
 
     /// The premultiplied colour at gradient position `t` (stops interpolate unpremultiplied,
     /// as canvases do; positions outside 0..1 take the end colours).
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     #[must_use]
     pub fn color_at(&self, t: f64) -> [f32; 4] {
         let (Some(first), Some(last)) = (self.stops.first(), self.stops.last()) else {
@@ -126,7 +128,9 @@ impl CanvasGradient {
                 return oklab_mix(c0, c1, f);
             }
             let (a, b) = (to_f32(c0), to_f32(c1));
-            std::array::from_fn(|k| (b[k] - a[k]).mul_add(f, a[k]))
+            let mix = |k: usize| (b[k] - a[k]).mul_add(f, a[k]);
+            // Not `from_fn`, which is not always inlined.
+            [mix(0), mix(1), mix(2), mix(3)]
         };
         [
             color[0] * color[3],
@@ -137,6 +141,8 @@ impl CanvasGradient {
     }
 
     /// The gradient position at a point in gradient space, `None` where nothing is painted.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     #[must_use]
     pub fn position(&self, x: f64, y: f64) -> Option<f64> {
         match self.kind {
@@ -214,6 +220,8 @@ fn same_point(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() <= 0.0 && (a.1 - b.1).abs() <= 0.0
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn to_f32(c: Rgba) -> [f32; 4] {
     [
         f32::from(c.r) / 255.0,
@@ -224,6 +232,8 @@ fn to_f32(c: Rgba) -> [f32; 4] {
 }
 
 /// The largest ω whose circle passes through (`x`, `y`) with a non-negative radius.
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 #[allow(clippy::many_single_char_names)] // Geometry names as in the HTML Standard.
 fn radial_position(
     c0: (f64, f64),
@@ -427,12 +437,18 @@ impl Shader<'_> {
     }
 
     /// The colour at device pixel centre (`x`, `y`).
-    pub(crate) fn at(&self, x: f64, y: f64) -> [f32; 4] {
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn at(&self, x: f64, y: f64) -> [f32; 4] {
         match self {
             Shader::Solid(c) => *c,
             Shader::Gradient(g, inv) => {
                 let (gx, gy) = inv.apply(x, y);
-                g.position(gx, gy).map_or([0.0; 4], |t| g.color_at(t))
+                // Not `map_or`, whose closure is not always inlined.
+                let Some(t) = g.position(gx, gy) else {
+                    return [0.0; 4];
+                };
+                g.color_at(t)
             }
             Shader::Pattern {
                 image,
@@ -454,6 +470,33 @@ impl Shader<'_> {
                 image.sample(u, v, *filter, *region, (Wrap::Clamp, Wrap::Clamp))
             }
             Shader::None => [0.0; 4],
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// Paint a row of a layer with `shader` by its coverage, from device pixel `start` on.
+    pub(crate) fn paint_row(
+        shader: &Shader<'_>,
+        start: i32,
+        y: f64,
+        cover: &[u8],
+        out: &mut [[f32; 4]],
+    ) {
+        if let Shader::Solid(color) = shader {
+            // No coverage leaves the layer's zeros.
+            for (out, &cover) in out.iter_mut().zip(cover) {
+                let k = f32::from(cover) / 255.0;
+                *out = color.map(|v| v * k);
+            }
+            return;
+        }
+        for ((x, out), &cover) in (0_u32..).zip(out).zip(cover) {
+            if cover != 0 {
+                let k = f32::from(cover) / 255.0;
+                *out = shader.at(f64::from(start) + f64::from(x) + 0.5, y).map(|v| v * k);
+            }
         }
     }
 }

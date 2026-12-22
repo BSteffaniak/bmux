@@ -573,30 +573,17 @@ impl Projection {
     /// horizon, or overflows.
     #[must_use]
     pub fn unproject(&self, root: [f64; 2]) -> Option<[f64; 2]> {
-        if !is_finite(root) {
-            return None;
-        }
-        let root = [root[0] - self.post[0], root[1] - self.post[1]];
-        let local = if self.kernel == ProjectionClass::Projective {
-            let m = &self.matrix;
-            let adj = adjugate(m);
-            let det = determinant(m);
-            let w = adj[6].mul_add(root[0], adj[7].mul_add(root[1], adj[8]));
-            // The local point's forward w is det / w: it must be positive.
-            if w == 0.0 || (w > 0.0) != (det > 0.0) {
-                return None;
-            }
-            let x = adj[0].mul_add(root[0], adj[1].mul_add(root[1], adj[2]));
-            let y = adj[3].mul_add(root[0], adj[4].mul_add(root[1], adj[5]));
-            [x / w, y / w]
-        } else {
-            self.kernel_inverse(root)
-        };
-        let local = [
-            local[0] - (0.0 - self.pre[0]),
-            local[1] - (0.0 - self.pre[1]),
-        ];
-        Some(local).filter(|local| is_finite(*local))
+        Inverse::new(self).unproject(root)
+    }
+
+    /// [`Self::unproject`] of a row of points, each at `x` of its index and `y`.
+    pub(crate) fn unproject_row(
+        &self,
+        x: impl Fn(usize) -> f64,
+        y: f64,
+        out: &mut [Option<[f64; 2]>],
+    ) {
+        unproject_row(&Inverse::new(self), x, y, out);
     }
 
     /// The forward formula with no checks: callers that validate inputs and
@@ -639,33 +626,7 @@ impl Projection {
     /// subtracted first and the pivot added last, as [`Self::apply`] mirrored.
     #[must_use]
     pub fn apply_inverse(&self, root: [f64; 2]) -> [f64; 2] {
-        let [x, y] = self.kernel_inverse([root[0] - self.post[0], root[1] - self.post[1]]);
-        [x - (0.0 - self.pre[0]), y - (0.0 - self.pre[1])]
-    }
-
-    fn kernel_inverse(&self, root: [f64; 2]) -> [f64; 2] {
-        let m = &self.matrix;
-        let [x, y] = root;
-        match self.kernel {
-            ProjectionClass::IntegerTranslate => [x - m[2], y - m[5]],
-            ProjectionClass::UniformScale => [(x - m[2]) / m[0], (y - m[5]) / m[0]],
-            ProjectionClass::Affine => {
-                let det = difference_of_products(m[0], m[4], m[1], m[3]);
-                let (dx, dy) = (x - m[2], y - m[5]);
-                [
-                    difference_of_products(m[4], dx, m[1], dy) / det,
-                    difference_of_products(m[0], dy, m[3], dx) / det,
-                ]
-            }
-            ProjectionClass::Projective => {
-                let adj = adjugate(m);
-                let w = adj[6].mul_add(x, adj[7].mul_add(y, adj[8]));
-                [
-                    adj[0].mul_add(x, adj[1].mul_add(y, adj[2])) / w,
-                    adj[3].mul_add(x, adj[4].mul_add(y, adj[5])) / w,
-                ]
-            }
-        }
+        Inverse::new(self).apply(root)
     }
 
     /// Project the rectangle at `origin` with `size` to a quad.
@@ -723,6 +684,8 @@ fn whole(value: f64) -> Option<i64> {
     (value.is_finite() && value.trunc() == value && value.abs() < 9.0e15).then_some(value as i64)
 }
 
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 const fn is_finite(point: [f64; 2]) -> bool {
     point[0].is_finite() && point[1].is_finite()
 }
@@ -817,6 +780,110 @@ fn multiply(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
     out
 }
 
+/// A projection's inverse with what every point shares worked out once.
+struct Inverse {
+    kernel: ProjectionClass,
+    matrix: [f64; 9],
+    post: [f64; 2],
+    pre: [f64; 2],
+    /// The adjugate of a homography's matrix.
+    adjugate: [f64; 9],
+    /// The determinant of an affine map or homography.
+    determinant: f64,
+}
+
+impl Inverse {
+    fn new(projection: &Projection) -> Self {
+        let m = &projection.matrix;
+        let (adjugate, determinant) = match projection.kernel {
+            ProjectionClass::IntegerTranslate | ProjectionClass::UniformScale => ([0.0; 9], 1.0),
+            ProjectionClass::Affine => ([0.0; 9], difference_of_products(m[0], m[4], m[1], m[3])),
+            ProjectionClass::Projective => (adjugate(m), determinant(m)),
+        };
+        Self {
+            kernel: projection.kernel,
+            matrix: *m,
+            post: projection.post,
+            pre: projection.pre,
+            adjugate,
+            determinant,
+        }
+    }
+
+    /// [`Projection::unproject`].
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn unproject(&self, root: [f64; 2]) -> Option<[f64; 2]> {
+        if !is_finite(root) {
+            return None;
+        }
+        if self.kernel == ProjectionClass::Projective {
+            let w = self.w([root[0] - self.post[0], root[1] - self.post[1]]);
+            // The local point's forward w is det / w: it must be positive.
+            if w == 0.0 || (w > 0.0) != (self.determinant > 0.0) {
+                return None;
+            }
+        }
+        Some(self.apply(root)).filter(|local| is_finite(*local))
+    }
+
+    /// [`Projection::apply_inverse`].
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn apply(&self, root: [f64; 2]) -> [f64; 2] {
+        let [x, y] = self.kernel([root[0] - self.post[0], root[1] - self.post[1]]);
+        [x - (0.0 - self.pre[0]), y - (0.0 - self.pre[1])]
+    }
+
+    /// A homography's inverse `w`.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    const fn w(&self, [x, y]: [f64; 2]) -> f64 {
+        let adj = &self.adjugate;
+        adj[6].mul_add(x, adj[7].mul_add(y, adj[8]))
+    }
+
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
+    fn kernel(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let m = &self.matrix;
+        match self.kernel {
+            ProjectionClass::IntegerTranslate => [x - m[2], y - m[5]],
+            ProjectionClass::UniformScale => [(x - m[2]) / m[0], (y - m[5]) / m[0]],
+            ProjectionClass::Affine => {
+                let (dx, dy) = (x - m[2], y - m[5]);
+                [
+                    difference_of_products(m[4], dx, m[1], dy) / self.determinant,
+                    difference_of_products(m[0], dy, m[3], dx) / self.determinant,
+                ]
+            }
+            ProjectionClass::Projective => {
+                let adj = &self.adjugate;
+                let w = self.w([x, y]);
+                [
+                    adj[0].mul_add(x, adj[1].mul_add(y, adj[2])) / w,
+                    adj[3].mul_add(x, adj[4].mul_add(y, adj[5])) / w,
+                ]
+            }
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// [`Projection::unproject_row`].
+    fn unproject_row<F: Fn(usize) -> f64>(
+        inverse: &Inverse,
+        x: F,
+        y: f64,
+        out: &mut [Option<[f64; 2]>],
+    ) {
+        for (i, out) in out.iter_mut().enumerate() {
+            *out = inverse.unproject([x(i), y]);
+        }
+    }
+}
+
 /// `a·b + c·d + e·f` with fused multiply-adds (one rounding per step, the same on
 /// every system). Exact zeros stay exact, so affine rows stay affine.
 fn dot(row: [f64; 3], column: [f64; 3]) -> f64 {
@@ -824,6 +891,8 @@ fn dot(row: [f64; 3], column: [f64; 3]) -> f64 {
 }
 
 /// `a·b - c·d` with one fused multiply-add.
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 fn difference_of_products(a: f64, b: f64, c: f64, d: f64) -> f64 {
     a.mul_add(b, -(c * d))
 }

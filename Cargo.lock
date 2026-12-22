@@ -5146,6 +5146,7 @@ dependencies = [
 name = "bmux_canvas"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_cpu_dispatch",
  "bmux_css",
  "bmux_fonts",
  "bmux_raster",
@@ -7564,6 +7565,7 @@ dependencies = [
 name = "bmux_svg"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_cpu_dispatch",
  "bmux_css",
  "bmux_dom",
  "bmux_fonts",

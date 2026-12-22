@@ -76,6 +76,8 @@ impl Matrix {
     }
 
     /// Map a point.
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     #[must_use]
     pub const fn apply(&self, x: f64, y: f64) -> (f64, f64) {
         (

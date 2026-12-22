@@ -341,7 +341,8 @@ struct Plot<'a> {
 
 impl Plot<'_> {
     /// Set dot `(px, py)`; dots off the raster are ignored.
-    #[inline]
+    #[allow(clippy::inline_always)] // Compiled into the row kernels.
+    #[inline(always)]
     fn dot(&mut self, px: i64, py: i64) {
         let g = &self.geometry;
         if px < 0 || py < 0 || px >= g.dot_width || py >= g.dot_height {
@@ -358,6 +359,43 @@ impl Plot<'_> {
             if cell.ink == 0 || self.ink.priority >= cell.priority {
                 cell.ink = self.ink.style;
                 cell.priority = self.ink.priority;
+            }
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma];
+    /// The dots under `steps + 1` evenly spaced samples of the part `t0..=t1` of the segment from
+    /// `a` along `d`.
+    fn plot_samples(
+        plot: &mut Plot<'_>,
+        a: (f64, f64),
+        d: (f64, f64),
+        t: (f64, f64),
+        steps: u64,
+    ) {
+        // Steps are viewport-sized, far below f64's exact integer range.
+        #[allow(clippy::cast_precision_loss)]
+        let count = steps as f64;
+        let mut sample = |t: f64| {
+            // Finite: the endpoints are, and `t` lies in `[0, 1]`.
+            plot.dot(
+                finite_dot_index(d.0.mul_add(t, a.0)),
+                finite_dot_index(d.1.mul_add(t, a.1)),
+            );
+        };
+        #[allow(clippy::cast_precision_loss)]
+        if t == (0.0, 1.0) {
+            // Every unclipped or snapped segment: `(t1 - t0).mul_add(q, t0)` below is
+            // `1.0 * q + 0.0`, exactly `q` (a quotient in `[0, 1]`), so `t` is `s / steps` itself
+            // and the samples are the same without the multiply-add.
+            for s in 0..=steps {
+                sample(s as f64 / count);
+            }
+        } else {
+            for s in 0..=steps {
+                sample((t.1 - t.0).mul_add(s as f64 / count, t.0));
             }
         }
     }
@@ -737,34 +775,7 @@ impl SubcellRaster {
         // Clipped to the raster, so the count stays viewport-sized.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steps = (length * 1.2).ceil().max(1.0) as u64;
-        let mut plot = self.plot(ink);
-        // Steps are viewport-sized, far below f64's exact integer range.
-        #[allow(clippy::cast_precision_loss)]
-        let count = steps as f64;
-        if (t0, t1) == (0.0, 1.0) {
-            // Every unclipped or snapped segment: `(t1 - t0).mul_add(q, t0)` below is
-            // `1.0 * q + 0.0`, exactly `q` (a quotient in `[0, 1]`), so `t` is `s / steps` itself
-            // and the samples are the same without the multiply-add.
-            for s in 0..=steps {
-                #[allow(clippy::cast_precision_loss)]
-                let t = s as f64 / count;
-                // Finite: the endpoints are, and `t` lies in `[0, 1]`.
-                plot.dot(
-                    finite_dot_index(dx.mul_add(t, a.0)),
-                    finite_dot_index(dy.mul_add(t, a.1)),
-                );
-            }
-            return;
-        }
-        for s in 0..=steps {
-            #[allow(clippy::cast_precision_loss)]
-            let t = (t1 - t0).mul_add(s as f64 / count, t0);
-            // Finite: the endpoints are, and `t` lies in `[0, 1]`.
-            plot.dot(
-                finite_dot_index(dx.mul_add(t, a.0)),
-                finite_dot_index(dy.mul_add(t, a.1)),
-            );
-        }
+        plot_samples(&mut self.plot(ink), a, (dx, dy), (t0, t1), steps);
     }
 
     /// The direction of segment `a → b` and the parameter interval of it inside the raster
@@ -1105,6 +1116,8 @@ fn dot_index(v: f64) -> Option<i64> {
 
 /// The dot index containing coordinate `v`, which the caller knows is finite (a NaN would
 /// land on dot 0).
+#[allow(clippy::inline_always)] // Compiled into the row kernels.
+#[inline(always)]
 const fn finite_dot_index(v: f64) -> i64 {
     // `as` saturates far-off coordinates, which every primitive then clips.
     #[allow(clippy::cast_possible_truncation)]

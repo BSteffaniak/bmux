@@ -3,7 +3,7 @@
 # base64, hashing, the terminal parser and the 3D rasterizer's frames. Prints Markdown tables
 # for docs/development/hardware-acceleration.md. Run it in the Nix shell.
 #
-#   scripts/bench-kernels.sh [raster|image|tui|grid|racer]...
+#   scripts/bench-kernels.sh [raster|canvas|svg|image|tui|grid|racer]...
 #
 # BENCH_FILTER=TEXT times only the raster kernels whose name contains TEXT.
 # BMUX_CPU_TIER=portable (sse41, avx2, ...) times another SIMD level of dispatched kernels.
@@ -22,15 +22,17 @@ run() {
     echo
 }
 
-[ $# -gt 0 ] || set -- raster image tui grid racer
+[ $# -gt 0 ] || set -- raster canvas svg image tui grid racer
 echo "commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo ' (modified)'), $(rustc --version)"
 echo "load average: $(uptime | sed 's/.*average[s]*: //')"
 echo
 for group in "$@"; do
     case "$group" in
         raster) run -p bmux_raster --features formats,vector --lib bench::bench_kernels ;;
+        canvas) run -p bmux_canvas --test bench_drawing bench_kernels ;;
+        svg) run -p bmux_svg --test bench_render bench_kernels ;;
         image) run -p bmux_image --test bench_base64 bench_kernels ;;
-        tui) run -p bmux_tui --lib fingerprint::bench::bench_kernels ;;
+        tui) run -p bmux_tui --lib bench_kernels ;;
         grid) run -p bmux_terminal_grid --test bench_parser bench_kernels ;;
         racer) run -p bmux_tui_components \
             --features bar-chart,dialog,menu,plane,progress-bar,raster3d,sparkline \
