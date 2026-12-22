@@ -117,6 +117,8 @@ mod gates {
             "<!doctype html><html><body><p>hi</p><script>window.x = 1;</script></body></html>",
         );
         let _ = document.layout(Viewport::new(40, 10));
+        // Torn down before the next one opens: its code reaches the code cache first.
+        document.close().expect("close");
     }
 
     /// A virtual-list scroller: 20 000 records, a fixed pool of rows whose text, classes and

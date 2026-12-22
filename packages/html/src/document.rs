@@ -234,6 +234,9 @@ type Factory = Box<dyn FnOnce() -> Result<Hosted, HtmlError> + Send>;
 pub struct Document {
     jobs: Mutex<Sender<Job>>,
     crash: Arc<Mutex<Option<String>>>,
+    /// The worker thread (detached when the document is dropped, joined by
+    /// [`Document::close`]).
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for Document {
@@ -272,7 +275,7 @@ impl Document {
         let (ready, loaded) = sync_channel::<Result<(), HtmlError>>(1);
         let crash = Arc::new(Mutex::new(None));
         let worker_crash = Arc::clone(&crash);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name(format!("bmux-html-{name}"))
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || run_worker(factory, &receiver, &ready, &worker_crash))
@@ -283,12 +286,34 @@ impl Document {
             Ok(Ok(())) => Ok(Self {
                 jobs: Mutex::new(jobs),
                 crash,
+                worker: Some(worker),
             }),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(HtmlError::new(
                 ErrorKind::Crashed,
                 "the HTML engine stopped while loading",
             )),
+        }
+    }
+
+    /// Close the document and wait until its page is torn down: its scripts' engine
+    /// released and its compiled code offered to the process's code cache. Dropping a
+    /// document tears it down in the background instead; a host that opens another document
+    /// of the same scripts right after (or measures) closes it first.
+    ///
+    /// # Errors
+    ///
+    /// * The page panicked while being torn down.
+    pub fn close(mut self) -> Result<(), HtmlError> {
+        let worker = self.worker.take();
+        // Dropping the job channel ends the worker's loop, which drops the page.
+        drop(self);
+        match worker.map(std::thread::JoinHandle::join) {
+            Some(Err(payload)) => Err(HtmlError::new(
+                ErrorKind::Crashed,
+                panic_message(payload.as_ref()),
+            )),
+            _ => Ok(()),
         }
     }
 
