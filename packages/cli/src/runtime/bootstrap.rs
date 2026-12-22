@@ -1164,36 +1164,47 @@ fn startup_recording_from_env() -> Result<Option<ManualRecordingStartOptions>> {
 /// tab/context activations, attach retargets, and paced-frame acknowledgements
 /// do not queue behind slower ordered commands.
 fn register_express_interactive_service_routes(server: &BmuxServer) -> Result<()> {
-    for (interface_id, operation) in [
-        (
-            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID.as_str(),
-            "attach-input",
-        ),
-        (
-            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID.as_str(),
-            "attach-retarget-context",
-        ),
-        (
-            bmux_pane_runtime_plugin_api::attach_paced_frames_v1::INTERFACE_ID.as_str(),
-            "applied",
-        ),
-        (
-            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID.as_str(),
-            "focus-pane",
-        ),
-        (
-            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID.as_str(),
-            "focus-floating-pane",
-        ),
-        (
-            bmux_contexts_plugin_api::contexts_activation_v1::INTERFACE_ID.as_str(),
-            "activate",
-        ),
-        ("workspaces-activation-v1", "activate-tab"),
-    ] {
+    for (interface_id, operation) in express_interactive_service_routes() {
         server.mark_service_route_express(interface_id, operation)?;
     }
     Ok(())
+}
+
+/// The `(interface, operation)` routes [`register_express_interactive_service_routes`]
+/// puts on the express lane. Attach clients send typed keystrokes as one-way
+/// `pane-direct-input` requests, so that route is the keystroke path itself.
+const fn express_interactive_service_routes() -> [(&'static str, &'static str); 8] {
+    [
+        (
+            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID_STR,
+            "attach-input",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID_STR,
+            "pane-direct-input",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID_STR,
+            "attach-retarget-context",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::attach_paced_frames_v1::INTERFACE_ID_STR,
+            "applied",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID_STR,
+            "focus-pane",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID_STR,
+            "focus-floating-pane",
+        ),
+        (
+            bmux_contexts_plugin_api::contexts_activation_v1::INTERFACE_ID_STR,
+            "activate",
+        ),
+        ("workspaces-activation-v1", "activate-tab"),
+    ]
 }
 
 /// `config` with the pane runtime's `terminal` activation settings this
@@ -1730,6 +1741,21 @@ mod tests {
     use bmux_client::ClientError;
     use bmux_ipc::ErrorCode;
     use bmux_ipc::transport::IpcTransportError;
+
+    #[test]
+    fn typed_keystrokes_ride_the_express_lane() {
+        let routes = express_interactive_service_routes();
+        assert!(routes.contains(&(
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID_STR,
+            "pane-direct-input",
+        )));
+        assert!(routes.contains(&(
+            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID_STR,
+            "attach-input",
+        )));
+        let unique: std::collections::BTreeSet<_> = routes.iter().collect();
+        assert_eq!(unique.len(), routes.len());
+    }
 
     #[test]
     fn the_default_log_filter_keeps_relay_refusals_and_fallbacks() {
