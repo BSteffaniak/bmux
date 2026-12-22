@@ -110,6 +110,28 @@ pub struct Arena {
     used: Cell<usize>,
     /// Reference-counted values the tree refers to, kept alive until the next reset.
     kept: RefCell<Vec<std::rc::Rc<dyn std::any::Any>>>,
+    /// The front end's working buffers, kept between parses (see [`Spare`]).
+    spare: RefCell<Spare>,
+}
+
+/// Buffers the lexer, parser and compiler keep between the parses that use one arena (a
+/// runtime compiles every lazily compiled function with the same arena), so a parse after the
+/// first allocates only what it keeps. Each is taken when a parse starts and given back, empty,
+/// when it ends; one parse inside another (nothing does that today) just starts without them.
+#[derive(Default)]
+pub(crate) struct Spare {
+    pub lexer: Option<std::rc::Rc<crate::lexer::Scratch>>,
+    pub parser: Option<crate::parser::Parts<'static>>,
+    pub compiler: Option<crate::compiler::Parts<'static>>,
+}
+
+/// Moves the buffer of `v` (emptied) to a vector of an element type with the same layout, in
+/// practice the same type with another lifetime, so a buffer outlives the borrows its elements
+/// held. The standard library collects a mapped `IntoIter` in place when the layouts match (a
+/// test checks that it does); otherwise this costs one allocation later, nothing worse.
+pub(crate) fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().map(|_| -> U { unreachable!("the vector is empty") }).collect()
 }
 
 impl std::fmt::Debug for Arena {
@@ -266,6 +288,11 @@ impl Arena {
         self.chunks.get_mut().truncate(1);
     }
 
+    /// The front end's buffers kept between parses.
+    pub(crate) fn spare(&self) -> std::cell::RefMut<'_, Spare> {
+        self.spare.borrow_mut()
+    }
+
     /// Bytes reserved in chunks.
     #[must_use]
     pub fn capacity(&self) -> usize {
@@ -276,6 +303,17 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::Arena;
+
+    #[test]
+    fn recycles_in_place() {
+        let mut v: Vec<&str> = Vec::with_capacity(32);
+        let text = String::from("x");
+        v.push(&text);
+        let ptr = v.as_ptr().cast::<u8>();
+        let w: Vec<&'static str> = super::recycle(v);
+        assert_eq!(w.capacity(), 32);
+        assert_eq!(w.as_ptr().cast::<u8>(), ptr);
+    }
 
     #[test]
     fn allocates_and_releases() {

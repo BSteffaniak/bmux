@@ -240,7 +240,7 @@ pub struct Lexer<'a> {
 
 /// Reusable buffers for decoding tokens.
 #[derive(Debug, Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     units: std::cell::RefCell<Vec<u16>>,
     raw: std::cell::RefCell<Vec<u16>>,
     text: std::cell::RefCell<String>,
@@ -270,7 +270,8 @@ impl<'a> Lexer<'a> {
             pos: 0,
             module,
             arena,
-            scratch: std::rc::Rc::default(),
+            // Shared with every lexer of the arena (each uses it one token at a time).
+            scratch: std::rc::Rc::clone(arena.spare().lexer.get_or_insert_with(std::rc::Rc::default)),
         }
     }
 

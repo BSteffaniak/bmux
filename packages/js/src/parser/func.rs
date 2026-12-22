@@ -225,9 +225,10 @@ impl<'a> Parser<'a> {
         }
         let tree = self.alloc(*f);
         let (src, arena) = (self.lx.source(), self.arena);
-        let analysis = self
-            .analysis
-            .get_or_insert_with(|| crate::compiler::analysis::Analysis::new(src, arena));
+        let spare = &mut self.spare_analysis;
+        let analysis = self.analysis.get_or_insert_with(|| {
+            crate::compiler::analysis::Analysis::with_parts(src, arena, spare.take())
+        });
         analysis.forget();
         let refs = analysis.refs(tree);
         if refs.has_eval() {

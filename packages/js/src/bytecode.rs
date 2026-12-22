@@ -1888,15 +1888,26 @@ impl Positions {
     /// Encodes `(code byte offset, source byte offset)` pairs, ascending by code offset.
     #[must_use]
     pub fn new(pairs: &[(u32, u32)]) -> Self {
-        let mut out = Vec::with_capacity(pairs.len() * 3);
-        let (mut pc, mut at) = (0u32, 0i64);
-        for &(p, a) in pairs {
-            leb_u(u64::from(p.saturating_sub(pc)), &mut out);
-            leb_i(i64::from(a) - at, &mut out);
-            pc = p;
-            at = i64::from(a);
+        thread_local! {
+            // Encoded into a reused buffer, so the result is one exact-size allocation.
+            static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        Self(out.into_boxed_slice())
+        BUF.with(|b| {
+            let mut out = b.borrow_mut();
+            out.clear();
+            let (mut pc, mut at) = (0u32, 0i64);
+            for &(p, a) in pairs {
+                leb_u(u64::from(p.saturating_sub(pc)), &mut out);
+                leb_i(i64::from(a) - at, &mut out);
+                pc = p;
+                at = i64::from(a);
+            }
+            let positions = Self(out.as_slice().into());
+            if out.capacity() > 1 << 16 {
+                *out = Vec::new();
+            }
+            positions
+        })
     }
 
     /// The pairs.

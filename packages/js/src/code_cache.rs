@@ -875,6 +875,7 @@ mod tests {
         let mut atoms = Atoms::new();
         let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("t.js"));
         let code = c.compile_program(&program).unwrap();
+        drop(c);
         let bytes = serialize(&code, &atoms);
         let mut fresh = Atoms::new();
         fresh.intern_str("shift the atom numbering");
@@ -901,6 +902,7 @@ mod tests {
         let mut atoms = Atoms::new();
         let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("m.js"));
         let (code, info) = c.compile_module(&program).unwrap();
+        drop(c);
         let bytes = serialize_module(&code, &info, &atoms);
         let mut fresh = Atoms::new();
         let (back, back_info) = deserialize_module(&bytes, &mut fresh, src).unwrap();

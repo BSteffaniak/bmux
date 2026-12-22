@@ -261,7 +261,114 @@ pub(crate) enum ScopeKind {
 /// A set of names in a parser scope. Hashed (in-crate FNV hasher, as for atoms): scopes are
 /// made and dropped for every block and function, an ordered set would allocate a node per few
 /// names, and a hash set keeps its capacity when the scope is reused.
-pub(crate) type NameSet<'a> = std::collections::HashSet<Name<'a>, crate::atoms::UnitsHashBuilder>;
+/// A set of declared names: a list searched linearly while small (most scopes declare a few
+/// names), with a hash index once it grows.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NameSet<'a> {
+    items: Vec<Name<'a>>,
+    index: Option<std::collections::HashSet<Name<'a>, crate::atoms::UnitsHashBuilder>>,
+}
+
+impl<'a> NameSet<'a> {
+    /// Sets up to this many names have no index.
+    const LINEAR: usize = 16;
+
+    pub fn contains(&self, n: &Name<'a>) -> bool {
+        self.index
+            .as_ref()
+            .map_or_else(|| self.items.iter().any(|x| x.0 == n.0), |i| i.contains(n))
+    }
+
+    pub fn insert(&mut self, n: Name<'a>) -> bool {
+        if self.contains(&n) {
+            return false;
+        }
+        self.items.push(n);
+        if let Some(i) = &mut self.index {
+            i.insert(n);
+        } else if self.items.len() > Self::LINEAR {
+            self.index = Some(self.items.iter().copied().collect());
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.index = None;
+    }
+
+    fn relife<'b>(self) -> NameSet<'b> {
+        NameSet {
+            items: crate::arena::recycle(self.items),
+            index: None,
+        }
+    }
+}
+
+impl<'a> Scope<'a> {
+    fn relife<'b>(self) -> Scope<'b> {
+        Scope {
+            kind: None,
+            lexical: self.lexical.relife(),
+            vars: self.vars.relife(),
+            params: self.params.relife(),
+            block_functions: self.block_functions.relife(),
+            simple_catch: false,
+        }
+    }
+}
+
+/// The parser's buffers kept between parses (see [`crate::arena::Spare`]).
+#[derive(Default)]
+pub(crate) struct Parts<'a> {
+    scopes: Vec<Scope<'a>>,
+    labels: Vec<Label<'a>>,
+    private_scopes: Vec<PrivateScope<'a>>,
+    fn_flags: Vec<FnFlags>,
+    direct_evals: Vec<u32>,
+    array_trailing_comma: Vec<u32>,
+    export_locals: Vec<(Name<'a>, u32)>,
+    lazy_children: Vec<LazyChild>,
+    skip: Vec<LazyChild>,
+    name_scratch: Vec<(Name<'a>, Span)>,
+    pools: Pools<'a>,
+    spare_scopes: Vec<Scope<'a>>,
+    analysis: Option<crate::compiler::analysis::Parts>,
+}
+
+impl<'a> Parts<'a> {
+    /// The same buffers, emptied, for a parse with another lifetime.
+    fn relife<'b>(self) -> Parts<'b> {
+        use crate::arena::recycle;
+        let mut lazy_children = self.lazy_children;
+        lazy_children.clear();
+        let mut skip = self.skip;
+        skip.clear();
+        let mut fn_flags = self.fn_flags;
+        fn_flags.clear();
+        let mut direct_evals = self.direct_evals;
+        direct_evals.clear();
+        let mut array_trailing_comma = self.array_trailing_comma;
+        array_trailing_comma.clear();
+        let mut private_scopes = self.private_scopes;
+        private_scopes.clear();
+        Parts {
+            scopes: recycle(self.scopes),
+            labels: recycle(self.labels),
+            private_scopes: recycle(private_scopes),
+            fn_flags,
+            direct_evals,
+            array_trailing_comma,
+            export_locals: recycle(self.export_locals),
+            lazy_children,
+            skip,
+            name_scratch: recycle(self.name_scratch),
+            pools: self.pools.relife(),
+            spare_scopes: self.spare_scopes.into_iter().map(Scope::relife).collect(),
+            analysis: self.analysis,
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Scope<'a> {
@@ -358,6 +465,37 @@ pub(crate) struct Parser<'a> {
     pub spare_scopes: Vec<Scope<'a>>,
     /// The capture analysis for lazy functions (made on first use, its buffers reused).
     pub analysis: Option<crate::compiler::analysis::Analysis<'a>>,
+    /// Buffers for [`Self::analysis`] from an earlier parse.
+    pub spare_analysis: Option<crate::compiler::analysis::Parts>,
+}
+
+impl Drop for Parser<'_> {
+    /// Gives the parser's buffers back to the arena for the next parse.
+    fn drop(&mut self) {
+        let mut spare_scopes = std::mem::take(&mut self.spare_scopes);
+        // Open scopes (a parse that failed) are kept too.
+        spare_scopes.extend(self.scopes.drain(..));
+        let parts = Parts {
+            scopes: std::mem::take(&mut self.scopes),
+            labels: std::mem::take(&mut self.labels),
+            private_scopes: std::mem::take(&mut self.private_scopes),
+            fn_flags: std::mem::take(&mut self.fn_flags),
+            direct_evals: std::mem::take(&mut self.direct_evals),
+            array_trailing_comma: std::mem::take(&mut self.array_trailing_comma),
+            export_locals: std::mem::take(&mut self.export_locals),
+            lazy_children: std::mem::take(&mut self.lazy_children),
+            skip: std::mem::take(&mut self.skip),
+            name_scratch: std::mem::take(&mut self.name_scratch),
+            pools: std::mem::take(&mut self.pools),
+            spare_scopes,
+            analysis: self
+                .analysis
+                .take()
+                .map(crate::compiler::analysis::Analysis::into_parts)
+                .or_else(|| self.spare_analysis.take()),
+        };
+        self.arena.spare().parser = Some(parts.relife());
+    }
 }
 
 /// A list element type with a pool of reusable buffers in [`Pools`].
@@ -372,6 +510,21 @@ macro_rules! pools {
         #[derive(Default)]
         pub(crate) struct Pools<'a> {
             $($field: std::cell::RefCell<Vec<Vec<$ty>>>,)*
+        }
+
+        impl<'a> Pools<'a> {
+            /// The same buffers, emptied, for a parse with another lifetime.
+            fn relife<'b>(self) -> Pools<'b> {
+                Pools {
+                    $($field: std::cell::RefCell::new(
+                        self.$field
+                            .into_inner()
+                            .into_iter()
+                            .map(crate::arena::recycle)
+                            .collect(),
+                    ),)*
+                }
+            }
         }
         $(impl<'a> Pooled<'a> for $ty {
             fn pool<'p>(pools: &'p Pools<'a>) -> &'p std::cell::RefCell<Vec<Vec<Self>>> {
@@ -422,39 +575,43 @@ impl<'a> Parser<'a> {
             class_field: options.in_class_field,
             ..Ctx::default()
         };
+        let parts = lx.arena().spare().parser.take().unwrap_or_default().relife();
+        let mut fn_flags = parts.fn_flags;
+        fn_flags.push(FnFlags::default());
         Self {
             arena: lx.arena(),
             lx,
             tok,
             prev_end: 0,
             ctx,
-            scopes: Vec::new(),
-            labels: Vec::new(),
+            scopes: parts.scopes,
+            labels: parts.labels,
             breakable: 0,
             iteration: 0,
-            private_scopes: Vec::new(),
-            fn_flags: vec![FnFlags::default()],
-            direct_evals: Vec::new(),
+            private_scopes: parts.private_scopes,
+            fn_flags,
+            direct_evals: parts.direct_evals,
             cover_init_error: None,
             yield_await_pos: None,
             await_ident_pos: None,
             has_top_level_await: false,
             arrow_cover: None,
             async_arrow_cover: None,
-            array_trailing_comma: Vec::new(),
+            array_trailing_comma: parts.array_trailing_comma,
             defer_cover: false,
             in_substatement: false,
             options,
             exported: BTreeSet::new(),
-            export_locals: Vec::new(),
+            export_locals: parts.export_locals,
             reparse_offset: None,
-            lazy_children: Vec::new(),
+            lazy_children: parts.lazy_children,
             children_mark: 0,
-            skip: Vec::new(),
-            name_scratch: Vec::new(),
-            pools: Pools::default(),
-            spare_scopes: Vec::new(),
+            skip: parts.skip,
+            name_scratch: parts.name_scratch,
+            pools: parts.pools,
+            spare_scopes: parts.spare_scopes,
             analysis: None,
+            spare_analysis: parts.analysis,
         }
     }
 

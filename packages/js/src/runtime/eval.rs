@@ -422,7 +422,9 @@ impl Runtime {
             Rc::from(src.as_str()),
             Rc::from("eval"),
         );
-        let code = match c.compile_eval(&program, &outer, true, desc.this_in_env) {
+        let compiled = c.compile_eval(&program, &outer, true, desc.this_in_env);
+        drop(c);
+        let code = match compiled {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),
         };
@@ -547,8 +549,9 @@ impl Runtime {
             Rc::from(wrapped.as_str()),
             Rc::from("anonymous"),
         );
-        let code = match c.compile_function(func, Some(crate::string::ConstStr::from("anonymous")))
-        {
+        let compiled = c.compile_function(func, Some(crate::string::ConstStr::from("anonymous")));
+        drop(c);
+        let code = match compiled {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),
         };

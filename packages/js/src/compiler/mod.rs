@@ -303,6 +303,8 @@ pub struct Compiler<'a, 's> {
     spare_buffers: Vec<FnBuffers<'s>>,
     /// Binding lists kept for reuse.
     spare_binds: Vec<Vec<(Name<'s>, BindKind)>>,
+    /// Scratch for placeholders' outward name tables.
+    outer_scratch: Vec<(crate::bytecode::SourceName, OuterRef)>,
 }
 
 /// A function context's growable buffers, reused from one function to the next: compiled code
@@ -319,6 +321,95 @@ struct FnBuffers<'s> {
 }
 
 /// An exact-size copy of `v`'s contents, leaving `v` empty with its capacity.
+impl<'s> Scope<'s> {
+    /// The same buffers, emptied, for a compilation with another lifetime.
+    fn relife<'b>(self) -> Scope<'b> {
+        Scope {
+            kind: self.kind,
+            bindings: Bindings {
+                items: crate::arena::recycle(self.bindings.items),
+                index: std::collections::HashMap::default(),
+            },
+            env_names: crate::arena::recycle(self.env_names),
+            has_env: false,
+            no_tdz_elision: false,
+        }
+    }
+}
+
+impl<'s> FnBuffers<'s> {
+    /// The same buffers, emptied, for a compilation with another lifetime.
+    fn relife<'b>(mut self) -> FnBuffers<'b> {
+        self.instrs.clear();
+        self.consts.clear();
+        self.handlers.clear();
+        self.positions.clear();
+        self.str_consts.clear();
+        FnBuffers {
+            scopes: crate::arena::recycle(self.scopes),
+            instrs: self.instrs,
+            consts: self.consts,
+            handlers: self.handlers,
+            jumps: crate::arena::recycle(self.jumps),
+            positions: self.positions,
+            str_consts: self.str_consts,
+        }
+    }
+}
+
+/// The compiler's buffers kept between compilations (see [`crate::arena::Spare`]).
+#[derive(Default)]
+pub(crate) struct Parts<'s> {
+    fns: Vec<FnCtx<'s>>,
+    chain_exits: Vec<Vec<u32>>,
+    spare_scopes: Vec<Scope<'s>>,
+    spare_buffers: Vec<FnBuffers<'s>>,
+    spare_binds: Vec<Vec<(Name<'s>, BindKind)>>,
+    outer_scratch: Vec<(crate::bytecode::SourceName, OuterRef)>,
+    analysis: Option<analysis::Parts>,
+}
+
+impl<'s> Parts<'s> {
+    /// The same buffers, emptied, for a compilation with another lifetime.
+    fn relife<'b>(self) -> Parts<'b> {
+        let mut chain_exits = self.chain_exits;
+        chain_exits.clear();
+        let mut outer_scratch = self.outer_scratch;
+        outer_scratch.clear();
+        Parts {
+            fns: crate::arena::recycle(self.fns),
+            chain_exits,
+            spare_scopes: self.spare_scopes.into_iter().map(Scope::relife).collect(),
+            spare_buffers: self.spare_buffers.into_iter().map(FnBuffers::relife).collect(),
+            spare_binds: self
+                .spare_binds
+                .into_iter()
+                .map(crate::arena::recycle)
+                .collect(),
+            outer_scratch,
+            analysis: self.analysis,
+        }
+    }
+}
+
+impl Drop for Compiler<'_, '_> {
+    /// Gives the compiler's buffers back to the arena for the next compilation.
+    fn drop(&mut self) {
+        let parts = Parts {
+            fns: std::mem::take(&mut self.fns),
+            chain_exits: std::mem::take(&mut self.chain_exits),
+            spare_scopes: std::mem::take(&mut self.spare_scopes),
+            spare_buffers: std::mem::take(&mut self.spare_buffers),
+            spare_binds: std::mem::take(&mut self.spare_binds),
+            outer_scratch: std::mem::take(&mut self.outer_scratch),
+            analysis: Some(
+                std::mem::replace(&mut self.analysis, Analysis::new("", self.arena)).into_parts(),
+            ),
+        };
+        self.arena.spare().compiler = Some(parts.relife());
+    }
+}
+
 fn exact<T>(v: &mut Vec<T>) -> Vec<T> {
     let mut out = Vec::with_capacity(v.len());
     out.append(v);
@@ -371,23 +462,25 @@ impl<'a, 's> Compiler<'a, 's> {
         source: Rc<str>,
         script: Rc<crate::bytecode::Script>,
     ) -> Self {
+        let parts = arena.spare().compiler.take().unwrap_or_default().relife();
         Self {
             atoms,
             arena,
-            analysis: Analysis::new(src, arena),
-            fns: Vec::new(),
+            analysis: Analysis::with_parts(src, arena, parts.analysis),
+            fns: parts.fns,
             script,
             source,
             completion_reg: None,
-            chain_exits: Vec::new(),
+            chain_exits: parts.chain_exits,
             self_name: None,
             field_name: None,
             outer: None,
             unit_strs: std::collections::HashMap::default(),
             text_strs: std::collections::HashMap::default(),
-            spare_scopes: Vec::new(),
-            spare_buffers: Vec::new(),
-            spare_binds: Vec::new(),
+            spare_scopes: parts.spare_scopes,
+            spare_buffers: parts.spare_buffers,
+            spare_binds: parts.spare_binds,
+            outer_scratch: parts.outer_scratch,
         }
     }
 
@@ -893,23 +986,24 @@ impl<'a, 's> Compiler<'a, 's> {
             .unwrap_or_else(ConstStr::empty);
         // A name no binding can have shows how unbound names resolve.
         let fallback = self.outer_ref(" ");
-        let mut names: Vec<(crate::bytecode::SourceName, OuterRef, &str)> = lazy
-            .refs
-            .entries(&self.source)
-            .filter_map(|(sn, n)| {
-                let r = self.outer_ref(n);
-                (r != fallback).then_some((sn, r, n))
-            })
-            .collect();
+        // Built in a reused buffer, so the table is one exact-size allocation.
+        let mut names = std::mem::take(&mut self.outer_scratch);
+        names.clear();
+        names.extend(lazy.refs.entries(&self.source).filter_map(|(sn, n)| {
+            let r = self.outer_ref(n);
+            (r != fallback).then_some((sn, r))
+        }));
         // Sorted by text for `OuterNames::get`.
-        names.sort_unstable_by(|a, b| a.2.cmp(b.2));
+        let (src, refs_extra) = (&*self.source, lazy.refs.extra());
+        names.sort_unstable_by(|a, b| a.0.text(src, refs_extra).cmp(b.0.text(src, refs_extra)));
         let extra: Box<[Rc<str>]> = if names.iter().any(|n| n.0.start == u32::MAX - 1) {
-            lazy.refs.extra().into()
+            refs_extra.into()
         } else {
             Box::default()
         };
-        let names: Box<[(crate::bytecode::SourceName, OuterRef)]> =
-            names.into_iter().map(|(sn, r, _)| (sn, r)).collect();
+        let table: Box<[(crate::bytecode::SourceName, OuterRef)]> = names.as_slice().into();
+        self.outer_scratch = names;
+        let names = table;
         let outer = OuterNames {
             names,
             extra,

@@ -98,16 +98,41 @@ struct Collector<'a, 's> {
     has_with: bool,
 }
 
+/// An analysis's buffers, kept for another parse (see [`crate::arena::Spare`]).
+pub struct Parts {
+    all_refs: std::collections::HashMap<usize, Refs, crate::atoms::UnitsHashBuilder>,
+    ref_buf: Vec<SourceName>,
+}
+
 impl<'s> Analysis<'s> {
     /// An analysis of a tree parsed from `src` into `arena`.
     #[must_use]
     pub fn new(src: &'s str, arena: &'s crate::arena::Arena) -> Self {
+        Self::with_parts(src, arena, None)
+    }
+
+    /// An analysis reusing the buffers of an earlier one.
+    #[must_use]
+    pub fn with_parts(src: &'s str, arena: &'s crate::arena::Arena, parts: Option<Parts>) -> Self {
+        let (all_refs, ref_buf) = parts.map_or_else(Default::default, |mut p| {
+            p.all_refs.clear();
+            (p.all_refs, p.ref_buf)
+        });
         Self {
             src,
             arena,
-            all_refs: std::collections::HashMap::default(),
-            ref_buf: Vec::new(),
+            all_refs,
+            ref_buf,
             spare_sets: Vec::new(),
+        }
+    }
+
+    /// The buffers, for another analysis.
+    #[must_use]
+    pub fn into_parts(self) -> Parts {
+        Parts {
+            all_refs: self.all_refs,
+            ref_buf: self.ref_buf,
         }
     }
 
