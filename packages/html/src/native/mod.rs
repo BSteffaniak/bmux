@@ -127,6 +127,26 @@ struct Progress {
     stale: bool,
 }
 
+/// A selection end: its node (id bits) and offset.
+type SelectionEnd = Option<(u64, usize)>;
+
+/// What [`NativePage::content_skips`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SkipsKey {
+    /// The layout it reads (tree serial, epoch, cell height).
+    tree: Option<(u64, u32, u32)>,
+    window: Option<std::ops::Range<u32>>,
+    /// Style generation and DOM version.
+    styles: (u64, u64),
+    focus: Option<u64>,
+    selection: (SelectionEnd, SelectionEnd),
+    /// Top-layer and targeted elements.
+    flagged: Vec<u64>,
+    revealed: Option<u64>,
+    /// Bumped whenever the skipped contents set or the remembered sizes' sources change.
+    inputs: u64,
+}
+
 /// A target the host reveals ([`LayoutEngine::keep_relevant`]).
 #[derive(Debug)]
 struct Revealed {
@@ -228,6 +248,15 @@ pub struct NativePage {
     /// The target the host reveals ([`LayoutEngine::keep_relevant`]), relevant to the user
     /// until the root window moves after the layout that showed it (the window then).
     revealed: Option<Revealed>,
+    /// The latest [`Self::content_skips`] answers and what they read.
+    skips_memo: Vec<(SkipsKey, bmux_layout::ContentSkips)>,
+    /// Bumped by every change of the set of elements whose contents skip.
+    skips_set: u64,
+    /// Bumped whenever what remembered sizes come from may have changed.
+    skips_inputs: u64,
+    /// The style generation and skipped-contents version [`Self::note_contents`] last
+    /// noted.
+    noted: Option<(u64, u64)>,
     /// Layouts no longer kept, dropped at the next [`Page::tick`] (dropping one takes about
     /// as long as a tenth of a layout of it, better spent once the page is idle).
     trash: Vec<Laid>,
@@ -305,6 +334,10 @@ impl NativePage {
             skip_states: BTreeMap::new(),
             skip_reported: BTreeMap::new(),
             revealed: None,
+            skips_memo: Vec::new(),
+            skips_set: 0,
+            skips_inputs: 0,
+            noted: None,
             paint_epoch: 0,
         };
         if !scripting {
@@ -1121,6 +1154,53 @@ impl NativePage {
         laid: Option<(&FragmentTree, CellSize)>,
     ) -> bmux_layout::ContentSkips {
         self.visibility();
+        // The same inputs as last time: the same answer (a layout and the check after it,
+        // and a page laid out again at a width it has a layout for, ask twice).
+        let key = self.skips_key(laid);
+        if let Some((_, skips)) = self.skips_memo.iter().find(|(memo, _)| *memo == key) {
+            return skips.clone();
+        }
+        let skips = self.compute_skips(laid);
+        // A few: the layouts kept at other widths ask too.
+        if self.skips_memo.len() >= 4 {
+            self.skips_memo.remove(0);
+        }
+        self.skips_memo.push((key, skips.clone()));
+        skips
+    }
+
+    /// What [`Self::content_skips`] reads, as a value to compare.
+    fn skips_key(&mut self, laid: Option<(&FragmentTree, CellSize)>) -> SkipsKey {
+        let dom = &mut self.native.dom;
+        let document = dom.document();
+        let point = |p: Option<bmux_dom::BoundaryPoint>| p.map(|p| (p.node.to_bits(), p.offset));
+        SkipsKey {
+            tree: laid.map(|(tree, cell)| (tree.serial(), tree.epoch(), cell.height.to_bits())),
+            window: self.root_window.clone().filter(|_| !self.progress.whole),
+            styles: (self.styles.generation, dom.version()),
+            focus: dom.focused_element(document).map(Id::to_bits),
+            selection: (
+                point(dom.selection_anchor(document)),
+                point(dom.selection_focus(document)),
+            ),
+            flagged: dom
+                .top_layer_and_targets()
+                .iter()
+                .map(|id| id.to_bits())
+                .collect(),
+            revealed: self
+                .revealed
+                .as_ref()
+                .map(|revealed| revealed.target.to_bits()),
+            inputs: self.skips_inputs,
+        }
+    }
+
+    /// [`Self::content_skips`] worked out.
+    fn compute_skips(
+        &mut self,
+        laid: Option<(&FragmentTree, CellSize)>,
+    ) -> bmux_layout::ContentSkips {
         let mut skips = bmux_layout::ContentSkips::default();
         let Some(visibility) = self.auto_visibility.take() else {
             return skips;
@@ -1188,8 +1268,13 @@ impl NativePage {
         else {
             return;
         };
+        let noted = (visibility.generation, self.skips_set);
+        if self.noted == Some(noted) {
+            return;
+        }
+        self.noted = Some(noted);
         let skipped = &boxes.skipped_contents().skipped;
-        self.shown_contents = visibility
+        let shown: Vec<u64> = visibility
             .intrinsic
             .iter()
             .filter(|&(&bits, &cv)| match cv {
@@ -1199,6 +1284,12 @@ impl NativePage {
             })
             .map(|(&bits, _)| bits)
             .collect();
+        // Other elements' sizes are remembered from layouts now: what reads them is
+        // computed again.
+        if shown != self.shown_contents {
+            self.shown_contents = shown;
+            self.skips_inputs += 1;
+        }
         if self.skip_states.len() > visibility.auto.len() {
             self.skip_states.clear();
         }
@@ -1445,6 +1536,25 @@ impl NativePage {
         Ok(snapshot)
     }
 
+    /// Hand the box tree the contents to skip ([`Self::content_skips`]).
+    fn update_skips(&mut self) {
+        // `content-visibility: auto` contents off the root window skip layout and paint.
+        let laid = self.laid.take();
+        let skips = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
+        self.laid = laid;
+        if let Some(boxes) = self.boxes.as_mut()
+            && *boxes.skipped_contents() != skips
+        {
+            let moved = boxes.skipped_contents().skipped != skips.skipped;
+            self.progress.stale |= moved;
+            boxes.set_skipped_contents(skips);
+            if moved {
+                self.skips_set += 1;
+            }
+            self.skips_inputs += 1;
+        }
+    }
+
     /// Whether what the latest layout skips differs from what it shows calls for.
     fn skips_moved(&mut self) -> bool {
         if self.progress.whole {
@@ -1481,16 +1591,7 @@ impl NativePage {
                 self.revealed = None;
             }
         }
-        // `content-visibility: auto` contents off the root window skip layout and paint.
-        let laid = self.laid.take();
-        let skips = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
-        self.laid = laid;
-        if let Some(boxes) = self.boxes.as_mut()
-            && *boxes.skipped_contents() != skips
-        {
-            self.progress.stale |= boxes.skipped_contents().skipped != skips.skipped;
-            boxes.set_skipped_contents(skips);
-        }
+        self.update_skips();
         let focused = self.native.dom.focused_element(self.native.dom.document());
         let Kept {
             tree,

@@ -363,6 +363,9 @@ pub struct FragmentTree {
     changes: TreeChanges,
     /// Bumped by every update: memoized origins of older epochs are stale.
     epoch: u32,
+    /// Unique to this tree (and its clones' first states): with `epoch`, identifies what
+    /// a query of it read ([`Self::serial`]).
+    serial: u64,
     /// Memoized origins, with the path a lookup walks (kept to reuse its allocation).
     origins: RefCell<Origins>,
 }
@@ -574,6 +577,10 @@ impl FragmentTree {
             clip_rects: Vec::new(),
             changes: TreeChanges::default(),
             epoch: 0,
+            serial: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             origins: RefCell::new((Vec::new(), Vec::new())),
         };
         tree.update(document, boxes, viewport, scroll, &[]);
@@ -688,6 +695,14 @@ impl FragmentTree {
     #[must_use]
     pub const fn epoch(&self) -> u32 {
         self.epoch
+    }
+
+    /// A number no other tree made by [`Self::new`] has: with [`Self::epoch`] it
+    /// identifies the tree's geometry (results derived from it hold while both do; a
+    /// clone shares both until either is updated).
+    #[must_use]
+    pub const fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// What changed since the last call.
