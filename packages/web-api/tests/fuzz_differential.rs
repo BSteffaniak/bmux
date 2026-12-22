@@ -875,8 +875,21 @@ fn huge_main(a: &Args) {
     println!("{runs} programs within the bounds (huge-lengths mode)");
 }
 
+/// A script code cache that hands out one buffer of damaged bytes (the same shared buffer to
+/// every runtime, as a real cache does) and keeps nothing offered to it.
+struct DamagedCache(std::sync::Arc<[u8]>);
+
+impl bmux_js::ModuleCodeCache for DamagedCache {
+    fn lookup(&self, _: &str) -> Option<std::sync::Arc<[u8]>> {
+        Some(self.0.clone())
+    }
+
+    fn store(&self, _: &str, _: Vec<u8>) {}
+}
+
 /// `--mode bytecode-mutation`: every program's code-cache bytes are damaged (a few random
-/// bytes replaced, flipped or nudged) and loaded again, many times per program.
+/// bytes replaced, flipped or nudged) and loaded again, many times per program, on their own
+/// and as a code cache's shared bytes in two runtimes.
 fn mutation_main(a: &Args) {
     let strict = std::env::args().any(|x| x == "--strict");
     let trace = std::env::args().any(|x| x == "--trace");
@@ -929,13 +942,25 @@ fn mutation_main(a: &Args) {
             }
             loads += 1;
             let outcome = std::panic::catch_unwind(|| {
-                let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
-                    max_steps: Some(200_000),
-                    max_heap_bytes: Some(64 << 20),
-                    ..bmux_js::RuntimeOptions::default()
-                });
-                rt.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
-                rt.eval_script_bytes(&m, &src).is_some()
+                let bounded = || {
+                    let rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
+                        max_steps: Some(200_000),
+                        max_heap_bytes: Some(64 << 20),
+                        ..bmux_js::RuntimeOptions::default()
+                    });
+                    rt.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
+                    rt
+                };
+                let accepted = bounded().eval_script_bytes(&m, &src).is_some();
+                // The same damaged bytes as a code cache's, shared by two runtimes: the
+                // first checks each body it runs, the second takes the process's verdict.
+                let shared = std::rc::Rc::new(DamagedCache(m.as_slice().into()));
+                for _ in 0..2 {
+                    let mut rt = bounded();
+                    rt.set_script_code_cache(Some(shared.clone()));
+                    let _ = rt.eval_script(&src, "fuzz.js");
+                }
+                accepted
             });
             match outcome {
                 Ok(true) => accepted += 1,

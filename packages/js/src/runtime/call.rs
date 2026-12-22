@@ -437,18 +437,19 @@ impl Runtime {
         let compiled = if let Some(c) = lazy.compiled.get() {
             c.clone()
         } else {
-            let c = match &lazy.cached {
-                // A body left in the code-cache bytes: decoded and verified now.
+            let (c, checked) = match &lazy.cached {
+                // A body left in the code-cache bytes: decoded now, and verified (once per
+                // process for bytes a code cache shares between runtimes).
                 Some(body) => {
                     let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
                     let decoded = body.decode();
                     drop(decoding);
                     match decoded {
-                        Some(c) => c,
+                        Some((c, checked)) => (c, Some(checked)),
                         None => return self.syntax_error("function source is unavailable"),
                     }
                 }
-                None => self.compile_lazy(&code, lazy)?,
+                None => (self.compile_lazy(&code, lazy)?, None),
             };
             // Damaged placeholder data (from a code cache) can name a span that parses as a
             // placeholder again: such code never runs.
@@ -456,8 +457,13 @@ impl Runtime {
                 return self.syntax_error("function source is unavailable");
             }
             // So can placeholder data naming outer bindings: code compiled from a code cache's
-            // placeholder is verified against the environments its closure really has.
-            if code.script.from_cache && !self.meets_scopes(&c, env) {
+            // placeholder is verified against the environments its closure really has (a
+            // decoded body was verified, and what it needs found, by `decode`).
+            let met = checked.as_ref().map_or_else(
+                || !code.script.from_cache || self.meets_scopes(&c, env),
+                |checked| self.meets_needs(checked.needs(), env),
+            );
+            if !met {
                 return self.syntax_error("function source is unavailable");
             }
             let _ = lazy.compiled.set(c.clone());
@@ -525,8 +531,14 @@ impl Runtime {
         let Ok(needs) = crate::bytecode::verify::ScopeCheck::default().needs(code) else {
             return false;
         };
+        self.meets_needs(needs.as_deref().unwrap_or_default(), env)
+    }
+
+    /// Whether the environment chain from `env` has every environment and slot `needs` names
+    /// (see [`crate::bytecode::verify::EnvNeeds`]).
+    fn meets_needs(&self, needs: &[u32], env: Option<Gc>) -> bool {
         let mut e = env;
-        for &n in needs.iter().flatten() {
+        for &n in needs {
             let Some(g) = e else {
                 return false;
             };

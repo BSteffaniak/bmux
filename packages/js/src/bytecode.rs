@@ -865,6 +865,11 @@ impl<'a> Reader<'a> {
         self.take(1).map(|b| b[0])
     }
 
+    /// The next byte, not taken.
+    pub(crate) fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
     pub(crate) fn u16(&mut self) -> Option<u16> {
         self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
     }
@@ -1916,8 +1921,10 @@ pub struct FunctionCode {
 /// The parts of a [`FunctionCode`] only compiled code has.
 #[derive(Debug, Default, Clone)]
 pub struct Body {
-    /// The encoded instructions (see [`define_instrs`]); verified before they run.
-    pub code: Box<[u8]>,
+    /// The encoded instructions (see [`define_instrs`]); verified before they run. Shared:
+    /// every runtime that loads the same code-cache bytes runs one copy (see
+    /// [`crate::code_cache`]).
+    pub code: std::sync::Arc<[u8]>,
     /// The names instructions refer to (their `NameIx` operands index it).
     pub names: Box<[Atom]>,
     /// Exception handlers and mapped-arguments parameter names, which most functions lack.
@@ -2201,7 +2208,7 @@ impl FunctionCode {
 /// Source positions, compactly: a byte stream of (byte offset delta, unsigned LEB128;
 /// source offset delta, signed LEB128) pairs, ascending by byte offset.
 #[derive(Debug, Clone, Default)]
-pub struct Positions(Box<[u8]>);
+pub struct Positions(std::sync::Arc<[u8]>);
 
 impl Positions {
     /// Encodes `(code byte offset, source byte offset)` pairs, ascending by code offset.

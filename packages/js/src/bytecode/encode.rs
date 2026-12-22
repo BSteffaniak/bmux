@@ -16,7 +16,7 @@ use crate::value::Atom;
 /// A function's encoded form.
 pub(crate) struct Encoded {
     /// The byte stream.
-    pub code: Box<[u8]>,
+    pub code: std::sync::Arc<[u8]>,
     /// The name table.
     pub names: Box<[Atom]>,
     /// Handlers, in byte offsets.
@@ -220,7 +220,7 @@ pub(crate) fn encode(
                 .iter()
                 .map(|&(pc, at)| (offset_of(&s.offsets, pc), at)),
         );
-        let code: Box<[u8]> = s.code.as_slice().into();
+        let code: std::sync::Arc<[u8]> = s.code.as_slice().into();
         if s.code.capacity() > 1 << 16 {
             s.code = Vec::new();
         }

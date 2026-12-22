@@ -13,10 +13,19 @@
 //! and leaves each nested function a placeholder holding its body's place in the bytes
 //! ([`CachedBody`]): the body is decoded, and verified, on the function's first call, so a
 //! page pays only for the functions it runs.
+//!
+//! Bytes loaded from a code cache ([`deserialize_shared`]) are the same buffer in every runtime
+//! of the process that loads them, and a body's checks depend on its bytes alone. So the
+//! process keeps, per buffer and body offset, what a body was checked to be ([`Checked`]: the
+//! verifier's verdict, the environments its code reaches around itself, its instruction and
+//! position bytes). The first load of a body decodes and verifies it; later loads, in any
+//! runtime, decode only what is theirs (names as their atoms, constants, nested functions'
+//! placeholders), compare its name table and constant kinds with what was checked, and run
+//! the same instruction bytes. Bytes that fail a check are never recorded.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
@@ -47,22 +56,31 @@ struct Writer<'a> {
     verbatim: Option<Seed>,
 }
 
-/// Code-cache bytes and their atom table (see [`Writer::seed`]).
-type Seed = (Arc<[u8]>, Rc<[Atom]>);
+/// Code-cache bytes and their atom table (see [`Writer::seed`]): the load they came from.
+type Seed = Rc<Origin>;
 
-/// Where a function's body is in the code-cache bytes it was loaded from, decoded on the
-/// function's first call (see the module docs).
-pub struct CachedBody {
-    /// The bytes (shared by every placeholder loaded from them).
+/// What every placeholder from one load of code-cache bytes shares.
+struct Origin {
+    /// The bytes.
     blob: Arc<[u8]>,
-    /// The function's encoding: `blob[start..end]`.
-    start: usize,
-    end: usize,
     /// The bytes' atom table, interned in the runtime that loaded them.
     atoms: Rc<[Atom]>,
     /// The script with its source, and without (for functions written without one).
     script: Rc<crate::bytecode::Script>,
     bare: Rc<crate::bytecode::Script>,
+    /// The bytes' bodies checked so far in this process, when the bytes are shared between
+    /// runtimes (a code cache's).
+    bodies: Option<Arc<BlobBodies>>,
+}
+
+/// Where a function's body is in the code-cache bytes it was loaded from, decoded on the
+/// function's first call (see the module docs).
+pub struct CachedBody {
+    /// The load (bytes, atoms, script) every placeholder from it shares.
+    origin: Rc<Origin>,
+    /// The function's encoding: `blob[start..end]`.
+    start: usize,
+    end: usize,
 }
 
 impl std::fmt::Debug for CachedBody {
@@ -75,23 +93,91 @@ impl std::fmt::Debug for CachedBody {
 }
 
 impl CachedBody {
-    /// The function, decoded and verified (its own nested functions stay placeholders); `None`
-    /// when the bytes are damaged.
+    /// The function, decoded and verified (its own nested functions stay placeholders), with
+    /// what its encoding was checked to need; `None` when the bytes are damaged.
     #[must_use]
-    pub fn decode(&self) -> Option<Rc<FunctionCode>> {
-        let mut r = Reader::new(self.blob.get(..self.end)?);
+    pub fn decode(&self) -> Option<(Rc<FunctionCode>, Arc<Checked>)> {
+        let mut r = Reader::new(self.origin.blob.get(..self.end)?);
         r.take(self.start)?;
         let mut l = Loader {
             r,
-            blob: Arc::clone(&self.blob),
-            atoms: Rc::clone(&self.atoms),
-            script: Rc::clone(&self.script),
-            bare: Rc::clone(&self.bare),
+            origin: Rc::clone(&self.origin),
+            checked: None,
             scratch: Vec::new(),
         };
         let f = l.function(true)?;
-        (l.r.done() && f.lazy.is_none()).then_some(f)
+        (l.r.done() && f.lazy.is_none()).then_some(())?;
+        Some((f, l.checked?))
     }
+}
+
+/// What a function body's encoding was checked to be, from its bytes alone.
+///
+/// That is the bytecode verifier's verdict and the environments the code reaches around
+/// itself. Bytes a code cache shares between runtimes are checked once per process; every runtime that loads
+/// them runs the same instruction and position bytes (J5).
+#[derive(Debug)]
+pub struct Checked {
+    /// The instructions.
+    code: Arc<[u8]>,
+    /// The source positions.
+    positions: crate::bytecode::Positions,
+    /// The length of the name table the instructions were checked against.
+    names: usize,
+    /// The kinds of the constants (their tags in the bytes) they were checked against.
+    kinds: Box<[u8]>,
+    /// What the code needs of the environments around its closures.
+    needs: crate::bytecode::verify::EnvNeeds,
+}
+
+impl Checked {
+    /// By depth from a closure's environment, the slot count each enclosing environment must
+    /// at least have (see [`crate::bytecode::verify::EnvNeeds`]).
+    #[must_use]
+    pub fn needs(&self) -> &[u32] {
+        &self.needs
+    }
+}
+
+/// The bodies of one code-cache byte buffer checked so far in this process, by the offset of
+/// their function's encoding.
+struct BlobBodies {
+    /// The buffer (weak: the cache that holds it decides how long it lives; while this entry
+    /// exists, its address cannot be reused by other bytes).
+    bytes: std::sync::Weak<[u8]>,
+    bodies: Mutex<BTreeMap<usize, Arc<Checked>>>,
+}
+
+impl BlobBodies {
+    fn get(&self, start: usize) -> Option<Arc<Checked>> {
+        lock(&self.bodies).get(&start).cloned()
+    }
+
+    fn insert(&self, start: usize, checked: Arc<Checked>) {
+        lock(&self.bodies).insert(start, checked);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Every shared code-cache byte buffer loaded in this process, by address.
+static BLOBS: Mutex<BTreeMap<usize, Arc<BlobBodies>>> = Mutex::new(BTreeMap::new());
+
+/// The process's table of `blob`'s checked bodies. Tables of buffers that are gone are dropped
+/// first; a remaining table at the same address is this buffer's, since its weak reference
+/// keeps any earlier buffer's allocation (and so its address) from being reused.
+fn bodies_of(blob: &Arc<[u8]>) -> Arc<BlobBodies> {
+    let key = Arc::as_ptr(blob).cast::<u8>() as usize;
+    let mut blobs = lock(&BLOBS);
+    blobs.retain(|_, b| b.bytes.strong_count() > 0);
+    Arc::clone(blobs.entry(key).or_insert_with(|| {
+        Arc::new(BlobBodies {
+            bytes: Arc::downgrade(blob),
+            bodies: Mutex::new(BTreeMap::new()),
+        })
+    }))
 }
 
 impl Writer<'_> {
@@ -150,16 +236,15 @@ impl Writer<'_> {
             // Never called here. From the bytes that seeded the atom table, its encoding is
             // copied as it is (its atom indices mean the same here); from other bytes it is
             // decoded with their atoms and written again.
-            if let Some((blob, atoms)) = &self.verbatim
-                && Arc::ptr_eq(blob, &body.blob)
-                && Rc::ptr_eq(atoms, &body.atoms)
-                && let Some(bytes) = body.blob.get(body.start..body.end)
+            if let Some(origin) = &self.verbatim
+                && Rc::ptr_eq(origin, &body.origin)
+                && let Some(bytes) = origin.blob.get(body.start..body.end)
             {
                 self.out.extend_from_slice(bytes);
                 return;
             }
             match body.decode() {
-                Some(c) => self.function(&c),
+                Some((c, _)) => self.function(&c),
                 None => self.failed = true,
             }
             return;
@@ -457,7 +542,8 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
     // from those bytes, so the table starts as theirs. Their length is about the result's.
     if let Some(body) = first_cached(code) {
         w.seed(body);
-        w.out.reserve_exact(body.blob.len() + body.blob.len() / 8);
+        w.out
+            .reserve_exact(body.origin.blob.len() + body.origin.blob.len() / 8);
     }
     w.u32(VERSION);
     w.bool(info.is_some());
@@ -499,7 +585,7 @@ impl Writer<'_> {
     /// Starts the atom table as `body`'s bytes' (index for index), unless an atom repeats in
     /// it (then the table starts empty and nothing is copied).
     fn seed(&mut self, body: &CachedBody) {
-        for (i, &a) in body.atoms.iter().enumerate() {
+        for (i, &a) in body.origin.atoms.iter().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             if self.table.insert(a, i).is_some() {
                 self.table.clear();
@@ -508,7 +594,7 @@ impl Writer<'_> {
             }
             self.strings.push(a);
         }
-        self.verbatim = Some((Arc::clone(&body.blob), Rc::clone(&body.atoms)));
+        self.verbatim = Some(Rc::clone(&body.origin));
     }
 }
 
@@ -527,22 +613,22 @@ pub fn serialize_module(code: &FunctionCode, info: &ModuleInfo, atoms: &Atoms) -
 
 /// The decoded body of a function.
 struct Body {
-    code: Box<[u8]>,
+    code: Arc<[u8]>,
     names: Box<[Atom]>,
     consts: Vec<Const>,
     handlers: Vec<Handler>,
     positions: crate::bytecode::Positions,
     param_names: Vec<Atom>,
+    /// The constants' kinds (their tags), when the body was not checked before.
+    kinds: Vec<u8>,
 }
 
 struct Loader<'a> {
     r: Reader<'a>,
-    /// The bytes being read (kept by the placeholders this makes).
-    blob: Arc<[u8]>,
-    atoms: Rc<[Atom]>,
-    /// The script with its source, and without (for functions written without one).
-    script: Rc<crate::bytecode::Script>,
-    bare: Rc<crate::bytecode::Script>,
+    /// The load (kept by the placeholders this makes).
+    origin: Rc<Origin>,
+    /// What the function decoded eagerly was checked to be.
+    checked: Option<Arc<Checked>>,
     /// Code units of the string being read, reused (no allocation per string).
     scratch: Vec<u16>,
 }
@@ -593,7 +679,7 @@ impl Loader<'_> {
     }
 
     fn atom(&mut self) -> Option<Atom> {
-        self.atoms.get(self.r.u32()? as usize).copied()
+        self.origin.atoms.get(self.r.u32()? as usize).copied()
     }
 
     fn atoms(&mut self) -> Option<Vec<Atom>> {
@@ -603,6 +689,7 @@ impl Loader<'_> {
 
     /// A function: decoded when `eager`, else (when it has a body) a placeholder holding the
     /// body's place, decoded on its first call.
+    #[allow(clippy::too_many_lines)] // One record, read field by field.
     fn function(&mut self, eager: bool) -> Option<Rc<FunctionCode>> {
         let start = self.r.at();
         let name = self.const_str()?;
@@ -618,7 +705,7 @@ impl Loader<'_> {
         let has_source = self.bool()?;
         let span = (self.r.u32()?, self.r.u32()?);
         // Spans index the source (`Function.prototype.toString`, lazy compilation).
-        let src = self.script.source.as_deref().unwrap_or("");
+        let src = self.origin.script.source.as_deref().unwrap_or("");
         if span.0 > span.1
             || !src.is_char_boundary(span.0 as usize)
             || !src.is_char_boundary(span.1 as usize)
@@ -630,26 +717,17 @@ impl Loader<'_> {
         let is_derived = self.bool()?;
         let is_module = self.bool()?;
         let placeholder = self.bool()?;
-        let mut code: Box<[u8]> = Box::default();
-        let mut names: Box<[Atom]> = Box::default();
-        let mut consts = Vec::new();
-        let mut handlers = Vec::new();
-        let mut positions = crate::bytecode::Positions::default();
-        let mut param_names = Vec::new();
+        let mut decoded = None;
+        // A body these bytes' earlier loads in the process checked already.
+        let mut known = None;
         let lazy = if placeholder {
             Some(Box::new(self.lazy()?))
         } else {
             let len = self.len()?;
             let end = self.r.at().checked_add(len)?;
             if eager {
-                Body {
-                    code,
-                    names,
-                    consts,
-                    handlers,
-                    positions,
-                    param_names,
-                } = self.body()?;
+                known = self.origin.bodies.as_ref().and_then(|b| b.get(start));
+                decoded = Some(self.body(known.as_deref())?);
                 if self.r.at() != end {
                     return None;
                 }
@@ -657,28 +735,30 @@ impl Loader<'_> {
             } else {
                 self.r.take(len)?;
                 Some(Box::new(LazyCode::cached(CachedBody {
-                    blob: Arc::clone(&self.blob),
+                    origin: Rc::clone(&self.origin),
                     start,
                     end,
-                    atoms: Rc::clone(&self.atoms),
-                    script: Rc::clone(&self.script),
-                    bare: Rc::clone(&self.bare),
                 })))
             }
         };
-        // Only compiled code has a body: a placeholder (from source or cached) has none.
-        let body = lazy.is_none().then(|| {
-            Box::new(crate::bytecode::Body {
-                code,
-                names,
-                extra: crate::bytecode::Extra::new(handlers.into(), param_names.into()),
-                positions,
-            })
-        });
+        let (body, consts, kinds) = match decoded {
+            // Only compiled code has a body: a placeholder (from source or cached) has none.
+            None => (None, Box::default(), Vec::new()),
+            Some(b) => (
+                Some(Box::new(crate::bytecode::Body {
+                    code: b.code,
+                    names: b.names,
+                    extra: crate::bytecode::Extra::new(b.handlers.into(), b.param_names.into()),
+                    positions: b.positions,
+                })),
+                b.consts.into_boxed_slice(),
+                b.kinds,
+            ),
+        };
         let f = FunctionCode {
             name,
             body,
-            consts: consts.into(),
+            consts,
             length,
             num_regs,
             param_regs,
@@ -690,9 +770,9 @@ impl Loader<'_> {
             this_mode,
             feedback,
             script: if has_source {
-                self.script.clone()
+                self.origin.script.clone()
             } else {
-                self.bare.clone()
+                self.origin.bare.clone()
             },
             span,
             is_class_constructor,
@@ -701,8 +781,33 @@ impl Loader<'_> {
             lazy,
             slack: crate::bytecode::Slack::default(),
         };
-        // Bytes from outside are checked before anything runs them.
-        crate::bytecode::verify::verify(&f).ok()?;
+        if let Some(checked) = known {
+            // The same bytes, checked when they were first loaded: what the checks read (the
+            // header's sizes, the name table's length and the constants' kinds) decodes the
+            // same from them, and `body` compared the tables again.
+            debug_assert!(crate::bytecode::verify::verify(&f).is_ok());
+            self.checked = Some(checked);
+        } else if f.body.is_some() {
+            // Bytes from outside are checked before anything runs them.
+            crate::bytecode::verify::verify(&f).ok()?;
+            let needs = crate::bytecode::verify::ScopeCheck::default()
+                .needs(&f)
+                .ok()?
+                .unwrap_or_default();
+            let checked = Arc::new(Checked {
+                code: Arc::clone(&f.body.as_ref()?.code),
+                positions: f.positions()?.clone(),
+                names: f.names().len(),
+                kinds: kinds.into_boxed_slice(),
+                needs,
+            });
+            if let Some(b) = &self.origin.bodies {
+                b.insert(start, Arc::clone(&checked));
+            }
+            self.checked = Some(checked);
+        } else {
+            crate::bytecode::verify::verify(&f).ok()?;
+        }
         crate::bytecode::stats::note_function(0, f.code().len(), 0, f.meta_bytes());
         Some(Rc::new(f))
     }
@@ -730,14 +835,34 @@ impl Loader<'_> {
         })
     }
 
-    /// A function's body (see [`Body`]).
-    fn body(&mut self) -> Option<Body> {
+    /// A function's body (see [`Body`]). With what an earlier load checked it to be, its
+    /// instructions and positions are that load's (shared, not copied) and its name table
+    /// and constants must match what was checked.
+    fn body(&mut self, known: Option<&Checked>) -> Option<Body> {
         let n = self.len()?;
-        let code: Box<[u8]> = self.r.take(n)?.into();
+        let bytes = self.r.take(n)?;
+        let code = match known {
+            Some(k) => (k.code.len() == n).then(|| Arc::clone(&k.code))?,
+            None => Arc::from(bytes),
+        };
         let names = self.atoms()?.into_boxed_slice();
         let n = self.len()?;
         let mut consts = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
+        let mut kinds = Vec::new();
+        if let Some(k) = known {
+            if names.len() != k.names || n != k.kinds.len() {
+                return None;
+            }
+        } else {
+            kinds.reserve_exact(n.min(1 << 20));
+        }
+        for i in 0..n {
+            let tag = self.r.peek()?;
+            match known {
+                Some(k) if k.kinds.get(i) != Some(&tag) => return None,
+                Some(_) => {}
+                None => kinds.push(tag),
+            }
             consts.push(self.konst()?);
         }
         let n = self.len()?;
@@ -751,7 +876,11 @@ impl Loader<'_> {
             });
         }
         let n = self.len()?;
-        let positions = crate::bytecode::Positions::from_bytes(self.r.take(n)?)?;
+        let bytes = self.r.take(n)?;
+        let positions = match known {
+            Some(k) => (k.positions.bytes().len() == n).then(|| k.positions.clone())?,
+            None => crate::bytecode::Positions::from_bytes(bytes)?,
+        };
         let param_names = self.atoms()?;
         Some(Body {
             code,
@@ -760,6 +889,7 @@ impl Loader<'_> {
             handlers,
             positions,
             param_names,
+            kinds,
         })
     }
 
@@ -772,7 +902,7 @@ impl Loader<'_> {
             1 => {
                 let (start, len) = (self.r.u32()?, self.r.u32()?);
                 // The range must name text of this script's source (damaged bytes are rejected).
-                let source = self.script.source.as_deref()?;
+                let source = self.origin.script.source.as_deref()?;
                 source.get(start as usize..(start as usize).checked_add(len as usize)?)?;
                 Some(crate::bytecode::BindingName::Source { start, len })
             }
@@ -1002,6 +1132,7 @@ fn load(
     blob: &Arc<[u8]>,
     atoms: &mut Atoms,
     source: &Arc<str>,
+    share: bool,
 ) -> Option<(Rc<FunctionCode>, Option<ModuleInfo>)> {
     let bytes: &[u8] = blob;
     let table_at = bytes.len().checked_sub(4)?;
@@ -1023,49 +1154,43 @@ fn load(
         );
         table.push(atoms.intern(&units));
     }
-    let mut l = Loader {
-        r: Reader::new(bytes.get(..at)?),
-        blob: Arc::clone(blob),
-        atoms: table.into(),
-        script: Rc::new(crate::bytecode::Script {
-            source: None,
-            name: Rc::from(""),
-            from_cache: true,
-        }),
-        bare: Rc::new(crate::bytecode::Script {
-            source: None,
-            name: Rc::from(""),
-            from_cache: true,
-        }),
-        scratch: units,
-    };
-    if l.r.u32()? != VERSION {
+    let mut r = Reader::new(bytes.get(..at)?);
+    if r.u32()? != VERSION {
         return None;
     }
-    let module = l.bool()?;
-    let name: Rc<str> = Rc::from(l.text()?);
-    l.script = Rc::new(crate::bytecode::Script {
-        source: Some(Arc::clone(source)),
-        name: name.clone(),
-        from_cache: true,
-    });
-    l.bare = Rc::new(crate::bytecode::Script {
-        source: None,
-        name,
-        from_cache: true,
-    });
+    let module = r.u8()? != 0;
+    let n = r.u32()? as usize;
+    let name: Rc<str> = Rc::from(std::str::from_utf8(r.take(n)?).ok()?);
+    let mut l = Loader {
+        r,
+        origin: Rc::new(Origin {
+            blob: Arc::clone(blob),
+            atoms: table.into(),
+            script: Rc::new(crate::bytecode::Script {
+                source: Some(Arc::clone(source)),
+                name: name.clone(),
+                from_cache: true,
+            }),
+            bare: Rc::new(crate::bytecode::Script {
+                source: None,
+                name,
+                from_cache: true,
+            }),
+            bodies: share.then(|| bodies_of(blob)),
+        }),
+        checked: None,
+        scratch: units,
+    };
     let code = l.function(true)?;
     // A script or module body runs as it is: it cannot be a placeholder compiled on a call.
     if code.lazy.is_some() {
         return None;
     }
+    let checked = l.checked.take()?;
     let info = if module { Some(l.module_info()?) } else { None };
     // The environments the code reaches outside itself: none around a script, the module
     // environment (sized by the record) around a module.
-    let needs = crate::bytecode::verify::ScopeCheck::default()
-        .needs(&code)
-        .ok()?
-        .unwrap_or_default();
+    let needs = checked.needs();
     let room = info
         .as_ref()
         .map_or(&[][..], |i| std::slice::from_ref(&i.env_flags));
@@ -1086,17 +1211,23 @@ fn load(
 /// bytes, module bytes, or bytes from another format version.
 #[must_use]
 pub fn deserialize(bytes: &[u8], atoms: &mut Atoms, source: &str) -> Option<Rc<FunctionCode>> {
-    deserialize_shared(&Arc::from(bytes), atoms, &Arc::from(source))
+    match load(&Arc::from(bytes), atoms, &Arc::from(source), false)? {
+        (code, None) => Some(code),
+        (_, Some(_)) => None,
+    }
 }
 
 /// [`deserialize`] from shared bytes and source, which the code keeps (no copies).
+///
+/// Bytes loaded this way are taken to be a code cache's, loaded by other runtimes too: each body's
+/// instructions are checked once per process, and every runtime runs the same copy of them.
 #[must_use]
 pub fn deserialize_shared(
     bytes: &Arc<[u8]>,
     atoms: &mut Atoms,
     source: &Arc<str>,
 ) -> Option<Rc<FunctionCode>> {
-    match load(bytes, atoms, source)? {
+    match load(bytes, atoms, source, true)? {
         (code, None) => Some(code),
         (_, Some(_)) => None,
     }
@@ -1109,7 +1240,10 @@ pub fn deserialize_module(
     atoms: &mut Atoms,
     source: &str,
 ) -> Option<(Rc<FunctionCode>, ModuleInfo)> {
-    deserialize_module_shared(&Arc::from(bytes), atoms, &Arc::from(source))
+    match load(&Arc::from(bytes), atoms, &Arc::from(source), false)? {
+        (code, Some(info)) => Some((code, info)),
+        (_, None) => None,
+    }
 }
 
 /// [`deserialize_module`] from shared bytes (see [`deserialize_shared`]).
@@ -1119,7 +1253,7 @@ pub fn deserialize_module_shared(
     atoms: &mut Atoms,
     source: &Arc<str>,
 ) -> Option<(Rc<FunctionCode>, ModuleInfo)> {
-    match load(bytes, atoms, source)? {
+    match load(bytes, atoms, source, true)? {
         (code, Some(info)) => Some((code, info)),
         (_, None) => None,
     }
@@ -1201,5 +1335,80 @@ mod tests {
         assert_eq!(serialize_module(&back, &back_info, &fresh), bytes);
         assert_eq!(back_info.requests, info.requests);
         assert!(deserialize(&bytes, &mut fresh, src).is_none());
+    }
+
+    /// Compiled `src` as code-cache bytes.
+    fn compiled(src: &str) -> Arc<[u8]> {
+        let arena = crate::arena::Arena::new();
+        let program = parse(src, &arena, ParseOptions::default()).unwrap();
+        let mut atoms = Atoms::new();
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
+        let code = c.compile_program(&program).unwrap();
+        drop(c);
+        serialize(&code, &atoms).into()
+    }
+
+    #[test]
+    fn runtimes_loading_shared_bytes_run_one_checked_copy_of_each_body() {
+        let src = "function f(a) { try { return a + 1; } catch (e) { return e; } } f";
+        let bytes = compiled(src);
+        let source: Arc<str> = Arc::from(src);
+        let (mut one, mut two) = (Atoms::new(), Atoms::new());
+        two.intern_str("shift the atom numbering");
+        let a = deserialize_shared(&bytes, &mut one, &source).unwrap();
+        let b = deserialize_shared(&bytes, &mut two, &source).unwrap();
+        // The script bodies: one copy of the instructions and positions.
+        assert_eq!(a.code().as_ptr(), b.code().as_ptr());
+        let (fa, ca) = first_cached(&a).unwrap().decode().unwrap();
+        let (fb, cb) = first_cached(&b).unwrap().decode().unwrap();
+        assert!(Arc::ptr_eq(&ca, &cb));
+        assert_eq!(fa.code().as_ptr(), fb.code().as_ptr());
+        assert_eq!(
+            fa.positions().unwrap().bytes().as_ptr(),
+            fb.positions().unwrap().bytes().as_ptr()
+        );
+        // Each runtime has its own names (atoms), the same number of them.
+        assert_eq!(fa.names().len(), fb.names().len());
+        assert_eq!(fa.handlers().len(), fb.handlers().len());
+        // Bytes that are not shared are checked on every load, into their own copy.
+        let c = deserialize(&bytes, &mut one, src).unwrap();
+        assert_ne!(c.code().as_ptr(), a.code().as_ptr());
+    }
+
+    #[test]
+    fn damaged_shared_bytes_are_never_taken_as_checked() {
+        let src = "function f(a) { return a + 1; } f";
+        let bytes = compiled(src);
+        let source: Arc<str> = Arc::from(src);
+        let mut atoms = Atoms::new();
+        let back = deserialize_shared(&bytes, &mut atoms, &source).unwrap();
+        let body = first_cached(&back).unwrap();
+        // Every single-byte change inside the nested function's encoding, as bytes of their
+        // own (shared, loaded twice): a body that fails its checks never decodes, on the first
+        // load or the second.
+        for at in body.start..body.end {
+            for x in [0u8, 1, 0x7F, 0xFF] {
+                let mut damaged = bytes.to_vec();
+                if damaged[at] == x {
+                    continue;
+                }
+                damaged[at] = x;
+                let damaged: Arc<[u8]> = damaged.into();
+                let mut verdicts = Vec::new();
+                for _ in 0..2 {
+                    let mut atoms = Atoms::new();
+                    let Some(code) = deserialize_shared(&damaged, &mut atoms, &source) else {
+                        verdicts.push(None);
+                        continue;
+                    };
+                    let decoded = first_cached(&code).and_then(CachedBody::decode);
+                    if let Some((f, _)) = &decoded {
+                        assert!(crate::bytecode::verify::verify(f).is_ok());
+                    }
+                    verdicts.push(Some(decoded.is_some()));
+                }
+                assert_eq!(verdicts[0], verdicts[1], "byte {at} set to {x}");
+            }
+        }
     }
 }
