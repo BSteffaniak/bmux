@@ -727,6 +727,17 @@ impl Document {
         self.with_page(move |hosted| hosted.page.borrow_mut().set_root_window(rows))
     }
 
+    /// Lay the page out on up to `threads` threads (1: on its engine thread alone; the
+    /// default uses up to 4 where the machine has them). Layouts come out the same at any
+    /// count, and a simulated engine always uses one.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn set_layout_threads(&self, threads: usize) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| hosted.page.borrow_mut().set_layout_threads(threads))
+    }
+
     /// The frame documents the page shows, by `<iframe>` element (see the crate README,
     /// "Frames").
     ///

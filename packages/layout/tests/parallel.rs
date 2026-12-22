@@ -1,0 +1,146 @@
+//! Parallel layout ([`bmux_layout::Parallel`]) lays out exactly what one thread does.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bmux_layout::fragment::FragmentKind;
+use bmux_layout::geom::{AvailableSpace, Size};
+use bmux_layout::markup;
+use bmux_layout::text::MonospaceMeasurer;
+use bmux_layout::tree::FragmentTree;
+use bmux_layout::{LayoutPool, LayoutTree, Parallel};
+
+/// Runs jobs on scoped threads, counting them.
+struct Pool {
+    threads: usize,
+    jobs: AtomicUsize,
+}
+
+impl LayoutPool for Pool {
+    fn threads(&self) -> usize {
+        self.threads
+    }
+
+    fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+        self.jobs.fetch_add(jobs.len(), Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            for job in jobs {
+                scope.spawn(job);
+            }
+        });
+    }
+}
+
+fn viewport(width: f32) -> Size<AvailableSpace> {
+    Size::new(
+        AvailableSpace::Definite(width),
+        AvailableSpace::Definite(300.0),
+    )
+}
+
+/// A wide container (flowed in groups) of paragraphs of every kind the flow reaches: plain, nested in blocks with margins,
+/// padding and percentage widths, beside floats, with inline boxes, atomic inlines,
+/// percentage text indents, right-to-left text, list items and scroll containers, and
+/// some the parallel pass cannot reach (flex items, a fixed-width float's content).
+fn page() -> String {
+    let mut body = String::new();
+    for index in 0..300 {
+        let words = "word ".repeat(3 + index % 17);
+        let block = match index % 10 {
+            0 => format!("<p>{index} {words}</p>"),
+            1 => format!(
+                r#"<div style="margin:0 7px;padding:3px 5%"><p style="text-indent:10%">{index} {words}</p></div>"#
+            ),
+            2 => format!(
+                r#"<div style="width:60%;border-left:4px solid"><p>{index} <b style="padding:0 2%">bold</b> {words}</p></div>"#
+            ),
+            3 => format!(
+                r#"<div style="display:flow-root"><div style="float:left;width:80px">{index} float {words}</div><p>{index} beside {words}</p></div>"#
+            ),
+            4 => format!(
+                r#"<p>{index} <span style="display:inline-block;width:30px">atomic</span> {words}</p>"#
+            ),
+            5 => format!(r#"<p dir="rtl" style="direction:rtl">{index} {words} שלום עולם</p>"#),
+            6 => format!(r#"<ul><li>{index} {words}</li><li>{words}</li></ul>"#),
+            7 => format!(
+                r#"<div style="overflow:scroll;height:40px;max-width:250px"><p>{index} {words}</p></div>"#
+            ),
+            8 => format!(
+                r#"<div style="display:flex"><p style="flex:1">{index} {words}</p><p>{words}</p></div>"#
+            ),
+            _ => format!(
+                r#"<div style="margin:5px auto;width:70%"><div><p>{index} {words}</p></div></div>"#
+            ),
+        };
+        body.push_str(&block);
+    }
+    format!("<div style=\"padding:0 2%\">{body}</div>")
+}
+
+/// Every fragment but groups, in paint order: kind, node and rectangle.
+fn dump(tree: &FragmentTree) -> Vec<String> {
+    tree.paint_order()
+        .into_iter()
+        .filter_map(|index| {
+            let flat = tree.get(index)?;
+            if matches!(flat.fragment.kind, FragmentKind::Group) {
+                return None;
+            }
+            let rect = tree.rect(index);
+            let mut line = match &flat.fragment.kind {
+                FragmentKind::Text(text) => format!("text {:?}", text.as_str()),
+                FragmentKind::Line { .. } => "line".to_string(),
+                FragmentKind::InlineBox { .. } => "inline".to_string(),
+                _ => "box".to_string(),
+            };
+            let _ = write!(
+                line,
+                " {:?} {:?} {:?} {:?} {:?}",
+                flat.fragment.node, rect.x, rect.y, rect.width, rect.height
+            );
+            Some(line)
+        })
+        .collect()
+}
+
+#[test]
+fn parallel_layout_matches_one_thread_at_every_width() {
+    let (source, _) = markup::parse(&page());
+    let measurer = MonospaceMeasurer::default();
+    let pool = Arc::new(Pool {
+        threads: 4,
+        jobs: AtomicUsize::new(0),
+    });
+    let mut parallel = LayoutTree::new(&source);
+    parallel.set_parallel(Some(Parallel {
+        pool: pool.clone(),
+        min_jobs: 1,
+    }));
+    let mut sequential = LayoutTree::new(&source);
+    for width in [400.0, 333.0, 250.0, 400.0, 517.5, 333.0] {
+        let before = pool.jobs.load(Ordering::Relaxed);
+        let a = parallel.layout(viewport(width), &measurer);
+        let b = sequential.layout(viewport(width), &measurer);
+        assert_eq!(dump(&a), dump(&b), "at {width}px");
+        let ran = pool.jobs.load(Ordering::Relaxed) - before;
+        // A width laid out before finds its lines cached: nothing to do ahead.
+        if ![400.0, 333.0].contains(&width) || before == 0 {
+            assert_eq!(ran, 4, "at {width}px the pool ran");
+        }
+    }
+    // Fresh trees agree too (no cached lines from earlier widths).
+    let mut fresh = LayoutTree::new(&source);
+    fresh.set_parallel(Some(Parallel { pool, min_jobs: 1 }));
+    let mut alone = LayoutTree::new(&source);
+    assert_eq!(
+        dump(&fresh.layout(viewport(290.0), &measurer)),
+        dump(&alone.layout(viewport(290.0), &measurer))
+    );
+    // The flow found most lines laid out ahead.
+    let (ahead, own) = (fresh.stats().cache_hits, alone.stats().cache_hits);
+    assert!(
+        ahead > own + 200,
+        "{ahead} hits with lines laid out ahead, {own} without"
+    );
+}

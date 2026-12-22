@@ -94,6 +94,8 @@ impl ShapeCache {
 pub struct TextEngineMeasurer<'f> {
     font: &'f dyn ShapingFont,
     cache: Option<&'f ShapeCache>,
+    /// The font again, when other threads may use it ([`Self::shared`]).
+    shared: Option<&'f (dyn ShapingFont + Sync)>,
 }
 
 impl std::fmt::Debug for TextEngineMeasurer<'_> {
@@ -106,7 +108,11 @@ impl<'f> TextEngineMeasurer<'f> {
     /// A measurer using `font` for every style.
     #[must_use]
     pub const fn new(font: &'f dyn ShapingFont) -> Self {
-        Self { font, cache: None }
+        Self {
+            font,
+            cache: None,
+            shared: None,
+        }
     }
 
     /// A measurer using `font` for every style that keeps shaped words in `cache` (which
@@ -116,7 +122,56 @@ impl<'f> TextEngineMeasurer<'f> {
         Self {
             font,
             cache: Some(cache),
+            shared: None,
         }
+    }
+
+    /// [`Self::with_cache`] with a font other threads may use: the measurer forks
+    /// ([`TextMeasurer::fork`]) into measurers of the same font with caches of their own.
+    #[must_use]
+    pub const fn shared(font: &'f (dyn ShapingFont + Sync), cache: &'f ShapeCache) -> Self {
+        Self {
+            font,
+            cache: Some(cache),
+            shared: Some(font),
+        }
+    }
+}
+
+/// A [`TextEngineMeasurer`] for another thread: the same font, its own shaped words.
+struct Forked<'f> {
+    font: &'f (dyn ShapingFont + Sync),
+    cache: ShapeCache,
+}
+
+impl Forked<'_> {
+    fn measurer(&self) -> TextEngineMeasurer<'_> {
+        TextEngineMeasurer::with_cache(self.font, &self.cache)
+    }
+}
+
+impl TextMeasurer for Forked<'_> {
+    fn metrics(&self, style: &ComputedValues) -> FontMetrics {
+        self.measurer().metrics(style)
+    }
+
+    fn segments(&self, text: &str, style: &ComputedValues, out: &mut Vec<TextSegment>) {
+        self.measurer().segments(text, style, out);
+    }
+
+    fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>) {
+        self.measurer().clusters(text, style, out);
+    }
+
+    fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
+        self.measurer().bidi_levels(text, rtl)
+    }
+
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        Some(Box::new(Forked {
+            font: self.font,
+            cache: ShapeCache::new(),
+        }))
     }
 }
 
@@ -286,6 +341,14 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
 
     fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>) {
         out.extend(self.advances(text, style));
+    }
+
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        let font = self.shared?;
+        Some(Box::new(Forked {
+            font,
+            cache: ShapeCache::new(),
+        }))
     }
 
     fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {

@@ -17,7 +17,7 @@ use bmux_css::properties::keywords::{
 use bmux_css::properties::values::VerticalAlign;
 
 use super::block::{Bfc, FlowCb, FlowOut, layout_float};
-use super::{Constraint, Engine, Hoisted, Input, Mode, Sizing};
+use super::{BoxCache, Constraint, Engine, Hoisted, Input, Mode, Sizing};
 use crate::boxtree::{BoxId, BoxKind};
 use crate::fragment::{Child, Fragment, FragmentKind, TextFragment};
 use crate::geom::{AvailableSpace, Point, Size};
@@ -366,6 +366,107 @@ fn inline_edges(e: &Engine<'_>, id: BoxId, cb_width: Option<f32>) -> (f32, f32) 
         if b.split.first { start } else { 0.0 },
         if b.split.last { end } else { 0.0 },
     )
+}
+
+/// A context's lines laid out ahead ([`super::parallel`]), for its cache.
+pub struct Warmed {
+    container: BoxId,
+    width: f32,
+    prepared: Arc<Prepared>,
+    /// The lines, when they are cacheable (no floats and no atomic inlines in the content).
+    lines: Option<CachedLines>,
+}
+
+impl Warmed {
+    /// The context's block container.
+    pub const fn container(&self) -> BoxId {
+        self.container
+    }
+}
+
+/// Whether `cache` holds lines for content `width`.
+pub fn lines_cached(cache: &BoxCache, width: f32) -> bool {
+    cache
+        .lines
+        .iter()
+        .flatten()
+        .any(|(key, _)| key.width == width.to_bits())
+}
+
+/// The prepared content `cache` holds that applies at containing-block `width`.
+pub fn cached_prepared(cache: &BoxCache, width: f32) -> Option<Arc<Prepared>> {
+    cache
+        .inline
+        .as_ref()
+        .filter(|(key, prepared)| !prepared.basis_dependent || *key == Some(width.to_bits()))
+        .map(|(_, prepared)| Arc::clone(prepared))
+}
+
+/// Lays out `container`'s lines at content `width` as the flow would with no float
+/// around, for [`store_warmed`]. Touches no cache: content with atomic inlines (laid out
+/// through the cache) or floats is only prepared.
+pub fn warm(
+    e: &mut Engine<'_>,
+    container: BoxId,
+    width: f32,
+    prepared: Option<Arc<Prepared>>,
+) -> Warmed {
+    let prepared = prepared.unwrap_or_else(|| {
+        let mut prepared = prepare(e, container, Some(width));
+        if !prepared.pieces.is_empty() {
+            let rtl = e.tree.get(container).style.is_rtl();
+            prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
+        }
+        Arc::new(prepared)
+    });
+    let lines = (!prepared.pieces.is_empty() && !prepared.has_floats && !prepared.has_atomics())
+        .then(|| {
+            let mut bfc = Bfc::default();
+            let cb = FlowCb {
+                x: 0.0,
+                width,
+                height: None,
+                mode: Mode::Layout,
+            };
+            let mut out = FlowOut::default();
+            let last_visible_top = layout_lines(e, container, &prepared, &mut bfc, cb, &mut out);
+            CachedLines {
+                out,
+                last_visible_top,
+                end: bfc.pos,
+            }
+        });
+    Warmed {
+        container,
+        width,
+        prepared,
+        lines,
+    }
+}
+
+/// Stores lines laid out ahead in their container's cache, where the flow finds them.
+pub fn store_warmed(cache: &mut BoxCache, warmed: Warmed) {
+    let width = warmed.width.to_bits();
+    if cache
+        .inline
+        .as_ref()
+        .is_none_or(|(key, prepared)| prepared.basis_dependent && *key != Some(width))
+    {
+        cache.inline = Some((Some(width), Arc::clone(&warmed.prepared)));
+    }
+    let Some(lines) = warmed.lines else {
+        return;
+    };
+    if lines_cached(cache, warmed.width) {
+        return;
+    }
+    let key = InlineKey {
+        width,
+        height: None,
+        layout: true,
+    };
+    cache.lines.swap(0, 1);
+    cache.lines[0] = Some((key, Arc::new(lines)));
 }
 
 /// The prepared content of a context with bidi levels, from the box's cache when it was

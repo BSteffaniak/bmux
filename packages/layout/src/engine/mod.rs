@@ -9,6 +9,7 @@ pub mod groups;
 pub mod inline;
 pub mod multicol;
 pub mod orthogonal;
+pub mod parallel;
 pub mod positioned;
 pub mod replaced;
 pub mod table;
@@ -294,6 +295,11 @@ pub struct Engine<'a> {
     /// the user), and the remembered content-box sizes of such boxes
     /// ([`crate::LayoutTree::set_skipped_contents`]).
     pub skips: &'a crate::ContentSkips,
+    /// The pool to break lines on ahead of wide containers' flows
+    /// ([`LayoutTree::set_parallel`](crate::LayoutTree::set_parallel)).
+    pub parallel: Option<&'a crate::Parallel>,
+    /// Whether the flow being laid out is inside one whose lines were broken ahead.
+    pub ahead: bool,
 }
 
 /// Sizes a box takes from its own style, as border-box values.

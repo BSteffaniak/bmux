@@ -673,7 +673,20 @@ pub fn layout_flow_children(
     let tree = e.tree;
     let groups = e.config.flow_groups;
     if tree.get(container).children.len() >= groups.min_children {
+        // A wide container flowed at a new width: its descendants' lines are broken on the
+        // pool first, where there is one.
+        let ahead = e.ahead;
+        if let Some(parallel) = e.parallel
+            && !ahead
+            && e.stop.is_none()
+            && e.panes.is_none()
+            && !e.cache[container.index()].groups.flowed(FlowKey::new(cb))
+        {
+            super::parallel::warm_lines(e, parallel, container, cb.width);
+            e.ahead = true;
+        }
         super::groups::layout_flow_groups(e, container, bfc, cb, out, groups.size.max(1));
+        e.ahead = ahead;
         return;
     }
     let key = FlowKey::new(cb);

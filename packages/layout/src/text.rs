@@ -99,6 +99,39 @@ pub trait TextMeasurer {
         self.clusters(text, style, &mut clusters);
         clusters.iter().map(|(_, width)| width).sum()
     }
+
+    /// A measurer for another thread that measures exactly as this one does, when this one
+    /// can make one: parallel layout ([`crate::Parallel`]) needs one per thread. `None` (the
+    /// default) keeps layout on the calling thread.
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        None
+    }
+}
+
+impl<T: TextMeasurer + ?Sized> TextMeasurer for Box<T> {
+    fn metrics(&self, style: &ComputedValues) -> FontMetrics {
+        (**self).metrics(style)
+    }
+
+    fn segments(&self, text: &str, style: &ComputedValues, out: &mut Vec<TextSegment>) {
+        (**self).segments(text, style, out);
+    }
+
+    fn clusters(&self, text: &str, style: &ComputedValues, out: &mut Vec<(usize, f32)>) {
+        (**self).clusters(text, style, out);
+    }
+
+    fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
+        (**self).bidi_levels(text, rtl)
+    }
+
+    fn width(&self, text: &str, style: &ComputedValues) -> f32 {
+        (**self).width(text, style)
+    }
+
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        (**self).fork()
+    }
 }
 
 /// A fixed-advance measurer: every character is `advance_em` font-sizes wide (wide East Asian
@@ -177,6 +210,10 @@ const fn is_space(ch: char) -> bool {
 }
 
 impl TextMeasurer for MonospaceMeasurer {
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        Some(Box::new(*self))
+    }
+
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         let size = style.inherited.font_size;
         FontMetrics {

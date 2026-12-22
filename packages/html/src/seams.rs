@@ -287,6 +287,12 @@ pub trait LayoutEngine {
         let _ = rows;
     }
 
+    /// Lay out on up to `threads` threads (1: on the engine's own thread alone). Layouts
+    /// come out the same at any count; a simulated engine always uses one.
+    fn set_layout_threads(&mut self, threads: usize) {
+        let _ = threads;
+    }
+
     // ---- frames ----
     //
     // A frame document is a page of its own, shown in its `<iframe>` (see the crate

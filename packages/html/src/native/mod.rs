@@ -18,6 +18,7 @@ mod fonts;
 mod images;
 mod paint;
 mod parse;
+mod pool;
 mod print;
 mod reconcile;
 mod scroll;
@@ -162,6 +163,8 @@ pub struct NativePage {
     geometry_fonts: fonts::SystemFontMeasurer,
     /// Words shaped with the cell font, and the cell size they were shaped for.
     cell_shapes: (CellSize, ShapeCache),
+    /// The pool layouts run on, if any ([`LayoutEngine::set_layout_threads`]).
+    parallel: Option<bmux_layout::Parallel>,
     /// Scroll container offsets in CSS px ([`scroll`]).
     scroll: ScrollState,
     /// Whether offsets changed since the latest layout painted them.
@@ -246,6 +249,7 @@ impl NativePage {
                 },
                 ShapeCache::new(),
             ),
+            parallel: pool::parallel(None),
             scroll: ScrollState::default(),
             scroll_dirty: false,
             scrolled: Vec::new(),
@@ -884,13 +888,14 @@ impl NativePage {
             let size = self.layout_space(viewport, cell);
             let font = MonospaceFont::cells(cell.width, cell.height);
             let measurer = Measurer {
-                inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
+                inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1),
             };
             let stop = self.progressive_stop(cell);
             let Some(boxes) = self.boxes.as_mut() else {
                 return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
             };
             boxes.set_progressive_stop(stop);
+            boxes.set_parallel(self.parallel.clone());
             boxes.set_progressive_panes(stop.map(|_| shown.clone()));
             boxes.layout_into(size, &measurer, &shown, &mut tree);
             self.progress.pending = boxes.partial();
@@ -937,13 +942,14 @@ impl NativePage {
         let size = self.layout_space(viewport, cell);
         let font = MonospaceFont::cells(cell.width, cell.height);
         let measurer = Measurer {
-            inner: TextEngineMeasurer::with_cache(&font, &self.cell_shapes.1),
+            inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1),
         };
         let stop = self.progressive_stop(cell);
         let Some(boxes) = self.boxes.as_mut() else {
             return Err(HtmlError::new(ErrorKind::Layout, "no box tree"));
         };
         boxes.set_progressive_stop(stop);
+        boxes.set_parallel(self.parallel.clone());
         boxes.set_progressive_panes(stop.map(|_| shown.clone()));
         let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
         self.progress.pending = boxes.partial();
@@ -1236,7 +1242,7 @@ impl NativePage {
         let shapes = ShapeCache::new();
         let font = MonospaceFont::cells(cell.width, cell.height);
         let measurer = Measurer {
-            inner: TextEngineMeasurer::with_cache(&font, &shapes),
+            inner: TextEngineMeasurer::shared(&font, &shapes),
         };
         let styles = &self.styles;
         // Each page's resolved box, by index, for its page-margin boxes.
@@ -1885,8 +1891,8 @@ fn cells_of(px: f32, size: f32) -> u32 {
 
 /// A text measurer that skips bidi analysis for text with no right-to-left characters
 /// (almost all text), which then lays out at the base level anyway.
-struct Measurer<'f> {
-    inner: TextEngineMeasurer<'f>,
+struct Measurer<M> {
+    inner: M,
 }
 
 const fn maybe_rtl(c: char) -> bool {
@@ -1899,7 +1905,12 @@ const fn maybe_rtl(c: char) -> bool {
         | '\u{200F}' | '\u{202B}' | '\u{202E}' | '\u{2067}')
 }
 
-impl TextMeasurer for Measurer<'_> {
+impl<M: TextMeasurer> TextMeasurer for Measurer<M> {
+    fn fork(&self) -> Option<Box<dyn TextMeasurer + Send + '_>> {
+        let inner = self.inner.fork()?;
+        Some(Box::new(Measurer { inner }))
+    }
+
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         self.inner.metrics(style)
     }
@@ -2237,6 +2248,10 @@ impl LayoutEngine for NativePage {
             }
             key = NodeKey(dom.parent(id)?.to_bits());
         }
+    }
+
+    fn set_layout_threads(&mut self, threads: usize) {
+        self.parallel = pool::parallel(Some(threads));
     }
 
     fn set_root_window(&mut self, rows: Option<std::ops::Range<u32>>) {
@@ -3074,6 +3089,37 @@ mod tests {
             .relayout(Viewport::new(90, 20))
             .expect("layout");
         assert_eq!(shown(&wide), shown(&reference));
+    }
+
+    #[test]
+    fn content_placed_against_the_root_bottom_is_right_the_layout_after() {
+        // An element placed from the bottom of the whole document shows in the window: the
+        // first, progressive layout cannot know where; the next one (the host lays out
+        // again while a layout is pending, with no input) places it.
+        let source = long(300).replace(
+            "<body>",
+            "<body style=\"position:relative;margin:0\">\
+             <div style=\"position:absolute;left:0;bottom:calc(100% - 5em)\">ANCHORED</div>",
+        );
+        let all = page(&source)
+            .relayout(Viewport::new(60, 20))
+            .expect("layout");
+        let found = |snapshot: &LayoutSnapshot| {
+            snapshot
+                .runs
+                .iter()
+                .find(|run| run.text.contains("ANCHORED"))
+                .map(|run| run.origin)
+        };
+        let expected = found(&all).expect("shown");
+        assert!(expected.row < 20, "in the window: {expected:?}");
+        let mut progressive = page(&source);
+        progressive.set_root_window(Some(0..20));
+        let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(first.pending);
+        let next = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        assert!(!next.pending);
+        assert_eq!(found(&next), Some(expected));
     }
 
     #[test]

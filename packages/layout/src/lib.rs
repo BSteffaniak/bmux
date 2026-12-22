@@ -106,6 +106,42 @@ impl Default for FlowGroups {
     }
 }
 
+/// Runs independent layout work on other threads ([`LayoutTree::set_parallel`]).
+///
+/// Layout itself starts no threads: a host hands it a pool (its own, a thread per job,
+/// whatever it runs on), or none to stay on the calling thread (a simulator's
+/// deterministic schedule, for one).
+pub trait LayoutPool: Send + Sync {
+    /// How many jobs the pool runs at once (layout splits its work into that many).
+    fn threads(&self) -> usize;
+
+    /// Runs every job, returning once all have finished.
+    fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>);
+}
+
+/// Parallel layout: the pool, and how much work makes using it worthwhile.
+///
+/// The lines of block containers whose width is known ahead are broken on the pool
+/// before the sequential layout, which then finds them cached. The result is the same as
+/// laying out on one thread.
+#[derive(Clone)]
+pub struct Parallel {
+    /// The pool.
+    pub pool: Arc<dyn LayoutPool>,
+    /// The fewest inline formatting contexts to lay out ahead before the pool is used
+    /// (fewer lay out on the calling thread).
+    pub min_jobs: usize,
+}
+
+impl std::fmt::Debug for Parallel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parallel")
+            .field("threads", &self.pool.threads())
+            .field("min_jobs", &self.min_jobs)
+            .finish()
+    }
+}
+
 /// Skipped `content-visibility: auto` contents ([`LayoutTree::set_skipped_contents`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContentSkips {
@@ -161,6 +197,8 @@ pub struct LayoutTree {
     skips: ContentSkips,
     /// Whether the latest layout stopped there.
     partial: bool,
+    /// The pool parallel layout runs on ([`Self::set_parallel`]).
+    parallel: Option<Parallel>,
 }
 
 impl LayoutTree {
@@ -186,6 +224,7 @@ impl LayoutTree {
             panes: None,
             skips: ContentSkips::default(),
             partial: false,
+            parallel: None,
         }
     }
 
@@ -206,6 +245,12 @@ impl LayoutTree {
     /// whether to lay out again.
     pub fn set_progressive_panes(&mut self, scroll: Option<ScrollState>) {
         self.panes = scroll;
+    }
+
+    /// Lays out on `parallel`'s pool where that pays off, or on the calling thread alone
+    /// (`None`, the default). Layouts come out the same either way.
+    pub fn set_parallel(&mut self, parallel: Option<Parallel>) {
+        self.parallel = parallel;
     }
 
     /// The `content-visibility: auto` elements whose contents are skipped (not relevant to
@@ -771,6 +816,12 @@ impl LayoutTree {
                 stopped: 0,
                 panes: self.panes.as_ref(),
                 skips: &self.skips,
+                // Vertical writing modes and resumed content lay out on this thread.
+                parallel: self
+                    .parallel
+                    .as_ref()
+                    .filter(|_| resume.is_none() && !mode.is_vertical()),
+                ahead: false,
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;

@@ -385,6 +385,12 @@ fn bench_relayout() {
             continue;
         }
         let document = load(&source);
+        if let Some(threads) = std::env::var("BENCH_THREADS")
+            .ok()
+            .and_then(|threads| threads.parse().ok())
+        {
+            document.set_layout_threads(threads).unwrap();
+        }
         if window {
             document.set_root_window(Some(0..40)).unwrap();
         }

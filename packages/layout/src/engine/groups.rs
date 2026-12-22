@@ -298,6 +298,12 @@ pub struct GroupRecords {
 }
 
 impl GroupRecords {
+    /// Whether the children were flowed in a containing block of `key`'s width (their
+    /// records mostly replay).
+    pub(super) fn flowed(&self, key: FlowKey) -> bool {
+        self.get(key).is_some() || self.compatible(key).is_some()
+    }
+
     fn get(&self, key: FlowKey) -> Option<(&[Run<FlowPayload>], u64)> {
         self.records
             .iter()
