@@ -898,8 +898,8 @@ impl CellPainter {
         // Items that replace ones painted before (a relayout rebuilt them), and every item
         // of a painter's first paint (a new layout's), move their runs into the snapshot on
         // their first paint.
-        let movable = (cache.generation != node.generation && !cache.items.is_empty())
-            || self.first;
+        let movable =
+            (cache.generation != node.generation && !cache.items.is_empty()) || self.first;
         if cache.generation != node.generation || cache.items.len() != node.items.len() {
             self.live -= cache.items.iter().filter(|e| e.is_some()).count();
             cache.generation = node.generation;
