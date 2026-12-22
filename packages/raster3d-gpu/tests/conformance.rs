@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bmux_color::Rgb;
 use bmux_gpu::{GpuContext, ReadbackRing, wgpu};
-use bmux_raster3d_gpu::{GpuBackend, GpuRaster3d, Layer, SceneTargets, Wanted};
+use bmux_raster3d_gpu::{GpuBackend, GpuRaster3d, Layer, SceneTargets, Wanted, compare};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
 use bmux_tui_components::raster3d::{
@@ -90,41 +90,84 @@ const SCENE: Wanted = Wanted {
     shown: false,
 };
 
-/// Many samples to a pixel show the same scene: each pixel's samples average to about what a
-/// view of so many pixels averages to.
+/// The most averaged pixels that may differ from the CPU's by more than a sample may
+/// (`compare::COLOR`), as a share of all.
+///
+/// An average is off by more only where one of its four samples is on the other side of an
+/// edge: with `compare::STRAYS` such samples, that is 4 pixels in 1,000 at most. Half of that is
+/// asked for; the worst measured is under 1, on lavapipe and RADV.
+const AVERAGES: f64 = 0.002;
+
+/// Each pixel's samples average to what the CPU's pixels of a view of so many pixels do.
 #[test]
-fn samples_are_the_same_scene_finer() {
+fn samples_average_to_the_cpus_finer_view() {
     let Some(context) = context() else { return };
     let mut renderer = GpuRaster3d::new(&context).expect("supported");
-    let cells = Size::new(40, 20);
-    for seed in 0..12 {
+    let cells = Size::new(60, 30);
+    let mut wrong = Vec::new();
+    for seed in 0..24 {
         // One cell as 2 x 4 pixels, and as 1 x 2 pixels of 2 x 2 samples.
-        let fine = recorded(seed, cells, [2, 4]);
-        let coarse = recorded(seed, cells, [1, 2]);
-        let mut targets = [
-            SceneTargets::new(&context),
-            SceneTargets::with_samples(&context, [2, 2]),
-        ];
+        let [fine, coarse] = [([2, 4], 2.0), ([1, 2], 1.0)].map(|(density, scale)| {
+            let mut scene = support::scene(seed, cells, density);
+            for draw in &mut scene.draws {
+                // Least sizes are in pixels: the same on both views, and large enough that no
+                // draw falls back to the one pixel under it.
+                match draw {
+                    support::Draw::Sprite(sprite) => {
+                        sprite.min_pixels = sprite.min_pixels.max(3.0) * scale;
+                    }
+                    support::Draw::Streak(streak) => {
+                        streak.min_pixels = streak.min_pixels.max(3.0) * scale;
+                    }
+                    support::Draw::Mesh(..) | support::Draw::Quad(..) => {}
+                }
+            }
+            let mut recorder = Recorder::new();
+            scene.record(&mut recorder);
+            recorder.finish()
+        });
+        let reference = CpuBackend::new()
+            .render(&fine, &RenderSpec::new().frame())
+            .expect("drawn");
+        let reference = reference.frame().expect("asked for");
+        let mut targets = SceneTargets::with_samples(&context, [2, 2]);
         let mut encoder = encoder(&context);
-        for (scene, targets) in [&fine, &coarse].into_iter().zip(&mut targets) {
-            renderer
-                .render_into(&mut encoder, scene, targets, SCENE)
-                .expect("drawn");
-        }
-        assert_eq!(targets[0].size(), targets[1].size());
-        let layers = [0, 1].map(|index: usize| targets[index].scene().expect("asked for"));
-        let drawn = words(&context, encoder, &layers);
-        let differ = drawn[0]
-            .iter()
-            .zip(&drawn[1])
-            .filter(|(a, b)| {
-                let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
-                a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 2)
+        renderer
+            .render_into(&mut encoder, &coarse, &mut targets, SCENE)
+            .expect("drawn");
+        let samples = words(&context, encoder, &[targets.scene().expect("asked for")]).remove(0);
+        let size = reference.pixels();
+        assert_eq!(targets.size(), [size.width, size.height].map(u32::from));
+        let average = |x: u16, y: u16, sample: &dyn Fn(u16, u16) -> [u8; 4]| {
+            let samples = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| sample(x + dx, y + dy));
+            [0, 1, 2].map(|channel| {
+                let sum: u32 = samples.iter().map(|rgba| u32::from(rgba[channel])).sum();
+                f64::from(sum) / 4.0
+            })
+        };
+        let differ = (0..size.height)
+            .step_by(2)
+            .flat_map(|y| (0..size.width).step_by(2).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let cpu = average(x, y, &|x, y| {
+                    let color = reference.pixel(x, y).expect("a pixel");
+                    [color.r, color.g, color.b, 255]
+                });
+                let gpu = average(x, y, &|x, y| {
+                    samples[usize::from(y) * usize::from(size.width) + usize::from(x)].to_le_bytes()
+                });
+                (0..3)
+                    .any(|channel| (cpu[channel] - gpu[channel]).abs() > f64::from(compare::COLOR))
             })
             .count();
-        // Sprites and streaks keep their least sizes in pixels, so those differ.
-        assert!(differ * 4 < drawn[0].len(), "seed {seed}: {differ}");
+        let pixels = samples.len() / 4;
+        eprintln!("seed {seed}: {differ} of {pixels}");
+        #[allow(clippy::cast_precision_loss)] // Counts of pixels.
+        if differ as f64 > pixels as f64 * AVERAGES {
+            wrong.push((seed, differ));
+        }
     }
+    assert_eq!(wrong, [], "seeds and pixels");
 }
 
 fn front() -> View {
