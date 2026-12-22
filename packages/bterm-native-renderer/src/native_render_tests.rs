@@ -662,6 +662,32 @@ fn unchanged_output_is_presented_only_for_an_exposure() {
     renderer.verify_retained_output(&frame).unwrap();
 }
 
+/// Consecutive frames draw from alternating vertex buffers, so each waits only for the frame
+/// two back: the previous frame's submission is still tracked (not waited for) while the
+/// next is encoded, and every frame draws exactly what a full rebuild would.
+#[test]
+fn consecutive_frames_alternate_vertex_buffers() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let frame = |label: &'static str| {
+        prepare(area, PictureCapabilities::CELLS_ONLY, move |cx| {
+            cx.write_line(LocalRect::new(0, 0, area.width, 1), &Line::from(label));
+        })
+    };
+    assert_eq!(renderer.gpu.vertex_slots_in_use(), (0, [false, false]));
+    renderer.present_shared(frame("first")).unwrap();
+    assert_eq!(renderer.gpu.vertex_slots_in_use(), (1, [true, false]));
+    renderer.present_shared(frame("second")).unwrap();
+    // The first frame's work was not waited for by the second.
+    assert_eq!(renderer.gpu.vertex_slots_in_use(), (0, [true, true]));
+    let third = frame("third");
+    renderer.present_shared(third.clone()).unwrap();
+    assert_eq!(renderer.gpu.vertex_slots_in_use(), (1, [true, true]));
+    renderer.verify_retained_output(&third).unwrap();
+}
+
 /// An image that cannot be decoded shows a placeholder instead of failing the frame, and
 /// everything around it still draws.
 #[test]

@@ -182,6 +182,20 @@ struct Vertex {
     color: [f32; 4],
 }
 
+/// Frames whose GPU work may overlap. Each has its own vertex buffer, so a frame waits
+/// only for the frame that used its buffer before (two frames back, normally long done),
+/// never for the one just submitted.
+const FRAMES_IN_FLIGHT: usize = 2;
+
+/// One frame's vertex buffer and the submission that last drew from it.
+#[derive(Default)]
+struct VertexSlot {
+    buffer: Option<wgpu::Buffer>,
+    capacity: usize,
+    /// Until a later use of this slot (or a readback) has seen it complete.
+    submission: Option<wgpu::SubmissionIndex>,
+}
+
 /// The window a renderer presents to.
 struct WindowSurface {
     surface: wgpu::Surface<'static>,
@@ -205,13 +219,13 @@ pub(crate) struct Gpu {
     damage_clip: Option<[f32; 4]>,
     bind: wgpu::BindGroup,
     vertices: Vec<Vertex>,
-    vertex_buffer: Option<wgpu::Buffer>,
-    vertex_capacity: usize,
+    /// One vertex buffer per frame that may be in flight, used in turn.
+    vertex_slots: [VertexSlot; FRAMES_IN_FLIGHT],
+    /// The slot the next frame draws from.
+    vertex_slot: usize,
     atlas: AtlasCache,
     white_initialized: bool,
     completion_failure: Option<String>,
-    /// The last frame's submission, until a later frame (or readback) has seen it complete.
-    in_flight: Option<wgpu::SubmissionIndex>,
     /// Frames submitted for output, for tests.
     #[cfg(test)]
     pub(crate) presented: u64,
@@ -607,12 +621,11 @@ impl Gpu {
             texture,
             bind,
             vertices: Vec::new(),
-            vertex_buffer: None,
-            vertex_capacity: 0,
+            vertex_slots: Default::default(),
+            vertex_slot: 0,
             atlas: AtlasCache::default(),
             white_initialized: false,
             completion_failure: None,
-            in_flight: None,
             #[cfg(test)]
             presented: 0,
             size,
@@ -637,11 +650,13 @@ impl Gpu {
         }
         Ok(())
     }
-    /// Wait (bounded) for the last frame's GPU work. A timeout or failure leaves completion
-    /// uncertain, which is sticky (see [`require_completion`]).
-    fn await_previous(&mut self) -> Result<(), RenderError> {
-        let Some(submission) = self.in_flight.take() else {
-            return Ok(());
+    /// Wait (bounded) for the GPU work that last used this frame's vertex buffer: the frame
+    /// before last, so the previous frame's work goes on overlapping this one's encoding. A
+    /// timeout or failure leaves completion uncertain, which is sticky (see
+    /// [`require_completion`]).
+    fn await_slot(&mut self) -> Result<(), RenderError> {
+        let Some(submission) = self.vertex_slots[self.vertex_slot].submission.take() else {
+            return self.check_failure();
         };
         let waited = self.device.poll(wgpu::PollType::Wait {
             submission_index: Some(submission),
@@ -653,6 +668,17 @@ impl Gpu {
         )?;
         self.check_failure()
     }
+
+    /// The vertex slot each frame drew from and whether its submission is still tracked,
+    /// for tests.
+    #[cfg(test)]
+    pub(crate) fn vertex_slots_in_use(&self) -> (usize, [bool; FRAMES_IN_FLIGHT]) {
+        (
+            self.vertex_slot,
+            std::array::from_fn(|slot| self.vertex_slots[slot].submission.is_some()),
+        )
+    }
+
     pub fn resize(&mut self, size: PhysicalSize) {
         self.size = size;
         if self.check_failure().is_err() {
@@ -1329,11 +1355,11 @@ impl Gpu {
                 )));
             }
         };
-        // The previous frame's GPU work, waited for here rather than before presenting it: by
-        // now it has normally finished, and its frame reached the display without the CPU
-        // sitting between submit and present.
+        // The GPU work that last used this frame's vertex buffer (two frames back), waited
+        // for here rather than before presenting it: by now it has normally finished, and the
+        // previous frame's work still overlaps this one.
         let wait_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let previous = self.await_previous();
+        let previous = self.await_slot();
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_wait_ns = elapsed_ns(wait_start);
         }
@@ -1344,26 +1370,27 @@ impl Gpu {
         self.damage_clip = None;
         let screen = [0.0, 0.0, self.size.width as f32, self.size.height as f32];
         self.quad(screen, Some([0.0, 0.0, 1.0, 1.0]), [1.0; 4], screen)?;
-        let capacity = vertex_capacity(self.vertices.len().max(1), self.vertex_capacity)?;
+        let slot = &mut self.vertex_slots[self.vertex_slot];
+        let capacity = vertex_capacity(self.vertices.len().max(1), slot.capacity)?;
         let buffer_bytes = (capacity * std::mem::size_of::<Vertex>()) as u64;
         if buffer_bytes > self.device.limits().max_buffer_size {
             return self.atlas.fail("vertex buffer exceeds device size limit");
         }
-        if capacity > self.vertex_capacity {
-            self.vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+        if capacity > slot.capacity {
+            slot.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("reusable bounded frame vertices"),
                 size: buffer_bytes,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
-            self.vertex_capacity = capacity;
+            slot.capacity = capacity;
             if let Some(telemetry) = &mut self.telemetry {
                 telemetry.gpu_vertex_allocations += 1;
                 telemetry.gpu_vertex_bytes += buffer_bytes;
             }
         }
-        let buffer = self
-            .vertex_buffer
+        let buffer = slot
+            .buffer
             .as_ref()
             .ok_or_else(|| RenderError::Device("vertex buffer missing after allocation".into()))?;
         if !self.vertices.is_empty() {
@@ -1482,7 +1509,8 @@ impl Gpu {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
         let validation = validation_scope.pop();
-        self.in_flight = Some(submission);
+        self.vertex_slots[self.vertex_slot].submission = Some(submission);
+        self.vertex_slot = (self.vertex_slot + 1) % FRAMES_IN_FLIGHT;
         // wgpu validates on the CPU as commands are recorded and submitted, so the scope's
         // result is ready now: no GPU wait stands between this frame and its present.
         let validation_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
@@ -1502,8 +1530,8 @@ impl Gpu {
         if let Some((frame, _)) = output {
             self.queue.present(frame);
         }
-        // Run completion callbacks (device loss among them) without blocking; the next frame
-        // waits for this one's work before reusing anything (see `await_previous`).
+        // Run completion callbacks (device loss among them) without blocking; the frame after
+        // next waits for this one's work before reusing its vertex buffer (see `await_slot`).
         let _ = self.device.poll(wgpu::PollType::Poll);
         #[cfg(test)]
         {

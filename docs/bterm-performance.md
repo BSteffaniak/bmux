@@ -267,6 +267,37 @@ closing 200 panes that drew synchronized updates and a kitty image left 30 MiB
 of anonymous
 memory and 5 threads behind.
 
+## Presentation path
+
+The attachment never waits for a frame to be drawn. `NativeAttachHost::channel_with_receipts`
+hands each composed frame to bterm's `NativeOutput::present` with a `PresentationReceipt`;
+that call puts the frame in a single-slot mailbox (a frame the main thread has not taken yet
+is replaced by the newer one and its receipt settled as superseded), wakes the main thread
+and returns, so the attach loop goes straight back to forwarding keys. The main thread
+renders the newest frame and settles the receipt with the actual result. Only a
+`presented` settlement commits interaction authority (`PresentationAuthority::admit` /
+`settle`): pointer, zoom and accessibility input addressed to a frame is accepted once that
+frame is presented and no newer frame is still on its way, the same rule the synchronous
+path enforced by blocking. Zoom targets of a delivered frame wait (staged) until it is
+presented. `NativeAttachHost::channel` keeps the synchronous contract for presenters that
+output inside the callback (mobile, tests).
+
+Redraw, animation and post-present polling run at one frame of the window's monitor
+(`nominal_refresh_millihertz`, read at most once a second; 60 Hz when unknown or outside
+20 to 500 Hz) instead of a fixed 16 ms. The renderer keeps one vertex buffer per frame in
+flight (two) and waits only for the frame that last used the buffer it is about to fill,
+two frames back, so the previous frame's GPU work overlaps the next frame's encoding.
+
+Frames are rendered as soon as they arrive, not delayed toward the next vblank: the
+latest-wins mailbox (here and in Mailbox present mode) already shows the newest content at
+scanout, and wgpu and winit report no presentation timing to schedule against, so delaying
+a frame by a guessed deadline could only add latency.
+
+`BTERM_RENDER_TELEMETRY=1` reports, per presentation line, `superseded` (frames replaced in
+the mailbox, lifetime), `queue_ns` (admission until the main thread took the frame) and
+`output_ns` (the main thread's render and present). Before this path the attach thread was
+blocked for `queue_ns + output_ns` of every frame; now admission costs it microseconds.
+
 ## Fractional zoom acceptance and measurement
 
 Whole-window zoom changes logical typography, then rerasterizes at the current
@@ -305,7 +336,8 @@ nix develop --command cargo run -p bterm --example zoom_window_acceptance -- --w
 `--window` is required. The example opens one owned window, wraps the real
 `Application<AttachWorker>`, and injects synthetic input directly into its event
 path. A separate producer prepares canonical full retained deliveries, delays
-40 ms per attempt, and calls synchronous `NativeOutput::present`. Its mailbox
+40 ms per attempt, and calls `NativeOutput::present_and_wait` (admission into the
+window's mailbox, then a bounded wait for the frame's receipt). Its mailbox
 retains one coalesced pending viewport, not a growing frame queue. Fifteen
 stages
 check zoom in/out (including repeats), reset from a non-default size,
