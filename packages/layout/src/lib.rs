@@ -853,6 +853,7 @@ impl LayoutTree {
                     .filter(|_| resume.is_none() && !mode.is_vertical()),
                 ahead: false,
                 trash: std::mem::take(&mut self.trash),
+                line_scratch: engine::inline::LineScratch::default(),
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;

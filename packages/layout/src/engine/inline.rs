@@ -859,9 +859,10 @@ fn vertical_shift(
     }
 }
 
-/// The working lists of one line ([`layout_lines`]), reused from line to line.
+/// The working lists of one line ([`layout_lines`]), reused from line to line and, through
+/// [`Engine::line_scratch`], from one inline formatting context to the next.
 #[derive(Default)]
-struct LineScratch {
+pub struct LineScratch {
     placed: Vec<Placed>,
     abs_here: Vec<(usize, f32)>,
     boxes: Vec<LineBox>,
@@ -873,6 +874,7 @@ struct LineScratch {
     extents: Vec<(f32, f32)>,
     shifts: Vec<f32>,
     grown: Vec<f32>,
+    frames: Vec<(usize, Vec<Child>)>,
 }
 
 struct LineState {
@@ -952,18 +954,31 @@ pub fn layout_inline_content(
     }
     let mut own = FlowOut::default();
     let last_visible_top = layout_lines(e, container, &prepared, bfc, cb, &mut own);
+    // The output takes the lines where they are; the cache keeps them (not a copy)
+    // relative to where they start.
+    out.children.extend(
+        own.children
+            .iter()
+            .map(|(point, fragment)| (*point, Arc::clone(fragment))),
+    );
+    out.hoisted.extend(own.hoisted.iter().cloned());
+    if out.first_baseline.is_none() {
+        out.first_baseline = own.first_baseline;
+    }
+    if own.last_baseline.is_some() {
+        out.last_baseline = own.last_baseline;
+    }
     let back = Point::new(-base.x, -base.y);
+    for child in &mut own.children {
+        child.0 = child.0 + back;
+    }
+    for hoisted in &mut own.hoisted {
+        *hoisted = hoisted.translated(back);
+    }
+    own.first_baseline = own.first_baseline.map(|b| b - base.y);
+    own.last_baseline = own.last_baseline.map(|b| b - base.y);
     let lines = CachedLines {
-        out: FlowOut {
-            children: own
-                .children
-                .iter()
-                .map(|(point, fragment)| (*point + back, Arc::clone(fragment)))
-                .collect(),
-            hoisted: own.hoisted.iter().map(|h| h.translated(back)).collect(),
-            first_baseline: own.first_baseline.map(|b| b - base.y),
-            last_baseline: own.last_baseline.map(|b| b - base.y),
-        },
+        out: own,
         last_visible_top: last_visible_top.map(|top| top - base.y),
         end: bfc.pos - base.y,
     };
@@ -978,14 +993,6 @@ pub fn layout_inline_content(
     }
     let old = entries[0].replace((key, Arc::new(lines)));
     e.trash.lines(old);
-    out.children.extend(own.children);
-    out.hoisted.extend(own.hoisted);
-    if out.first_baseline.is_none() {
-        out.first_baseline = own.first_baseline;
-    }
-    if own.last_baseline.is_some() {
-        out.last_baseline = own.last_baseline;
-    }
 }
 
 /// What lines were laid out for: the containing block's width and height and the mode.
@@ -1029,9 +1036,13 @@ fn layout_lines(
     let indent = resolve_lp_or_zero(&style.inherited.text_indent, Some(cb.width));
     let rtl = style.is_rtl();
     let overflow_wrap = style.inherited.overflow_wrap;
-    let mut atomics = vec![None; prepared.items.len()];
+    // By item; empty (read only for atomic items) when there are none.
+    let mut atomics: Vec<Option<AtomicLayout>> = Vec::new();
     for (index, item) in prepared.items.iter().enumerate() {
         if item.kind == ItemKind::Atomic {
+            if atomics.is_empty() {
+                atomics = vec![None; prepared.items.len()];
+            }
             atomics[index] = Some(layout_atomic(e, item.box_id, cb));
         }
     }
@@ -1044,8 +1055,9 @@ fn layout_lines(
     };
     let mut deferred_floats: Vec<usize> = Vec::new();
     let pieces = &prepared.pieces;
-    // Each line's working lists, kept across lines (their allocations are reused).
-    let mut scratch = LineScratch::default();
+    // Each line's working lists, kept across lines and contexts (their allocations are
+    // reused; a context laid out inside this one's lines starts from empty lists).
+    let mut scratch = std::mem::take(&mut e.line_scratch);
     while state.cursor < pieces.len() {
         let line_top_guess = bfc.current();
         let (mut left, mut right) =
@@ -1596,7 +1608,9 @@ fn layout_lines(
         };
 
         // Fragments.
-        let mut frames: Vec<(usize, Vec<Child>)> = vec![(0, Vec::new())];
+        let mut frames: Vec<(usize, Vec<Child>)> = std::mem::take(&mut scratch.frames);
+        frames.clear();
+        frames.push((0, Vec::new()));
         for &item in &open_at_start {
             let index = box_of_item
                 .iter()
@@ -1769,6 +1783,7 @@ fn layout_lines(
             extents,
             shifts,
             grown,
+            frames,
         };
         state.first_line = false;
         // Floats that did not fit go below the line.
@@ -1781,6 +1796,7 @@ fn layout_lines(
             out.children.push((origin, fragment));
         }
     }
+    e.line_scratch = scratch;
     last_visible_top
 }
 
@@ -2062,14 +2078,14 @@ fn merge_text(frames: &mut [(usize, Vec<Child>)], fragment: &Fragment, abs: Poin
     {
         return false;
     }
-    let mut merged = (*previous.fragment).clone();
+    // The line holds the only reference to a text fragment it is building: grow it in place.
+    let merged = Arc::make_mut(&mut previous.fragment);
     if let FragmentKind::Text(text) = &mut merged.kind {
         text.range.end = next.range.end;
         text.source_range.end = next.source_range.end;
     }
     merged.size.width += fragment.size.width;
     merged.overflow = crate::geom::Rect::from_origin_size(Point::ZERO, merged.size);
-    previous.fragment = Arc::new(merged);
     true
 }
 

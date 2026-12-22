@@ -359,6 +359,8 @@ pub struct Engine<'a> {
     pub ahead: bool,
     /// What this layout replaced, to drop later.
     pub trash: Trash,
+    /// Line breaking's working lists, reused from one inline formatting context to the next.
+    pub line_scratch: inline::LineScratch,
 }
 
 /// Sizes a box takes from its own style, as border-box values.

@@ -131,6 +131,7 @@ pub fn warm_lines(e: &mut Engine<'_>, parallel: &Parallel, container: BoxId, wid
                             parallel: None,
                             ahead: true,
                             trash: super::Trash::default(),
+                            line_scratch: inline::LineScratch::default(),
                         };
                         for (id, width, prepared) in jobs {
                             out.push(inline::warm(&mut worker, *id, *width, prepared.clone()));

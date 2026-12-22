@@ -2170,25 +2170,41 @@ fn fragments_before(fragments: &[FlatFragment], a: usize, b: usize) -> bool {
     if a == b {
         return false;
     }
-    let chain = |mut at: usize| {
-        let mut out = vec![at];
-        while let Some(parent) = fragments[at].holder {
-            out.push(parent);
-            at = parent;
+    let depth = |mut at: usize| {
+        let mut depth = 0_usize;
+        while let Some(holder) = fragments[at].holder {
+            depth += 1;
+            at = holder;
         }
-        out.reverse();
-        out
+        depth
     };
-    let (ca, cb) = (chain(a), chain(b));
-    let common = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
-    match (ca.get(common), cb.get(common)) {
-        // An ancestor comes first.
-        (None, _) => true,
-        (_, None) => false,
-        (Some(&x), Some(&y)) => {
-            let parent = ca[common - 1];
-            let children = &fragments[parent].children;
-            children.iter().position(|&c| c == x) < children.iter().position(|&c| c == y)
+    let (mut x, mut y) = (a, b);
+    let (mut dx, mut dy) = (depth(a), depth(b));
+    while dx > dy {
+        x = fragments[x].holder.unwrap_or(x);
+        dx -= 1;
+    }
+    while dy > dx {
+        y = fragments[y].holder.unwrap_or(y);
+        dy -= 1;
+    }
+    // An ancestor comes first.
+    if x == y {
+        return y == a;
+    }
+    loop {
+        match (fragments[x].holder, fragments[y].holder) {
+            (Some(px), Some(py)) if px == py => {
+                let children = &fragments[px].children;
+                return children.iter().position(|&c| c == x)
+                    < children.iter().position(|&c| c == y);
+            }
+            (Some(px), Some(py)) => {
+                x = px;
+                y = py;
+            }
+            // Fragments of one tree share its root.
+            _ => return false,
         }
     }
 }
