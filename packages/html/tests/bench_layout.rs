@@ -605,6 +605,10 @@ fn main() {
             .cloned()
     };
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    // Test runners (cargo-nextest) list tests first; there are none here.
+    if has("--list") {
+        return;
+    }
     let options = Options {
         filter: value("--filter"),
         steps: value("--steps")
