@@ -12,39 +12,42 @@
 use std::ptr::NonNull;
 
 use crate::object::Slot;
-use crate::value::{Gc, Val};
+use crate::value::Val;
 
 /// Shaped property values (see the module docs).
 pub struct SlotVec {
-    /// The slots (dangling while `cap` is 0).
+    /// The slots (dangling while the capacity is 0).
     ptr: NonNull<Slot>,
-    /// The cell holding them, traced with the owning object.
-    cell: Option<Gc>,
     len: u32,
+    /// The capacity, with [`IN_CELL`] set when the slots are a slots cell's payload (the
+    /// collector finds the cell from `ptr`) rather than inline in the object's cell.
     cap: u32,
 }
+
+/// [`SlotVec::cap`]'s flag for storage in a slots cell of its own.
+const IN_CELL: u32 = 1 << 31;
 
 impl SlotVec {
     /// An empty vector with no cell.
     pub const EMPTY: Self = Self {
         ptr: NonNull::dangling(),
-        cell: None,
         len: 0,
         cap: 0,
     };
 
-    /// Wraps a fresh slots cell of `cap` slots whose first `len` slots are initialized.
+    /// Wraps a fresh slots cell's payload of `cap` slots whose first `len` slots are
+    /// initialized.
     ///
     /// # Safety
     ///
-    /// `ptr` must point at `cap` slots in the live slots cell `cell`, of which the first `len`
-    /// are initialized, and no other `SlotVec` may own that cell.
-    pub(super) const unsafe fn from_cell(ptr: NonNull<Slot>, cell: Gc, len: u32, cap: u32) -> Self {
+    /// `ptr` must be the payload of a live slots cell holding `cap` slots, of which the first
+    /// `len` are initialized, and no other `SlotVec` may own that cell.
+    pub(super) const unsafe fn from_cell(ptr: NonNull<Slot>, len: u32, cap: u32) -> Self {
+        assert!(cap < IN_CELL, "fewer than 2^31 slots");
         Self {
             ptr,
-            cell: Some(cell),
             len,
-            cap,
+            cap: cap | IN_CELL,
         }
     }
 
@@ -55,12 +58,7 @@ impl SlotVec {
     /// `ptr` must point at `cap` slots in the cell of the object that will own this vector,
     /// past its payload, that nothing else refers to.
     pub(super) const unsafe fn inline(ptr: NonNull<Slot>, cap: u32) -> Self {
-        Self {
-            ptr,
-            cell: None,
-            len: 0,
-            cap,
-        }
+        Self { ptr, len: 0, cap }
     }
 
     /// Number of slots.
@@ -78,13 +76,18 @@ impl SlotVec {
     /// Slots that fit without a new cell.
     #[must_use]
     pub const fn capacity(&self) -> usize {
-        self.cap as usize
+        (self.cap & !IN_CELL) as usize
     }
 
-    /// The slots cell, if any (the collector marks it with the object).
+    /// The payload of the slots cell holding the slots, if they are in one (the collector
+    /// marks that cell with the object).
     #[must_use]
-    pub const fn cell(&self) -> Option<Gc> {
-        self.cell
+    pub const fn cell_payload(&self) -> Option<NonNull<Slot>> {
+        if self.cap & IN_CELL == 0 {
+            None
+        } else {
+            Some(self.ptr)
+        }
     }
 
     /// The slots.
@@ -125,7 +128,10 @@ impl SlotVec {
     ///
     /// Panics if the vector is full (`Heap::reserve_slots` was not called).
     pub fn push(&mut self, slot: Slot) {
-        assert!(self.len < self.cap, "slot capacity not reserved");
+        assert!(
+            (self.len as usize) < self.capacity(),
+            "slot capacity not reserved"
+        );
         // SAFETY: `len < cap`, so the slot is inside the owned cell; writing it initializes
         // it before `len` covers it.
         unsafe { self.ptr.as_ptr().add(self.len as usize).write(slot) };

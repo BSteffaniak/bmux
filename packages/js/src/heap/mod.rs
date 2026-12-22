@@ -577,7 +577,9 @@ impl Heap {
             refs.extend(o.proto.iter().copied());
             match &o.props {
                 Props::Shaped(slots) => {
-                    refs.extend(slots.cell());
+                    if let Some(p) = slots.cell_payload() {
+                        refs.push(self.space.cell_of_payload(p.cast()));
+                    }
                     for s in slots {
                         Self::trace_slot(refs, s);
                     }

@@ -345,8 +345,10 @@ of it as the heap grows. A `Gc` is the cell's offset from the cage base in 8-byt
 dereference is `base + gc * 8`, with no table lookup and no bounds check. Each cell is an 8-byte
 header (a kind word, which later becomes the shape, and a flags word with the mark bit, or the
 next free cell while the cell is free) followed by its payload, rounded to 8 bytes: an object
-cell is 88 bytes (the hidden class and the extensible / prototype flags share one word, sparse
-elements and rare object kinds are boxed) and an environment cell 88. Size classes run in steps
+cell is 80 bytes before its inline slots (the hidden class and the extensible / prototype flags
+share one word, a slot vector is a pointer and two 32-bit counts with no cell handle, sparse
+elements and rare object kinds are boxed, common kind payloads follow the inline slots) and an
+environment cell 56 before its bindings. Size classes run in steps
 of 8 bytes to 64 and four steps per doubling to 2 KiB; each region holds one class back to back,
 and larger cells get a span of whole regions. Allocation pops the class's free list (threaded
 through free cells' headers) or bumps through the class's current region; a new region comes

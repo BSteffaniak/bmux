@@ -601,6 +601,12 @@ impl Space {
         self.state.borrow().cage.committed_bytes()
     }
 
+    /// The cell whose payload starts at `payload` (a pointer `alloc_slots` handed out).
+    pub fn cell_of_payload(&self, payload: NonNull<u8>) -> Gc {
+        let offset = payload.as_ptr() as usize - self.base.as_ptr() as usize - HEADER;
+        Gc::from_raw(u32::try_from(offset / GRANULE).expect("inside the cage"))
+    }
+
     /// Bytes of the cell `g` names (its size class, or its large cell size).
     pub fn cell_bytes(&self, g: Gc) -> usize {
         let state = self.state.borrow();
@@ -786,7 +792,7 @@ impl Space {
             let cap = u32::try_from(cap).expect("fewer than 2^32 slots");
             // SAFETY (from_cell): `cap` slots in a fresh slots cell nobody else owns, the first
             // `len` written above.
-            crate::heap::SlotVec::from_cell(NonNull::new_unchecked(data), g, len, cap)
+            crate::heap::SlotVec::from_cell(NonNull::new_unchecked(data), len, cap)
         }
     }
 
@@ -1315,7 +1321,7 @@ mod tests {
             let Props::Shaped(s) = &mut o.props else {
                 panic!("shaped");
             };
-            assert_eq!((s.len(), s.capacity(), s.cell()), (0, 2, None));
+            assert_eq!((s.len(), s.capacity(), s.cell_payload()), (0, 2, None));
             s.push(Slot::Data(Val::number(1.0)));
             s.push(Slot::Data(Val::number(2.0)));
             assert!(s.pop().is_some());
@@ -1328,7 +1334,11 @@ mod tests {
             space.alloc_slots(s.as_slice(), 8)
         };
         assert_eq!((grown.len(), grown.capacity()), (1, 8));
-        assert!(grown.cell().is_some());
+        let payload = grown.cell_payload().expect("in a slots cell");
+        assert_eq!(
+            space.kind(space.cell_of_payload(payload.cast())),
+            super::KIND_SLOTS
+        );
         space.object_mut(g).unwrap().props = Props::Shaped(grown);
         let o = space.object(g).unwrap();
         let Props::Shaped(s) = &o.props else {
@@ -1339,10 +1349,10 @@ mod tests {
 
     #[test]
     fn cells_stay_small() {
-        // An object cell is the 8-byte header plus an 80-byte object; growing it costs every
+        // An object cell is the 8-byte header plus a 72-byte object; growing it costs every
         // object on every page.
-        assert_eq!(super::cell_bytes_of::<Object>(), 88);
-        assert!(super::cell_bytes_of::<Env>() <= 80);
+        assert_eq!(super::cell_bytes_of::<Object>(), 80);
+        assert_eq!(super::cell_bytes_of::<Env>(), 56);
     }
 
     #[test]
