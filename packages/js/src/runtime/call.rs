@@ -528,10 +528,10 @@ impl Runtime {
         if crate::bytecode::verify::verify(code).is_err() {
             return false;
         }
-        let Ok(needs) = crate::bytecode::verify::ScopeCheck::default().needs(code) else {
+        let Ok(needs) = crate::bytecode::verify::scope_needs(code) else {
             return false;
         };
-        self.meets_needs(needs.as_deref().unwrap_or_default(), env)
+        self.meets_needs(&needs, env)
     }
 
     /// Whether the environment chain from `env` has every environment and slot `needs` names

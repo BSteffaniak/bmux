@@ -860,12 +860,7 @@ impl Loader<'_> {
             self.checked = Some(checked);
         } else if f.body.is_some() {
             // Bytes from outside are checked before anything runs them.
-            let full = || {
-                crate::bytecode::verify::ScopeCheck::default()
-                    .needs(&f)
-                    .ok()
-                    .map(Option::unwrap_or_default)
-            };
+            let full = || crate::bytecode::verify::scope_needs(&f).ok();
             let needs = match crate::bytecode::verify::verify_with_needs(&f).ok()? {
                 Some(needs) => {
                     // The one-pass needs are at least the full analysis's wherever it accepts

@@ -312,33 +312,42 @@ pub type EnvNeeds = Box<[u32]>;
 
 /// The environment chain shapes the scope analysis tracks: persistent stacks of the slot
 /// counts of the environments the function pushed itself (`with` environments have none),
-/// interned so equal stacks have equal ids.
+/// interned so equal stacks have equal ids (a function has a handful, so they are found by
+/// a scan).
 struct Stacks {
-    /// (parent id, slot count); id 0 is the empty stack.
-    nodes: Vec<(u32, u32)>,
-    depth: Vec<u32>,
-    find: BTreeMap<(u32, u32), u32>,
+    /// (parent id, slot count, depth); id 0 is the empty stack.
+    nodes: Vec<(u32, u32, u32)>,
 }
 
 impl Stacks {
-    fn new() -> Self {
-        Self {
-            nodes: vec![(0, 0)],
-            depth: vec![0],
-            find: BTreeMap::new(),
-        }
+    fn new(mut nodes: Vec<(u32, u32, u32)>) -> Self {
+        nodes.clear();
+        nodes.push((0, 0, 0));
+        Self { nodes }
     }
 
     #[allow(clippy::cast_possible_truncation)] // Far below 2^32 shapes.
     fn push(&mut self, parent: u32, size: u32) -> u32 {
-        if let Some(&id) = self.find.get(&(parent, size)) {
-            return id;
+        if let Some(id) = self
+            .nodes
+            .iter()
+            .skip(1)
+            .position(|&(p, s, _)| (p, s) == (parent, size))
+        {
+            return id as u32 + 1;
         }
         let id = self.nodes.len() as u32;
-        self.nodes.push((parent, size));
-        self.depth.push(self.depth[parent as usize] + 1);
-        self.find.insert((parent, size), id);
+        let depth = self.depth(parent) + 1;
+        self.nodes.push((parent, size, depth));
         id
+    }
+
+    fn depth(&self, id: u32) -> u32 {
+        self.nodes[id as usize].2
+    }
+
+    fn size(&self, id: u32) -> u32 {
+        self.nodes[id as usize].1
     }
 
     /// The stack `n` environments shallower (`None` past the function's own).
@@ -351,6 +360,19 @@ impl Stacks {
         }
         Some(id)
     }
+}
+
+/// The scope analysis's buffers, kept between the functions a thread checks.
+#[derive(Default)]
+struct Scratch {
+    at: Vec<u32>,
+    work: Vec<(usize, u32)>,
+    nodes: Vec<(u32, u32, u32)>,
+}
+
+thread_local! {
+    // A nested analysis (a compiled closure's) finds it empty and makes its own.
+    static SCRATCH: RefCell<Scratch> = RefCell::default();
 }
 
 /// The scope-chain part of the verifier: walks every path through the code, tracking which
@@ -368,12 +390,33 @@ fn scopes(
     f: &FunctionCode,
     child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
 ) -> Result<EnvNeeds, VerifyError> {
+    let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let mut st = Stacks::new(std::mem::take(&mut scratch.nodes));
+    let r = walk(f, child, &mut st, &mut scratch);
+    scratch.nodes = st.nodes;
+    // Kept unless a huge function grew them.
+    if scratch.at.capacity() <= 1 << 16 {
+        SCRATCH.with(|s| *s.borrow_mut() = scratch);
+    }
+    r
+}
+
+/// [`scopes`] with its buffers.
+fn walk(
+    f: &FunctionCode,
+    child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
+    st: &mut Stacks,
+    scratch: &mut Scratch,
+) -> Result<EnvNeeds, VerifyError> {
     let code = f.code();
-    let mut st = Stacks::new();
     // The chain at each instruction start (`u32::MAX` while unreached).
-    let mut at = vec![u32::MAX; code.len()];
+    let at = &mut scratch.at;
+    at.clear();
+    at.resize(code.len(), u32::MAX);
     let mut needs: Vec<u32> = Vec::new();
-    let mut work = vec![(0usize, 0u32)];
+    let work = &mut scratch.work;
+    work.clear();
+    work.push((0usize, 0u32));
     while let Some((pc, s)) = work.pop() {
         let err = |what| VerifyError { at: pc, what };
         match at.get(pc) {
@@ -383,14 +426,14 @@ fn scopes(
             Some(_) => return Err(err("paths join with different environments")),
         }
         let (i, next) = decode(code, pc).ok_or_else(|| err("undecodable instruction"))?;
-        let depth = st.depth[s as usize];
+        let depth = st.depth(s);
         // An access `d` environments out at slot `slot` (`None`: the environment only).
         let mut reach = |d: u16, slot: Option<u16>, st: &Stacks| -> Result<(), VerifyError> {
             let d = u32::from(d);
             let want = slot.map_or(0, |x| u32::from(x) + 1);
             if d < depth {
                 let id = st.pop(s, d).ok_or_else(|| err("environment depth"))?;
-                if st.nodes[id as usize].1 < want {
+                if st.size(id) < want {
                     return Err(err("environment slot out of range"));
                 }
             } else {
@@ -405,7 +448,7 @@ fn scopes(
         let mut s2 = s;
         match env_effect(&i) {
             EnvEffect::None => {}
-            EnvEffect::Reach { depth: d, slot } => reach(d, Some(slot), &st)?,
+            EnvEffect::Reach { depth: d, slot } => reach(d, Some(slot), st)?,
             EnvEffect::Push(size) => s2 = st.push(s, size),
             EnvEffect::Pop => {
                 s2 = st
@@ -424,7 +467,7 @@ fn scopes(
                     let slot = want
                         .checked_sub(1)
                         .map(|x| u16::try_from(x).unwrap_or(u16::MAX));
-                    reach(k, slot, &st)?;
+                    reach(k, slot, st)?;
                 }
             }
         }
@@ -484,4 +527,15 @@ impl ScopeCheck {
         self.memo.borrow_mut().insert(key, n.clone());
         Ok(Some(n))
     }
+}
+
+/// [`ScopeCheck::needs`] of one compiled function, without remembering it (a fresh check
+/// analyses any compiled closure it makes).
+///
+/// # Errors
+///
+/// The first scope error in `f` or a function nested in it.
+pub fn scope_needs(f: &FunctionCode) -> Result<EnvNeeds, VerifyError> {
+    let check = ScopeCheck::default();
+    scopes(f, &|c| check.needs(c))
 }
