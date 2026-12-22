@@ -149,12 +149,22 @@ at the `<iframe>` before the parent's `load`.
 - Setting `src` / `srcdoc`, or a frame's `location`, loads a new document in a new realm.
   Every frame's timers and animation frames run on the page clock.
 
+- A fetched frame (`src`, fetched as a navigation) is governed by its response's
+  `Content-Security-Policy` and `Referrer-Policy`; its CSP `frame-ancestors`, or else its
+  `X-Frame-Options`, may refuse to show it in the frame (it then holds an empty document).
+- Each frame resolves modules through its own document's import maps, and has its own module
+  instances (the engine keeps a module map per realm).
+- `window.open(url, target, features)`: `_self`, `_parent`, `_top` and the name of one of the
+  page's frames navigate that context; anything else asks the host for a new top-level
+  context (`WebHost::open_window`; `bmux_html` reports `Activation::OpenWindow`, which
+  trowser opens as a tab), as `target` links do. Without `noopener` the result is a stand-in
+  window: the new context lives in another page, so `opener` and messages across it are not
+  connected.
+
 Engines with a single realm (the `quickjs` engine here) have no frames: `contentWindow` and
 `contentDocument` stay `null` and `parent` / `top` are the window itself. Frame documents are
-not laid out or painted (the `<iframe>` box is a placeholder), host input events reach only
-the top-level document, a fetched frame document's response headers (its own CSP) are not
-applied, module scripts in frames resolve through the page's import maps, and `window.open`
-opens no popup.
+not laid out or painted yet (the `<iframe>` box is a placeholder), and host input events
+reach only the top-level document.
 
 ## Known gaps
 
