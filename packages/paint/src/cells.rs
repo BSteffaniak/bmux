@@ -1857,14 +1857,20 @@ impl<'a> Projector<'a> {
             reversed.reverse();
         }
         let mut logical = 0;
-        let mut forward = bmux_cell_geometry::graphemes(slice);
+        // Printable ASCII: every byte is a cluster one cell wide.
+        let printable = !item.rtl && slice.bytes().all(|b| (0x20..0x7f).contains(&b));
+        let mut forward = bmux_cell_geometry::graphemes(if printable { "" } else { slice });
         let mut reversed = reversed.into_iter();
         let mut next = move || {
             if item.rtl {
                 return reversed.next();
             }
-            let grapheme = forward.next()?;
             let at = logical;
+            let grapheme = if printable {
+                slice.get(at..=at)?
+            } else {
+                forward.next()?
+            };
             logical += grapheme.len();
             Some((at, grapheme))
         };
@@ -1892,7 +1898,11 @@ impl<'a> Projector<'a> {
                 || (space && col >= i64::from(content_right))
                 // Clusters left of the canvas are not painted.
                 || col < 0;
-            let width = u8::try_from(bmux_cell_geometry::display_width(grapheme)).unwrap_or(2);
+            let width = if printable {
+                1
+            } else {
+                u8::try_from(bmux_cell_geometry::display_width(grapheme)).unwrap_or(2)
+            };
             if skip {
                 if let Some(run) = pending.take() {
                     runs.push(run);
