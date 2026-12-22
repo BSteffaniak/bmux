@@ -275,7 +275,7 @@ pub fn disassemble(f: &super::FunctionCode) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BinOp, Fold, Handler, Instr, UnOp, decode};
+    use super::super::{BinOp, Fold, Handler, ImmOp, Instr, UnOp, decode};
     use super::encode;
 
     fn round_trip(instrs: &[Instr]) -> Vec<Instr> {
@@ -301,6 +301,12 @@ mod tests {
             let op = UnOp::from_index(i).unwrap();
             assert_eq!(op.index(), i);
             assert_eq!(op as u8, i);
+        }
+        for i in 0..<ImmOp as Fold>::COUNT {
+            let op = ImmOp::from_index(i).unwrap();
+            assert_eq!(op.index(), i);
+            assert_eq!(op as u8, i);
+            assert_eq!(ImmOp::of(op.bin_op()), Some(op));
         }
     }
 

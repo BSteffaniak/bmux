@@ -53,6 +53,77 @@ pub enum BinOp {
     InstanceOf,
 }
 
+/// The binary operators [`Instr::BinImm`] takes with a small integer as the right operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ImmOp {
+    Add,
+    Sub,
+    Mul,
+    Mod,
+    Shl,
+    Shr,
+    UShr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    StrictEq,
+    StrictNotEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+}
+
+impl ImmOp {
+    /// The operator as a [`BinOp`].
+    #[must_use]
+    pub const fn bin_op(self) -> BinOp {
+        match self {
+            Self::Add => BinOp::Add,
+            Self::Sub => BinOp::Sub,
+            Self::Mul => BinOp::Mul,
+            Self::Mod => BinOp::Mod,
+            Self::Shl => BinOp::Shl,
+            Self::Shr => BinOp::Shr,
+            Self::UShr => BinOp::UShr,
+            Self::BitAnd => BinOp::BitAnd,
+            Self::BitOr => BinOp::BitOr,
+            Self::BitXor => BinOp::BitXor,
+            Self::StrictEq => BinOp::StrictEq,
+            Self::StrictNotEq => BinOp::StrictNotEq,
+            Self::Lt => BinOp::Lt,
+            Self::Gt => BinOp::Gt,
+            Self::LtEq => BinOp::LtEq,
+            Self::GtEq => BinOp::GtEq,
+        }
+    }
+
+    /// The `ImmOp` for `op`, if it has one.
+    #[must_use]
+    pub const fn of(op: BinOp) -> Option<Self> {
+        Some(match op {
+            BinOp::Add => Self::Add,
+            BinOp::Sub => Self::Sub,
+            BinOp::Mul => Self::Mul,
+            BinOp::Mod => Self::Mod,
+            BinOp::Shl => Self::Shl,
+            BinOp::Shr => Self::Shr,
+            BinOp::UShr => Self::UShr,
+            BinOp::BitAnd => Self::BitAnd,
+            BinOp::BitOr => Self::BitOr,
+            BinOp::BitXor => Self::BitXor,
+            BinOp::StrictEq => Self::StrictEq,
+            BinOp::StrictNotEq => Self::StrictNotEq,
+            BinOp::Lt => Self::Lt,
+            BinOp::Gt => Self::Gt,
+            BinOp::LtEq => Self::LtEq,
+            BinOp::GtEq => Self::GtEq,
+            _ => return None,
+        })
+    }
+}
+
 /// Unary operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -90,6 +161,9 @@ pub type RegBlock = u16;
 /// An environment slot: two bytes even in a narrow instruction (big scopes have hundreds of
 /// bindings, and a slot alone should not make the instruction wide).
 pub type Slot16 = u16;
+/// A small signed immediate: two bytes even in a narrow instruction (bit masks such as `0xff`
+/// should not make an instruction wide).
+pub type Imm16 = i16;
 /// A jump target: an instruction index while compiling, a byte offset in encoded code.
 pub type Label = u32;
 /// A property or binding name: an atom while compiling, an index into
@@ -171,6 +245,27 @@ fold_enum!(
         ToString,
         ToObject,
         ToPrimString,
+    ]
+);
+fold_enum!(
+    ImmOp,
+    [
+        Add,
+        Sub,
+        Mul,
+        Mod,
+        Shl,
+        Shr,
+        UShr,
+        BitAnd,
+        BitOr,
+        BitXor,
+        StrictEq,
+        StrictNotEq,
+        Lt,
+        Gt,
+        LtEq,
+        GtEq,
     ]
 );
 fold_enum!(ErrorKind, [Type, Reference, Syntax, Range]);
@@ -301,6 +396,9 @@ macro_rules! op_field {
     (size [] Slot16, $w:expr) => {
         if $w == 1 { 2 } else { $w }
     };
+    (size [] Imm16, $w:expr) => {
+        if $w == 1 { 2 } else { $w }
+    };
     (size [] ErrorKind, $w:expr) => {
         1
     };
@@ -318,6 +416,9 @@ macro_rules! op_field {
         1
     };
     (need [] Slot16, $v:expr) => {
+        1
+    };
+    (need [] Imm16, $v:expr) => {
         1
     };
     (need [] ErrorKind, $v:expr) => {
@@ -354,6 +455,15 @@ macro_rules! op_field {
             $n += 2;
         } else {
             put_w::<$W>(u32::from(*$v), &mut $buf, $n);
+            $n += $W;
+        }
+    }};
+    (put [] Imm16, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        if $W == 1 {
+            put_w::<2>(i32::from(*$v).cast_unsigned(), &mut $buf, $n);
+            $n += 2;
+        } else {
+            put_w::<$W>(i32::from(*$v).cast_unsigned(), &mut $buf, $n);
             $n += $W;
         }
     }};
@@ -418,6 +528,13 @@ macro_rules! op_field {
             u16::try_from(get_u::<2, $T>($b, &mut $p)?).ok()?
         } else {
             u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+        }
+    };
+    (get [] Imm16, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        if $W == 1 {
+            i16::try_from(get_i::<2, $T>($b, &mut $p)?).ok()?
+        } else {
+            i16::try_from(get_i::<$W, $T>($b, &mut $p)?).ok()?
         }
     };
     (get [] u16, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
@@ -948,6 +1065,13 @@ define_instrs! {
         a: Reg,
         b: Reg,
     },
+    /// `Bin` with the small integer `imm` as the right operand.
+    BinImm {
+        @fold op: ImmOp,
+        dst: Reg,
+        a: Reg,
+        imm: Imm16,
+    },
     Un {
         @fold op: UnOp,
         dst: Reg,
@@ -1027,6 +1151,12 @@ define_instrs! {
     GetProp {
         dst: Reg,
         obj: Reg,
+        name: NameIx,
+        ic: IcIx,
+    },
+    /// `GetProp` of the frame's `this` (`this.name`, where `this` needs no check).
+    GetThisProp {
+        dst: Reg,
         name: NameIx,
         ic: IcIx,
     },
@@ -1366,6 +1496,7 @@ impl Instr {
             | Self::EvalDeclareVar { name, .. }
             | Self::EvalCheckVar { name, .. }
             | Self::GetProp { name, .. }
+            | Self::GetThisProp { name, .. }
             | Self::SetProp { name, .. }
             | Self::DefineNamed { name, .. } => Some(name),
             _ => None,

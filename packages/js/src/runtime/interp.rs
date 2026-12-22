@@ -8,7 +8,8 @@ use super::{GlobalLex, Realm, Ret, Runtime};
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
 use crate::bytecode::{
-    BinOp, Const, ErrorKind, Fold, FunctionCode, GlobalIc, IcEntry, IcKind, Instr, UnOp, decode, op,
+    BinOp, Const, ErrorKind, Fold, FunctionCode, GlobalIc, IcEntry, IcKind, ImmOp, Instr, UnOp,
+    decode, op,
 };
 use crate::heap::MAX_INLINE_SLOTS;
 use crate::heap::{Env, EnvSlots};
@@ -378,6 +379,21 @@ impl Runtime {
                     slow!(i);
                 }};
             }
+            // `num_bin!` with the small integer immediate as the right operand.
+            macro_rules! imm_bin {
+                ($W:literal, $at:expr, $op:expr, |$x:ident, $y:ident| $e:expr) => {{
+                    let i = dec!($W, $at, $op);
+                    let Instr::BinImm { dst, a, imm, .. } = i else {
+                        unreachable!()
+                    };
+                    if let Some($x) = r!(a).as_number() {
+                        let $y = f64::from(imm);
+                        set_r!(dst, $e);
+                        continue;
+                    }
+                    slow!(i);
+                }};
+            }
             // A numeric unary operator.
             macro_rules! num_un {
                 ($W:literal, $at:expr, $op:expr, |$n:ident| $e:expr) => {{
@@ -543,6 +559,22 @@ impl Runtime {
                         x,
                         y
                     ))),
+                    BI_ADD => imm_bin!($W, $at, BI_ADD, |x, y| Val::number(x + y)),
+                    BI_SUB => imm_bin!($W, $at, BI_SUB, |x, y| Val::number(x - y)),
+                    BI_MUL => imm_bin!($W, $at, BI_MUL, |x, y| Val::number(x * y)),
+                    BI_MOD => imm_bin!($W, $at, BI_MOD, |x, y| Val::number(js_rem(x, y))),
+                    BI_SHL => imm_bin!($W, $at, BI_SHL, |x, y| Val::number(int_bin(BinOp::Shl, x, y))),
+                    BI_SHR => imm_bin!($W, $at, BI_SHR, |x, y| Val::number(int_bin(BinOp::Shr, x, y))),
+                    BI_USHR => imm_bin!($W, $at, BI_USHR, |x, y| Val::number(int_bin(BinOp::UShr, x, y))),
+                    BI_BIT_AND => imm_bin!($W, $at, BI_BIT_AND, |x, y| Val::number(int_bin(BinOp::BitAnd, x, y))),
+                    BI_BIT_OR => imm_bin!($W, $at, BI_BIT_OR, |x, y| Val::number(int_bin(BinOp::BitOr, x, y))),
+                    BI_BIT_XOR => imm_bin!($W, $at, BI_BIT_XOR, |x, y| Val::number(int_bin(BinOp::BitXor, x, y))),
+                    BI_STRICT_EQ => imm_bin!($W, $at, BI_STRICT_EQ, |x, y| Val::bool(x == y)),
+                    BI_STRICT_NOT_EQ => imm_bin!($W, $at, BI_STRICT_NOT_EQ, |x, y| Val::bool(x != y)),
+                    BI_LT => imm_bin!($W, $at, BI_LT, |x, y| Val::bool(x < y)),
+                    BI_GT => imm_bin!($W, $at, BI_GT, |x, y| Val::bool(x > y)),
+                    BI_LT_EQ => imm_bin!($W, $at, BI_LT_EQ, |x, y| Val::bool(x <= y)),
+                    BI_GT_EQ => imm_bin!($W, $at, BI_GT_EQ, |x, y| Val::bool(x >= y)),
                     UN_INC => num_un!($W, $at, UN_INC, |n| Val::number(n + 1.0)),
                     UN_DEC => num_un!($W, $at, UN_DEC, |n| Val::number(n - 1.0)),
                     UN_NEG => num_un!($W, $at, UN_NEG, |n| Val::number(-n)),
@@ -670,6 +702,33 @@ impl Runtime {
                             let n = s.len(&self.heap) as f64;
                             set_r!(dst, Val::number(n));
                             continue;
+                        }
+                        slow!(i);
+                    }
+                    op::GetThisProp => {
+                        let i = dec!($W, $at, op::GetThisProp);
+                        let Instr::GetThisProp { dst, ic, .. } = i else {
+                            unreachable!()
+                        };
+                        if let Some(g) = self.frames[fi].this.as_object() {
+                            let o = self.heap.obj(g);
+                            let e = code.feedback.prop(ic);
+                            if o.shape().map(|s| s + 1) == Some(e.shape) {
+                                let holder = match e.kind {
+                                    IcKind::Own => Some(o),
+                                    IcKind::Proto
+                                        if e.epoch == self.shapes.epoch()
+                                            && proto_key(o.proto) == e.proto =>
+                                    {
+                                        Some(self.heap.obj(Gc::new(e.holder - 1)))
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(v) = holder.and_then(|h| h.data_at(e.slot)) {
+                                    set_r!(dst, v);
+                                    continue;
+                                }
+                            }
                         }
                         slow!(i);
                     }
@@ -1382,6 +1441,19 @@ impl Runtime {
                 Instr::EvalCheckVar { name, function } => {
                     self.eval_declare_var(Atom(name), function, false)?;
                 }
+                Instr::BinImm { op, dst, a, imm } => {
+                    let y = Value::Number(f64::from(imm));
+                    let x = r!(a).get();
+                    let v = match op {
+                        // A number is strictly equal only to an equal number.
+                        ImmOp::StrictEq => Value::Bool(r!(a).as_number() == Some(f64::from(imm))),
+                        ImmOp::StrictNotEq => {
+                            Value::Bool(r!(a).as_number() != Some(f64::from(imm)))
+                        }
+                        _ => self.binary(op.bin_op(), &x, &y)?,
+                    };
+                    r!(dst) = Val::from(v);
+                }
                 Instr::Bin { op, dst, a, b } => {
                     let v = if let (Some(x), Some(y)) = (r!(a).as_number(), r!(b).as_number()) {
                         match op {
@@ -1615,8 +1687,16 @@ impl Runtime {
                         self.array_spread(g, &v)?;
                     }
                 }
-                Instr::GetProp { dst, obj, name, ic } => {
-                    if let Some(g) = r!(obj).as_object() {
+                i @ (Instr::GetProp { .. } | Instr::GetThisProp { .. }) => {
+                    // `this.name` reads the frame's `this` where `GetProp` reads a register.
+                    let (dst, recv, name, ic) = match i {
+                        Instr::GetProp { dst, obj, name, ic } => (dst, r!(obj).clone(), name, ic),
+                        Instr::GetThisProp { dst, name, ic } => {
+                            (dst, self.frames[fi].this.clone(), name, ic)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if let Some(g) = recv.as_object() {
                         let o = self.heap.obj(g);
                         let mut e = code.feedback.prop(ic);
                         // A polymorphic site: the shared cache may know this receiver.
@@ -1650,7 +1730,7 @@ impl Runtime {
                             break 'body;
                         }
                     }
-                    let o = r!(obj).get();
+                    let o = recv.get();
                     let v = self.get_prop_ic(&o, Atom(name), ic, &code)?;
                     r!(dst) = Val::from(v);
                 }
@@ -5147,6 +5227,28 @@ const fn env_ref(n: f64) -> (Gc, usize) {
 const fn bin(o: BinOp) -> u8 {
     op::Bin + o as u8
 }
+
+/// The opcode of `BinImm` with operator `o`.
+const fn bin_imm(o: ImmOp) -> u8 {
+    op::BinImm + o as u8
+}
+
+const BI_ADD: u8 = bin_imm(ImmOp::Add);
+const BI_SUB: u8 = bin_imm(ImmOp::Sub);
+const BI_MUL: u8 = bin_imm(ImmOp::Mul);
+const BI_MOD: u8 = bin_imm(ImmOp::Mod);
+const BI_SHL: u8 = bin_imm(ImmOp::Shl);
+const BI_SHR: u8 = bin_imm(ImmOp::Shr);
+const BI_USHR: u8 = bin_imm(ImmOp::UShr);
+const BI_BIT_AND: u8 = bin_imm(ImmOp::BitAnd);
+const BI_BIT_OR: u8 = bin_imm(ImmOp::BitOr);
+const BI_BIT_XOR: u8 = bin_imm(ImmOp::BitXor);
+const BI_STRICT_EQ: u8 = bin_imm(ImmOp::StrictEq);
+const BI_STRICT_NOT_EQ: u8 = bin_imm(ImmOp::StrictNotEq);
+const BI_LT: u8 = bin_imm(ImmOp::Lt);
+const BI_GT: u8 = bin_imm(ImmOp::Gt);
+const BI_LT_EQ: u8 = bin_imm(ImmOp::LtEq);
+const BI_GT_EQ: u8 = bin_imm(ImmOp::GtEq);
 
 /// The opcode of `Un` with operator `o`.
 const fn un(o: UnOp) -> u8 {

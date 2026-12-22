@@ -1351,6 +1351,15 @@ impl<'a, 's> Compiler<'a, 's> {
         }
     }
 
+    /// Whether `this` is the frame's own binding, read with no check (`load_this` emits
+    /// `LoadThis`).
+    pub(super) fn this_is_frame_this(&self) -> bool {
+        !matches!(
+            self.resolve(THIS),
+            Resolved::Local { .. } | Resolved::Env { .. } | Resolved::Dynamic(_)
+        )
+    }
+
     /// Loads `this` (respecting derived-constructor TDZ and arrow capture).
     fn load_this(&mut self, dst: Reg) {
         match self.resolve(THIS) {

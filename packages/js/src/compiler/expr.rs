@@ -9,8 +9,18 @@ use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprOrSpread, LogicalOp, MemberProp, Name, Pattern, Prop, PropKey,
     UnaryOp,
 };
-use crate::bytecode::{BinOp, Const, Instr, Reg, UnOp};
+use crate::bytecode::{BinOp, Const, ImmOp, Instr, Reg, UnOp};
 use crate::string::ConstStr;
+
+/// The integer literal `e` when it fits an [`Instr::BinImm`] operand (not `-0`).
+fn small_int(e: &Expr<'_>) -> Option<i16> {
+    let Expr::Number(n, _) = e.unparen() else {
+        return None;
+    };
+    #[allow(clippy::cast_possible_truncation)] // Checked below: exactly an `i16`.
+    let i = *n as i16;
+    (f64::from(i).to_bits() == n.to_bits()).then_some(i)
+}
 
 const fn bin_op(op: BinaryOp) -> BinOp {
     match op {
@@ -513,6 +523,18 @@ impl<'s> Compiler<'_, 's> {
                 let parts = string_chain(e).unwrap_or_default();
                 self.concat_parts(&parts, dst)?;
             }
+            Expr::Binary(op, a, b, _)
+                if let (Some(iop), Some(imm)) = (ImmOp::of(bin_op(*op)), small_int(b)) =>
+            {
+                // `a op 12`: the integer is an operand, not a register loaded first.
+                let ra = self.expr_any(a)?;
+                self.emit(Instr::BinImm {
+                    op: iop,
+                    dst,
+                    a: ra,
+                    imm,
+                });
+            }
             Expr::Binary(op, a, b, _) => {
                 let stable = is_simple(b)
                     || matches!(a.unparen(), Expr::Ident(n, _) if self.plain_local(n).is_some() && !assigns(b, n));
@@ -595,6 +617,17 @@ impl<'s> Compiler<'_, 's> {
                         argc: u16::try_from(args.len()).unwrap_or(u16::MAX),
                     });
                 }
+            }
+            Expr::Member {
+                object,
+                prop: MemberProp::Name(n),
+                optional: false,
+                ..
+            } if matches!(**object, Expr::This(_)) && self.this_is_frame_this() => {
+                // `this.name`: one instruction, with no register for `this`.
+                let name = self.atom(n);
+                let ic = self.ic();
+                self.emit(Instr::GetThisProp { dst, name, ic });
             }
             Expr::Member {
                 object,

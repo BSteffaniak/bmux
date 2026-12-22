@@ -980,3 +980,56 @@ fn private_element_caches_distinguish_names_and_objects() {
         "15|true|5|true|1|m",
     );
 }
+
+/// `a op 12` with a small integer literal compiles to one instruction (`BinImm`); every kind
+/// of left operand gets the operator's full semantics.
+#[test]
+fn binary_operators_with_an_integer_literal() {
+    check(
+        "var o = { valueOf() { return 7; } };
+         var big;
+         try { 1n + 1; } catch (e) { big = e instanceof TypeError; }
+         var sym;
+         try { Symbol() * 2; } catch (e) { sym = e instanceof TypeError; }
+         [ 'a' + 1, null + 1, undefined + 1, true + 1, o * 2, o + 1, [5] - 1,
+           2.5 + 1, -1 >>> 0, 1 << 33, -8 >> 1, -8 >>> 28, 255 & 0xff, 0x7fff | 1, 5 ^ 3,
+           5 % -2, -5 % 2, Object.is(-0 + 0, 0), Object.is(-0 * 1, -0),
+           1 === 1, '1' === 1, o === 7, NaN !== 1, '1' !== 1, 1 < 2, 'b' > 1, '3' >= 3,
+           null <= 0, undefined < 1, 32767 + 32767, -32768 - 1, 1e308 * 10, big, sym
+         ].join()",
+        "a1,1,NaN,2,14,8,4,3.5,4294967295,2,-4,15,255,32767,6,1,-1,true,true,\
+         true,false,false,true,true,true,false,true,true,false,65534,-32769,Infinity,true,true",
+    );
+    // A left operand in a register past the narrow range (a wide instruction).
+    let mut src = String::from("(function () { ");
+    for i in 0..300 {
+        src.push_str(&format!("var v{i} = {i}; "));
+    }
+    src.push_str("return [v299 + 1, v299 * 3, v299 & 15, v299 === 299, v298 < 1].join(); })()");
+    check(&src, "300,897,11,true,false");
+}
+
+/// `this.name` reads the frame's `this` directly (`GetThisProp`): own and inherited data
+/// properties, getters, primitives as `this`, and the errors for a missing `this` object.
+#[test]
+fn this_property_reads() {
+    check(
+        "function P() { this.a = 1; }
+         P.prototype.b = 2;
+         Object.defineProperty(P.prototype, 'g', { get() { return this.a + 10; } });
+         P.prototype.read = function () { return [this.a, this.b, this.g, this.missing]; };
+         var p = new P();
+         var r1 = p.read().join();
+         var r2 = p.read().join();
+         function sloppy() { return this.length; }
+         function strict() { 'use strict'; return this.x; }
+         var r3 = sloppy.call('abc');
+         var r4;
+         try { strict(); } catch (e) { r4 = e instanceof TypeError; }
+         class A { constructor() { this.v = 3; } get w() { return this.v * 2; } }
+         class B extends A { constructor() { super(); this.u = this.w + this.v; } }
+         var arrow = (function () { return (() => this.q)(); }).call({ q: 'q' });
+         [r1, r2, r3, r4, new B().u, arrow].join('|')",
+        "1,2,11,|1,2,11,|3|true|9|q",
+    );
+}

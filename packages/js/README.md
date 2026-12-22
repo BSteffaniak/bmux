@@ -429,6 +429,11 @@ interpreter runs (`FunctionCode::code`):
   the next instruction's scaled operands two bytes, `ExtraWide` four. Environment slots take
   two bytes even in a narrow instruction (large scopes have hundreds of bindings). Jumps are
   relative to the instruction's first byte, and their widths are found by relaxation.
+- Superinstructions, picked from executed instruction pairs on the JS workloads (the page
+  gates run little bytecode: react-todomvc about 380 K instructions a cold run): `GetThisProp`
+  (`this.name`, about 4% of executed pairs, 18% on deltablue) and `BinImm` (`a op 12` with an
+  integer literal that fits two bytes, which stay two bytes in a narrow instruction; 16
+  operators, about 4% of pairs). `JmpCmp` and `JmpStrictEq` already fuse compare-and-branch.
 - Names are indices into a per-function name table (`FunctionCode::names`), inline cache sites
   are numbered per kind, and handler ranges and source positions are byte offsets (positions
   are delta-encoded bytes, `Positions`).
@@ -533,7 +538,7 @@ loop borrowing its code without a reference count (closures -1%, navier-stokes +
 code layout) and, in milestone 1, fast paths expanded for both operand widths.
 
 Not done yet from the track: quickening of calls and arithmetic, protectors
-(milestone 2), superinstructions, the int32 tag decision and leaner frames (milestone 3).
+(milestone 2), further superinstructions, the int32 tag decision and leaner frames (milestone 3).
 
 ## Measurement (Track J0)
 
