@@ -23,8 +23,9 @@ pub use bmux_js::bytecode::stats as code_stats;
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
 
 use crate::runtime::{
-    Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ModuleLoader, NativeFn,
-    PromiseCapability, PromiseState, Property, RealmId, Rejection, ValueKind,
+    BoundFn, BoundState, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
+    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId, Rejection,
+    ValueKind,
 };
 
 /// Approximate native stack one nested call level needs, used to derive the call depth limit.
@@ -311,6 +312,48 @@ impl std::fmt::Debug for BmuxJsRuntime<'_> {
 /// A native callback with its scope lifetime erased (see [`BmuxJsRuntime::host_fn`]).
 type ErasedNative = dyn Fn(&BmuxJsRuntime<'static>, Call<BmuxJsValue>) -> JsResult<BmuxJsValue>;
 
+/// What a realm's bound functions read ([`Runtime::set_realm_host_data`]): the handle tables
+/// and the bindings' state.
+struct BoundRealm {
+    shared: Rc<Shared>,
+    state: BoundState,
+}
+
+/// The entry point of every bound function: `key` is its [`BoundFn`], the state is its
+/// realm's.
+fn bound_call(
+    rt: &mut Runtime,
+    key: usize,
+    datum: u32,
+    this: &Value,
+    args: &[Value],
+) -> Result<Value, Throw> {
+    let Some(realm) = rt
+        .realm_host_data()
+        .and_then(|d| Rc::clone(d).downcast::<BoundRealm>().ok())
+    else {
+        return Err(Throw::Value(rt.new_error(
+            "TypeError",
+            "a bound function runs outside its document",
+        )));
+    };
+    // SAFETY: `key` was made from a `BoundFn` for `BmuxJsRuntime` (`new_bound_function`), a
+    // function pointer of the same size; `'js` is erased as in `host_fn`: the scope handed to
+    // it is created here for this call.
+    let f = unsafe { std::mem::transmute::<usize, BoundFn<'_, BmuxJsRuntime<'_>>>(key) };
+    let mark = realm.shared.roots.locals_mark();
+    let scope = BmuxJsRuntime::new(rt, Rc::clone(&realm.shared));
+    let call = Call {
+        this: scope.wrap(this.clone()),
+        args: args.iter().map(|a| scope.wrap(a.clone())).collect(),
+    };
+    let result = f(&scope, &realm.state, call, datum)
+        .map(|v| v.value())
+        .map_err(|e| scope.rethrow(e));
+    realm.shared.roots.release_locals(mark);
+    result
+}
+
 impl<'js> BmuxJsRuntime<'js> {
     const fn new(runtime: &mut Runtime, shared: Rc<Shared>) -> Self {
         Self {
@@ -412,6 +455,34 @@ impl<'js> BmuxJsRuntime<'js> {
                 .map_err(|e| scope.rethrow(e));
             shared.roots.release_locals(mark);
             result
+        }
+    }
+
+    /// The engine identity of bound function `f` with `datum`; the current realm keeps
+    /// `state` (one per realm) for it to read.
+    fn bound_id(
+        &self,
+        f: BoundFn<'js, Self>,
+        state: &BoundState,
+        datum: u32,
+    ) -> bmux_js::object::HostId {
+        let shared = Rc::clone(&self.shared);
+        self.with(|rt| {
+            let current = rt
+                .realm_host_data()
+                .and_then(|d| d.downcast_ref::<BoundRealm>())
+                .is_some_and(|r| Rc::ptr_eq(&r.state, state));
+            if !current {
+                rt.set_realm_host_data(Rc::new(BoundRealm {
+                    shared,
+                    state: Rc::clone(state),
+                }));
+            }
+        });
+        bmux_js::object::HostId {
+            call: bound_call,
+            key: f as usize,
+            datum,
         }
     }
 
@@ -595,6 +666,36 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         native: NativeFn<'js, Self>,
     ) -> JsResult<BmuxJsValue> {
         Ok(self.function(name, length, native))
+    }
+
+    fn new_bound_function(
+        &self,
+        name: &str,
+        length: u32,
+        f: BoundFn<'js, Self>,
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<BmuxJsValue> {
+        let id = self.bound_id(f, state, datum);
+        let v = self.with(|rt| rt.create_host_function(name, length, id));
+        Ok(self.wrap(v))
+    }
+
+    fn define_bound_method(
+        &self,
+        target: &BmuxJsValue,
+        key: &str,
+        length: u32,
+        f: BoundFn<'js, Self>,
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<()> {
+        let Value::Object(g) = target.value() else {
+            return Err(JsError::Message("bound methods go on objects".into()));
+        };
+        let id = self.bound_id(f, state, datum);
+        self.with(|rt| rt.define_host_method(g, key, length, id));
+        Ok(())
     }
 
     fn call(

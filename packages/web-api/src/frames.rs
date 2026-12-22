@@ -512,19 +512,24 @@ pub fn install<'js, R: JsRuntime<'js>>(
     state: &Rc<State>,
     table: &R::Value,
 ) -> JsResult<()> {
+    // Each native is a bound function of the document's state, made on first use.
+    let bound: crate::runtime::BoundState = Rc::clone(state) as crate::runtime::BoundState;
     macro_rules! native {
         ($name:literal, |$rt:ident, $s:ident, $call:ident| $body:expr) => {{
-            let $s = Rc::clone(state);
-            let function = rt.new_function(
-                $name,
-                0,
-                Box::new(move |$rt: &R, $call: Call<R::Value>| {
-                    let $s = &$s;
-                    let _ = &$call;
-                    $body
-                }),
-            )?;
-            rt.set(table, $name, function)?;
+            fn native<'js, R: JsRuntime<'js>>(
+                $rt: &R,
+                state: &crate::runtime::BoundState,
+                $call: Call<R::Value>,
+                _: u32,
+            ) -> JsResult<R::Value> {
+                let owned = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
+                    crate::runtime::JsError::Message("a native has no document state".into())
+                })?;
+                let $s = &owned;
+                let _ = &$call;
+                $body
+            }
+            rt.define_bound_method(table, $name, 0, native::<R>, &bound, 0)?;
         }};
     }
     // `iframe.contentWindow`.

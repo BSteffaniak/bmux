@@ -449,23 +449,49 @@ fn form_serialize(flat: &[String]) -> String {
 // One table of natives keeps the binding surface reviewable in one place.
 pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
     let table = rt.new_object()?;
+    // Every native is a bound function of the document's state, made on first use.
+    let bound: crate::runtime::BoundState = Rc::clone(state) as crate::runtime::BoundState;
     macro_rules! native {
+        // `rc`: the state as an `Rc` (for the few paths that keep it).
+        ($name:literal, |$s:ident, rc $rc:ident, $rt:ident, $a:ident| $body:expr) => {{
+            fn native<'js, R: JsRuntime<'js>>(
+                $rt: &R,
+                state: &crate::runtime::BoundState,
+                call: Call<R::Value>,
+                _: u32,
+            ) -> JsResult<R::Value> {
+                let $rc = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
+                    crate::runtime::JsError::Message("a native has no document state".into())
+                })?;
+                let $s: &State = &$rc;
+                let _ = $s;
+                let $a = Args::new($rt, &call);
+                #[allow(clippy::redundant_closure_call)]
+                // The closure lets a native body `return` early.
+                let value = (|| $body)();
+                ToJs::to_js(value?, $rt)
+            }
+            rt.define_bound_method(&table, $name, 0, native::<R>, &bound, 0)?;
+        }};
         ($name:literal, |$s:ident, $rt:ident, $a:ident| $body:expr) => {{
-            let $s = Rc::clone(state);
-            let function = rt.new_function(
-                $name,
-                0,
-                Box::new(move |$rt: &R, call: Call<R::Value>| {
-                    let $a = Args::new($rt, &call);
-                    let _ = &$s;
-                    let _ = &$a;
-                    #[allow(clippy::redundant_closure_call)]
-                    // The closure lets a native body `return` early.
-                    let value = (|| $body)();
-                    ToJs::to_js(value?, $rt)
-                }),
-            )?;
-            rt.set(&table, $name, function)?;
+            fn native<'js, R: JsRuntime<'js>>(
+                $rt: &R,
+                state: &crate::runtime::BoundState,
+                call: Call<R::Value>,
+                _: u32,
+            ) -> JsResult<R::Value> {
+                let $s = state.downcast_ref::<State>().ok_or_else(|| {
+                    crate::runtime::JsError::Message("a native has no document state".into())
+                })?;
+                let $a = Args::new($rt, &call);
+                let _ = &$s;
+                let _ = &$a;
+                #[allow(clippy::redundant_closure_call)]
+                // The closure lets a native body `return` early.
+                let value = (|| $body)();
+                ToJs::to_js(value?, $rt)
+            }
+            rt.define_bound_method(&table, $name, 0, native::<R>, &bound, 0)?;
         }};
     }
 
@@ -477,13 +503,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("wrapper", |s, rt, a| {
         JsResult::Ok(
             a.node(0)?
-                .and_then(|n| rt.wrapper(wrapper_key(&s, n)))
+                .and_then(|n| rt.wrapper(wrapper_key(s, n)))
                 .map(Js),
         )
     });
     native!("setWrapper", |s, rt, a| {
         if let Some(n) = a.node(0)? {
-            rt.set_wrapper(wrapper_key(&s, n), &a.value(1));
+            rt.set_wrapper(wrapper_key(s, n), &a.value(1));
         }
         JsResult::Ok(())
     });
@@ -929,11 +955,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         s.host.close_window(handle);
         JsResult::Ok(())
     });
-    native!("navigate", |s, rt, a| {
+    native!("navigate", |s, rc state, rt, a| {
         let href = s.resolve(&a.string(0)?);
         if s.frame.parent.is_some() {
             // A frame navigates itself, not the page.
-            return crate::frames::navigate(rt, &s, &href);
+            return crate::frames::navigate(rt, &state, &href);
         }
         s.host.navigate(&href);
         JsResult::Ok(())
@@ -989,9 +1015,9 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         &a.string(1)?,
         &a.string(2)?
     )));
-    native!("runScript", |s, rt, a| JsResult::Ok(
+    native!("runScript", |s, rc state, rt, a| JsResult::Ok(
         a.node(0)?
-            .is_some_and(|n| platform::run_script_element(rt, &s, n))
+            .is_some_and(|n| platform::run_script_element(rt, &state, n))
     ));
 
     // ---- network (policy-gated by the host) ----

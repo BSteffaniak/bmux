@@ -83,6 +83,18 @@ pub type NativeFn<'js, R> = Box<
     dyn Fn(&R, Call<<R as JsRuntime<'js>>::Value>) -> JsResult<<R as JsRuntime<'js>>::Value> + 'js,
 >;
 
+/// A native function without a closure ([`JsRuntime::new_bound_function`]): it gets the
+/// state it was created with ([`BoundState`]) and a small datum instead of captures.
+pub type BoundFn<'js, R> = fn(
+    &R,
+    &BoundState,
+    Call<<R as JsRuntime<'js>>::Value>,
+    u32,
+) -> JsResult<<R as JsRuntime<'js>>::Value>;
+
+/// The state a [`BoundFn`] reads: one per realm (the bindings' document state).
+pub type BoundState = std::rc::Rc<dyn std::any::Any>;
+
 /// A property to define with [`JsRuntime::define`]: a data property when
 /// `value` is set, an accessor when `get` or `set` is.
 #[derive(Debug, Clone)]
@@ -216,7 +228,7 @@ pub struct Rejection<V> {
 
 /// One entered scope of a JavaScript engine. Values live as long as the
 /// scope (`'js`); [`JsRuntime::persist`] keeps one beyond it.
-pub trait JsRuntime<'js>: Sized {
+pub trait JsRuntime<'js>: Sized + 'js {
     /// A value handle valid within the scope.
     type Value: Clone + 'js;
     /// A handle that keeps a value alive across scopes (a GC root).
@@ -331,6 +343,58 @@ pub trait JsRuntime<'js>: Sized {
         length: u32,
         native: NativeFn<'js, Self>,
     ) -> JsResult<Self::Value>;
+    /// A native function calling `f` with `state` and `datum`. Engines that can identify a
+    /// native by a function pointer make it without a closure; `state` must be the same for
+    /// every bound function of the realm. The default wraps it in a closure.
+    ///
+    /// # Errors
+    ///
+    /// * The function cannot be created.
+    fn new_bound_function(
+        &self,
+        name: &str,
+        length: u32,
+        f: BoundFn<'js, Self>,
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<Self::Value> {
+        let state = std::rc::Rc::clone(state);
+        self.new_function(
+            name,
+            length,
+            Box::new(move |rt: &Self, call| f(rt, &state, call, datum)),
+        )
+    }
+    /// Defines method `key` of `target` (writable, configurable, non-enumerable) as a bound
+    /// function ([`JsRuntime::new_bound_function`]). Engines may create its function object on
+    /// first access; the property is a data property either way.
+    ///
+    /// # Errors
+    ///
+    /// * The function cannot be created or defined.
+    fn define_bound_method(
+        &self,
+        target: &Self::Value,
+        key: &str,
+        length: u32,
+        f: BoundFn<'js, Self>,
+        state: &BoundState,
+        datum: u32,
+    ) -> JsResult<()> {
+        let function = self.new_bound_function(key, length, f, state, datum)?;
+        self.define(
+            target,
+            key,
+            Property {
+                value: Some(function),
+                get: None,
+                set: None,
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            },
+        )
+    }
     /// Call `function` with `this` and `args`.
     ///
     /// # Errors
