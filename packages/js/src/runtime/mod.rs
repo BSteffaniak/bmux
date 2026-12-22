@@ -290,11 +290,12 @@ impl Drop for Runtime {
             } else {
                 crate::code_cache::serialize(&code, &self.atoms)
             };
-            // (Empty: a placeholder's damaged body kept it from being written.)
+            // (Empty: a placeholder's damaged body kept it from being written.) The code's own
+            // copy of the source goes with it, not another.
             if let Some(source) = code.source()
                 && !bytes.is_empty()
             {
-                cache.store(source, bytes);
+                cache.store_shared(source, bytes);
             }
         }
     }
