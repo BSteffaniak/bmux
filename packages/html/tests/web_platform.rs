@@ -420,6 +420,11 @@ macro_rules! web_platform_suite {
                     "true,true,true,true,0"
                 );
                 assert_eq!(eval(&document, "try { structuredClone(() => 1) } catch (e) { e.name }"), "DataCloneError");
+                // Private elements are not own properties: a clone has only the public ones.
+                assert_eq!(
+                    eval(&document, "(() => { class K { #p = 1; q = 2; static has(o) { return #p in o; } } const k = new K(); const c = structuredClone(k); return [Object.keys(c).join(), c.q, K.has(c), K.has(k)].join(); })()"),
+                    "q,2,false,true"
+                );
                 eval(&document, "window.got = []; const ch = new MessageChannel(); ch.port1.onmessage = (e) => got.push(e.data.n); ch.port2.postMessage({ n: 5 }); addEventListener('message', (e) => got.push('win:' + e.data)); postMessage('w', '*');");
                 assert_eq!(eval(&document, "got.length"), "0");
                 settle(&document);
