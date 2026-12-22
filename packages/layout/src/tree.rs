@@ -86,6 +86,9 @@ pub struct FlatFragment {
     pub table_part: bool,
     /// Whether the box is visible (`visibility`).
     pub visible: bool,
+    /// Whether it or an ancestor is placed provisionally
+    /// ([`crate::fragment::FragmentFlags::provisional`]): not painted or hit.
+    pub provisional: bool,
     /// Bumped whenever the slot holds a different fragment or new style data: what was
     /// derived from the fragment at an older generation is stale.
     pub generation: u32,
@@ -387,6 +390,8 @@ struct Context {
     layer: u32,
     clip: Option<u32>,
     fixed: bool,
+    /// Inside a provisional fragment ([`crate::fragment::FragmentFlags::provisional`]).
+    provisional: bool,
 }
 
 /// The layers and clip a fragment starts.
@@ -549,6 +554,7 @@ impl FragmentTree {
                 layer: 0,
                 clip: None,
                 fixed: false,
+                provisional: false,
             },
         );
         debug_assert_eq!(placed, 0);
@@ -1338,7 +1344,7 @@ impl Walk<'_, '_> {
     }
 
     fn keep(&mut self, index: usize) -> bool {
-        self.filter.keep(index)
+        !self.tree.fragments[index].provisional && self.filter.keep(index)
     }
 
     /// Push the children of `index` to walk into onto the buffer, in tree order; returns
@@ -1561,6 +1567,7 @@ impl Sync<'_> {
             positioned: false,
             table_part: false,
             visible: true,
+            provisional: false,
             generation: 0,
             live: false,
             style: None,
@@ -1738,6 +1745,7 @@ impl Sync<'_> {
                 matches!(b.kind, BoxKind::Table | BoxKind::Cell | BoxKind::Caption)
             });
             flat.visible = b.is_none_or(|b| b.style.inherited.visibility == Visibility::Visible);
+            flat.provisional = context.provisional || fragment.flags.provisional;
             flat.style = info;
             flat.context = context;
             flat.live = true;
@@ -1833,6 +1841,7 @@ impl Sync<'_> {
             layer: child_layer,
             clip,
             fixed: is_fixed,
+            provisional: context.provisional || fragment.flags.provisional,
         }
     }
 

@@ -78,6 +78,10 @@ pub struct FragmentFlags {
     pub out_of_flow: bool,
     /// The box is an outside list marker.
     pub marker: bool,
+    /// The box is placed against a containing block whose block size is not known yet
+    /// (progressive layout stopped inside it): its place is provisional, so it is neither
+    /// painted nor hit until a layout that goes on past it (`FragmentTree` walks skip it).
+    pub provisional: bool,
 }
 
 /// One fragment.

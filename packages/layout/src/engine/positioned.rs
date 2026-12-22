@@ -54,9 +54,21 @@ pub fn layout_hoisted(
     let mut queue = hoisted;
     queue.reverse();
     let cb_rect = scrollport_rect(e, cb, fragment);
+    // Progressive layout stopped inside a containing block of content-based block size:
+    // boxes placed against its block size are not where the whole layout puts them.
+    let truncated = e.partial
+        && e.tree
+            .get(cb)
+            .style
+            .preferred_size(Size::new(None, None))
+            .height
+            .is_none();
     while let Some(h) = queue.pop() {
         if is_containing_block_for(e, cb, h.id) {
-            let (offset, child, nested) = layout_absolute_in(e, &h, cb_rect, Some(cb));
+            let (offset, mut child, nested) = layout_absolute_in(e, &h, cb_rect, Some(cb));
+            if truncated && depends_on_block_size(e, h.id) {
+                Arc::make_mut(&mut child).flags.provisional = true;
+            }
             fragment.children.push(Child {
                 offset,
                 fragment: child,
@@ -70,6 +82,18 @@ pub fn layout_hoisted(
     }
     remaining
 }
+/// Whether an absolutely positioned box's place or size depends on its containing
+/// block's block size: a `bottom` inset, or percentages of it in `top` or a block size.
+fn depends_on_block_size(e: &Engine<'_>, abs: BoxId) -> bool {
+    let style = &e.tree.get(abs).style;
+    let (a, b) = (Size::new(None, Some(1000.0)), Size::new(None, Some(2000.0)));
+    style.inset(a).bottom.is_some()
+        || style.inset(a).top != style.inset(b).top
+        || style.preferred_size(a).height != style.preferred_size(b).height
+        || style.min_size(a).height != style.min_size(b).height
+        || style.max_size(a).height != style.max_size(b).height
+}
+
 /// Lays out one absolutely positioned box against a containing block rectangle (the padding
 /// box, in the coordinates of the fragment that will hold it). Returns the border-box
 /// offset, the fragment and nested hoisted boxes (relative to the new fragment).

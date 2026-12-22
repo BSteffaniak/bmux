@@ -3486,14 +3486,16 @@ mod tests {
     }
 
     #[test]
-    fn content_placed_against_the_root_bottom_is_right_the_layout_after() {
+    fn content_placed_against_the_document_extent_is_never_painted_misplaced() {
         // An element placed from the bottom of the whole document shows in the window: the
-        // first, progressive layout cannot know where; the next one (the host lays out
-        // again while a layout is pending, with no input) places it.
+        // first, progressive layout cannot know where, so it does not paint it (rather than
+        // paint it in the wrong place); the next one (the host lays out again while a
+        // layout is pending, with no input) places it.
         let source = long(300).replace(
             "<body>",
             "<body style=\"position:relative;margin:0\">\
-             <div style=\"position:absolute;left:0;bottom:calc(100% - 5em)\">ANCHORED</div>",
+             <div id=anchored style=\"position:absolute;left:0;bottom:calc(100% - 5em)\">\
+             ANCHORED</div>",
         );
         let all = page(&source)
             .relayout(Viewport::new(60, 20))
@@ -3511,9 +3513,71 @@ mod tests {
         progressive.set_root_window(Some(0..20));
         let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
         assert!(first.pending);
+        assert_eq!(found(&first), None, "not painted at a provisional place");
+        assert!(
+            progressive
+                .hit_test(CellPoint::new(1, expected.row))
+                .is_none_or(|node| {
+                    progressive.attribute(node, "id").as_deref() != Some("anchored")
+                }),
+            "nor hit"
+        );
         let next = progressive.relayout(Viewport::new(60, 20)).expect("layout");
         assert!(!next.pending);
         assert_eq!(found(&next), Some(expected));
+        // Boxes placed against the viewport, or by a flex container (laid out whole) are
+        // right on the first frame.
+        for (extra, text) in [
+            (
+                "<div style=\"position:fixed;bottom:0;left:0\">FIXED</div>",
+                "FIXED",
+            ),
+            (
+                "<div style=\"position:absolute;top:2em;left:0\">TOPPED</div>",
+                "TOPPED",
+            ),
+        ] {
+            let source = long(300).replace(
+                "<body>",
+                &format!("<body style=\"position:relative;margin:0\">{extra}"),
+            );
+            let all = page(&source)
+                .relayout(Viewport::new(60, 20))
+                .expect("layout");
+            let mut progressive = page(&source);
+            progressive.set_root_window(Some(0..20));
+            let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+            assert!(first.pending);
+            let at = |snapshot: &LayoutSnapshot| {
+                snapshot
+                    .runs
+                    .iter()
+                    .find(|run| run.text.contains(text))
+                    .map(|run| run.origin)
+            };
+            assert!(at(&all).is_some(), "{text}");
+            assert_eq!(at(&first), at(&all), "{text}");
+        }
+        let footer = format!(
+            "<!DOCTYPE html><body style=\"margin:0;display:flex;flex-direction:column;\
+             min-height:100vh\">{}<footer style=\"margin-top:auto\">FOOTER</footer></body>",
+            "<p style=\"margin:0\">Line</p>".repeat(5)
+        );
+        let all = page(&footer)
+            .relayout(Viewport::new(60, 20))
+            .expect("layout");
+        let mut progressive = page(&footer);
+        progressive.set_root_window(Some(0..20));
+        let first = progressive.relayout(Viewport::new(60, 20)).expect("layout");
+        let at = |snapshot: &LayoutSnapshot| {
+            snapshot
+                .runs
+                .iter()
+                .find(|run| run.text.contains("FOOTER"))
+                .map(|run| run.origin)
+        };
+        assert_eq!(at(&first), at(&all));
+        assert_eq!(at(&all).map(|at| at.row), Some(19));
     }
 
     #[test]

@@ -209,7 +209,10 @@ fn update_with(
     };
     for &index in &rebuild {
         builder.out.clear();
-        builder.fragment(index);
+        // A provisionally placed box paints nothing until a layout places it.
+        if !tree.get(index).is_some_and(|flat| flat.provisional) {
+            builder.fragment(index);
+        }
         let items = std::mem::take(&mut builder.out);
         let meta = items.iter().any(adds_metadata);
         for item in &items {
