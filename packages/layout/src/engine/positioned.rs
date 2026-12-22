@@ -11,11 +11,15 @@ use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Point, Rect, Sides, Size, clamp_opt};
 use crate::style::StyleExt;
 
-/// Whether `cb` is the containing block of the absolutely positioned box `abs`.
+/// Whether `cb` is the containing block of the absolutely positioned box `abs` (never for
+/// a hoisted column spanner, which goes to its multi-column container).
 pub fn is_containing_block_for(e: &Engine<'_>, cb: BoxId, abs: BoxId) -> bool {
     let tree = e.tree;
     let cb_style = &tree.get(cb).style;
     let abs_style = &tree.get(abs).style;
+    if !abs_style.is_absolutely_positioned() {
+        return false;
+    }
     let reset = &cb_style.reset;
     let transforms = !reset.transform.is_empty()
         || cb_style.containment() & (Contain::LAYOUT | Contain::PAINT) != 0;

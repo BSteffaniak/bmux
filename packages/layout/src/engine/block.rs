@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use bmux_css::properties::keywords::{Clear, TextAlign};
+use bmux_css::properties::keywords::{Clear, ColumnSpan, TextAlign};
 use bmux_css::properties::values::{AlignKeyword, Size as CssSize};
 
 use super::float::{BfcSlot, FloatContext, Side, SlotQuery};
@@ -810,7 +810,32 @@ pub fn layout_flow_child(
         // Inline-level content never reaches here after box tree fixup.
         return;
     }
-    if b.establishes_independent_context() {
+    if b.style.reset.column_span == ColumnSpan::All && super::multicol::spans_columns(tree, child) {
+        // A spanner deeper in a multi-column container's content: the container lays it out
+        // across its columns, and its column content ends a column set here (CSS
+        // Multi-column 1 §6). Margins and floats before it stay in the set before.
+        let y = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+        bfc.pos = y;
+        out.hoisted.push(Hoisted {
+            id: child,
+            static_pos: Point::new(cb.x, y),
+            align: None,
+        });
+        return;
+    }
+    layout_spanner(e, child, bfc, cb, out);
+}
+
+/// Lays out in-flow block-level `child` in `bfc` (a spanner too, as its multi-column
+/// container lays it out).
+pub fn layout_spanner(
+    e: &mut Engine<'_>,
+    child: BoxId,
+    bfc: &mut Bfc,
+    cb: FlowCb,
+    out: &mut FlowOut,
+) {
+    if e.tree.get(child).establishes_independent_context() {
         layout_flow_root(e, child, bfc, cb, out);
     } else {
         layout_flow_block(e, child, bfc, cb, out);

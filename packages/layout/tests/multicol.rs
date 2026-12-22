@@ -121,7 +121,6 @@ fn a_sliced_box_keeps_its_decorations_on_the_uncut_edges() {
 
 /// An absolutely positioned box's static position is in the column holding it.
 #[test]
-#[ignore = "F7: static positions stay in the first column"]
 fn a_static_position_lands_in_its_column() {
     let doc = layout(
         r#"<div style="columns:2;column-fill:auto;height:100px;width:100px;column-gap:0"><div style="height:150px"></div><div style="position:absolute;width:10px;height:10px"></div></div>"#,
@@ -132,13 +131,70 @@ fn a_static_position_lands_in_its_column() {
 
 /// A spanner deeper in the container's formatting context spans too (§6).
 #[test]
-#[ignore = "F8: only direct children span"]
 fn a_nested_spanner_spans() {
     let doc = layout(
         r#"<div style="columns:2;column-gap:0;width:100px"><div><div style="height:20px"></div><div style="column-span:all;height:10px"></div></div></div>"#,
         400.0,
     );
     assert_xywh(doc.xywh(3), (0.0, 10.0, 100.0, 10.0));
+}
+
+/// A nested spanner splits the boxes around it: the content before it balances above it,
+/// the rest below (§6).
+#[test]
+fn a_nested_spanner_splits_its_ancestors() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px"><div><div style="height:40px"></div><div style="column-span:all;height:10px"></div><div style="height:20px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (0.0, 20.0, 100.0, 10.0));
+    let before: Vec<_> = doc
+        .rects(2)
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert_xywh(before[0], (0.0, 0.0, 50.0, 20.0));
+    assert_xywh(before[1], (50.0, 0.0, 50.0, 20.0));
+    let after: Vec<_> = doc
+        .rects(4)
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_xywh(after[0], (0.0, 30.0, 50.0, 10.0));
+    assert_xywh(after[1], (50.0, 30.0, 50.0, 10.0));
+    assert_xywh(doc.xywh(0), (0.0, 0.0, 100.0, 40.0));
+}
+
+/// A spanner inside a positioned box of the container's formatting context spans too.
+#[test]
+fn a_spanner_in_a_positioned_box_spans() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px"><div style="position:relative"><div style="height:20px"></div><div style="column-span:all;height:10px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (0.0, 10.0, 100.0, 10.0));
+}
+
+/// A spanner inside another formatting context (a flow root) stays in its column (§6.1).
+#[test]
+fn a_spanner_in_a_flow_root_stays_in_its_column() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px"><div style="display:flow-root"><div style="height:20px"></div><div style="column-span:all;height:10px"></div></div></div>"#,
+        400.0,
+    );
+    assert_eq!(doc.xywh(3).2, 50.0);
+}
+
+/// Balanced columns move a static position into the column holding it.
+#[test]
+fn a_static_position_follows_balanced_columns() {
+    let doc = layout(
+        r#"<div style="columns:2;column-gap:0;width:100px"><div style="height:40px"></div><div style="position:absolute;width:10px;height:10px"></div><div style="height:40px"></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (50.0, 0.0, 10.0, 10.0));
 }
 
 /// Balanced columns are no taller than the container's `max-height`; the rest overflows into

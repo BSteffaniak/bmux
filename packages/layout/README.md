@@ -39,7 +39,13 @@ is written for this engine (no Taffy dependency).
      filling, `column-span: all`, column rule geometry (`Fragment::column_rules`). Column
      content is fragmented (see below): boxes taller than a column break between their
      lines and children. Columns are no taller than `max-height` (the rest overflows into
-     more columns).
+     more columns). Spanners split the content into column sets: a direct child spans
+     itself, and a spanner deeper in the container's formatting context
+     (`multicol::spans_columns`: block containers of that context all the way up) ends the
+     column content where it sits (its flow commits the margins and floats before it and
+     hoists it to the container), so the content is cut there into the sets before and after
+     it and the boxes around it are sliced. Static positions of absolutely positioned boxes
+     in columns move into the column holding them.
    - **Inline**: white-space processing (collapse / preserve / pre-line / break-spaces, tabs),
      greedy line breaking on `TextMeasurer` segments with hanging spaces and emergency breaks
      (`overflow-wrap`), floats inside lines, atomic inlines with baselines, `vertical-align`
@@ -139,15 +145,16 @@ is written for this engine (no Taffy dependency).
      its first row of columns holds their first piece; each outer fragmentainer then holds
      a row of its columns as tall as the room left, planned again from where the previous
      row ended (`Resume`, carried in `Carry`), and the last row balances. Only containers
-     with one column set (no `column-span: all` child) do this; others are cut as laid out.
+     with one column set (no spanner) do this; others are cut as laid out.
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its
      index, named page and side (from `bmux_css`'s `@page` resolution, `Stylist::page_box`),
      a forced `left` / `right` break onto the wrong side inserts a blank page, a page of
      another inline size lays the content out again at it (see below), and each page comes
-     back with its fragment (physical for vertical documents). `paginate(page)` is
-     the margin-less shorthand.
+     back with its fragment (physical for vertical documents). Boxes fixed to the viewport
+     are not content to fragment: they repeat on every page, placed against its page area
+     (CSS 2.1 §9.6.1). `paginate(page)` is the margin-less shorthand.
 6. **Cell snapping** (`snap`): every edge maps through one monotonic rounding, so containment
    and ordering are preserved; text fragments get a paint row. Default cell 8x16 px.
 
@@ -340,8 +347,7 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   document out again at it and goes on from the same content: a paragraph broken mid-way
   is laid out from the exact text offset (`Engine::resume`: the inline content before it
   goes, inline boxes still open around it stay), so nothing repeats or is lost; a box
-  sliced mid-way goes on from the same offset into it. `column-span: all` applies to direct children
-  only. Page-margin boxes (`@top-center` and the like) are not boxes of this tree:
+  sliced mid-way goes on from the same offset into it. Page-margin boxes (`@top-center` and the like) are not boxes of this tree:
   `bmux_css` resolves them per page (`PageBox::margin_boxes`, `MarginBoxKind::rect`) and
   hosts paint them (`bmux_html`'s print path draws their text).
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),

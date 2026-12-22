@@ -118,7 +118,9 @@ pub struct StaticAlign {
     pub fallback: Option<(f32, f32)>,
 }
 
-/// An absolutely positioned descendant waiting for its containing block.
+/// An absolutely positioned descendant waiting for its containing block, or a column
+/// spanner deeper in a multi-column container's content (not absolutely positioned; see
+/// `multicol::spans_columns`) on its way to the container, which lays it out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hoisted {
     /// The box.
