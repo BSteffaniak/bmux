@@ -496,6 +496,8 @@ pub struct CellPainter {
     /// The latest paint's snapshot list lengths (boxes, rules, runs, islands, links,
     /// focusables, anchors): the next paint reserves as much.
     sizes: [usize; 7],
+    /// Whether the paint under way is the painter's first.
+    first: bool,
 }
 
 /// The document's metadata ops by subtree, as the latest paints applied them.
@@ -707,6 +709,7 @@ impl CellPainter {
         if self.nodes.len() < list.nodes.len() {
             self.nodes.resize_with(list.nodes.len(), NodeCache::default);
         }
+        self.first = self.generation == 0;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let mut projector = Projector::new(list, tree, cell);
@@ -892,9 +895,11 @@ impl CellPainter {
             return 0;
         };
         let cache = &mut self.nodes[index];
-        // Items that replace ones painted before (a relayout rebuilt them) move their runs
-        // into the snapshot on their first paint.
-        let movable = cache.generation != node.generation && !cache.items.is_empty();
+        // Items that replace ones painted before (a relayout rebuilt them), and every item
+        // of a painter's first paint (a new layout's), move their runs into the snapshot on
+        // their first paint.
+        let movable = (cache.generation != node.generation && !cache.items.is_empty())
+            || self.first;
         if cache.generation != node.generation || cache.items.len() != node.items.len() {
             self.live -= cache.items.iter().filter(|e| e.is_some()).count();
             cache.generation = node.generation;
