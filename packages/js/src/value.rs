@@ -324,6 +324,31 @@ impl Val {
         }
     }
 
+    /// `typeof` as an index into `TYPEOF_NAMES` (undefined, object, boolean, number, string,
+    /// symbol, bigint, function), except for objects, which need the heap (`None`).
+    #[inline]
+    #[must_use]
+    pub const fn typeof_index(&self) -> Option<u8> {
+        let b = self.0;
+        if b < TAG_IMM {
+            return Some(3);
+        }
+        Some(match b & TAG_MASK {
+            TAG_IMM => match b & 7 {
+                1 => 1,
+                2 | 3 => 2,
+                // `undefined`, and the hole marker as `undefined`.
+                _ => 0,
+            },
+            TAG_STRING => 4,
+            TAG_SYMBOL => 5,
+            TAG_BIGINT => 6,
+            TAG_OBJECT => return None,
+            // NaN-boxed doubles above the tags (none are made: NaN is canonical).
+            _ => 3,
+        })
+    }
+
     /// The symbol (or private name), if this is one.
     #[inline]
     #[must_use]

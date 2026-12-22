@@ -124,6 +124,42 @@ impl ImmOp {
     }
 }
 
+/// A `typeof` result, in `runtime::ops::TYPEOF_NAMES` order (see [`Instr::JmpTypeof`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum TypeofKind {
+    Undefined,
+    Object,
+    Boolean,
+    Number,
+    String,
+    Symbol,
+    Bigint,
+    Function,
+}
+
+impl TypeofKind {
+    /// The kind whose `typeof` string is `units`, if any.
+    #[must_use]
+    pub fn of_name(units: &[u16]) -> Option<Self> {
+        const ALL: [(TypeofKind, &str); 8] = [
+            (TypeofKind::Undefined, "undefined"),
+            (TypeofKind::Object, "object"),
+            (TypeofKind::Boolean, "boolean"),
+            (TypeofKind::Number, "number"),
+            (TypeofKind::String, "string"),
+            (TypeofKind::Symbol, "symbol"),
+            (TypeofKind::Bigint, "bigint"),
+            (TypeofKind::Function, "function"),
+        ];
+        ALL.iter()
+            .find(|(_, n)| {
+                n.len() == units.len() && n.bytes().zip(units).all(|(b, &u)| u16::from(b) == u)
+            })
+            .map(|&(k, _)| k)
+    }
+}
+
 /// Unary operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -266,6 +302,12 @@ fold_enum!(
         Gt,
         LtEq,
         GtEq,
+    ]
+);
+fold_enum!(
+    TypeofKind,
+    [
+        Undefined, Object, Boolean, Number, String, Symbol, Bigint, Function
     ]
 );
 fold_enum!(ErrorKind, [Type, Reference, Syntax, Range]);
@@ -1121,6 +1163,14 @@ define_instrs! {
         a: Reg,
         b: Reg,
         target: Label,
+    },
+    /// Jumps when `typeof src` is (or, with `jump_if` false, is not) `kind`: the fused
+    /// `typeof x === "string"` test.
+    JmpTypeof {
+        src: Reg,
+        @fold kind: TypeofKind,
+        target: Label,
+        @fold jump_if: bool,
     },
     /// Compares `a` and `b` with the relational or equality operator `op` and jumps when the
     /// result's truthiness equals `jump_if`.

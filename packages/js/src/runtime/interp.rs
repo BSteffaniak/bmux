@@ -1635,6 +1635,26 @@ impl Runtime {
                         next = target as usize;
                     }
                 }
+                Instr::JmpTypeof {
+                    src,
+                    kind,
+                    target,
+                    jump_if,
+                } => {
+                    let v = r!(src).clone();
+                    let t = match (v.typeof_index(), v.as_object()) {
+                        (Some(t), _) => t,
+                        (None, Some(g)) if self.heap.obj(g).is_callable() => 7,
+                        _ => 1,
+                    };
+                    let taken = t == kind as u8;
+                    if taken == jump_if {
+                        if (target as usize) <= pc {
+                            self.safepoint_gc()?;
+                        }
+                        next = target as usize;
+                    }
+                }
                 Instr::JmpStrictEq { a, b, target } => {
                     if r!(a).strict_equals(&r!(b), &self.heap) {
                         next = target as usize;

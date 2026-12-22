@@ -795,6 +795,7 @@ impl<'a, 's> Compiler<'a, 's> {
             | Instr::JmpUndefined { target: t, .. }
             | Instr::JmpNotUndefined { target: t, .. }
             | Instr::JmpStrictEq { target: t, .. }
+            | Instr::JmpTypeof { target: t, .. }
             | Instr::JmpCmp { target: t, .. }
             | Instr::IterNext { done: t, .. }
             | Instr::ForInNext { done: t, .. }

@@ -1033,3 +1033,37 @@ fn this_property_reads() {
         "1,2,11,|1,2,11,|3|true|9|q",
     );
 }
+
+/// `typeof x === "..."` in a condition is one test-and-jump on `x`'s value (`JmpTypeof`), for
+/// every kind, both senses, either operand order and loose equality; an undeclared name, an
+/// unknown type string and a binding in its TDZ keep their own semantics.
+#[test]
+fn typeof_tests_in_conditions() {
+    check(
+        "function kinds(v) {
+           var r = '';
+           if (typeof v === 'undefined') r += 'u';
+           if (typeof v === 'object') r += 'o';
+           if (typeof v === 'boolean') r += 'b';
+           if (typeof v == 'number') r += 'n';
+           if ('string' === typeof v) r += 's';
+           if (typeof v === 'symbol') r += 'y';
+           if (typeof v === 'bigint') r += 'g';
+           if (typeof v !== 'function') {} else r += 'f';
+           if (typeof v === 'array') r += '!';
+           return r;
+         }
+         var vals = [undefined, null, true, 1.5, NaN, 'x', Symbol(), 10n, {}, [], function () {},
+                     class {}, Math.max, (function () {}).bind(null), new Proxy(function () {}, {}),
+                     new Proxy({}, {})];
+         var out = vals.map(kinds).join(',');
+         var g = typeof notDeclaredAnywhere === 'undefined';
+         var tdz;
+         try { (function () { if (typeof later === 'number') {} let later = 1; })(); }
+         catch (e) { tdz = e instanceof ReferenceError; }
+         var n = 0, x = 0;
+         while (typeof x === 'number' && n < 5) { n++; if (n === 3) x = 's'; }
+         [out, g, tdz, n].join('|')",
+        "u,o,b,n,n,s,y,g,o,o,f,f,f,f,f,o|true|true|3",
+    );
+}

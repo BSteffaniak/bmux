@@ -9,8 +9,18 @@ use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprOrSpread, LogicalOp, MemberProp, Name, Pattern, Prop, PropKey,
     UnaryOp,
 };
-use crate::bytecode::{BinOp, Const, ImmOp, Instr, Reg, UnOp};
+use crate::bytecode::{BinOp, Const, ImmOp, Instr, Reg, TypeofKind, UnOp};
 use crate::string::ConstStr;
+
+/// `typeof x` compared with one of the eight `typeof` strings (on either side): `x` and the kind.
+fn typeof_test<'a, 's>(a: &'a Expr<'s>, b: &'a Expr<'s>) -> Option<(&'a Expr<'s>, TypeofKind)> {
+    let (t, s) = match (a.unparen(), b.unparen()) {
+        (Expr::Unary(UnaryOp::Typeof, x, _), Expr::String(s, _))
+        | (Expr::String(s, _), Expr::Unary(UnaryOp::Typeof, x, _)) => (*x, *s),
+        _ => return None,
+    };
+    TypeofKind::of_name(s).map(|k| (t, k))
+}
 
 /// The integer literal `e` when it fits an [`Instr::BinImm`] operand (not `-0`).
 fn small_int(e: &Expr<'_>) -> Option<i16> {
@@ -306,11 +316,44 @@ impl<'s> Compiler<'_, 's> {
         Ok(())
     }
 
+    /// Whether `typeof arg` can be tested from `arg`'s value: anything but a name that may be
+    /// undeclared (a global or dynamic lookup, where `typeof` must not throw).
+    fn typeof_fusable(&mut self, arg: &Expr<'_>) -> bool {
+        match arg.unparen() {
+            Expr::Ident(n, _) => !matches!(
+                self.resolve_name(n),
+                Resolved::Global(_) | Resolved::Dynamic(_)
+            ),
+            _ => true,
+        }
+    }
+
     /// Emits a jump taken when `test` is truthy (`jump_if`) or falsy; returns it for patching.
     /// Relational tests compile to one compare-and-jump instruction.
     pub(super) fn cond_jump(&mut self, test: &'s Expr<'s>, jump_if: bool) -> CResult<u32> {
         let m = self.mark();
         match test.unparen() {
+            Expr::Binary(op, a, b, _)
+                if matches!(
+                    op,
+                    BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::StrictEq | BinaryOp::StrictNotEq
+                ) && typeof_test(a, b).is_some_and(|(x, _)| self.typeof_fusable(x)) =>
+            {
+                // `typeof x === "string"`: one test-and-jump on `x`'s value.
+                let Some((arg, kind)) = typeof_test(a, b) else {
+                    unreachable!()
+                };
+                let src = self.expr_any(arg)?;
+                let equal = matches!(op, BinaryOp::Eq | BinaryOp::StrictEq);
+                let j = self.emit(Instr::JmpTypeof {
+                    src,
+                    kind,
+                    target: u32::MAX,
+                    jump_if: jump_if == equal,
+                });
+                self.free_to(m);
+                Ok(j)
+            }
             Expr::Binary(op, a, b, _)
                 if matches!(
                     op,
