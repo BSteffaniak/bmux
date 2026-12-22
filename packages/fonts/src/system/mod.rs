@@ -361,6 +361,111 @@ fn collect_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The tables indexing reads ([`read_info`]), and those whose presence alone it reads.
+const INDEX_TABLES: [&[u8; 4]; 7] = [
+    b"head", b"maxp", b"hhea", b"OS/2", b"post", b"name", b"fvar",
+];
+const PRESENCE_TABLES: [&[u8; 4]; 3] = [b"COLR", b"sbix", b"CBDT"];
+
+/// A compact SFNT (or collection) of what indexing reads from the font file at `path`:
+/// its table directories and the few small tables [`read_info`] looks at, read by range,
+/// so indexing a large font (a CJK face is tens of megabytes) never holds it whole.
+/// `None` when the file is not a plain SFNT or collection (WOFF and WOFF2 are decoded
+/// whole) or cannot be read.
+fn index_tables(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(&mut buf).ok()?;
+        Some(buf)
+    };
+    let be32 = |b: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    let be16 = |b: &[u8], at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
+    };
+    let head = read_at(0, 12)?;
+    let (collection, dirs): (bool, Vec<u32>) = match &head[..4] {
+        b"ttcf" => {
+            let count = be32(&head, 8)?.min(256);
+            let offsets = read_at(12, 4 * count as usize)?;
+            let dirs = (0..count as usize)
+                .map(|i| be32(&offsets, 4 * i))
+                .collect::<Option<_>>()?;
+            (true, dirs)
+        }
+        [0, 1, 0, 0] | b"true" | b"typ1" | b"OTTO" => (false, vec![0]),
+        _ => return None,
+    };
+    // Each face's directory: (version, kept records as (tag, original offset, length)).
+    let mut faces = Vec::with_capacity(dirs.len());
+    for &dir in &dirs {
+        let top = read_at(u64::from(dir), 12)?;
+        let count = usize::from(be16(&top, 4)?);
+        let records = read_at(u64::from(dir) + 12, 16 * count)?;
+        let mut kept = Vec::new();
+        for i in 0..count {
+            let record = &records[16 * i..16 * i + 16];
+            let tag: [u8; 4] = record[..4].try_into().ok()?;
+            let (offset, length) = (be32(record, 8)?, be32(record, 12)?);
+            if INDEX_TABLES.contains(&&tag) {
+                kept.push((tag, offset, length));
+            } else if PRESENCE_TABLES.contains(&&tag) {
+                kept.push((tag, offset, 0));
+            }
+        }
+        faces.push((top[..4].to_vec(), kept));
+    }
+    // Layout: the collection header, each face's directory, then each table once.
+    let header = if collection { 12 + 4 * faces.len() } else { 0 };
+    let mut dir_at = Vec::with_capacity(faces.len());
+    let mut end = header;
+    for (_, kept) in &faces {
+        dir_at.push(end);
+        end += 12 + 16 * kept.len();
+    }
+    let mut placed: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    let mut tables: Vec<(usize, u32, u32)> = Vec::new();
+    for (_, kept) in &faces {
+        for &(_, offset, length) in kept {
+            if let std::collections::btree_map::Entry::Vacant(slot) = placed.entry((offset, length))
+            {
+                slot.insert(end);
+                tables.push((end, offset, length));
+                end += (length as usize).div_ceil(4) * 4;
+            }
+        }
+    }
+    let mut out = vec![0u8; end];
+    if collection {
+        out[..4].copy_from_slice(b"ttcf");
+        out[4..8].copy_from_slice(&head[4..8]);
+        out[8..12].copy_from_slice(&u32::try_from(faces.len()).ok()?.to_be_bytes());
+        for (i, &at) in dir_at.iter().enumerate() {
+            out[12 + 4 * i..16 + 4 * i].copy_from_slice(&u32::try_from(at).ok()?.to_be_bytes());
+        }
+    }
+    for ((version, kept), &at) in faces.iter().zip(&dir_at) {
+        out[at..at + 4].copy_from_slice(version);
+        out[at + 4..at + 6].copy_from_slice(&u16::try_from(kept.len()).ok()?.to_be_bytes());
+        for (i, &(tag, offset, length)) in kept.iter().enumerate() {
+            let record = at + 12 + 16 * i;
+            let new = placed.get(&(offset, length)).copied()?;
+            out[record..record + 4].copy_from_slice(&tag);
+            out[record + 8..record + 12].copy_from_slice(&u32::try_from(new).ok()?.to_be_bytes());
+            out[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+        }
+    }
+    for (at, offset, length) in tables {
+        let bytes = read_at(u64::from(offset), length as usize)?;
+        out[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    Some(out)
+}
+
 fn read_info(data: &[u8], source: &FontSource) -> Vec<FaceInfo> {
     let Ok(sfnt) = crate::decode_font(data, 64 << 20) else {
         return Vec::new();
@@ -578,7 +683,8 @@ impl FontDatabase {
         for source in std::mem::take(&mut self.pending) {
             let infos = match &source {
                 FontSource::File(path) => match std::fs::metadata(path) {
-                    Ok(m) if m.len() <= MAX_FILE => std::fs::read(path)
+                    Ok(m) if m.len() <= MAX_FILE => index_tables(path)
+                        .or_else(|| std::fs::read(path).ok())
                         .map(|d| read_info(&d, &source))
                         .unwrap_or_default(),
                     _ => Vec::new(),
@@ -785,6 +891,36 @@ impl FontDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexing_reads_the_tables_it_needs_and_finds_what_the_whole_file_gives() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+        let mut files = Vec::new();
+        collect_files(&dir, 0, &mut files);
+        assert!(files.len() > 5);
+        // More files to check (system fonts: large CJK, emoji, collections).
+        if let Ok(extra) = std::env::var("BMUX_FONTS_INDEX_FILES") {
+            files.extend(extra.split(':').map(PathBuf::from));
+        }
+        for path in files {
+            let source = FontSource::File(path.clone());
+            let Ok(whole) = std::fs::read(&path) else {
+                continue;
+            };
+            let expected = read_info(&whole, &source);
+            match index_tables(&path) {
+                Some(compact) => {
+                    assert!(compact.len() < whole.len().max(4096), "{path:?}");
+                    assert_eq!(read_info(&compact, &source), expected, "{path:?}");
+                }
+                // Not a plain SFNT (WOFF, WOFF2): indexed from the whole file.
+                None => assert!(!matches!(
+                    &whole[..4],
+                    [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf"
+                )),
+            }
+        }
+    }
 
     fn info(family: &str, weight: (f32, f32), stretch: f32, style: Style) -> FaceInfo {
         FaceInfo {
