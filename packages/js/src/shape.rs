@@ -28,6 +28,10 @@ pub const ROOT: ShapeId = 0;
 /// Shapes with more properties than this build a lookup table instead of walking parents.
 const LINEAR_LIMIT: u32 = 8;
 
+/// Bits of a lookup-table entry holding the slot index (the attributes take the rest).
+const SLOT_BITS: u32 = 24;
+const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
+
 /// Lookups that walk a larger shape before it builds its table.
 const TABLE_AFTER_WALKS: u8 = 4;
 
@@ -38,8 +42,10 @@ struct Shape {
     /// Number of properties including this one (slot index = count - 1).
     count: u32,
     transitions: Transitions,
-    #[allow(clippy::box_collection)] // Most shapes never build a table: one word when empty.
-    table: OnceCell<Box<BTreeMap<Atom, (u32, Attrs)>>>,
+    /// The properties by key, sorted: (key, slot index | attributes << 24). A sorted slice
+    /// costs 8 bytes a property, a tree map several times that, and every long transition chain
+    /// builds one per shape looked up often.
+    table: OnceCell<Box<[(u32, u32)]>>,
     /// Lookups answered by walking (the table is built only for shapes looked up often).
     walks: std::cell::Cell<u8>,
     /// Collected: no live object had this shape or a descendant at the last sweep.
@@ -165,19 +171,23 @@ impl Shapes {
             }
             return None;
         }
-        s.table
-            .get_or_init(|| {
-                let mut t = BTreeMap::new();
-                let mut cur = id;
-                while cur != ROOT {
-                    let s = &self.shapes[cur as usize];
-                    t.entry(s.key).or_insert((s.count - 1, s.attrs));
-                    cur = s.parent;
-                }
-                Box::new(t)
-            })
-            .get(&key)
-            .copied()
+        let table = s.table.get_or_init(|| {
+            let mut t = Vec::with_capacity(s.count as usize);
+            let mut cur = id;
+            while cur != ROOT {
+                let s = &self.shapes[cur as usize];
+                t.push((s.key.0, (s.count - 1) | u32::from(s.attrs) << SLOT_BITS));
+                cur = s.parent;
+            }
+            // Stable: the entry nearest this shape comes first among equal keys and is kept.
+            t.sort_by_key(|e| e.0);
+            t.dedup_by_key(|e| e.0);
+            t.into_boxed_slice()
+        });
+        let i = table.binary_search_by_key(&key.0, |e| e.0).ok()?;
+        let packed = table[i].1;
+        #[allow(clippy::cast_possible_truncation)] // The attributes are the top eight bits.
+        Some((packed & SLOT_MASK, (packed >> SLOT_BITS) as Attrs))
     }
 
     /// The shape after adding `key` with `attrs` (cached transition).
