@@ -588,6 +588,7 @@ fn elf_symbols(bytes: &[u8], mut f: impl FnMut(u8, usize, usize, &str)) {
 
 /// The loaded sections (`.text`, `.rodata`, ...) of a little-endian ELF64 file:
 /// `(name, address, size)`, addresses relative to its first loadable segment.
+#[cfg(target_os = "linux")]
 fn elf_sections(bytes: &[u8]) -> Vec<(String, usize, usize)> {
     let u16_at = |at: usize| -> Option<usize> {
         Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize)
