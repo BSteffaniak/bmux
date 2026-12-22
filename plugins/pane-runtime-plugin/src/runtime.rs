@@ -6379,14 +6379,26 @@ impl OutputFanoutBuffer {
     /// Advance past `len` bytes without retaining them (or what is retained): no reader wants
     /// them.
     fn skip(&mut self, len: usize) {
-        self.retaining = false;
+        let was_retaining = std::mem::replace(&mut self.retaining, false);
         let dropped = self.data.len();
         self.data.clear();
         self.retained_output_bytes
             .fetch_sub(dropped, Ordering::SeqCst);
         self.start_offset = self.start_offset.saturating_add((dropped + len) as u64);
         self.esc_spans.clear();
+        if was_retaining {
+            // No reader wants output any more: release what retaining it grew to (up to the
+            // window's whole budget), rather than keep it for a reader that may never return.
+            self.data.shrink_to_fit();
+            self.esc_spans.shrink_to_fit();
+        }
         self.sync_updates = SyncUpdateMarks::starting(false);
+    }
+
+    /// Bytes the retained window has allocated, in use or not.
+    #[cfg(test)]
+    fn allocated_bytes(&self) -> usize {
+        self.data.capacity()
     }
 
     /// Whether a synchronized update is open at stream `offset` (after the bytes before it).
@@ -26670,6 +26682,26 @@ exit 7"#
         output.push_parsed(b"plain", between(false));
         assert_eq!(output.read_recent_with_offsets(64).bytes, b"plain");
         assert!(!output.sync_update_open_at(output.end_offset()));
+    }
+
+    /// Output retained for a reader that stopped asking is released, not only cleared: an idle
+    /// pane does not keep the window a burst grew.
+    #[test]
+    fn output_retained_for_a_departed_reader_is_released() {
+        let mut output = OutputFanoutBuffer::new(1_048_576);
+        let between = ChunkBoundary {
+            between_sequences: true,
+            sync_update_open: false,
+        };
+        output.note_read(1);
+        output.push_parsed(&vec![b'x'; 512 * 1024], between);
+        assert!(output.allocated_bytes() >= 512 * 1024);
+        output
+            .last_read
+            .set(Instant::now().checked_sub(RAW_READ_LEASE * 2).unwrap());
+        output.push_parsed(b"after", between);
+        assert!(output.data.is_empty());
+        assert_eq!(output.allocated_bytes(), 0, "the burst's window is released");
     }
 
     #[test]
