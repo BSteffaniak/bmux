@@ -688,7 +688,9 @@ fn imp_resident() -> ResidentImage {
         if read {
             resident.extend(
                 entries
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .enumerate()
                     .filter(|(_, e)| e[7] & 0x80 != 0)
                     .map(|(i, _)| start + i * PAGE),
