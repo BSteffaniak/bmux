@@ -19,6 +19,9 @@ switchy_async::task_local! {
 #[derive(Clone, Default)]
 pub struct RequestScope {
     deadline: Option<Instant>,
+    /// The client will not read the reply (see `Request::NoReply`). Only the
+    /// request itself is unanswered: calls nested in it are always answered.
+    unanswered: bool,
     trace: Arc<NestedCallTrace>,
 }
 
@@ -26,6 +29,7 @@ impl std::fmt::Debug for RequestScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequestScope")
             .field("deadline", &self.deadline)
+            .field("unanswered", &self.unanswered)
             .finish_non_exhaustive()
     }
 }
@@ -35,7 +39,29 @@ impl RequestScope {
     pub(crate) fn root(deadline: Option<Instant>) -> Self {
         Self {
             deadline,
+            unanswered: false,
             trace: Arc::default(),
+        }
+    }
+
+    /// This scope, for a request whose client does (or does not) read its reply.
+    pub(crate) const fn with_reply_expected(mut self, reply_expected: bool) -> Self {
+        self.unanswered = !reply_expected;
+        self
+    }
+
+    /// Whether the client reads the reply of the request this scope serves.
+    #[must_use]
+    pub const fn reply_expected(&self) -> bool {
+        !self.unanswered
+    }
+
+    /// The scope a call nested in this request runs in: its deadline and
+    /// trace, and always answered (the request waits on it).
+    pub(crate) fn nested(&self) -> Self {
+        Self {
+            unanswered: false,
+            ..self.clone()
         }
     }
 
@@ -236,5 +262,21 @@ mod tests {
             .run(async { RequestScope::current().deadline() })
             .await;
         assert_eq!(seen, Some(deadline));
+    }
+
+    #[switchy_async::test]
+    async fn only_the_unanswered_request_itself_is_unanswered() {
+        assert!(RequestScope::current().reply_expected());
+        let root = RequestScope::root(None).with_reply_expected(false);
+        let (outer, nested) = root
+            .clone()
+            .run(async {
+                let current = RequestScope::current();
+                let nested = current.nested();
+                (current.reply_expected(), nested.reply_expected())
+            })
+            .await;
+        assert!(!outer);
+        assert!(nested, "calls nested in an unanswered request are answered");
     }
 }

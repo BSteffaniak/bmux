@@ -81,6 +81,9 @@ pub const CORE_CAPABILITY_LIFECYCLE: &str = "core.lifecycle";
 /// Optional: the peer accepts [`Request::WithDeadline`], so a client can tell
 /// the server how long it will wait for each reply.
 pub const CAPABILITY_REQUEST_DEADLINE_V1: &str = "core.request_deadline.v1";
+/// Optional: the peer accepts [`Request::NoReply`], so a client that will not
+/// read a request's reply can say so and the server sends none.
+pub const CAPABILITY_NO_REPLY_V1: &str = "core.no_reply.v1";
 
 /// Core protocol capabilities required for baseline bmux operation.
 pub const CORE_PROTOCOL_CAPABILITIES: &[&str] = &[
@@ -175,6 +178,7 @@ pub fn default_supported_capabilities() -> Vec<String> {
         CORE_CAPABILITY_EVENT_STREAM.to_string(),
         CORE_CAPABILITY_LIFECYCLE.to_string(),
         CAPABILITY_REQUEST_DEADLINE_V1.to_string(),
+        CAPABILITY_NO_REPLY_V1.to_string(),
     ];
     // Advertise compression capabilities when compiled in.
     // Note: Frame compression capabilities are NOT advertised by default
@@ -409,6 +413,13 @@ pub enum Request {
         budget_ms: u64,
         request: Box<Self>,
     },
+    /// `request`, whose sender will not read a reply: the server runs it as
+    /// it would `request` and sends nothing back, not even an error. Only the
+    /// outermost request of a connection may be wrapped, and it carries no
+    /// deadline (nobody waits for it). Appended to preserve existing binary
+    /// enum discriminants; only sent to peers that negotiated
+    /// [`CAPABILITY_NO_REPLY_V1`].
+    NoReply { request: Box<Self> },
 }
 
 /// How a request may run relative to the other requests of its connection.
@@ -527,7 +538,9 @@ impl Request {
                 }
             }
             Self::EmitOnPluginBus { .. } => RequestOrdering::Ordered,
-            Self::WithDeadline { request, .. } => request.ordering_with_express(is_express),
+            Self::WithDeadline { request, .. } | Self::NoReply { request } => {
+                request.ordering_with_express(is_express)
+            }
         }
     }
 
@@ -537,6 +550,25 @@ impl Request {
         Self::WithDeadline {
             budget_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
             request: Box::new(self),
+        }
+    }
+
+    /// Wrap this request so the server sends no reply to it.
+    #[must_use]
+    pub fn without_reply(self) -> Self {
+        Self::NoReply {
+            request: Box::new(self),
+        }
+    }
+
+    /// Split a request into the request to run and whether its sender reads a
+    /// reply. Only the outermost wrapper is unwrapped; a nested one stays in
+    /// place (and is rejected by the server).
+    #[must_use]
+    pub fn into_reply_parts(self) -> (Self, bool) {
+        match self {
+            Self::NoReply { request } => (*request, false),
+            request => (request, true),
         }
     }
 
@@ -997,6 +1029,27 @@ mod tests {
     }
 
     #[test]
+    fn no_reply_is_an_appended_wrapper() {
+        // Existing discriminants are unchanged; the wrapper is appended after
+        // `WithDeadline`.
+        let wrapped = Request::Ping.without_reply();
+        let bytes = encode(&wrapped).unwrap();
+        assert_eq!(bytes[0], 16);
+        let decoded: Request = decode(&bytes).unwrap();
+        assert_eq!(decoded, wrapped);
+        assert_eq!(decoded.into_reply_parts(), (Request::Ping, false));
+        // Unwrapped requests are answered as before.
+        assert_eq!(Request::Ping.into_reply_parts(), (Request::Ping, true));
+        // Only the outermost wrapper is unwrapped.
+        let nested = Request::Ping.without_reply().without_reply();
+        assert_eq!(
+            nested.into_reply_parts(),
+            (Request::Ping.without_reply(), false)
+        );
+        assert!(default_supported_capabilities().contains(&CAPABILITY_NO_REPLY_V1.into()));
+    }
+
+    #[test]
     fn request_ordering_follows_service_kind_and_wrappers() {
         let invoke = |kind| Request::InvokeService {
             capability: "c".into(),
@@ -1016,6 +1069,12 @@ mod tests {
         assert_eq!(
             invoke(InvokeServiceKind::Command)
                 .with_deadline(std::time::Duration::from_secs(1))
+                .ordering(),
+            RequestOrdering::Ordered
+        );
+        assert_eq!(
+            invoke(InvokeServiceKind::Command)
+                .without_reply()
                 .ordering(),
             RequestOrdering::Ordered
         );

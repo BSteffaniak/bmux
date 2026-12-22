@@ -639,6 +639,17 @@ impl ServiceInvokeContext {
         self.scope.deadline()
     }
 
+    /// Whether the client of the request this invocation serves reads its
+    /// reply. `false` only for the invocation a client sent as
+    /// [`Request::NoReply`] itself: a provider may then skip work whose only
+    /// purpose is the reply (waiting to confirm an effect it already queued),
+    /// as long as the effect itself is unchanged. Calls nested in it are
+    /// always answered.
+    #[must_use]
+    pub const fn reply_expected(&self) -> bool {
+        self.scope.reply_expected()
+    }
+
     /// This context serving a request with `deadline` (for hosts that run
     /// work on a client's behalf outside its connection, and for tests).
     #[must_use]
@@ -802,7 +813,7 @@ impl ServiceInvokeContext {
     pub async fn execute_request(&self, request: Request) -> Result<Response> {
         let _nested = self.scope.enter_nested(nested_call_label(&request));
         self.scope
-            .clone()
+            .nested()
             .run(self.execute_request_in_scope(request))
             .await
     }
@@ -977,7 +988,7 @@ impl ServiceInvokeContext {
         let invocation = handler(route, self.clone(), payload, events);
         let output = self
             .scope
-            .clone()
+            .nested()
             .run(request_scope::watch_invocation(
                 &interface_id,
                 &operation,
@@ -1022,7 +1033,8 @@ pub const fn kernel_request_access(request: &Request) -> Option<RouteAccess> {
         | Request::DeviceSealBroker { .. }
         | Request::DeviceSealBrokerResponse { .. }
         | Request::CurrentStreamProvenance
-        | Request::WithDeadline { .. } => Some(RouteAccess::OwnerLocal),
+        | Request::WithDeadline { .. }
+        | Request::NoReply { .. } => Some(RouteAccess::OwnerLocal),
         Request::InvokeService { .. }
         | Request::InvokeServiceAsPlugin { .. }
         | Request::InvokeServicePipeline { .. } => None,
@@ -3778,6 +3790,9 @@ async fn handle_connection(
                 continue;
             }
         };
+        // A request its client will not read a reply to is run like any
+        // other, and nothing (not even an error) is sent back for it.
+        let (request, reply_expected) = request.into_reply_parts();
         let (request, budget) = request.into_deadline_parts();
         mark_request_latency("server.request_received", envelope.request_id, &request);
         let deadline = budget.map(|budget| received_at + budget);
@@ -3789,6 +3804,10 @@ async fn handle_connection(
         if let Some(binding) = &admitted
             && let Err(message) = authorize_admitted_request(&state, binding, &request).await
         {
+            if !reply_expected {
+                warn!(%client_id, request_id = envelope.request_id, %message, "no-reply request refused");
+                continue;
+            }
             send_error_via_channel(
                 &control_tx,
                 envelope.request_id,
@@ -3819,6 +3838,7 @@ async fn handle_connection(
             request_id: envelope.request_id,
             request,
             deadline,
+            reply_expected,
             read_timing: request_read_timing,
             decode_us: request_decode_us,
         });
@@ -4211,6 +4231,8 @@ struct ReceivedRequest {
     request: Request,
     /// When the client stops waiting for the reply, if it said.
     deadline: Option<Instant>,
+    /// Whether the client reads a reply (see [`Request::NoReply`]).
+    reply_expected: bool,
     read_timing: bmux_ipc::transport::IpcReadTiming,
     decode_us: u128,
 }
@@ -4236,6 +4258,7 @@ impl RequestServer {
             request_id,
             request,
             deadline,
+            reply_expected,
             read_timing,
             decode_us,
         } = received;
@@ -4255,6 +4278,13 @@ impl RequestServer {
             "server.request.start"
         );
         let handle_started = ipc_timing.then(Instant::now);
+        // Providers learn that nobody reads the reply only for a single
+        // service invocation: a pipeline's steps feed each other.
+        let provider_reply_expected = reply_expected
+            || !matches!(
+                request,
+                Request::InvokeService { .. } | Request::InvokeServiceAsPlugin { .. }
+            );
         let mut response = if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Not started, so it had no effect: safe to refuse.
             Response::Err(ErrorResponse {
@@ -4265,6 +4295,7 @@ impl RequestServer {
             })
         } else {
             request_scope::RequestScope::root(deadline)
+                .with_reply_expected(provider_reply_expected)
                 .run(dispatch_request(
                     &self.state,
                     &self.shutdown_tx,
@@ -4304,6 +4335,10 @@ impl RequestServer {
                     "server.request.error"
                 );
             }
+        }
+        if !reply_expected {
+            // Nobody reads it: the outcome was logged above, and that is all.
+            return Ok(());
         }
         let response_send_started = ipc_timing.then(Instant::now);
         // ServerStop has already requested shutdown. Its acknowledgement must
@@ -4679,6 +4714,11 @@ async fn dispatch_request(
         Request::WithDeadline { .. } => Response::Err(ErrorResponse {
             code: ErrorCode::InvalidRequest,
             message: "a request deadline is only valid on the outermost request of a connection"
+                .to_string(),
+        }),
+        Request::NoReply { .. } => Response::Err(ErrorResponse {
+            code: ErrorCode::InvalidRequest,
+            message: "a no-reply request is only valid as the outermost request of a connection"
                 .to_string(),
         }),
         Request::CurrentStreamProvenance | Request::Hello { .. } => Response::Err(ErrorResponse {
@@ -5127,6 +5167,7 @@ const fn request_kind_name(request: &Request) -> &'static str {
         Request::InvokeServiceAsPlugin { .. } => "invoke_service_as_plugin",
         Request::InvokeServicePipeline { .. } => "invoke_service_pipeline",
         Request::WithDeadline { .. } => "with_deadline",
+        Request::NoReply { .. } => "no_reply",
         Request::EmitOnPluginBus { .. } => "emit_on_plugin_bus",
         Request::PollEvents { .. } => "poll_events",
         Request::EnableEventPush => "enable_event_push",
@@ -6192,7 +6233,7 @@ mod tests {
 
     #[cfg(unix)]
     fn lane_kind(operation: &str) -> bmux_ipc::InvokeServiceKind {
-        if matches!(operation, "read" | "deadline") {
+        if matches!(operation, "read" | "deadline" | "reply") {
             bmux_ipc::InvokeServiceKind::Query
         } else {
             bmux_ipc::InvokeServiceKind::Command
@@ -6234,6 +6275,13 @@ mod tests {
                             if operation == "deadline" {
                                 return Ok(vec![u8::from(context.request_deadline().is_some())]);
                             }
+                            if operation == "reply" {
+                                let expected = context.reply_expected();
+                                log.lock()
+                                    .unwrap()
+                                    .push(if expected { "answered" } else { "unanswered" });
+                                return Ok(vec![u8::from(expected)]);
+                            }
                             log.lock().unwrap().push(operation);
                             if operation == "slow" {
                                 release.acquire().await.unwrap().forget();
@@ -6245,7 +6293,7 @@ mod tests {
                 )
                 .unwrap();
         };
-        for operation in ["slow", "fast", "read", "deadline"] {
+        for operation in ["slow", "fast", "read", "deadline", "reply"] {
             route(operation);
         }
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
@@ -6318,6 +6366,35 @@ mod tests {
             .await
             .expect("the request started");
         }
+    }
+
+    /// A request its client will not read is run, its provider is told so,
+    /// and nothing comes back for it: not its result, nor an error.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_no_reply_request_runs_and_is_never_answered() {
+        let mut fixture = lane_fixture().await;
+        fixture.send(2, &lane_request("reply").without_reply()).await;
+        fixture.started("unanswered").await;
+        fixture.send(3, &lane_request("missing").without_reply()).await;
+        // A nested wrapper is invalid, and still unanswered.
+        fixture
+            .send(4, &lane_request("reply").without_reply().without_reply())
+            .await;
+        fixture.send(5, &lane_request("reply")).await;
+        let (request_id, response) = fixture.reply().await;
+        assert_eq!(request_id, 5, "{response:?}");
+        assert_eq!(
+            response,
+            Response::Ok(ResponsePayload::ServiceInvoked { payload: vec![1] })
+        );
+        assert_eq!(fixture.log(), ["unanswered", "answered"]);
+        // Nothing else is queued for the connection.
+        assert!(
+            switchy_async::time::timeout(Duration::from_millis(100), fixture.peer.recv_envelope())
+                .await
+                .is_err()
+        );
     }
 
     #[cfg(unix)]

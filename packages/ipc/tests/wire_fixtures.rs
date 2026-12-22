@@ -186,6 +186,12 @@ fn requests() -> Vec<(&'static str, Request)> {
                 request: Box::new(invoke_service()),
             },
         ),
+        (
+            "request_no_reply",
+            Request::NoReply {
+                request: Box::new(invoke_service()),
+            },
+        ),
     ]
 }
 

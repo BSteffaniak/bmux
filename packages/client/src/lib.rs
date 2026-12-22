@@ -1303,9 +1303,9 @@ impl StreamingBmuxClient {
                                 "streaming client received late response after timeout"
                             );
                         } else {
-                            // Expected when the caller used send_one_way() — the
-                            // server still sends a response but we have no pending
-                            // entry.  Log at trace to avoid noise.
+                            // Expected when the caller used send_one_way() and
+                            // the server predates `core.no_reply.v1`: it still
+                            // answers, but nobody waits. Log at trace to avoid noise.
                             trace!(
                                 request_id = envelope.request_id,
                                 "streaming client received response for unknown request id"
@@ -1503,9 +1503,11 @@ impl StreamingBmuxClient {
 
     /// Send a request without waiting for a response.
     ///
-    /// The server may still send a response, but the client will silently
-    /// discard it.  Use this for latency-sensitive operations where the
-    /// response carries no essential information.
+    /// A server that negotiated [`bmux_ipc::CAPABILITY_NO_REPLY_V1`] is told
+    /// so and sends none (and its provider need not wait to confirm the
+    /// effect just for the reply); an older server still sends one, which the
+    /// client silently discards. Use this for latency-sensitive operations
+    /// where the response carries no essential information.
     ///
     /// # Errors
     ///
@@ -1519,6 +1521,7 @@ impl StreamingBmuxClient {
             request = request_kind,
             "streaming_ipc.one_way.send"
         );
+        let request = without_negotiated_reply(self.negotiated_protocol.as_ref(), request);
         let payload = encode(&request)?;
         let envelope = Envelope::new(request_id, EnvelopeKind::Request, payload);
         // Deliberately do NOT register in self.pending — the response (if
@@ -1853,6 +1856,7 @@ const fn request_kind_name(request: &Request) -> &'static str {
         Request::DeviceSealBroker { .. } => "device_seal_broker",
         Request::DeviceSealBrokerResponse { .. } => "device_seal_broker_response",
         Request::WithDeadline { .. } => "with_deadline",
+        Request::NoReply { .. } => "no_reply",
     }
 }
 
@@ -1873,6 +1877,23 @@ fn with_negotiated_deadline(
     });
     if supported {
         request.with_deadline(timeout)
+    } else {
+        request
+    }
+}
+
+/// `request` as sent on a connection that will not read its reply: marked
+/// so when the server negotiated [`bmux_ipc::CAPABILITY_NO_REPLY_V1`] (it then
+/// sends no reply), unchanged for older servers.
+fn without_negotiated_reply(negotiated: Option<&NegotiatedProtocol>, request: Request) -> Request {
+    let supported = negotiated.is_some_and(|negotiated| {
+        negotiated
+            .capabilities
+            .iter()
+            .any(|capability| capability == bmux_ipc::CAPABILITY_NO_REPLY_V1)
+    });
+    if supported {
+        request.without_reply()
     } else {
         request
     }
@@ -2204,7 +2225,7 @@ mod tests {
         use super::super::{
             ClientError, ErrorClass, ErrorCode, IpcTransportError, Request,
             TypedDispatchClientError, TypedServiceClientError, TypedTransportFailure,
-            map_client_error, with_negotiated_deadline,
+            map_client_error, with_negotiated_deadline, without_negotiated_reply,
         };
         use std::io::ErrorKind;
         use std::time::Duration;
@@ -2237,6 +2258,26 @@ mod tests {
                 with_negotiated_deadline(None, timeout, Request::Ping),
                 Request::Ping
             );
+        }
+
+        #[test]
+        fn one_way_requests_ask_for_no_reply_only_from_servers_that_negotiated_it() {
+            let negotiated = |capabilities: Vec<String>| bmux_ipc::NegotiatedProtocol {
+                wire_epoch: bmux_ipc::CURRENT_WIRE_EPOCH,
+                revision: bmux_ipc::CURRENT_PROTOCOL_REVISION,
+                capabilities,
+            };
+            let no_reply = negotiated(vec![bmux_ipc::CAPABILITY_NO_REPLY_V1.to_string()]);
+            assert_eq!(
+                without_negotiated_reply(Some(&no_reply), Request::Ping),
+                Request::Ping.without_reply()
+            );
+            let older = negotiated(Vec::new());
+            assert_eq!(
+                without_negotiated_reply(Some(&older), Request::Ping),
+                Request::Ping
+            );
+            assert_eq!(without_negotiated_reply(None, Request::Ping), Request::Ping);
         }
 
         #[test]
