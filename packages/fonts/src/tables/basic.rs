@@ -223,9 +223,7 @@ impl<'a> Post<'a> {
     pub fn glyph_name(&self, glyph: u16) -> Option<String> {
         let version = crate::reader::u32_at(self.data, 0)?;
         if version == 0x0001_0000 {
-            return MAC_GLYPH_NAMES
-                .get(usize::from(glyph))
-                .map(|s| (*s).to_owned());
+            return mac_glyph_name(usize::from(glyph)).map(str::to_owned);
         }
         if version != 0x0002_0000 {
             return None;
@@ -236,9 +234,7 @@ impl<'a> Post<'a> {
         }
         let index = u16_at(self.data, 34 + usize::from(glyph) * 2)?;
         if index < 258 {
-            return MAC_GLYPH_NAMES
-                .get(usize::from(index))
-                .map(|s| (*s).to_owned());
+            return mac_glyph_name(usize::from(index)).map(str::to_owned);
         }
         let mut r = Reader::at(self.data, 34 + usize::from(count) * 2);
         for _ in 258..index {
@@ -405,3 +401,60 @@ pub const MAC_GLYPH_NAMES: [&str; 258] = [
     "onehalf", "onequarter", "threequarters", "franc", "Gbreve", "gbreve", "Idotaccent",
     "Scedilla", "scedilla", "Cacute", "cacute", "Ccaron", "ccaron", "dcroat",
 ];
+
+/// The bytes of every name of [`MAC_GLYPH_NAMES`].
+const MAC_GLYPH_TEXT_LEN: usize = {
+    let mut len = 0;
+    let mut i = 0;
+    while i < MAC_GLYPH_NAMES.len() {
+        len += MAC_GLYPH_NAMES[i].len();
+        i += 1;
+    }
+    len
+};
+
+/// [`MAC_GLYPH_NAMES`] in one string, built at compile time: a table of string pointers needs a
+/// load-time relocation per name, this needs none.
+static MAC_GLYPH_TEXT: [u8; MAC_GLYPH_TEXT_LEN] = {
+    let mut text = [0_u8; MAC_GLYPH_TEXT_LEN];
+    let mut at = 0;
+    let mut i = 0;
+    while i < MAC_GLYPH_NAMES.len() {
+        let name = MAC_GLYPH_NAMES[i].as_bytes();
+        let mut j = 0;
+        while j < name.len() {
+            text[at] = name[j];
+            at += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    text
+};
+
+/// Where each name ends in [`MAC_GLYPH_TEXT`] (it starts where the previous one ends).
+static MAC_GLYPH_ENDS: [u16; 258] = {
+    let mut ends = [0_u16; 258];
+    let mut at = 0;
+    let mut i = 0;
+    while i < MAC_GLYPH_NAMES.len() {
+        at += MAC_GLYPH_NAMES[i].len();
+        #[allow(clippy::cast_possible_truncation)] // About 2 KiB of names.
+        {
+            ends[i] = at as u16;
+        }
+        i += 1;
+    }
+    ends
+};
+
+/// Standard Macintosh glyph name `i`.
+fn mac_glyph_name(i: usize) -> Option<&'static str> {
+    let end = usize::from(*MAC_GLYPH_ENDS.get(i)?);
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(MAC_GLYPH_ENDS[i - 1])
+    };
+    std::str::from_utf8(&MAC_GLYPH_TEXT[start..end]).ok()
+}

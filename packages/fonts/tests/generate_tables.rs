@@ -997,17 +997,23 @@ fn generate_shaping_tables() {
         "/// Prohibited vowel sequences (script, sequence); a dotted circle goes before the last"
     )
     .unwrap();
-    writeln!(out, "/// code point.").unwrap();
+    writeln!(
+        out,
+        "/// code point. Sequences are padded with zeros to three code points (plain numbers: a slice\n/// per rule would be a load-time relocation each)."
+    )
+    .unwrap();
     writeln!(out, "#[rustfmt::skip]").unwrap();
     writeln!(
         out,
-        "pub static VOWEL_CONSTRAINTS: [([u8; 4], &[u32]); {}] = [",
+        "pub static VOWEL_CONSTRAINTS: [([u8; 4], [u32; 3]); {}] = [",
         constraints.len()
     )
     .unwrap();
     for (script, seq) in constraints {
-        let items: Vec<String> = seq.iter().map(|c| format!("0x{c:04X}")).collect();
-        writeln!(out, "    (*b\"{script}\", &[{}]),", items.join(", ")).unwrap();
+        assert!(seq.len() <= 3 && !seq.contains(&0));
+        let mut items: Vec<String> = seq.iter().map(|c| format!("0x{c:04X}")).collect();
+        items.resize(3, "0".to_string());
+        writeln!(out, "    (*b\"{script}\", [{}]),", items.join(", ")).unwrap();
     }
     writeln!(out, "];").unwrap();
     std::fs::write(format!("{root}/src/shape/unicode_table.rs"), out).unwrap();

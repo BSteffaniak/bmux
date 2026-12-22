@@ -1027,7 +1027,7 @@ pub fn insert_vowel_constraint_dotted_circles(script: [u8; 4], infos: &mut Vec<I
     let rules: Vec<&[u32]> = VOWEL_CONSTRAINTS
         .iter()
         .filter(|(s, _)| *s == script)
-        .map(|(_, seq)| *seq)
+        .map(|(_, seq)| &seq[..seq.iter().position(|&c| c == 0).unwrap_or(seq.len())])
         .collect();
     if rules.is_empty() || infos.len() < 2 {
         return;
