@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["encoding", "multimedia::images"]
-description = "GIF decoding, compositing and compact animation encoding with no dependencies"
+description = "GIF decoding, compositing and compact animation encoding"
 edition     = { workspace = true }
 keywords    = ["animation", "decoder", "encoder", "gif", "quantization"]
 license     = { workspace = true }
@@ -9,6 +9,9 @@ name        = "bmux_gif"
 readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
+
+[dependencies]
+switchy_thread = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Fixtures record decoded and encoded outputs as SHA-256 digests.

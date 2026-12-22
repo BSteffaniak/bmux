@@ -87,6 +87,9 @@ dependencies = [
 [[package]]
 name = "bmux_gif"
 version = "0.0.1-alpha.5"
+dependencies = [
+ "switchy_thread",
+]
 
 [[package]]
 name = "bmux_html_parser"
@@ -856,12 +859,30 @@ source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2
 dependencies = [
  "libm",
  "switchy_log",
+ "switchy_simulation",
+]
+
+[[package]]
+name = "switchy_simulation"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+
+[[package]]
+name = "switchy_thread"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+dependencies = [
+ "switchy_time",
 ]
 
 [[package]]
 name = "switchy_time"
 version = "0.6.0"
 source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+dependencies = [
+ "switchy_random",
+ "switchy_simulation",
+]
 
 [[package]]
 name = "switchy_uuid"

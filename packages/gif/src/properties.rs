@@ -235,7 +235,8 @@ fn random_animations_with_exact_palettes_play_back_exactly() {
             expected(&animation, mode),
             "case {case}: {colors} colours, {options:?}, {mode:?}"
         );
-        for threads in [1, 3] {
+        let cores = std::thread::available_parallelism().map_or(4, core::num::NonZero::get);
+        for threads in [1, 2, 7, cores] {
             let options = AnimationOptions {
                 threads,
                 ..options.clone()

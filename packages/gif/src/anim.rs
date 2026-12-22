@@ -10,13 +10,17 @@
 //! Frames are written one behind: a frame is final once the next one shows
 //! whether its delay grows (a duplicate follows) or whether it must clear its
 //! area for pixels that become transparent. Memory stays at two canvases plus
-//! the frame being held, however long the animation.
+//! the frame being held, however long the animation. With worker threads, frames
+//! are compressed while the caller draws the next ones and written in order:
+//! a bounded number of them is in memory as well.
 
+use std::collections::VecDeque;
 use std::io::Write;
+use switchy_thread::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use super::encode::{EncodeError, Encoder, Repeat, min_code_size};
 use super::quantize::{ColorMap, Dither, Quantizer};
-use super::{Disposal, FrameInfo, lzw};
+use super::{Disposal, FrameInfo, WorkerPool, lzw};
 
 /// A rectangle of the logical screen, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -175,9 +179,10 @@ pub struct AnimationOptions {
     /// which compresses better when changes are scattered, as in scrolling
     /// text. 1 leaves every unchanged pixel transparent.
     pub min_keep_run: u16,
-    /// Threads palettizing and compressing frames (0 or 1: the caller's). The
-    /// output is the same for every count; more threads hold a few more
-    /// frames before writing them.
+    /// Threads palettizing and compressing frames while the caller goes on (0
+    /// or 1: the caller's own does it). The output is the same for every
+    /// count; more threads hold more frames in memory. Not used by
+    /// [`AnimationEncoder::with_pool`].
     pub threads: usize,
 }
 
@@ -221,6 +226,24 @@ struct Pending {
     start: u64,
 }
 
+/// Where and how long a frame shows, whatever its pixels.
+#[derive(Clone, Copy)]
+struct Show {
+    rect: Rect,
+    delay: u64,
+    dispose: Disposal,
+}
+
+impl Pending {
+    const fn show(&self) -> Show {
+        Show {
+            rect: self.rect,
+            delay: self.delay,
+            dispose: self.dispose,
+        }
+    }
+}
+
 /// How a frame's display time is given.
 #[derive(Clone, Copy)]
 enum Timing {
@@ -242,9 +265,150 @@ pub struct AnimationEncoder<W: Write> {
     current: Vec<u32>,
     started: bool,
     pending: Option<Pending>,
-    /// Frames final but not yet compressed (several when threads share the work).
-    ready: Vec<Pending>,
     scratch: Scratch,
+    pipeline: Option<Pipeline>,
+}
+
+/// Frames being compressed on a pool, in the order they will be written.
+struct Pipeline {
+    pool: Arc<WorkerPool>,
+    shared: Arc<PipelineShared>,
+    done: mpsc::Sender<(u64, Option<Encoded>)>,
+    results: mpsc::Receiver<(u64, Option<Encoded>)>,
+    /// Submitted frames not yet written, oldest first.
+    waiting: VecDeque<Waiting>,
+    /// The number of the oldest waiting frame.
+    first: u64,
+    /// Pixels held by frames not yet compressed.
+    pixels: usize,
+}
+
+struct Waiting {
+    show: Show,
+    pixels: usize,
+    encoded: Option<Encoded>,
+}
+
+struct PipelineShared {
+    palette: PaletteMode,
+    /// Colour map and buffers, one set per frame compressed at once.
+    states: Mutex<Vec<(Option<ColorMap>, Scratch)>>,
+    global: Option<ColorMap>,
+}
+
+/// Answers for a frame even if compressing it panics.
+struct Answer {
+    number: u64,
+    encoded: Option<Encoded>,
+    done: mpsc::Sender<(u64, Option<Encoded>)>,
+}
+
+impl Answer {
+    fn give(mut self, encoded: Encoded) {
+        self.encoded = Some(encoded);
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        // Nobody listens once the encoder was dropped before finishing.
+        let _ = self.done.send((self.number, self.encoded.take()));
+    }
+}
+
+impl Pipeline {
+    /// Pixels (4 bytes each) of frames waiting to be compressed, at most,
+    /// besides one frame: 128 MiB.
+    const MAX_PIXELS: usize = 32 * 1024 * 1024;
+
+    fn new(pool: Arc<WorkerPool>, palette: PaletteMode, global: Option<ColorMap>) -> Self {
+        let (done, results) = mpsc::channel();
+        Self {
+            pool,
+            shared: Arc::new(PipelineShared {
+                palette,
+                states: Mutex::default(),
+                global,
+            }),
+            done,
+            results,
+            waiting: VecDeque::new(),
+            first: 0,
+            pixels: 0,
+        }
+    }
+
+    /// Whether another frame has to wait for one to be written.
+    fn is_full(&self) -> bool {
+        self.waiting.len() >= self.pool.threads() * 2
+            || (self.pixels > Self::MAX_PIXELS && !self.waiting.is_empty())
+    }
+
+    fn submit(&mut self, pending: Pending) {
+        let number = self.first + self.waiting.len() as u64;
+        let show = pending.show();
+        let pixels = pending.pixels.len();
+        self.pixels += pixels;
+        self.waiting.push_back(Waiting {
+            show,
+            pixels,
+            encoded: None,
+        });
+        let shared = Arc::clone(&self.shared);
+        let answer = Answer {
+            number,
+            encoded: None,
+            done: self.done.clone(),
+        };
+        self.pool.submit(move || {
+            let state = shared
+                .states
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            let (mut global, mut scratch) =
+                state.unwrap_or_else(|| (shared.global.clone(), Scratch::default()));
+            let encoded = encode_frame(&pending, &shared.palette, global.as_mut(), &mut scratch);
+            // Free the pixels before the next frame takes their place.
+            drop(pending);
+            shared
+                .states
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((global, scratch));
+            answer.give(encoded);
+        });
+    }
+
+    /// The oldest frame once compressed; `None` when it is not and `wait` is
+    /// unset, or when no frame waits.
+    fn next(&mut self, wait: bool) -> Result<Option<(Show, Encoded)>, EncodeError> {
+        const PANICKED: EncodeError = EncodeError::InvalidInput("a worker thread panicked");
+        loop {
+            let Some(front) = self.waiting.front_mut() else {
+                return Ok(None);
+            };
+            if let Some(encoded) = front.encoded.take() {
+                let show = front.show;
+                self.waiting.pop_front();
+                self.first += 1;
+                return Ok(Some((show, encoded)));
+            }
+            let (number, encoded) = if wait {
+                self.results.recv().map_err(|_| PANICKED)?
+            } else if let Ok(result) = self.results.try_recv() {
+                result
+            } else {
+                return Ok(None);
+            };
+            let waiting = usize::try_from(number - self.first)
+                .ok()
+                .and_then(|index| self.waiting.get_mut(index))
+                .ok_or(PANICKED)?;
+            self.pixels -= waiting.pixels;
+            waiting.encoded = Some(encoded.ok_or(PANICKED)?);
+        }
+    }
 }
 
 impl<W: Write> AnimationEncoder<W> {
@@ -259,6 +423,32 @@ impl<W: Write> AnimationEncoder<W> {
         width: u16,
         height: u16,
         options: AnimationOptions,
+    ) -> Result<Self, EncodeError> {
+        let pool = (options.threads > 1).then(|| Arc::new(WorkerPool::new(options.threads, None)));
+        Self::build(writer, width, height, options, pool)
+    }
+
+    /// [`Self::new`], compressing frames on `pool` instead of
+    /// [`AnimationOptions::threads`] threads.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn with_pool(
+        writer: W,
+        width: u16,
+        height: u16,
+        options: AnimationOptions,
+        pool: Arc<WorkerPool>,
+    ) -> Result<Self, EncodeError> {
+        Self::build(writer, width, height, options, Some(pool))
+    }
+
+    fn build(
+        writer: W,
+        width: u16,
+        height: u16,
+        options: AnimationOptions,
+        pool: Option<Arc<WorkerPool>>,
     ) -> Result<Self, EncodeError> {
         let mut header_palette = Vec::new();
         let global = match &options.palette {
@@ -297,6 +487,10 @@ impl<W: Write> AnimationEncoder<W> {
             canvas.resize(pixels, TRANSPARENT);
             Ok(canvas)
         };
+        // A pool that could not start any thread leaves the work to the caller.
+        let pipeline = pool
+            .filter(|pool| pool.threads() > 0)
+            .map(|pool| Pipeline::new(pool, options.palette.clone(), global.clone()));
         Ok(Self {
             encoder,
             width,
@@ -307,8 +501,8 @@ impl<W: Write> AnimationEncoder<W> {
             options,
             started: false,
             pending: None,
-            ready: Vec::new(),
             scratch: Scratch::default(),
+            pipeline,
         })
     }
 
@@ -359,9 +553,11 @@ impl<W: Write> AnimationEncoder<W> {
     /// Returns an error if writing fails.
     pub fn finish(mut self) -> Result<W, EncodeError> {
         if let Some(pending) = self.pending.take() {
-            self.ready.push(pending);
+            self.write(pending)?;
         }
-        self.flush_ready()?;
+        while let Some((show, encoded)) = self.next_compressed(true)? {
+            self.emit(show, &encoded)?;
+        }
         self.encoder.finish()
     }
 
@@ -568,81 +764,46 @@ impl<W: Write> AnimationEncoder<W> {
         }
     }
 
-    /// Queue a final frame; compress and write the queue once it is full.
+    /// Compress and write a final frame, or hand it to the pool and write those
+    /// it has finished.
     fn write(&mut self, pending: Pending) -> Result<(), EncodeError> {
-        self.ready.push(pending);
-        // One frame per thread at a time keeps memory near the single-threaded case.
-        let batch = self.options.threads.max(1);
-        if self.ready.len() >= batch {
-            self.flush_ready()?;
+        let Some(pipeline) = self.pipeline.as_mut() else {
+            let encoded = encode_frame(
+                &pending,
+                &self.options.palette,
+                self.global.as_mut(),
+                &mut self.scratch,
+            );
+            return self.emit(pending.show(), &encoded);
+        };
+        pipeline.submit(pending);
+        loop {
+            let full = self.pipeline.as_ref().is_some_and(Pipeline::is_full);
+            let Some((show, encoded)) = self.next_compressed(full)? else {
+                return Ok(());
+            };
+            self.emit(show, &encoded)?;
         }
-        Ok(())
     }
 
-    /// Palettize and compress the queued frames (in parallel when asked), then
-    /// write them in order.
-    fn flush_ready(&mut self) -> Result<(), EncodeError> {
-        let ready = core::mem::take(&mut self.ready);
-        let threads = self.options.threads.min(ready.len());
-        let encoded: Vec<Encoded> = if threads <= 1 {
-            ready
-                .iter()
-                .map(|pending| {
-                    encode_frame(
-                        pending,
-                        &self.options.palette,
-                        self.global.as_mut(),
-                        &mut self.scratch,
-                    )
-                })
-                .collect()
-        } else {
-            let mode = &self.options.palette;
-            let global = self.global.as_ref();
-            let per_thread = ready.len().div_ceil(threads);
-            std::thread::scope(|scope| {
-                let workers: Vec<_> = ready
-                    .chunks(per_thread)
-                    .map(|chunk| {
-                        let mut global = global.cloned();
-                        scope.spawn(move || {
-                            let mut scratch = Scratch::default();
-                            chunk
-                                .iter()
-                                .map(|pending| {
-                                    encode_frame(pending, mode, global.as_mut(), &mut scratch)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                workers
-                    .into_iter()
-                    .flat_map(|worker| worker.join().unwrap_or_default())
-                    .collect()
-            })
-        };
-        if encoded.len() != ready.len() {
-            return Err(EncodeError::InvalidInput("a worker thread panicked"));
-        }
-        for (pending, encoded) in ready.into_iter().zip(encoded) {
-            self.emit(&pending, &encoded)?;
-        }
-        Ok(())
+    fn next_compressed(&mut self, wait: bool) -> Result<Option<(Show, Encoded)>, EncodeError> {
+        self.pipeline
+            .as_mut()
+            .map_or(Ok(None), |pipeline| pipeline.next(wait))
     }
 
     /// Write a compressed frame, splitting delays beyond u16.
-    fn emit(&mut self, pending: &Pending, encoded: &Encoded) -> Result<(), EncodeError> {
-        let mut remaining = pending.delay;
+    fn emit(&mut self, show: Show, encoded: &Encoded) -> Result<(), EncodeError> {
+        let mut remaining = show.delay;
         let delay = hold(&mut remaining);
         let info = FrameInfo {
-            left: pending.rect.left,
-            top: pending.rect.top,
-            width: pending.rect.width,
-            height: pending.rect.height,
+            left: show.rect.left,
+            top: show.rect.top,
+            width: show.rect.width,
+            height: show.rect.height,
             delay,
             dispose: if remaining == 0 {
-                pending.dispose
+                show.dispose
             } else {
                 Disposal::Keep
             },
@@ -660,8 +821,8 @@ impl<W: Write> AnimationEncoder<W> {
         // carrying the disposal.
         while remaining > 0 {
             let delay = hold(&mut remaining);
-            let rect = if remaining == 0 && pending.dispose != Disposal::Keep {
-                pending.rect
+            let rect = if remaining == 0 && show.dispose != Disposal::Keep {
+                show.rect
             } else {
                 Rect::new(0, 0, 1, 1)
             };
@@ -673,7 +834,7 @@ impl<W: Write> AnimationEncoder<W> {
                 height: rect.height,
                 delay,
                 dispose: if remaining == 0 {
-                    pending.dispose
+                    show.dispose
                 } else {
                     Disposal::Keep
                 },

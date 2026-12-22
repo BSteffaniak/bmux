@@ -1,4 +1,4 @@
-//! GIF decoding, compositing and encoding, with no dependencies.
+//! GIF decoding, compositing and encoding, without a codec dependency.
 //!
 //! - [`Decoder`] reads a GIF from a byte slice frame by frame, expanding
 //!   palette indices to RGBA8 (transparent pixels keep their palette colour
@@ -11,6 +11,8 @@
 //!   [`Dither`]), identical frames merged, on as many threads as asked with
 //!   identical output. Frames are given by delay, with damage rectangles, or
 //!   on a timeline.
+//! - [`WorkerPool`] is where it compresses frames while the caller draws the
+//!   next ones; callers may share it for their own work.
 //! - [`quantize`] builds palettes (exact, Wu, NeuQuant) and maps pixels.
 //! - [`Encoder`] and [`IndexedFrame`] are the format layer: palettized frames
 //!   with their own or a global palette.
@@ -44,6 +46,7 @@ mod decode;
 mod encode;
 mod lzw;
 mod neuquant;
+mod pool;
 #[cfg(test)]
 mod properties;
 pub mod quantize;
@@ -54,6 +57,7 @@ pub use anim::{AnimationEncoder, AnimationOptions, PaletteMode, Rect};
 pub use compose::{ComposedFrame, Compositor};
 pub use decode::Decoder;
 pub use encode::{EncodeError, Encoder, IndexedFrame, Repeat};
+pub use pool::WorkerPool;
 pub use quantize::{Dither, Quantizer};
 
 /// The customary bound on each decoded frame buffer (and on metadata).

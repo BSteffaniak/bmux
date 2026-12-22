@@ -1,6 +1,6 @@
 # bmux_gif
 
-A GIF codec with no dependencies: decoding (every frame, or the screens a
+A GIF codec without outside code: decoding (every frame, or the screens a
 viewer shows), and encoding from indexed frames or straight from RGBA
 animations, compactly and exactly.
 
@@ -16,6 +16,10 @@ animations, compactly and exactly.
   timeline. Palettes are exact whenever a frame's colours fit; otherwise a
   quantizer (Wu or NeuQuant) with optional dithering. Frames are written as
   soon as the next one arrives, so memory stays at two screens.
+- `WorkerPool`: threads that compress frames while the caller draws the next
+  ones (`AnimationOptions::threads`, or a pool shared with the caller's own
+  work through `AnimationEncoder::with_pool`). At most two frames per thread
+  wait, 128 MiB of pixels, and the bytes are the same for every thread count.
 - `quantize`: palette building (exact, Wu, NeuQuant), nearest-colour
   mapping with a cache, Floyd–Steinberg and ordered dithering.
 - `Encoder` and `IndexedFrame`: the format layer (header, loop extension,
