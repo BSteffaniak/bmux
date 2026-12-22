@@ -781,6 +781,182 @@ mod gates {
             }
         }
     }
+
+    /// A thread's phase attribution: its own counters, their last reading and the phases
+    /// under way (a phase nested in itself counts once: its depth).
+    struct PhaseThread {
+        instructions: Option<bmux_bench::instructions::InstructionCounter>,
+        cycles: Option<bmux_bench::instructions::CycleCounter>,
+        last: Option<(u64, u64)>,
+        open: Vec<(&'static str, u32)>,
+    }
+
+    thread_local! {
+        static PHASE_THREAD: std::cell::RefCell<Option<PhaseThread>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Instructions and cycles per phase, of every thread (each phase's own: what its nested
+    /// phases did is theirs).
+    static PHASES: std::sync::Mutex<std::collections::BTreeMap<&'static str, (u64, u64)>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+    /// The phase hook (`bmux_web_api::probe`, which passes the engine's on, and
+    /// `bmux_layout::probe`): charges what this thread did since its last boundary to the
+    /// phase under way (`other` outside any).
+    fn phase_boundary(name: &'static str, start: bool) {
+        PHASE_THREAD.with(|t| {
+            let mut t = t.borrow_mut();
+            let t = t.get_or_insert_with(|| PhaseThread {
+                instructions: bmux_bench::instructions::InstructionCounter::new(),
+                cycles: bmux_bench::instructions::CycleCounter::new(),
+                last: None,
+                open: Vec::new(),
+            });
+            if let Some(top) = t.open.last_mut()
+                && top.0 == name
+                && (start || top.1 > 0)
+            {
+                if start {
+                    top.1 += 1;
+                } else {
+                    top.1 -= 1;
+                }
+                return;
+            }
+            let now = (
+                t.instructions
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::InstructionCounter::read),
+                t.cycles
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::CycleCounter::read),
+            );
+            if let Some(last) = t.last {
+                let phase = t.open.last().map_or("other", |top| top.0);
+                let mut phases = PHASES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let e = phases.entry(phase).or_default();
+                e.0 += now.0.saturating_sub(last.0);
+                e.1 += now.1.saturating_sub(last.1);
+            }
+            t.last = Some(now);
+            if start {
+                t.open.push((name, 0));
+            } else {
+                t.open.pop();
+            }
+        });
+    }
+
+    fn layout_boundary(stage: bmux_layout::probe::Stage, start: bool) {
+        phase_boundary(stage.name(), start);
+    }
+
+    /// `--phases-child`: a cold turn of `name`, then a warm one whose phases it prints
+    /// (instructions and cycles; `unattributed` is the rest of the turn's counts).
+    pub fn phases_child(name: &str) {
+        bmux_bench::allocations::set_counting(false);
+        bmux_layout::probe::install(layout_boundary);
+        bmux_web_api::probe::install(phase_boundary);
+        println!("ENGINE {ENGINE}");
+        let _ = turn(name);
+        let take = || {
+            std::mem::take(
+                &mut *PHASES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
+        let _ = take();
+        let (_, cycles, instructions) = turn(name);
+        let (mut counted_instructions, mut counted_cycles) = (0, 0);
+        for (phase, (i, c)) in take() {
+            println!("PHASE {phase} {i} {c}");
+            counted_instructions += i;
+            counted_cycles += c;
+        }
+        println!(
+            "PHASE unattributed {} {}",
+            instructions.saturating_sub(counted_instructions),
+            cycles.saturating_sub(counted_cycles)
+        );
+        println!("PHASE total {instructions} {cycles}");
+    }
+
+    /// `--phases`: each page's warm turn split by phase, medians of `runs` fresh processes per
+    /// engine (interleaved with `other`'s, as in `--turns`).
+    #[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
+    pub fn phases(runs: usize, other: Option<&str>, filter: Option<&str>) {
+        let me = std::env::current_exe().expect("bench binary");
+        let mut binaries = vec![me.to_string_lossy().into_owned()];
+        binaries.extend(other.map(str::to_string));
+        for page in TURN_PAGES
+            .iter()
+            .filter(|p| filter.is_none_or(|f| p.contains(f)))
+        {
+            let mut engines = vec![String::new(); binaries.len()];
+            let mut samples: std::collections::BTreeMap<(String, usize), (Vec<f64>, Vec<f64>)> =
+                std::collections::BTreeMap::new();
+            for _ in 0..runs {
+                for (b, binary) in binaries.iter().enumerate() {
+                    let output = Command::new(binary)
+                        .args(["--phases-child", page])
+                        .output()
+                        .expect("child process");
+                    assert!(
+                        output.status.success(),
+                        "{binary} --phases-child {page} failed:\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    for line in String::from_utf8_lossy(&output.stdout).lines() {
+                        let fields: Vec<&str> = line.split_whitespace().collect();
+                        match fields.as_slice() {
+                            ["ENGINE", engine] => engines[b] = (*engine).to_string(),
+                            ["PHASE", phase, i, c] => {
+                                let e = samples.entry(((*phase).to_string(), b)).or_default();
+                                e.0.push(i.parse::<u64>().unwrap_or(0) as f64);
+                                e.1.push(c.parse::<u64>().unwrap_or(0) as f64);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            println!();
+            println!("{page}: warm turn by phase, median of {runs} (M instructions / M cycles)");
+            println!();
+            print!("| phase |");
+            for e in &engines {
+                print!(" {e} Minstr | {e} Mcycles |");
+            }
+            println!();
+            print!("| --- |");
+            for _ in &engines {
+                print!(" ---: | ---: |");
+            }
+            println!();
+            let names: std::collections::BTreeSet<String> =
+                samples.keys().map(|(p, _)| p.clone()).collect();
+            for phase in names {
+                print!("| {phase} |");
+                for b in 0..binaries.len() {
+                    match samples.remove(&(phase.clone(), b)) {
+                        Some((mut i, mut c)) => {
+                            print!(
+                                " {:.2} | {:.2} |",
+                                median(&mut i) / 1e6,
+                                median(&mut c) / 1e6
+                            );
+                        }
+                        None => print!(" – | – |"),
+                    }
+                }
+                println!();
+            }
+        }
+    }
 }
 
 fn main() {
@@ -810,6 +986,10 @@ fn main() {
             gates::metrics_child(&args[at + 1]);
             return;
         }
+        if let Some(at) = args.iter().position(|a| a == "--phases-child") {
+            gates::phases_child(&args[at + 1]);
+            return;
+        }
         if let Some(at) = args.iter().position(|a| a == "--turn-child") {
             gates::turn_child(&args[at + 1]);
             return;
@@ -819,6 +999,15 @@ fn main() {
             .position(|a| a == "--filter")
             .and_then(|at| args.get(at + 1))
             .map(String::as_str);
+        if args.iter().any(|a| a == "--phases") {
+            let other = args
+                .iter()
+                .position(|a| a == "--other")
+                .and_then(|at| args.get(at + 1))
+                .map(String::as_str);
+            gates::phases(number("--runs").unwrap_or(5), other, filter);
+            return;
+        }
         if args.iter().any(|a| a == "--turns") {
             let other = args
                 .iter()

@@ -118,6 +118,8 @@ impl Hosted {
         if !std::mem::take(&mut self.scripts_pending) {
             return;
         }
+        #[cfg(feature = "quickjs")]
+        let _scripts = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Scripts);
         if let Some(viewport) = viewport {
             self.script(|engine| engine.laid_out(viewport));
         }
@@ -405,6 +407,8 @@ impl Document {
     /// * The engine has crashed.
     pub fn tick(&self, now: Duration) -> Result<Dirty, HtmlError> {
         self.with_page(move |hosted| {
+            #[cfg(feature = "quickjs")]
+            let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
             let page = hosted.page.borrow_mut().tick(now);
             let scripted = hosted
                 .script(|engine| engine.tick(now))
@@ -1048,7 +1052,12 @@ fn run_worker(
     ready: &std::sync::mpsc::SyncSender<Result<(), HtmlError>>,
     crash: &Mutex<Option<String>>,
 ) {
-    let mut hosted = match catch_unwind(AssertUnwindSafe(factory)) {
+    let created = {
+        #[cfg(feature = "quickjs")]
+        let _create = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::DocumentCreate);
+        catch_unwind(AssertUnwindSafe(factory))
+    };
+    let mut hosted = match created {
         Ok(Ok(hosted)) => {
             let _ = ready.send(Ok(()));
             Some(hosted)
@@ -1084,6 +1093,9 @@ fn run_worker(
             let _ = catch_unwind(AssertUnwindSafe(move || drop(broken)));
         }
     }
+    #[cfg(feature = "quickjs")]
+    let _teardown = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Teardown);
+    drop(hosted);
 }
 
 /// Paint changes scripts made (canvas drawing, scrolling) and layout changes they left.

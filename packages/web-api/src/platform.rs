@@ -621,6 +621,7 @@ impl<E: JsEngine> WebPlatform<E> {
     ///
     /// * The engine cannot be created or the platform fails to install.
     pub fn new(host: Rc<dyn WebHost>, limits: ResourceLimits) -> Result<Self, String> {
+        let _platform = crate::probe::phase(crate::probe::Phase::Platform);
         let engine = E::new(EngineLimits {
             memory_bytes: limits.script_memory_bytes,
             stack_bytes: MAX_STACK_BYTES,
@@ -647,6 +648,7 @@ impl<E: JsEngine> WebPlatform<E> {
         state.frame.frames.register(&state);
         engine.enter(|rt| -> Result<(), String> {
             natives::install(rt, &state).map_err(|error| exception_text(rt, error))?;
+            let _prelude = crate::probe::phase(crate::probe::Phase::Prelude);
             rt.eval_script(PRELUDE, "bmux:prelude.js")
                 .map(|_| ())
                 .map_err(|error| exception_text(rt, error))

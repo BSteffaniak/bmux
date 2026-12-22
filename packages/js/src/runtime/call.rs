@@ -78,6 +78,7 @@ impl Runtime {
     /// * The value is not callable, or the function throws.
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     pub fn call(&mut self, f: &Value, this: &Value, args: &[Value]) -> JsResult<Value> {
+        let _running = crate::probe::phase(crate::probe::Phase::Run);
         let Value::Object(g) = f else {
             return self.throw_not_callable(f);
         };
@@ -438,10 +439,15 @@ impl Runtime {
         } else {
             let c = match &lazy.cached {
                 // A body left in the code-cache bytes: decoded and verified now.
-                Some(body) => match body.decode() {
-                    Some(c) => c,
-                    None => return self.syntax_error("function source is unavailable"),
-                },
+                Some(body) => {
+                    let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
+                    let decoded = body.decode();
+                    drop(decoding);
+                    match decoded {
+                        Some(c) => c,
+                        None => return self.syntax_error("function source is unavailable"),
+                    }
+                }
                 None => self.compile_lazy(&code, lazy)?,
             };
             // Damaged placeholder data (from a code cache) can name a span that parses as a
@@ -468,6 +474,7 @@ impl Runtime {
         code: &FunctionCode,
         lazy: &crate::bytecode::LazyCode,
     ) -> JsResult<Rc<FunctionCode>> {
+        let _compiling = crate::probe::phase(crate::probe::Phase::LazyCompile);
         let Some(source) = code.source().cloned() else {
             return self.syntax_error("function source is unavailable");
         };

@@ -163,6 +163,7 @@ impl Runtime {
     /// * The script has a syntax error, throws, or exceeds a limit.
     pub fn eval_script(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
         self.enter_host_call();
+        let compiling = crate::probe::phase(crate::probe::Phase::Compile);
         let code = match self.script_code_cache.clone().filter(|c| c.accepts(source)) {
             Some(cache) => {
                 // The code keeps the cache's copy of the source, or shares its own with it.
@@ -188,6 +189,8 @@ impl Runtime {
             }
             None => self.compile_script(source, name).map_err(JsError::Syntax)?,
         };
+        drop(compiling);
+        let _running = crate::probe::phase(crate::probe::Phase::Run);
         let this = Value::Object(self.intrinsics.global);
         let r = self
             .push_code_frame(code, None, this, Ret::Native)

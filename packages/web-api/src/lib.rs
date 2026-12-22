@@ -35,6 +35,7 @@ mod host;
 mod modules;
 mod natives;
 mod platform;
+pub mod probe;
 #[cfg(feature = "quickjs")]
 pub mod quickjs;
 mod runtime;

@@ -21,6 +21,7 @@ pub mod module;
 pub mod number;
 pub mod object;
 pub mod parser;
+pub mod probe;
 pub mod regexp;
 pub mod runtime;
 pub mod shape;

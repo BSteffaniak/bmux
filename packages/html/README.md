@@ -477,6 +477,16 @@ cargo test --release -p bmux_html --features native,bmux_js --test bench_engines
     --turns --other target/.../release/deps/bench_engines-<hash>
 ```
 
+`--phases` (same options; 5 runs by default) splits each page's warm turn by phase:
+instructions and cycles per phase, each phase's own (what a phase nested in it did is the
+nested one's), medians per engine. The phases come from hooks only benchmarks install:
+`bmux_web_api::probe` (making the document, the platform, the prelude, running the
+document's scripts, ticks, teardown), `bmux_js::probe` through it (getting a script's code
+from the code cache or compiling it, decoding a cached function body or compiling a lazy
+function on its first call, running script code) and `bmux_layout::probe` (layout, fragment
+tree, display items, projection, metadata). QuickJS has no engine phases, so its script work
+shows in the host phases.
+
 ### Known gaps
 
 * Structural changes (nodes inserted or removed, shadow roots, slot assignment,
