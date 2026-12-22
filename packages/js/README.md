@@ -10,8 +10,8 @@ default until the switch gate below passes.
 
 | Stage | Module | Notes |
 | --- | --- | --- |
-| Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. Source text is scanned by bytes: punctuators by a byte switch, whitespace, comments, ASCII identifiers (a byte class table), plain decimal integers and ASCII string runs without per-character decoding, and identifier tokens carry names interned per source (a repeated name is a hash lookup, not an allocation). |
-| Parser | `parser`, `ast` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. |
+| Lexer | `lexer` | Full ES2024 lexical grammar; Unicode identifiers from generated tables; numeric separators, BigInt, legacy octal; template raw/cooked values; regular expression goal chosen by the parser. Source text is scanned by bytes: punctuators by a byte switch, whitespace, comments, ASCII identifiers (a byte class table), plain decimal integers and ASCII string runs without per-character decoding, and tokens carry slices: identifiers are slices of the source (escaped ones are decoded into the parse's arena), string and template values are decoded through a reused buffer into the arena. |
+| Parser | `parser`, `ast`, `arena` | Recursive descent with precedence climbing and a cover grammar for arrow parameters and destructuring; scripts and modules; early errors and strict mode. The syntax tree is plain `Copy` data in a bump arena (`arena`) the runtime reuses from parse to parse: lists are built in pooled buffers and copied into it, closed scopes are reused, and a lazily compiled function's body is released from the arena as soon as the function is checked (its header data lives on in an owned `LazyFunction`), so a cold parse makes almost no allocator calls. |
 | Compiler | `compiler` | AST to register bytecode. Nested functions are compiled lazily: the first parse checks a function and keeps only its offset, parser context and outward references, its placeholder code records how those names resolve outside, and the first call parses it again (skipping its own nested functions) and compiles it. Capture analysis puts bindings that closures (or `eval` / `with`) can see into heap environments and everything else into registers. TDZ checks are elided where a binding is provably initialized. |
 | VM | `runtime::interp` | Register machine with an explicit frame stack (JS-to-JS calls and `new` on bytecode constructors do not recurse on the Rust stack), exception tables with `finally` routing, generators and async functions as suspended frames, a microtask job queue. The dispatch loop (`exec`) holds only fast paths: moves and loads, numeric arithmetic, comparisons and jumps, inline-cache hits for named gets (own and prototype data slots) and sets, dense element reads and writes (including appends and hole reads when no prototype has elements), array and string `length`, global inline caches, closure calls, calls of native functions in the current realm (their arguments come straight from the caller's registers, which root them, so the call roots and keeps nothing), `f.call(...)`, `f.apply(...)` and bound functions without bound arguments whose target is bytecode (the target's frame is pushed in place, so it runs in the same loop rather than a nested one), conversions to a string or property key of a value that already is one, plain returns, and the return of a frame entered from Rust (a callback or getter ends its activation without the slow path); everything else, and every fast path's miss, goes to the out-of-line `exec_slow`, which keeps the complete instruction set. The frame's `pc` is stored only before work that can call, throw or suspend. Inline caches are keyed on hidden-class shapes, with a direct-mapped (shape, name) lookup cache shared by all get sites for polymorphic sites; script-level `let` / `const` bindings sit at stable indexes so global caches can name them. |
 | Values | `value` | `Value` is the API enum (a word-sized discriminant). Registers, environment slots, property slots and dense elements store `Val`, an 8-byte NaN-boxed form: numbers as IEEE bits (NaNs canonical), immediates, objects, strings, symbols and `BigInt`s in the negative quiet-NaN space with a 32-bit payload (a cell handle or an atom). Every payload is plain data, so copying a value copies eight bytes: there is no reference counting anywhere in the value representation. Holes and TDZ bindings are the empty tag. |
@@ -783,15 +783,19 @@ What remains, in order of expected effect:
   the same retained size, about 7.8 MB): the gap is garbage between collections and object
   vectors outside the cells, plus UTF-16 storage; Latin-1 cells still need a two-form string
   view first.
-- Compile speed: by instructions (J0), the compile workloads are now 0.54x (react-dom), 0.58x
-  (vue) and 0.34x (mermaid) of QuickJS, from about 2.5x: byte-level scanning, interned
-  identifier names, one parse of a `new Function` body instead of two, hash-set name
-  collection in capture analysis and linear deduplication of function declarations. The same
-  work cut the page gates by 4 to 43% (instructions). What remains, for J2 with bytecode v2:
-  a tree-free preparse mode or an arena-allocated syntax tree (preparsed lazy function bodies
-  still build and drop their trees, about a fifth of a compile); collecting references while
-  parsing (capture analysis walks each lazily compiled function's body once more, about 15%);
-  and a single-pass register allocator.
+- Compile speed and the front end's allocations (J2, milestone 4 in progress): the arena syntax
+  tree, slices for names and pooled parser and compiler buffers took the compile workloads to
+  41 / 57 / 1 201 M instructions (react-dom / vue / mermaid; 35, 34 and 30% fewer than before,
+  about 0.35x / 0.38x / 0.24x QuickJS) and 8 / 15 / 227 thousand allocator calls (84, 80 and
+  82% fewer), and the page gates to 20 to 23% fewer instructions and 52 to 60% fewer allocator
+  calls (react 174 K calls, from 380 K before the work). Peak memory on the pages is about 16.5
+  MB for react against QuickJS's 12.3 MB. What remains: a tree-free preparse (lazy bodies are
+  still built, in the arena, before being dropped); collecting references while parsing (capture
+  analysis walks each lazily compiled function's body once more); one interning path from
+  identifier names to atoms; the single-pass register allocator; fewer persistent allocations
+  per function (code, constants, lazy data and outward references are separate allocations);
+  and a faster correctly rounded `pow` (a first approximation with an error bound, falling back
+  to the double-double path only near a rounding boundary, Ziv style).
 
 ## Performance smoke benchmark
 
