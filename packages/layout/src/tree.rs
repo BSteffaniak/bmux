@@ -363,8 +363,12 @@ pub struct FragmentTree {
     changes: TreeChanges,
     /// Bumped by every update: memoized origins of older epochs are stale.
     epoch: u32,
-    origins: RefCell<Vec<(u32, Point)>>,
+    /// Memoized origins, with the path a lookup walks (kept to reuse its allocation).
+    origins: RefCell<Origins>,
 }
+
+/// Memoized origins (epoch, origin) by fragment, and the path a lookup walks.
+type Origins = (Vec<(u32, Point)>, Vec<usize>);
 
 /// Style data the queries and paint order need, captured per fragment.
 #[allow(clippy::struct_excessive_bools)]
@@ -570,7 +574,7 @@ impl FragmentTree {
             clip_rects: Vec::new(),
             changes: TreeChanges::default(),
             epoch: 0,
-            origins: RefCell::new(Vec::new()),
+            origins: RefCell::new((Vec::new(), Vec::new())),
         };
         tree.update(document, boxes, viewport, scroll, &[]);
         tree
@@ -614,9 +618,38 @@ impl FragmentTree {
             },
         );
         debug_assert_eq!(placed, 0);
-        for index in std::mem::take(&mut sync.pending) {
-            if sync.tree.fragments[index].live {
-                sync.index(index);
+        let pending = std::mem::take(&mut sync.pending);
+        if sync.tree.by_node.is_empty() {
+            // A new tree: every node's fragments at once, in tree order (placement order).
+            let mut pairs: Vec<(NodeKey, usize)> = pending
+                .iter()
+                .filter_map(|&index| {
+                    let flat = &sync.tree.fragments[index];
+                    let indexed =
+                        flat.live && !matches!(flat.fragment.kind, FragmentKind::Line { .. });
+                    flat.fragment
+                        .node
+                        .filter(|_| indexed)
+                        .map(|node| (node, index))
+                })
+                .collect();
+            pairs.sort_by_key(|&(node, _)| node);
+            let mut grouped: Vec<(NodeKey, Indices)> = Vec::with_capacity(pairs.len());
+            for (node, index) in pairs {
+                match grouped.last_mut() {
+                    Some((last, indices)) if *last == node => {
+                        let at = indices.as_slice().len();
+                        indices.insert(at, index);
+                    }
+                    _ => grouped.push((node, Indices::One(index))),
+                }
+            }
+            sync.tree.by_node = grouped.into_iter().collect();
+        } else {
+            for index in pending {
+                if sync.tree.fragments[index].live {
+                    sync.index(index);
+                }
             }
         }
         for &node in restyled {
@@ -893,12 +926,13 @@ impl FragmentTree {
     /// When `index` is out of range.
     #[must_use]
     pub fn origin(&self, index: usize) -> Point {
-        let mut memo = self.origins.borrow_mut();
+        let mut origins = self.origins.borrow_mut();
+        let (memo, path) = &mut *origins;
         if memo.len() < self.fragments.len() {
             memo.resize(self.fragments.len(), (u32::MAX, Point::ZERO));
         }
         let epoch = self.epoch;
-        let mut path = Vec::new();
+        path.clear();
         let mut at = Some(index);
         let mut base = Point::ZERO;
         while let Some(current) = at {
