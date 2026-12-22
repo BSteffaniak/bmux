@@ -339,6 +339,53 @@ fn bench_scroll() {
     }
 }
 
+/// Relayouts at another viewport width: alternating between two widths (every layout
+/// at a width laid out before), and at a new width each time, on the docs page and
+/// synthetic docs pages of about 2 000 and 20 000 elements.
+///
+/// ```sh
+/// cargo test --release -p bmux_html --features native --test bench_pages -- --ignored --nocapture bench_relayout
+/// ```
+#[test]
+#[ignore = "benchmark"]
+fn bench_relayout() {
+    let steps: u16 = std::env::var("BENCH_STEPS")
+        .ok()
+        .and_then(|steps| steps.parse().ok())
+        .unwrap_or(10);
+    for (name, sections) in [("docs", 0), ("synthetic-2k", 150), ("synthetic-20k", 1500)] {
+        if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
+            continue;
+        }
+        let source = if sections == 0 {
+            DOCS.to_string()
+        } else {
+            synthetic_docs(sections)
+        };
+        let document = load(&source);
+        let _ = document.layout(VIEWPORT);
+        let _ = document.layout(Viewport::new(100, 40));
+        for (case, width) in [("alternating", None), ("new width", Some(60_u16))] {
+            if std::env::var("BENCH_CASE").is_ok_and(|only| only != case) {
+                continue;
+            }
+            let mut times = Vec::new();
+            for step in 0..steps {
+                let cols = match width {
+                    None if step % 2 == 0 => 120,
+                    None => 100,
+                    Some(start) => start + step,
+                };
+                let start = Instant::now();
+                let snapshot = document.layout(Viewport::new(cols, 40));
+                times.push(start.elapsed());
+                assert!(snapshot.error.is_none());
+            }
+            println!("{name:<18} {case:<12} median {:>10.2?}", median(&mut times));
+        }
+    }
+}
+
 /// A small DOM change and the layout that shows it, alone and many times: a paragraph
 /// appended to the content column of the docs page and of synthetic docs pages of about
 /// 2 000, 20 000, 100 000 and 500 000 elements (`BENCH_PAGE` picks pages by name).

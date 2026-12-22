@@ -91,7 +91,7 @@ pub fn update(
         list,
         out: Vec::new(),
         links: BTreeMap::new(),
-        opacity: BTreeMap::new(),
+        opacity: Vec::new(),
     };
     for &index in &rebuild {
         builder.out.clear();
@@ -222,8 +222,8 @@ struct Builder<'a> {
     out: Vec<DisplayItem>,
     /// The link each element belongs to (index into the list's links).
     links: BTreeMap<NodeKey, Option<u32>>,
-    /// Group opacities by fragment, as they are needed.
-    opacity: BTreeMap<usize, f32>,
+    /// Group opacities by fragment index, as they are needed (`NaN`: not yet).
+    opacity: Vec<f32>,
 }
 
 fn is_table(style: &ComputedValues) -> bool {
@@ -244,7 +244,9 @@ impl<'a> Builder<'a> {
 
     /// The group opacity of a fragment: its own element's opacity times its ancestors'.
     fn opacity(&mut self, index: usize) -> f32 {
-        if let Some(&cached) = self.opacity.get(&index) {
+        if let Some(&cached) = self.opacity.get(index)
+            && !cached.is_nan()
+        {
             return cached;
         }
         let flat = self.flat(index);
@@ -257,7 +259,11 @@ impl<'a> Builder<'a> {
             _ => 1.0,
         };
         let value = inherited * own;
-        self.opacity.insert(index, value);
+        if self.opacity.len() <= index {
+            self.opacity
+                .resize(self.tree.capacity().max(index + 1), f32::NAN);
+        }
+        self.opacity[index] = value;
         value
     }
 

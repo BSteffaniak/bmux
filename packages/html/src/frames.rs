@@ -119,6 +119,9 @@ pub(crate) struct Placement {
     pub offset: (i64, i64),
     /// `None` for whole-document snapshots (nothing hidden is left out).
     pub visible: Option<CellRect>,
+    /// Where the frame's painted items go in the page's boxes, rules, runs and islands:
+    /// right after the `<iframe>`'s own items in paint order (`None`: after everything).
+    pub at: Option<[usize; 4]>,
 }
 
 #[cfg(feature = "native")]
@@ -158,13 +161,25 @@ impl Placement {
 }
 
 /// Merge `child` (a frame document's snapshot) into `parent` as `place` says. Painted items
-/// go after the parent's (the frame paints over its `<iframe>`); links, focus targets, anchors
-/// and scroll containers are appended in the frame's order.
+/// go where the `<iframe>` paints (`place.at`); links, anchors and scroll containers are
+/// appended in the frame's order. Returns the frame's focus targets, for the caller to put
+/// where the `<iframe>` is in sequential focus order.
 #[cfg(feature = "native")]
-pub(crate) fn merge(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Placement) {
+pub(crate) fn merge(
+    parent: &mut LayoutSnapshot,
+    child: &LayoutSnapshot,
+    place: Placement,
+) -> Vec<bmux_html_models::Focusable> {
     let links = merge_links(parent, child, place);
     merge_painted(parent, child, place, &links);
-    merge_targets(parent, child, place);
+    merge_targets(parent, child, place)
+}
+
+/// Put `items` into `list` at `at` (its end when `None` or past it).
+#[cfg(feature = "native")]
+fn splice_at<T>(list: &mut Vec<T>, at: Option<usize>, items: Vec<T>) {
+    let at = at.map_or(list.len(), |at| at.min(list.len()));
+    list.splice(at..at, items);
 }
 
 /// The frame's links that show, appended; returns each child link's index in `parent`.
@@ -211,6 +226,8 @@ fn merge_painted(
     link_map: &[Option<u32>],
 ) {
     let link = |index: Option<u32>| index.and_then(|i| link_map.get(i as usize).copied().flatten());
+    let (mut boxes, mut rules, mut runs, mut islands) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for item in &child.boxes {
         let (Some(rect), Ok(clip)) = (place.rect(item.rect), place.clip(item.clip)) else {
             continue;
@@ -220,7 +237,7 @@ fn merge_painted(
             item.node = place.node(item.node);
             item.rect = rect;
             item.clip = clip;
-            parent.boxes.push(item);
+            boxes.push(item);
         }
     }
     for rule in &child.rules {
@@ -236,7 +253,7 @@ fn merge_painted(
             }
         };
         if place.shows(span, clip) {
-            parent.rules.push(bmux_html_models::Rule {
+            rules.push(bmux_html_models::Rule {
                 start,
                 clip,
                 ..*rule
@@ -255,7 +272,7 @@ fn merge_painted(
             run.origin = origin;
             run.clip = clip;
             run.link = link(run.link);
-            parent.runs.push(run);
+            runs.push(run);
         }
     }
     for island in &child.islands {
@@ -269,14 +286,25 @@ fn merge_painted(
             island.rect = rect;
             island.clip = clip;
             island.link = link(island.link);
-            parent.islands.push(island);
+            islands.push(island);
         }
     }
+    let at = |kind: usize| place.at.map(|at| at[kind]);
+    splice_at(&mut parent.boxes, at(0), boxes);
+    splice_at(&mut parent.rules, at(1), rules);
+    splice_at(&mut parent.runs, at(2), runs);
+    splice_at(&mut parent.islands, at(3), islands);
 }
 
-/// The frame's focus targets, anchors and scroll containers that show, appended.
+/// The frame's anchors and scroll containers that show, appended; returns its focus targets
+/// that show.
 #[cfg(feature = "native")]
-fn merge_targets(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Placement) {
+fn merge_targets(
+    parent: &mut LayoutSnapshot,
+    child: &LayoutSnapshot,
+    place: Placement,
+) -> Vec<bmux_html_models::Focusable> {
+    let mut focusables = Vec::new();
     let shows = |rect: CellRect| {
         place
             .visible
@@ -287,7 +315,7 @@ fn merge_targets(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Pla
             let mut target = target.clone();
             target.node = place.node(target.node);
             target.rect = rect;
-            parent.focusables.push(target);
+            focusables.push(target);
         }
     }
     for anchor in &child.anchors {
@@ -311,6 +339,7 @@ fn merge_targets(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Pla
             });
         }
     }
+    focusables
 }
 
 /// The `<iframe>` `element` as a scroll container of its page's snapshot: its content box,

@@ -79,6 +79,11 @@ struct Laid {
     /// Every node's cell rectangles, gathered on the first [`LayoutEngine::node_rect`]
     /// query (a host walking the document asks for many).
     rects: std::cell::OnceCell<BTreeMap<NodeId, Vec<CellRect>>>,
+    /// The viewport width it was laid out for.
+    cols: u16,
+    /// What it shows: DOM version, style generation, image loads and
+    /// [`NativePage::paint_epoch`] at its paint.
+    shows: (u64, u64, u64, u64),
 }
 
 /// The tree and display list a relayout paints, with the document extent when nothing
@@ -161,6 +166,13 @@ pub struct NativePage {
     focus_order: Option<FocusOrder>,
     /// Frame documents shown in `<iframe>`s, by element ([`LayoutEngine::attach_frame`]).
     frames: BTreeMap<NodeId, crate::frames::FrameSlot>,
+    /// The latest layout at another viewport width, kept while nothing changes so that
+    /// going back to that width (a terminal resized and back) reuses its tree and display
+    /// list instead of moving every fragment.
+    retained: Option<Laid>,
+    /// Bumped whenever a paint applies element paint changes ([`Self::paint_dirty`],
+    /// [`Self::paint_all`]): a retained layout painted at an older epoch missed them.
+    paint_epoch: u64,
 }
 
 impl std::fmt::Debug for NativePage {
@@ -222,6 +234,8 @@ impl NativePage {
             facts: None,
             focus_order: None,
             frames: BTreeMap::new(),
+            retained: None,
+            paint_epoch: 0,
         };
         if !scripting {
             page.finish_parsing();
@@ -281,9 +295,28 @@ impl NativePage {
                 ranks: BTreeMap::new(),
             });
         if cached.key != key {
+            // The `<iframe>` showing a frame node: its frame's, or (a frame of a frame) the
+            // one whose page shows that frame.
+            let iframe_of = |node: NodeId| {
+                let frame = node.frame();
+                self.frames
+                    .iter()
+                    .find(|(_, slot)| slot.sub.id == frame)
+                    .or_else(|| {
+                        self.frames.iter().find(|(_, slot)| {
+                            slot.sub.page.try_borrow().is_ok_and(|page| {
+                                page.frames().iter().any(|(_, sub)| sub.id == frame)
+                            })
+                        })
+                    })
+                    .map(|(&element, _)| element)
+            };
             if key
                 .iter()
-                .any(|(node, _)| !cached.ranks.contains_key(&node.0))
+                .filter(|(node, _)| node.frame().is_top())
+                .map(|(node, _)| node)
+                .chain(self.frames.keys())
+                .any(|node| !cached.ranks.contains_key(&node.0))
             {
                 // Rank every focus target the display list holds at once (the ranks hold
                 // for whichever of them clips show later).
@@ -292,14 +325,23 @@ impl NativePage {
                     |node: NodeId| (node.0, order.get(&node.0).copied().unwrap_or(usize::MAX));
                 cached.ranks.extend(key.iter().map(|&(node, _)| rank(node)));
                 cached.ranks.extend(focus_targets(list).map(rank));
+                cached
+                    .ranks
+                    .extend(self.frames.keys().map(|&node| rank(node)));
             }
             let mut permutation: Vec<usize> = (0..key.len()).collect();
+            // A frame's targets (in its own order: the sort is stable) go where its
+            // `<iframe>` is, as if it were a target with `tabindex` 0.
             permutation.sort_by_cached_key(|&index| {
                 let (node, tab_index) = key[index];
-                (
-                    crate::models::tab_order_class(tab_index),
-                    cached.ranks.get(&node.0).copied().unwrap_or(usize::MAX),
-                )
+                let rank = |node: NodeId| cached.ranks.get(&node.0).copied().unwrap_or(usize::MAX);
+                match iframe_of(node).filter(|_| !node.frame().is_top()) {
+                    Some(element) => (crate::models::tab_order_class(0), rank(element), true),
+                    None if !node.frame().is_top() => {
+                        (crate::models::tab_order_class(0), usize::MAX, true)
+                    }
+                    None => (crate::models::tab_order_class(tab_index), rank(node), false),
+                }
             });
             cached.permutation = permutation;
             cached.key = key;
@@ -749,7 +791,17 @@ impl NativePage {
         cell: CellSize,
         focused: Option<Id>,
     ) -> Result<Kept, HtmlError> {
-        let previous = self.laid.take().filter(|laid| laid.cell == cell);
+        let mut previous = self.laid.take().filter(|laid| laid.cell == cell);
+        if let Some(current) = previous.take_if(|laid| laid.cols != viewport.cols) {
+            // Another width: go back to the layout kept at this one if it shows what the
+            // document shows now, else lay out afresh; keep this one either way (every
+            // fragment moves at a new width, so syncing into it saves nothing).
+            let now = self.shows();
+            previous = self.retained.take().filter(|laid| {
+                laid.cols == viewport.cols && laid.cell == cell && laid.shows == now
+            });
+            self.retained = (current.shows == now).then_some(current);
+        }
         let mut kept = if let Some(previous) = previous {
             self.relaid(previous, viewport, cell, focused)?
         } else {
@@ -805,6 +857,9 @@ impl NativePage {
             changes = tree.take_changes();
         }
         let mut dirty: Vec<u64> = std::mem::take(&mut self.paint_dirty);
+        if !dirty.is_empty() || self.paint_all {
+            self.paint_epoch += 1;
+        }
         if previous.focused != focused {
             dirty.extend(
                 previous
@@ -860,6 +915,9 @@ impl NativePage {
         };
         let mut tree = boxes.layout_with_scroll(size, &measurer, &shown);
         let _ = tree.take_changes();
+        if !self.paint_dirty.is_empty() || self.paint_all {
+            self.paint_epoch += 1;
+        }
         self.paint_dirty.clear();
         self.paint_all = false;
         let list = bmux_paint::build(
@@ -914,6 +972,16 @@ impl NativePage {
     }
 
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
+    /// What a layout painted now shows (see [`Laid::shows`]).
+    const fn shows(&self) -> (u64, u64, u64, u64) {
+        (
+            self.version(),
+            self.styles.generation,
+            self.images.completions,
+            self.paint_epoch,
+        )
+    }
+
     const fn layout_key(&self, viewport: Viewport) -> (u64, u64, u64, Viewport) {
         (
             self.version(),
@@ -952,7 +1020,10 @@ impl NativePage {
         } else {
             rows
         };
+        // The page's panes, then those composed frames brought (theirs and their roots').
+        let framed = std::mem::take(&mut snapshot.scroll_containers);
         snapshot.scroll_containers = self.scroll_containers(tree, cell);
+        snapshot.scroll_containers.extend(framed);
         // Sequential focus order (HTML 6.6.3): positive `tabindex` ascending, then
         // `tabindex` 0 in shadow-including flat-tree order (slotted content where its
         // slot is), then negative (click-focusable only), never by geometry.
@@ -999,8 +1070,9 @@ impl NativePage {
             compose_frames(
                 &mut self.frames,
                 &keys,
-                &laid,
+                (&laid.tree, laid.cell),
                 (&mut snapshot, self.viewport, Some((offsets, metadata_only))),
+                &BTreeMap::new(),
             );
         }
         laid.tree
@@ -1122,10 +1194,41 @@ impl NativePage {
             mut painter,
             extent,
         } = self.place_tree(viewport, cell, focused)?;
-        let mut snapshot = painter.paint(&list, &tree, cell).snapshot;
+        // Where each frame's `<iframe>` paints: its frame goes there.
+        let framed: Vec<(usize, NodeId)> = self
+            .frames
+            .keys()
+            .filter_map(|&element| {
+                let key = self.key(element)?;
+                Some((*tree.fragments_of(key).first()?, element))
+            })
+            .collect();
+        let marked: Vec<usize> = framed.iter().map(|&(index, _)| index).collect();
+        let projected = painter.paint_marking(&list, &tree, cell, &marked);
+        let marks: BTreeMap<NodeId, [usize; 4]> = projected
+            .marks
+            .iter()
+            .filter_map(|&(index, at)| {
+                framed
+                    .iter()
+                    .find(|&&(i, _)| i == index)
+                    .map(|&(_, element)| (element, at))
+            })
+            .collect();
+        let mut snapshot = projected.snapshot;
         // The root scroller's scrollable overflow: what scroll containers clip does not
         // extend the document, so scrolling them does not change it.
         let (cols, rows) = extent.unwrap_or_else(|| document_extent(&tree, &snapshot, cell));
+        if !self.frames.is_empty() {
+            let keys = self.frame_keys();
+            compose_frames(
+                &mut self.frames,
+                &keys,
+                (&tree, cell),
+                (&mut snapshot, viewport, None),
+                &marks,
+            );
+        }
         self.dress(&mut snapshot, (&tree, &list), viewport, (cols, rows));
         let document = self.native.dom.document();
         self.native.dom.clear_layout_dirty(document);
@@ -1137,20 +1240,11 @@ impl NativePage {
             focused,
             cell,
             rects: std::cell::OnceCell::new(),
+            cols: viewport.cols,
+            shows: self.shows(),
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
-        if !self.frames.is_empty() {
-            let keys = self.frame_keys();
-            if let Some(laid) = self.laid.as_ref() {
-                compose_frames(
-                    &mut self.frames,
-                    &keys,
-                    laid,
-                    (&mut snapshot, viewport, None),
-                );
-            }
-        }
         Ok(snapshot)
     }
 
@@ -1159,6 +1253,94 @@ impl NativePage {
         self.frames
             .values()
             .any(|slot| slot.sub.page.try_borrow().is_ok_and(|page| need(&*page)))
+    }
+
+    /// Ask the frame page holding `node` (a namespaced frame node) with the id its page
+    /// knows it by; returns the answer and the frame's `<iframe>`.
+    fn in_frame_of<T>(
+        &self,
+        node: NodeId,
+        ask: impl FnOnce(&dyn Page, NodeId) -> T,
+    ) -> Option<(T, NodeId)> {
+        let frame = node.frame();
+        // A direct frame's node, or a frame of a frame (its page namespaces it).
+        let (&element, slot) = self
+            .frames
+            .iter()
+            .find(|(_, slot)| slot.sub.id == frame)
+            .or_else(|| {
+                self.frames.iter().find(|(_, slot)| {
+                    slot.sub
+                        .page
+                        .try_borrow()
+                        .is_ok_and(|page| page.frames().iter().any(|(_, sub)| sub.id == frame))
+                })
+            })?;
+        let local = if slot.sub.id == frame {
+            node.local()
+        } else {
+            node
+        };
+        let page = slot.sub.page.try_borrow().ok()?;
+        Some((ask(&*page, local), element))
+    }
+
+    /// [`Self::in_frame_of`] with the frame page borrowed mutably.
+    fn in_frame_of_mut<T>(
+        &self,
+        node: NodeId,
+        ask: impl FnOnce(&mut dyn Page, NodeId) -> T,
+    ) -> Option<T> {
+        let frame = node.frame();
+        let slot = self.frames.values().find(|slot| slot.sub.id == frame)?;
+        let mut page = slot.sub.page.try_borrow_mut().ok()?;
+        Some(ask(&mut *page, node.local()))
+    }
+
+    /// The root scroller of the frame shown in `element`, as a scroll port of this page.
+    fn frame_port(&self, element: NodeId) -> Option<crate::seams::ScrollPort> {
+        let slot = self.frames.get(&element)?;
+        let (content, visible) = slot.place?;
+        let cell = self.laid.as_ref()?.cell;
+        let (cw, ch) = (f64::from(cell.width), f64::from(cell.height));
+        let max = slot.max_scroll(content);
+        Some(crate::seams::ScrollPort {
+            node: element,
+            offset: (
+                f64::from(slot.scroll.col) * cw,
+                f64::from(slot.scroll.row) * ch,
+            ),
+            max: (f64::from(max.col) * cw, f64::from(max.row) * ch),
+            rect: [
+                f64::from(content.col) * cw,
+                f64::from(content.row) * ch,
+                f64::from(content.width) * cw,
+                f64::from(content.height) * ch,
+            ],
+            user: (true, true),
+            visible: !visible.is_empty(),
+        })
+    }
+
+    /// A frame document's scroll port as one of this page's: namespaced and moved to
+    /// where the frame shows (`place`: the frame's content box, root scroll).
+    fn port_from_frame(
+        &self,
+        mut port: crate::seams::ScrollPort,
+        (content, scroll, frame): (CellRect, CellPoint, crate::models::FrameId),
+    ) -> crate::seams::ScrollPort {
+        let cell = self.laid.as_ref().map_or(
+            CellSize {
+                width: 1.0,
+                height: 1.0,
+            },
+            |laid| laid.cell,
+        );
+        let (cw, ch) = (f64::from(cell.width), f64::from(cell.height));
+        port.node = port.node.in_frame(frame);
+        port.rect[0] = (f64::from(content.col) - f64::from(scroll.col)).mul_add(cw, port.rect[0]);
+        port.rect[1] = (f64::from(content.row) - f64::from(scroll.row)).mul_add(ch, port.rect[1]);
+        port
     }
 
     /// The attached frames' elements with their layout keys.
@@ -1889,18 +2071,80 @@ impl LayoutEngine for NativePage {
     }
 
     fn scroll_port(&self, node: NodeId) -> Option<crate::seams::ScrollPort> {
+        if let Some(port) = self.frame_port(node) {
+            return Some(port);
+        }
+        if !node.frame().is_top() {
+            let (port, element) = self.in_frame_of(node, |page, local| page.scroll_port(local))?;
+            let slot = self.frames.get(&element)?;
+            let (content, _) = slot.place?;
+            return port
+                .map(|port| self.port_from_frame(port, (content, slot.scroll, slot.sub.id)));
+        }
         self.port_of(self.key(node)?)
     }
 
     fn scroll_ports(&self) -> Vec<crate::seams::ScrollPort> {
-        self.all_scroll_ports()
+        let mut ports = self.all_scroll_ports();
+        ports.extend(
+            self.frames
+                .keys()
+                .filter_map(|&element| self.frame_port(element)),
+        );
+        ports
     }
 
     fn scroll_ancestors(&self, node: NodeId) -> Option<Vec<NodeId>> {
-        self.scroll_ancestors_of(node)
+        if !node.frame().is_top() {
+            // The frame document's own panes, then its root (the `<iframe>`), then the
+            // page's around the `<iframe>`.
+            let (inner, element) =
+                self.in_frame_of(node, |page, local| page.scroll_ancestors(local))?;
+            let mut chain = inner?;
+            let frame = self.frames.get(&element)?.sub.id;
+            for id in &mut chain {
+                *id = id.in_frame(frame);
+            }
+            chain.push(element);
+            chain.extend(self.scroll_ancestors_of(element).unwrap_or_default());
+            return Some(chain);
+        }
+        let mut chain = self.scroll_ancestors_of(node)?;
+        if self.frames.contains_key(&node) {
+            chain.insert(0, node);
+        }
+        Some(chain)
     }
 
     fn set_scroll_offset(&mut self, node: NodeId, x: f64, y: f64) -> bool {
+        let cell = self.laid.as_ref().map(|laid| laid.cell);
+        if let (Some(slot), Some(cell)) = (self.frames.get_mut(&node), cell) {
+            let cells = |px: f64, size: f32| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // Offsets in cells are far below u32::MAX.
+                let cells = (px / f64::from(size)).round().max(0.0) as u32;
+                cells
+            };
+            let Some((content, _)) = slot.place else {
+                return false;
+            };
+            let max = slot.max_scroll(content);
+            let next = CellPoint::new(
+                cells(x, cell.width).min(max.col),
+                cells(y, cell.height).min(max.row),
+            );
+            let moved = next != slot.scroll;
+            slot.scroll = next;
+            self.scroll_dirty |= moved;
+            return moved;
+        }
+        if !node.frame().is_top() {
+            let moved = self
+                .in_frame_of_mut(node, |page, local| page.set_scroll_offset(local, x, y))
+                .unwrap_or(false);
+            self.scroll_dirty |= moved;
+            return moved;
+        }
         self.set_offset(node, x, y)
     }
 
@@ -2366,18 +2610,25 @@ impl bmux_paint::raster::IslandPixels for IslandMap<'_> {
 fn compose_frames(
     frames: &mut BTreeMap<NodeId, crate::frames::FrameSlot>,
     keys: &[(NodeId, Option<NodeKey>)],
-    laid: &Laid,
+    (tree, cell): (&FragmentTree, CellSize),
     (snapshot, viewport, whole): (
         &mut LayoutSnapshot,
         Viewport,
         Option<(SnapshotOffsets, bool)>,
     ),
+    marks: &BTreeMap<NodeId, [usize; 4]>,
 ) {
-    for &(element, key) in keys {
+    // Frames go in at their `<iframe>`s' places in paint order, the latest first so the
+    // places of the others still hold; frames that did not paint go last.
+    let mut keys = keys.to_vec();
+    keys.sort_by_key(|(element, _)| {
+        std::cmp::Reverse(marks.get(element).map_or(usize::MAX, |at| at[0]))
+    });
+    for &(element, key) in &keys {
         let place = key.and_then(|key| {
-            let &index = laid.tree.fragments_of(key).first()?;
+            let &index = tree.fragments_of(key).first()?;
             let cells = |rect| {
-                let snapped = bmux_layout::snap::snap_rect(rect, laid.cell);
+                let snapped = bmux_layout::snap::snap_rect(rect, cell);
                 let at = |v: i32| u32::try_from(v.max(0)).unwrap_or(0);
                 let col = at(snapped.col);
                 let row = at(snapped.row);
@@ -2388,9 +2639,8 @@ fn compose_frames(
                     at(snapped.row + snapped.rows).saturating_sub(row),
                 )
             };
-            let content = cells(laid.tree.content_rect(index));
-            let visible = laid
-                .tree
+            let content = cells(tree.content_rect(index));
+            let visible = tree
                 .clip_rect(index)
                 .map_or(content, |clip| cells(clip).intersection(&content));
             (!content.is_empty()).then_some((content, visible))
@@ -2440,20 +2690,22 @@ fn compose_frames(
             Some((SnapshotOffsets::Origin, _)) => (i64::from(content.col), i64::from(content.row)),
             _ => offset,
         };
-        crate::frames::merge(
+        // Focus targets go in order with the page's when the snapshot is dressed.
+        let focusables = crate::frames::merge(
             snapshot,
             &child,
             crate::frames::Placement {
                 frame: slot.sub.id,
                 offset,
                 visible: whole.is_none().then_some(visible),
+                at: marks.get(&element).copied(),
             },
         );
+        snapshot.focusables.extend(focusables);
         if let Some(pane) = crate::frames::frame_pane(element, slot) {
             snapshot.scroll_containers.push(pane);
         }
     }
-    crate::snapshot::index_bands(snapshot, crate::snapshot::DEFAULT_BAND_ROWS);
 }
 
 #[cfg(test)]
@@ -2496,6 +2748,130 @@ mod tests {
             },
         );
         (parent, element, child)
+    }
+
+    #[test]
+    fn going_back_to_a_width_reuses_its_layout_and_matches_a_fresh_one() {
+        let source = long(40);
+        let fresh = |cols| {
+            page(&source)
+                .relayout(Viewport::new(cols, 20))
+                .expect("layout")
+        };
+        let mut page = page(&source);
+        let wide = page.relayout(Viewport::new(80, 20)).expect("layout");
+        let _ = page.relayout(Viewport::new(50, 20)).expect("layout");
+        assert!(page.retained.is_some(), "the other width is kept");
+        assert_eq!(page.relayout(Viewport::new(80, 20)).expect("layout"), wide);
+        assert_eq!(wide, fresh(80));
+        // A change while at another width: the kept layout no longer shows the document.
+        let _ = page.relayout(Viewport::new(50, 20)).expect("layout");
+        let section = page.element_by_id("p3").expect("paragraph");
+        page.set_attribute(section, "class", "on").expect("class");
+        let _ = page.relayout(Viewport::new(50, 20)).expect("layout");
+        let changed = page.relayout(Viewport::new(80, 20)).expect("layout");
+        let mut reference = page_with(&source, |p| {
+            let section = p.element_by_id("p3").expect("paragraph");
+            p.set_attribute(section, "class", "on").expect("class");
+        });
+        assert_eq!(
+            changed,
+            reference.relayout(Viewport::new(80, 20)).expect("layout")
+        );
+    }
+
+    /// A page of `source` changed by `change` before its first layout.
+    fn page_with(source: &str, change: impl FnOnce(&mut NativePage)) -> NativePage {
+        let mut p = page(source);
+        change(&mut p);
+        p
+    }
+
+    #[test]
+    fn frames_paint_and_focus_at_their_iframes_place_and_scroll_in_chains() {
+        let mut parent = page(
+            "<body style='margin:0'><a href='#a' id=before>Before</a>\
+             <iframe id=f style='display:block;width:20ch;height:4em;border:0'></iframe>\
+             <a href='#b' id=after>After</a>\
+             <div style='position:absolute;top:1em;left:0;width:6ch;background:white'>Over</div>\
+             </body>",
+        );
+        let lines: String = (0..10)
+            .map(|i| format!("<p style='margin:0'><a href='#l{i}'>Line {i}</a></p>"))
+            .fold(String::from("<body style='margin:0'>"), |mut out, line| {
+                out.push_str(&line);
+                out
+            });
+        let child: crate::seams::SharedPage =
+            std::rc::Rc::new(std::cell::RefCell::new(page(&lines)));
+        let element = parent.element_by_id("f").expect("iframe");
+        let frame = crate::models::FrameId(5);
+        parent.attach_frame(
+            element,
+            crate::frames::Subdocument {
+                id: frame,
+                page: std::rc::Rc::clone(&child),
+            },
+        );
+        let snapshot = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        let at = |text: &str| snapshot.runs.iter().position(|run| run.text == text);
+        // The frame paints where its iframe does: before the overlay positioned over it.
+        let (line, over) = (
+            at("Line 0").expect("frame text"),
+            at("Over").expect("overlay"),
+        );
+        assert!(line < over, "the overlay paints over the frame");
+        // Inline content paints after block-level replaced content (CSS 2.1 E.2).
+        assert!(at("Before").expect("before") > line);
+        // Its focus targets sit between the page's around the iframe.
+        let order: Vec<bool> = snapshot
+            .focusables
+            .iter()
+            .map(|target| target.node.frame() == frame)
+            .collect();
+        let first = order
+            .iter()
+            .position(|&framed| framed)
+            .expect("frame targets");
+        let last = order
+            .iter()
+            .rposition(|&framed| framed)
+            .expect("frame targets");
+        assert!(first > 0 && last + 1 < order.len(), "{order:?}");
+        assert!(
+            order[first..=last].iter().all(|&framed| framed),
+            "{order:?}"
+        );
+        let whole = parent
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        let names: Vec<NodeId> = whole.focusables.iter().map(|t| t.node).collect();
+        let before = element_of(&parent, "before");
+        let after = element_of(&parent, "after");
+        let (b, a) = (
+            names.iter().position(|&n| n == before).expect("before"),
+            names.iter().position(|&n| n == after).expect("after"),
+        );
+        assert_eq!(a - b - 1, 10, "every frame target between: {names:?}");
+        // Scroll chains: a frame node's run through the frame root (the iframe).
+        let node = snapshot.runs[line].node;
+        let chain = parent.scroll_ancestors(node).expect("chain");
+        assert_eq!(chain.first(), Some(&element));
+        let port = parent.scroll_port(element).expect("the frame's root port");
+        assert!(port.max.1 > 0.0 && port.user == (true, true));
+        let row_px = f64::from(Viewport::new(40, 12).cell_px.height);
+        assert!(parent.set_scroll_offset(element, 0.0, 3.0 * row_px));
+        let scrolled = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        let top = scrolled
+            .runs
+            .iter()
+            .find(|run| run.node.frame() == frame)
+            .expect("frame text");
+        assert_eq!(top.text, "Line 3");
+    }
+
+    fn element_of(page: &NativePage, id: &str) -> NodeId {
+        page.element_by_id(id).expect(id)
     }
 
     #[test]

@@ -42,6 +42,10 @@ type Snapped = bmux_layout::snap::CellRect;
 pub struct Projected {
     /// The snapshot (without viewport, title, extent or bands).
     pub snapshot: LayoutSnapshot,
+    /// For each fragment [`CellPainter::paint_marking`] was asked to mark that painted, the
+    /// lengths of the snapshot's boxes, rules, runs and islands right after its items:
+    /// where content painted with it (a frame's, in an `<iframe>`) goes in paint order.
+    pub marks: Vec<(usize, [usize; 4])>,
 }
 
 fn to_cells(rect: Snapped) -> CellRect {
@@ -145,6 +149,7 @@ pub fn project(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Proje
     projector.finish();
     Projected {
         snapshot: projector.snapshot,
+        marks: Vec::new(),
     }
 }
 
@@ -202,6 +207,7 @@ pub fn project_all(list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> P
     projector.finish();
     Projected {
         snapshot: projector.snapshot,
+        marks: Vec::new(),
     }
 }
 
@@ -226,6 +232,7 @@ pub fn project_metadata(list: &DisplayList, tree: &FragmentTree, cell: CellSize)
     projector.finish();
     Projected {
         snapshot: projector.snapshot,
+        marks: Vec::new(),
     }
 }
 
@@ -578,6 +585,18 @@ impl CellPainter {
 
     /// Project `list` (built from `tree`) as [`project`] does.
     pub fn paint(&mut self, list: &DisplayList, tree: &FragmentTree, cell: CellSize) -> Projected {
+        self.paint_marking(list, tree, cell, &[])
+    }
+
+    /// [`Self::paint`], noting where the items of the `marked` fragments end in each of the
+    /// snapshot's lists ([`Projected::marks`]).
+    pub fn paint_marking(
+        &mut self,
+        list: &DisplayList,
+        tree: &FragmentTree,
+        cell: CellSize,
+        marked: &[usize],
+    ) -> Projected {
         if self.cell != Some(cell) {
             self.nodes.clear();
             self.cell = Some(cell);
@@ -600,8 +619,21 @@ impl CellPainter {
             self.meta.spans.clear();
         }
         let selection = projector.selection();
+        let mut marks = Vec::new();
         for &index in &selection {
             visited += self.project_node(&mut projector, list, tree, index, Phase::Paint, None);
+            if marked.contains(&index) {
+                let snapshot = &projector.snapshot;
+                marks.push((
+                    index,
+                    [
+                        snapshot.boxes.len(),
+                        snapshot.rules.len(),
+                        snapshot.runs.len(),
+                        snapshot.islands.len(),
+                    ],
+                ));
+            }
         }
         projector.finish();
         if self.live > KEEP.max(4 * visited) {
@@ -609,6 +641,7 @@ impl CellPainter {
         }
         Projected {
             snapshot: projector.snapshot,
+            marks,
         }
     }
 

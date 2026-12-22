@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bmux_html::models::{CellPoint, PagePolicy, Viewport};
+use bmux_html::models::{CellPoint, InputEvent, Modifiers, PagePolicy, Viewport};
 use bmux_html::{AssetRequest, HtmlEngine};
 
 fn no_assets(_: &AssetRequest) -> Option<Vec<u8>> {
@@ -63,5 +63,77 @@ fn a_srcdoc_frame_shows_in_its_iframe_and_follows_its_scripts() {
             .any(|run| run.text == "Changed inside" && run.node.frame() == frame),
         "{:?}",
         changed.runs.iter().map(|run| &run.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_wheel_and_find_scroll_a_frames_root_and_chain_to_the_page() {
+    let lines: String = (0..10)
+        .map(|i| format!("<p style='margin:0'>Line {i}</p>"))
+        .collect();
+    let document = load(&format!(
+        "<body style='margin:0'><p style='margin:0'>Top</p>\
+         <iframe style='display:block;width:30ch;height:3em;border:0' \
+         srcdoc=\"<body style='margin:0'>{lines}</body>\"></iframe>\
+         <div style='height:30em'>Bottom</div></body>"
+    ));
+    let viewport = Viewport::new(40, 12);
+    let frame_top = |snapshot: &bmux_html::models::LayoutSnapshot| {
+        snapshot
+            .runs
+            .iter()
+            .filter(|run| !run.node.frame().is_top())
+            .min_by_key(|run| run.origin.row)
+            .map(|run| run.text.clone())
+    };
+    assert_eq!(
+        frame_top(&document.layout(viewport)).as_deref(),
+        Some("Line 0")
+    );
+    // The wheel over the frame scrolls its root.
+    let outcome = document
+        .dispatch(InputEvent::Wheel {
+            point: CellPoint::new(2, 2),
+            delta_cols: 0,
+            delta_rows: 2,
+            modifiers: Modifiers::default(),
+        })
+        .expect("dispatch");
+    assert!(outcome.unconsumed_scroll.is_none());
+    assert_eq!(
+        frame_top(&document.layout(viewport)).as_deref(),
+        Some("Line 2")
+    );
+    // To its end; then the wheel goes on to the page (here the host's root).
+    let wheel = |rows| {
+        document
+            .dispatch(InputEvent::Wheel {
+                point: CellPoint::new(2, 2),
+                delta_cols: 0,
+                delta_rows: rows,
+                modifiers: Modifiers::default(),
+            })
+            .expect("dispatch")
+    };
+    let _ = wheel(20);
+    assert_eq!(
+        frame_top(&document.layout(viewport)).as_deref(),
+        Some("Line 7")
+    );
+    assert!(
+        wheel(2)
+            .unconsumed_scroll
+            .is_some_and(|rest| rest.delta_rows == 2)
+    );
+    // Find reaches into the frame and its reveal scrolls the frame's root.
+    let found = document.find_all("Line 1").expect("find");
+    let first = found
+        .iter()
+        .find(|m| !m.found.context.frame().is_top())
+        .expect("a match in the frame");
+    document.reveal_match(first).expect("reveal");
+    assert_eq!(
+        frame_top(&document.layout(viewport)).as_deref(),
+        Some("Line 1")
     );
 }

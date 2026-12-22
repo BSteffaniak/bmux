@@ -299,13 +299,24 @@ only a frame changes:
   them. Frames of frames keep the ids their frame page gave them.
 * **Painting.** Boxes, rules, runs and islands of the frame move to the content
   box less the root scroll, clipped to it (and to the clips around the
-  `<iframe>`), and paint after the page's. Links (with run and island link
-  indexes renumbered), focus targets, anchors and scroll containers are
-  appended. The `<iframe>` itself is listed as a scroll container: its content
-  box, the frame's root offset and its document's extent.
+  `<iframe>`), and go into the page's lists right after the `<iframe>`'s own
+  items, at its place in CSS paint order (`CellPainter::paint_marking` notes
+  where), so content stacked over the `<iframe>` paints over the frame. Links
+  (with run and island link indexes renumbered), anchors and scroll containers
+  are appended. The `<iframe>` itself is listed as a scroll container: its
+  content box, the frame's root offset and its document's extent.
+* **Focus order.** A frame's focus targets go, in the frame's own order, where
+  its `<iframe>` is in the page's sequential focus navigation (as a target with
+  `tabindex` 0), in the snapshot and in whole-document queries, so
+  `focus_step` enters and leaves frames in order.
+* **Scrolling.** A frame's root is one of the page's scroll ports (the
+  `<iframe>`'s), and a frame node's scroll chain is the frame's panes, then its
+  root, then the page's around the `<iframe>`: wheel and keyboard scrolling
+  over a frame and the reveals of `find_all`, `anchor` and `focus_step` scroll
+  frame panes and roots and chain on to the page (overscroll behavior: auto).
 * **Queries.** `full_snapshot` / `full_metadata` hold the frames' whole
   documents, so `find_all`, `focus_step`, `anchor` and `links_in` see their
-  content (scroll chains into a frame are not followed yet). `hit_test`
+  content. `hit_test`
   descends into frames and returns namespaced nodes; `frame_at(point)` gives
   the frame, its `<iframe>` and the cell in the frame document; frames of frames
   are found by asking the frame's page in turn. `island_content` serves frame
@@ -356,6 +367,13 @@ pseudo-elements) with identical cascade inputs in a restyle, not only the last
 only styled where they can exist, and `::before` / `::after` only when a matched
 rule sets `content`; rule-hash and bloom lookups no longer allocate.
 
+A page keeps its latest layout at one other viewport width while the document
+does not change (`Laid::shows`), so going back to that width (a terminal
+resized and back) reuses its fragment tree, display list and cell cache:
+`bench_pages bench_relayout` alternating 120/100 columns on the 20 000 element
+docs page went from 87 ms to 0.08 ms. A layout at a width not seen before lays
+out, syncs and paints the whole document (about 200 ms there).
+
 ### Known gaps
 
 * Structural changes (nodes inserted or removed, shadow roots, slot assignment,
@@ -371,8 +389,8 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
 * Video is a placeholder; frames show only once the web platform created them
-  (pages with scripts, `bmux_js`), and frame content paints after the page's
-  (content positioned over an `<iframe>` shows under the frame).
+  (pages with scripts, `bmux_js`). Wheel events fire at frame nodes through the
+  page's dispatch; dispatching into the frame document is the frames owner's.
 * Scroll containers scroll instantly (no smooth scrolling, `scroll-snap`,
   `scroll-padding` / `scroll-margin` or `scrollend`), and `overscroll-behavior`
   does not stop scroll chaining. Scripts cannot read or set the host's
