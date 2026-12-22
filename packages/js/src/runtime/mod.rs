@@ -416,6 +416,9 @@ pub struct Runtime {
     pub(crate) lookup_stores: u32,
     /// Property keys made from string cells (see `key_js`), cleared by each collection.
     pub(crate) key_cache: [Option<(u32, PropertyKey)>; KEY_CACHE_SIZE],
+    /// The shapes `make_closure` gives functions without and with a `prototype` (shape + 1;
+    /// 0 until the first is made).
+    pub(crate) closure_shapes: [u32; 2],
     pub(crate) persistent: BTreeMap<u64, Value>,
     pub(crate) next_persistent: u64,
     pub(crate) pending_exception: Option<Value>,
@@ -520,6 +523,7 @@ impl Runtime {
             instanceof_cache: Default::default(),
             lookup_stores: 0,
             key_cache: [None; KEY_CACHE_SIZE],
+            closure_shapes: [0; 2],
             persistent: BTreeMap::new(),
             next_persistent: 0,
             pending_exception: None,

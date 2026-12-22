@@ -3970,8 +3970,20 @@ impl Runtime {
         if self.in_native {
             self.scratch.push(Value::Object(g));
         }
-        self.define_value(g, names::LENGTH.into(), Value::from(length), CONFIGURABLE);
         let name = self.const_string(&name);
+        // Every closure gets the same properties (`length`, `name`, then a lazy `prototype`
+        // for constructors): after the first, it gets the resulting shape and its slots in
+        // one step instead of a shape transition per property.
+        let known = self.closure_shapes[usize::from(needs_prototype)];
+        if known != 0 && self.shapes.is_live(known - 1) {
+            let length = Slot::Data(Val::from(Value::from(length)));
+            let name = Slot::Data(Val::string(name));
+            let slots = [length, name, Slot::LazyPrototype];
+            let n = if needs_prototype { 3 } else { 2 };
+            self.heap.set_shaped_slots(g, &slots[..n], known - 1);
+            return g;
+        }
+        self.define_value(g, names::LENGTH.into(), Value::from(length), CONFIGURABLE);
         self.define_value(g, names::NAME.into(), Value::String(name), CONFIGURABLE);
         if needs_prototype {
             // The prototype object is made on first access (most functions are never
@@ -3983,6 +3995,9 @@ impl Runtime {
                 Slot::LazyPrototype,
                 WRITABLE,
             );
+        }
+        if let Some(shape) = self.heap.obj(g).shape() {
+            self.closure_shapes[usize::from(needs_prototype)] = shape + 1;
         }
         g
     }
