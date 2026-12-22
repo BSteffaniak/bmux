@@ -7869,6 +7869,7 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
  "bmux_cpu_dispatch",
+ "bmux_image",
  "bmux_keyboard",
  "bmux_render_policy",
  "bmux_terminal_grid",

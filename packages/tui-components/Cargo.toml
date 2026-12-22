@@ -236,6 +236,8 @@ bmux_arrange  = { workspace = true }
 bmux_bench    = { workspace = true }
 # Names the SIMD level the racer benchmark ran with.
 bmux_cpu_dispatch = { workspace = true }
+# Writes the `city_racer` example's view with a terminal's image protocol.
+bmux_image = { workspace = true, features = ["iterm2", "kitty", "sixel"] }
 bmux_keyboard = { workspace = true }
 # Deterministic transcendentals in the `city_racer` example's game core.
 libm = { workspace = true }

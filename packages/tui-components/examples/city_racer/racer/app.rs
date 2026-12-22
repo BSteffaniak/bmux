@@ -23,7 +23,7 @@ use bmux_tui::style::{Modifier, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::action_row::ActionButton;
 use bmux_tui_components::menu::MenuItem;
-use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette, RenderBackend};
+use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette, Raster3d, RenderBackend};
 use bmux_tui_components::world::{Camera, Vec3};
 
 use super::Handled;
@@ -283,6 +283,11 @@ impl Racer {
     /// Draw the next frames with `backend`.
     pub fn draw_with(&mut self, backend: Box<dyn RenderBackend>) {
         self.scene.draw_with(backend);
+    }
+
+    /// Draw and show the view with `raster`, whatever [`Options::pixel_density`] says.
+    pub fn show_with(&mut self, raster: Raster3d) {
+        self.scene.show_with(raster);
     }
 
     /// Keep each frame's pixels for [`Scene3d::frame`] and [`Scene3d::pixel_frame`].
@@ -925,7 +930,7 @@ impl Racer {
             rendered
         };
         let painted = timed.then(Instant::now);
-        self.paint_screen(cx, area, density.is_some());
+        self.paint_screen(cx, area, self.scene.image().is_some());
         if let (Some(started), Some(rendered), Some(painted)) = (started, rendered, painted) {
             self.timing = FrameTiming {
                 render: rendered - started,

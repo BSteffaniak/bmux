@@ -23,11 +23,11 @@ use bmux_tui::geometry::Size;
 use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 use bmux_tui_components::raster3d::{
-    Background, CellOptions, ColorGrade, CpuBackend, Fog, FrameBuffer, Instance, Material, Mesh,
-    MeshRef, PaintOptions, PointLight, RasterStats, Recorder, RenderBackend, RenderError,
-    RenderSpec, Rendered, Shading, SkyGradient, SpeedLines, Sprite, Stars, Streak, SurfaceRaster,
-    SurfaceStyle, TextMode, Texture, TextureMaterial, TextureRef, TexturedQuad, Ticket, Transform,
-    UniformGrid, View, Wait,
+    Background, CellOptions, ColorGrade, CpuBackend, Drawn, Fog, FrameBuffer, Instance, Material,
+    Mesh, MeshRef, PaintOptions, PointLight, Raster3d, RasterStats, Recorder, RenderBackend,
+    RenderError, RenderSpec, Rendered, Shading, SkyGradient, SpeedLines, Sprite, Stars, Streak,
+    SurfaceRaster, SurfaceStyle, TextMode, Texture, TextureMaterial, TextureRef, TexturedQuad,
+    Ticket, Transform, UniformGrid, View, Wait,
 };
 use bmux_tui_components::world::{Camera, Vec3, World, WorldLayout};
 
@@ -215,6 +215,9 @@ pub struct Scene3d {
     skid: TextureRef,
     recorder: Recorder,
     backend: Box<dyn RenderBackend>,
+    /// Draws and shows the view instead of `backend`, as its builder was told, and the last
+    /// frame it drew.
+    raster: Option<(Raster3d, Drawn)>,
     surfaces: SurfaceRaster,
     visible: Vec<u32>,
     order: Vec<(f64, u32)>,
@@ -344,6 +347,7 @@ impl Scene3d {
             skid: skid.into(),
             recorder: Recorder::with_capacity(1024),
             backend: Box::new(CpuBackend::new()),
+            raster: None,
             surfaces: SurfaceRaster::new()
                 .with_style(SurfaceStyle::DEFAULT.text(TextMode::Legible { tolerance: 0.35 })),
             visible: Vec::new(),
@@ -378,12 +382,18 @@ impl Scene3d {
     /// Draw with what `other` draws with, its buffers included, and keep frames as it does.
     pub fn take_over(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.backend, &mut other.backend);
+        std::mem::swap(&mut self.raster, &mut other.raster);
         self.keep_frames = other.keep_frames;
     }
 
     /// Draw the next frames with `backend`.
     pub fn draw_with(&mut self, backend: Box<dyn RenderBackend>) {
         self.backend = backend;
+    }
+
+    /// Draw and show the next frames with `raster`: its output, samples and backend.
+    pub fn show_with(&mut self, raster: Raster3d) {
+        self.raster = Some((raster, Drawn::default()));
     }
 
     /// Keep what the next frames drew, for [`Self::frame`] and [`Self::pixel_frame`].
@@ -425,7 +435,10 @@ impl Scene3d {
     /// as the cells ([`Showing::density`]).
     #[must_use]
     pub const fn image(&self) -> Option<&ImagePayload> {
-        self.pixels.rendered.image()
+        match &self.raster {
+            Some((_, drawn)) => drawn.image(),
+            None => self.pixels.rendered.image(),
+        }
     }
 
     /// Draw a frame of `input` (in a paint, which records the billboards' pictures through
@@ -433,6 +446,21 @@ impl Scene3d {
     /// an image for [`Self::image`]: what a pixel presenter shows over the cells, with the same
     /// lights, particles, rain and billboards.
     pub fn draw(&mut self, cx: &mut PaintCx<'_, '_>, input: &FrameInput<'_>, showing: &Showing) {
+        if let Some((mut raster, drawn)) = self.raster.take() {
+            drop(drawn);
+            let dither = raster.cell_options().dither;
+            raster.set_colors(showing.options, dither, showing.hold);
+            let mut counts = FrameCounts::default();
+            let drawn = raster.draw(|density| {
+                counts = self.record(cx, input, density, showing.speed_lines);
+                self.recorder.finish()
+            });
+            let drawn = drawn.unwrap_or_default();
+            counts.raster = drawn.stats();
+            self.cells.counts = counts;
+            self.raster = Some((raster, drawn));
+            return;
+        }
         // Let the last frame's buffers go, to draw into them again.
         self.cells.rendered = Rendered::default();
         self.pixels.rendered = Rendered::default();
@@ -885,7 +913,11 @@ impl Scene3d {
         y: i64,
         boards: Option<&WorldLayout>,
     ) {
-        let Some(cells) = self.cells.rendered.cells() else {
+        let cells = match &self.raster {
+            Some((_, drawn)) => drawn.cells(),
+            None => self.cells.rendered.cells(),
+        };
+        let Some(cells) = cells else {
             return;
         };
         cells.paint(cx, x, y);

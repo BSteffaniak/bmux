@@ -469,12 +469,24 @@ moment after each one: it works, a little less precisely. Flags: `--fps N`
 output), `--quantize N` (colour channels rounded to multiples of N, 4 by
 default; 0 for exact colours), `--hold N` (a cell keeps its colours while they
 move less than N per channel), `--cells` (half-block cells even where the
-presenter draws pixels), `--stats` (frame timings in the HUD),
+presenter draws pixels), the flags of the next paragraph, `--stats` (frame timings in the HUD),
 `--time day|dusk|night|rain|cycle` (the time of day to start in),
 `--high-contrast`, `--reduced-motion`, and `--headless [steps]`, which runs the
 game core with a scripted driver and prints a summary and step times instead
 of opening the terminal (in the world the other flags choose; it builds with
 the same features).
+
+The view can be shown in every way `Raster3d` knows, to try each on the terminal
+at hand: `--output LIST` (comma separated, the first of them this terminal
+shows: `cells` for the finest blocks it is known to draw itself, `half-blocks`,
+`quadrants`, `sextants`, `octants`, `braille`, or an image with `kitty`,
+`sixel` or `iterm2`), `--supersample 1|2|4|8|16` (samples averaged for each
+pixel), `--density WxH` (an image's pixels per cell),
+`--palette true-color|xterm256|ansi16`, `--dithering none|ordered|diffusion`
+(in motion too), `--backend auto|cpu|gpu`, `--threads N` and
+`--simd auto|off|avx2`. `--report` prints what would be chosen here and why,
+and exits; `--assume-all` takes the terminal to show everything, for one that
+is not recognized.
 
 Accessibility, on the start screen or as flags:
 

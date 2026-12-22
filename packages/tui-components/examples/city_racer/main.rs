@@ -20,7 +20,10 @@
 //! pixels), `--stats` (frame timings in the HUD), `--time day|dusk|night|rain|cycle`,
 //! `--high-contrast` (a stronger palette, plain panels, cars told apart by brightness),
 //! `--reduced-motion` (no camera shake, widening field of view or speed lines, fewer
-//! particles; the start screen sets these three too), and
+//! particles; the start screen sets these three too),
+//! `--output LIST`, `--supersample N`, `--density WxH`, `--palette NAME`, `--dithering NAME`,
+//! `--backend NAME`, `--threads N`, `--simd NAME`, `--assume-all` and `--report` (how the view is
+//! drawn and shown, see `show.rs`), and
 //! `--headless [steps]` (no terminal: run the core with a scripted driver in the world
 //! `--seed`, `--free`/`--race`, `--rivals` and `--laps` choose, and print a summary). The
 //! headless mode is part of the same example, so it builds with the same features.
@@ -34,8 +37,9 @@ mod headless;
 #[allow(dead_code)] // Accessors the frame tests use.
 mod racer;
 mod run;
+mod show;
 
-use bmux_tui_components::raster3d::Palette;
+use bmux_tui_components::raster3d::{Palette, Raster3d};
 
 use racer::{Options, Racer};
 
@@ -47,6 +51,7 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<&str>) -> Result<T, Str
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();
+    let mut show = show::Show::default();
     let mut headless = None;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
@@ -82,6 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--high-contrast" => options.access.high_contrast = true,
             "--reduced-motion" => options.access.reduced_motion = true,
+            other if show.flag(other, &mut args)? => {}
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -89,6 +95,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         headless::run(steps, options.world_config());
         return Ok(());
     }
-    run::run(Racer::new(options))?;
+    let host = show.host();
+    let raster = show.raster(&mut options, &host)?;
+    if show.report {
+        let raster = raster.map_or_else(|| Raster3d::builder().build(&show.target(&host)), Ok)?;
+        println!("{}", raster.report());
+        return Ok(());
+    }
+    let mut racer = Racer::new(options);
+    let images = raster
+        .as_ref()
+        .and_then(|raster| show::image_host(raster, &host));
+    if let Some(raster) = raster {
+        racer.show_with(raster);
+    }
+    run::run(racer, images)?;
     Ok(())
 }
