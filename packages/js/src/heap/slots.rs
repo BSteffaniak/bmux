@@ -1,23 +1,134 @@
-//! Property slot storage: an object's shaped property values in a cell of their own.
+//! Property slot storage: an object's shaped property values, eight bytes each.
 //!
-//! A [`SlotVec`] works like a `Vec<Slot>` whose buffer is a slots cell in the heap's cage
-//! instead of a `malloc` block: allocation is a bump or free-list pop, the collector frees it
-//! with its object, and it is sized from the allocation site's history (slack tracking) rather
-//! than by doubling from scratch. The vector exclusively owns its cell, the same way a `Vec`
-//! owns its buffer, so borrowing the object borrows the slots.
+//! A [`SlotVec`] works like a `Vec<Slot>` whose buffer is in the heap's cage instead of a
+//! `malloc` block (inline in the object's cell, or a slots cell of its own): allocation is a bump
+//! or free-list pop, the collector frees it with its object, and it is sized from the
+//! allocation site's history (slack tracking) rather than by doubling from scratch. The vector
+//! exclusively owns its storage, the same way a `Vec` owns its buffer, so borrowing the object
+//! borrows the slots.
+//!
+//! Each slot is a [`PackedSlot`]: a data property's value as it is (a NaN-boxed [`Val`]), and the
+//! other kinds of [`Slot`] in two tags no value uses. An accessor pair does not fit eight bytes,
+//! so it lives in a 16-byte pair cell (immutable: redefining an accessor makes a new pair) and the
+//! slot holds the pair's address, so reading a slot never needs the heap.
 //!
 //! Growing needs the heap (a new cell), so it happens in [`crate::heap::Heap::reserve_slots`]
-//! before an object is borrowed mutably; [`SlotVec::push`] only fills reserved capacity.
+//! before an object is borrowed mutably; [`SlotVec::push`] only fills reserved capacity. Writing
+//! an accessor needs its pair cell first ([`crate::heap::Heap::pack`]).
 
 use std::ptr::NonNull;
 
 use crate::object::Slot;
-use crate::value::Val;
+use crate::value::{Gc, Val};
+
+const TAG_SHIFT: u32 = 48;
+/// An accessor: the address of its pair cell's payload (user addresses fit 48 bits).
+const TAG_ACCESSOR: u64 = 0xFFFE << TAG_SHIFT;
+/// A lazy slot: bit 32 clear for `LazyPrototype`, set for `LazyBuiltin` with its index below.
+const TAG_LAZY: u64 = 0xFFFF << TAG_SHIFT;
+const TAG_MASK: u64 = 0xFFFF << TAG_SHIFT;
+const LAZY_BUILTIN: u64 = 1 << 32;
+
+/// One shaped property's storage in eight bytes (see the module docs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct PackedSlot(u64);
+
+impl PackedSlot {
+    /// `LazyPrototype`.
+    pub const LAZY_PROTOTYPE: Self = Self(TAG_LAZY);
+
+    /// A data property's slot.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)] // Takes the value like `Slot::Data` does.
+    pub const fn data(v: Val) -> Self {
+        Self(v.bits())
+    }
+
+    /// The slot for `slot`, which must not be an accessor (those need a pair cell:
+    /// [`crate::heap::Heap::pack`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics for an accessor slot.
+    #[must_use]
+    pub fn plain(slot: &Slot) -> Self {
+        match slot {
+            Slot::Data(v) => Self(v.bits()),
+            Slot::LazyPrototype => Self::LAZY_PROTOTYPE,
+            Slot::LazyBuiltin(i) => Self(TAG_LAZY | LAZY_BUILTIN | u64::from(*i)),
+            Slot::Accessor { .. } => panic!("an accessor slot needs its pair cell"),
+        }
+    }
+
+    /// An accessor slot over the pair cell payload at `pair`.
+    ///
+    /// # Safety
+    ///
+    /// `pair` must be the payload of a pair cell (two `Option<Gc>`, get then set) that lives as
+    /// long as any slot holding it is traced.
+    pub(super) unsafe fn accessor(pair: NonNull<[Option<Gc>; 2]>) -> Self {
+        let addr = pair.as_ptr() as usize as u64;
+        assert!(addr & TAG_MASK == 0, "pair cell addresses fit 48 bits");
+        Self(TAG_ACCESSOR | addr)
+    }
+
+    /// The data value, if this is a data slot.
+    #[inline]
+    #[must_use]
+    pub const fn as_data(self) -> Option<Val> {
+        // The two special tags are the highest 16-bit tags: one comparison.
+        if self.0 >= TAG_ACCESSOR {
+            None
+        } else {
+            Some(Val::from_bits(self.0))
+        }
+    }
+
+    /// The pair cell's payload, if this is an accessor slot (the collector marks the cell).
+    #[must_use]
+    pub const fn pair(self) -> Option<NonNull<u8>> {
+        if self.0 & TAG_MASK == TAG_ACCESSOR {
+            NonNull::new((self.0 & !TAG_MASK) as usize as *mut u8)
+        } else {
+            None
+        }
+    }
+
+    /// The slot as a [`Slot`].
+    #[inline]
+    #[must_use]
+    pub const fn unpack(self) -> Slot {
+        match self.0 & TAG_MASK {
+            TAG_ACCESSOR => {
+                let pair = (self.0 & !TAG_MASK) as usize as *const [Option<Gc>; 2];
+                // SAFETY: an accessor slot holds the address of a live pair cell's payload
+                // (`accessor`): the slot is traced, so the cell lives while the slot does.
+                let [get, set] = unsafe { pair.read() };
+                Slot::Accessor { get, set }
+            }
+            TAG_LAZY if self.0 & LAZY_BUILTIN == 0 => Slot::LazyPrototype,
+            TAG_LAZY => {
+                #[allow(clippy::cast_possible_truncation)] // The index is the low 32 bits.
+                let i = self.0 as u32;
+                Slot::LazyBuiltin(i)
+            }
+            _ => Slot::Data(Val::from_bits(self.0)),
+        }
+    }
+}
+
+impl std::fmt::Debug for PackedSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.unpack().fmt(f)
+    }
+}
 
 /// Shaped property values (see the module docs).
 pub struct SlotVec {
     /// The slots (dangling while the capacity is 0).
-    ptr: NonNull<Slot>,
+    ptr: NonNull<PackedSlot>,
     len: u32,
     /// The capacity, with [`IN_CELL`] set when the slots are a slots cell's payload (the
     /// collector finds the cell from `ptr`) rather than inline in the object's cell.
@@ -42,7 +153,7 @@ impl SlotVec {
     ///
     /// `ptr` must be the payload of a live slots cell holding `cap` slots, of which the first
     /// `len` are initialized, and no other `SlotVec` may own that cell.
-    pub(super) const unsafe fn from_cell(ptr: NonNull<Slot>, len: u32, cap: u32) -> Self {
+    pub(super) const unsafe fn from_cell(ptr: NonNull<PackedSlot>, len: u32, cap: u32) -> Self {
         assert!(cap < IN_CELL, "fewer than 2^31 slots");
         Self {
             ptr,
@@ -57,7 +168,7 @@ impl SlotVec {
     ///
     /// `ptr` must point at `cap` slots in the cell of the object that will own this vector,
     /// past its payload, that nothing else refers to.
-    pub(super) const unsafe fn inline(ptr: NonNull<Slot>, cap: u32) -> Self {
+    pub(super) const unsafe fn inline(ptr: NonNull<PackedSlot>, cap: u32) -> Self {
         Self { ptr, len: 0, cap }
     }
 
@@ -82,7 +193,7 @@ impl SlotVec {
     /// The payload of the slots cell holding the slots, if they are in one (the collector
     /// marks that cell with the object).
     #[must_use]
-    pub const fn cell_payload(&self) -> Option<NonNull<Slot>> {
+    pub const fn cell_payload(&self) -> Option<NonNull<PackedSlot>> {
         if self.cap & IN_CELL == 0 {
             None
         } else {
@@ -90,36 +201,45 @@ impl SlotVec {
         }
     }
 
-    /// The slots.
+    /// The packed slots.
     #[must_use]
-    pub const fn as_slice(&self) -> &[Slot] {
-        // SAFETY: the first `len` slots of the owned cell are initialized; the cell lives as
-        // long as its object (the collector marks it through the object, and only this vector
-        // refers to it), and the borrow of `self` covers it like a `Vec`'s buffer.
+    pub const fn as_slice(&self) -> &[PackedSlot] {
+        // SAFETY: the first `len` slots of the owned storage are initialized; it lives as long
+        // as its object (the collector marks a slots cell through the object, and only this
+        // vector refers to it), and the borrow of `self` covers it like a `Vec`'s buffer.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
     }
 
-    /// The slots, mutably.
-    #[must_use]
-    pub const fn as_mut_slice(&mut self) -> &mut [Slot] {
+    const fn as_mut_slice(&mut self) -> &mut [PackedSlot] {
         // SAFETY: as for `as_slice`; `&mut self` makes the borrow exclusive.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len as usize) }
     }
 
     /// Iterates the slots.
-    pub fn iter(&self) -> std::slice::Iter<'_, Slot> {
-        self.as_slice().iter()
+    pub fn iter(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.as_slice().iter().map(|p| p.unpack())
     }
 
     /// Slot `i`.
+    #[inline]
     #[must_use]
-    pub fn get(&self, i: usize) -> Option<&Slot> {
-        self.as_slice().get(i)
+    pub fn get(&self, i: usize) -> Option<Slot> {
+        self.as_slice().get(i).map(|p| p.unpack())
     }
 
-    /// Slot `i`, mutably.
-    pub fn get_mut(&mut self, i: usize) -> Option<&mut Slot> {
-        self.as_mut_slice().get_mut(i)
+    /// Slot `i`'s data value, if it is a data slot.
+    #[inline]
+    #[must_use]
+    pub fn data(&self, i: usize) -> Option<Val> {
+        self.as_slice().get(i).and_then(|p| p.as_data())
+    }
+
+    /// Replaces slot `i` (no effect past the end).
+    #[inline]
+    pub fn set(&mut self, i: usize, slot: PackedSlot) {
+        if let Some(s) = self.as_mut_slice().get_mut(i) {
+            *s = slot;
+        }
     }
 
     /// Appends a slot into reserved capacity.
@@ -127,31 +247,30 @@ impl SlotVec {
     /// # Panics
     ///
     /// Panics if the vector is full (`Heap::reserve_slots` was not called).
-    pub fn push(&mut self, slot: Slot) {
+    pub fn push(&mut self, slot: PackedSlot) {
         assert!(
             (self.len as usize) < self.capacity(),
             "slot capacity not reserved"
         );
-        // SAFETY: `len < cap`, so the slot is inside the owned cell; writing it initializes
+        // SAFETY: `len < cap`, so the slot is inside the owned storage; writing it initializes
         // it before `len` covers it.
         unsafe { self.ptr.as_ptr().add(self.len as usize).write(slot) };
         self.len += 1;
     }
 
     /// Removes the last slot.
-    pub const fn pop(&mut self) -> Option<Slot> {
+    pub const fn pop(&mut self) -> Option<PackedSlot> {
         if self.len == 0 {
             return None;
         }
         self.len -= 1;
-        // SAFETY: the slot was initialized and is no longer covered by `len`; `Slot` is plain
-        // data, so reading it out leaves nothing to drop twice.
+        // SAFETY: the slot was initialized and is no longer covered by `len`; it is plain data.
         Some(unsafe { self.ptr.as_ptr().add(self.len as usize).read() })
     }
 
     /// Takes the slots out, leaving the vector empty (its cell becomes garbage).
     pub fn take(&mut self) -> Vec<Slot> {
-        let out = self.as_slice().to_vec();
+        let out = self.iter().collect();
         *self = Self::EMPTY;
         out
     }
@@ -166,27 +285,6 @@ impl Default for SlotVec {
 impl std::fmt::Debug for SlotVec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.as_slice()).finish()
-    }
-}
-
-impl<'a> IntoIterator for &'a SlotVec {
-    type Item = &'a Slot;
-    type IntoIter = std::slice::Iter<'a, Slot>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl std::ops::Index<usize> for SlotVec {
-    type Output = Slot;
-    fn index(&self, i: usize) -> &Slot {
-        &self.as_slice()[i]
-    }
-}
-
-impl std::ops::IndexMut<usize> for SlotVec {
-    fn index_mut(&mut self, i: usize) -> &mut Slot {
-        &mut self.as_mut_slice()[i]
     }
 }
 

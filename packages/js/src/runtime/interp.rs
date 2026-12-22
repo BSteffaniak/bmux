@@ -407,8 +407,7 @@ impl Runtime {
                                 }
                                 _ => None,
                             };
-                            if let Some(Slot::Data(v)) = holder.and_then(|h| h.slot_at(e.slot)) {
-                                let v = v.clone();
+                            if let Some(v) = holder.and_then(|h| h.data_at(e.slot)) {
                                 r!(dst) = v;
                                 continue;
                             }
@@ -1189,9 +1188,8 @@ impl Runtime {
                         let e = code.ics[ic as usize].get();
                         if e.kind == IcKind::Own
                             && o.shape().map(|s| s + 1) == Some(e.shape)
-                            && let Some(Slot::Data(v)) = o.slot_at(e.slot)
+                            && let Some(v) = o.data_at(e.slot)
                         {
-                            let v = v.clone();
                             r!(dst) = v;
                             break 'body;
                         }
@@ -2004,7 +2002,7 @@ impl Runtime {
         let e = code.ics[ic as usize].get();
         if e.shape == shape + 1
             && e.kind == IcKind::Own
-            && let Some(Slot::Data(v)) = proto.slot_at(e.slot)
+            && let Some(v) = proto.data_at(e.slot)
         {
             return Some(v.get());
         }
@@ -2038,16 +2036,16 @@ impl Runtime {
             || entry.epoch == self.shapes.epoch() && proto_key(recv.proto) == entry.proto;
         match entry.kind {
             IcKind::Own => {
-                if let Some(Slot::Data(v)) = recv.slot_at(entry.slot) {
+                if let Some(v) = recv.data_at(entry.slot) {
                     return Some(Ok(v.get()));
                 }
             }
             IcKind::Absent if protos_ok() => return Some(Ok(Value::Undefined)),
             IcKind::Proto if protos_ok() => {
                 let holder = self.heap.obj(Gc::new(entry.holder - 1));
-                if let Some(Slot::Data(v)) = holder
-                    .slot_at(entry.slot)
-                    .or_else(|| holder.dict_slot_at(entry.slot, name))
+                if let Some(v) = holder
+                    .data_at(entry.slot)
+                    .or_else(|| holder.dict_data_at(entry.slot, name))
                 {
                     return Some(Ok(v.get()));
                 }
@@ -2062,7 +2060,6 @@ impl Runtime {
                     .slot_at(entry.slot)
                     .or_else(|| holder.dict_slot_at(entry.slot, name))
                 {
-                    let f = *f;
                     return Some(self.call(&Value::Object(f), obj, &[]));
                 }
             }
@@ -2691,12 +2688,12 @@ impl Runtime {
             let e = code.ics[ic as usize].get();
             if e.epoch == self.global_lex_version {
                 let o = self.heap.obj(g);
-                let slot = match e.kind {
-                    IcKind::Own if o.shape().map(|s| s + 1) == Some(e.shape) => o.slot_at(e.slot),
-                    IcKind::GlobalDict => o.dict_slot_at(e.slot, name),
+                let v = match e.kind {
+                    IcKind::Own if o.shape().map(|s| s + 1) == Some(e.shape) => o.data_at(e.slot),
+                    IcKind::GlobalDict => o.dict_data_at(e.slot, name),
                     _ => None,
                 };
-                if let Some(Slot::Data(v)) = slot {
+                if let Some(v) = v {
                     return Ok(v.get());
                 }
             }
@@ -2758,17 +2755,13 @@ impl Runtime {
             }
             IcKind::Own | IcKind::GlobalDict if e.epoch == self.global_lex_version => {
                 let o = self.heap.obj(self.intrinsics.global);
-                let slot = if e.kind == IcKind::Own {
+                if e.kind == IcKind::Own {
                     if o.shape().map(|s| s + 1) != Some(e.shape) {
                         return None;
                     }
-                    o.slot_at(e.slot)
+                    o.data_at(e.slot)
                 } else {
-                    o.dict_slot_at(e.slot, name)
-                };
-                match slot {
-                    Some(Slot::Data(v)) => Some(v.clone()),
-                    _ => None,
+                    o.dict_data_at(e.slot, name)
                 }
             }
             _ => None,

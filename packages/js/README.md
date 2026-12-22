@@ -615,6 +615,14 @@ mermaid's peak fell from 94.8 to 89.5 MB and chart.js's from 33.0 to 31.8 MB. Tr
 kept: 16-byte dense element vectors (a 64-byte object) bought nothing with the current size
 classes (a 72-byte cell rounds up to 80) and cost 0.3–2% instructions.
 
+Slots are eight bytes (`heap::PackedSlot`): a data property's value is stored as it is (the
+NaN-boxed `Val`), lazy prototypes and lazy builtins use two tags no value uses, and an accessor
+pair lives in an immutable 16-byte pair cell whose address the slot holds (redefining an
+accessor makes a new pair; dictionary-mode and sparse storage keep the 16-byte `Slot`). Reading
+a slot needs no heap, and inline cache hits test one comparison for "data slot". Splay's peak
+fell from 70.8 to 65.2 MB, json's from 32.1 to 28.7 MB and array-functional's from 16.8 to
+14.6 MB, at no measurable instruction cost (within ±0.7% everywhere).
+
 Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
 objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K
 arrays (96-byte cells plus 80-byte element buffers from `malloc`, 11 MB); QuickJS holds about
@@ -622,8 +630,8 @@ the same live data, so its 40 MB peak against our 69 MB is collection headroom: 
 when as many bytes were allocated as survived, and the survivor estimate (`object_size`, 24
 bytes a slot and 16 an element) overstates splay's live size by half (55 MB estimated against
 36 MB in cells and buffers), so the heap grows to about twice the real live size. Exact
-accounting and pacing are step 7; one-byte strings and 8-byte slots would take another 5 MB off
-the live size. On the pages the cell space is small: at the end of react-todomvc the cage holds
+accounting and pacing are step 7; one-byte strings would take about 3 MB more off the live size
+(8-byte slots, since done, took 2 MB). On the pages the cell space is small: at the end of react-todomvc the cage holds
 2.0 MB resident (1.4 MB live), vue 2.0 MB, d3 1.9 MB, chart.js 3.7 MB, virtual-list 12.1 MB,
 mermaid 13.4 MB. React's 16.9 MB peak against QuickJS's 12.3 MB is therefore not the cell heap
 (at most 2 MB of it): it is compiled code, parse and compile transients and other `malloc`

@@ -626,7 +626,7 @@ impl Space {
     /// Allocates an object cell with room for `inline` property slots after the object, which
     /// become its (empty) shaped property storage.
     pub fn alloc_object_inline(&self, mut o: Object, inline: usize) -> Gc {
-        use crate::object::Slot;
+        use crate::heap::PackedSlot as Slot;
         const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
         let bytes = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
         let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
@@ -669,7 +669,7 @@ impl Space {
         payload: T,
         wrap: fn(crate::heap::CellBox<T>) -> crate::object::ObjectKind,
     ) -> Gc {
-        use crate::object::Slot;
+        use crate::heap::PackedSlot as Slot;
         const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
         const { assert!(std::mem::align_of::<T>() <= GRANULE) };
         let payload_at = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
@@ -770,20 +770,26 @@ impl Space {
     }
 
     /// Allocates a slots cell of `cap` slots holding a copy of `slots` (at most `cap`).
-    pub fn alloc_slots(&self, slots: &[crate::object::Slot], cap: usize) -> crate::heap::SlotVec {
-        use crate::object::Slot;
+    pub fn alloc_slots(
+        &self,
+        slots: &[crate::heap::PackedSlot],
+        cap: usize,
+    ) -> crate::heap::SlotVec {
+        use crate::heap::PackedSlot;
         let cap = cap.max(slots.len()).max(1);
-        let bytes = HEADER + cap * std::mem::size_of::<Slot>();
+        let bytes = HEADER + cap * std::mem::size_of::<PackedSlot>();
         let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
         let header = self.header(g);
-        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`); `Slot` is 8-aligned
-        // and the slots follow the 8-byte header. The copies are plain data.
+        // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`); a packed slot is
+        // 8-aligned and the slots follow the 8-byte header. The copies are plain data.
         #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
         unsafe {
-            let data = header.as_ptr().cast::<u8>().add(HEADER).cast::<Slot>();
-            for (i, s) in slots.iter().enumerate() {
-                data.add(i).write(s.clone());
-            }
+            let data = header
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER)
+                .cast::<PackedSlot>();
+            std::ptr::copy_nonoverlapping(slots.as_ptr(), data, slots.len());
             header.as_ptr().write(Header {
                 kind: KIND_SLOTS,
                 flags: 0,
@@ -793,6 +799,28 @@ impl Space {
             // SAFETY (from_cell): `cap` slots in a fresh slots cell nobody else owns, the first
             // `len` written above.
             crate::heap::SlotVec::from_cell(NonNull::new_unchecked(data), len, cap)
+        }
+    }
+
+    /// Allocates an accessor pair cell (a slots-kind leaf: the collector marks the pair's
+    /// functions through the slot that holds it) and returns the slot for it.
+    pub fn alloc_accessor(&self, get: Option<Gc>, set: Option<Gc>) -> crate::heap::PackedSlot {
+        type Pair = [Option<Gc>; 2];
+        let bytes = const { cell_bytes_of::<Pair>() };
+        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let header = self.header(g);
+        // SAFETY: a free cell with room for the pair after the header (as in `alloc`); the
+        // pair is plain data, written before the kind word.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let data = header.as_ptr().cast::<u8>().add(HEADER).cast::<Pair>();
+            data.write([get, set]);
+            header.as_ptr().write(Header {
+                kind: KIND_SLOTS,
+                flags: 0,
+            });
+            // SAFETY (accessor): a live pair cell's payload, kept alive by the slot's tracing.
+            crate::heap::PackedSlot::accessor(NonNull::new_unchecked(data))
         }
     }
 
@@ -1312,6 +1340,7 @@ mod tests {
 
     #[test]
     fn slot_storage_inline_and_in_cells() {
+        use crate::heap::PackedSlot;
         use crate::object::{Props, Slot};
         use crate::value::Val;
         let mut space = space();
@@ -1322,8 +1351,8 @@ mod tests {
                 panic!("shaped");
             };
             assert_eq!((s.len(), s.capacity(), s.cell_payload()), (0, 2, None));
-            s.push(Slot::Data(Val::number(1.0)));
-            s.push(Slot::Data(Val::number(2.0)));
+            s.push(PackedSlot::data(Val::number(1.0)));
+            s.push(PackedSlot::data(Val::number(2.0)));
             assert!(s.pop().is_some());
         }
         let grown = {
@@ -1344,7 +1373,21 @@ mod tests {
         let Props::Shaped(s) = &o.props else {
             panic!("shaped");
         };
-        assert!(matches!(s[0], Slot::Data(ref v) if v.as_number() == Some(1.0)));
+        assert!(matches!(s.get(0), Some(Slot::Data(ref v)) if v.as_number() == Some(1.0)));
+        let pair = space.alloc_accessor(None, Some(g));
+        assert!(matches!(pair.unpack(), Slot::Accessor { get: None, set: Some(s) } if s == g));
+        assert_eq!(
+            space.kind(space.cell_of_payload(pair.pair().expect("an accessor"))),
+            super::KIND_SLOTS
+        );
+        assert!(matches!(
+            PackedSlot::plain(&Slot::LazyBuiltin(7)).unpack(),
+            Slot::LazyBuiltin(7)
+        ));
+        assert!(matches!(
+            PackedSlot::LAZY_PROTOTYPE.unpack(),
+            Slot::LazyPrototype
+        ));
     }
 
     #[test]

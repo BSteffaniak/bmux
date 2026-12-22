@@ -194,15 +194,21 @@ impl Runtime {
         if matches!(key, PropertyKey::Atom(_)) && self.heap.obj(g).slots_full() {
             self.heap.reserve_slots(g, 1);
         }
-        let shapes = &mut self.shapes;
-        let o = self.heap.obj_mut(g);
         let slot = Slot::Accessor {
             get: getter,
             set: setter,
         };
+        let shapes = &mut self.shapes;
         match key {
-            PropertyKey::Index(i) => o.put_element(i, slot, attrs | ACCESSOR),
-            PropertyKey::Atom(a) => o.put_named(shapes, a, slot, attrs | ACCESSOR),
+            PropertyKey::Index(i) => {
+                self.heap.obj_mut(g).put_element(i, slot, attrs | ACCESSOR);
+            }
+            PropertyKey::Atom(a) => {
+                let packed = self.heap.pack(slot);
+                self.heap
+                    .obj_mut(g)
+                    .put_named_packed(shapes, a, packed, attrs | ACCESSOR);
+            }
         }
     }
 

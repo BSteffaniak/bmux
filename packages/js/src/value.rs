@@ -275,6 +275,13 @@ impl Val {
         Self(TAG_STRING | s.0.0.get() as u64)
     }
 
+    /// The value with raw bits `bits` (as [`Val::bits`] returned them).
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
     /// The raw bits (identity comparisons for objects, symbols and immediates).
     #[inline]
     #[must_use]

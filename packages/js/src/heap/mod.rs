@@ -12,7 +12,7 @@ mod slots;
 mod space;
 mod strings;
 
-pub use slots::{CellBox, EnvSlots, SlotVec};
+pub use slots::{CellBox, EnvSlots, PackedSlot, SlotVec};
 
 use std::rc::Rc;
 
@@ -301,6 +301,15 @@ impl Heap {
         self.obj_mut(g).props = Props::Shaped(grown);
     }
 
+    /// The packed form of `slot`, making an accessor's pair cell.
+    pub fn pack(&self, slot: Slot) -> PackedSlot {
+        match slot {
+            Slot::Accessor { get, set } => self.space.alloc_accessor(get, set),
+            Slot::Data(v) => PackedSlot::data(v),
+            _ => PackedSlot::plain(&slot),
+        }
+    }
+
     /// Adds or replaces an own named property of object `g` (see `Object::put_named`).
     pub fn put_named(
         &mut self,
@@ -313,7 +322,8 @@ impl Heap {
         if self.obj(g).slots_full() {
             self.reserve_slots(g, 1);
         }
-        self.obj_mut(g).put_named(shapes, key, slot, attrs);
+        let slot = self.pack(slot);
+        self.obj_mut(g).put_named_packed(shapes, key, slot, attrs);
     }
 
     /// Gives object `g` the shaped properties `slots` described by `shape` (a fresh object
@@ -321,21 +331,17 @@ impl Heap {
     pub fn set_shaped_slots(&mut self, g: Gc, slots: &[Slot], shape: crate::shape::ShapeId) {
         self.account(slots.len() * 24);
         let fits = matches!(&self.obj(g).props, Props::Shaped(s) if s.is_empty() && s.capacity() >= slots.len());
-        let o = if fits {
-            let o = self.obj_mut(g);
-            if let Props::Shaped(s) = &mut o.props {
-                for slot in slots {
-                    s.push(slot.clone());
-                }
+        if !fits {
+            let fresh = self.space.alloc_slots(&[], slots.len());
+            self.obj_mut(g).props = Props::Shaped(fresh);
+        }
+        for slot in slots {
+            let packed = self.pack(slot.clone());
+            if let Props::Shaped(s) = &mut self.obj_mut(g).props {
+                s.push(packed);
             }
-            o
-        } else {
-            let filled = self.space.alloc_slots(slots, slots.len());
-            let o = self.obj_mut(g);
-            o.props = Props::Shaped(filled);
-            o
-        };
-        o.set_shape_id(shape);
+        }
+        self.obj_mut(g).set_shape_id(shape);
     }
 
     /// Flags `p` as used as a prototype.
@@ -580,13 +586,18 @@ impl Heap {
                     if let Some(p) = slots.cell_payload() {
                         refs.push(self.space.cell_of_payload(p.cast()));
                     }
-                    for s in slots {
-                        Self::trace_slot(refs, s);
+                    for &s in slots.as_slice() {
+                        if let Some(v) = s.as_data() {
+                            refs.extend(v.as_cell());
+                        } else if let Some(pair) = s.pair() {
+                            // The pair cell is a leaf: its functions are traced here.
+                            refs.push(self.space.cell_of_payload(pair));
+                            Self::trace_slot(refs, &s.unpack());
+                        }
                     }
                 }
                 Props::Dict(d) => {
-                    let _ = d;
-                    for s in dict_slots(&o.props) {
+                    for s in d.slots() {
                         Self::trace_slot(refs, s);
                     }
                 }
@@ -892,12 +903,5 @@ impl Heap {
             .unwrap_or_else(|| live_bytes.max(MIN_GC_THRESHOLD));
         self.collections += 1;
         freed
-    }
-}
-
-fn dict_slots(p: &Props) -> Vec<&Slot> {
-    match p {
-        Props::Dict(d) => d.slots(),
-        Props::Shaped(slots) => slots.iter().collect(),
     }
 }

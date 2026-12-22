@@ -920,10 +920,34 @@ impl Object {
 
     /// Reads a slot by index (shaped mode, for inline caches).
     #[must_use]
-    pub fn slot_at(&self, i: u32) -> Option<&Slot> {
+    pub fn slot_at(&self, i: u32) -> Option<Slot> {
         match &self.props {
             Props::Shaped(slots) => slots.get(i as usize),
             Props::Dict(_) => None,
+        }
+    }
+
+    /// A data slot's value by index (shaped mode, for inline cache hits).
+    #[inline]
+    #[must_use]
+    pub fn data_at(&self, i: u32) -> Option<Val> {
+        match &self.props {
+            Props::Shaped(slots) => slots.data(i as usize),
+            Props::Dict(_) => None,
+        }
+    }
+
+    /// A dictionary-mode data slot's value by index when its key is `key` (for inline cache
+    /// hits).
+    #[inline]
+    #[must_use]
+    pub fn dict_data_at(&self, i: u32, key: Atom) -> Option<Val> {
+        match &self.props {
+            Props::Dict(d) => match d.entries.get(i as usize) {
+                Some(Some((k, Slot::Data(v), _))) if *k == key => Some(v.clone()),
+                _ => None,
+            },
+            Props::Shaped(_) => None,
         }
     }
 
@@ -941,17 +965,17 @@ impl Object {
     /// Appends a data slot and moves to `shape` (an inline-cached property addition).
     pub fn push_slot(&mut self, shape: ShapeId, v: Val) {
         if let Props::Shaped(slots) = &mut self.props {
-            slots.push(Slot::Data(v));
+            slots.push(crate::heap::PackedSlot::data(v));
             self.meta.set_shape(shape);
         }
     }
 
     /// Reads a dictionary-mode slot by index when its key is `key` (for inline caches).
     #[must_use]
-    pub fn dict_slot_at(&self, i: u32, key: Atom) -> Option<&Slot> {
+    pub fn dict_slot_at(&self, i: u32, key: Atom) -> Option<Slot> {
         match &self.props {
             Props::Dict(d) => match d.entries.get(i as usize) {
-                Some(Some((k, s, _))) if *k == key => Some(s),
+                Some(Some((k, s, _))) if *k == key => Some(s.clone()),
                 _ => None,
             },
             Props::Shaped(_) => None,
@@ -960,14 +984,16 @@ impl Object {
 
     /// Writes a data slot by index (shaped mode, for inline caches).
     pub fn set_slot_at(&mut self, i: u32, v: Val) {
-        if let Props::Shaped(slots) = &mut self.props
-            && let Some(s) = slots.get_mut(i as usize)
-        {
-            *s = Slot::Data(v);
+        if let Props::Shaped(slots) = &mut self.props {
+            slots.set(i as usize, crate::heap::PackedSlot::data(v));
         }
     }
 
     /// Finds an own named property.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shape entry has no slot (a broken invariant).
     #[must_use]
     pub fn get_named(&self, shapes: &Shapes, key: Atom) -> Option<(u32, OwnProperty)> {
         match &self.props {
@@ -975,7 +1001,7 @@ impl Object {
                 (
                     i,
                     OwnProperty {
-                        slot: slots[i as usize].clone(),
+                        slot: slots.get(i as usize).expect("a slot per shape entry"),
                         attrs,
                     },
                 )
@@ -1008,20 +1034,40 @@ impl Object {
 
     /// Adds or replaces an own named property with the given storage and attributes. Adding a
     /// shaped property needs reserved slot capacity: call `Heap::put_named`, which reserves it.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an accessor slot in shaped mode (pack it with `Heap::pack` and use
+    /// `put_named_packed`).
     pub(crate) fn put_named(&mut self, shapes: &mut Shapes, key: Atom, slot: Slot, attrs: Attrs) {
+        if let Props::Dict(_) = &self.props {
+            self.put_dict(shapes, key, slot, attrs);
+        } else {
+            self.put_named_packed(shapes, key, crate::heap::PackedSlot::plain(&slot), attrs);
+        }
+    }
+
+    /// [`Object::put_named`] with the slot already packed (an accessor has its pair cell).
+    pub(crate) fn put_named_packed(
+        &mut self,
+        shapes: &mut Shapes,
+        key: Atom,
+        slot: crate::heap::PackedSlot,
+        attrs: Attrs,
+    ) {
         match &mut self.props {
             Props::Shaped(slots) => {
                 let shape = self.meta.shape();
                 if let Some((i, old)) = shapes.lookup(shape, key) {
                     if old == attrs {
-                        slots[i as usize] = slot;
+                        slots.set(i as usize, slot);
                         return;
                     }
                     if self.meta.is(META_PROTO) {
                         shapes.bump_epoch();
                     }
                     self.make_dict(shapes);
-                    self.put_named(shapes, key, slot, attrs);
+                    self.put_dict(shapes, key, slot.unpack(), attrs);
                     return;
                 }
                 if self.meta.is(META_PROTO) {
@@ -1029,12 +1075,19 @@ impl Object {
                 }
                 if shapes.count(shape) >= 64 {
                     self.make_dict(shapes);
-                    self.put_named(shapes, key, slot, attrs);
+                    self.put_dict(shapes, key, slot.unpack(), attrs);
                     return;
                 }
                 self.meta.set_shape(shapes.add(shape, key, attrs));
                 slots.push(slot);
             }
+            Props::Dict(_) => self.put_dict(shapes, key, slot.unpack(), attrs),
+        }
+    }
+
+    fn put_dict(&mut self, shapes: &Shapes, key: Atom, slot: Slot, attrs: Attrs) {
+        match &mut self.props {
+            Props::Shaped(_) => unreachable!("put_dict on a shaped object"),
             Props::Dict(d) => {
                 if let Some(&i) = d.map.get(&key)
                     && let Some(e) = d.entries[i].as_mut()
@@ -1085,12 +1138,16 @@ impl Object {
     }
 
     /// Replaces the storage of an existing own named property, keeping its attributes.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an accessor slot in shaped mode.
     pub fn replace_named(&mut self, shapes: &Shapes, key: Atom, slot: Slot) {
         let shape = self.meta.shape();
         match &mut self.props {
             Props::Shaped(slots) => {
                 if let Some((i, _)) = shapes.lookup(shape, key) {
-                    slots[i as usize] = slot;
+                    slots.set(i as usize, crate::heap::PackedSlot::plain(&slot));
                 }
             }
             Props::Dict(d) => {
