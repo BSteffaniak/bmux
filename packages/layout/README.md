@@ -84,7 +84,10 @@ is written for this engine (no Taffy dependency).
      is parallel to its parent's but flows the other way (`vertical-lr` in `vertical-rl`)
      is split the same way and sizes as a block container does, its contents laid out in
      their own frame. An inline box whose writing mode differs from its parent's is an
-     inline-block (§3.1).
+     inline-block (§3.1). Table cells can be orthogonal roots (the cell stays a cell, its
+     contents a block container), and static positions of absolutely positioned boxes in
+     such a flow whose containing block lies outside it are mapped into the parent's frame
+     (the static-position area and its alignment fractions).
    - **Tables** (CSS 2.1 §17): slot grid with colspan / rowspan, header / footer ordering,
      automatic and fixed column widths (column elements, percentages), row heights with
      baseline / middle / bottom alignment, `border-spacing`, collapsed border resolution,
@@ -351,9 +354,9 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
 
 ## Not yet implemented
 
-- Writing modes: `text-orientation` is not applied to glyphs; absolutely positioned
-  descendants of an orthogonal flow whose containing block lies outside it keep unrotated
-  static positions; table cells and replaced elements are never orthogonal roots.
+- Writing modes: `text-orientation` is not applied to glyphs; replaced elements are never
+  orthogonal roots; absolutely positioned descendants of an orthogonal flow laid out by a
+  containing block outside it keep the styles of the flow's frame.
 - Fragmentation cuts laid-out content rather than laying it out again per fragmentainer: a
   box's inline size cannot change between columns. A page of another inline size lays the
   document out again at it and goes on from the same content: a paragraph broken mid-way

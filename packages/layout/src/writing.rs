@@ -174,6 +174,53 @@ fn physical_rect(rect: Rect, parent: Size, mode: WritingMode) -> Rect {
     Rect::from_origin_size(origin, size)
 }
 
+/// Maps `rect` in the logical frame of `inner`, inside a parent of logical size `parent`, to
+/// the logical frame of `outer`.
+#[must_use]
+pub fn map_rect(rect: Rect, parent: Size, inner: WritingMode, outer: WritingMode) -> Rect {
+    let (physical, physical_parent) = if inner.is_vertical() {
+        (
+            physical_rect(rect, parent, inner),
+            Size::new(parent.height, parent.width),
+        )
+    } else {
+        (rect, parent)
+    };
+    if outer.is_vertical() {
+        logical_rect(physical, physical_parent, outer)
+    } else {
+        physical
+    }
+}
+
+/// How alignment fractions along the axes of `inner`'s logical frame (`x` the inline axis,
+/// 0 its start and 1 its end; `y` the block axis) read in `outer`'s.
+#[must_use]
+pub fn map_fractions((x, y): (f32, f32), inner: WritingMode, outer: WritingMode) -> (f32, f32) {
+    let (to_inner, to_outer) = (logical_to_physical(inner), logical_to_physical(outer));
+    // The outer logical side a side of the inner frame lands on.
+    let outer_side = |side: usize| {
+        to_outer
+            .iter()
+            .position(|&physical| physical == to_inner[side])
+            .unwrap_or(side)
+    };
+    let fraction = |value: f32, reversed: bool| if reversed { 1.0 - value } else { value };
+    // Sides 0 top (block start), 1 right (inline end), 2 bottom, 3 left (inline start).
+    let (inline_start, block_start) = (outer_side(3), outer_side(0));
+    if matches!(inline_start, 1 | 3) {
+        (
+            fraction(x, inline_start == 1),
+            fraction(y, block_start == 2),
+        )
+    } else {
+        (
+            fraction(y, block_start == 1),
+            fraction(x, inline_start == 2),
+        )
+    }
+}
+
 /// Maps a fragment laid out in the logical frame of `mode` (and its subtree) to physical
 /// coordinates. Text fragments flip between horizontal and vertical.
 #[must_use]
@@ -302,6 +349,36 @@ mod tests {
         assert_eq!(physical.children.len(), 1);
         // Block offset 30 of 50 from the right edge: x = 50 - 30 - 10.
         assert_eq!(physical.children[0].offset, Point::new(10.0, 0.0));
+    }
+
+    #[test]
+    fn fractions_follow_the_frames_axes() {
+        use WritingMode::{HorizontalTb, SidewaysLr, VerticalLr, VerticalRl};
+        // Inline start, block start: the top right in vertical-rl, the top left in -lr.
+        assert_eq!(
+            map_fractions((0.0, 0.0), VerticalRl, HorizontalTb),
+            (1.0, 0.0)
+        );
+        assert_eq!(
+            map_fractions((0.0, 0.0), VerticalLr, HorizontalTb),
+            (0.0, 0.0)
+        );
+        // sideways-lr runs its inline axis bottom to top.
+        assert_eq!(
+            map_fractions((0.0, 0.0), SidewaysLr, HorizontalTb),
+            (0.0, 1.0)
+        );
+        // Parallel frames flip the block axis only.
+        assert_eq!(
+            map_fractions((0.25, 0.0), VerticalLr, VerticalRl),
+            (0.25, 1.0)
+        );
+        // A mapping and its inverse cancel out.
+        for (inner, outer) in [(VerticalRl, HorizontalTb), (SidewaysLr, VerticalRl)] {
+            let there = map_fractions((0.2, 0.7), inner, outer);
+            let back = map_fractions(there, outer, inner);
+            assert!((back.0 - 0.2).abs() < 1e-6 && (back.1 - 0.7).abs() < 1e-6);
+        }
     }
 
     #[test]

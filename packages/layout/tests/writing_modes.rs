@@ -136,7 +136,6 @@ fn an_orthogonal_inline_becomes_an_inline_block() {
 
 /// A table cell can be an orthogonal flow root (rotated headers).
 #[test]
-#[ignore = "W3: table cells are never orthogonal roots"]
 fn an_orthogonal_table_cell() {
     let doc = layout(
         r#"<table><tr><td style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</td></tr></table>"#,
@@ -149,7 +148,6 @@ fn an_orthogonal_table_cell() {
 /// The static position of an absolutely positioned box in an orthogonal flow is in the
 /// flow's frame, mapped to the parent's.
 #[test]
-#[ignore = "W4: static positions in orthogonal flows are not rotated"]
 fn a_static_position_in_an_orthogonal_flow_is_rotated() {
     let doc = layout(
         r#"<div><div style="writing-mode:vertical-rl;height:100px;width:50px"><div style="width:20px"></div><div style="position:absolute;width:5px;height:5px"></div></div></div>"#,
@@ -208,4 +206,28 @@ fn the_orthogonal_fallback_floors_the_max_size_by_the_min_size() {
         400.0,
     );
     assert_eq!(doc.xywh(1).3, 40.0);
+}
+
+/// An orthogonal cell sits in its row beside other cells: the row is at least as tall as its
+/// inline size, and the cells beside it as tall as the row.
+#[test]
+fn an_orthogonal_cell_sets_its_rows_height() {
+    let doc = layout(
+        r#"<table style="border-spacing:0"><tr><td style="writing-mode:vertical-rl;font-size:10px;line-height:10px;padding:0;vertical-align:top">aa bb</td><td style="padding:0;font-size:10px;line-height:10px;vertical-align:top">c</td></tr></table>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(2);
+    assert_eq!((w, h), (10.0, 50.0));
+    assert_eq!(doc.xywh(3).3, 50.0);
+}
+
+/// In `vertical-lr` the block start is the left: a static position after a child stays at
+/// that child's right.
+#[test]
+fn a_static_position_in_a_vertical_lr_flow_stays_after_the_child() {
+    let doc = layout(
+        r#"<div><div style="writing-mode:vertical-lr;height:100px;width:50px"><div style="width:20px"></div><div style="position:absolute;width:5px;height:5px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(3), (20.0, 0.0, 5.0, 5.0));
 }

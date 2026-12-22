@@ -1072,7 +1072,7 @@ fn split_box(
         && b.orthogonal.is_none()
         && matches!(
             b.kind,
-            BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table
+            BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell
         )
         && !crate::writing::same_frame(mode, frame);
     if !candidate {
@@ -1080,8 +1080,14 @@ fn split_box(
     }
     let inner = BoxId(boxes.len().try_into().unwrap_or(u32::MAX));
     let outer = &mut boxes[id.index()];
+    // A table cell stays a cell in its row; its contents are a block container.
+    let kind = if outer.kind == BoxKind::Cell {
+        BoxKind::Block
+    } else {
+        std::mem::replace(&mut outer.kind, BoxKind::Block)
+    };
     let contents = LayoutBox {
-        kind: std::mem::replace(&mut outer.kind, BoxKind::Block),
+        kind,
         node: None,
         pseudo: None,
         style: contents_style(&outer.style),

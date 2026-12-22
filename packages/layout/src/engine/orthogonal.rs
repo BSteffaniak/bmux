@@ -16,20 +16,24 @@
 //! flex and grid sizing) the box's min- and max-content widths are both the block size of
 //! its contents laid out at that fallback inline size.
 //!
-//! Absolutely positioned descendants whose containing block lies outside the orthogonal box
-//! keep their static positions in the contents' frame, offset to the box's content box but
-//! not rotated.
+//! Absolutely positioned descendants whose containing block lies outside the box get their
+//! static positions mapped into the parent's frame: the static-position area is mapped, and
+//! its alignment read along the parent frame's axes (the block start of `vertical-rl`
+//! contents is the right edge, so the box's right edge goes there).
+//!
+//! A table cell can be such a box: it stays a cell in its row, its contents a block
+//! container in their own frame.
 
 use std::sync::Arc;
 
-use super::{Constraint, Engine, Input, Mode, Output, Sizing};
+use super::{Constraint, Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign};
 use bmux_css::properties::keywords::WritingMode;
 
 use crate::boxtree::{BoxId, Orthogonal};
 use crate::fragment::{Child, Fragment, FragmentKind};
-use crate::geom::{AvailableSpace, Point, Size, clamp_opt};
+use crate::geom::{AvailableSpace, Point, Rect, Size, clamp_opt};
 use crate::style::StyleExt;
-use crate::writing::{logical_fragment, physical_fragment};
+use crate::writing::{logical_fragment, map_fractions, map_rect, physical_fragment};
 
 /// The box's split frames and its contents box.
 fn parts(e: &Engine<'_>, id: BoxId) -> (Orthogonal, BoxId) {
@@ -204,6 +208,32 @@ pub fn layout_orthogonal(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output 
     finish(e, id, frames, &input, size, output)
 }
 
+/// A static position of the contents (in their frame, inside the contents box of logical
+/// size `size`) in the box's parent's frame: its area mapped, and its alignment fractions
+/// read along the parent frame's axes (a block-start edge in `vertical-rl` is the right).
+fn rotated(h: &Hoisted, size: Size, frames: Orthogonal) -> Hoisted {
+    let (area, x, y, fallback) = h.align.map_or((Size::ZERO, 0.0, 0.0, None), |a| {
+        (a.area, a.x, a.y, a.fallback)
+    });
+    let rect = map_rect(
+        Rect::from_origin_size(h.static_pos, area),
+        size,
+        frames.inner,
+        frames.outer,
+    );
+    let (x, y) = map_fractions((x, y), frames.inner, frames.outer);
+    Hoisted {
+        id: h.id,
+        static_pos: rect.origin(),
+        align: Some(StaticAlign {
+            area: rect.size(),
+            x,
+            y,
+            fallback: fallback.map(|f| map_fractions(f, frames.inner, frames.outer)),
+        }),
+    }
+}
+
 /// Lays out a box whose writing mode is parallel to its parent's but flows the other way:
 /// sized as a block container is (its width its contents' inline size, fit-content against
 /// the available width when not known), only its contents lay out in their own frame.
@@ -261,7 +291,7 @@ fn finish(
     let hoisted = output
         .hoisted
         .iter()
-        .map(|h| h.translated(content_origin))
+        .map(|h| rotated(h, output.size, frames).translated(content_origin))
         .collect();
     let fragment = output.fragment.map(|inner| {
         let physical = physical_fragment(&inner, frames.inner);
