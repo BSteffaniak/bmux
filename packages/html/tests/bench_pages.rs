@@ -375,6 +375,10 @@ fn bench_relayout() {
         ("synthetic-20k-window", synthetic_docs(1500), true),
         ("root-20k", root_scrolled(1500), false),
         ("root-20k-window", root_scrolled(1500), true),
+        // The same sections, each `content-visibility: auto`, laid out whole (no window:
+        // the host shows everything) and with a window.
+        ("cv-20k", content_visible(1500), false),
+        ("cv-20k-window", content_visible(1500), true),
     ];
     for (name, source, window) in pages {
         if std::env::var("BENCH_PAGE").is_ok_and(|only| !name.contains(only.as_str())) {
@@ -401,9 +405,14 @@ fn bench_relayout() {
                 let snapshot = document.layout(Viewport::new(cols, 40));
                 times.push(start.elapsed());
                 assert!(snapshot.error.is_none());
-                // As a host idles: the rest of a progressive layout, then a tick.
-                if snapshot.pending {
-                    let _ = document.layout(Viewport::new(cols, 40));
+                // As a host idles: the rest of a progressive layout (and content coming into
+                // view), then a tick.
+                let mut pending = snapshot.pending;
+                for _ in 0..4 {
+                    if !pending {
+                        break;
+                    }
+                    pending = document.layout(Viewport::new(cols, 40)).pending;
                 }
                 document
                     .tick(std::time::Duration::from_millis(u64::from(step)))
@@ -412,6 +421,16 @@ fn bench_relayout() {
             println!("{name:<18} {case:<12} median {:>10.2?}", median(&mut times));
         }
     }
+}
+
+/// [`root_scrolled`] with each section in a `content-visibility: auto` element.
+fn content_visible(sections: usize) -> String {
+    root_scrolled(sections)
+        .replace(
+            "<h2 ",
+            "<section style=\"content-visibility:auto;contain-intrinsic-size:auto 12em\"><h2 ",
+        )
+        .replace("</ul>", "</ul></section>")
 }
 
 /// The synthetic docs page's sections in a page the root scrolls.

@@ -109,6 +109,7 @@ shorthands! {
     Flex, "flex" => [FlexGrow, FlexShrink, FlexBasis];
     FlexFlow, "flex-flow" => [FlexDirection, FlexWrap];
     Gap, "gap" => [RowGap, ColumnGap];
+    ContainIntrinsicSize, "contain-intrinsic-size" => [ContainIntrinsicWidth, ContainIntrinsicHeight];
     PlaceContent, "place-content" => [AlignContent, JustifyContent];
     PlaceItems, "place-items" => [AlignItems, JustifyItems];
     PlaceSelf, "place-self" => [AlignSelf, JustifySelf];
@@ -373,6 +374,12 @@ fn retarget(value: D, target: L) -> D {
     );
     group!(value, target, Overflow, [OverflowX, OverflowY]);
     group!(value, target, Gap<LengthPercentage>, [RowGap, ColumnGap]);
+    group!(
+        value,
+        target,
+        super::values::ContainIntrinsic<crate::values::length::Length>,
+        [ContainIntrinsicWidth, ContainIntrinsicHeight]
+    );
     value
 }
 
@@ -847,7 +854,8 @@ impl ShorthandId {
             | Self::BorderInlineWidth
             | Self::BorderInlineStyle
             | Self::BorderInlineColor
-            | Self::Gap => sides(cursor, ids),
+            | Self::Gap
+            | Self::ContainIntrinsicSize => sides(cursor, ids),
             Self::BorderTop
             | Self::BorderRight
             | Self::BorderBottom

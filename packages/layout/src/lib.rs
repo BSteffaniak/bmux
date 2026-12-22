@@ -106,6 +106,16 @@ impl Default for FlowGroups {
     }
 }
 
+/// Skipped `content-visibility: auto` contents ([`LayoutTree::set_skipped_contents`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContentSkips {
+    /// The elements whose contents are skipped.
+    pub skipped: std::collections::BTreeSet<NodeKey>,
+    /// Remembered content-box sizes (CSS px) by element: the last sizes they took with
+    /// their contents laid out.
+    pub remembered: std::collections::BTreeMap<NodeKey, Size>,
+}
+
 /// Counters from the last layout passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LayoutStats {
@@ -146,6 +156,9 @@ pub struct LayoutTree {
     /// Scroll offsets for scroll containers' own progressive flows
     /// ([`Self::set_progressive_panes`]).
     panes: Option<ScrollState>,
+    /// `content-visibility: auto` boxes whose contents are skipped
+    /// ([`Self::set_skipped_contents`]).
+    skips: ContentSkips,
     /// Whether the latest layout stopped there.
     partial: bool,
 }
@@ -171,6 +184,7 @@ impl LayoutTree {
             restyled: Vec::new(),
             stop: None,
             panes: None,
+            skips: ContentSkips::default(),
             partial: false,
         }
     }
@@ -192,6 +206,28 @@ impl LayoutTree {
     /// whether to lay out again.
     pub fn set_progressive_panes(&mut self, scroll: Option<ScrollState>) {
         self.panes = scroll;
+    }
+
+    /// The `content-visibility: auto` elements whose contents are skipped (not relevant to
+    /// the user: off screen and not focused), and the remembered content-box sizes of such
+    /// elements (`contain-intrinsic-size: auto …` uses them). Elements whose state changed
+    /// lay out again. `content-visibility: hidden` always skips.
+    pub fn set_skipped_contents(&mut self, skips: ContentSkips) {
+        let changed: Vec<NodeKey> = skips
+            .skipped
+            .symmetric_difference(&self.skips.skipped)
+            .copied()
+            .collect();
+        self.skips = skips;
+        for node in changed {
+            self.mark_dirty(node);
+        }
+    }
+
+    /// The skipped contents last set ([`Self::set_skipped_contents`]).
+    #[must_use]
+    pub const fn skipped_contents(&self) -> &ContentSkips {
+        &self.skips
     }
 
     /// Whether the latest layout stopped at the progressive stop (the document goes on).
@@ -734,6 +770,7 @@ impl LayoutTree {
                 partial: false,
                 stopped: 0,
                 panes: self.panes.as_ref(),
+                skips: &self.skips,
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;

@@ -3289,6 +3289,51 @@ impl PageName {
     }
 }
 
+/// `contain-intrinsic-width` / `contain-intrinsic-height` (CSS Sizing 4 §5.1).
+///
+/// `none | <length> | auto none | auto <length>`: the size a box with size containment (or
+/// skipped contents) takes in that axis, `auto` preferring its last remembered size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ContainIntrinsic<L> {
+    /// Whether `auto` is present.
+    pub auto: bool,
+    /// The length (`None`: `none`).
+    pub length: Option<L>,
+}
+
+impl ContainIntrinsic<Length> {
+    /// Parses.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid input.
+    pub fn parse(cursor: &mut Cursor<'_>) -> ParseResult<Self> {
+        let auto = cursor
+            .try_parse(|c| c.expect_ident_matching("auto"))
+            .is_ok();
+        if cursor.expect_ident_matching("none").is_ok() {
+            return Ok(Self { auto, length: None });
+        }
+        let length = parse_length_non_negative(cursor)?;
+        Ok(Self {
+            auto,
+            length: Some(length),
+        })
+    }
+
+    /// Computes the length to px.
+    #[must_use]
+    pub fn compute(&self, cx: &ComputeContext<'_>) -> ContainIntrinsic<f32> {
+        ContainIntrinsic {
+            auto: self.auto,
+            length: self
+                .length
+                .as_ref()
+                .map(|length| cx.px_non_negative(length)),
+        }
+    }
+}
+
 /// `aspect-ratio`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AspectRatio {

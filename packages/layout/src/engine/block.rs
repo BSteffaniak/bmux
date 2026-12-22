@@ -1345,7 +1345,11 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
         mode: input.mode,
     };
     let multicol = style.reset.column_count.is_some() || style.reset.column_width.is_some();
-    let (mut inner, end, column_rules) = if multicol {
+    let skipped = e.skipped(id);
+    let (mut inner, end, column_rules) = if let Some((_, height)) = skipped {
+        // Skipped contents: nothing inside, the contain-intrinsic height.
+        (FlowOut::default(), height.unwrap_or(0.0), Vec::new())
+    } else if multicol {
         let out = super::multicol::layout_multicol(e, id, cb, content_cb_h);
         (out.inner, out.end, out.rules)
     } else {

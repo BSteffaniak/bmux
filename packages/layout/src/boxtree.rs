@@ -202,6 +202,8 @@ impl LayoutBox {
                         }
                     )
                     || self.style.css().reset.contain.0 != 0
+                    || self.style.css().reset.content_visibility
+                        != bmux_css::properties::keywords::ContentVisibility::Visible
                     || self.style.css().reset.column_count.is_some()
                     || self.style.css().reset.column_width.is_some()
                     || self.style.css().reset.align_content.keyword

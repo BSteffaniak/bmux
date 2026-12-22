@@ -25,10 +25,10 @@ use super::keywords::{
 use super::values::{
     AlignKeyword, Alignment, AspectRatio, BackgroundRepeat, BackgroundSize, BorderWidth,
     CONTENT_KEYWORDS, ColorOrAuto, ColorSchemeValue, ComputedImage, ComputedLengthPercentageOrAuto,
-    ComputedLineHeight, ComputedShadow, ComputedSize, ComputedTransform, Contain, ContainerName,
-    ContainerType, Content, CornerRadius, Counters, CursorValue, DecorationLength, Display,
-    FlexBasis, FontFamilyList, FontSize, FontStyle, FontWeight, Gap, GridAutoFlow, GridLine,
-    GridTemplate, GridTemplateAreas, ITEMS_KEYWORDS, LengthPercentageOrAuto, LineHeight,
+    ComputedLineHeight, ComputedShadow, ComputedSize, ComputedTransform, Contain, ContainIntrinsic,
+    ContainerName, ContainerType, Content, CornerRadius, Counters, CursorValue, DecorationLength,
+    Display, FlexBasis, FontFamilyList, FontSize, FontStyle, FontWeight, Gap, GridAutoFlow,
+    GridLine, GridTemplate, GridTemplateAreas, ITEMS_KEYWORDS, LengthPercentageOrAuto, LineHeight,
     ListStyleType, PageName, Quotes, SELF_KEYWORDS, Shadow, Size, Spacing, SpecifiedImage,
     SpecifiedTabSize, SpecifiedTransform, TabSize, TextDecorationLine, TextOverflow, TrackBreadth,
     TrackSize, VerticalAlign, ZIndex,
@@ -996,6 +996,10 @@ properties! {
             parse ContainerName::parse, compute same;
         ContentVisibility, "content-visibility", content_visibility: ContentVisibility => ContentVisibility = ContentVisibility::Visible,
             parse ContentVisibility::parse, compute same;
+        ContainIntrinsicWidth, "contain-intrinsic-width", contain_intrinsic_width: ContainIntrinsic<Length> => ContainIntrinsic<f32> = ContainIntrinsic { auto: false, length: None },
+            parse ContainIntrinsic::parse, compute |v, cx, _| v.compute(cx);
+        ContainIntrinsicHeight, "contain-intrinsic-height", contain_intrinsic_height: ContainIntrinsic<Length> => ContainIntrinsic<f32> = ContainIntrinsic { auto: false, length: None },
+            parse ContainIntrinsic::parse, compute |v, cx, _| v.compute(cx);
         AspectRatio, "aspect-ratio", aspect_ratio: AspectRatio => AspectRatio = AspectRatio { auto: true, ratio: None },
             parse AspectRatio::parse, compute same;
         ObjectFit, "object-fit", object_fit: ObjectFit => ObjectFit = ObjectFit::Fill,

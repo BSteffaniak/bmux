@@ -623,3 +623,32 @@ fn child_list_changes_reach_children_or_named_subtrees() {
         );
     }
 }
+
+#[test]
+fn contain_intrinsic_size() {
+    use crate::properties::values::ContainIntrinsic;
+    let s = stylist(
+        "html { font-size: 10px } #a { contain-intrinsic-size: auto 3em 40px } \
+         #b { contain-intrinsic-size: 5px } #p { contain-intrinsic-height: auto none } \
+         #e { contain-intrinsic-size: bogus }",
+    );
+    let tree = Tree::parse(DOC);
+    let a = style(&s, &tree, "a");
+    let auto = |length| ContainIntrinsic { auto: true, length };
+    let plain = |length| ContainIntrinsic {
+        auto: false,
+        length,
+    };
+    assert_eq!(*a.contain_intrinsic_width(), auto(Some(30.0)));
+    assert_eq!(*a.contain_intrinsic_height(), plain(Some(40.0)));
+    let b = style(&s, &tree, "b");
+    assert_eq!(*b.contain_intrinsic_width(), plain(Some(5.0)));
+    assert_eq!(*b.contain_intrinsic_height(), plain(Some(5.0)));
+    let p = style(&s, &tree, "p");
+    assert_eq!(*p.contain_intrinsic_width(), plain(None), "not inherited");
+    assert_eq!(*p.contain_intrinsic_height(), auto(None));
+    assert_eq!(
+        *style(&s, &tree, "e").contain_intrinsic_width(),
+        plain(None)
+    );
+}

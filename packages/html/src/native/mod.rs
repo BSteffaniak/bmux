@@ -183,6 +183,8 @@ pub struct NativePage {
     root_window: Option<std::ops::Range<u32>>,
     /// Progressive layout ([`Self::progressive_stop`]).
     progress: Progress,
+    /// The `content-visibility: auto` elements (id bits) at a style generation.
+    auto_visibility: Option<(u64, Vec<u64>)>,
     /// Layouts no longer kept, dropped at the next [`Page::tick`] (dropping one takes about
     /// as long as a tenth of a layout of it, better spent once the page is idle).
     trash: Vec<Laid>,
@@ -254,6 +256,7 @@ impl NativePage {
             trash: Vec::new(),
             root_window: None,
             progress: Progress::default(),
+            auto_visibility: None,
             paint_epoch: 0,
         };
         if !scripting {
@@ -993,6 +996,77 @@ impl NativePage {
     }
 
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
+    /// The `content-visibility: auto` elements whose contents skip layout: those whose box
+    /// in `laid` (the latest layout) is off the root window and its margin, or that were
+    /// not laid out yet. Without a root window, or for whole-document needs, none (the host
+    /// shows the whole document). With the remembered sizes of those laid out whole.
+    fn content_skips(
+        &mut self,
+        laid: Option<(&FragmentTree, CellSize)>,
+    ) -> bmux_layout::ContentSkips {
+        use bmux_css::properties::keywords::ContentVisibility;
+        let generation = self.styles.generation;
+        if self
+            .auto_visibility
+            .as_ref()
+            .is_none_or(|(at, _)| *at != generation)
+        {
+            let auto = self
+                .styles
+                .nodes
+                .iter()
+                .filter(|(_, style)| {
+                    style.layout.reset.content_visibility == ContentVisibility::Auto
+                })
+                .map(|(&bits, _)| bits)
+                .collect();
+            self.auto_visibility = Some((generation, auto));
+        }
+        let mut skips = bmux_layout::ContentSkips::default();
+        let auto = self
+            .auto_visibility
+            .as_ref()
+            .map_or(&[][..], |(_, auto)| auto.as_slice());
+        let Some(rows) = self.root_window.clone().filter(|_| !self.progress.whole) else {
+            return skips;
+        };
+        if let Some(boxes) = self.boxes.as_ref() {
+            skips
+                .remembered
+                .clone_from(&boxes.skipped_contents().remembered);
+        }
+        let margin = rows.end.saturating_sub(rows.start).max(1);
+        let cell_h = laid.map_or(1.0, |(_, cell)| cell.height);
+        #[allow(clippy::cast_precision_loss)]
+        // Rows are far below f32 precision limits.
+        let (top, bottom) = (
+            rows.start.saturating_sub(margin) as f32 * cell_h,
+            rows.end.saturating_add(margin) as f32 * cell_h,
+        );
+        let was_skipped = self
+            .boxes
+            .as_ref()
+            .map(|boxes| boxes.skipped_contents().skipped.clone())
+            .unwrap_or_default();
+        for &bits in auto {
+            let key = NodeKey(bits);
+            let rect = laid.and_then(|(tree, _)| {
+                let &index = tree.fragments_of(key).first()?;
+                Some((tree.rect(index), tree.content_rect(index)))
+            });
+            let relevant = rect.is_some_and(|(rect, _)| rect.y < bottom && rect.bottom() > top);
+            if relevant {
+                // Laid out with its contents: its size is remembered.
+                if let Some((_, content)) = rect.filter(|_| !was_skipped.contains(&key)) {
+                    skips.remembered.insert(key, content.size());
+                }
+            } else {
+                skips.skipped.insert(key);
+            }
+        }
+        skips
+    }
+
     /// Where the root's flow may stop (progressive layout): below the root window and its
     /// margin, when the host shows a window and nothing needs the whole document.
     fn progressive_stop(&self, cell: CellSize) -> Option<f32> {
@@ -1224,6 +1298,13 @@ impl NativePage {
             self.built = Some(key);
         }
         let laid_key = self.layout_key(viewport);
+        // `content-visibility: auto` contents off the root window skip layout and paint.
+        let laid = self.laid.take();
+        let skips = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
+        self.laid = laid;
+        if let Some(boxes) = self.boxes.as_mut() {
+            boxes.set_skipped_contents(skips);
+        }
         let focused = self.native.dom.focused_element(self.native.dom.document());
         let Kept {
             tree,
@@ -1298,6 +1379,18 @@ impl NativePage {
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
+        // Contents that came into the root window (or left it) show from the next layout.
+        let laid = self.laid.take();
+        let next = self.content_skips(laid.as_ref().map(|laid| (&laid.tree, laid.cell)));
+        self.laid = laid;
+        if self
+            .boxes
+            .as_ref()
+            .is_some_and(|boxes| boxes.skipped_contents().skipped != next.skipped)
+        {
+            self.progress.pending = true;
+            snapshot.pending = true;
+        }
         Ok(snapshot)
     }
 
@@ -2834,6 +2927,76 @@ mod tests {
             },
         );
         (parent, element, child)
+    }
+
+    #[test]
+    fn content_visibility_skips_what_the_window_does_not_show() {
+        let sections = |style: &str| {
+            let mut body = format!(
+                "<!DOCTYPE html><style>section {{ {style} }}</style><body style='margin:0'>"
+            );
+            for index in 0..200 {
+                let _ = write!(
+                    body,
+                    "<section><h2 style='margin:0'>Heading {index}</h2><p style='margin:0'>Text \
+                     {index} that wraps over two lines at sixty columns of width, more or less.</p>\
+                     </section>"
+                );
+            }
+            body
+        };
+        let plain = page(&sections(""))
+            .relayout(Viewport::new(60, 20))
+            .expect("layout");
+        let auto = sections("content-visibility: auto; contain-intrinsic-size: auto 2em");
+        // Without a window the host shows everything: nothing is skipped.
+        let whole = page(&auto).relayout(Viewport::new(60, 20)).expect("layout");
+        assert_eq!(whole.runs, plain.runs);
+        let mut windowed = page(&auto);
+        windowed.set_root_window(Some(0..20));
+        let mut snapshot = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        for _ in 0..4 {
+            if !snapshot.pending {
+                break;
+            }
+            snapshot = windowed.relayout(Viewport::new(60, 20)).expect("layout");
+        }
+        assert!(!snapshot.pending);
+        let top = |snapshot: &LayoutSnapshot| -> Vec<crate::models::TextRun> {
+            snapshot
+                .runs
+                .iter()
+                .filter(|run| run.origin.row < 20)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            top(&snapshot),
+            top(&plain),
+            "what the window shows is laid out"
+        );
+        assert!(
+            snapshot.runs.len() * 4 < plain.runs.len(),
+            "the rest is skipped"
+        );
+        // Skipped sections take their intrinsic size: the document is that long.
+        assert!(snapshot.rows < plain.rows);
+        // Whole-document queries see everything.
+        let anchors = windowed
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        let reference = page(&sections(""))
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        assert_eq!(anchors.links.len(), reference.links.len());
+        // `hidden` skips always, at its contain-intrinsic size.
+        let hidden = page(&sections(
+            "content-visibility: hidden; contain-intrinsic-size: 2em",
+        ))
+        .relayout(Viewport::new(60, 20))
+        .expect("layout");
+        assert_eq!(hidden.runs.len(), 0);
+        assert_eq!(hidden.rows, 400);
     }
 
     #[test]

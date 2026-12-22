@@ -290,6 +290,10 @@ pub struct Engine<'a> {
     /// what their scrollport shows (their offsets, when set): their size does not depend
     /// on it.
     pub panes: Option<&'a crate::tree::ScrollState>,
+    /// The `content-visibility: auto` boxes whose contents are skipped (not relevant to
+    /// the user), and the remembered content-box sizes of such boxes
+    /// ([`crate::LayoutTree::set_skipped_contents`]).
+    pub skips: &'a crate::ContentSkips,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
@@ -311,6 +315,13 @@ impl Engine<'_> {
         self.stats.layouts += 1;
         let tree = self.tree;
         let b = tree.get(id);
+        if self.skipped(id).is_some() && !matches!(b.kind, BoxKind::Block | BoxKind::Replaced(_)) {
+            // Skipped contents: a size-contained box with nothing inside, whatever its
+            // display.
+            let output = block::layout_independent_block(self, id, input);
+            self.cache[id.index()].store(key, output.clone());
+            return output;
+        }
         // Only the root's own block flow, and that of scroll containers with a definite
         // block size, stops early: anything else lays out whole.
         let outer = (self.progressive, self.stop, self.partial);
@@ -354,6 +365,46 @@ impl Engine<'_> {
         output
     }
 
+    /// The content-box size a box whose contents are skipped takes (CSS Contain 2 §4,
+    /// `content-visibility`): `contain-intrinsic-width` / `-height` (`auto`: the remembered
+    /// size first), `None` per axis for `none` (zero). `None` when its contents show.
+    pub(crate) fn skipped(&self, id: BoxId) -> Option<(Option<f32>, Option<f32>)> {
+        use bmux_css::properties::keywords::ContentVisibility;
+        let b = self.tree.get(id);
+        let reset = &b.style.css().reset;
+        match reset.content_visibility {
+            ContentVisibility::Visible => return None,
+            ContentVisibility::Hidden => {}
+            ContentVisibility::Auto => {
+                if !b
+                    .node
+                    .is_some_and(|node| self.skips.skipped.contains(&node))
+                {
+                    return None;
+                }
+            }
+        }
+        let remembered = b.node.and_then(|node| self.skips.remembered.get(&node));
+        let axis = |value: &bmux_css::properties::values::ContainIntrinsic<f32>,
+                    remembered: Option<f32>| {
+            if value.auto {
+                remembered.or(value.length)
+            } else {
+                value.length
+            }
+        };
+        Some((
+            axis(
+                &reset.contain_intrinsic_width,
+                remembered.map(|size| size.width),
+            ),
+            axis(
+                &reset.contain_intrinsic_height,
+                remembered.map(|size| size.height),
+            ),
+        ))
+    }
+
     /// Where a scroll container's own flow stops (progressive layout): past twice its
     /// scrollport below its scroll offset, when it is a scroll container whose block size
     /// is known before its content.
@@ -394,6 +445,11 @@ impl Engine<'_> {
         let tree = self.tree;
         let b = tree.get(id);
         let value = match b.kind {
+            // Skipped contents (size containment): the contain-intrinsic width.
+            _ if self.skipped(id).is_some() => {
+                let pb = b.style.padding_border(None).horizontal();
+                self.skipped(id).and_then(|(width, _)| width).unwrap_or(0.0) + pb
+            }
             _ if b.orthogonal.is_some() => orthogonal::intrinsic_orthogonal(self, id),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
                 block::intrinsic_block(self, id, constraint)

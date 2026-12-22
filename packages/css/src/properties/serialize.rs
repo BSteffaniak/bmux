@@ -755,6 +755,19 @@ impl ToComputedCss for ColorSchemeValue {
     }
 }
 
+impl ToComputedCss for super::values::ContainIntrinsic<f32> {
+    fn to_computed_css(&self, _: &SerializeContext<'_>) -> String {
+        let length = self
+            .length
+            .map_or_else(|| "none".to_string(), |px| format!("{}px", number(px)));
+        if self.auto {
+            format!("auto {length}")
+        } else {
+            length
+        }
+    }
+}
+
 impl ToComputedCss for AspectRatio {
     fn to_computed_css(&self, _: &SerializeContext<'_>) -> String {
         match (self.auto, self.ratio) {
