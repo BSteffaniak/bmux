@@ -51,7 +51,11 @@ them past the next top-level entry point.
 `set_module_loader` + `eval_module`, `enqueue_callback` (host jobs) and `collect_garbage` are
 the basic host surface. The `host` module adds what an embedding layer such as
 `bmux_web_api`'s `BmuxJsEngine` needs: a `RootTable` whose `Rooted` handles keep values alive
-while Rust holds them (closures, host data structures), host constructors that see
+while Rust holds them (closures, host data structures) and whose handle scope stack holds
+short-lived ones (`RootTable::local` pushes a value and returns its slot, `locals_mark` /
+`release_locals` open and end a scope; a slot read after its scope ended is detected by its
+serial number; `BmuxJsEngine` opens a scope per `enter` and per native callback, so a handle
+costs one stack slot and no allocation, and the deepest stack on the page gates is 89 slots), host constructors that see
 `new.target`, property definition from flags, promise capabilities and states, typed array
 bytes, a turn deadline (`set_deadline` / `deadline_handle`), and `set_gc_interval` for GC
 stress runs. Values returned to the host otherwise stay rooted only until the next top-level

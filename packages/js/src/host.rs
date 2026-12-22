@@ -1,7 +1,9 @@
 //! Embedding helpers for hosts that hold values outside the engine.
 //!
 //! A [`RootTable`] keeps values alive while Rust code (closures, handles in host data
-//! structures) holds them; [`Rooted`] is a reference-counted slot in it. The other helpers
+//! structures) holds them; [`Rooted`] is a reference-counted slot in it. Its locals are a
+//! handle scope stack: a value pushed there (see [`RootTable::local`]) stays alive until the
+//! host releases the scope it was made in, and costs one stack slot, no allocation. The other helpers
 //! expose the pieces of the object model an embedding layer needs (property definition,
 //! promises, byte buffers, constructors that see `new.target`, deadlines).
 
@@ -19,6 +21,17 @@ use crate::value::{JsResult, PropertyKey, Value};
 pub struct RootTable {
     slots: RefCell<Vec<Option<Value>>>,
     free: RefCell<Vec<usize>>,
+    locals: RefCell<Vec<(Value, u32)>>,
+    serial: std::cell::Cell<u32>,
+    peak: std::cell::Cell<usize>,
+}
+
+/// A value on the handle scope stack: its slot and the serial number it was pushed with
+/// (which tells a handle from a released scope apart from the value now in its slot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalSlot {
+    slot: u32,
+    serial: u32,
 }
 
 impl RootTable {
@@ -51,8 +64,56 @@ impl RootTable {
         self.len() == 0
     }
 
+    /// Pushes `value` on the handle scope stack. It stays alive (and the slot holds it,
+    /// wherever the collector moves it) until a [`Self::release_locals`] to a mark at or
+    /// below the slot.
+    ///
+    /// # Panics
+    ///
+    /// * More than `u32::MAX` locals are live.
+    #[must_use]
+    pub fn local(&self, value: Value) -> LocalSlot {
+        let mut locals = self.locals.borrow_mut();
+        let slot = u32::try_from(locals.len()).expect("too many local handles");
+        let serial = self.serial.get().wrapping_add(1);
+        self.serial.set(serial);
+        locals.push((value, serial));
+        self.peak.set(self.peak.get().max(locals.len()));
+        LocalSlot { slot, serial }
+    }
+
+    /// The value of a local handle; `None` once the scope it was made in has ended.
+    #[must_use]
+    pub fn local_value(&self, local: LocalSlot) -> Option<Value> {
+        self.locals
+            .borrow()
+            .get(local.slot as usize)
+            .filter(|(_, serial)| *serial == local.serial)
+            .map(|(value, _)| value.clone())
+    }
+
+    /// The current top of the handle scope stack, for [`Self::release_locals`].
+    #[must_use]
+    pub fn locals_mark(&self) -> usize {
+        self.locals.borrow().len()
+    }
+
+    /// Ends the handle scopes above `mark`: their values are no longer rooted by them.
+    pub fn release_locals(&self, mark: usize) {
+        self.locals.borrow_mut().truncate(mark);
+    }
+
+    /// The most locals that were live at once (a measure of handle scope depth).
+    #[must_use]
+    pub const fn locals_peak(&self) -> usize {
+        self.peak.get()
+    }
+
     pub(crate) fn mark(&self, heap: &mut crate::heap::Heap) {
         for v in self.slots.borrow().iter().flatten() {
+            heap.mark_value(v);
+        }
+        for (v, _) in self.locals.borrow().iter() {
             heap.mark_value(v);
         }
     }

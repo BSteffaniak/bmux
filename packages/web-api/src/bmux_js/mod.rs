@@ -1,17 +1,20 @@
 //! [`JsEngine`] and [`JsRuntime`] on `bmux_js`, the owned ECMAScript engine.
 //!
 //! Each engine is one `bmux_js::Runtime` (one heap, realm and job queue) with a heap limit
-//! and a turn deadline. Value handles that hold objects are rooted in the runtime's host
-//! root table for as long as Rust code keeps them, so values captured by native callbacks
-//! or stored by the bindings survive collections. Pending exceptions live in the engine
-//! until [`JsRuntime::catch`] takes them, as the contract describes.
+//! and a turn deadline. Value handles that hold heap cells are locals: slots on the root
+//! table's handle scope stack (no allocation per handle). A scope opens for each
+//! [`JsEngine::enter`] and for each native callback invocation and ends with it; a
+//! callback's result leaves its scope as the engine value it returns. Values kept longer
+//! than their scope (in host data structures, across turns) are [`JsRuntime::persist`]ed.
+//! Pending exceptions live in the engine until [`JsRuntime::catch`] takes them, as the
+//! contract describes.
 
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Instant;
 
-use bmux_js::host::{HostProperty, RootTable, Rooted, SettledState};
+use bmux_js::host::{HostProperty, LocalSlot, RootTable, Rooted, SettledState};
 use bmux_js::value::Termination;
 use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
@@ -26,20 +29,40 @@ use crate::runtime::{
 /// Approximate native stack one nested call level needs, used to derive the call depth limit.
 const STACK_BYTES_PER_CALL: usize = 256;
 
-/// A value handle. Objects are rooted while any clone of the handle is alive.
+/// A value handle. A heap cell is held through a local slot of the scope the handle was
+/// made in (valid until that scope ends) or a persistent root.
 #[derive(Debug, Clone)]
 pub struct BmuxJsValue {
     value: Value,
-    root: Option<Rooted>,
+    handle: Handle,
+}
+
+#[derive(Debug, Clone)]
+enum Handle {
+    /// An immediate value (no heap cell).
+    None,
+    /// A slot on the handle scope stack.
+    Local(Rc<RootTable>, LocalSlot),
+    /// A persistent root (a restored [`BmuxJsPersistent`]).
+    Root(Rooted),
 }
 
 impl BmuxJsValue {
     /// The engine value.
+    ///
+    /// # Panics
+    ///
+    /// * With debug assertions, when the handle is a local whose scope has ended.
     #[must_use]
     pub fn value(&self) -> Value {
-        self.root
-            .as_ref()
-            .map_or_else(|| self.value.clone(), Rooted::value)
+        match &self.handle {
+            Handle::None => self.value.clone(),
+            Handle::Local(roots, slot) => roots.local_value(*slot).unwrap_or_else(|| {
+                debug_assert!(false, "a value handle was used after its scope ended");
+                Value::Undefined
+            }),
+            Handle::Root(root) => root.value(),
+        }
     }
 }
 
@@ -61,10 +84,14 @@ struct Shared {
 }
 
 impl Shared {
-    fn root(&self, value: Value) -> BmuxJsValue {
-        // Strings and `BigInt`s are heap cells too.
-        let root = value.as_cell().map(|_| self.roots.root(value.clone()));
-        BmuxJsValue { value, root }
+    /// A handle to `value` in the current scope. Strings and `BigInt`s are heap cells too.
+    fn local(&self, value: Value) -> BmuxJsValue {
+        let handle = if value.as_cell().is_some() {
+            Handle::Local(Rc::clone(&self.roots), self.roots.local(value.clone()))
+        } else {
+            Handle::None
+        };
+        BmuxJsValue { value, handle }
     }
 }
 
@@ -142,8 +169,11 @@ impl JsEngine for BmuxJsEngine {
     fn enter<T>(&self, body: impl for<'js> FnOnce(&Self::Runtime<'js>) -> T) -> T {
         let mut runtime = self.runtime.borrow_mut();
         runtime.host_safe_point();
+        let mark = self.shared.roots.locals_mark();
         let scope = BmuxJsRuntime::new(&mut runtime, Rc::clone(&self.shared));
-        body(&scope)
+        let result = body(&scope);
+        self.shared.roots.release_locals(mark);
+        result
     }
 
     fn collect_garbage(&self) {
@@ -247,7 +277,7 @@ impl<'js> BmuxJsRuntime<'js> {
     }
 
     fn wrap(&self, value: Value) -> BmuxJsValue {
-        self.shared.root(value)
+        self.shared.local(value)
     }
 
     /// Records a failed engine operation as the pending exception.
@@ -316,14 +346,18 @@ impl<'js> BmuxJsRuntime<'js> {
         };
         let shared = Rc::clone(&self.shared);
         move |rt: &mut Runtime, this: &Value, args: &[Value]| {
+            // The call's handle scope: the result leaves it as the engine value returned.
+            let mark = shared.roots.locals_mark();
             let scope = BmuxJsRuntime::new(rt, Rc::clone(&shared));
             let call = Call {
                 this: scope.wrap(this.clone()),
                 args: args.iter().map(|a| scope.wrap(a.clone())).collect(),
             };
-            native(&scope, call)
+            let result = native(&scope, call)
                 .map(|v| v.value())
-                .map_err(|e| scope.rethrow(e))
+                .map_err(|e| scope.rethrow(e));
+            shared.roots.release_locals(mark);
+            result
         }
     }
 
@@ -713,11 +747,10 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
     }
 
     fn persist(&self, value: BmuxJsValue) -> BmuxJsPersistent {
-        BmuxJsPersistent(
-            value
-                .root
-                .unwrap_or_else(|| self.shared.roots.root(value.value)),
-        )
+        match value.handle {
+            Handle::Root(root) => BmuxJsPersistent(root),
+            _ => BmuxJsPersistent(self.shared.roots.root(value.value())),
+        }
     }
 
     fn restore(&self, handle: &BmuxJsPersistent) -> JsResult<BmuxJsValue> {
@@ -728,7 +761,7 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         }
         Ok(BmuxJsValue {
             value: handle.0.value(),
-            root: Some(handle.0.clone()),
+            handle: Handle::Root(handle.0.clone()),
         })
     }
 

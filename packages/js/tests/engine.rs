@@ -569,3 +569,29 @@ fn dynamic_destructuring_targets_resolve_before_the_read() {
         "has t,get",
     );
 }
+
+#[test]
+fn local_handles_keep_values_alive_until_their_scope_ends() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let roots = rt.root_table();
+    let outer = roots.locals_mark();
+    let v = rt.eval_script("({ name: 'kept' })", "t.js").unwrap();
+    let kept = roots.local(v);
+    let inner = roots.locals_mark();
+    let s = rt.string_value("inner");
+    let short = roots.local(s);
+    // A turn later (pins released) and a collection: the locals still hold their values.
+    rt.eval_script("1", "t.js").unwrap();
+    rt.collect_garbage();
+    let object = roots.local_value(kept).expect("live");
+    assert!(object.is_object());
+    assert!(roots.local_value(short).is_some());
+    // Ending the inner scope invalidates its handle, even after the slot is reused.
+    roots.release_locals(inner);
+    let reused = roots.local(Value::Number(1.0));
+    assert!(roots.local_value(short).is_none());
+    assert!(matches!(roots.local_value(reused), Some(Value::Number(n)) if n == 1.0));
+    roots.release_locals(outer);
+    assert!(roots.local_value(kept).is_none());
+    assert!(roots.locals_peak() >= 2);
+}
