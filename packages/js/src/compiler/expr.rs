@@ -40,7 +40,7 @@ const fn bin_op(op: BinaryOp) -> BinOp {
 }
 
 /// Whether evaluating `e` cannot have side effects that change a variable.
-fn is_simple(e: &Expr) -> bool {
+const fn is_simple<'s>(e: &'s Expr<'s>) -> bool {
     matches!(
         e.unparen(),
         Expr::Number(..)
@@ -55,9 +55,9 @@ fn is_simple(e: &Expr) -> bool {
 /// Whether evaluating `e` may assign the binding `name` (conservative: unknown forms say
 /// yes). Closures never see register locals (captured bindings live in environments), so
 /// function bodies are not searched.
-pub(super) fn assigns(e: &Expr, name: &str) -> bool {
-    let any = |xs: &[Expr]| xs.iter().any(|x| assigns(x, name));
-    let args = |xs: &[ExprOrSpread]| xs.iter().any(|x| assigns(&x.expr, name));
+pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
+    let any = |xs: &'s [Expr<'s>]| xs.iter().any(|x| assigns(x, name));
+    let args = |xs: &'s [ExprOrSpread<'s>]| xs.iter().any(|x| assigns(&x.expr, name));
     let prop = |p: &MemberProp| match p {
         MemberProp::Computed(k) => assigns(k, name),
         MemberProp::Name(_) | MemberProp::Private(_) => false,
@@ -100,7 +100,7 @@ pub(super) fn assigns(e: &Expr, name: &str) -> bool {
 
 /// Whether compiling `e` into a register writes that register only with its final
 /// instruction (so an exception part-way leaves the old value in place).
-pub(super) fn writes_dst_last(e: &Expr) -> bool {
+pub(super) fn writes_dst_last<'s>(e: &'s Expr<'s>) -> bool {
     match e.unparen() {
         Expr::Number(..)
         | Expr::String(..)
@@ -128,15 +128,15 @@ enum MemberRef {
     Super { base: Reg, key: Reg },
 }
 
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     /// Compiles `e` into `dst`.
-    pub(super) fn expr(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+    pub(super) fn expr(&mut self, e: &'s Expr<'s>, dst: Reg) -> CResult<()> {
         self.expr_named(e, dst, None)
     }
 
     /// Builds the string `parts` spell into `dst` with one `Concat`: each expression is
     /// evaluated and converted in order into its own register of a contiguous block.
-    fn concat_parts(&mut self, parts: &[TemplatePart<'_>], dst: Reg) -> CResult<()> {
+    fn concat_parts(&mut self, parts: &[TemplatePart<'s>], dst: Reg) -> CResult<()> {
         if parts.is_empty() {
             let c = self.str_const(ConstStr::from_units(Vec::new()));
             self.emit(Instr::LoadConst { dst, idx: c });
@@ -183,7 +183,7 @@ impl Compiler<'_> {
     }
 
     /// Compiles `e` for its side effects only (the value is discarded).
-    pub(super) fn effect_expr(&mut self, e: &Expr) -> CResult<()> {
+    pub(super) fn effect_expr(&mut self, e: &'s Expr<'s>) -> CResult<()> {
         let m = self.mark();
         match e.unparen() {
             Expr::Update {
@@ -230,7 +230,7 @@ impl Compiler<'_> {
                 }
             }
             Expr::Seq(items, _) => {
-                for x in items {
+                for x in *items {
                     self.effect_expr(x)?;
                 }
                 return Ok(());
@@ -245,7 +245,7 @@ impl Compiler<'_> {
 
     /// Emits a jump taken when `test` is truthy (`jump_if`) or falsy; returns it for patching.
     /// Relational tests compile to one compare-and-jump instruction.
-    pub(super) fn cond_jump(&mut self, test: &Expr, jump_if: bool) -> CResult<u32> {
+    pub(super) fn cond_jump(&mut self, test: &'s Expr<'s>, jump_if: bool) -> CResult<u32> {
         let m = self.mark();
         match test.unparen() {
             Expr::Binary(op, a, b, _)
@@ -303,7 +303,7 @@ impl Compiler<'_> {
 
     /// Returns a register holding `e`'s value: the binding register itself for plain local
     /// variables, otherwise a fresh temporary.
-    fn expr_any(&mut self, e: &Expr) -> CResult<Reg> {
+    fn expr_any(&mut self, e: &'s Expr<'s>) -> CResult<Reg> {
         if let Expr::Ident(n, _) = e
             && let Resolved::Local {
                 reg, check: false, ..
@@ -319,7 +319,12 @@ impl Compiler<'_> {
     /// Compiles `e` into `dst`, naming anonymous functions and classes `name`.
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // One arm per expression form.
-    pub(super) fn expr_named(&mut self, e: &Expr, dst: Reg, name: Option<&Name>) -> CResult<()> {
+    pub(super) fn expr_named(
+        &mut self,
+        e: &'s Expr<'s>,
+        dst: Reg,
+        name: Option<&Name<'s>>,
+    ) -> CResult<()> {
         let m = self.mark();
         match e {
             Expr::Ident(n, _) => {
@@ -370,7 +375,7 @@ impl Compiler<'_> {
             } => {
                 let (callee, this) = self.callee_and_this(tag)?;
                 let args = self.regs(u16::try_from(exprs.len() + 1).unwrap_or(u16::MAX));
-                let c = self.konst(Const::Template(strings.clone()));
+                let c = self.konst(Const::Template(owned_template(strings)));
                 self.emit(Instr::TemplateObject { dst: args, idx: c });
                 for (i, x) in exprs.iter().enumerate() {
                     self.expr(x, args + 1 + u16::try_from(i).unwrap_or(0))?;
@@ -399,7 +404,7 @@ impl Compiler<'_> {
                     u16::try_from(items.len()).unwrap_or(u16::MAX)
                 };
                 self.emit(Instr::NewArray { dst, cap });
-                for it in items {
+                for it in *items {
                     match it {
                         None => {
                             self.emit(Instr::ArrayPushHole { arr: dst });
@@ -638,7 +643,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn super_key(&mut self, prop: &MemberProp, key: Reg) -> CResult<()> {
+    fn super_key(&mut self, prop: &'s MemberProp<'s>, key: Reg) -> CResult<()> {
         match prop {
             MemberProp::Name(n) => {
                 let c = self.str_const(ConstStr::from(&**n));
@@ -651,7 +656,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn member_get(&mut self, obj: Reg, prop: &MemberProp, dst: Reg) -> CResult<()> {
+    fn member_get(&mut self, obj: Reg, prop: &'s MemberProp<'s>, dst: Reg) -> CResult<()> {
         match prop {
             MemberProp::Name(n) => {
                 let name = self.atom(n);
@@ -671,7 +676,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn args(&mut self, args: &[ExprOrSpread]) -> CResult<Reg> {
+    fn args(&mut self, args: &'s [ExprOrSpread<'s>]) -> CResult<Reg> {
         let n = u16::try_from(args.len()).unwrap_or(u16::MAX);
         let base = self.regs(n);
         for (i, a) in args.iter().enumerate() {
@@ -680,7 +685,7 @@ impl Compiler<'_> {
         Ok(base)
     }
 
-    fn spread_args(&mut self, args: &[ExprOrSpread]) -> CResult<Reg> {
+    fn spread_args(&mut self, args: &'s [ExprOrSpread<'s>]) -> CResult<Reg> {
         let arr = self.reg();
         self.emit(Instr::NewArray { dst: arr, cap: 0 });
         for a in args {
@@ -697,7 +702,7 @@ impl Compiler<'_> {
     }
 
     /// Evaluates a callee and its `this` value.
-    fn callee_and_this(&mut self, callee: &Expr) -> CResult<(Reg, Reg)> {
+    fn callee_and_this(&mut self, callee: &'s Expr<'s>) -> CResult<(Reg, Reg)> {
         let f = self.regs(2);
         let this = f + 1;
         match callee {
@@ -775,8 +780,8 @@ impl Compiler<'_> {
     #[allow(clippy::similar_names)] // Names mirror the intrinsics they hold.
     fn call(
         &mut self,
-        callee: &Expr,
-        args: &[ExprOrSpread],
+        callee: &'s Expr<'s>,
+        args: &'s [ExprOrSpread<'s>],
         optional: bool,
         dst: Reg,
     ) -> CResult<()> {
@@ -879,7 +884,7 @@ impl Compiler<'_> {
         self.konst(Const::Scope(Rc::new(desc)))
     }
 
-    fn super_call(&mut self, args: &[ExprOrSpread], dst: Reg) -> CResult<()> {
+    fn super_call(&mut self, args: &'s [ExprOrSpread<'s>], dst: Reg) -> CResult<()> {
         let func = self.regs(2);
         self.load_special(CALLEE, func);
         self.load_special(NEW_TARGET, func + 1);
@@ -931,7 +936,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn object_literal(&mut self, props: &[Prop], dst: Reg) -> CResult<()> {
+    fn object_literal(&mut self, props: &'s [Prop<'s>], dst: Reg) -> CResult<()> {
         let obj = self.reg();
         // The literal's own properties size its inline slots (a literal with a spread, or an
         // empty one, gets the default: properties are usually added after).
@@ -955,7 +960,7 @@ impl Compiler<'_> {
                     let v = self.reg();
                     let static_name = key.static_name();
                     if let Some(n) = &static_name {
-                        let n: Name = Rc::from(n.as_str());
+                        let n: Name<'s> = self.name(n);
                         self.expr_named(value, v, Some(&n))?;
                     } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
                         self.expr(value, v)?;
@@ -1017,7 +1022,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn unary(&mut self, op: UnaryOp, arg: &Expr, dst: Reg) -> CResult<()> {
+    fn unary(&mut self, op: UnaryOp, arg: &'s Expr<'s>, dst: Reg) -> CResult<()> {
         match op {
             UnaryOp::Typeof => {
                 if let Expr::Ident(n, _) = arg.unparen() {
@@ -1085,7 +1090,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn delete(&mut self, arg: &Expr, dst: Reg) -> CResult<()> {
+    fn delete(&mut self, arg: &'s Expr<'s>, dst: Reg) -> CResult<()> {
         match arg.unparen() {
             Expr::Member {
                 object,
@@ -1160,7 +1165,7 @@ impl Compiler<'_> {
     /// Evaluates a member reference once. With `read_first` (compound assignment and
     /// updates, which read before writing) a nullish base throws before the key is
     /// converted, as `GetValue` does.
-    fn member_ref(&mut self, e: &Expr, read_first: bool) -> CResult<Option<MemberRef>> {
+    fn member_ref(&mut self, e: &'s Expr<'s>, read_first: bool) -> CResult<Option<MemberRef>> {
         Ok(match e.unparen() {
             Expr::Member { object, prop, .. } => {
                 let obj = self.reg();
@@ -1288,7 +1293,13 @@ impl Compiler<'_> {
     }
 
     /// `name op= value` on a dynamically resolved name (the reference is resolved once).
-    fn compound_dynamic(&mut self, op: BinOp, name: u32, value: &Expr, dst: Reg) -> CResult<()> {
+    fn compound_dynamic(
+        &mut self,
+        op: BinOp,
+        name: u32,
+        value: &'s Expr<'s>,
+        dst: Reg,
+    ) -> CResult<()> {
         let base = self.reg();
         self.emit(Instr::ResolveRef { dst: base, name });
         let cur = self.reg();
@@ -1313,7 +1324,13 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn update(&mut self, increment: bool, prefix: bool, target: &Expr, dst: Reg) -> CResult<()> {
+    fn update(
+        &mut self,
+        increment: bool,
+        prefix: bool,
+        target: &'s Expr<'s>,
+        dst: Reg,
+    ) -> CResult<()> {
         let op = if increment { UnOp::Inc } else { UnOp::Dec };
         if let Expr::Ident(n, _) = target.unparen()
             && let Some(reg) = self.plain_local(n)
@@ -1392,7 +1409,13 @@ impl Compiler<'_> {
     }
 
     #[allow(clippy::too_many_lines)] // One arm per assignment operator and target form.
-    fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr, dst: Reg) -> CResult<()> {
+    fn assign(
+        &mut self,
+        op: AssignOp,
+        target: &'s Pattern<'s>,
+        value: &'s Expr<'s>,
+        dst: Reg,
+    ) -> CResult<()> {
         match op {
             AssignOp::Assign => match target {
                 Pattern::Ident(n, span) => {
@@ -1427,16 +1450,16 @@ impl Compiler<'_> {
                 }
             },
             AssignOp::Binary(b) => {
-                let target_expr = match target {
-                    Pattern::Ident(n, s) => Expr::Ident(n.clone(), *s),
-                    Pattern::Expr(e) => (**e).clone(),
+                let target_expr: &'s Expr<'s> = match target {
+                    Pattern::Ident(n, s) => self.arena.alloc(Expr::Ident(*n, *s)),
+                    Pattern::Expr(e) => e,
                     _ => return Ok(()),
                 };
-                if let Expr::Ident(n, _) = &target_expr
+                if let Expr::Ident(n, _) = target_expr
                     && let Resolved::Dynamic(name) = self.resolve_name(n)
                 {
                     self.compound_dynamic(bin_op(b), name, value, dst)?;
-                } else if let Expr::Ident(n, _) = &target_expr {
+                } else if let Expr::Ident(n, _) = target_expr {
                     let cur = self.reg();
                     self.load_name(n, cur);
                     let v = self.reg();
@@ -1448,7 +1471,7 @@ impl Compiler<'_> {
                         b: v,
                     });
                     self.store_name(n, dst);
-                } else if let Some(r) = self.member_ref(&target_expr, true)? {
+                } else if let Some(r) = self.member_ref(target_expr, true)? {
                     let cur = self.reg();
                     self.member_ref_get(&r, cur);
                     let v = self.reg();
@@ -1463,9 +1486,9 @@ impl Compiler<'_> {
                 }
             }
             AssignOp::Logical(l) => {
-                let target_expr = match target {
-                    Pattern::Ident(n, s) => Expr::Ident(n.clone(), *s),
-                    Pattern::Expr(e) => (**e).clone(),
+                let target_expr: &'s Expr<'s> = match target {
+                    Pattern::Ident(n, s) => self.arena.alloc(Expr::Ident(*n, *s)),
+                    Pattern::Expr(e) => e,
                     _ => return Ok(()),
                 };
                 let short = |c: &mut Self, r: Reg| match l {
@@ -1482,7 +1505,7 @@ impl Compiler<'_> {
                         target: u32::MAX,
                     }),
                 };
-                if let Expr::Ident(n, _) = &target_expr
+                if let Expr::Ident(n, _) = target_expr
                     && let Resolved::Dynamic(name) = self.resolve_name(n)
                 {
                     let base = self.reg();
@@ -1496,13 +1519,13 @@ impl Compiler<'_> {
                         src: dst,
                     });
                     self.patch_here(j);
-                } else if let Expr::Ident(n, _) = &target_expr {
+                } else if let Expr::Ident(n, _) = target_expr {
                     self.load_name(n, dst);
                     let j = short(self, dst);
                     self.expr_named(value, dst, Some(n))?;
                     self.store_name(n, dst);
                     self.patch_here(j);
-                } else if let Some(r) = self.member_ref(&target_expr, true)? {
+                } else if let Some(r) = self.member_ref(target_expr, true)? {
                     self.member_ref_get(&r, dst);
                     let j = short(self, dst);
                     self.expr(value, dst)?;
@@ -1543,7 +1566,7 @@ impl Compiler<'_> {
     }
 
     #[allow(clippy::too_many_lines)] // The `yield*` protocol has many steps.
-    fn yield_star(&mut self, arg: Option<&Expr>, dst: Reg) -> CResult<()> {
+    fn yield_star(&mut self, arg: Option<&'s Expr<'s>>, dst: Reg) -> CResult<()> {
         let is_async = self.fr().is_async;
         let obj = self.reg();
         if let Some(a) = arg {
@@ -1735,7 +1758,7 @@ impl Compiler<'_> {
 
 /// The source position a call is reported at (error stacks): the property name of a method
 /// call, as V8 reports it, otherwise the callee.
-fn call_position(callee: &Expr) -> u32 {
+fn call_position<'s>(callee: &'s Expr<'s>) -> u32 {
     match callee.unparen() {
         Expr::Member {
             prop: crate::ast::MemberProp::Name(name),
@@ -1758,14 +1781,14 @@ pub(super) enum TemplatePart<'e> {
     /// Literal text.
     Text(&'e [u16]),
     /// An expression, converted with the given operator right after it is evaluated.
-    Expr(&'e Expr, UnOp),
+    Expr(&'e Expr<'e>, UnOp),
 }
 
 /// The pieces of `a + b + c + ...` when its leftmost operand is a string literal (or a
 /// template), so every `+` concatenates: each later operand becomes
 /// `ToString(ToPrimitive(x))`, converted right after it is evaluated as the spec orders it.
 /// `None` for chains of fewer than three operands, which gain nothing.
-fn string_chain(e: &Expr) -> Option<Vec<TemplatePart<'_>>> {
+fn string_chain<'e>(e: &'e Expr<'e>) -> Option<Vec<TemplatePart<'e>>> {
     let mut rights = Vec::new();
     let mut cur = e;
     while let Expr::Binary(BinaryOp::Add, a, b, _) = cur {
@@ -1787,4 +1810,12 @@ fn string_chain(e: &Expr) -> Option<Vec<TemplatePart<'_>>> {
         }
     }
     Some(parts)
+}
+
+/// The compiled code's copy of a template literal's strings.
+fn owned_template(t: &crate::ast::TemplateStrings<'_>) -> Rc<crate::bytecode::TemplateStrings> {
+    Rc::new(crate::bytecode::TemplateStrings {
+        cooked: t.cooked.iter().map(|c| c.map(Rc::from)).collect(),
+        raw: t.raw.iter().map(|&r| Rc::from(r)).collect(),
+    })
 }

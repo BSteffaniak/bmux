@@ -228,7 +228,8 @@ fn run_parse_only(src: &str, meta: &Meta, strict: bool) -> bool {
         strict: strict && !module,
         ..ParseOptions::default()
     };
-    let result = parse(src, options);
+    let arena = bmux_js::arena::Arena::new();
+    let result = parse(src, &arena, options);
     match meta.negative_phase.as_deref() {
         Some("parse") => result.is_err(),
         _ => result.is_ok(),

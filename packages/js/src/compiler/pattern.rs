@@ -22,11 +22,11 @@ enum Prepared {
     Super { base: Reg, key: Reg },
 }
 
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     /// Binds `pattern` to the value in `src`.
     pub(super) fn bind_pattern(
         &mut self,
-        pattern: &Pattern,
+        pattern: &'s Pattern<'s>,
         src: Reg,
         mode: BindMode,
     ) -> CResult<()> {
@@ -72,7 +72,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn prepare_target(&mut self, e: &Expr) -> CResult<Prepared> {
+    fn prepare_target(&mut self, e: &'s Expr<'s>) -> CResult<Prepared> {
         Ok(match e.unparen() {
             Expr::Member { object, prop, .. } => {
                 let obj = self.reg();
@@ -145,7 +145,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn prop_key(&mut self, key: &PropKey, dst: Reg) -> CResult<()> {
+    fn prop_key(&mut self, key: &'s PropKey<'s>, dst: Reg) -> CResult<()> {
         match key {
             PropKey::Name(s) => {
                 let c = self.str_const(crate::string::ConstStr::from_units(s.to_vec()));
@@ -175,14 +175,14 @@ impl Compiler<'_> {
     }
 
     /// Loads a property key into `dst` (shared with object literals and classes).
-    pub(super) fn property_key(&mut self, key: &PropKey, dst: Reg) -> CResult<()> {
+    pub(super) fn property_key(&mut self, key: &'s PropKey<'s>, dst: Reg) -> CResult<()> {
         self.prop_key(key, dst)
     }
 
     fn bind_object(
         &mut self,
-        props: &[crate::ast::PatProp],
-        rest: Option<&Pattern>,
+        props: &'s [crate::ast::PatProp<'s>],
+        rest: Option<&'s Pattern<'s>>,
         src: Reg,
         mode: BindMode,
     ) -> CResult<()> {
@@ -211,10 +211,7 @@ impl Compiler<'_> {
             // Assignment targets are evaluated before the property is read.
             let target_expr = match &p.value {
                 Pattern::Expr(e) => Some((&**e, None)),
-                Pattern::Assign(t, d) => match &**t {
-                    Pattern::Expr(e) => Some((&**e, Some(d))),
-                    _ => None,
-                },
+                Pattern::Assign(Pattern::Expr(e), d) => Some((&**e, Some(d))),
                 _ => None,
             };
             if let Some((e, default)) = target_expr {
@@ -270,13 +267,10 @@ impl Compiler<'_> {
     /// Binds an identifier target (with an optional default) of an assignment pattern
     /// property when it resolves dynamically (inside `with`, or after sloppy eval): the
     /// reference is resolved before the property is read. Returns whether it applied.
-    fn bind_dynamic_prop(&mut self, target: &Pattern, src: Reg, key: Reg) -> CResult<bool> {
+    fn bind_dynamic_prop(&mut self, target: &'s Pattern<'s>, src: Reg, key: Reg) -> CResult<bool> {
         let (n, default) = match target {
             Pattern::Ident(n, _) => (n, None),
-            Pattern::Assign(t, d) => match &**t {
-                Pattern::Ident(n, _) => (n, Some(d)),
-                _ => return Ok(false),
-            },
+            Pattern::Assign(Pattern::Ident(n, _), d) => (n, Some(d)),
             _ => return Ok(false),
         };
         let super::Resolved::Dynamic(name) = self.resolve_name(n) else {
@@ -305,8 +299,8 @@ impl Compiler<'_> {
     #[allow(clippy::too_many_lines)] // Iterator protocol bookkeeping for each element form.
     fn bind_array(
         &mut self,
-        elems: &[Option<Pattern>],
-        rest: Option<&Pattern>,
+        elems: &'s [Option<Pattern<'s>>],
+        rest: Option<&'s Pattern<'s>>,
         src: Reg,
         mode: BindMode,
     ) -> CResult<()> {

@@ -89,15 +89,27 @@ impl Runtime {
         source: &str,
         name: &str,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
-        let program = parse(
+        let arena = self.take_arena();
+        let r = parse(
             source,
+            &arena,
             ParseOptions {
                 lazy: true,
                 ..ParseOptions::default()
             },
-        )?;
-        let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
-        c.compile_program(&program)
+        )
+        .and_then(|program| {
+            let mut c = Compiler::new(
+                &mut self.atoms,
+                &arena,
+                source,
+                Rc::from(source),
+                Rc::from(name),
+            );
+            c.compile_program(&program)
+        });
+        self.put_arena(arena);
+        r
     }
 
     fn push_code_frame(
@@ -284,18 +296,27 @@ impl Runtime {
     /// `PerformEval` for indirect eval.
     pub(crate) fn indirect_eval(&mut self, s: JsStr) -> JsResult<Value> {
         let src = s.to_rust_string(&self.heap);
-        let program = match parse(
+        let arena = self.take_arena();
+        let compiled = parse(
             &src,
+            &arena,
             ParseOptions {
                 lazy: true,
                 ..ParseOptions::default()
             },
-        ) {
-            Ok(p) => p,
-            Err(e) => return self.syntax_error(&e.message),
-        };
-        let mut c = Compiler::new(&mut self.atoms, Rc::from(src.as_str()), Rc::from("eval"));
-        let code = match c.compile_eval(&program, &[], false, false) {
+        )
+        .and_then(|program| {
+            let mut c = Compiler::new(
+                &mut self.atoms,
+                &arena,
+                &src,
+                Rc::from(src.as_str()),
+                Rc::from("eval"),
+            );
+            c.compile_eval(&program, &[], false, false)
+        });
+        self.put_arena(arena);
+        let code = match compiled {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),
         };
@@ -313,6 +334,20 @@ impl Runtime {
         desc: &ScopeDesc,
         dst: u16,
     ) -> JsResult<bool> {
+        let arena = self.take_arena();
+        let r = self.push_direct_eval_in(&arena, s, desc, dst);
+        self.put_arena(arena);
+        r
+    }
+
+    #[allow(clippy::similar_names)] // Names mirror the intrinsics they hold.
+    fn push_direct_eval_in(
+        &mut self,
+        arena: &crate::arena::Arena,
+        s: JsStr,
+        desc: &ScopeDesc,
+        dst: u16,
+    ) -> JsResult<bool> {
         let src = s.to_rust_string(&self.heap);
         let caller = self.frames.last().expect("frame");
         let options = ParseOptions {
@@ -325,7 +360,7 @@ impl Runtime {
             lazy: true,
             ..ParseOptions::default()
         };
-        let program = match parse_with_private_names(&src, options, &desc.private_names) {
+        let program = match parse_with_private_names(&src, arena, options, &desc.private_names) {
             Ok(p) => p,
             Err(e) => return self.syntax_error(&e.message),
         };
@@ -333,7 +368,7 @@ impl Runtime {
         // would land in the parameter scope).
         if desc.in_params
             && !program.strict
-            && (crate::compiler::var_declared_names(&program.body)
+            && (crate::compiler::var_declared_names(program.body)
                 .iter()
                 .any(|n| &**n == "arguments"))
         {
@@ -341,7 +376,7 @@ impl Runtime {
         }
         // Nor redeclare a parameter (or another binding of the parameter scope).
         if (desc.in_params || desc.in_arrow_params) && !program.strict {
-            let vars = crate::compiler::var_declared_names(&program.body);
+            let vars = crate::compiler::var_declared_names(program.body);
             let mut env = self.frames.last().and_then(|f| f.env);
             while let Some(e) = env {
                 let (names, var_scope, parent) = {
@@ -381,7 +416,13 @@ impl Runtime {
             caller.callee,
             caller.new_target.clone(),
         );
-        let mut c = Compiler::new(&mut self.atoms, Rc::from(src.as_str()), Rc::from("eval"));
+        let mut c = Compiler::new(
+            &mut self.atoms,
+            arena,
+            &src,
+            Rc::from(src.as_str()),
+            Rc::from("eval"),
+        );
         let code = match c.compile_eval(&program, &outer, true, desc.this_in_env) {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),
@@ -414,6 +455,19 @@ impl Runtime {
     /// `CreateDynamicFunction`.
     pub(crate) fn create_dynamic_function(
         &mut self,
+        args: &[Value],
+        nt: Option<&Value>,
+        kind: DynamicKind,
+    ) -> JsResult<Value> {
+        let arena = self.take_arena();
+        let r = self.create_dynamic_function_in(&arena, args, nt, kind);
+        self.put_arena(arena);
+        r
+    }
+
+    fn create_dynamic_function_in(
+        &mut self,
+        arena: &crate::arena::Arena,
         args: &[Value],
         nt: Option<&Value>,
         kind: DynamicKind,
@@ -454,8 +508,8 @@ impl Runtime {
         }
         // Parameters and body must each parse on their own (the parameters here, the body below).
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
-        let ok_params =
-            parse(&check_params, ParseOptions::default()).is_ok_and(|prog| prog.body.len() == 1);
+        let ok_params = parse(&check_params, arena, ParseOptions::default())
+            .is_ok_and(|prog| prog.body.len() == 1);
         if !ok_params {
             return self.syntax_error("invalid function parameters");
         }
@@ -468,6 +522,7 @@ impl Runtime {
         let wrapped = format!("({source})");
         let program = match parse(
             &wrapped,
+            arena,
             ParseOptions {
                 lazy: true,
                 ..ParseOptions::default()
@@ -479,19 +534,21 @@ impl Runtime {
         let whole =
             crate::lexer::Span::new(1, u32::try_from(wrapped.len() - 1).unwrap_or(u32::MAX));
         let single = program.body.len() == 1;
-        let func = match program.body.into_iter().next() {
+        let func = match program.body.first() {
             Some(crate::ast::Stmt::Expr(e, _)) if single => match e.unparen() {
-                crate::ast::Expr::Function(f) if f.span == whole => Rc::clone(f),
+                crate::ast::Expr::Function(f) if f.span == whole => *f,
                 _ => return self.syntax_error("invalid function body"),
             },
             _ => return self.syntax_error("invalid function body"),
         };
         let mut c = Compiler::new(
             &mut self.atoms,
+            arena,
+            &wrapped,
             Rc::from(wrapped.as_str()),
             Rc::from("anonymous"),
         );
-        let code = match c.compile_function(&func, Some(crate::string::ConstStr::from("anonymous")))
+        let code = match c.compile_function(func, Some(crate::string::ConstStr::from("anonymous")))
         {
             Ok(c) => c,
             Err(e) => return self.syntax_error(&e.message),

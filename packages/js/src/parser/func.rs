@@ -8,9 +8,9 @@ use crate::ast::{
 };
 use crate::lexer::{Punct, Span, SyntaxError, TokenKind};
 
-struct Saved {
+struct Saved<'a> {
     ctx: Ctx,
-    labels: Vec<super::Label>,
+    labels: Vec<super::Label<'a>>,
     breakable: u32,
     iteration: u32,
     cover: Option<u32>,
@@ -19,8 +19,8 @@ struct Saved {
     children: usize,
 }
 
-impl Parser<'_> {
-    fn enter_function(&mut self, ctx: Ctx) -> Saved {
+impl<'a> Parser<'a> {
+    fn enter_function(&mut self, ctx: Ctx) -> Saved<'a> {
         let saved = Saved {
             ctx: self.ctx,
             labels: std::mem::take(&mut self.labels),
@@ -39,7 +39,7 @@ impl Parser<'_> {
         saved
     }
 
-    fn leave_function(&mut self, saved: Saved, is_arrow: bool) -> FnFlags {
+    fn leave_function(&mut self, saved: Saved<'a>, is_arrow: bool) -> FnFlags {
         self.pop_scope();
         let flags = self.fn_flags.pop().unwrap_or_default();
         if is_arrow && let Some(parent) = self.fn_flags.last_mut() {
@@ -62,7 +62,7 @@ impl Parser<'_> {
         &mut self,
         default_export: bool,
         _list_item: bool,
-    ) -> Result<Stmt, SyntaxError> {
+    ) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         let is_async = self.eat_kw("async")?;
         self.expect_kw("function")?;
@@ -86,7 +86,7 @@ impl Parser<'_> {
         Ok(Stmt::Function(f))
     }
 
-    pub fn parse_function_expression(&mut self, is_async: bool) -> Result<Expr, SyntaxError> {
+    pub fn parse_function_expression(&mut self, is_async: bool) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
         if is_async {
             self.advance()?;
@@ -94,7 +94,7 @@ impl Parser<'_> {
         self.expect_kw("function")?;
         let is_generator = self.eat(Punct::Star)?;
         let name = if let TokenKind::Identifier { name, .. } = &self.tok.kind {
-            let name: Name = name.clone();
+            let name: Name<'a> = *name;
             let span = self.tok.span;
             // The name is checked in the function's own yield/await context.
             let saved = self.ctx;
@@ -145,29 +145,31 @@ impl Parser<'_> {
     pub fn parse_function_rest(
         &mut self,
         start: u32,
-        name: Option<(Name, Span)>,
+        name: Option<(Name<'a>, Span)>,
         kind: FunctionKind,
         is_async: bool,
         is_generator: bool,
-    ) -> Result<Rc<Function>, SyntaxError> {
+    ) -> Result<&'a Function<'a>, SyntaxError> {
         self.parse_function_rest_lazy(start, name, kind, is_async, is_generator, true)
     }
 
     fn parse_function_rest_lazy(
         &mut self,
         start: u32,
-        name: Option<(Name, Span)>,
+        name: Option<(Name<'a>, Span)>,
         kind: FunctionKind,
         is_async: bool,
         is_generator: bool,
         lazy_ok: bool,
-    ) -> Result<Rc<Function>, SyntaxError> {
+    ) -> Result<&'a Function<'a>, SyntaxError> {
         let offset = self.tok.span.start;
         if let Some(f) = self.skip_lazy(offset)? {
             return Ok(f);
         }
         let outer = self.ctx;
         let ctx = self.function_ctx(kind, is_async, is_generator);
+        let mark = self.arena.mark();
+        let private_refs = self.private_scopes.last().map_or(0, |p| p.referenced.len());
         let saved = self.enter_function(ctx);
         let result = self.parse_params_and_body(start, name, kind, is_async, is_generator);
         let flags = self.leave_function(saved, false);
@@ -176,17 +178,54 @@ impl Parser<'_> {
         f.uses_arguments = flags.uses_arguments;
         if lazy_ok {
             self.make_lazy(&mut f, offset, outer, false);
+            if f.lazy.is_some() {
+                self.release_body(mark, private_refs)?;
+            }
         }
         Ok(self.register_lazy(f))
     }
 
+    /// Drops the tree of a lazy function's body (everything the arena got since `mark`): the
+    /// function keeps only its header, its lazy data lives outside the arena, and the token
+    /// after it is scanned again. Kept when a private name referenced inside is not a slice of
+    /// the source (an escaped name, decoded into the arena).
+    fn release_body(
+        &mut self,
+        mark: crate::arena::Mark,
+        private_refs: usize,
+    ) -> Result<(), SyntaxError> {
+        let src = self.lx.source();
+        let (base, end) = (src.as_ptr() as usize, src.as_ptr() as usize + src.len());
+        let in_source = |n: &Name<'a>| {
+            let p = n.as_ptr() as usize;
+            p >= base && p + n.len() <= end
+        };
+        if let Some(p) = self.private_scopes.last()
+            && p.referenced[private_refs.min(p.referenced.len())..]
+                .iter()
+                .any(|(n, _)| !in_source(n))
+        {
+            return Ok(());
+        }
+        // SAFETY: nothing allocated since `mark` is referenced any more: the body's nodes were
+        // dropped from `f`, its lazy data (`Rc`s) and names that stay (private references,
+        // checked above) are outside the arena, the parser's scopes for the body were popped,
+        // and the lookahead token (which may hold decoded text) is scanned again below.
+        unsafe { self.arena.release(mark) };
+        self.lx.seek(self.prev_end as usize);
+        self.tok = self.lx.next_token()?;
+        Ok(())
+    }
+
     /// Drops a checked function's parameters and body when lazy compilation applies, keeping
     /// what is needed to parse it again and to compile the enclosing function.
-    fn make_lazy(&mut self, f: &mut Function, offset: u32, ctx: Ctx, outer_static_block: bool) {
+    fn make_lazy(&mut self, f: &mut Function<'a>, offset: u32, ctx: Ctx, outer_static_block: bool) {
         if !self.options.lazy || f.has_direct_eval || self.reparse_offset == Some(offset) {
             return;
         }
-        let refs = crate::compiler::analysis::Analysis::default().refs(f);
+        let tree = self.alloc(*f);
+        let refs =
+            crate::compiler::analysis::Analysis::new(self.lx.source(), self.arena).refs(tree);
         if refs.has_eval() {
             return;
         }
@@ -197,45 +236,71 @@ impl Parser<'_> {
                 .count(),
         )
         .unwrap_or(0);
-        f.params = Vec::new();
-        f.body = Vec::new();
         let inner = self
             .lazy_children
             .split_off(self.children_mark.min(self.lazy_children.len()));
-        f.lazy = Some(Box::new(crate::ast::LazyFunction {
+        let lazy = Rc::new(crate::ast::LazyFunction {
+            name: f.name.map(|n| crate::ast::OwnedName::from(&*n)),
+            kind: f.kind,
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            strict: f.strict,
+            uses_arguments: f.uses_arguments,
+            span: f.span,
             offset,
             ctx,
             outer_static_block,
             length,
             refs,
             inner,
-        }));
+        });
+        self.lazy_children
+            .push((offset, f.span.end, Rc::clone(&lazy)));
+        f.params = &[];
+        f.body = &[];
+        f.lazy = Some(self.arena.keep(lazy));
     }
 
-    /// Records a lazy function for its enclosing function's [`crate::ast::LazyFunction`].
-    fn register_lazy(&mut self, f: Function) -> Rc<Function> {
-        let f = Rc::new(f);
-        if let Some(l) = &f.lazy {
-            self.lazy_children.push((l.offset, f.span.end, f.clone()));
-        }
-        f
+    /// Moves a parsed function into the arena.
+    fn register_lazy(&self, f: Function<'a>) -> &'a Function<'a> {
+        self.alloc(f)
     }
 
     /// When parsing a function again, a nested lazy function starting at `offset` is taken
     /// from the first parse without parsing it again.
-    fn skip_lazy(&mut self, offset: u32) -> Result<Option<Rc<Function>>, SyntaxError> {
+    fn skip_lazy(&mut self, offset: u32) -> Result<Option<&'a Function<'a>>, SyntaxError> {
         let Ok(i) = self.skip.binary_search_by_key(&offset, |(o, _, _)| *o) else {
             return Ok(None);
         };
-        let (_, end, f) = self.skip[i].clone();
+        let (_, end, lazy) = self.skip[i].clone();
         self.lx.seek(end as usize);
         self.tok = self.lx.next_token()?;
         self.prev_end = end;
-        self.lazy_children.push((offset, end, f.clone()));
-        Ok(Some(f))
+        self.lazy_children.push((offset, end, Rc::clone(&lazy)));
+        Ok(Some(self.lazy_header(lazy)))
     }
 
-    pub(super) fn parse_params(&mut self) -> Result<Vec<Param>, SyntaxError> {
+    /// The tree node of a lazy function from an earlier parse.
+    fn lazy_header(&self, lazy: Rc<crate::ast::LazyFunction>) -> &'a Function<'a> {
+        let f = Function {
+            name: lazy.name.as_deref().map(|n| self.name_str(n)),
+            params: &[],
+            body: &[],
+            kind: lazy.kind,
+            is_async: lazy.is_async,
+            is_generator: lazy.is_generator,
+            strict: lazy.strict,
+            simple_params: false,
+            expression_body: false,
+            has_direct_eval: false,
+            uses_arguments: lazy.uses_arguments,
+            span: lazy.span,
+            lazy: Some(self.arena.keep(lazy)),
+        };
+        self.alloc(f)
+    }
+
+    pub(super) fn parse_params(&mut self) -> Result<Vec<Param<'a>>, SyntaxError> {
         self.expect(Punct::LParen)?;
         self.ctx.in_params = true;
         let result = (|| {
@@ -269,7 +334,7 @@ impl Parser<'_> {
     /// Declares parameters and checks duplicates / strict-mode names.
     fn check_params(
         &mut self,
-        params: &[Param],
+        params: &[Param<'a>],
         allow_duplicates: bool,
         recheck_names: bool,
     ) -> Result<(), SyntaxError> {
@@ -285,7 +350,7 @@ impl Parser<'_> {
                 return self.error(format!("duplicate parameter `{n}`"), s.start);
             }
             if let Some(scope) = self.scopes.last_mut() {
-                scope.params.insert(n.clone());
+                scope.params.insert(*n);
             }
         }
         Ok(())
@@ -294,11 +359,11 @@ impl Parser<'_> {
     fn parse_params_and_body(
         &mut self,
         start: u32,
-        name: Option<(Name, Span)>,
+        name: Option<(Name<'a>, Span)>,
         kind: FunctionKind,
         is_async: bool,
         is_generator: bool,
-    ) -> Result<Function, SyntaxError> {
+    ) -> Result<Function<'a>, SyntaxError> {
         let params = if kind == FunctionKind::ClassInitializer {
             Vec::new()
         } else {
@@ -347,8 +412,8 @@ impl Parser<'_> {
         self.advance()?;
         Ok(Function {
             name: name.map(|(n, _)| n),
-            params,
-            body,
+            params: self.slice(params),
+            body: self.slice(body),
             kind,
             is_async,
             is_generator,
@@ -366,10 +431,10 @@ impl Parser<'_> {
     pub fn parse_arrow_function(
         &mut self,
         start: u32,
-        params: Vec<Param>,
+        params: Vec<Param<'a>>,
         is_async: bool,
         _single: bool,
-    ) -> Result<Expr, SyntaxError> {
+    ) -> Result<Expr<'a>, SyntaxError> {
         if self.tok.newline_before {
             return self.error("line break before `=>`", self.start());
         }
@@ -440,12 +505,12 @@ impl Parser<'_> {
                 expression_body = true;
                 let e = self.parse_assignment()?;
                 let span = e.span();
-                body.push(Stmt::Return(Some(Box::new(e)), span));
+                body.push(Stmt::Return(Some(self.alloc(e)), span));
             }
             Ok(Function {
                 name: None,
-                params,
-                body,
+                params: self.slice(params),
+                body: self.slice(body),
                 kind: FunctionKind::Arrow,
                 is_async,
                 is_generator: false,
@@ -474,11 +539,14 @@ impl Parser<'_> {
         is_async: bool,
         is_generator: bool,
         in_class: bool,
-    ) -> Result<Rc<Function>, SyntaxError> {
+    ) -> Result<&'a Function<'a>, SyntaxError> {
         self.parse_function_rest_lazy(start, None, kind, is_async, is_generator, !in_class)
     }
 
-    pub fn parse_class_declaration(&mut self, default_export: bool) -> Result<Stmt, SyntaxError> {
+    pub fn parse_class_declaration(
+        &mut self,
+        default_export: bool,
+    ) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let name = if default_export && (self.is_kw("extends") || self.is(Punct::LBrace)) {
@@ -496,7 +564,7 @@ impl Parser<'_> {
         Ok(Stmt::Class(c))
     }
 
-    pub fn parse_class_expression(&mut self) -> Result<Expr, SyntaxError> {
+    pub fn parse_class_expression(&mut self) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let name =
@@ -515,8 +583,8 @@ impl Parser<'_> {
     fn parse_class_rest(
         &mut self,
         start: u32,
-        name: Option<Name>,
-    ) -> Result<Rc<Class>, SyntaxError> {
+        name: Option<Name<'a>>,
+    ) -> Result<&'a Class<'a>, SyntaxError> {
         let saved_strict = self.ctx.strict;
         self.ctx.strict = true;
         let result = self.parse_class_inner(start, name);
@@ -527,10 +595,13 @@ impl Parser<'_> {
     fn parse_class_inner(
         &mut self,
         start: u32,
-        name: Option<Name>,
-    ) -> Result<Rc<Class>, SyntaxError> {
+        name: Option<Name<'a>>,
+    ) -> Result<&'a Class<'a>, SyntaxError> {
         let super_class = if self.eat_kw("extends")? {
-            Some(Box::new(self.parse_lhs_for_heritage()?))
+            Some({
+                let v = self.parse_lhs_for_heritage()?;
+                self.alloc(v)
+            })
         } else {
             None
         };
@@ -550,16 +621,16 @@ impl Parser<'_> {
                 None => return self.error(format!("undeclared private name #{n}"), at),
             }
         }
-        Ok(Rc::new(Class {
+        Ok(self.alloc(Class {
             name,
             super_class,
             constructor,
-            members,
+            members: self.slice(members),
             span: self.span_from(start),
         }))
     }
 
-    fn parse_lhs_for_heritage(&mut self) -> Result<Expr, SyntaxError> {
+    fn parse_lhs_for_heritage(&mut self) -> Result<Expr<'a>, SyntaxError> {
         // `ClassHeritage: extends LeftHandSideExpression`: parse a unary-level expression and
         // reject anything that is not a left-hand-side expression.
         let at = self.start();
@@ -572,7 +643,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_assignment_no_arrow_lhs(&mut self) -> Result<Expr, SyntaxError> {
+    fn parse_assignment_no_arrow_lhs(&mut self) -> Result<Expr<'a>, SyntaxError> {
         self.parse_lhs()
     }
 
@@ -580,7 +651,7 @@ impl Parser<'_> {
     fn parse_class_body(
         &mut self,
         derived: bool,
-    ) -> Result<(Option<Rc<Function>>, Vec<ClassMember>), SyntaxError> {
+    ) -> Result<(Option<&'a Function<'a>>, Vec<ClassMember<'a>>), SyntaxError> {
         let mut constructor = None;
         let mut members = Vec::new();
         while !self.eat(Punct::RBrace)? {
@@ -611,7 +682,7 @@ impl Parser<'_> {
                 members.push(ClassMember {
                     kind: ClassMemberKind::StaticBlock,
                     is_static: true,
-                    key: PropKey::Name(Rc::from(Vec::new())),
+                    key: PropKey::Name(&[]),
                     value: Some(block),
                     span: self.span_from(start),
                 });
@@ -747,7 +818,7 @@ impl Parser<'_> {
 
     fn declare_private(
         &mut self,
-        name: &Name,
+        name: &Name<'a>,
         kind: PrivateKind,
         at: u32,
     ) -> Result<(), SyntaxError> {
@@ -766,13 +837,13 @@ impl Parser<'_> {
             };
             match combined {
                 Some(c) => {
-                    scope.declared.insert(name.clone(), c);
+                    scope.declared.insert(*name, c);
                     return Ok(());
                 }
                 None => return self.error(format!("duplicate private name #{name}"), at),
             }
         }
-        scope.declared.insert(name.clone(), kind);
+        scope.declared.insert(*name, kind);
         Ok(())
     }
 
@@ -794,7 +865,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_field_initializer(&mut self, start: u32) -> Result<Rc<Function>, SyntaxError> {
+    fn parse_field_initializer(&mut self, start: u32) -> Result<&'a Function<'a>, SyntaxError> {
         let ctx = self.initializer_ctx();
         let outer_await = self.ctx.await_kw || self.ctx.static_block;
         let saved = self.enter_function(ctx);
@@ -804,10 +875,13 @@ impl Parser<'_> {
         let flags = self.leave_function(saved, false);
         let e = result?;
         let span = e.span();
-        Ok(Rc::new(Function {
+        Ok(self.alloc(Function {
             name: None,
-            params: Vec::new(),
-            body: vec![Stmt::Return(Some(Box::new(e)), span)],
+            params: self.slice(Vec::new()),
+            body: {
+                let v = vec![Stmt::Return(Some(self.alloc(e)), span)];
+                self.slice(v)
+            },
             kind: FunctionKind::ClassInitializer,
             is_async: false,
             is_generator: false,
@@ -821,7 +895,7 @@ impl Parser<'_> {
         }))
     }
 
-    fn parse_static_block(&mut self, start: u32) -> Result<Rc<Function>, SyntaxError> {
+    fn parse_static_block(&mut self, start: u32) -> Result<&'a Function<'a>, SyntaxError> {
         let mut ctx = self.initializer_ctx();
         ctx.static_block = true;
         let saved = self.enter_function(ctx);
@@ -836,10 +910,10 @@ impl Parser<'_> {
         })();
         let flags = self.leave_function(saved, false);
         let body = result?;
-        Ok(Rc::new(Function {
+        Ok(self.alloc(Function {
             name: None,
-            params: Vec::new(),
-            body,
+            params: self.slice(Vec::new()),
+            body: self.slice(body),
             kind: FunctionKind::ClassInitializer,
             is_async: false,
             is_generator: false,

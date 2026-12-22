@@ -9,40 +9,41 @@ use crate::module::ModuleInfo;
 use crate::string::ConstStr;
 use crate::value::Atom;
 
-fn request_index(requests: &mut Vec<Rc<str>>, s: &Name) -> usize {
+fn request_index(requests: &mut Vec<Rc<str>>, s: &Name<'_>) -> usize {
     if let Some(i) = requests.iter().position(|r| **r == **s) {
         return i;
     }
-    requests.push(s.clone());
+    requests.push(Rc::from(&**s));
     requests.len() - 1
 }
 
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     /// Compiles a module body and its static import / export records.
     ///
     /// # Errors
     ///
     /// * Reserved for compile-time limits.
     #[allow(clippy::too_many_lines)] // Collects every kind of module record in one pass.
-    pub fn compile_module(&mut self, program: &Program) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
+    pub fn compile_module(
+        &mut self,
+        program: &'s Program<'s>,
+    ) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
         let mut info = ModuleInfo {
             has_tla: program.has_top_level_await,
             ..ModuleInfo::default()
         };
-        let mut names: Vec<(Name, BindKind)> = Vec::new();
+        let mut names: Vec<(Name<'s>, BindKind)> = Vec::new();
         // Imports first (their indices are the import binding numbers).
-        for s in &program.body {
+        for s in program.body {
             match s {
                 Stmt::Import(d) => {
                     let req = request_index(&mut info.requests, &d.source);
-                    for spec in &d.specifiers {
+                    for spec in d.specifiers {
                         let (local, imported) = match spec {
-                            ImportSpec::Default(l) => {
-                                (l.clone(), Some(self.atoms.intern_str("default")))
-                            }
-                            ImportSpec::Namespace(l) => (l.clone(), None),
+                            ImportSpec::Default(l) => (*l, Some(self.atoms.intern_str("default"))),
+                            ImportSpec::Namespace(l) => (*l, None),
                             ImportSpec::Named { imported, local } => {
-                                (local.clone(), Some(self.atoms.intern_str(imported)))
+                                (*local, Some(self.atoms.intern_str(imported)))
                             }
                         };
                         let idx = u32::try_from(info.imports.len()).unwrap_or(u32::MAX);
@@ -50,52 +51,48 @@ impl Compiler<'_> {
                         names.push((local, BindKind::Import(idx)));
                     }
                 }
-                Stmt::Export(e) => match &**e {
+                Stmt::Export(
                     ExportDecl::NamedFrom(_, src)
                     | ExportDecl::All(src)
-                    | ExportDecl::AllAs(_, src) => {
-                        request_index(&mut info.requests, src);
-                    }
-                    _ => {}
-                },
+                    | ExportDecl::AllAs(_, src),
+                ) => {
+                    request_index(&mut info.requests, src);
+                }
                 _ => {}
             }
         }
-        for n in stmt::var_declared_names(&program.body, false) {
+        for n in stmt::var_declared_names(program.body, false) {
             names.push((n, BindKind::Var));
         }
-        let fns = stmt::top_function_decls(&program.body);
+        let fns = stmt::top_function_decls(program.body);
         for f in &fns {
-            names.push((
-                f.name.clone().unwrap_or_else(|| Rc::from("*default*")),
-                BindKind::Var,
-            ));
+            names.push((f.name.unwrap_or(Name("*default*")), BindKind::Var));
         }
-        names.extend(stmt::lexical_bindings(&program.body));
+        names.extend(stmt::lexical_bindings(program.body));
         let has_default_binding = program.body.iter().any(|s| {
             matches!(s, Stmt::Export(e) if matches!(&**e,
                 ExportDecl::DefaultExpr(_) |
 ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         });
         if has_default_binding && !names.iter().any(|(n, _)| &**n == "*default*") {
-            names.push((Rc::from("*default*"), BindKind::Let));
+            names.push((Name("*default*"), BindKind::Let));
         }
         // Export records.
-        for s in &program.body {
+        for s in program.body {
             let Stmt::Export(e) = s else { continue };
             match &**e {
                 ExportDecl::Decl(d) => {
-                    let mut bound: Vec<Name> = Vec::new();
+                    let mut bound: Vec<Name<'s>> = Vec::new();
                     match d {
                         Stmt::Var { decls, .. } => {
-                            for dc in decls {
+                            for dc in *decls {
                                 let mut v = Vec::new();
                                 dc.target.bound_names(&mut v);
                                 bound.extend(v.into_iter().map(|(n, _)| n));
                             }
                         }
-                        Stmt::Function(f) => bound.extend(f.name.clone()),
-                        Stmt::Class(c) => bound.extend(c.name.clone()),
+                        Stmt::Function(f) => bound.extend(f.name),
+                        Stmt::Class(c) => bound.extend(c.name),
                         _ => {}
                     }
                     for n in bound {
@@ -105,11 +102,11 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                 }
                 ExportDecl::DefaultDecl(d) => {
                     let local = match d {
-                        Stmt::Function(f) => f.name.clone(),
-                        Stmt::Class(c) => c.name.clone(),
+                        Stmt::Function(f) => f.name,
+                        Stmt::Class(c) => c.name,
                         _ => None,
                     }
-                    .unwrap_or_else(|| Rc::from("*default*"));
+                    .unwrap_or(Name("*default*"));
                     let ex = self.atoms.intern_str("default");
                     let l = self.atoms.intern_str(&local);
                     info.local_exports.push((ex, l));
@@ -120,7 +117,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                     info.local_exports.push((ex, l));
                 }
                 ExportDecl::Named(specs) => {
-                    for sp in specs {
+                    for sp in *specs {
                         let ex = self.atoms.intern_str(&sp.exported);
                         // Re-exporting an import is an indirect export.
                         let import = names.iter().find_map(|(n, k)| match k {
@@ -138,7 +135,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                 }
                 ExportDecl::NamedFrom(specs, src) => {
                     let req = request_index(&mut info.requests, src);
-                    for sp in specs {
+                    for sp in *specs {
                         let ex = self.atoms.intern_str(&sp.exported);
                         let imported = if &*sp.local == "*" {
                             None
@@ -160,7 +157,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             }
         }
         // The module function: every binding lives in the runtime-created environment.
-        let mut captures = self.analysis.captures_of_body(&[], &program.body);
+        let mut captures = self.analysis.captures_of_body(&[], program.body);
         captures.dynamic = true;
         self.push_fn(FunctionKind::Normal, captures, true);
         {
@@ -176,9 +173,9 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             }
             let slot = u16::try_from(scope.env_names.len()).unwrap_or(u16::MAX);
             let flags = u8::from(*k == BindKind::Const) | (u8::from(k.lexical()) << 1);
-            scope.env_names.push((n.clone(), flags));
+            scope.env_names.push((*n, flags));
             scope.bindings.insert(
-                n.clone(),
+                *n,
                 Binding {
                     loc: Loc::Env(slot),
                     kind: *k,
@@ -195,7 +192,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         self.f().scopes.push(scope);
         // Hoisted functions are created by the runtime when the environment is initialized.
         for f in fns {
-            let local: Name = f.name.clone().unwrap_or_else(|| Rc::from("*default*"));
+            let local: Name<'s> = f.name.unwrap_or(Name("*default*"));
             let name = if f.name.is_none() {
                 Some(ConstStr::from("default"))
             } else {
@@ -214,7 +211,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             info.functions.push((slot, code));
         }
         let r = self.reg();
-        for s in &program.body {
+        for s in program.body {
             self.stmt(s)?;
         }
         self.emit(Instr::LoadUndef { dst: r });

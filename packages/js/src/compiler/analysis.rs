@@ -15,30 +15,52 @@ use crate::ast::{
 
 /// Results for one function.
 #[derive(Debug, Default, Clone)]
-pub struct Captures {
+pub struct Captures<'s> {
     /// Names referenced by nested functions.
-    pub names: BTreeSet<Name>,
+    pub names: BTreeSet<Name<'s>>,
     /// A nested function (transitively) contains a direct `eval`, or the function has `with`.
     pub dynamic: bool,
 }
 
-/// Memoized analysis keyed by function identity.
-#[derive(Default)]
-pub struct Analysis {
+/// Memoized analysis keyed by function identity, for one parse of `src`.
+pub struct Analysis<'s> {
+    /// The source the syntax tree was parsed from (names in [`Refs`] point into it).
+    src: &'s str,
+    /// The parse's arena, for names that are not in the source (`#private`).
+    arena: &'s crate::arena::Arena,
     all_refs: BTreeMap<usize, Rc<Refs>>,
 }
 
-/// Names referenced in a function and its nested functions, as seen from outside.
+/// Hidden names [`Refs`] can hold without pointing into the source.
+const STATIC_NAMES: [&str; 5] = [THIS, NEW_TARGET, HOME, CALLEE, "arguments"];
+
+/// A name in [`Refs`]: a range of the source, an index into [`STATIC_NAMES`] (when `start` is
+/// `u32::MAX`), or an index into the owned extras (when `start` is `u32::MAX - 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RefName {
+    start: u32,
+    len: u32,
+}
+
+/// Names referenced in a function and its nested functions, as seen from outside. It outlives
+/// the parse, so names are kept as ranges of the source (which compiled code keeps) instead of
+/// copies.
 #[derive(Debug, Default)]
 pub struct Refs {
-    names: BTreeSet<Name>,
+    names: Box<[RefName]>,
+    extra: Vec<crate::ast::OwnedName>,
     eval: bool,
 }
 
 impl Refs {
-    /// The names, in order.
-    pub fn names(&self) -> impl Iterator<Item = &Name> {
-        self.names.iter()
+    /// The names (in source order of their ranges, so not sorted), read from `src`, the text
+    /// the function was parsed from.
+    pub fn names<'r>(&'r self, src: &'r str) -> impl Iterator<Item = &'r str> + 'r {
+        self.names.iter().map(move |n| match n.start {
+            u32::MAX => STATIC_NAMES[n.len as usize],
+            s if s == u32::MAX - 1 => &*self.extra[n.len as usize],
+            s => src.get(s as usize..(s + n.len) as usize).unwrap_or(""),
+        })
     }
 
     /// Whether the function (or a nested one) has a direct `eval` or a `with` statement.
@@ -59,40 +81,69 @@ pub const CALLEE: &str = "%callee";
 
 /// Names collected while walking a body: every identifier reference is offered, and most are
 /// already in, so a hash set (in-crate FNV hasher, as for atoms) answers with one hash instead of
-/// a string comparison per tree level. The result is ordered once, in [`Refs`].
-type NameSet = std::collections::HashSet<Name, crate::atoms::UnitsHashBuilder>;
+/// a string comparison per tree level.
+type NameSet<'s> = std::collections::HashSet<&'s str, crate::atoms::UnitsHashBuilder>;
 
-struct Collector<'a> {
-    analysis: &'a mut Analysis,
-    names: NameSet,
+struct Collector<'a, 's> {
+    analysis: &'a mut Analysis<'s>,
+    names: NameSet<'s>,
     eval: bool,
     has_with: bool,
 }
 
-impl Analysis {
-    fn key(f: &Function) -> usize {
+impl<'s> Analysis<'s> {
+    /// An analysis of a tree parsed from `src` into `arena`.
+    #[must_use]
+    pub const fn new(src: &'s str, arena: &'s crate::arena::Arena) -> Self {
+        Self {
+            src,
+            arena,
+            all_refs: BTreeMap::new(),
+        }
+    }
+
+    fn key(f: &'s Function<'s>) -> usize {
         std::ptr::from_ref(f) as usize
     }
 
-    /// Everything `f` and its nested functions reference, as visible to an enclosing function.
-    pub fn refs(&mut self, f: &Function) -> Rc<Refs> {
-        if let Some(lazy) = &f.lazy {
-            return lazy.refs.clone();
+    /// `n` (a name read from some [`Refs`]) as text living as long as the tree: the same slice
+    /// of the source, a static name, or a copy in the arena.
+    fn intern(&self, n: &str) -> &'s str {
+        let base = self.src.as_ptr() as usize;
+        let p = n.as_ptr() as usize;
+        if p >= base && p + n.len() <= base + self.src.len() {
+            return &self.src[p - base..p - base + n.len()];
         }
+        if let Some(s) = STATIC_NAMES.iter().find(|s| **s == n) {
+            return s;
+        }
+        self.arena.alloc_str(n)
+    }
+
+    /// Everything `f` and its nested functions reference, as visible to an enclosing function.
+    pub fn refs(&mut self, f: &'s Function<'s>) -> Rc<Refs> {
         if let Some(r) = self.all_refs.get(&Self::key(f)) {
             return r.clone();
         }
+        let r = f
+            .lazy
+            .map_or_else(|| Rc::new(self.compute_refs(f)), |lazy| lazy.refs.clone());
+        self.all_refs.insert(Self::key(f), r.clone());
+        r
+    }
+
+    fn compute_refs(&mut self, f: &'s Function<'s>) -> Refs {
         let mut c = Collector {
             analysis: self,
             names: NameSet::default(),
             eval: f.has_direct_eval,
             has_with: false,
         };
-        for p in &f.params {
+        for p in f.params {
             c.pattern(&p.pattern);
         }
         let param_refs = std::mem::take(&mut c.names);
-        c.stmts(&f.body);
+        c.stmts(f.body);
         let mut names = c.names;
         let eval = c.eval;
         if eval {
@@ -101,44 +152,80 @@ impl Analysis {
             // Names the function declares itself never refer outward. Parameter expressions see
             // the parameters but not the body's declarations.
             let mut params = Vec::new();
-            for p in &f.params {
+            for p in f.params {
                 p.pattern.bound_names(&mut params);
             }
             for (n, _) in &params {
-                names.remove(n);
+                names.remove(n.0);
             }
-            for n in super::stmt::var_declared_names(&f.body, true) {
-                names.remove(&n);
+            for n in super::stmt::var_declared_names(f.body, true) {
+                names.remove(n.0);
             }
-            for d in super::stmt::top_function_decls(&f.body) {
-                if let Some(n) = &d.name {
-                    names.remove(n);
+            for d in super::stmt::top_function_decls(f.body) {
+                if let Some(n) = d.name {
+                    names.remove(n.0);
                 }
             }
-            for (n, _) in super::stmt::lexical_bindings(&f.body) {
-                names.remove(&n);
+            for (n, _) in super::stmt::lexical_bindings(f.body) {
+                names.remove(n.0);
             }
             for n in param_refs {
-                if !params.iter().any(|(p, _)| *p == n) {
+                if !params.iter().any(|(p, _)| p.0 == n) {
                     names.insert(n);
                 }
             }
         }
         if f.kind != FunctionKind::Arrow {
             // A non-arrow function's own specials do not refer outward.
-            for s in [THIS, NEW_TARGET, HOME, CALLEE, "arguments"] {
+            for s in STATIC_NAMES {
                 names.remove(s);
             }
         }
-        // Ordered once, after the function's own names are gone.
-        let names: BTreeSet<Name> = names.into_iter().collect();
-        let r = Rc::new(Refs { names, eval });
-        self.all_refs.insert(Self::key(f), r.clone());
-        r
+        self.persist(names, eval)
+    }
+
+    /// The names as [`Refs`]: ranges of the source where they are slices of it.
+    fn persist(&self, names: NameSet<'s>, eval: bool) -> Refs {
+        let base = self.src.as_ptr() as usize;
+        let end = base + self.src.len();
+        let mut extra = Vec::new();
+        let mut out: Vec<RefName> = names
+            .into_iter()
+            .map(|n| {
+                let p = n.as_ptr() as usize;
+                if p >= base && p + n.len() <= end {
+                    RefName {
+                        start: u32::try_from(p - base).unwrap_or(u32::MAX - 2),
+                        len: u32::try_from(n.len()).unwrap_or(0),
+                    }
+                } else if let Some(i) = STATIC_NAMES.iter().position(|s| *s == n) {
+                    RefName {
+                        start: u32::MAX,
+                        len: u32::try_from(i).unwrap_or(0),
+                    }
+                } else {
+                    extra.push(crate::ast::OwnedName::from(n));
+                    RefName {
+                        start: u32::MAX - 1,
+                        len: u32::try_from(extra.len() - 1).unwrap_or(0),
+                    }
+                }
+            })
+            .collect();
+        out.sort_unstable_by_key(|n| (n.start, n.len));
+        Refs {
+            names: out.into_boxed_slice(),
+            extra,
+            eval,
+        }
     }
 
     /// The captures for compiling `f`'s body: names referenced by its nested functions.
-    pub fn captures_of_body(&mut self, params: &[crate::ast::Param], body: &[Stmt]) -> Captures {
+    pub fn captures_of_body(
+        &mut self,
+        params: &'s [crate::ast::Param<'s>],
+        body: &'s [Stmt<'s>],
+    ) -> Captures<'s> {
         let mut c = InnerCollector {
             analysis: self,
             out: Captures::default(),
@@ -151,7 +238,7 @@ impl Analysis {
     }
 
     /// Captures for class element functions compiled inside a class scope.
-    pub fn captures_of_class(&mut self, class: &Class) -> Captures {
+    pub fn captures_of_class(&mut self, class: &'s Class<'s>) -> Captures<'s> {
         let mut c = InnerCollector {
             analysis: self,
             out: Captures::default(),
@@ -163,58 +250,63 @@ impl Analysis {
 
 // The collector for a function's own body: identifier references count as names; nested
 // functions contribute their outward references.
-impl Collector<'_> {
-    fn add(&mut self, n: &str) {
-        if !self.names.contains(n) {
-            self.names.insert(Rc::from(n));
-        }
+impl<'s> Collector<'_, 's> {
+    fn add(&mut self, n: &'s str) {
+        self.names.insert(n);
     }
 
-    fn add_name(&mut self, n: &Name) {
-        if !self.names.contains(n) {
-            self.names.insert(n.clone());
-        }
+    fn add_name(&mut self, n: &Name<'s>) {
+        self.names.insert(n.0);
     }
 
-    fn func(&mut self, f: &Function) {
+    /// `#name` as text living as long as the tree.
+    fn private(&self, n: &str) -> &'s str {
+        self.analysis.arena.alloc_str(&format!("#{n}"))
+    }
+
+    fn func(&mut self, f: &'s Function<'s>) {
         let r = self.analysis.refs(f);
-        for n in &r.names {
-            self.add_name(n);
+        for n in r.names(self.analysis.src) {
+            let n = self.analysis.intern(n);
+            self.names.insert(n);
         }
         self.eval |= r.eval;
     }
 
-    fn class(&mut self, c: &Class) {
+    fn class(&mut self, c: &'s Class<'s>) {
         if let Some(h) = &c.super_class {
             self.expr(h);
         }
         if let Some(ctor) = &c.constructor {
             self.func(ctor);
         }
-        for m in &c.members {
+        for m in c.members {
             self.member(m);
         }
     }
 
-    fn member(&mut self, m: &ClassMember) {
+    fn member(&mut self, m: &'s ClassMember<'s>) {
         if let PropKey::Computed(e) = &m.key {
             self.expr(e);
         }
         if let PropKey::Private(n) = &m.key {
-            self.add(&format!("#{n}"));
+            {
+                let p = self.private(n);
+                self.add(p);
+            }
         }
         if let Some(f) = &m.value {
             self.func(f);
         }
     }
 
-    fn stmts(&mut self, s: &[Stmt]) {
+    fn stmts(&mut self, s: &'s [Stmt<'s>]) {
         for st in s {
             self.stmt(st);
         }
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    fn stmt(&mut self, s: &'s Stmt<'s>) {
         walk_stmt(s, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
             Node::Pattern(p) => self.pattern(p),
@@ -227,7 +319,7 @@ impl Collector<'_> {
         }
     }
 
-    fn pattern(&mut self, p: &Pattern) {
+    fn pattern(&mut self, p: &'s Pattern<'s>) {
         walk_pattern(p, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
             Node::Pattern(Pattern::Ident(n, _)) => self.add_name(n),
@@ -237,7 +329,7 @@ impl Collector<'_> {
         });
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'s Expr<'s>) {
         match e {
             Expr::Ident(n, _) => self.add_name(n),
             Expr::This(_) => self.add(THIS),
@@ -253,7 +345,7 @@ impl Collector<'_> {
                 self.add(THIS);
                 self.add(NEW_TARGET);
                 self.add(CALLEE);
-                for a in args {
+                for a in *args {
                     self.expr(&a.expr);
                 }
             }
@@ -262,11 +354,17 @@ impl Collector<'_> {
                 object,
                 ..
             } => {
-                self.add(&format!("#{n}"));
+                {
+                    let p = self.private(n);
+                    self.add(p);
+                }
                 self.expr(object);
             }
             Expr::PrivateIn(n, r, _) => {
-                self.add(&format!("#{n}"));
+                {
+                    let p = self.private(n);
+                    self.add(p);
+                }
                 self.expr(r);
             }
             Expr::Function(f) | Expr::Arrow(f) => self.func(f),
@@ -283,19 +381,22 @@ impl Collector<'_> {
 }
 
 /// Collects what nested functions reference, without counting the body's own references.
-struct InnerCollector<'a> {
-    analysis: &'a mut Analysis,
-    out: Captures,
+struct InnerCollector<'a, 's> {
+    analysis: &'a mut Analysis<'s>,
+    out: Captures<'s>,
 }
 
-impl InnerCollector<'_> {
-    fn func(&mut self, f: &Function) {
+impl<'s> InnerCollector<'_, 's> {
+    fn func(&mut self, f: &'s Function<'s>) {
         let r = self.analysis.refs(f);
-        self.out.names.extend(r.names.iter().cloned());
+        for n in r.names(self.analysis.src) {
+            let n = self.analysis.intern(n);
+            self.out.names.insert(Name(n));
+        }
         self.out.dynamic |= r.eval;
     }
 
-    fn class(&mut self, c: &Class) {
+    fn class(&mut self, c: &'s Class<'s>) {
         // Class elements are functions; computed keys and heritage run in the enclosing scope.
         if let Some(h) = &c.super_class {
             self.expr(h);
@@ -303,7 +404,7 @@ impl InnerCollector<'_> {
         if let Some(ctor) = &c.constructor {
             self.func(ctor);
         }
-        for m in &c.members {
+        for m in c.members {
             if let PropKey::Computed(e) = &m.key {
                 self.expr(e);
             }
@@ -314,7 +415,7 @@ impl InnerCollector<'_> {
         // A class binding and private names are referenced by the class's own functions.
     }
 
-    fn stmts(&mut self, s: &[Stmt]) {
+    fn stmts(&mut self, s: &'s [Stmt<'s>]) {
         for st in s {
             walk_stmt(st, &mut |node| match node {
                 Node::Expr(e) => self.expr(e),
@@ -326,7 +427,7 @@ impl InnerCollector<'_> {
         }
     }
 
-    fn pattern(&mut self, p: &Pattern) {
+    fn pattern(&mut self, p: &'s Pattern<'s>) {
         walk_pattern(p, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
             Node::Function(f) => self.func(f),
@@ -335,7 +436,7 @@ impl InnerCollector<'_> {
         });
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'s Expr<'s>) {
         match e {
             Expr::Function(f) | Expr::Arrow(f) => self.func(f),
             Expr::Class(c) => self.class(c),
@@ -348,7 +449,7 @@ impl InnerCollector<'_> {
         }
     }
 
-    fn node(&mut self, node: Node<'_>) {
+    fn node(&mut self, node: Node<'s>) {
         match node {
             Node::Expr(e) => self.expr(e),
             Node::Pattern(p) => self.pattern(p),
@@ -363,24 +464,24 @@ impl InnerCollector<'_> {
 #[derive(Clone, Copy)]
 pub enum Node<'a> {
     /// An expression.
-    Expr(&'a Expr),
+    Expr(&'a Expr<'a>),
     /// A pattern.
-    Pattern(&'a Pattern),
+    Pattern(&'a Pattern<'a>),
     /// A nested function.
-    Function(&'a Function),
+    Function(&'a Function<'a>),
     /// A class.
-    Class(&'a Class),
+    Class(&'a Class<'a>),
     /// A `with` statement was seen.
     With,
 }
 
 /// Visits the direct children of a statement (recursing through nested statements).
 #[allow(clippy::too_many_lines)] // One arm per statement form.
-pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Node<'a>)) {
+pub fn walk_stmt<'a>(s: &'a Stmt<'a>, f: &mut dyn FnMut(Node<'a>)) {
     match s {
         Stmt::Expr(e, _) | Stmt::Throw(e, _) => f(Node::Expr(e)),
         Stmt::Var { decls, .. } => {
-            for d in decls {
+            for d in *decls {
                 f(Node::Pattern(&d.target));
                 if let Some(i) = &d.init {
                     f(Node::Expr(i));
@@ -404,7 +505,7 @@ pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Node<'a>)) {
             }
         }
         Stmt::Block(b) => {
-            for s in &b.body {
+            for s in b.body {
                 walk_stmt(s, f);
             }
         }
@@ -417,7 +518,7 @@ pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Node<'a>)) {
         } => {
             match init {
                 Some(ForInit::Var(_, decls)) => {
-                    for d in decls {
+                    for d in *decls {
                         f(Node::Pattern(&d.target));
                         if let Some(i) = &d.init {
                             f(Node::Expr(i));
@@ -464,30 +565,30 @@ pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Node<'a>)) {
             finalizer,
             ..
         } => {
-            for s in &block.body {
+            for s in block.body {
                 walk_stmt(s, f);
             }
             if let Some(p) = param {
                 f(Node::Pattern(p));
             }
             if let Some(h) = handler {
-                for s in &h.body {
+                for s in h.body {
                     walk_stmt(s, f);
                 }
             }
             if let Some(fin) = finalizer {
-                for s in &fin.body {
+                for s in fin.body {
                     walk_stmt(s, f);
                 }
             }
         }
         Stmt::Switch { disc, cases, .. } => {
             f(Node::Expr(disc));
-            for c in cases {
+            for c in *cases {
                 if let Some(t) = &c.test {
                     f(Node::Expr(t));
                 }
-                for s in &c.body {
+                for s in c.body {
                     walk_stmt(s, f);
                 }
             }
@@ -514,11 +615,11 @@ pub fn walk_stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Node<'a>)) {
 }
 
 /// Visits the children of a pattern.
-pub fn walk_pattern<'a>(p: &'a Pattern, f: &mut dyn FnMut(Node<'a>)) {
+pub fn walk_pattern<'a>(p: &'a Pattern<'a>, f: &mut dyn FnMut(Node<'a>)) {
     match p {
         Pattern::Ident(..) => f(Node::Pattern(p)),
         Pattern::Object { props, rest, .. } => {
-            for pp in props {
+            for pp in *props {
                 if let PropKey::Computed(e) = &pp.key {
                     f(Node::Expr(e));
                 }
@@ -544,7 +645,7 @@ pub fn walk_pattern<'a>(p: &'a Pattern, f: &mut dyn FnMut(Node<'a>)) {
     }
 }
 
-fn args<'a>(a: &'a [ExprOrSpread], f: &mut dyn FnMut(Node<'a>)) {
+fn args<'a>(a: &'a [ExprOrSpread<'a>], f: &mut dyn FnMut(Node<'a>)) {
     for x in a {
         f(Node::Expr(&x.expr));
     }
@@ -553,7 +654,7 @@ fn args<'a>(a: &'a [ExprOrSpread], f: &mut dyn FnMut(Node<'a>)) {
 /// Visits the direct children of an expression.
 #[allow(clippy::too_many_lines)] // A flat list of definitions / one arm per case.
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-pub fn walk_expr_children<'a>(e: &'a Expr, f: &mut dyn FnMut(Node<'a>)) {
+pub fn walk_expr_children<'a>(e: &'a Expr<'a>, f: &mut dyn FnMut(Node<'a>)) {
     match e {
         Expr::Ident(..)
         | Expr::This(_)
@@ -566,13 +667,13 @@ pub fn walk_expr_children<'a>(e: &'a Expr, f: &mut dyn FnMut(Node<'a>)) {
         | Expr::NewTarget(_)
         | Expr::ImportMeta(_) => {}
         Expr::Template { exprs, .. } => {
-            for x in exprs {
+            for x in *exprs {
                 f(Node::Expr(x));
             }
         }
         Expr::TaggedTemplate { tag, exprs, .. } => {
             f(Node::Expr(tag));
-            for x in exprs {
+            for x in *exprs {
                 f(Node::Expr(x));
             }
         }
@@ -582,7 +683,7 @@ pub fn walk_expr_children<'a>(e: &'a Expr, f: &mut dyn FnMut(Node<'a>)) {
             }
         }
         Expr::Object(props, _) => {
-            for p in props {
+            for p in *props {
                 match p {
                     Prop::KeyValue(k, v) => {
                         if let PropKey::Computed(e) = k {
@@ -642,7 +743,7 @@ pub fn walk_expr_children<'a>(e: &'a Expr, f: &mut dyn FnMut(Node<'a>)) {
         }
         Expr::SuperCall(a, _) => args(a, f),
         Expr::Seq(items, _) => {
-            for x in items {
+            for x in *items {
                 f(Node::Expr(x));
             }
         }

@@ -374,6 +374,8 @@ pub struct Runtime {
     /// Recently converted numbers' strings, direct-mapped by the number's bits (allocated on
     /// first use; the strings are collection roots).
     pub(crate) number_strings: Vec<(u64, Option<crate::string::JsStr>)>,
+    /// The syntax tree arena, reused by every parse (see [`Runtime::take_arena`]).
+    arena: crate::arena::Arena,
     pub(crate) job_errors: Vec<Value>,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
@@ -452,6 +454,7 @@ impl Runtime {
             async_return_pending: Vec::new(),
             regexp_fast: crate::builtins::regexp::RegExpFast::default(),
             number_strings: Vec::new(),
+            arena: crate::arena::Arena::new(),
             job_errors: Vec::new(),
             join_stack: std::collections::BTreeSet::new(),
             random_state: 0x9E37_79B9_7F4A_7C15,
@@ -1080,6 +1083,18 @@ impl Runtime {
     #[must_use]
     pub fn string_units(&self, s: JsStr) -> &[u16] {
         self.heap.units(s)
+    }
+
+    /// The arena for one parse and compile; give it back with [`Self::put_arena`] so its
+    /// memory is reused (a nested parse meanwhile gets a fresh one).
+    pub(crate) fn take_arena(&mut self) -> crate::arena::Arena {
+        std::mem::take(&mut self.arena)
+    }
+
+    /// Returns the arena taken with [`Self::take_arena`], emptied.
+    pub(crate) fn put_arena(&mut self, mut arena: crate::arena::Arena) {
+        arena.reset();
+        self.arena = arena;
     }
 
     /// The string cell of a string atom (made on first use; it lives as long as the atom).

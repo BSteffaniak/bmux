@@ -1,4 +1,13 @@
-use super::{ParseOptions, parse};
+use super::{ParseOptions, parse as parse_in};
+
+fn parse(
+    src: &str,
+    options: ParseOptions,
+) -> Result<crate::ast::Program<'static>, crate::lexer::SyntaxError> {
+    let src: &'static str = Box::leak(src.to_string().into_boxed_str());
+    let arena: &'static crate::arena::Arena = Box::leak(Box::default());
+    parse_in(src, arena, options)
+}
 
 fn ok(src: &str) {
     if let Err(e) = parse(src, ParseOptions::default()) {

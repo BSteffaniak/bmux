@@ -1,7 +1,5 @@
 //! Statement compilation and declaration scanning.
 
-use std::rc::Rc;
-
 use super::pattern::BindMode;
 use super::{BindKind, CResult, Compiler, Jump, Route, ScopeKind};
 use crate::ast::{
@@ -11,30 +9,30 @@ use crate::bytecode::{Const, Handler, Instr, Reg};
 
 /// `VarDeclaredNames` (recursing through blocks, not functions). With `annex_b`, sloppy
 /// block-level function names are included.
-pub fn var_declared_names(body: &[Stmt], annex_b: bool) -> Vec<Name> {
+pub fn var_declared_names<'s>(body: &'s [Stmt<'s>], annex_b: bool) -> Vec<Name<'s>> {
     let mut out = Vec::new();
     for s in body {
         collect_vars(s, &mut out, annex_b, true);
     }
     let mut seen = std::collections::BTreeSet::new();
-    out.retain(|n| seen.insert(n.clone()));
+    out.retain(|n| seen.insert(*n));
     out
 }
 
-fn push_pattern(p: &Pattern, out: &mut Vec<Name>) {
+fn push_pattern<'s>(p: &'s Pattern<'s>, out: &mut Vec<Name<'s>>) {
     let mut v = Vec::new();
     p.bound_names(&mut v);
     out.extend(v.into_iter().map(|(n, _)| n));
 }
 
-fn collect_vars(s: &Stmt, out: &mut Vec<Name>, annex_b: bool, top: bool) {
+fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut Vec<Name<'s>>, annex_b: bool, top: bool) {
     match s {
         Stmt::Var {
             kind: VarKind::Var,
             decls,
             ..
         } => {
-            for d in decls {
+            for d in *decls {
                 push_pattern(&d.target, out);
             }
         }
@@ -45,13 +43,13 @@ fn collect_vars(s: &Stmt, out: &mut Vec<Name>, annex_b: bool, top: bool) {
             }
         }
         Stmt::Block(b) => {
-            for s in &b.body {
+            for s in b.body {
                 collect_vars(s, out, annex_b, false);
             }
         }
         Stmt::For { init, body, .. } => {
             if let Some(ForInit::Var(VarKind::Var, decls)) = init {
-                for d in decls {
+                for d in *decls {
                     push_pattern(&d.target, out);
                 }
             }
@@ -73,47 +71,46 @@ fn collect_vars(s: &Stmt, out: &mut Vec<Name>, annex_b: bool, top: bool) {
             finalizer,
             ..
         } => {
-            for s in &block.body {
+            for s in block.body {
                 collect_vars(s, out, annex_b, false);
             }
             if let Some(h) = handler {
-                for s in &h.body {
+                for s in h.body {
                     collect_vars(s, out, annex_b, false);
                 }
             }
             if let Some(f) = finalizer {
-                for s in &f.body {
+                for s in f.body {
                     collect_vars(s, out, annex_b, false);
                 }
             }
         }
         Stmt::Switch { cases, .. } => {
-            for c in cases {
-                for s in &c.body {
+            for c in *cases {
+                for s in c.body {
                     collect_vars(s, out, annex_b, false);
                 }
             }
         }
         Stmt::Function(f) if !top && annex_b && !f.strict && !f.is_async && !f.is_generator => {
             if let Some(n) = &f.name {
-                out.push(n.clone());
+                out.push(*n);
             }
         }
-        Stmt::Export(e) => {
-            if let ExportDecl::Decl(s) = &**e {
-                collect_vars(s, out, annex_b, top);
-            }
-        }
+        Stmt::Export(ExportDecl::Decl(s)) => collect_vars(s, out, annex_b, top),
         _ => {}
     }
 }
 
 /// Top-level function declarations (hoisted, var-scoped).
-pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
-    let mut out: Vec<&Function> = Vec::new();
+pub fn top_function_decls<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
+    let mut out: Vec<&'s Function<'s>> = Vec::new();
     for s in body {
         let f = match s {
-            Stmt::Function(f) => Some(f),
+            Stmt::Function(f)
+            | Stmt::Export(
+                ExportDecl::Decl(Stmt::Function(f)) | ExportDecl::DefaultDecl(Stmt::Function(f)),
+            ) => Some(f),
             Stmt::Labeled { body, .. } => {
                 let mut b = &**body;
                 while let Stmt::Labeled { body, .. } = b {
@@ -125,11 +122,6 @@ pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
                     None
                 }
             }
-            Stmt::Export(e) => match &**e {
-                ExportDecl::Decl(Stmt::Function(f))
-                | ExportDecl::DefaultDecl(Stmt::Function(f)) => Some(f),
-                _ => None,
-            },
             _ => None,
         };
         if let Some(f) = f {
@@ -140,7 +132,7 @@ pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
     // declaration, in the order of those last declarations.
     let mut seen: std::collections::HashSet<&str, crate::atoms::UnitsHashBuilder> =
         std::collections::HashSet::default();
-    let mut kept: Vec<&Function> = Vec::with_capacity(out.len());
+    let mut kept: Vec<&'s Function<'s>> = Vec::with_capacity(out.len());
     for f in out.into_iter().rev() {
         if f.name.as_deref().is_none_or(|n| seen.insert(n)) {
             kept.push(f);
@@ -151,7 +143,7 @@ pub fn top_function_decls(body: &[Stmt]) -> Vec<&Function> {
 }
 
 /// Lexically declared names directly in a statement list: (name, `is_const`).
-pub fn lexically_declared_names(body: &[Stmt]) -> Vec<(Name, bool)> {
+pub fn lexically_declared_names<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, bool)> {
     lexical_bindings(body)
         .into_iter()
         .map(|(n, k)| (n, k == BindKind::Const))
@@ -159,7 +151,7 @@ pub fn lexically_declared_names(body: &[Stmt]) -> Vec<(Name, bool)> {
 }
 
 /// Lexical bindings (let / const / class) directly in a statement list.
-pub fn lexical_bindings(body: &[Stmt]) -> Vec<(Name, BindKind)> {
+pub fn lexical_bindings<'s>(body: &'s [Stmt<'s>]) -> Vec<(Name<'s>, BindKind)> {
     let mut out = Vec::new();
     for s in body {
         lexical_of(s, &mut out);
@@ -167,7 +159,7 @@ pub fn lexical_bindings(body: &[Stmt]) -> Vec<(Name, BindKind)> {
     out
 }
 
-fn lexical_of(s: &Stmt, out: &mut Vec<(Name, BindKind)>) {
+fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut Vec<(Name<'s>, BindKind)>) {
     match s {
         Stmt::Var { kind, decls, .. } if *kind != VarKind::Var => {
             let k = if *kind == VarKind::Const {
@@ -175,7 +167,7 @@ fn lexical_of(s: &Stmt, out: &mut Vec<(Name, BindKind)>) {
             } else {
                 BindKind::Let
             };
-            for d in decls {
+            for d in *decls {
                 let mut v = Vec::new();
                 d.target.bound_names(&mut v);
                 out.extend(v.into_iter().map(|(n, _)| (n, k)));
@@ -183,19 +175,16 @@ fn lexical_of(s: &Stmt, out: &mut Vec<(Name, BindKind)>) {
         }
         Stmt::Class(c) => {
             if let Some(n) = &c.name {
-                out.push((n.clone(), BindKind::Class));
+                out.push((*n, BindKind::Class));
             }
         }
-        Stmt::Export(e) => match &**e {
-            ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s) => lexical_of(s, out),
-            _ => {}
-        },
+        Stmt::Export(ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s)) => lexical_of(s, out),
         _ => {}
     }
 }
 
 /// Block-level function declarations (lexical in blocks).
-fn block_functions(body: &[Stmt]) -> Vec<&Function> {
+fn block_functions<'s>(body: &'s [Stmt<'s>]) -> Vec<&'s Function<'s>> {
     let mut out = Vec::new();
     for s in body {
         let mut s = s;
@@ -209,14 +198,14 @@ fn block_functions(body: &[Stmt]) -> Vec<&Function> {
     out
 }
 
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     /// Opens a block scope with its lexical declarations and hoisted functions.
-    fn open_block(&mut self, body: &[Stmt], switch: bool) -> CResult<()> {
+    fn open_block(&mut self, body: &'s [Stmt<'s>], switch: bool) -> CResult<()> {
         let mut names = lexical_bindings(body);
         let fns = block_functions(body);
         for f in &fns {
             if let Some(n) = &f.name {
-                names.push((n.clone(), BindKind::Let));
+                names.push((*n, BindKind::Let));
             }
         }
         self.open_scope(ScopeKind::Block, &names, false);
@@ -244,7 +233,7 @@ impl Compiler<'_> {
 
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // One arm per statement form.
-    pub(super) fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+    pub(super) fn stmt(&mut self, s: &'s Stmt<'s>) -> CResult<()> {
         let m = self.mark();
         match s {
             Stmt::Expr(e, span) => {
@@ -255,7 +244,7 @@ impl Compiler<'_> {
                 }
             }
             Stmt::Var { kind, decls, .. } => {
-                for d in decls {
+                for d in *decls {
                     self.mark_position(d.span.start);
                     let mode = if *kind == VarKind::Var {
                         BindMode::Assign
@@ -380,8 +369,8 @@ impl Compiler<'_> {
                 self.set_completion_undefined();
                 self.loop_stmt(s, Vec::new())?;
             }
-            Stmt::Break(label, _) => self.compile_jump(Route::Break(label.clone()), None),
-            Stmt::Continue(label, _) => self.compile_jump(Route::Continue(label.clone()), None),
+            Stmt::Break(label, _) => self.compile_jump(Route::Break(*label), None),
+            Stmt::Continue(label, _) => self.compile_jump(Route::Continue(*label), None),
             Stmt::Throw(e, span) => {
                 self.mark_position(span.start);
                 let r = self.reg();
@@ -404,10 +393,10 @@ impl Compiler<'_> {
                 self.switch(disc, cases, Vec::new())?;
             }
             Stmt::Labeled { label, body, .. } => {
-                let mut labels = vec![label.clone()];
+                let mut labels = vec![*label];
                 let mut b = &**body;
                 while let Stmt::Labeled { label, body, .. } = b {
-                    labels.push(label.clone());
+                    labels.push(*label);
                     b = body;
                 }
                 match b {
@@ -476,23 +465,23 @@ impl Compiler<'_> {
         true
     }
 
-    fn block(&mut self, b: &Block) -> CResult<()> {
-        self.open_block(&b.body, false)?;
-        for s in &b.body {
+    fn block(&mut self, b: &'s Block<'s>) -> CResult<()> {
+        self.open_block(b.body, false)?;
+        for s in b.body {
             self.stmt(s)?;
         }
         self.close_scope();
         Ok(())
     }
 
-    fn export(&mut self, e: &ExportDecl) -> CResult<()> {
+    fn export(&mut self, e: &'s ExportDecl<'s>) -> CResult<()> {
         match e {
             ExportDecl::Decl(s) => self.stmt(s),
             ExportDecl::DefaultDecl(s) => match s {
                 Stmt::Function(f) if f.name.is_none() => Ok(()),
                 Stmt::Class(c) if c.name.is_none() => {
                     let r = self.reg();
-                    self.class(c, r, Some(&Rc::from("default")))?;
+                    self.class(c, r, Some(&Name("default")))?;
                     self.init_name("*default*", r);
                     Ok(())
                 }
@@ -500,7 +489,7 @@ impl Compiler<'_> {
             },
             ExportDecl::DefaultExpr(expr) => {
                 let r = self.reg();
-                self.expr_named(expr, r, Some(&Rc::from("default")))?;
+                self.expr_named(expr, r, Some(&Name("default")))?;
                 self.init_name("*default*", r);
                 Ok(())
             }
@@ -510,7 +499,7 @@ impl Compiler<'_> {
 
     /// Emits a break / continue / return, routing through finally blocks and closing
     /// iterators of `for-of` loops that are exited.
-    pub(super) fn compile_jump(&mut self, route: Route, value: Option<Reg>) {
+    pub(super) fn compile_jump(&mut self, route: Route<'s>, value: Option<Reg>) {
         let depth_now = self.fr().env_depth;
         let n = self.fr().jumps.len();
         for i in (0..n).rev() {
@@ -654,7 +643,7 @@ impl Compiler<'_> {
         self.free_to(r);
     }
 
-    fn push_loop_target(&mut self, labels: Vec<Name>) {
+    fn push_loop_target(&mut self, labels: Vec<Name<'s>>) {
         let env_depth = self.fr().env_depth;
         self.f().jumps.push(Jump::Target {
             labels,
@@ -676,7 +665,7 @@ impl Compiler<'_> {
     }
 
     #[allow(clippy::too_many_lines)] // Loop forms share bookkeeping.
-    fn loop_stmt(&mut self, s: &Stmt, labels: Vec<Name>) -> CResult<()> {
+    fn loop_stmt(&mut self, s: &'s Stmt<'s>, labels: Vec<Name<'s>>) -> CResult<()> {
         match s {
             Stmt::While { test, body, .. } => {
                 // Test at the bottom: one conditional jump per iteration.
@@ -717,7 +706,7 @@ impl Compiler<'_> {
                 body,
                 ..
             } => {
-                let mut lex: Vec<(Name, BindKind)> = Vec::new();
+                let mut lex: Vec<(Name<'s>, BindKind)> = Vec::new();
                 if let Some(ForInit::Var(kind, decls)) = init
                     && *kind != VarKind::Var
                 {
@@ -726,7 +715,7 @@ impl Compiler<'_> {
                     } else {
                         BindKind::Let
                     };
-                    for d in decls {
+                    for d in *decls {
                         let mut v = Vec::new();
                         d.target.bound_names(&mut v);
                         lex.extend(v.into_iter().map(|(n, _)| (n, k)));
@@ -737,11 +726,12 @@ impl Compiler<'_> {
                     self.f().scopes.last().is_some_and(|s| s.has_env) && !lex.is_empty();
                 match init {
                     Some(ForInit::Var(kind, decls)) => {
-                        self.stmt(&Stmt::Var {
+                        let var = self.arena.alloc(Stmt::Var {
                             kind: *kind,
-                            decls: decls.clone(),
+                            decls,
                             span: crate::lexer::Span::default(),
-                        })?;
+                        });
+                        self.stmt(var)?;
                     }
                     Some(ForInit::Expr(e)) => self.effect_expr(e)?,
                     None => {}
@@ -918,12 +908,17 @@ impl Compiler<'_> {
     }
 
     /// Evaluates the `for-in/of` right-hand side with the head's lexical names in the TDZ.
-    fn for_head_tdz_expr(&mut self, left: &ForHead, right: &Expr, dst: Reg) -> CResult<()> {
+    fn for_head_tdz_expr(
+        &mut self,
+        left: &'s ForHead<'s>,
+        right: &'s Expr<'s>,
+        dst: Reg,
+    ) -> CResult<()> {
         if let ForHead::Var(kind, p, init) = left {
             if *kind != VarKind::Var {
                 let mut v = Vec::new();
                 p.bound_names(&mut v);
-                let names: Vec<(Name, BindKind)> =
+                let names: Vec<(Name<'s>, BindKind)> =
                     v.into_iter().map(|(n, _)| (n, BindKind::Let)).collect();
                 self.open_scope(ScopeKind::Block, &names, false);
                 self.expr(right, dst)?;
@@ -941,7 +936,7 @@ impl Compiler<'_> {
         self.expr(right, dst)
     }
 
-    fn for_body(&mut self, left: &ForHead, val: Reg, body: &Stmt) -> CResult<()> {
+    fn for_body(&mut self, left: &'s ForHead<'s>, val: Reg, body: &'s Stmt<'s>) -> CResult<()> {
         match left {
             ForHead::Var(kind, p, _) => {
                 if *kind == VarKind::Var {
@@ -955,7 +950,8 @@ impl Compiler<'_> {
                     };
                     let mut v = Vec::new();
                     p.bound_names(&mut v);
-                    let names: Vec<(Name, BindKind)> = v.into_iter().map(|(n, _)| (n, k)).collect();
+                    let names: Vec<(Name<'s>, BindKind)> =
+                        v.into_iter().map(|(n, _)| (n, k)).collect();
                     self.open_scope(ScopeKind::Block, &names, false);
                     self.bind_pattern(p, val, BindMode::Init)?;
                     self.stmt(body)?;
@@ -970,11 +966,17 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn switch(&mut self, disc: &Expr, cases: &[SwitchCase], labels: Vec<Name>) -> CResult<()> {
+    fn switch(
+        &mut self,
+        disc: &'s Expr<'s>,
+        cases: &'s [SwitchCase<'s>],
+        labels: Vec<Name<'s>>,
+    ) -> CResult<()> {
         let d = self.reg();
         self.expr(disc, d)?;
-        let all: Vec<Stmt> = cases.iter().flat_map(|c| c.body.iter().cloned()).collect();
-        self.open_block(&all, true)?;
+        let all: Vec<Stmt<'s>> = cases.iter().flat_map(|c| c.body.iter().copied()).collect();
+        let all = self.arena.alloc_slice(&all);
+        self.open_block(all, true)?;
         let mut case_jumps = Vec::new();
         for c in cases {
             if let Some(t) = &c.test {
@@ -1006,7 +1008,7 @@ impl Compiler<'_> {
                 Some(j) => self.patch_here(j),
                 None => default_pc = Some(self.here()),
             }
-            for s in &c.body {
+            for s in c.body {
                 self.stmt(s)?;
             }
         }
@@ -1027,10 +1029,10 @@ impl Compiler<'_> {
 
     fn try_stmt(
         &mut self,
-        block: &Block,
-        param: Option<&Pattern>,
-        handler: Option<&Block>,
-        finalizer: Option<&Block>,
+        block: &'s Block<'s>,
+        param: Option<&'s Pattern<'s>>,
+        handler: Option<&'s Block<'s>>,
+        finalizer: Option<&'s Block<'s>>,
     ) -> CResult<()> {
         let Some(fin) = finalizer else {
             return self.try_catch(block, param, handler);
@@ -1133,9 +1135,9 @@ impl Compiler<'_> {
 
     fn try_catch(
         &mut self,
-        block: &Block,
-        param: Option<&Pattern>,
-        handler: Option<&Block>,
+        block: &'s Block<'s>,
+        param: Option<&'s Pattern<'s>>,
+        handler: Option<&'s Block<'s>>,
     ) -> CResult<()> {
         let env_depth = self.fr().env_depth;
         let start = self.here();

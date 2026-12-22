@@ -3,10 +3,20 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::ast::{FunctionKind, TemplateStrings};
+use crate::ast::FunctionKind;
 use crate::bigint::BigInt;
 use crate::string::ConstStr;
 use crate::value::Atom;
+
+/// A template literal's string pieces, owned by the compiled code (the template object is
+/// cached per site).
+#[derive(Debug, Clone)]
+pub struct TemplateStrings {
+    /// Cooked values (`None` for invalid escapes in tagged templates).
+    pub cooked: Vec<Option<Rc<[u16]>>>,
+    /// Raw values.
+    pub raw: Vec<Rc<[u16]>>,
+}
 
 /// A register index within a frame.
 pub type Reg = u16;

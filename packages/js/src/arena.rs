@@ -1,0 +1,228 @@
+//! A bump arena for the syntax tree: the parser allocates every node, list and decoded string of
+//! a parse in it, and the whole tree goes away at once when the arena is reset.
+//!
+//! Only `Copy` values can be allocated (they need no destructor, so forgetting them is fine), the
+//! arena hands out shared references for its lifetime, and its chunks are kept across resets so
+//! a runtime that reuses one arena parses without allocator calls once the chunks have grown.
+//! [`Arena::release`] rolls the arena back to a [`Mark`]: the parser uses it to drop the tree of
+//! a lazily compiled function's body as soon as the function is checked.
+
+use std::cell::{Cell, RefCell};
+use std::mem::{align_of, size_of};
+use std::ptr::NonNull;
+
+/// The first chunk's size; each new chunk doubles the last (up to [`MAX_CHUNK`]).
+const FIRST_CHUNK: usize = 64 * 1024;
+
+/// The largest chunk made for small allocations (bigger requests get a chunk of their own size).
+const MAX_CHUNK: usize = 4 * 1024 * 1024;
+
+/// Chunks are aligned for any arena value.
+const CHUNK_ALIGN: usize = 16;
+
+/// One block of memory.
+struct Chunk {
+    ptr: NonNull<u8>,
+    size: usize,
+}
+
+impl Chunk {
+    fn new(size: usize) -> Self {
+        let layout = std::alloc::Layout::from_size_align(size, CHUNK_ALIGN)
+            .expect("arena chunk sizes are small");
+        // SAFETY: the layout has a non-zero size.
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(ptr) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        Self { ptr, size }
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::from_size_align(self.size, CHUNK_ALIGN)
+            .expect("arena chunk sizes are small");
+        // SAFETY: allocated in `Chunk::new` with this layout.
+        unsafe { std::alloc::dealloc(self.ptr.as_ptr(), layout) };
+    }
+}
+
+/// A position in the arena to roll back to (see [`Arena::release`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    chunk: usize,
+    used: usize,
+}
+
+/// The arena.
+#[derive(Default)]
+pub struct Arena {
+    chunks: RefCell<Vec<Chunk>>,
+    /// The chunk being filled (an index into `chunks`).
+    current: Cell<usize>,
+    /// Bytes used in the current chunk.
+    used: Cell<usize>,
+    /// Reference-counted values the tree refers to, kept alive until the next reset.
+    kept: RefCell<Vec<std::rc::Rc<dyn std::any::Any>>>,
+}
+
+impl std::fmt::Debug for Arena {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arena")
+            .field("chunks", &self.chunks.borrow().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Arena {
+    /// An empty arena (no memory until the first allocation).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Room for `size` bytes aligned to `align` (a power of two at most [`CHUNK_ALIGN`]).
+    fn bump(&self, size: usize, align: usize) -> NonNull<u8> {
+        debug_assert!(align <= CHUNK_ALIGN && align.is_power_of_two());
+        let mut chunks = self.chunks.borrow_mut();
+        loop {
+            let i = self.current.get();
+            if let Some(chunk) = chunks.get(i) {
+                let start = (self.used.get() + align - 1) & !(align - 1);
+                if start + size <= chunk.size {
+                    self.used.set(start + size);
+                    // SAFETY: `start + size` is within the chunk.
+                    return unsafe { NonNull::new_unchecked(chunk.ptr.as_ptr().add(start)) };
+                }
+                // Move to the next chunk (kept from an earlier use when it is big enough).
+                if let Some(next) = chunks.get(i + 1)
+                    && next.size >= size
+                {
+                    self.current.set(i + 1);
+                    self.used.set(0);
+                    continue;
+                }
+                let grown = (chunk.size * 2).clamp(FIRST_CHUNK, MAX_CHUNK).max(size);
+                chunks.insert(i + 1, Chunk::new(grown));
+                self.current.set(i + 1);
+                self.used.set(0);
+                continue;
+            }
+            chunks.push(Chunk::new(FIRST_CHUNK.max(size)));
+            self.current.set(chunks.len() - 1);
+            self.used.set(0);
+        }
+    }
+
+    /// Moves `value` into the arena.
+    pub fn alloc<T: Copy>(&self, value: T) -> &T {
+        const { assert!(align_of::<T>() <= CHUNK_ALIGN) };
+        let p = self.bump(size_of::<T>(), align_of::<T>()).cast::<T>();
+        // SAFETY: fresh, aligned room for a `T` that lives as long as `self` (chunks are never
+        // freed while the arena is borrowed; `release` and `reset` take the caller's word or
+        // `&mut self`).
+        unsafe {
+            p.as_ptr().write(value);
+            &*p.as_ptr()
+        }
+    }
+
+    /// Copies `items` into the arena.
+    pub fn alloc_slice<T: Copy>(&self, items: &[T]) -> &[T] {
+        const { assert!(align_of::<T>() <= CHUNK_ALIGN) };
+        if items.is_empty() {
+            return &[];
+        }
+        let p = self.bump(size_of_val(items), align_of::<T>()).cast::<T>();
+        // SAFETY: as in `alloc`, room for `items.len()` values.
+        unsafe {
+            std::ptr::copy_nonoverlapping(items.as_ptr(), p.as_ptr(), items.len());
+            std::slice::from_raw_parts(p.as_ptr(), items.len())
+        }
+    }
+
+    /// Copies `text` into the arena.
+    pub fn alloc_str(&self, text: &str) -> &str {
+        let bytes = self.alloc_slice(text.as_bytes());
+        // SAFETY: a copy of valid UTF-8.
+        unsafe { std::str::from_utf8_unchecked(bytes) }
+    }
+
+    /// Keeps `value` alive until the next reset and lends it for the arena's lifetime.
+    pub fn keep<T: 'static>(&self, value: std::rc::Rc<T>) -> &T {
+        let p: *const T = std::rc::Rc::as_ptr(&value);
+        self.kept.borrow_mut().push(value);
+        // SAFETY: the `Rc` is held in `kept` until `reset` (which takes `&mut self`, so no
+        // borrow from here survives it) or drop, and its contents never move.
+        unsafe { &*p }
+    }
+
+    /// The current position.
+    #[must_use]
+    pub const fn mark(&self) -> Mark {
+        Mark {
+            chunk: self.current.get(),
+            used: self.used.get(),
+        }
+    }
+
+    /// Rolls the arena back to `mark`, so the memory allocated since can be reused.
+    ///
+    /// # Safety
+    ///
+    /// Nothing allocated after `mark` may be used again: every reference into that memory must
+    /// be gone (the parser releases a lazily compiled function's body, which nothing outside the
+    /// body refers to).
+    pub unsafe fn release(&self, mark: Mark) {
+        debug_assert!(
+            mark.chunk < self.current.get()
+                || (mark.chunk == self.current.get() && mark.used <= self.used.get())
+        );
+        self.current.set(mark.chunk);
+        self.used.set(mark.used);
+    }
+
+    /// Frees everything allocated, keeping the chunks for the next use.
+    pub fn reset(&mut self) {
+        self.current.set(0);
+        self.used.set(0);
+        self.kept.get_mut().clear();
+        // Keep at most a few chunks (the largest ones) so one huge parse does not pin its
+        // memory for the runtime's lifetime.
+        // Keep the first chunk only, so one big parse does not pin its memory for the
+        // runtime's lifetime (the next big parse grows it again).
+        self.chunks.get_mut().truncate(1);
+    }
+
+    /// Bytes reserved in chunks.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.chunks.borrow().iter().map(|c| c.size).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Arena;
+
+    #[test]
+    fn allocates_and_releases() {
+        let mut arena = Arena::new();
+        let num = arena.alloc(5_u64);
+        let units = arena.alloc_slice(&[1_u16, 2, 3]);
+        let text = arena.alloc_str("héllo");
+        assert_eq!((*num, units, text), (5, &[1, 2, 3][..], "héllo"));
+        let mark = arena.mark();
+        for i in 0..100_000_u32 {
+            let _ = arena.alloc(i);
+        }
+        // SAFETY: nothing allocated after the mark is used again.
+        unsafe { arena.release(mark) };
+        assert_eq!(arena.mark(), mark);
+        let big = arena.alloc_slice(&vec![7_u8; 10 * 1024 * 1024]);
+        assert_eq!(big.len(), 10 * 1024 * 1024);
+        arena.reset();
+        assert_eq!(*arena.alloc(9_u8), 9);
+    }
+}

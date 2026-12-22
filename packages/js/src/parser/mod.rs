@@ -11,6 +11,7 @@ mod stmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::arena::Arena;
 use crate::ast::{Name, Program, Stmt};
 use crate::lexer::{Lexer, Punct, Span, SyntaxError, Token, TokenKind};
 
@@ -48,8 +49,12 @@ pub struct ParseOptions {
 /// # Errors
 ///
 /// * The source has a syntax error or violates an early error rule.
-pub fn parse(src: &str, options: ParseOptions) -> Result<Program, SyntaxError> {
-    let mut p = Parser::new(src, options)?;
+pub fn parse<'a>(
+    src: &'a str,
+    arena: &'a Arena,
+    options: ParseOptions,
+) -> Result<Program<'a>, SyntaxError> {
+    let mut p = Parser::new(src, arena, options)?;
     p.parse_program()
 }
 
@@ -58,16 +63,19 @@ pub fn parse(src: &str, options: ParseOptions) -> Result<Program, SyntaxError> {
 /// # Errors
 ///
 /// * The source has a syntax error or violates an early error rule.
-pub fn parse_with_private_names(
-    src: &str,
+pub fn parse_with_private_names<'a>(
+    src: &'a str,
+    arena: &'a Arena,
     options: ParseOptions,
-    private_names: &[Name],
-) -> Result<Program, SyntaxError> {
-    let mut p = Parser::new(src, options)?;
+    private_names: &[crate::ast::OwnedName],
+) -> Result<Program<'a>, SyntaxError> {
+    let mut p = Parser::new(src, arena, options)?;
     if !private_names.is_empty() {
         let mut scope = PrivateScope::default();
         for n in private_names {
-            scope.declared.insert(n.clone(), PrivateKind::Field);
+            scope
+                .declared
+                .insert(Name(arena.alloc_str(n)), PrivateKind::Field);
         }
         p.private_scopes.push(scope);
     }
@@ -75,13 +83,13 @@ pub fn parse_with_private_names(
 }
 
 /// A lazy function nested in another: (offset, end offset, function).
-pub type LazyChild = (u32, u32, Rc<crate::ast::Function>);
+pub type LazyChild = (u32, u32, Rc<crate::ast::LazyFunction>);
 
 /// What [`reparse_function`] needs to know about a lazily compiled function.
 #[derive(Debug, Clone)]
 pub struct LazyHeader {
     /// The binding identifier.
-    pub name: Option<Name>,
+    pub name: Option<crate::ast::OwnedName>,
     /// Kind.
     pub kind: crate::ast::FunctionKind,
     /// `async`.
@@ -105,18 +113,19 @@ pub struct LazyHeader {
 ///
 /// * The source no longer parses (it was checked by the first parse, so only when `src` is
 ///   not the text the function came from).
-pub fn reparse_function(
-    src: &str,
+pub fn reparse_function<'a>(
+    src: &'a str,
+    arena: &'a Arena,
     header: &LazyHeader,
     skip: Vec<LazyChild>,
-) -> Result<crate::ast::Function, SyntaxError> {
+) -> Result<crate::ast::Function<'a>, SyntaxError> {
     use crate::ast::{Expr, FunctionKind, Param, Pattern};
     let options = ParseOptions {
         module: header.ctx.module,
         lazy: true,
         ..ParseOptions::default()
     };
-    let mut lx = Lexer::new(src, options.module);
+    let mut lx = Lexer::new(src, arena, options.module);
     lx.seek(header.offset as usize);
     let tok = lx.next_token()?;
     let mut p = Parser::new_with(lx, tok, options);
@@ -136,7 +145,7 @@ pub fn reparse_function(
             let TokenKind::Identifier { name, .. } = &p.tok.kind else {
                 return p.unexpected();
             };
-            let name: Name = name.clone();
+            let name: Name<'a> = *name;
             let span = p.tok.span;
             p.advance()?;
             vec![Param {
@@ -147,12 +156,15 @@ pub fn reparse_function(
         p.ctx = header.ctx;
         p.ctx.static_block = header.outer_static_block;
         match p.parse_arrow_function(start, params, header.is_async, false)? {
-            Expr::Arrow(f) => Rc::unwrap_or_clone(f),
+            Expr::Arrow(f) => *f,
             _ => return p.unexpected(),
         }
     } else {
-        let name = header.name.clone().map(|n| (n, Span::new(start, start)));
-        Rc::unwrap_or_clone(p.parse_function_rest(
+        let name = header
+            .name
+            .as_deref()
+            .map(|n| (Name(arena.alloc_str(n)), Span::new(start, start)));
+        *(p.parse_function_rest(
             start,
             name,
             header.kind,
@@ -247,13 +259,13 @@ pub(crate) enum ScopeKind {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Scope {
+pub(crate) struct Scope<'a> {
     pub kind: Option<ScopeKind>,
-    pub lexical: BTreeSet<Name>,
-    pub vars: BTreeSet<Name>,
-    pub params: BTreeSet<Name>,
+    pub lexical: BTreeSet<Name<'a>>,
+    pub vars: BTreeSet<Name<'a>>,
+    pub params: BTreeSet<Name<'a>>,
     /// Sloppy block-level function declarations, which may repeat.
-    pub block_functions: BTreeSet<Name>,
+    pub block_functions: BTreeSet<Name<'a>>,
     /// Names bound by a simple catch parameter (Annex B lets `var` redeclare them).
     pub simple_catch: bool,
 }
@@ -270,14 +282,14 @@ pub(crate) enum PrivateKind {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct PrivateScope {
-    pub declared: BTreeMap<Name, PrivateKind>,
-    pub referenced: Vec<(Name, u32)>,
+pub(crate) struct PrivateScope<'a> {
+    pub declared: BTreeMap<Name<'a>, PrivateKind>,
+    pub referenced: Vec<(Name<'a>, u32)>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Label {
-    pub name: Name,
+pub(crate) struct Label<'a> {
+    pub name: Name<'a>,
     pub is_loop: bool,
 }
 
@@ -289,14 +301,16 @@ pub(crate) struct FnFlags {
 
 pub(crate) struct Parser<'a> {
     pub lx: Lexer<'a>,
-    pub tok: Token,
+    /// Where the syntax tree goes.
+    pub arena: &'a Arena,
+    pub tok: Token<'a>,
     pub prev_end: u32,
     pub ctx: Ctx,
-    pub scopes: Vec<Scope>,
-    pub labels: Vec<Label>,
+    pub scopes: Vec<Scope<'a>>,
+    pub labels: Vec<Label<'a>>,
     pub breakable: u32,
     pub iteration: u32,
-    pub private_scopes: Vec<PrivateScope>,
+    pub private_scopes: Vec<PrivateScope<'a>>,
     pub fn_flags: Vec<FnFlags>,
     /// Offsets of direct `eval(` calls, in source order (an arrow function's parameters are
     /// parsed before it is known to be one, so their evals are found by position).
@@ -309,7 +323,7 @@ pub(crate) struct Parser<'a> {
     pub await_ident_pos: Option<u32>,
     pub has_top_level_await: bool,
     /// Arrow-only parenthesized parameter lists awaiting `=>`.
-    pub arrow_cover: Option<expr::ArrowCover>,
+    pub arrow_cover: Option<expr::ArrowCover<'a>>,
     /// Start of an `async(...)` call that may become an async arrow.
     pub async_arrow_cover: Option<u32>,
     /// Array literals whose spread element is followed by a trailing comma.
@@ -320,8 +334,8 @@ pub(crate) struct Parser<'a> {
     pub in_substatement: bool,
     pub options: ParseOptions,
     /// Exported names (modules) for duplicate detection, and local names to check at the end.
-    pub exported: BTreeSet<Name>,
-    pub export_locals: Vec<(Name, u32)>,
+    pub exported: BTreeSet<Name<'a>>,
+    pub export_locals: Vec<(Name<'a>, u32)>,
     /// The function being parsed again for lazy compilation (its offset): it is kept whole.
     pub reparse_offset: Option<u32>,
     /// Lazy functions parsed so far whose enclosing function is still open: (offset, end,
@@ -334,15 +348,15 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(src: &'a str, options: ParseOptions) -> Result<Self, SyntaxError> {
-        let mut lx = Lexer::new(src, options.module);
+    pub fn new(src: &'a str, arena: &'a Arena, options: ParseOptions) -> Result<Self, SyntaxError> {
+        let mut lx = Lexer::new(src, arena, options.module);
         lx.skip_hashbang();
         let tok = lx.next_token()?;
         Ok(Self::new_with(lx, tok, options))
     }
 
     /// A parser whose lexer stands after `tok`.
-    pub fn new_with(lx: Lexer<'a>, tok: Token, options: ParseOptions) -> Self {
+    pub fn new_with(lx: Lexer<'a>, tok: Token<'a>, options: ParseOptions) -> Self {
         let ctx = Ctx {
             strict: options.module || options.strict,
             module: options.module,
@@ -357,6 +371,7 @@ impl<'a> Parser<'a> {
             ..Ctx::default()
         };
         Self {
+            arena: lx.arena(),
             lx,
             tok,
             prev_end: 0,
@@ -387,9 +402,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // ----- arena helpers -----
+
+    /// Moves a node into the arena.
+    pub fn alloc<T: Copy>(&self, value: T) -> &'a T {
+        self.arena.alloc(value)
+    }
+
+    /// Moves a list into the arena.
+    #[allow(clippy::needless_pass_by_value)] // Takes the list so callers hand it over.
+    pub fn slice<T: Copy>(&self, items: Vec<T>) -> &'a [T] {
+        self.arena.alloc_slice(&items)
+    }
+
+    /// A name for text that is not a slice of the source.
+    pub fn name_str(&self, text: &str) -> Name<'a> {
+        Name(self.arena.alloc_str(text))
+    }
+
     // ----- token helpers -----
 
-    pub fn advance(&mut self) -> Result<Token, SyntaxError> {
+    pub fn advance(&mut self) -> Result<Token<'a>, SyntaxError> {
         let next = self.lx.next_token()?;
         self.prev_end = self.tok.span.end;
         Ok(std::mem::replace(&mut self.tok, next))
@@ -408,7 +441,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn expect(&mut self, p: Punct) -> Result<Token, SyntaxError> {
+    pub fn expect(&mut self, p: Punct) -> Result<Token<'a>, SyntaxError> {
         if self.is(p) {
             self.advance()
         } else {
@@ -484,7 +517,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Peeks at the token after the current one.
-    pub fn peek(&self) -> Result<Token, SyntaxError> {
+    pub fn peek(&self) -> Result<Token<'a>, SyntaxError> {
         let mut lx = self.lx.clone();
         lx.next_token()
     }
@@ -510,7 +543,7 @@ impl<'a> Parser<'a> {
         self.error(format!("identifier `{name}` has already been declared"), at)
     }
 
-    pub fn declare_lexical(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+    pub fn declare_lexical(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {
         if &**name == "let" {
             return self.error("`let` cannot be a lexically bound name", at);
         }
@@ -521,14 +554,14 @@ impl<'a> Parser<'a> {
         {
             return self.redeclared(name, at);
         }
-        scope.lexical.insert(name.clone());
+        scope.lexical.insert(*name);
         Ok(())
     }
 
     /// Declares a function in a block (lexical; sloppy duplicates allowed per Annex B).
     pub fn declare_block_function(
         &mut self,
-        name: &Name,
+        name: &Name<'a>,
         at: u32,
         plain: bool,
     ) -> Result<(), SyntaxError> {
@@ -543,14 +576,14 @@ impl<'a> Parser<'a> {
         {
             return self.redeclared(name, at);
         }
-        scope.lexical.insert(name.clone());
+        scope.lexical.insert(*name);
         if !strict && plain {
-            scope.block_functions.insert(name.clone());
+            scope.block_functions.insert(*name);
         }
         Ok(())
     }
 
-    pub fn declare_var(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+    pub fn declare_var(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {
         let n = self.scopes.len();
         for i in (0..n).rev() {
             let scope = &self.scopes[i];
@@ -558,7 +591,7 @@ impl<'a> Parser<'a> {
             if scope.lexical.contains(name) && !is_catch_simple {
                 return self.redeclared(name, at);
             }
-            self.scopes[i].vars.insert(name.clone());
+            self.scopes[i].vars.insert(*name);
             if matches!(
                 self.scopes[i].kind,
                 Some(ScopeKind::Function | ScopeKind::Script | ScopeKind::Module)
@@ -570,7 +603,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Declares a function at the top of a function body or script (var-scoped).
-    pub fn declare_top_function(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
+    pub fn declare_top_function(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {
         let Some(scope) = self.scopes.last_mut() else {
             return Ok(());
         };
@@ -580,7 +613,7 @@ impl<'a> Parser<'a> {
         if scope.lexical.contains(name) {
             return self.redeclared(name, at);
         }
-        scope.vars.insert(name.clone());
+        scope.vars.insert(*name);
         Ok(())
     }
 
@@ -686,11 +719,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a `BindingIdentifier`.
-    pub fn binding_identifier(&mut self) -> Result<(Name, Span), SyntaxError> {
+    pub fn binding_identifier(&mut self) -> Result<(Name<'a>, Span), SyntaxError> {
         let TokenKind::Identifier { name, .. } = &self.tok.kind else {
             return self.unexpected();
         };
-        let name: Name = name.clone();
+        let name: Name<'a> = *name;
         let span = self.tok.span;
         self.check_identifier(&name, span.start, true)?;
         self.advance()?;
@@ -699,7 +732,7 @@ impl<'a> Parser<'a> {
 
     // ----- program -----
 
-    pub fn parse_program(&mut self) -> Result<Program, SyntaxError> {
+    pub fn parse_program(&mut self) -> Result<Program<'a>, SyntaxError> {
         let module = self.options.module;
         self.push_scope(if module {
             ScopeKind::Module
@@ -729,7 +762,7 @@ impl<'a> Parser<'a> {
         self.check_private_references_top()?;
         self.pop_scope();
         Ok(Program {
-            body,
+            body: self.slice(body),
             module,
             strict: self.ctx.strict,
             has_top_level_await: self.has_top_level_await,
@@ -753,7 +786,7 @@ impl<'a> Parser<'a> {
 
     /// Parses a directive prologue, switching to strict mode on `"use strict"`.
     /// Returns whether `"use strict"` was found.
-    pub fn parse_directives(&mut self, body: &mut Vec<Stmt>) -> Result<bool, SyntaxError> {
+    pub fn parse_directives(&mut self, body: &mut Vec<Stmt<'a>>) -> Result<bool, SyntaxError> {
         let mut found_strict = false;
         let mut octal_before: Option<u32> = None;
         while let TokenKind::String { octal_escape, .. } = &self.tok.kind {
@@ -808,14 +841,14 @@ pub fn is_strict_reserved(name: &str) -> bool {
 
 /// Whether a token on a new line would continue the previous expression statement
 /// (so the previous string literal is not a complete directive).
-fn starts_expression_continuation(t: &Token) -> bool {
+fn starts_expression_continuation(t: &Token<'_>) -> bool {
     match &t.kind {
         TokenKind::Punct(p) => !matches!(
             p,
             Punct::LBrace | Punct::Bang | Punct::Tilde | Punct::PlusPlus | Punct::MinusMinus
         ),
         TokenKind::Template(_) => true,
-        TokenKind::Identifier { name, .. } => &**name == "in" || &**name == "instanceof",
+        TokenKind::Identifier { name, .. } => name == "in" || name == "instanceof",
         _ => false,
     }
 }

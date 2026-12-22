@@ -406,14 +406,22 @@ impl Runtime {
             outer_static_block: lazy.outer_static_block,
         };
         let skip = std::mem::take(&mut *lazy.inner.borrow_mut());
-        let func = match crate::parser::reparse_function(&source, &header, skip) {
-            Ok(f) => f,
-            Err(e) => return self.syntax_error(&e.message),
-        };
+        let arena = self.take_arena();
+        let compiled =
+            crate::parser::reparse_function(&source, &arena, &header, skip).and_then(|f| {
+                let func = arena.alloc(f);
+                let mut c = crate::compiler::Compiler::new(
+                    &mut self.atoms,
+                    &arena,
+                    &source,
+                    source.clone(),
+                    code.script_name.clone(),
+                );
+                c.compile_lazy(func, code, lazy)
+            });
+        self.put_arena(arena);
         self.lazy_compiles += 1;
-        let mut c =
-            crate::compiler::Compiler::new(&mut self.atoms, source, code.script_name.clone());
-        match c.compile_lazy(&func, code, lazy) {
+        match compiled {
             Ok(c) => Ok(c),
             Err(e) => self.syntax_error(&e.message),
         }

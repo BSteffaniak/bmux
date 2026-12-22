@@ -125,17 +125,28 @@ impl Runtime {
         let (code, info) = if let Some(hit) = cached {
             hit
         } else {
-            let program = parse(
+            let arena = self.take_arena();
+            let compiled = parse(
                 source,
+                &arena,
                 ParseOptions {
                     module: true,
                     lazy: true,
                     ..ParseOptions::default()
                 },
             )
-            .map_err(JsError::Syntax)?;
-            let mut c = Compiler::new(&mut self.atoms, Rc::from(source), Rc::from(name));
-            let (code, info) = c.compile_module(&program).map_err(JsError::Syntax)?;
+            .and_then(|program| {
+                let mut c = Compiler::new(
+                    &mut self.atoms,
+                    &arena,
+                    source,
+                    Rc::from(source),
+                    Rc::from(name),
+                );
+                c.compile_module(&program)
+            });
+            self.put_arena(arena);
+            let (code, info) = compiled.map_err(JsError::Syntax)?;
             if let Some(cache) = &cache {
                 cache.store(
                     source,

@@ -80,16 +80,16 @@ enum ScopeKind {
 }
 
 #[derive(Debug, Clone)]
-struct Scope {
+struct Scope<'s> {
     kind: ScopeKind,
-    bindings: BTreeMap<Name, Binding>,
-    env_names: Vec<(Name, u8)>,
+    bindings: BTreeMap<Name<'s>, Binding>,
+    env_names: Vec<(Name<'s>, u8)>,
     has_env: bool,
     /// TDZ checks cannot be elided (switch case blocks).
     no_tdz_elision: bool,
 }
 
-impl Scope {
+impl Scope<'_> {
     const fn new(kind: ScopeKind) -> Self {
         Self {
             kind,
@@ -122,10 +122,10 @@ enum Resolved {
 
 /// A jump-target entry for break / continue / finally handling.
 #[derive(Debug, Clone)]
-enum Jump {
+enum Jump<'s> {
     /// A loop or switch or labelled statement.
     Target {
-        labels: Vec<Name>,
+        labels: Vec<Name<'s>>,
         is_loop: bool,
         is_switch_or_loop: bool,
         breaks: Vec<u32>,
@@ -139,7 +139,7 @@ enum Jump {
         kind_reg: Reg,
         value_reg: Reg,
         /// Routed jumps: (id, original jump description).
-        routes: Vec<Route>,
+        routes: Vec<Route<'s>>,
         env_depth: u16,
     },
     /// A `for-of` loop iterator that must be closed on abrupt exits.
@@ -160,21 +160,21 @@ enum Jump {
 }
 
 #[derive(Debug, Clone)]
-enum Route {
-    Break(Option<Name>),
-    Continue(Option<Name>),
+enum Route<'s> {
+    Break(Option<Name<'s>>),
+    Continue(Option<Name<'s>>),
     Return,
 }
 
 /// Per-function compile state.
 #[allow(clippy::struct_excessive_bools)] // Independent flags.
-struct FnCtx {
+struct FnCtx<'s> {
     /// Compiling the parameter list (defaults and destructuring).
     in_params: bool,
     /// The scope depth of eval code's top level (its function declarations are not block
     /// functions).
     eval_top_depth: usize,
-    scopes: Vec<Scope>,
+    scopes: Vec<Scope<'s>>,
     instrs: Vec<Instr>,
     consts: Vec<Const>,
     handlers: Vec<Handler>,
@@ -182,8 +182,8 @@ struct FnCtx {
     max_reg: u16,
     ics: u32,
     env_depth: u16,
-    jumps: Vec<Jump>,
-    captures: Captures,
+    jumps: Vec<Jump<'s>>,
+    captures: Captures<'s>,
     /// Every binding is captured (direct eval or `with` inside).
     all_captured: bool,
     kind: FunctionKind,
@@ -201,10 +201,12 @@ struct FnCtx {
 }
 
 /// Compiles a parsed program.
-pub struct Compiler<'a> {
+pub struct Compiler<'a, 's> {
     atoms: &'a mut Atoms,
-    analysis: Analysis,
-    fns: Vec<FnCtx>,
+    /// The parse's arena (synthesized nodes and names go there too).
+    arena: &'s crate::arena::Arena,
+    analysis: Analysis<'s>,
+    fns: Vec<FnCtx<'s>>,
     source: Rc<str>,
     script_name: Rc<str>,
     /// Register receiving statement completion values (scripts and eval code).
@@ -212,9 +214,9 @@ pub struct Compiler<'a> {
     /// Pending optional-chain short-circuit jumps.
     chain_exits: Vec<Vec<u32>>,
     /// The name of the named function expression being compiled (its own binding).
-    self_name: Option<Name>,
+    self_name: Option<Name<'s>>,
     /// Name for anonymous functions returned by a class field initializer.
-    field_name: Option<Name>,
+    field_name: Option<Name<'s>>,
     /// When compiling a lazily compiled function: how names outside it resolve.
     outer: Option<OuterNames>,
 }
@@ -232,13 +234,9 @@ type CResult<T> = Result<T, SyntaxError>;
 
 /// The names a script or eval body declares with `var` or top-level function declarations.
 #[must_use]
-pub fn var_declared_names(body: &[Stmt]) -> Vec<Name> {
+pub fn var_declared_names<'s>(body: &'s [Stmt<'s>]) -> Vec<Name<'s>> {
     let mut names = stmt::var_declared_names(body, true);
-    names.extend(
-        stmt::top_function_decls(body)
-            .iter()
-            .filter_map(|f| f.name.clone()),
-    );
+    names.extend(stmt::top_function_decls(body).iter().filter_map(|f| f.name));
     names
 }
 
@@ -246,12 +244,19 @@ fn name_str(n: &str) -> ConstStr {
     ConstStr::from(n)
 }
 
-impl<'a> Compiler<'a> {
+impl<'a, 's> Compiler<'a, 's> {
     /// Creates a compiler for `source`.
-    pub fn new(atoms: &'a mut Atoms, source: Rc<str>, script_name: Rc<str>) -> Self {
+    pub const fn new(
+        atoms: &'a mut Atoms,
+        arena: &'s crate::arena::Arena,
+        src: &'s str,
+        source: Rc<str>,
+        script_name: Rc<str>,
+    ) -> Self {
         Self {
             atoms,
-            analysis: Analysis::default(),
+            arena,
+            analysis: Analysis::new(src, arena),
             fns: Vec::new(),
             source,
             script_name,
@@ -263,9 +268,14 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// A name for text that is not in the tree.
+    fn name(&self, text: &str) -> Name<'s> {
+        Name(self.arena.alloc_str(text))
+    }
+
     // ----- function contexts -----
 
-    fn push_fn(&mut self, kind: FunctionKind, captures: Captures, strict: bool) {
+    fn push_fn(&mut self, kind: FunctionKind, captures: Captures<'s>, strict: bool) {
         let all = captures.dynamic;
         self.fns.push(FnCtx {
             scopes: Vec::new(),
@@ -293,11 +303,11 @@ impl<'a> Compiler<'a> {
         });
     }
 
-    fn f(&mut self) -> &mut FnCtx {
+    fn f(&mut self) -> &mut FnCtx<'s> {
         self.fns.last_mut().expect("function context")
     }
 
-    fn fr(&self) -> &FnCtx {
+    fn fr(&self) -> &FnCtx<'s> {
         self.fns.last().expect("function context")
     }
 
@@ -477,7 +487,7 @@ impl<'a> Compiler<'a> {
 
     /// Opens a scope declaring `names` (name, kind). Captured bindings get environment slots;
     /// the others get fresh registers. Emits `PushEnv` when needed and TDZ initialization.
-    fn open_scope(&mut self, kind: ScopeKind, names: &[(Name, BindKind)], var_scope: bool) {
+    fn open_scope(&mut self, kind: ScopeKind, names: &[(Name<'s>, BindKind)], var_scope: bool) {
         let mut scope = Scope::new(kind);
         for (n, k) in names {
             if scope.bindings.contains_key(n) {
@@ -488,13 +498,13 @@ impl<'a> Compiler<'a> {
                 let slot = u16::try_from(scope.env_names.len()).unwrap_or(u16::MAX);
                 let flags = u8::from(*k == BindKind::Const || *k == BindKind::FnName)
                     | (u8::from(k.lexical()) << 1);
-                scope.env_names.push((n.clone(), flags));
+                scope.env_names.push((*n, flags));
                 Loc::Env(slot)
             } else {
                 Loc::Reg(self.reg())
             };
             scope.bindings.insert(
-                n.clone(),
+                *n,
                 Binding {
                     loc,
                     kind: *k,
@@ -655,21 +665,23 @@ impl<'a> Compiler<'a> {
     /// The placeholder code of a function compiled on its first call.
     fn lazy_stub(
         &self,
-        func: &Function,
+        func: &'s Function<'s>,
         lazy: &crate::ast::LazyFunction,
         name: Option<ConstStr>,
         self_binding: bool,
     ) -> Rc<FunctionCode> {
         // A name no binding can have shows how unbound names resolve.
         let fallback = self.outer_ref(" ");
-        let names = lazy
+        let mut names: Vec<(Rc<str>, OuterRef)> = lazy
             .refs
-            .names()
+            .names(&self.source)
             .filter_map(|n| {
                 let r = self.outer_ref(n);
-                (r != fallback).then(|| (n.clone(), r))
+                (r != fallback).then(|| (Rc::from(n), r))
             })
             .collect();
+        // Sorted for `OuterNames::get`.
+        names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let outer = OuterNames {
             names,
             fallback,
@@ -711,7 +723,7 @@ impl<'a> Compiler<'a> {
                 offset: lazy.offset,
                 ctx: lazy.ctx,
                 outer_static_block: lazy.outer_static_block,
-                binding_name: func.name.clone(),
+                binding_name: lazy.name.clone(),
                 self_binding,
                 outer,
                 inner: std::cell::RefCell::new(lazy.inner.clone()),
@@ -729,13 +741,13 @@ impl<'a> Compiler<'a> {
     /// * Reserved for compile-time limits.
     pub fn compile_lazy(
         &mut self,
-        func: &Function,
+        func: &'s Function<'s>,
         code: &FunctionCode,
         lazy: &LazyCode,
     ) -> CResult<Rc<FunctionCode>> {
         self.outer = Some(lazy.outer.clone());
         if lazy.self_binding {
-            self.self_name.clone_from(&lazy.binding_name);
+            self.self_name = lazy.binding_name.as_deref().map(|n| self.name(n));
         }
         self.compile_function_with(func, Some(code.name.clone()), None)
     }
@@ -969,22 +981,22 @@ impl<'a> Compiler<'a> {
     /// # Errors
     ///
     /// * A compile-time error (none are expected after parsing; reserved for limits).
-    pub fn compile_program(&mut self, program: &Program) -> CResult<Rc<FunctionCode>> {
+    pub fn compile_program(&mut self, program: &'s Program<'s>) -> CResult<Rc<FunctionCode>> {
         if program.module {
             return Err(SyntaxError::new("use compile_module for modules", 0));
         }
-        let captures = self.analysis.captures_of_body(&[], &program.body);
+        let captures = self.analysis.captures_of_body(&[], program.body);
         // With a direct eval (or `with`) in the script, block bindings it can see live in
         // named environments; script-level declarations are global either way.
         let dynamic = captures.dynamic;
         self.push_fn(FunctionKind::Normal, captures, program.strict);
         self.f().all_captured = dynamic;
-        self.compile_script_body(&program.body, false)?;
+        self.compile_script_body(program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
         Ok(self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false))
     }
 
-    fn compile_script_body(&mut self, body: &[Stmt], is_eval: bool) -> CResult<()> {
+    fn compile_script_body(&mut self, body: &'s [Stmt<'s>], is_eval: bool) -> CResult<()> {
         let mut decls = crate::bytecode::GlobalDecls {
             eval: is_eval,
             ..Default::default()
@@ -1017,7 +1029,7 @@ impl<'a> Compiler<'a> {
             let code = self.compile_function(f, None)?;
             let idx = self.konst(Const::Function(code));
             self.emit(Instr::NewClosure { dst: r, idx });
-            let name = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            let name = f.name.unwrap_or(Name(""));
             let n = self.atom(&name);
             let ic = self.ic();
             self.emit(Instr::SetGlobal {
@@ -1049,12 +1061,12 @@ impl<'a> Compiler<'a> {
     /// * Reserved for compile-time limits.
     pub fn compile_eval(
         &mut self,
-        program: &Program,
+        program: &'s Program<'s>,
         outer: &[EvalEnv],
         direct: bool,
         this_in_env: bool,
     ) -> CResult<Rc<FunctionCode>> {
-        let captures = self.analysis.captures_of_body(&[], &program.body);
+        let captures = self.analysis.captures_of_body(&[], program.body);
         // Outer runtime environments, outermost first.
         self.push_fn(FunctionKind::Normal, Captures::default(), program.strict);
         for e in outer.iter().rev() {
@@ -1074,30 +1086,30 @@ impl<'a> Compiler<'a> {
         if program.strict {
             // Strict eval gets its own variable environment.
             self.f().is_eval = true;
-            let mut vars: Vec<(Name, BindKind)> = stmt::var_declared_names(&program.body, true)
+            let mut vars: Vec<(Name<'s>, BindKind)> = stmt::var_declared_names(program.body, true)
                 .into_iter()
                 .map(|n| (n, BindKind::Var))
                 .collect();
-            for f in stmt::top_function_decls(&program.body) {
+            for f in stmt::top_function_decls(program.body) {
                 if let Some(n) = &f.name {
-                    vars.push((n.clone(), BindKind::Var));
+                    vars.push((*n, BindKind::Var));
                 }
             }
             self.open_scope(ScopeKind::Function, &vars, true);
-            self.compile_eval_body(&program.body)?;
+            self.compile_eval_body(program.body)?;
         } else if !direct {
             // Sloppy indirect eval: global vars, eval-local lexical declarations.
             self.f().is_eval = false;
-            self.compile_script_body(&program.body, true)?;
+            self.compile_script_body(program.body, true)?;
         } else {
             // Sloppy direct eval: vars go to the caller's variable environment. Every name is
             // checked (functions last to first, then vars) before any is declared.
-            let fns: Vec<u32> = stmt::top_function_decls(&program.body)
+            let fns: Vec<u32> = stmt::top_function_decls(program.body)
                 .iter()
                 .filter_map(|f| f.name.as_ref())
                 .map(|n| self.atom(n))
                 .collect();
-            let vars: Vec<u32> = stmt::var_declared_names(&program.body, true)
+            let vars: Vec<u32> = stmt::var_declared_names(program.body, true)
                 .iter()
                 .map(|n| self.atom(n))
                 .collect();
@@ -1113,14 +1125,14 @@ impl<'a> Compiler<'a> {
                     function: false,
                 });
             }
-            for n in stmt::var_declared_names(&program.body, true) {
+            for n in stmt::var_declared_names(program.body, true) {
                 let a = self.atom(&n);
                 self.emit(Instr::EvalDeclareVar {
                     name: a,
                     function: false,
                 });
             }
-            for f in stmt::top_function_decls(&program.body) {
+            for f in stmt::top_function_decls(program.body) {
                 if let Some(n) = &f.name {
                     let a = self.atom(n);
                     self.emit(Instr::EvalDeclareVar {
@@ -1130,7 +1142,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             self.open_scope(ScopeKind::Block, &[], false);
-            self.compile_eval_body(&program.body)?;
+            self.compile_eval_body(program.body)?;
         }
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
         let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false);
@@ -1138,8 +1150,8 @@ impl<'a> Compiler<'a> {
         Ok(code)
     }
 
-    fn compile_eval_body(&mut self, body: &[Stmt]) -> CResult<()> {
-        let lex: Vec<(Name, BindKind)> = stmt::lexical_bindings(body);
+    fn compile_eval_body(&mut self, body: &'s [Stmt<'s>]) -> CResult<()> {
+        let lex: Vec<(Name<'s>, BindKind)> = stmt::lexical_bindings(body);
         self.open_scope(ScopeKind::Block, &lex, false);
         self.f().eval_top_depth = self.fr().scopes.len();
         for f in stmt::top_function_decls(body) {
@@ -1147,7 +1159,7 @@ impl<'a> Compiler<'a> {
             let code = self.compile_function(f, None)?;
             let idx = self.konst(Const::Function(code));
             self.emit(Instr::NewClosure { dst: r, idx });
-            let name = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            let name = f.name.unwrap_or(Name(""));
             self.store_name(&name, r);
             self.free_to(r);
         }
@@ -1171,7 +1183,7 @@ impl<'a> Compiler<'a> {
     /// * Reserved for compile-time limits.
     pub fn compile_function(
         &mut self,
-        func: &Function,
+        func: &'s Function<'s>,
         name: Option<ConstStr>,
     ) -> CResult<Rc<FunctionCode>> {
         self.compile_function_with(func, name, None)
@@ -1179,11 +1191,11 @@ impl<'a> Compiler<'a> {
 }
 
 /// Compiler state shared across statement compilation (completion values).
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     #[allow(clippy::too_many_lines)] // Function prologue steps follow the spec's ordered list.
     fn compile_function_with(
         &mut self,
-        func: &Function,
+        func: &'s Function<'s>,
         name: Option<ConstStr>,
         class: Option<&class::ClassInfo>,
     ) -> CResult<Rc<FunctionCode>> {
@@ -1194,7 +1206,7 @@ impl Compiler<'_> {
         {
             return Ok(self.lazy_stub(func, lazy, name, self_name.is_some()));
         }
-        let mut captures = self.analysis.captures_of_body(&func.params, &func.body);
+        let mut captures = self.analysis.captures_of_body(func.params, func.body);
         if func.has_direct_eval {
             captures.dynamic = true;
         }
@@ -1213,13 +1225,13 @@ impl Compiler<'_> {
             u16::try_from(func.params.iter().filter(|p| !p.rest).count()).unwrap_or(u16::MAX);
         // Parameter registers come first.
         self.regs(param_count);
-        let mut param_names: Vec<(Name, crate::lexer::Span)> = Vec::new();
-        for p in &func.params {
+        let mut param_names: Vec<(Name<'s>, crate::lexer::Span)> = Vec::new();
+        for p in func.params {
             p.pattern.bound_names(&mut param_names);
         }
-        let body_vars = stmt::var_declared_names(&func.body, true);
-        let body_fns = stmt::top_function_decls(&func.body);
-        let body_lex = stmt::lexical_bindings(&func.body);
+        let body_vars = stmt::var_declared_names(func.body, true);
+        let body_fns = stmt::top_function_decls(func.body);
+        let body_lex = stmt::lexical_bindings(func.body);
         // A body function or lexical declaration named `arguments` replaces the object only
         // without parameter expressions (which could observe it).
         let arguments_shadowed = param_names.iter().any(|(n, _)| &**n == "arguments")
@@ -1232,21 +1244,21 @@ impl Compiler<'_> {
             && func.kind != FunctionKind::ClassInitializer
             && !arguments_shadowed
             && (func.uses_arguments || func.has_direct_eval);
-        let mut fn_names: Vec<(Name, BindKind)> = Vec::new();
+        let mut fn_names: Vec<(Name<'s>, BindKind)> = Vec::new();
         for (n, _) in &param_names {
-            fn_names.push((n.clone(), BindKind::Var));
+            fn_names.push((*n, BindKind::Var));
         }
         if needs_arguments {
-            fn_names.push((Rc::from("arguments"), BindKind::Var));
+            fn_names.push((Name("arguments"), BindKind::Var));
         }
         let derived = func.kind == FunctionKind::DerivedConstructor;
         if !is_arrow {
             if self.is_captured(THIS) || derived {
-                fn_names.push((Rc::from(THIS), BindKind::Hidden));
+                fn_names.push((Name(THIS), BindKind::Hidden));
             }
             for s in [NEW_TARGET, HOME, CALLEE] {
                 if self.is_captured(s) {
-                    fn_names.push((Rc::from(s), BindKind::Hidden));
+                    fn_names.push((Name(s), BindKind::Hidden));
                 }
             }
         }
@@ -1257,16 +1269,16 @@ impl Compiler<'_> {
                 && !body_fns.iter().any(|f| f.name.as_ref() == Some(n))
         });
         if let Some(n) = &self_binding {
-            fn_names.push((n.clone(), BindKind::FnName));
+            fn_names.push((*n, BindKind::FnName));
         }
         let separate_body_scope = !simple;
         if !separate_body_scope {
             for n in &body_vars {
-                fn_names.push((n.clone(), BindKind::Var));
+                fn_names.push((*n, BindKind::Var));
             }
             for f in &body_fns {
                 if let Some(n) = &f.name {
-                    fn_names.push((n.clone(), BindKind::Var));
+                    fn_names.push((*n, BindKind::Var));
                 }
             }
         }
@@ -1275,7 +1287,7 @@ impl Compiler<'_> {
         if mapped {
             let f = self.f();
             for (n, _) in &param_names {
-                f.captures.names.insert(n.clone());
+                f.captures.names.insert(*n);
             }
         }
         // Simple, uncaptured parameters use their argument registers directly.
@@ -1286,18 +1298,18 @@ impl Compiler<'_> {
                 if !self.is_captured(n) {
                     // Later duplicates win (sloppy duplicate parameters).
                     scope.bindings.insert(
-                        n.clone(),
+                        *n,
                         Binding {
                             loc: Loc::Reg(u16::try_from(i).unwrap_or(0)),
                             kind: BindKind::Var,
                             initialized: true,
                         },
                     );
-                    pre_bound.push(n.clone());
+                    pre_bound.push(*n);
                 }
             }
         }
-        let remaining: Vec<(Name, BindKind)> = fn_names
+        let remaining: Vec<(Name<'s>, BindKind)> = fn_names
             .into_iter()
             .filter(|(n, _)| !pre_bound.contains(n))
             .collect();
@@ -1347,7 +1359,7 @@ impl Compiler<'_> {
         }
         // Simple parameters captured in the environment: copy from argument registers.
         if simple {
-            let mut seen: Vec<&Name> = Vec::new();
+            let mut seen: Vec<&Name<'s>> = Vec::new();
             for (i, (n, _)) in param_names.iter().enumerate().rev() {
                 if seen.contains(&n) {
                     continue;
@@ -1396,13 +1408,13 @@ impl Compiler<'_> {
             self.f().in_params = false;
         }
         if separate_body_scope {
-            let mut names: Vec<(Name, BindKind)> = Vec::new();
+            let mut names: Vec<(Name<'s>, BindKind)> = Vec::new();
             for n in &body_vars {
-                names.push((n.clone(), BindKind::Var));
+                names.push((*n, BindKind::Var));
             }
             for f in &body_fns {
                 if let Some(n) = &f.name {
-                    names.push((n.clone(), BindKind::Var));
+                    names.push((*n, BindKind::Var));
                 }
             }
             self.open_scope(ScopeKind::Function, &names, true);
@@ -1448,7 +1460,7 @@ impl Compiler<'_> {
             let code = self.compile_function(f, None)?;
             let idx = self.konst(Const::Function(code));
             self.emit(Instr::NewClosure { dst: r, idx });
-            let n = f.name.clone().unwrap_or_else(|| Rc::from(""));
+            let n = f.name.unwrap_or(Name(""));
             self.init_name(&n, r);
             self.free_to(r);
         }
@@ -1456,7 +1468,7 @@ impl Compiler<'_> {
             self.emit(Instr::GeneratorStart);
         }
         self.field_name = field_name;
-        for s in &func.body {
+        for s in func.body {
             self.stmt(s)?;
         }
         self.field_name = None;

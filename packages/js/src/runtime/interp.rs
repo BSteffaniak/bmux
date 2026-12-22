@@ -3766,7 +3766,7 @@ impl Runtime {
     }
 
     #[allow(clippy::unnecessary_wraps)] // Mirrors the fallible spec operation.
-    fn template_object(&mut self, t: &crate::ast::TemplateStrings) -> JsResult<Gc> {
+    fn template_object(&mut self, t: &crate::bytecode::TemplateStrings) -> JsResult<Gc> {
         let cooked: Vec<Value> = t
             .cooked
             .iter()

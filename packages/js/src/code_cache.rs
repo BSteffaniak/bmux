@@ -11,9 +11,10 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::ast::{FunctionKind, TemplateStrings};
+use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
+use crate::bytecode::TemplateStrings;
 use crate::bytecode::{
     ClassDesc, Const, FunctionCode, GlobalDecls, Handler, IcEntry, Instr, LazyCode, OuterNames,
     OuterRef, Reader, ScopeDesc, ThisMode,
@@ -815,9 +816,10 @@ mod tests {
         let src = "var t = `a${1}b`; class A { #x = 1; get y() { return this.#x; } } \
                    function f(a, ...r) { try { return a + r.length + 10n; } catch { return /x/g; } } \
                    label: for (let i = 0; i < 3; i++) { if (i) break label; } f(1, 2, 3)";
-        let program = parse(src, ParseOptions::default()).unwrap();
+        let arena = crate::arena::Arena::new();
+        let program = parse(src, &arena, ParseOptions::default()).unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, Rc::from(src), Rc::from("t.js"));
+        let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("t.js"));
         let code = c.compile_program(&program).unwrap();
         let bytes = serialize(&code, &atoms);
         let mut fresh = Atoms::new();
@@ -832,8 +834,10 @@ mod tests {
     fn modules_round_trip_with_their_records() {
         let src = "import d, { a as b } from './x.js'; export * from './y.js'; \
                    export { b as c }; export function f() { return d + b; } export const k = 1;";
+        let arena = crate::arena::Arena::new();
         let program = parse(
             src,
+            &arena,
             ParseOptions {
                 module: true,
                 ..ParseOptions::default()
@@ -841,7 +845,7 @@ mod tests {
         )
         .unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, Rc::from(src), Rc::from("m.js"));
+        let mut c = Compiler::new(&mut atoms, &arena, src, Rc::from(src), Rc::from("m.js"));
         let (code, info) = c.compile_module(&program).unwrap();
         let bytes = serialize_module(&code, &info, &atoms);
         let mut fresh = Atoms::new();

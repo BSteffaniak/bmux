@@ -19,28 +19,23 @@ pub struct ClassInfo {
 /// The rest parameter of a synthesized derived constructor.
 pub const DEFAULT_ARGS: &str = "%args";
 
-fn default_constructor(derived: bool, span: Span) -> Function {
-    let (params, body) = if derived {
+fn default_constructor(arena: &crate::arena::Arena, derived: bool, span: Span) -> Function<'_> {
+    let (params, body): (&[Param<'_>], &[Stmt<'_>]) = if derived {
         // A hidden name: `super(...%args)` passes the arguments on without iterating them.
-        let args: Name = Rc::from(DEFAULT_ARGS);
+        let args = Name(DEFAULT_ARGS);
+        let spread = arena.alloc_slice(&[ExprOrSpread {
+            expr: Expr::Ident(args, span),
+            spread: true,
+        }]);
         (
-            vec![Param {
-                pattern: Pattern::Ident(args.clone(), span),
+            arena.alloc_slice(&[Param {
+                pattern: Pattern::Ident(args, span),
                 rest: true,
-            }],
-            vec![Stmt::Expr(
-                Box::new(Expr::SuperCall(
-                    vec![ExprOrSpread {
-                        expr: Expr::Ident(args, span),
-                        spread: true,
-                    }],
-                    span,
-                )),
-                span,
-            )],
+            }]),
+            arena.alloc_slice(&[Stmt::Expr(arena.alloc(Expr::SuperCall(spread, span)), span)]),
         )
     } else {
-        (Vec::new(), Vec::new())
+        (&[], &[])
     };
     Function {
         name: None,
@@ -63,30 +58,35 @@ fn default_constructor(derived: bool, span: Span) -> Function {
     }
 }
 
-impl Compiler<'_> {
+impl<'s> Compiler<'_, 's> {
     /// Compiles a class definition into `dst` (the constructor).
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // ClassDefinitionEvaluation is one long ordered algorithm.
-    pub(super) fn class(&mut self, c: &Class, dst: Reg, name: Option<&Name>) -> CResult<()> {
+    pub(super) fn class(
+        &mut self,
+        c: &'s Class<'s>,
+        dst: Reg,
+        name: Option<&Name<'s>>,
+    ) -> CResult<()> {
         let saved_strict = self.fr().strict;
         self.f().strict = true;
         let m = self.mark();
         // Class scope: the inner name binding, private names and computed field keys.
-        let mut names: Vec<(Name, BindKind)> = Vec::new();
+        let mut names: Vec<(Name<'s>, BindKind)> = Vec::new();
         if let Some(n) = &c.name {
-            names.push((n.clone(), BindKind::Const));
+            names.push((*n, BindKind::Const));
         }
-        let mut private: Vec<Name> = Vec::new();
-        for mem in &c.members {
+        let mut private: Vec<Name<'s>> = Vec::new();
+        for mem in c.members {
             if let PropKey::Private(n) = &mem.key {
-                let pn: Name = Rc::from(format!("#{n}").as_str());
+                let pn: Name<'s> = self.name(&format!("#{n}"));
                 if !private.contains(&pn) {
                     private.push(pn);
                 }
             }
         }
         for p in &private {
-            names.push((p.clone(), BindKind::Hidden));
+            names.push((*p, BindKind::Hidden));
         }
         self.open_scope(ScopeKind::Block, &names, false);
         for p in &private {
@@ -110,8 +110,12 @@ impl Compiler<'_> {
             .or_else(|| name.map(|n| &**n))
             .map_or_else(ConstStr::empty, ConstStr::from);
         let derived = c.super_class.is_some();
-        let ctor_fn = default_constructor(derived, c.span);
-        let ctor_ref = c.constructor.as_deref().unwrap_or(&ctor_fn);
+        let ctor_ref = match c.constructor {
+            Some(f) => f,
+            None => self
+                .arena
+                .alloc(default_constructor(self.arena, derived, c.span)),
+        };
         let info = ClassInfo {
             is_constructor: true,
         };
@@ -196,8 +200,8 @@ impl Compiler<'_> {
                         let init = match &mem.value {
                             Some(f) => {
                                 self.field_name = match &mem.key {
-                                    PropKey::Private(n) => Some(Rc::from(format!("#{n}").as_str())),
-                                    key => key.static_name().map(|s| Rc::from(s.as_str())),
+                                    PropKey::Private(n) => Some(self.name(&format!("#{n}"))),
+                                    key => key.static_name().map(|s| self.name(&s)),
                                 };
                                 let code = self.compile_function(f, None)?;
                                 self.field_name = None;
@@ -235,8 +239,8 @@ impl Compiler<'_> {
                 Some(f) => {
                     if key.is_some() {
                         self.field_name = match &mem.key {
-                            PropKey::Private(n) => Some(Rc::from(format!("#{n}").as_str())),
-                            k => k.static_name().map(|s| Rc::from(s.as_str())),
+                            PropKey::Private(n) => Some(self.name(&format!("#{n}"))),
+                            k => k.static_name().map(|s| self.name(&s)),
                         };
                     }
                     let code = self.compile_function(f, None)?;

@@ -1,7 +1,5 @@
 //! Statements, declarations and module items.
 
-use std::rc::Rc;
-
 use super::{Label, Parser, ScopeKind};
 use crate::ast::{
     Block, ExportDecl, ExportSpec, Expr, ForHead, ForInit, ImportDecl, ImportSpec, Name, Pattern,
@@ -9,9 +7,9 @@ use crate::ast::{
 };
 use crate::lexer::{Punct, SyntaxError, TokenKind};
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     /// `StatementListItem`: a statement or a declaration.
-    pub fn parse_statement_list_item(&mut self) -> Result<Stmt, SyntaxError> {
+    pub fn parse_statement_list_item(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         self.in_substatement = false;
         if self.is_kw("function") || (self.is_kw("async") && self.async_function_ahead()?) {
             return self.parse_function_declaration(false, true);
@@ -44,14 +42,14 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_lexical_declaration(&mut self, kind: VarKind) -> Result<Stmt, SyntaxError> {
+    fn parse_lexical_declaration(&mut self, kind: VarKind) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let decls = self.parse_var_declarations(kind, true)?;
         self.semicolon()?;
         Ok(Stmt::Var {
             kind,
-            decls,
+            decls: self.slice(decls),
             span: self.span_from(start),
         })
     }
@@ -62,7 +60,7 @@ impl Parser<'_> {
         &mut self,
         kind: VarKind,
         require_init: bool,
-    ) -> Result<Vec<VarDecl>, SyntaxError> {
+    ) -> Result<Vec<VarDecl<'a>>, SyntaxError> {
         let mut decls = Vec::new();
         loop {
             let start = self.start();
@@ -89,7 +87,11 @@ impl Parser<'_> {
     }
 
     /// Declares the names bound by a pattern.
-    pub fn declare_pattern(&mut self, target: &Pattern, kind: VarKind) -> Result<(), SyntaxError> {
+    pub fn declare_pattern(
+        &mut self,
+        target: &Pattern<'a>,
+        kind: VarKind,
+    ) -> Result<(), SyntaxError> {
         let mut names = Vec::new();
         target.bound_names(&mut names);
         for (i, (name, span)) in names.iter().enumerate() {
@@ -107,7 +109,7 @@ impl Parser<'_> {
 
     /// `Statement`.
     #[allow(clippy::too_many_lines)] // One arm per grammar production reads best as a single dispatch.
-    pub fn parse_statement(&mut self) -> Result<Stmt, SyntaxError> {
+    pub fn parse_statement(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         if let TokenKind::Punct(p) = &self.tok.kind {
             match p {
@@ -131,7 +133,7 @@ impl Parser<'_> {
                     self.semicolon()?;
                     return Ok(Stmt::Var {
                         kind: VarKind::Var,
-                        decls,
+                        decls: self.slice(decls),
                         span: self.span_from(start),
                     });
                 }
@@ -144,8 +146,8 @@ impl Parser<'_> {
                     self.expect(Punct::RParen)?;
                     let body = self.parse_loop_body()?;
                     return Ok(Stmt::While {
-                        test: Box::new(test),
-                        body: Box::new(body),
+                        test: self.alloc(test),
+                        body: self.alloc(body),
                         span: self.span_from(start),
                     });
                 }
@@ -159,8 +161,8 @@ impl Parser<'_> {
                     // A semicolon is always optional after do-while.
                     self.eat(Punct::Semicolon)?;
                     return Ok(Stmt::DoWhile {
-                        body: Box::new(body),
-                        test: Box::new(test),
+                        body: self.alloc(body),
+                        test: self.alloc(test),
                         span: self.span_from(start),
                     });
                 }
@@ -177,7 +179,10 @@ impl Parser<'_> {
                     {
                         None
                     } else {
-                        Some(Box::new(self.parse_expression()?))
+                        Some({
+                            let v = self.parse_expression()?;
+                            self.alloc(v)
+                        })
                     };
                     self.semicolon()?;
                     return Ok(Stmt::Return(arg, self.span_from(start)));
@@ -192,8 +197,8 @@ impl Parser<'_> {
                     self.expect(Punct::RParen)?;
                     let body = self.parse_substatement()?;
                     return Ok(Stmt::With {
-                        object: Box::new(object),
-                        body: Box::new(body),
+                        object: self.alloc(object),
+                        body: self.alloc(body),
                         span: self.span_from(start),
                     });
                 }
@@ -205,7 +210,7 @@ impl Parser<'_> {
                     }
                     let arg = self.parse_expression()?;
                     self.semicolon()?;
-                    return Ok(Stmt::Throw(Box::new(arg), self.span_from(start)));
+                    return Ok(Stmt::Throw(self.alloc(arg), self.span_from(start)));
                 }
                 "try" => return self.parse_try(),
                 "debugger" => {
@@ -250,15 +255,15 @@ impl Parser<'_> {
             && (!self.is_reserved_word(name) || &**name == "yield" || &**name == "await")
             && self.peek()?.is(Punct::Colon)
         {
-            let name: Name = name.clone();
+            let name: Name<'a> = *name;
             return self.parse_labelled(name, start);
         }
         let expr = self.parse_expression()?;
         self.semicolon()?;
-        Ok(Stmt::Expr(Box::new(expr), self.span_from(start)))
+        Ok(Stmt::Expr(self.alloc(expr), self.span_from(start)))
     }
 
-    fn parse_labelled(&mut self, name: Name, start: u32) -> Result<Stmt, SyntaxError> {
+    fn parse_labelled(&mut self, name: Name<'a>, start: u32) -> Result<Stmt<'a>, SyntaxError> {
         self.check_label(&name, start)?;
         let in_substatement = self.in_substatement;
         if self.labels.iter().any(|l| l.name == name) {
@@ -269,7 +274,7 @@ impl Parser<'_> {
         // A chain of labels before a loop makes every label in the chain a loop label.
         let is_loop = {
             let mut lx = self.lx.clone();
-            let mut t = self.tok.clone();
+            let mut t = self.tok;
             loop {
                 if matches!(t.kind, TokenKind::Identifier { .. }) {
                     let mut lx2 = lx.clone();
@@ -288,10 +293,7 @@ impl Parser<'_> {
             }
             t.is_keyword("for") || t.is_keyword("while") || t.is_keyword("do")
         };
-        self.labels.push(Label {
-            name: name.clone(),
-            is_loop,
-        });
+        self.labels.push(Label { name, is_loop });
         let body = if self.is_kw("function") {
             // Annex B: labelled function declarations in sloppy code.
             if self.ctx.strict || in_substatement {
@@ -312,19 +314,19 @@ impl Parser<'_> {
         let body = body?;
         Ok(Stmt::Labeled {
             label: name,
-            body: Box::new(body),
+            body: self.alloc(body),
             span: self.span_from(start),
         })
     }
 
-    fn parse_break_continue(&mut self, is_continue: bool) -> Result<Stmt, SyntaxError> {
+    fn parse_break_continue(&mut self, is_continue: bool) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let label = if let TokenKind::Identifier { name, .. } = &self.tok.kind
             && !self.tok.newline_before
             && (!self.is_reserved_word(name) || &**name == "yield" || &**name == "await")
         {
-            let name: Name = name.clone();
+            let name: Name<'a> = *name;
             self.check_label(&name, self.start())?;
             let Some(l) = self.labels.iter().find(|l| l.name == name) else {
                 return self.error(format!("undefined label `{name}`"), self.start());
@@ -359,12 +361,12 @@ impl Parser<'_> {
 
     /// The body of an `if`/`while`/label etc.: a statement, with Annex B function declarations
     /// allowed for `if` in sloppy mode (handled by the caller).
-    fn parse_substatement(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_substatement(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         self.in_substatement = true;
         self.parse_statement()
     }
 
-    fn parse_loop_body(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_loop_body(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         // Labels directly preceding this loop become loop labels (`continue L` is valid).
         let saved: Vec<bool> = self.labels.iter().map(|l| l.is_loop).collect();
         self.breakable += 1;
@@ -379,7 +381,7 @@ impl Parser<'_> {
         result
     }
 
-    fn parse_if(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_if(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         self.expect(Punct::LParen)?;
@@ -387,19 +389,22 @@ impl Parser<'_> {
         self.expect(Punct::RParen)?;
         let cons = self.parse_if_body()?;
         let alt = if self.eat_kw("else")? {
-            Some(Box::new(self.parse_if_body()?))
+            Some({
+                let v = self.parse_if_body()?;
+                self.alloc(v)
+            })
         } else {
             None
         };
         Ok(Stmt::If {
-            test: Box::new(test),
-            cons: Box::new(cons),
+            test: self.alloc(test),
+            cons: self.alloc(cons),
             alt,
             span: self.span_from(start),
         })
     }
 
-    fn parse_if_body(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_if_body(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         if self.is_kw("function") && !self.ctx.strict {
             // Annex B: `if (x) function f() {}` behaves as if wrapped in a block.
             let start = self.start();
@@ -413,7 +418,7 @@ impl Parser<'_> {
                 return self.error("generator declaration not allowed here", start);
             }
             return Ok(Stmt::Block(Block {
-                body: vec![f],
+                body: self.slice(vec![f]),
                 span: self.span_from(start),
             }));
         }
@@ -421,7 +426,7 @@ impl Parser<'_> {
     }
 
     /// Parses `{ ... }`. `new_scope` is false for function bodies whose scope already exists.
-    pub fn parse_block(&mut self, new_scope: bool) -> Result<Block, SyntaxError> {
+    pub fn parse_block(&mut self, new_scope: bool) -> Result<Block<'a>, SyntaxError> {
         let start = self.start();
         self.expect(Punct::LBrace)?;
         if new_scope {
@@ -440,12 +445,12 @@ impl Parser<'_> {
         }
         result?;
         Ok(Block {
-            body,
+            body: self.slice(body),
             span: self.span_from(start),
         })
     }
 
-    fn parse_switch(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_switch(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         self.expect(Punct::LParen)?;
@@ -473,20 +478,23 @@ impl Parser<'_> {
                 while !self.is(Punct::RBrace) && !self.is_kw("case") && !self.is_kw("default") {
                     body.push(self.parse_statement_list_item()?);
                 }
-                cases.push(SwitchCase { test, body });
+                cases.push(SwitchCase {
+                    test,
+                    body: self.slice(body),
+                });
             }
             Ok(cases)
         })();
         self.breakable -= 1;
         self.pop_scope();
         Ok(Stmt::Switch {
-            disc: Box::new(disc),
-            cases: result?,
+            disc: self.alloc(disc),
+            cases: self.slice(result?),
             span: self.span_from(start),
         })
     }
 
-    fn parse_try(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_try(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let block = self.parse_block(true)?;
@@ -522,7 +530,7 @@ impl Parser<'_> {
                 }
                 self.advance()?;
                 handler = Some(Block {
-                    body,
+                    body: self.slice(body),
                     span: self.span_from(bstart),
                 });
                 Ok(())
@@ -545,7 +553,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_for(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_for(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let mut is_await = false;
@@ -567,7 +575,7 @@ impl Parser<'_> {
     }
 
     #[allow(clippy::too_many_lines)] // One arm per grammar production reads best as a single dispatch.
-    fn parse_for_rest(&mut self, start: u32, is_await: bool) -> Result<Stmt, SyntaxError> {
+    fn parse_for_rest(&mut self, start: u32, is_await: bool) -> Result<Stmt<'a>, SyntaxError> {
         // Declarations.
         let decl_kind = if self.is_kw("var") {
             Some(VarKind::Var)
@@ -627,16 +635,16 @@ impl Parser<'_> {
                 return Ok(if is_of {
                     Stmt::ForOf {
                         left,
-                        right: Box::new(right),
-                        body: Box::new(body),
+                        right: self.alloc(right),
+                        body: self.alloc(body),
                         is_await,
                         span: self.span_from(start),
                     }
                 } else {
                     Stmt::ForIn {
                         left,
-                        right: Box::new(right),
-                        body: Box::new(body),
+                        right: self.alloc(right),
+                        body: self.alloc(body),
                         span: self.span_from(start),
                     }
                 });
@@ -663,9 +671,9 @@ impl Parser<'_> {
                 self.expect(Punct::RParen)?;
                 let body = self.parse_for_body(kind)?;
                 return Ok(Stmt::ForIn {
-                    left: ForHead::Var(kind, target, init.map(Box::new)),
-                    right: Box::new(right),
-                    body: Box::new(body),
+                    left: ForHead::Var(kind, target, init.map(|e| self.alloc(e))),
+                    right: self.alloc(right),
+                    body: self.alloc(body),
                     span: self.span_from(start),
                 });
             }
@@ -702,7 +710,11 @@ impl Parser<'_> {
             if is_await {
                 return self.unexpected();
             }
-            return self.parse_for_classic(start, Some(ForInit::Var(kind, decls)), kind);
+            return self.parse_for_classic(
+                start,
+                Some(ForInit::Var(kind, self.slice(decls))),
+                kind,
+            );
         }
         // Expression or assignment target.
         if self.is(Punct::Semicolon) {
@@ -750,16 +762,16 @@ impl Parser<'_> {
             return Ok(if is_of {
                 Stmt::ForOf {
                     left,
-                    right: Box::new(right),
-                    body: Box::new(body),
+                    right: self.alloc(right),
+                    body: self.alloc(body),
                     is_await,
                     span: self.span_from(start),
                 }
             } else {
                 Stmt::ForIn {
                     left,
-                    right: Box::new(right),
-                    body: Box::new(body),
+                    right: self.alloc(right),
+                    body: self.alloc(body),
                     span: self.span_from(start),
                 }
             });
@@ -773,26 +785,32 @@ impl Parser<'_> {
         }
         // Continue a full expression (`a, b` or `a = b`) after the left-hand side.
         let expr = self.continue_expression(expr, init_start)?;
-        self.parse_for_classic(start, Some(ForInit::Expr(Box::new(expr))), VarKind::Var)
+        self.parse_for_classic(start, Some(ForInit::Expr(self.alloc(expr))), VarKind::Var)
     }
 
     fn parse_for_classic(
         &mut self,
         start: u32,
-        init: Option<ForInit>,
+        init: Option<ForInit<'a>>,
         kind: VarKind,
-    ) -> Result<Stmt, SyntaxError> {
+    ) -> Result<Stmt<'a>, SyntaxError> {
         self.expect(Punct::Semicolon)?;
         let test = if self.is(Punct::Semicolon) {
             None
         } else {
-            Some(Box::new(self.parse_expression()?))
+            Some({
+                let v = self.parse_expression()?;
+                self.alloc(v)
+            })
         };
         self.expect(Punct::Semicolon)?;
         let update = if self.is(Punct::RParen) {
             None
         } else {
-            Some(Box::new(self.parse_expression()?))
+            Some({
+                let v = self.parse_expression()?;
+                self.alloc(v)
+            })
         };
         self.expect(Punct::RParen)?;
         let body = self.parse_for_body(kind)?;
@@ -800,20 +818,20 @@ impl Parser<'_> {
             init,
             test,
             update,
-            body: Box::new(body),
+            body: self.alloc(body),
             span: self.span_from(start),
         })
     }
 
     /// The body of a `for` statement: its declarations must not redeclare the head's lexical
     /// bindings with `var`.
-    fn parse_for_body(&mut self, _kind: VarKind) -> Result<Stmt, SyntaxError> {
+    fn parse_for_body(&mut self, _kind: VarKind) -> Result<Stmt<'a>, SyntaxError> {
         self.parse_loop_body()
     }
 
     // ----- modules -----
 
-    pub fn parse_module_item(&mut self) -> Result<Stmt, SyntaxError> {
+    pub fn parse_module_item(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         if self.is_kw("import") {
             let next = self.peek()?;
             if !next.is(Punct::LParen) && !next.is(Punct::Dot) {
@@ -826,11 +844,11 @@ impl Parser<'_> {
         self.parse_statement_list_item()
     }
 
-    fn module_specifier(&mut self) -> Result<Name, SyntaxError> {
+    fn module_specifier(&mut self) -> Result<Name<'a>, SyntaxError> {
         let TokenKind::String { value, .. } = &self.tok.kind else {
             return self.unexpected();
         };
-        let s: Name = Rc::from(String::from_utf16_lossy(value).as_str());
+        let s: Name<'a> = self.name_str(&String::from_utf16_lossy(value));
         self.advance()?;
         Ok(s)
     }
@@ -853,10 +871,10 @@ impl Parser<'_> {
     }
 
     /// `ModuleExportName`: an identifier name or a string literal (well-formed Unicode).
-    fn module_export_name(&mut self) -> Result<(Name, bool), SyntaxError> {
+    fn module_export_name(&mut self) -> Result<(Name<'a>, bool), SyntaxError> {
         match &self.tok.kind {
             TokenKind::Identifier { name, .. } => {
-                let n: Name = name.clone();
+                let n: Name<'a> = *name;
                 self.advance()?;
                 Ok((n, false))
             }
@@ -866,19 +884,19 @@ impl Parser<'_> {
                     return self.error("export name is not well-formed Unicode", at);
                 };
                 self.advance()?;
-                Ok((Rc::from(s.as_str()), true))
+                Ok((self.name_str(&s), true))
             }
             _ => self.unexpected(),
         }
     }
 
-    fn import_binding(&mut self) -> Result<Name, SyntaxError> {
+    fn import_binding(&mut self) -> Result<Name<'a>, SyntaxError> {
         let (name, span) = self.binding_identifier()?;
         self.declare_lexical(&name, span.start)?;
         Ok(name)
     }
 
-    fn parse_import(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_import(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let mut specifiers = Vec::new();
@@ -886,8 +904,8 @@ impl Parser<'_> {
             let source = self.module_specifier()?;
             self.skip_import_attributes()?;
             self.semicolon()?;
-            return Ok(Stmt::Import(Rc::new(ImportDecl {
-                specifiers,
+            return Ok(Stmt::Import(self.alloc(ImportDecl {
+                specifiers: self.slice(specifiers),
                 source,
                 span: self.span_from(start),
             })));
@@ -918,7 +936,7 @@ impl Parser<'_> {
                     }
                     self.check_identifier(&imported, at, true)?;
                     self.declare_lexical(&imported, at)?;
-                    imported.clone()
+                    imported
                 };
                 specifiers.push(ImportSpec::Named { imported, local });
                 if !self.eat(Punct::Comma)? {
@@ -935,8 +953,8 @@ impl Parser<'_> {
     fn finish_import(
         &mut self,
         start: u32,
-        specifiers: Vec<ImportSpec>,
-    ) -> Result<Stmt, SyntaxError> {
+        specifiers: Vec<ImportSpec<'a>>,
+    ) -> Result<Stmt<'a>, SyntaxError> {
         if !self.is_kw("from") {
             return self.unexpected();
         }
@@ -944,22 +962,22 @@ impl Parser<'_> {
         let source = self.module_specifier()?;
         self.skip_import_attributes()?;
         self.semicolon()?;
-        Ok(Stmt::Import(Rc::new(ImportDecl {
-            specifiers,
+        Ok(Stmt::Import(self.alloc(ImportDecl {
+            specifiers: self.slice(specifiers),
             source,
             span: self.span_from(start),
         })))
     }
 
-    fn add_export(&mut self, name: &Name, at: u32) -> Result<(), SyntaxError> {
-        if !self.exported.insert(name.clone()) {
+    fn add_export(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {
+        if !self.exported.insert(*name) {
             return self.error(format!("duplicate export `{name}`"), at);
         }
         Ok(())
     }
 
     #[allow(clippy::too_many_lines)] // One arm per grammar production reads best as a single dispatch.
-    fn parse_export(&mut self) -> Result<Stmt, SyntaxError> {
+    fn parse_export(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
         self.advance()?;
         let decl = if self.eat(Punct::Star)? {
@@ -989,7 +1007,7 @@ impl Parser<'_> {
                     e
                 } else {
                     self.add_export(&local, at)?;
-                    local.clone()
+                    local
                 };
                 if local_is_string {
                     string_locals.push(at);
@@ -1005,7 +1023,10 @@ impl Parser<'_> {
                 let source = self.module_specifier()?;
                 self.skip_import_attributes()?;
                 self.semicolon()?;
-                ExportDecl::NamedFrom(specs.into_iter().map(|(s, _)| s).collect(), source)
+                ExportDecl::NamedFrom(
+                    self.slice(specs.into_iter().map(|(s, _)| s).collect()),
+                    source,
+                )
             } else {
                 if let Some(&at) = string_locals.first() {
                     return self.error("string export name requires `from`", at);
@@ -1018,15 +1039,15 @@ impl Parser<'_> {
                         return self
                             .error(format!("cannot export reserved word `{}`", spec.local), *at);
                     }
-                    self.export_locals.push((spec.local.clone(), *at));
+                    self.export_locals.push((spec.local, *at));
                 }
                 self.semicolon()?;
-                ExportDecl::Named(specs.into_iter().map(|(s, _)| s).collect())
+                ExportDecl::Named(self.slice(specs.into_iter().map(|(s, _)| s).collect()))
             }
         } else if self.is_kw("default") {
             let at = self.start();
             self.advance()?;
-            self.add_export(&Rc::from("default"), at)?;
+            self.add_export(&Name("default"), at)?;
             if self.is_kw("function") || (self.is_kw("async") && self.async_function_ahead()?) {
                 let f = self.parse_function_declaration(true, true)?;
                 ExportDecl::DefaultDecl(f)
@@ -1055,14 +1076,14 @@ impl Parser<'_> {
             let mut names = Vec::new();
             match &stmt {
                 Stmt::Var { decls, .. } => {
-                    for d in decls {
+                    for d in *decls {
                         let mut n = Vec::new();
                         d.target.bound_names(&mut n);
                         names.extend(n.into_iter().map(|(n, _)| n));
                     }
                 }
-                Stmt::Function(f) => names.extend(f.name.clone()),
-                Stmt::Class(c) => names.extend(c.name.clone()),
+                Stmt::Function(f) => names.extend(f.name),
+                Stmt::Class(c) => names.extend(c.name),
                 _ => {}
             }
             for n in &names {
@@ -1071,6 +1092,6 @@ impl Parser<'_> {
             ExportDecl::Decl(stmt)
         };
         let _ = start;
-        Ok(Stmt::Export(Rc::new(decl)))
+        Ok(Stmt::Export(self.alloc(decl)))
     }
 }

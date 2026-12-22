@@ -120,12 +120,12 @@ pub enum Punct {
 }
 
 /// A template literal piece.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TemplatePart {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplatePart<'a> {
     /// The cooked value, or `None` when it has an invalid escape (allowed in tagged templates).
-    pub cooked: Option<Vec<u16>>,
+    pub cooked: Option<&'a [u16]>,
     /// The raw source text with line terminators normalized to LF.
-    pub raw: Vec<u16>,
+    pub raw: &'a [u16],
     /// Whether this piece ends the template (`` ` ``) rather than a substitution (`${`).
     pub tail: bool,
     /// Offset of the first invalid escape, for an error in untagged templates.
@@ -133,17 +133,17 @@ pub struct TemplatePart {
 }
 
 /// Token kinds.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TokenKind {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TokenKind<'a> {
     /// An identifier name, including reserved words.
     Identifier {
-        /// The name with escapes decoded (interned: equal names share one allocation).
-        name: crate::ast::Name,
+        /// The name with escapes decoded (a slice of the source unless it has escapes).
+        name: crate::ast::Name<'a>,
         /// Whether the source spelled it with a `\u` escape.
         escaped: bool,
     },
     /// `#name`.
-    PrivateName(String),
+    PrivateName(&'a str),
     /// A punctuator.
     Punct(Punct),
     /// A numeric literal.
@@ -158,40 +158,40 @@ pub enum TokenKind {
         /// 2, 8, 10 or 16.
         radix: u32,
         /// ASCII digits.
-        digits: String,
+        digits: &'a str,
     },
     /// A string literal.
     String {
         /// The UTF-16 value.
-        value: Vec<u16>,
+        value: &'a [u16],
         /// Offset of a legacy octal or `\8`/`\9` escape (forbidden in strict code).
         octal_escape: Option<u32>,
     },
     /// A template piece: `` `...` `` or `` `...${ `` or `` }...${ `` or `` }...` ``.
-    Template(TemplatePart),
+    Template(TemplatePart<'a>),
     /// A regular expression literal.
     RegExp {
         /// The pattern source.
-        body: String,
+        body: &'a str,
         /// The flags.
-        flags: String,
+        flags: &'a str,
     },
     /// End of input.
     Eof,
 }
 
 /// A token with its span and whether a line terminator precedes it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Token {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Token<'a> {
     /// What was scanned.
-    pub kind: TokenKind,
+    pub kind: TokenKind<'a>,
     /// Where.
     pub span: Span,
     /// A line terminator (or a multi-line comment containing one) precedes this token.
     pub newline_before: bool,
 }
 
-impl Token {
+impl Token<'_> {
     /// Whether the token is the punctuator `p`.
     #[must_use]
     pub fn is(&self, p: Punct) -> bool {
@@ -204,12 +204,6 @@ impl Token {
         matches!(&self.kind, TokenKind::Identifier { name, escaped: false } if &**name == kw)
     }
 }
-
-/// Identifier names seen so far, by their source text: a name repeated in the source (most are)
-/// costs a hash lookup instead of an allocation. A hash map with the in-crate FNV hasher, as for
-/// atoms: an ordered map would compare strings at every level.
-type NameTable<'a> =
-    std::collections::HashMap<&'a str, crate::ast::Name, crate::atoms::UnitsHashBuilder>;
 
 /// [`ASCII_IDENT`] bit: the byte can start an identifier.
 const IDENT_START: u8 = 1;
@@ -238,7 +232,18 @@ pub struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     module: bool,
-    names: std::rc::Rc<std::cell::RefCell<NameTable<'a>>>,
+    /// Where decoded strings, escaped names and template pieces go.
+    arena: &'a crate::arena::Arena,
+    /// Scratch space for decoding (shared by clones, used one token at a time).
+    scratch: std::rc::Rc<Scratch>,
+}
+
+/// Reusable buffers for decoding tokens.
+#[derive(Debug, Default)]
+struct Scratch {
+    units: std::cell::RefCell<Vec<u16>>,
+    raw: std::cell::RefCell<Vec<u16>>,
+    text: std::cell::RefCell<String>,
 }
 
 /// Pushes a code point as UTF-16.
@@ -259,13 +264,31 @@ fn offset(pos: usize) -> u32 {
 impl<'a> Lexer<'a> {
     /// Creates a lexer. `module` disables HTML-like comments (Annex B).
     #[must_use]
-    pub fn new(src: &'a str, module: bool) -> Self {
+    pub fn new(src: &'a str, arena: &'a crate::arena::Arena, module: bool) -> Self {
         Self {
             src,
             pos: 0,
             module,
-            names: std::rc::Rc::default(),
+            arena,
+            scratch: std::rc::Rc::default(),
         }
+    }
+
+    /// The arena tokens are decoded into.
+    #[must_use]
+    pub const fn arena(&self) -> &'a crate::arena::Arena {
+        self.arena
+    }
+
+    /// Takes the scratch text buffer (empty); give it back with [`Self::put_text`].
+    fn take_text(&self) -> String {
+        let mut t = std::mem::take(&mut *self.scratch.text.borrow_mut());
+        t.clear();
+        t
+    }
+
+    fn put_text(&self, text: String) {
+        *self.scratch.text.borrow_mut() = text;
     }
 
     /// Continues lexing at byte offset `pos` (a token boundary).
@@ -438,7 +461,7 @@ impl<'a> Lexer<'a> {
     /// # Errors
     ///
     /// * The source text is not a valid token.
-    pub fn next_token(&mut self) -> Result<Token, SyntaxError> {
+    pub fn next_token(&mut self) -> Result<Token<'a>, SyntaxError> {
         let newline_before = self.skip_trivia()?;
         let start = self.pos;
         let kind = self.scan()?;
@@ -449,7 +472,7 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn scan(&mut self) -> Result<TokenKind, SyntaxError> {
+    fn scan(&mut self) -> Result<TokenKind<'a>, SyntaxError> {
         let Some(c) = self.peek() else {
             return Ok(TokenKind::Eof);
         };
@@ -465,7 +488,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 let name = self.scan_identifier_name()?;
                 match name {
-                    Some((name, _)) => Ok(TokenKind::PrivateName(name.to_string())),
+                    Some((name, _)) => Ok(TokenKind::PrivateName(name.0)),
                     None => self.err("invalid private name"),
                 }
             }
@@ -515,7 +538,9 @@ impl<'a> Lexer<'a> {
     }
 
     /// Scans an `IdentifierName` if one starts here.
-    fn scan_identifier_name(&mut self) -> Result<Option<(crate::ast::Name, bool)>, SyntaxError> {
+    fn scan_identifier_name(
+        &mut self,
+    ) -> Result<Option<(crate::ast::Name<'a>, bool)>, SyntaxError> {
         // ASCII without escapes, the common case: one slice of the source.
         let bytes = self.src.as_bytes();
         let start = self.pos;
@@ -537,17 +562,10 @@ impl<'a> Lexer<'a> {
             _ if end == start => return Ok(None),
             _ => {
                 self.pos = end;
-                let text = &self.src[start..end];
-                let name = self
-                    .names
-                    .borrow_mut()
-                    .entry(text)
-                    .or_insert_with(|| crate::ast::Name::from(text))
-                    .clone();
-                return Ok(Some((name, false)));
+                return Ok(Some((crate::ast::Name(&self.src[start..end]), false)));
             }
         }
-        let mut name = String::new();
+        let mut name = self.take_text();
         let mut escaped = false;
         let mut first = true;
         while let Some(c) = self.peek() {
@@ -583,17 +601,24 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 v
             };
-            match char::from_u32(cp) {
-                Some(ch) => name.push(ch),
-                None => return self.err("invalid identifier"),
+            if let Some(ch) = char::from_u32(cp) {
+                name.push(ch);
+            } else {
+                self.put_text(name);
+                return self.err("invalid identifier");
             }
             first = false;
         }
-        if first {
-            Ok(None)
+        let result = if first {
+            None
+        } else if escaped {
+            Some((crate::ast::Name(self.arena.alloc_str(&name)), true))
         } else {
-            Ok(Some((crate::ast::Name::from(name), escaped)))
-        }
+            // Unescaped: the source spells it exactly.
+            Some((crate::ast::Name(&self.src[start..self.pos]), false))
+        };
+        self.put_text(name);
+        Ok(result)
     }
 
     fn scan_punct(&mut self) -> Result<Punct, SyntaxError> {
@@ -734,7 +759,7 @@ impl<'a> Lexer<'a> {
     /// A plain decimal integer of up to fifteen digits (exact in a double) that nothing
     /// (fraction, exponent, separator, `n`, identifier) continues, scanned without building
     /// text; `None` leaves the position for the general scanner.
-    fn scan_plain_integer(&mut self) -> Option<TokenKind> {
+    fn scan_plain_integer(&mut self) -> Option<TokenKind<'a>> {
         let bytes = self.src.as_bytes();
         let mut end = self.pos;
         let mut value: u64 = 0;
@@ -761,10 +786,18 @@ impl<'a> Lexer<'a> {
         None
     }
 
-    fn scan_number(&mut self) -> Result<TokenKind, SyntaxError> {
+    fn scan_number(&mut self) -> Result<TokenKind<'a>, SyntaxError> {
         if let Some(token) = self.scan_plain_integer() {
             return Ok(token);
         }
+        let mut buf = self.take_text();
+        let r = self.scan_number_with(&mut buf);
+        self.put_text(buf);
+        r
+    }
+
+    /// Scans a number using `buf` for its digits.
+    fn scan_number_with(&mut self, buf: &mut String) -> Result<TokenKind<'a>, SyntaxError> {
         let start = self.pos;
         if self.peek() == Some('0') {
             let radix = match self.peek_at(1) {
@@ -775,24 +808,29 @@ impl<'a> Lexer<'a> {
             };
             if radix != 0 {
                 self.pos += 2;
-                let mut digits = String::new();
-                if !self.scan_digits(radix, &mut digits, true)? {
+                buf.clear();
+                let digits = &mut *buf;
+                if !self.scan_digits(radix, digits, true)? {
                     return self.err("missing digits");
                 }
                 if self.eat('n') {
                     self.check_after_number()?;
-                    return Ok(TokenKind::BigInt { radix, digits });
+                    return Ok(TokenKind::BigInt {
+                        radix,
+                        digits: self.arena.alloc_str(digits),
+                    });
                 }
                 self.check_after_number()?;
                 return Ok(TokenKind::Number {
-                    value: radix_to_f64(&digits, radix),
+                    value: radix_to_f64(digits, radix),
                     legacy_octal: false,
                 });
             }
             // Legacy octal / non-octal decimal integer.
             if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();
-                let mut digits = String::new();
+                buf.clear();
+                let digits = &mut *buf;
                 while let Some(c) = self.peek().filter(char::is_ascii_digit) {
                     self.bump();
                     digits.push(c);
@@ -803,12 +841,12 @@ impl<'a> Lexer<'a> {
                 if digits.bytes().all(|b| b < b'8') {
                     self.check_after_number()?;
                     return Ok(TokenKind::Number {
-                        value: radix_to_f64(&digits, 8),
+                        value: radix_to_f64(digits, 8),
                         legacy_octal: true,
                     });
                 }
                 // NonOctalDecimalIntegerLiteral may continue as a decimal with fraction/exponent.
-                let mut text = digits;
+                let text = digits;
                 if self.peek() == Some('.') {
                     self.bump();
                     text.push('.');
@@ -817,19 +855,20 @@ impl<'a> Lexer<'a> {
                         text.push(c);
                     }
                 }
-                self.scan_exponent(&mut text)?;
+                self.scan_exponent(text)?;
                 self.check_after_number()?;
                 return Ok(TokenKind::Number {
-                    value: crate::number::parse_decimal(&text),
+                    value: crate::number::parse_decimal(text),
                     legacy_octal: true,
                 });
             }
         }
-        let mut text = String::new();
+        buf.clear();
+        let text = &mut *buf;
         if self.peek() == Some('0') && self.peek_at(1) == Some('_') {
             return self.err("numeric separator after leading zero");
         }
-        let int_any = self.scan_digits(10, &mut text, true)?;
+        let int_any = self.scan_digits(10, text, true)?;
         let mut is_int = true;
         if int_any && self.peek() == Some('n') {
             if text.len() > 1 && text.starts_with('0') {
@@ -839,7 +878,7 @@ impl<'a> Lexer<'a> {
             self.check_after_number()?;
             return Ok(TokenKind::BigInt {
                 radix: 10,
-                digits: text,
+                digits: self.arena.alloc_str(text),
             });
         }
         if self.peek() == Some('.') {
@@ -849,16 +888,16 @@ impl<'a> Lexer<'a> {
             if self.peek() == Some('_') {
                 return self.err("invalid numeric separator");
             }
-            self.scan_digits(10, &mut text, true)?;
+            self.scan_digits(10, text, true)?;
         }
         let _ = is_int;
-        self.scan_exponent(&mut text)?;
+        self.scan_exponent(text)?;
         if self.pos == start {
             return self.err("invalid number");
         }
         self.check_after_number()?;
         Ok(TokenKind::Number {
-            value: crate::number::parse_decimal(&text),
+            value: crate::number::parse_decimal(text),
             legacy_octal: false,
         })
     }
@@ -881,10 +920,12 @@ impl<'a> Lexer<'a> {
         Ok(())
     }
 
-    fn scan_string(&mut self, quote: char) -> Result<TokenKind, SyntaxError> {
+    fn scan_string(&mut self, quote: char) -> Result<TokenKind<'a>, SyntaxError> {
+        let scratch = std::rc::Rc::clone(&self.scratch);
+        let mut value = scratch.units.borrow_mut();
+        value.clear();
         let start = self.pos;
         self.bump();
-        let mut value = Vec::new();
         let mut octal_escape = None;
         loop {
             // Runs of plain ASCII copy straight across.
@@ -930,7 +971,7 @@ impl<'a> Lexer<'a> {
             }
         }
         Ok(TokenKind::String {
-            value,
+            value: self.arena.alloc_slice(&value),
             octal_escape,
         })
     }
@@ -1003,10 +1044,14 @@ impl<'a> Lexer<'a> {
     }
 
     /// Scans template characters after `` ` `` or `}` up to `${` or `` ` ``.
-    fn scan_template(&mut self) -> Result<TemplatePart, SyntaxError> {
+    fn scan_template(&mut self) -> Result<TemplatePart<'a>, SyntaxError> {
+        let scratch = std::rc::Rc::clone(&self.scratch);
+        let mut cooked_buf = scratch.units.borrow_mut();
+        let mut raw = scratch.raw.borrow_mut();
+        cooked_buf.clear();
+        raw.clear();
+        let mut cooked: Option<&mut Vec<u16>> = Some(&mut cooked_buf);
         let start = self.pos;
-        let mut cooked = Some(Vec::new());
-        let mut raw = Vec::new();
         let mut invalid_escape = None;
         loop {
             let Some(c) = self.peek() else {
@@ -1016,8 +1061,8 @@ impl<'a> Lexer<'a> {
                 '`' => {
                     self.bump();
                     return Ok(TemplatePart {
-                        cooked,
-                        raw,
+                        cooked: cooked.map(|c| self.arena.alloc_slice(c)),
+                        raw: self.arena.alloc_slice(&raw),
                         tail: true,
                         invalid_escape,
                     });
@@ -1025,8 +1070,8 @@ impl<'a> Lexer<'a> {
                 '$' if self.peek_at(1) == Some('{') => {
                     self.pos += 2;
                     return Ok(TemplatePart {
-                        cooked,
-                        raw,
+                        cooked: cooked.map(|c| self.arena.alloc_slice(c)),
+                        raw: self.arena.alloc_slice(&raw),
                         tail: false,
                         invalid_escape,
                     });
@@ -1057,8 +1102,17 @@ impl<'a> Lexer<'a> {
                     }
                     // Raw text, with CR / CRLF normalized to LF.
                     let text = &self.src[esc_start..self.pos];
-                    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                    raw.extend(normalized.encode_utf16());
+                    let mut units = text.encode_utf16().peekable();
+                    while let Some(u) = units.next() {
+                        if u == 0x0D {
+                            if units.peek() == Some(&0x0A) {
+                                units.next();
+                            }
+                            raw.push(0x0A);
+                        } else {
+                            raw.push(u);
+                        }
+                    }
                 }
                 '\r' => {
                     self.bump();
@@ -1086,7 +1140,7 @@ impl<'a> Lexer<'a> {
     /// # Errors
     ///
     /// * The template is unterminated.
-    pub fn rescan_template_continuation(&mut self, start: u32) -> Result<Token, SyntaxError> {
+    pub fn rescan_template_continuation(&mut self, start: u32) -> Result<Token<'a>, SyntaxError> {
         self.pos = start as usize + 1;
         let part = self.scan_template()?;
         Ok(Token {
@@ -1105,7 +1159,7 @@ impl<'a> Lexer<'a> {
         &mut self,
         start: u32,
         newline_before: bool,
-    ) -> Result<Token, SyntaxError> {
+    ) -> Result<Token<'a>, SyntaxError> {
         self.pos = start as usize + 1;
         let mut in_class = false;
         let body_start = self.pos;
@@ -1130,7 +1184,7 @@ impl<'a> Lexer<'a> {
                 _ => {}
             }
         }
-        let body = self.src[body_start..self.pos - 1].to_string();
+        let body = &self.src[body_start..self.pos - 1];
         let flags_start = self.pos;
         while let Some(c) = self.peek() {
             if c == '\\' {
@@ -1141,7 +1195,7 @@ impl<'a> Lexer<'a> {
             }
             self.bump();
         }
-        let flags = self.src[flags_start..self.pos].to_string();
+        let flags = &self.src[flags_start..self.pos];
         Ok(Token {
             kind: TokenKind::RegExp { body, flags },
             span: Span::new(start, offset(self.pos)),
@@ -1241,8 +1295,14 @@ const fn u64_to_f64_exact_round(v: u64) -> f64 {
 mod tests {
     use super::*;
 
-    fn kinds(src: &str) -> Vec<TokenKind> {
-        let mut lx = Lexer::new(src, false);
+    fn arena() -> &'static crate::arena::Arena {
+        Box::leak(Box::new(crate::arena::Arena::new()))
+    }
+
+    /// The tokens of `src` (the arena is leaked: tests only).
+    fn kinds(src: &str) -> Vec<TokenKind<'static>> {
+        let src: &'static str = Box::leak(src.to_string().into_boxed_str());
+        let mut lx = Lexer::new(src, arena(), false);
         let mut out = Vec::new();
         loop {
             let t = lx.next_token().unwrap();
@@ -1277,13 +1337,13 @@ mod tests {
             kinds("10n")[0],
             TokenKind::BigInt {
                 radix: 10,
-                digits: "10".into()
+                digits: "10"
             }
         );
-        assert!(Lexer::new("1__0", false).next_token().is_err());
-        assert!(Lexer::new("1_", false).next_token().is_err());
-        assert!(Lexer::new("3in", false).next_token().is_err());
-        assert!(Lexer::new("01n", false).next_token().is_err());
+        assert!(Lexer::new("1__0", arena(), false).next_token().is_err());
+        assert!(Lexer::new("1_", arena(), false).next_token().is_err());
+        assert!(Lexer::new("3in", arena(), false).next_token().is_err());
+        assert!(Lexer::new("01n", arena(), false).next_token().is_err());
     }
 
     #[test]
@@ -1310,7 +1370,7 @@ b'",
         assert_eq!(
             k[0],
             TokenKind::String {
-                value: vec![0xD800],
+                value: &[0xD800],
                 octal_escape: None
             }
         );
@@ -1322,19 +1382,19 @@ b'",
         assert_eq!(
             k[0],
             TokenKind::Identifier {
-                name: "ab".into(),
+                name: crate::ast::Name("ab"),
                 escaped: true
             }
         );
         assert_eq!(k[1], TokenKind::Punct(Punct::UShrEq));
         assert_eq!(k[2], TokenKind::Punct(Punct::QuestionDot));
         assert_eq!(k[3], TokenKind::Punct(Punct::Question));
-        assert_eq!(k[5], TokenKind::PrivateName("x".into()));
+        assert_eq!(k[5], TokenKind::PrivateName("x"));
     }
 
     #[test]
     fn templates() {
-        let mut lx = Lexer::new("`a${b}c\\u{`", false);
+        let mut lx = Lexer::new("`a${b}c\\u{`", arena(), false);
         let t = lx.next_token().unwrap();
         let TokenKind::Template(p) = t.kind else {
             panic!()
@@ -1350,27 +1410,27 @@ b'",
         };
         assert!(p.tail);
         assert!(p.cooked.is_none());
-        assert_eq!(String::from_utf16(&p.raw).unwrap(), "c\\u{");
+        assert_eq!(String::from_utf16(p.raw).unwrap(), "c\\u{");
     }
 
     #[test]
     fn regexp_rescan() {
-        let mut lx = Lexer::new("/[/]a\\//gi x", false);
+        let mut lx = Lexer::new("/[/]a\\//gi x", arena(), false);
         let t = lx.next_token().unwrap();
         assert!(t.is(Punct::Slash));
         let t = lx.rescan_regexp(t.span.start, false).unwrap();
         assert_eq!(
             t.kind,
             TokenKind::RegExp {
-                body: "[/]a\\/".into(),
-                flags: "gi".into()
+                body: "[/]a\\/",
+                flags: "gi"
             }
         );
     }
 
     #[test]
     fn comments_and_newlines() {
-        let mut lx = Lexer::new("#!shebang\na /* \n */ b <!-- c\n--> d\ne", false);
+        let mut lx = Lexer::new("#!shebang\na /* \n */ b <!-- c\n--> d\ne", arena(), false);
         lx.skip_hashbang();
         let a = lx.next_token().unwrap();
         assert!(a.newline_before);
@@ -1378,6 +1438,6 @@ b'",
         assert!(b.newline_before);
         let e = lx.next_token().unwrap();
         assert!(e.is_keyword("e"));
-        assert!(Lexer::new("/* x", false).next_token().is_err());
+        assert!(Lexer::new("/* x", arena(), false).next_token().is_err());
     }
 }
