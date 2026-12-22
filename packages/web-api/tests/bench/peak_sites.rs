@@ -316,4 +316,40 @@ fn print_report(
         functions.into_iter().collect(),
         40,
     );
+    // The largest single sites, with their stacks (plumbing frames dropped), for owners whose
+    // folded name hides which allocation it is.
+    // `BMUX_PEAK_SITES_MATCH=text` lists every site with a frame containing `text` instead.
+    let matching = std::env::var("BMUX_PEAK_SITES_MATCH").ok();
+    println!("largest sites (KiB, blocks: stack, innermost first):");
+    let chosen: Vec<&allocation_sites::SiteBytes> = match &matching {
+        Some(text) => report
+            .sites
+            .iter()
+            .filter(|site| {
+                site.frames
+                    .iter()
+                    .filter_map(|&ip| resolver.resolve(ip))
+                    .any(|n| n.contains(text.as_str()))
+            })
+            .collect(),
+        None => report.sites.iter().take(15).collect(),
+    };
+    for site in chosen {
+        let frames: Vec<String> = site
+            .frames
+            .iter()
+            .take_while(|&&ip| ip != 0)
+            .filter_map(|&ip| resolver.resolve(ip))
+            .filter(|n| !fold::is_plumbing(n))
+            .take(6)
+            .map(fold::path)
+            .collect();
+        println!(
+            "- {} KiB, {}: {}",
+            kib(site.bytes),
+            site.blocks,
+            frames.join(" <- ")
+        );
+    }
+    println!();
 }
