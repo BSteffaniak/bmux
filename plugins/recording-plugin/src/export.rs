@@ -4,7 +4,8 @@ use bmux_fonts::FontPreset;
 use bmux_fonts::outline::Transform;
 use bmux_fonts::raster::{FillRule, Mask, rasterize};
 use bmux_fonts::system::{Family, FontDatabase, FontQuery};
-use bmux_raster::gif::{AnimationEncoder, AnimationOptions, Rect};
+use bmux_raster::gif::{Rect, WorkerPool};
+use bmux_recording_plugin_api::{RecordingExportFormat, RecordingExportSettings};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
     RECORDING_FORMAT_VERSION, read_frames,
@@ -20,12 +21,11 @@ use switchy_uuid::Uuid;
 #[cfg(test)]
 mod benchmark;
 mod row_renderer;
+mod sink;
 mod terminal_profile;
+mod video;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RecordingExportFormat {
-    Gif,
-}
+use sink::SinkPlan;
 
 // Native command parsing will construct the non-default variants; auto-export uses defaults.
 #[allow(dead_code)]
@@ -91,46 +91,57 @@ enum RecordingCursorTextMode {
     ForceContrast,
 }
 
-pub(crate) fn export_recording_gif_from_root(
+/// Export a recording found by its id, an id prefix or its name; see
+/// [`export_recording`].
+pub(crate) fn export_recording_from_root(
     recordings_root: &Path,
     recording_id_or_prefix: &str,
     output: &str,
     fps: u32,
     scale_percent: u16,
-) -> Result<()> {
+    settings: &RecordingExportSettings,
+) -> Result<PathBuf> {
     let (recording_id, recording_dir) =
         resolve_recording_dir(recordings_root, recording_id_or_prefix)?;
-    export_recording_gif_for_recording_dir_scaled(
+    export_recording(
         &recording_dir,
         recording_id,
         output,
         fps,
         scale_percent,
+        settings,
     )
 }
 
-/// Export at 1x logical pixels.
+/// Export a GIF at 1x logical pixels.
 pub(crate) fn export_recording_gif_for_recording_dir(
     recording_dir: &Path,
     recording_id: Uuid,
     output: &str,
     fps: u32,
 ) -> Result<()> {
-    export_recording_gif_for_recording_dir_scaled(recording_dir, recording_id, output, fps, 100)
+    let settings = RecordingExportSettings {
+        format: RecordingExportFormat::Gif,
+        ..RecordingExportSettings::default()
+    };
+    export_recording(recording_dir, recording_id, output, fps, 100, &settings).map(|_| ())
 }
 
 /// Export with pixels `scale_percent` of the recording's logical pixels.
-pub(crate) fn export_recording_gif_for_recording_dir_scaled(
+/// Returns the file written: `output`, or its `.gif` sibling when a video was
+/// asked for and nothing here can encode one.
+pub(crate) fn export_recording(
     recording_dir: &Path,
     recording_id: Uuid,
     output: &str,
     fps: u32,
     scale_percent: u16,
-) -> Result<()> {
+    settings: &RecordingExportSettings,
+) -> Result<PathBuf> {
     export_recording_for_recording_dir(
         recording_dir,
         recording_id,
-        RecordingExportFormat::Gif,
+        settings,
         output,
         None,
         1.0,
@@ -166,8 +177,46 @@ pub(crate) fn export_recording_gif_for_recording_dir_scaled(
         8,
         None,
         false,
-    )?;
-    Ok(())
+    )
+}
+
+/// What an export of these settings writes to `output`.
+fn resolve_format(settings: &RecordingExportSettings, output: &str) -> RecordingExportFormat {
+    match settings.format {
+        RecordingExportFormat::Auto => named_format(output).unwrap_or(RecordingExportFormat::Gif),
+        format => format,
+    }
+}
+
+/// The format an output file's extension names.
+pub(crate) fn named_format(output: &str) -> Option<RecordingExportFormat> {
+    let extension = Path::new(output).extension()?.to_str()?;
+    [
+        RecordingExportFormat::Gif,
+        RecordingExportFormat::Mp4,
+        RecordingExportFormat::Webm,
+    ]
+    .into_iter()
+    .find(|format| extension.eq_ignore_ascii_case(format_extension(*format)))
+}
+
+/// The extension files of `format` have; automatic exports are GIF.
+pub(crate) const fn format_extension(format: RecordingExportFormat) -> &'static str {
+    match format {
+        RecordingExportFormat::Auto | RecordingExportFormat::Gif => "gif",
+        RecordingExportFormat::Mp4 => video::Container::Mp4.extension(),
+        RecordingExportFormat::Webm => video::Container::WebM.extension(),
+    }
+}
+
+/// Worker threads for `settings`: rows are drawn and frames compressed on them
+/// while the export's own thread replays the recording. Half the cores, so an
+/// export leaves room even where priorities are not honoured.
+fn worker_threads(settings: &RecordingExportSettings) -> usize {
+    match settings.threads {
+        0 => std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1)),
+        threads => usize::from(threads),
+    }
 }
 
 /// Exports are CPU and memory heavy: at most this many run at once, and the
@@ -209,7 +258,7 @@ impl Drop for ExportSlot {
 fn export_recording_for_recording_dir(
     recording_dir: &Path,
     recording_id: Uuid,
-    format: RecordingExportFormat,
+    settings: &RecordingExportSettings,
     output: &str,
     view_client: Option<Uuid>,
     speed: f64,
@@ -245,7 +294,7 @@ fn export_recording_for_recording_dir(
     cursor_underline_height_pct: u8,
     export_metadata: Option<&str>,
     show_progress: bool,
-) -> Result<()> {
+) -> Result<PathBuf> {
     if !recording_dir.exists() {
         bmux_error::bail!("recording not found: {recording_id}")
     }
@@ -285,10 +334,13 @@ fn export_recording_for_recording_dir(
     let host_profile = terminal_profile::detect_render_profile();
     let terminal_profile = recording_profile.as_ref().or(host_profile.as_ref());
 
-    match format {
-        RecordingExportFormat::Gif => export_recording_gif(
+    let format = resolve_format(settings, output);
+    let written = on_export_thread(|| {
+        export_frames(
             &events,
             output,
+            settings,
+            format,
             speed,
             fps,
             max_duration,
@@ -325,17 +377,33 @@ fn export_recording_for_recording_dir(
             cursor_underline_height_pct,
             export_metadata,
             show_progress,
-        )?,
-    }
+        )
+    })?;
 
     switchy_log::info!(
         recording_id = %recording_id,
         format = ?format,
         view_client = %selected_client,
-        output,
+        output = %written.display(),
         "recording export completed"
     );
-    Ok(())
+    Ok(written)
+}
+
+/// Run an export on a thread of its own that everything else preempts. The
+/// calling thread belongs to the host, and could not get its priority back.
+fn on_export_thread<T: Send>(export: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    switchy_thread::thread::scope(|scope| {
+        switchy_thread::thread::Builder::new()
+            .name("bmux-export".into())
+            .spawn_scoped(scope, || {
+                crate::platform::lower_export_thread_priority();
+                export()
+            })
+            .context("failed starting the export thread")?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 fn ensure_supported_manifest(recording_dir: &Path) -> Result<()> {
@@ -1247,9 +1315,11 @@ fn overlay_cursor_rgba(
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn export_recording_gif(
+fn export_frames(
     events: &[DisplayTrackEnvelope],
     output: &str,
+    settings: &RecordingExportSettings,
+    format: RecordingExportFormat,
     speed: f64,
     fps: u32,
     max_duration: Option<u64>,
@@ -1286,12 +1356,19 @@ fn export_recording_gif(
     cursor_underline_height_pct: u8,
     export_metadata: Option<&str>,
     show_progress: bool,
-) -> Result<()> {
-    let mut profiler = ExportProfiler::new();
+) -> Result<PathBuf> {
+    let workers = Arc::new(WorkerPool::new(
+        worker_threads(settings),
+        Some(crate::platform::lower_export_thread_priority),
+    ));
+    let mut profiler = ExportProfiler::new(workers.threads());
     let speed = if speed <= 0.0 { 1.0 } else { speed };
     // Delays below 20ms are clamped by common GIF viewers. Sample less,
     // never stretch the recording to accommodate unrepresentable updates.
-    let fps = fps.clamp(1, 50);
+    let fps = match format {
+        RecordingExportFormat::Mp4 | RecordingExportFormat::Webm => fps.clamp(1, 120),
+        RecordingExportFormat::Auto | RecordingExportFormat::Gif => fps.clamp(1, 50),
+    };
     let frame_interval_ns = (1_000_000_000_f64 / f64::from(fps)) as u64;
     let estimate = estimate_export_progress(events, speed, fps, max_duration, max_frames);
     let mut progress = ExportProgress::new(show_progress, estimate);
@@ -1449,7 +1526,7 @@ fn export_recording_gif(
             .font_size_px
             .map(|size| size * f32::from(scale_percent.max(1)) / 100.0);
     }
-    let renderer_init_started_at = profiler.stage_started();
+    let renderer_init_started_at = Instant::now();
     let palette = resolve_export_palette(
         palette_source,
         recording_profile,
@@ -1471,6 +1548,7 @@ fn export_recording_gif(
                 cell_w,
                 cell_h,
                 &render_options,
+                Arc::clone(&workers),
             )
                 .map_err(|error| {
                     profiler.note_resvg_fallback();
@@ -1498,27 +1576,13 @@ fn export_recording_gif(
             )
         })?;
     }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&output_path)
-        .with_context(|| format!("failed opening export output {}", output_path.display()))?;
-    // Only each frame's changed rectangle is written, with exact palettes
-    // wherever its colours fit; identical frames extend the one before.
-    // Frames are palettized and compressed on a few threads; the bytes are the
-    // same for any count.
-    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
-    let mut encoder = AnimationEncoder::new(
-        io::BufWriter::new(file),
-        width,
-        height,
-        AnimationOptions {
-            threads,
-            ..AnimationOptions::default()
-        },
-    )
-    .context("failed creating gif encoder")?;
+    let plan = SinkPlan::choose(
+        format,
+        settings,
+        video::Shape { width, height, fps },
+        output_path,
+    );
+    let mut sink = plan.open(width, height, &workers)?;
 
     let mut terminal_grid = bmux_terminal_grid::TerminalGridStream::new(
         max_cols.max(1),
@@ -1533,7 +1597,6 @@ fn export_recording_gif(
     // The frame as encoded: the rendered screen with the cursor drawn over it.
     let mut pixels = vec![0_u8; usize::from(width) * usize::from(height) * 4];
     let mut cursor_drawn = None::<Rect>;
-    let mut last_start_cs = None::<u64>;
     let mut cursor_state = CursorReplayState::default();
     let mut snapshot_cursor_state = None::<RecordedCursorSnapshot>;
     let mut cursor_frames = export_metadata.map(|_| Vec::<ExportCursorFrame>::new());
@@ -1590,9 +1653,9 @@ fn export_recording_gif(
         if max_frames.is_some_and(|limit| index >= limit) {
             break;
         }
-        bmux_error::ensure!(index < 1_000_000, "GIF sample limit exceeded");
+        bmux_error::ensure!(index < 1_000_000, "export sample limit exceeded");
         profiler.record_frame_considered();
-        let apply_started_at = profiler.stage_started();
+        let apply_started_at = Instant::now();
         let mut frame_had_display_change = false;
         while event_index < considered_event_count {
             let event = &events[event_index];
@@ -1695,7 +1758,7 @@ fn export_recording_gif(
             continue;
         }
 
-        let render_started_at = profiler.stage_started();
+        let render_started_at = Instant::now();
         // Damage: where this frame may differ from the last one encoded
         // (`None`: anywhere).
         let mut damage = Some(Vec::<Rect>::new());
@@ -1861,11 +1924,9 @@ fn export_recording_gif(
             });
         }
         profiler.record_render(render_started_at);
-        let encode_started_at = profiler.stage_started();
-        let start_cs = gif_centiseconds(frame_time_ns);
-        let changed = encoder
-            .add_frame_at(&pixels, damage.as_deref(), start_cs)
-            .context("failed writing gif frame")?;
+        let encode_started_at = Instant::now();
+        let changed = sink.show(&pixels, damage.as_deref(), index, frame_time_ns)?;
+        profiler.record_encode(encode_started_at);
         if !changed {
             // Rendering can be unchanged even when raw source bytes changed.
             if let Some(frames) = cursor_frames.as_mut() {
@@ -1875,25 +1936,15 @@ fn export_recording_gif(
             profiler.record_frame_skipped();
             continue;
         }
-        last_start_cs = Some(start_cs);
-        profiler.record_encode(encode_started_at);
         previous_visual_state = Some(visual_state);
         emitted_frames = emitted_frames.saturating_add(1);
         profiler.record_frame_emitted();
         progress.update(processed_frame_events, emitted_frames, false);
     }
 
-    // The last frame lasts at least two centiseconds; viewers play shorter
-    // delays as a tenth of a second.
-    let end_cs = last_start_cs.map_or(0, |start| {
-        gif_centiseconds(end_scaled_ns).max(start.saturating_add(2))
-    });
-    encoder
-        .finish_at(end_cs)
-        .context("failed finishing gif")?
-        .into_inner()
-        .map_err(io::IntoInnerError::into_error)
-        .context("failed writing gif")?;
+    let encode_started_at = Instant::now();
+    let written = sink.finish(max_timeline_frames, end_scaled_ns)?;
+    profiler.record_encode(encode_started_at);
     progress.finish(processed_frame_events, emitted_frames);
     profiler.finish(processed_frame_events, emitted_frames);
 
@@ -1913,8 +1964,11 @@ fn export_recording_gif(
             })?;
         }
         let metadata = ExportMetadata {
-            format: "gif",
-            output,
+            format: written
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("gif"),
+            output: written.to_str().unwrap_or(output),
             fps,
             speed,
             emitted_frames,
@@ -1967,7 +2021,7 @@ fn export_recording_gif(
             format!("failed writing export metadata {}", metadata_path.display())
         })?;
     }
-    Ok(())
+    Ok(written)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1992,9 +2046,14 @@ fn gif_centiseconds(nanoseconds: u64) -> u64 {
     nanoseconds.saturating_add(5_000_000) / 10_000_000
 }
 
+/// Where the export's own thread spent its time. `render` includes waiting for
+/// rows drawn on the workers; `encode` is only what compressing held the thread
+/// up (handing frames over, waiting while the workers are behind, writing).
 #[derive(Debug)]
 struct ExportProfiler {
-    enabled: bool,
+    /// Print the report as well (`BMUX_RECORDING_EXPORT_PROFILE`).
+    print: bool,
+    workers: usize,
     started_at: Instant,
     renderer_init: std::time::Duration,
     apply_events: std::time::Duration,
@@ -2007,13 +2066,14 @@ struct ExportProfiler {
 }
 
 impl ExportProfiler {
-    fn new() -> Self {
-        let enabled = std::env::var("BMUX_RECORDING_EXPORT_PROFILE").is_ok_and(|value| {
+    fn new(workers: usize) -> Self {
+        let print = std::env::var("BMUX_RECORDING_EXPORT_PROFILE").is_ok_and(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
         });
         Self {
-            enabled,
+            print,
+            workers,
             started_at: Instant::now(),
             renderer_init: std::time::Duration::ZERO,
             apply_events: std::time::Duration::ZERO,
@@ -2026,32 +2086,20 @@ impl ExportProfiler {
         }
     }
 
-    fn stage_started(&self) -> Option<Instant> {
-        self.enabled.then(Instant::now)
+    fn record_renderer_init(&mut self, started_at: Instant) {
+        self.renderer_init += started_at.elapsed();
     }
 
-    fn record_renderer_init(&mut self, started_at: Option<Instant>) {
-        if let Some(started_at) = started_at {
-            self.renderer_init += started_at.elapsed();
-        }
+    fn record_apply_events(&mut self, started_at: Instant) {
+        self.apply_events += started_at.elapsed();
     }
 
-    fn record_apply_events(&mut self, started_at: Option<Instant>) {
-        if let Some(started_at) = started_at {
-            self.apply_events += started_at.elapsed();
-        }
+    fn record_render(&mut self, started_at: Instant) {
+        self.render += started_at.elapsed();
     }
 
-    fn record_render(&mut self, started_at: Option<Instant>) {
-        if let Some(started_at) = started_at {
-            self.render += started_at.elapsed();
-        }
-    }
-
-    fn record_encode(&mut self, started_at: Option<Instant>) {
-        if let Some(started_at) = started_at {
-            self.encode += started_at.elapsed();
-        }
+    fn record_encode(&mut self, started_at: Instant) {
+        self.encode += started_at.elapsed();
     }
 
     const fn record_frame_considered(&mut self) {
@@ -2071,20 +2119,19 @@ impl ExportProfiler {
     }
 
     fn finish(&self, processed_frame_events: u32, emitted_frames: u32) {
-        if !self.enabled {
-            return;
-        }
         let elapsed = self.started_at.elapsed();
         let considered = self.frames_considered.max(1);
         let avg_render_ms = self.render.as_secs_f64() * 1000.0 / f64::from(considered);
         let avg_encode_ms = self.encode.as_secs_f64() * 1000.0 / f64::from(considered);
+        let seconds = |stage: std::time::Duration| format!("{:.3}s", stage.as_secs_f64());
         let report = format!(
-            "recording export profile: elapsed={} init={} apply={} render={} encode={} frames_considered={} frames_emitted={} frames_skipped={} processed_frame_events={} emitted_frames={} resvg_fallbacks={} avg_render_ms={avg_render_ms:.3} avg_encode_ms={avg_encode_ms:.3}",
-            format_duration_compact(elapsed),
-            format_duration_compact(self.renderer_init),
-            format_duration_compact(self.apply_events),
-            format_duration_compact(self.render),
-            format_duration_compact(self.encode),
+            "recording export profile: elapsed={} workers={} init={} apply={} render={} encode={} frames_considered={} frames_emitted={} frames_skipped={} processed_frame_events={} emitted_frames={} resvg_fallbacks={} avg_render_ms={avg_render_ms:.3} avg_encode_ms={avg_encode_ms:.3}",
+            seconds(elapsed),
+            self.workers,
+            seconds(self.renderer_init),
+            seconds(self.apply_events),
+            seconds(self.render),
+            seconds(self.encode),
             self.frames_considered,
             self.frames_emitted,
             self.frames_skipped,
@@ -2093,9 +2140,10 @@ impl ExportProfiler {
             self.resvg_fallbacks,
         );
         switchy_log::info!("{report}");
-        // Asked for explicitly (BMUX_RECORDING_EXPORT_PROFILE), so also shown
-        // where no logger is installed.
-        eprintln!("{report}");
+        if self.print {
+            // Asked for explicitly, so also shown where no logger is installed.
+            eprintln!("{report}");
+        }
     }
 }
 
@@ -2112,7 +2160,7 @@ fn estimate_export_progress(
     max_frames: Option<u32>,
 ) -> ExportProgressEstimate {
     let speed = if speed <= 0.0 { 1.0 } else { speed };
-    let frame_interval_ns = 1_000_000_000 / u64::from(fps.clamp(1, 50));
+    let frame_interval_ns = 1_000_000_000 / u64::from(fps.max(1));
     let start_mono_ns = events.first().map_or(0, |event| event.mono_ns);
     let mut end_scaled_ns = events.last().map_or(0, |event| {
         ((event.mono_ns.saturating_sub(start_mono_ns) as f64) / speed) as u64
@@ -3397,6 +3445,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gifs_are_the_same_bytes_for_every_worker_count() {
+        let directory = std::env::temp_dir().join(format!("bmux-gif-workers-{}", Uuid::new_v4()));
+        benchmark::write_recording(&directory, &benchmark::benchmark_track(3));
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        let gifs = [1, 2, 7, cores].map(|threads| {
+            let output = directory.join(format!("{threads}.gif"));
+            let settings = RecordingExportSettings {
+                threads: u16::try_from(threads).unwrap(),
+                ..RecordingExportSettings::default()
+            };
+            let written = export_recording(
+                &directory,
+                Uuid::nil(),
+                output.to_str().unwrap(),
+                12,
+                50,
+                &settings,
+            )
+            .unwrap();
+            assert_eq!(written, output);
+            std::fs::read(written).unwrap()
+        });
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(gifs[0].len() > 10_000);
+        assert!(gifs.iter().all(|gif| *gif == gifs[0]));
+    }
+
+    #[test]
     #[ignore = "requires two explicitly owned export probe paths"]
     fn decoded_export_probe_matches_every_frame_and_delay() {
         fn decode(path: &str) -> Vec<(Vec<u8>, u16)> {
@@ -3492,7 +3568,7 @@ mod tests {
         export_recording_for_recording_dir(
             &directory,
             Uuid::nil(),
-            RecordingExportFormat::Gif,
+            &RecordingExportSettings::default(),
             output.to_str().unwrap(),
             None,
             speed,
@@ -3606,8 +3682,13 @@ mod tests {
 
     #[test]
     fn gif_hold_preserves_long_pauses_without_overflow_or_one_cs_frames() {
-        let mut encoder =
-            AnimationEncoder::new(Vec::new(), 1, 1, AnimationOptions::default()).unwrap();
+        let mut encoder = bmux_raster::gif::AnimationEncoder::new(
+            Vec::new(),
+            1,
+            1,
+            bmux_raster::gif::AnimationOptions::default(),
+        )
+        .unwrap();
         encoder.add_frame_at(&[0, 0, 0, 255], None, 0).unwrap();
         let bytes = encoder.finish_at(65_536).unwrap();
         let mut decoder =

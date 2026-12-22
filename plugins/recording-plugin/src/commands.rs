@@ -328,20 +328,26 @@ fn maybe_auto_export_stopped_recording(
         return;
     };
     let recording_dir = root.join(recording_id.to_string());
-    let output_path =
-        auto_export_output_path(&recording_dir, settings.output_dir.as_deref(), recording_id);
+    let output_path = auto_export_output_path(
+        &recording_dir,
+        settings.output_dir.as_deref(),
+        recording_id,
+        settings.export.format,
+    );
     let output = output_path.display().to_string();
     owner.publish_recording_export_started(recording_id, output.clone());
-    match export::export_recording_gif_from_root(
+    match export::export_recording_from_root(
         &root,
         &recording_id.to_string(),
         &output,
         settings.fps,
         settings.scale_percent,
+        &settings.export,
     ) {
-        Ok(()) => {
-            owner.publish_recording_export_completed(recording_id, output.clone());
-            println!("recording GIF exported: {output}");
+        Ok(written) => {
+            let output = written.display().to_string();
+            println!("recording exported: {output}");
+            owner.publish_recording_export_completed(recording_id, output);
         }
         Err(error) => {
             let reason = error.to_string();
@@ -835,7 +841,7 @@ async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32>
     match job.status {
         recording_types::RecordingJobStatus::Completed => {
             if let Some(output) = export_path {
-                println!("recording GIF exported: {output}");
+                println!("recording exported: {output}");
             }
             println!("recording cut created: {recording_path}");
             Ok(0)
@@ -855,9 +861,9 @@ async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32>
         _ if job.recording_id.is_some() => {
             println!("recording cut created: {recording_path}");
             if let Some(output) = export_path {
-                println!("recording GIF export continues in the background: {output}");
+                println!("recording export continues in the background: {output}");
             } else {
-                println!("recording GIF export continues in the background");
+                println!("recording export continues in the background");
             }
             Ok(0)
         }

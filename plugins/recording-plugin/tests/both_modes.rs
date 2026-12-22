@@ -83,6 +83,7 @@ fn config(root: &Path) -> RecordingPluginConfig {
         auto_export_dir: None,
         auto_export_fps: 10,
         auto_export_scale_percent: 100,
+        export: bmux_recording_plugin_api::RecordingExportSettings::default(),
         startup_recording: None,
     }
 }

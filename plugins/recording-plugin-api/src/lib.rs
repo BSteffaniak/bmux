@@ -307,6 +307,48 @@ const fn default_auto_export_scale_percent() -> u16 {
     100
 }
 
+/// The kind of file a recording export writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingExportFormat {
+    /// What the output file's extension names, otherwise GIF.
+    #[default]
+    Auto,
+    Gif,
+    Mp4,
+    Webm,
+}
+
+/// What a video export favours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingVideoQuality {
+    /// Exact text: full colour resolution where the encoder has it.
+    #[default]
+    Sharp,
+    /// Halved colour resolution, which every player decodes.
+    Compatible,
+}
+
+/// How recordings are exported, besides frame rate and size.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RecordingExportSettings {
+    pub format: RecordingExportFormat,
+    /// Worker threads; 0 picks half the machine's cores.
+    pub threads: u16,
+    /// Video encoders to try, in order: ffmpeg names, or `nvenc`, `vaapi`,
+    /// `videotoolbox`, `hardware`, `software`. Empty tries every known one.
+    pub video_encoders: Vec<String>,
+    /// Video encoders never to run, named like `video_encoders`.
+    pub video_encoders_exclude: Vec<String>,
+    pub video_quality: RecordingVideoQuality,
+    /// The render node VAAPI encoders open; `None` finds one.
+    pub vaapi_device: Option<std::path::PathBuf>,
+    /// The ffmpeg to run; `None` finds it on `PATH`.
+    pub ffmpeg: Option<std::path::PathBuf>,
+}
+
 /// Host-selected configuration the recording plugin's activation builds its
 /// manual and rolling runtimes from. The host composition serves it (as
 /// JSON) through the recording sink bridge in both packaging modes, so the
@@ -336,6 +378,9 @@ pub struct RecordingPluginConfig {
     /// pixels (100: 1x, 200: 2x).
     #[serde(default = "default_auto_export_scale_percent")]
     pub auto_export_scale_percent: u16,
+    /// Format, encoders and threads of every export.
+    #[serde(default)]
+    pub export: RecordingExportSettings,
     /// Optional one-shot manual recording to start during plugin activation.
     pub startup_recording: Option<ManualRecordingStartOptions>,
 }

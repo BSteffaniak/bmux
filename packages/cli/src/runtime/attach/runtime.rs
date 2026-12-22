@@ -10021,7 +10021,7 @@ async fn handle_attach_stream_server_event(
                     },
                 ) => {
                     view_state.set_transient_status(
-                        format!("recording GIF export started: {output_path}"),
+                        format!("recording export started: {output_path}"),
                         Instant::now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
@@ -10033,7 +10033,7 @@ async fn handle_attach_stream_server_event(
                     },
                 ) => {
                     view_state.set_transient_status(
-                        format!("recording GIF exported: {output_path}"),
+                        format!("recording exported: {output_path}"),
                         Instant::now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
@@ -10053,7 +10053,7 @@ async fn handle_attach_stream_server_event(
                     ..
                 }) => {
                     view_state.set_transient_status(
-                        format!("recording GIF export failed: {reason}"),
+                        format!("recording export failed: {reason}"),
                         Instant::now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );

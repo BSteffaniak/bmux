@@ -50,6 +50,7 @@ switchy_async = { workspace = true, features = [
 switchy_digest = { workspace = true }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]

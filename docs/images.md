@@ -199,9 +199,68 @@ auto_export_dir = "recordings/gif"
 scale_percent = 100
 ```
 
-Exports write only the part of each frame that changed, with exact colours
+GIF exports write only the part of each frame that changed, with exact colours
 whenever a frame's changed area has at most 255 colours, and merge frames
 that show nothing new. At most two exports run at once; others wait.
+
+Exports run on half the machine's cores (`recording.export.threads` sets
+another number; the GIF is the same for any) at the lowest priority, so panes
+stay responsive meanwhile.
+
+### Video export
+
+With [ffmpeg](https://ffmpeg.org) installed, recordings also export to MP4 and
+WebM. One export picks it by the output file's extension or by `--format`:
+
+```bash
+bmux recording export <recording-id-or-name> --output demo.mp4
+bmux recording export <recording-id-or-name> --format webm --output demo.webm
+```
+
+Automatic exports stay GIF until you opt in:
+
+```toml
+[recording]
+auto_export = true
+
+[recording.export]
+# auto (the default: GIF unless the output file's name says otherwise),
+# gif, mp4 or webm.
+format = "mp4"
+```
+
+bmux tries encoders in order and uses the first that encodes a short trial at
+the recording's size on this machine: NVENC, VAAPI, VideoToolbox, then
+`libsvtav1` and `libx264` (`libvpx-vp9` for WebM) on the CPU. Choose, reorder or
+exclude them:
+
+```toml
+[recording.export]
+# Try only these, in this order: ffmpeg encoder names, or the groups nvenc,
+# vaapi, videotoolbox, hardware and software. Empty tries every known encoder.
+video_encoders = ["vaapi", "libx264"]
+# Never run these, not even to try them out.
+video_encoders_exclude = ["nvenc"]
+# sharp (the default) keeps coloured text exact where the encoder can;
+# compatible plays in every player.
+video_quality = "sharp"
+```
+
+`video_encoders_exclude = ["hardware"]` encodes on the CPU only. The encoders
+are `av1_nvenc`, `hevc_nvenc`, `h264_nvenc`, `av1_vaapi`, `hevc_vaapi`,
+`h264_vaapi`, `vp9_vaapi`, `hevc_videotoolbox`, `h264_videotoolbox`, `libsvtav1`,
+`libx264` and `libvpx-vp9`. `vaapi_device` names a render node when the first
+one that works is not the one you want, and `ffmpeg` the program to run when it
+is not on the server's `PATH`.
+
+`sharp` is lossless with `libx264` and with NVENC's HEVC and H.264. Every other
+encoder halves the colour resolution (4:2:0), which softens small coloured
+text. Lossless H.264 does not play in Safari or QuickTime; use `compatible`
+there.
+
+When no allowed encoder works, bmux writes a GIF beside where the video would
+have been, says why in the log, and reports the GIF's path. An encoder that
+fails midway fails the export and leaves no partial file.
 
 CLI overrides for a single invocation:
 
@@ -215,7 +274,7 @@ bmux recording stop \
 If auto-export cannot run (for example no display track data is present), bmux
 still completes the recording command and prints a warning.
 
-Supported decode formats in GIF export:
+Supported decode formats in exports:
 
 - **Sixel**: Full native decode to RGBA pixels
 - **Kitty**: Raw RGB/RGBA pixels and PNG-compressed payloads

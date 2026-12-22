@@ -1,7 +1,11 @@
 //! Recording policy applied before activation, including when no capture backend is installed.
-use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_config::{
+    BmuxConfig, ConfigPaths, RecordingExportConfig, RecordingExportFormatSetting,
+    RecordingExportVideoQuality,
+};
 use bmux_recording_plugin_api::{
-    ManualRecordingStartOptions, RecordingPluginConfig, RollingRecordingSettings,
+    ManualRecordingStartOptions, RecordingExportFormat, RecordingExportSettings,
+    RecordingPluginConfig, RecordingVideoQuality, RollingRecordingSettings,
 };
 use bmux_recording_protocol::RecordingRollingStartOptions;
 
@@ -80,6 +84,26 @@ pub fn rolling_auto_start(
     Ok(effective_rolling_enabled)
 }
 
+fn export_settings(config: &RecordingExportConfig) -> RecordingExportSettings {
+    RecordingExportSettings {
+        format: match config.format {
+            RecordingExportFormatSetting::Auto => RecordingExportFormat::Auto,
+            RecordingExportFormatSetting::Gif => RecordingExportFormat::Gif,
+            RecordingExportFormatSetting::Mp4 => RecordingExportFormat::Mp4,
+            RecordingExportFormatSetting::Webm => RecordingExportFormat::Webm,
+        },
+        threads: config.threads,
+        video_encoders: config.video_encoders.clone(),
+        video_encoders_exclude: config.video_encoders_exclude.clone(),
+        video_quality: match config.video_quality {
+            RecordingExportVideoQuality::Sharp => RecordingVideoQuality::Sharp,
+            RecordingExportVideoQuality::Compatible => RecordingVideoQuality::Compatible,
+        },
+        vaapi_device: config.vaapi_device.clone(),
+        ffmpeg: config.ffmpeg.clone(),
+    }
+}
+
 /// Build the same recording configuration for daemon and standalone command hosts.
 #[must_use]
 pub fn recording_plugin_config(
@@ -101,6 +125,7 @@ pub fn recording_plugin_config(
         auto_export_dir,
         auto_export_fps: config.recording.export.fps.max(1),
         auto_export_scale_percent: config.recording.export.scale_percent.max(1),
+        export: export_settings(&config.recording.export),
         startup_recording,
     }
 }

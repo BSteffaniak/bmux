@@ -2094,8 +2094,30 @@ pub const DEFAULT_RECORDING_EXPORT_FPS: u32 = 24;
 #[config_doc(section = "recording.export")]
 #[serde(default)]
 pub struct RecordingExportConfig {
-    /// Target frames per second default for GIF exports.
+    /// Target frames per second default for exports. GIF shows at most 50.
     pub fps: u32,
+    /// What exports write. `auto` writes what the output file's extension names
+    /// and GIF otherwise, so automatic exports stay GIF. `mp4` and `webm` need
+    /// `ffmpeg`; without a working encoder a GIF is written instead.
+    pub format: RecordingExportFormatSetting,
+    /// Worker threads an export may use. `0` picks half the machine's cores.
+    pub threads: u16,
+    /// Video encoders to try, in order; the first that works is used. Entries
+    /// are ffmpeg encoder names (`hevc_vaapi`, `libx264`) or groups: `nvenc`,
+    /// `vaapi`, `videotoolbox`, `hardware`, `software`. Empty tries every
+    /// encoder bmux knows, hardware first.
+    pub video_encoders: Vec<String>,
+    /// Video encoders never to run, named like `video_encoders`. An excluded
+    /// encoder is not even tried out.
+    pub video_encoders_exclude: Vec<String>,
+    /// `sharp` keeps text exact: full colour resolution where the encoder has
+    /// it, which some players refuse. `compatible` plays everywhere.
+    pub video_quality: RecordingExportVideoQuality,
+    /// GPU render node for VAAPI encoders (such as `/dev/dri/renderD128`). When
+    /// unset, every node whose driver encodes through VAAPI is tried.
+    pub vaapi_device: Option<PathBuf>,
+    /// The `ffmpeg` that encodes video. When unset, the one on `PATH`.
+    pub ffmpeg: Option<PathBuf>,
     /// Size of exported pixels as a percentage of the terminal's logical pixels:
     /// 100 exports at 1x however dense the recording display was (a Retina
     /// display records two device pixels per logical pixel), 200 matches a 2x
@@ -2150,6 +2172,13 @@ impl Default for RecordingExportConfig {
     fn default() -> Self {
         Self {
             fps: DEFAULT_RECORDING_EXPORT_FPS,
+            format: RecordingExportFormatSetting::Auto,
+            threads: 0,
+            video_encoders: Vec::new(),
+            video_encoders_exclude: Vec::new(),
+            video_quality: RecordingExportVideoQuality::Sharp,
+            vaapi_device: None,
+            ffmpeg: None,
             scale_percent: 100,
             cursor: RecordingExportCursorMode::Auto,
             cursor_shape: RecordingExportCursorShape::Auto,
@@ -2178,6 +2207,22 @@ impl RecordingExportConfig {
     pub const fn config_doc_values() -> &'static [&'static str] {
         &[]
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ConfigDocEnum, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingExportFormatSetting {
+    Auto,
+    Gif,
+    Mp4,
+    Webm,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ConfigDocEnum, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingExportVideoQuality {
+    Sharp,
+    Compatible,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ConfigDocEnum, PartialEq, Eq)]

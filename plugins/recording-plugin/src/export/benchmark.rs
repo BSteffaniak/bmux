@@ -9,9 +9,12 @@
 //! ```
 //!
 //! `BMUX_EXPORT_BENCH_SECONDS` shortens the recording for quick runs, and
-//! `BMUX_EXPORT_BENCH_OUT` keeps the GIF at that path.
+//! `BMUX_EXPORT_BENCH_OUT` keeps the file at that path; an `.mp4` or `.webm`
+//! path exports a video, with the encoders `BMUX_EXPORT_BENCH_ENCODERS` names
+//! (comma-separated). `BMUX_EXPORT_BENCH_THREADS` sets the worker count.
 
-use super::{display_track_path, export_recording_gif_for_recording_dir_scaled};
+use super::{display_track_path, export_recording, named_format};
+use bmux_recording_plugin_api::{RecordingExportFormat, RecordingExportSettings};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
     RECORDING_FORMAT_VERSION,
@@ -254,18 +257,38 @@ fn export_benchmark() {
     write_recording(&directory, &events);
     let output = std::env::var("BMUX_EXPORT_BENCH_OUT")
         .map_or_else(|_| directory.join("out.gif"), std::path::PathBuf::from);
+    let settings = RecordingExportSettings {
+        threads: std::env::var("BMUX_EXPORT_BENCH_THREADS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        video_encoders: std::env::var("BMUX_EXPORT_BENCH_ENCODERS")
+            .map(|value| value.split(',').map(str::to_string).collect())
+            .unwrap_or_default(),
+        ..RecordingExportSettings::default()
+    };
     let rss_before = peak_rss_bytes();
     let started = std::time::Instant::now();
-    export_recording_gif_for_recording_dir_scaled(
+    let output = export_recording(
         &directory,
         Uuid::nil(),
         output.to_str().unwrap(),
         FPS,
         scale_percent(),
+        &settings,
     )
     .unwrap();
     let elapsed = started.elapsed();
     let bytes = std::fs::metadata(&output).unwrap().len();
+    if named_format(output.to_str().unwrap()) != Some(RecordingExportFormat::Gif) {
+        println!(
+            "export_benchmark: {seconds} s at {FPS} fps to {}: {bytes} bytes, {:.3} s wall",
+            output.display(),
+            elapsed.as_secs_f64()
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+        return;
+    }
     let gif = std::fs::read(&output).unwrap();
     let decoder =
         bmux_raster::gif::Decoder::new(&gif, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();

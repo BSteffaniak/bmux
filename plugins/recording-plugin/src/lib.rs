@@ -56,7 +56,8 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::{
-    ManualRecordingStartOptions, RecordingPluginConfig, recording_events, recording_types,
+    ManualRecordingStartOptions, RecordingExportFormat, RecordingExportSettings,
+    RecordingPluginConfig, recording_events, recording_types,
 };
 use bmux_recording_protocol::{
     RecordingCaptureTarget, RecordingEventKind, RecordingPayload as ProtocolRecordingPayload,
@@ -1043,6 +1044,7 @@ impl RecordingOwner {
                 output_dir: None,
                 fps: fps_override.unwrap_or(24).max(1),
                 scale_percent: 100,
+                export: RecordingExportSettings::default(),
             };
         };
         AutoExportSettings {
@@ -1050,6 +1052,7 @@ impl RecordingOwner {
             output_dir: config.auto_export_dir.clone(),
             fps: fps_override.unwrap_or(config.auto_export_fps).max(1),
             scale_percent: config.auto_export_scale_percent.max(1),
+            export: config.export.clone(),
         }
     }
     fn cut_filesystem_lock(&self) -> &Mutex<()> {
@@ -1440,6 +1443,7 @@ impl RecordingOwner {
             &recording_dir,
             export_settings.output_dir.as_deref(),
             summary.id,
+            export_settings.export.format,
         );
         let output = output_path.to_string_lossy().to_string();
         switchy_log::info!(
@@ -1449,14 +1453,16 @@ impl RecordingOwner {
             "recording stop auto-export starting"
         );
         self.publish_recording_export_started(summary.id, output.clone());
-        match export::export_recording_gif_for_recording_dir_scaled(
+        match export::export_recording(
             &recording_dir,
             summary.id,
             &output,
             export_settings.fps,
             export_settings.scale_percent,
+            &export_settings.export,
         ) {
-            Ok(()) => {
+            Ok(written) => {
+                let output = written.to_string_lossy().to_string();
                 switchy_log::info!(
                     recording_id = %summary.id,
                     output_path = %output,
@@ -1845,7 +1851,15 @@ impl RecordingOwner {
         });
         self.publish_recording_job_updated(&cut_completed);
 
-        let export_settings = self.current_auto_export_settings(req.export_fps);
+        self.export_queued_cut(job_id, &summary, req.export_fps);
+    }
+    fn export_queued_cut(
+        &self,
+        job_id: switchy_uuid::Uuid,
+        summary: &RecordingSummary,
+        fps: Option<u32>,
+    ) {
+        let export_settings = self.current_auto_export_settings(fps);
         if !export_settings.enabled {
             switchy_log::info!(
                 job_id = %job_id,
@@ -1864,6 +1878,7 @@ impl RecordingOwner {
             &recording_dir,
             export_settings.output_dir.as_deref(),
             summary.id,
+            export_settings.export.format,
         );
         let output = output_path.to_string_lossy().to_string();
         switchy_log::info!(
@@ -1880,23 +1895,27 @@ impl RecordingOwner {
         });
         self.publish_recording_job_updated(&exporting);
 
-        match export::export_recording_gif_for_recording_dir_scaled(
+        match export::export_recording(
             &recording_dir,
             summary.id,
             &output,
             export_settings.fps,
             export_settings.scale_percent,
+            &export_settings.export,
         ) {
-            Ok(()) => {
+            Ok(written) => {
+                let output = written.to_string_lossy().to_string();
                 switchy_log::info!(
                     job_id = %job_id,
                     recording_id = %summary.id,
                     output_path = %output,
                     "recording cut auto-export completed"
                 );
-                self.publish_recording_export_completed(summary.id, output);
+                self.publish_recording_export_completed(summary.id, output.clone());
                 let completed = self.update_recording_job(job_id, |job| {
                     job.status = recording_types::RecordingJobStatus::Completed;
+                    // A GIF where a video could not be encoded.
+                    job.export_output_path = Some(output);
                 });
                 self.publish_recording_job_updated(&completed);
             }
@@ -1963,13 +1982,9 @@ impl RecordingOwner {
         let recording_id = first_positional_argument(&context.arguments).ok_or_else(|| {
             PluginCommandError::failed("recording export requires a recording id")
         })?;
-        let format =
-            parse_string_option(&context.arguments, "format").unwrap_or_else(|| "gif".to_string());
-        if format != "gif" {
-            return Err(PluginCommandError::failed(format!(
-                "unsupported recording export format '{format}'; only gif is supported"
-            )));
-        }
+        let format = parse_string_option(&context.arguments, "format")
+            .map(|format| parse_export_format(&format))
+            .transpose()?;
         let output = parse_string_option(&context.arguments, "output").ok_or_else(|| {
             PluginCommandError::failed("recording export requires --output <PATH>")
         })?;
@@ -1977,20 +1992,28 @@ impl RecordingOwner {
             .unwrap_or(24)
             .max(1);
         let recordings_root = self.recordings_root_for_command(&context)?;
-        let scale_percent = self.current_auto_export_settings(None).scale_percent;
-        let destination = output.clone();
-        author::blocking("recording-export", move || {
-            export::export_recording_gif_from_root(
+        let AutoExportSettings {
+            scale_percent,
+            export: mut settings,
+            ..
+        } = self.current_auto_export_settings(None);
+        // What was asked for here goes before the configured default.
+        if let Some(format) = format.or_else(|| export::named_format(&output)) {
+            settings.format = format;
+        }
+        let written = author::blocking("recording-export", move || {
+            export::export_recording_from_root(
                 &recordings_root,
                 &recording_id,
-                &destination,
+                &output,
                 fps,
                 scale_percent,
+                &settings,
             )
         })
         .await?
         .map_err(|error| PluginCommandError::failed(format!("recording export failed: {error}")))?;
-        cx.set_status_message(format!("recording export complete: {output}"));
+        cx.set_status_message(format!("recording export complete: {}", written.display()));
         Ok(0)
     }
     fn try_restart_rolling(
@@ -2052,6 +2075,20 @@ fn should_queue_recording_cut_for_non_cli(context: &NativeCommandContext) -> boo
     context.command == "recording-cut" && !context.invocation_source.is_cli()
 }
 
+fn parse_export_format(
+    format: &str,
+) -> std::result::Result<RecordingExportFormat, PluginCommandError> {
+    match format {
+        "auto" => Ok(RecordingExportFormat::Auto),
+        "gif" => Ok(RecordingExportFormat::Gif),
+        "mp4" => Ok(RecordingExportFormat::Mp4),
+        "webm" => Ok(RecordingExportFormat::Webm),
+        _ => Err(PluginCommandError::failed(format!(
+            "unsupported recording export format '{format}'; use auto, gif, mp4 or webm"
+        ))),
+    }
+}
+
 fn reject_unsupported_recording_export_args(
     arguments: &[String],
 ) -> std::result::Result<(), PluginCommandError> {
@@ -2063,7 +2100,7 @@ fn reject_unsupported_recording_export_args(
         let name = flag.split_once('=').map_or(flag, |(name, _)| name);
         if !SUPPORTED_FLAGS.contains(&name) {
             return Err(PluginCommandError::failed(format!(
-                "unsupported recording export option '--{name}'; bmux.recording currently supports --format gif, --output, and --fps"
+                "unsupported recording export option '--{name}'; bmux.recording currently supports --format auto|gif|mp4|webm, --output, and --fps"
             )));
         }
     }
@@ -2201,12 +2238,14 @@ pub(crate) struct AutoExportSettings {
     pub(crate) fps: u32,
     /// Exported pixel size, percent of the recorded logical pixels.
     pub(crate) scale_percent: u16,
+    pub(crate) export: RecordingExportSettings,
 }
 
 pub(crate) fn auto_export_output_path(
     recording_dir: &Path,
     explicit_output_dir: Option<&Path>,
     recording_id: switchy_uuid::Uuid,
+    format: RecordingExportFormat,
 ) -> PathBuf {
     let output_dir = explicit_output_dir.map_or_else(
         || {
@@ -2216,7 +2255,8 @@ pub(crate) fn auto_export_output_path(
         },
         Path::to_path_buf,
     );
-    output_dir.join(format!("recording-{recording_id}.gif"))
+    let extension = export::format_extension(format);
+    output_dir.join(format!("recording-{recording_id}.{extension}"))
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -2493,6 +2533,7 @@ mod tests {
                 auto_export_dir: None,
                 auto_export_fps: 24,
                 auto_export_scale_percent: 100,
+                export: super::RecordingExportSettings::default(),
                 startup_recording: None,
             },
         )
@@ -2548,11 +2589,12 @@ mod tests {
             Path::new("/raw/recordings/22222222-2222-4222-8222-222222222222"),
             Some(Path::new("/exports")),
             recording_id,
+            super::RecordingExportFormat::Mp4,
         );
 
         assert_eq!(
             output,
-            Path::new("/exports/recording-11111111-1111-4111-8111-111111111111.gif")
+            Path::new("/exports/recording-11111111-1111-4111-8111-111111111111.mp4")
         );
     }
 
@@ -2564,6 +2606,7 @@ mod tests {
             Path::new("/raw/recordings/22222222-2222-4222-8222-222222222222"),
             None,
             recording_id,
+            super::RecordingExportFormat::Auto,
         );
 
         assert_eq!(

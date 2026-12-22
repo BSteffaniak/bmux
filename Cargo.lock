@@ -7051,6 +7051,7 @@ dependencies = [
  "switchy_error_derive 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_log 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_thread",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "windows-sys 0.61.2",
 ]

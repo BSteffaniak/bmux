@@ -14,6 +14,10 @@
 //! touches (where it painted before and paints now), it clears the band and
 //! composites, in order, every row that paints there. Compositing is integer
 //! arithmetic per pixel, so a band reproduces the whole-frame result exactly.
+//!
+//! Rows not in the cache are parsed and drawn on the export's worker pool. A
+//! row's layer depends on its SVG alone, and layers are composited in row order
+//! on the calling thread, so the frame is the same for any number of workers.
 
 use super::{
     ExportPalette, RenderOptions, TextRun, TextStyle, composite_with_backdrop,
@@ -22,10 +26,11 @@ use super::{
     xml_escape_text,
 };
 use bmux_error::{Context, Result};
+use bmux_raster::gif::WorkerPool;
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A row drawn alone: the pixel rows it paints, relative to its row's top,
 /// and those rows' premultiplied RGBA pixels.
@@ -37,7 +42,7 @@ struct CachedRow {
 
 /// Parsed rows by SVG, least recently used evicted first.
 struct RowCache {
-    rows: HashMap<String, (Rc<CachedRow>, u64)>,
+    rows: HashMap<String, (Arc<CachedRow>, u64)>,
     bytes: usize,
     clock: u64,
     max_entries: usize,
@@ -46,16 +51,16 @@ struct RowCache {
 impl RowCache {
     const MAX_BYTES: usize = 96 * 1024 * 1024;
 
-    fn get(&mut self, key: &str) -> Option<Rc<CachedRow>> {
+    fn get(&mut self, key: &str) -> Option<Arc<CachedRow>> {
         self.clock += 1;
         let clock = self.clock;
         self.rows.get_mut(key).map(|(row, used)| {
             *used = clock;
-            Rc::clone(row)
+            Arc::clone(row)
         })
     }
 
-    fn insert(&mut self, key: String, row: Rc<CachedRow>) {
+    fn insert(&mut self, key: String, row: Arc<CachedRow>) {
         self.clock += 1;
         self.bytes += Self::size(&key, &row);
         self.rows.insert(key, (row, self.clock));
@@ -85,7 +90,17 @@ impl RowCache {
 #[derive(Clone)]
 struct DrawnRow {
     key: String,
-    row: Rc<CachedRow>,
+    row: Arc<CachedRow>,
+}
+
+/// Draws a row alone, from its SVG.
+struct RowDrawer {
+    width: usize,
+    height: usize,
+    cell_height: usize,
+    /// `<svg ...><g ...>` opening every row's document.
+    header: String,
+    options_usvg: usvg::Options<'static>,
 }
 
 pub(super) struct RowRenderer {
@@ -96,9 +111,9 @@ pub(super) struct RowRenderer {
     background_opacity: f32,
     backdrop_rgb: (u8, u8, u8),
     top_to_baseline: f32,
-    /// `<svg ...><g ...>` opening every row's document.
-    header: String,
-    options_usvg: usvg::Options<'static>,
+    /// Draws rows; shared with the pool's workers.
+    drawer: Arc<RowDrawer>,
+    pool: Arc<WorkerPool>,
     cache: RowCache,
     /// The frame as last rendered (premultiplied RGBA; opaque where drawn).
     frame: tiny_skia::Pixmap,
@@ -106,8 +121,48 @@ pub(super) struct RowRenderer {
     drawn_size: Option<(u16, u16)>,
 }
 
+impl RowDrawer {
+    /// Parse a row's SVG and draw it alone over the pixel rows it paints.
+    fn draw(&self, source: &str) -> Result<CachedRow> {
+        let document = format!("{}{source}</g></svg>", self.header);
+        let tree = usvg::Tree::from_str(&document, &self.options_usvg)
+            .context("failed parsing row SVG")?;
+        let cell_height = i32::try_from(self.cell_height).unwrap_or(i32::MAX);
+        let limit = i32::try_from(self.height).unwrap_or(i32::MAX);
+        // Coverage of a pixel row comes from geometry inside it, so the rows
+        // painted are those the bounding box touches (at least the cell, and
+        // never more than a frame beyond it).
+        #[allow(clippy::cast_possible_truncation)] // Clamped to a frame-sized range.
+        let (top, bottom) = tree
+            .root()
+            .abs_layer_bounding_box()
+            .map_or((0, 0), |bounds| {
+                (
+                    (bounds.top().floor() as i32).clamp(-limit, 0),
+                    (bounds.bottom().ceil() as i32).clamp(cell_height, cell_height + limit),
+                )
+            });
+        let top = top.min(0);
+        let rows = u32::try_from(bottom - top).context("row layer height")?;
+        let mut pixmap = tiny_skia::Pixmap::new(
+            u32::try_from(self.width.max(1)).context("render width exceeds u32")?,
+            rows.max(1),
+        )
+        .context("failed allocating a row layer")?;
+        #[allow(clippy::cast_precision_loss)] // Layer offsets are far below 2^24.
+        let transform = tiny_skia::Transform::from_translate(0.0, -top as f32);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        Ok(CachedRow {
+            top,
+            bottom,
+            layer: pixmap.take(),
+        })
+    }
+}
+
 impl RowRenderer {
-    /// A renderer for a `width` x `height` frame of up to `max_rows` rows.
+    /// A renderer for a `width` x `height` frame of up to `max_rows` rows,
+    /// drawing new rows on `pool`.
     pub(super) fn new(
         width: usize,
         height: usize,
@@ -115,6 +170,7 @@ impl RowRenderer {
         cell_w: u16,
         cell_h: u16,
         options: &RenderOptions,
+        pool: Arc<WorkerPool>,
     ) -> Result<Self> {
         let width_u32 = u32::try_from(width).context("render width exceeds u32")?;
         let height_u32 = u32::try_from(height).context("render height exceeds u32")?;
@@ -189,8 +245,14 @@ impl RowRenderer {
             background_opacity: options.background_opacity,
             backdrop_rgb: options.backdrop_rgb,
             top_to_baseline,
-            header,
-            options_usvg,
+            drawer: Arc::new(RowDrawer {
+                width,
+                height,
+                cell_height: usize::from(cell_h),
+                header,
+                options_usvg,
+            }),
+            pool,
             cache: RowCache {
                 rows: HashMap::new(),
                 bytes: 0,
@@ -218,19 +280,16 @@ impl RowRenderer {
         cols: u16,
         palette: &ExportPalette,
     ) -> Result<Vec<(usize, usize)>> {
-        let mut next = Vec::with_capacity(usize::from(rows));
         let display_rows = grid.display_rows(0, usize::from(rows));
-        for row in 0..usize::from(rows) {
-            let key = self.row_source(grid, display_rows.get(row), cols, palette);
-            let cached = if let Some(cached) = self.cache.get(&key) {
-                cached
-            } else {
-                let cached = Rc::new(self.parse_row(&key)?);
-                self.cache.insert(key.clone(), Rc::clone(&cached));
-                cached
-            };
-            next.push(DrawnRow { key, row: cached });
-        }
+        let keys: Vec<String> = (0..usize::from(rows))
+            .map(|row| self.row_source(grid, display_rows.get(row), cols, palette))
+            .collect();
+        let layers = self.layers(&keys)?;
+        let next: Vec<DrawnRow> = keys
+            .into_iter()
+            .zip(layers)
+            .map(|(key, row)| DrawnRow { key, row })
+            .collect();
 
         // Bands touched by a changed row: what it painted before and paints now.
         let size = Some((rows, cols));
@@ -252,6 +311,39 @@ impl RowRenderer {
         self.drawn = next;
         self.drawn_size = size;
         Ok(bands)
+    }
+
+    /// The layer of every row in `keys`: cached, or drawn on the pool now.
+    fn layers(&mut self, keys: &[String]) -> Result<Vec<Arc<CachedRow>>> {
+        let mut layers: Vec<Option<Arc<CachedRow>>> =
+            keys.iter().map(|key| self.cache.get(key)).collect();
+        // Each missing row once, in row order, with where it was first seen.
+        let mut missing: Vec<&String> = Vec::new();
+        let mut places: HashMap<&String, usize> = HashMap::new();
+        for (key, layer) in keys.iter().zip(&layers) {
+            if layer.is_none() && !places.contains_key(key) {
+                places.insert(key, missing.len());
+                missing.push(key);
+            }
+        }
+        let drawer = Arc::clone(&self.drawer);
+        let drawn = self
+            .pool
+            .map(
+                missing.iter().map(|key| (*key).clone()).collect(),
+                move |source: String| drawer.draw(&source).map(Arc::new),
+            )
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
+        for (key, row) in missing.iter().zip(&drawn) {
+            self.cache.insert((*key).clone(), Arc::clone(row));
+        }
+        for (key, layer) in keys.iter().zip(&mut layers) {
+            if layer.is_none() {
+                *layer = Some(Arc::clone(&drawn[places[key]]));
+            }
+        }
+        Ok(layers.into_iter().flatten().collect())
     }
 
     /// Pixel rows `index`'s row paints, clamped to the frame.
@@ -279,43 +371,6 @@ impl RowRenderer {
                 bottom,
             );
         }
-    }
-
-    /// Parse a row's SVG and draw it alone over the pixel rows it paints.
-    fn parse_row(&self, source: &str) -> Result<CachedRow> {
-        let document = format!("{}{source}</g></svg>", self.header);
-        let tree = usvg::Tree::from_str(&document, &self.options_usvg)
-            .context("failed parsing row SVG")?;
-        let cell_height = i32::try_from(self.cell_height).unwrap_or(i32::MAX);
-        let limit = i32::try_from(self.height).unwrap_or(i32::MAX);
-        // Coverage of a pixel row comes from geometry inside it, so the rows
-        // painted are those the bounding box touches (at least the cell, and
-        // never more than a frame beyond it).
-        #[allow(clippy::cast_possible_truncation)] // Clamped to a frame-sized range.
-        let (top, bottom) = tree
-            .root()
-            .abs_layer_bounding_box()
-            .map_or((0, 0), |bounds| {
-                (
-                    (bounds.top().floor() as i32).clamp(-limit, 0),
-                    (bounds.bottom().ceil() as i32).clamp(cell_height, cell_height + limit),
-                )
-            });
-        let top = top.min(0);
-        let rows = u32::try_from(bottom - top).context("row layer height")?;
-        let mut pixmap = tiny_skia::Pixmap::new(
-            u32::try_from(self.width.max(1)).context("render width exceeds u32")?,
-            rows.max(1),
-        )
-        .context("failed allocating a row layer")?;
-        #[allow(clippy::cast_precision_loss)] // Layer offsets are far below 2^24.
-        let transform = tiny_skia::Transform::from_translate(0.0, -top as f32);
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
-        Ok(CachedRow {
-            top,
-            bottom,
-            layer: pixmap.take(),
-        })
     }
 
     /// A row's SVG elements, with y relative to the row's top.
@@ -420,7 +475,7 @@ impl RowRenderer {
         let display_rows = grid.display_rows(0, usize::from(rows));
         for row in 0..usize::from(rows) {
             let source = self.row_source(grid, display_rows.get(row), cols, palette);
-            let parsed = self.parse_row(&source)?;
+            let parsed = self.drawer.draw(&source)?;
             composite(
                 &mut frame,
                 stride,
@@ -492,7 +547,7 @@ fn merge(mut bands: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::RowRenderer;
+    use super::{Arc, RowRenderer, WorkerPool};
     use crate::export::{ExportPalette, RecordingRenderMode, build_render_options};
     use std::fmt::Write as _;
 
@@ -556,10 +611,16 @@ mod tests {
         let options =
             build_render_options(None, RecordingRenderMode::Font, None, None, None, &[]).unwrap();
         let palette = ExportPalette::xterm();
-        for (cols, rows, cell_w, cell_h) in [(12, 3, 8, 16), (20, 5, 9, 19), (7, 4, 17, 34)] {
+        for (threads, cols, rows, cell_w, cell_h) in [
+            (0, 12, 3, 8, 16),
+            (2, 12, 3, 8, 16),
+            (7, 20, 5, 9, 19),
+            (1, 7, 4, 17, 34),
+        ] {
+            let pool = Arc::new(WorkerPool::new(threads, None));
             let (width, height) = (usize::from(cols * cell_w), usize::from(rows * cell_h));
             let mut renderer =
-                RowRenderer::new(width, height, rows, cell_w, cell_h, &options).unwrap();
+                RowRenderer::new(width, height, rows, cell_w, cell_h, &options, pool).unwrap();
             let mut stream = bmux_terminal_grid::TerminalGridStream::new(
                 cols,
                 rows,
@@ -590,7 +651,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     renderer.pixels() == scratch.as_slice(),
-                    "{cols}x{rows} cells of {cell_w}x{cell_h}: step {step} differs from scratch"
+                    "{threads} threads, {cols}x{rows} cells of {cell_w}x{cell_h}: step {step} differs from scratch"
                 );
                 if let Some(previous) = previous {
                     let stride = width * 4;
