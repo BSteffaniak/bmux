@@ -100,6 +100,24 @@ def owned_processes(root, bterm_pid):
     return owned
 
 
+def companion_runtime_dirs(pids):
+    """Runtime directories of managed companions among `pids`: a managed companion's
+    runtime lives outside the managed root, in a short per-user directory
+    (`/tmp/bt-<uid>/<hash>`, for the socket path), named by its `server.pid`."""
+    found = []
+    for base in {Path(f"/tmp/bt-{os.getuid()}"), Path(tempfile.gettempdir()) / f"bt-{os.getuid()}"}:
+        if not base.is_dir():
+            continue
+        for directory in base.iterdir():
+            try:
+                pid = int((directory / "server.pid").read_text().split()[0])
+            except (OSError, ValueError, IndexError):
+                continue
+            if pid in pids and directory not in found:
+                found.append(directory)
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bterm", required=True, help="bterm executable inside a built bundle")
@@ -203,6 +221,7 @@ def main():
         failure = f"{type(error).__name__}: {error}"
     finally:
         processes = owned_processes(root, bterm.pid)
+        runtimes = companion_runtime_dirs(set(processes))
         for pid in processes:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -217,6 +236,8 @@ def main():
             except OSError:
                 pass
         bterm.wait()
+        for runtime in runtimes:
+            shutil.rmtree(runtime, ignore_errors=True)
     result["failure"] = failure
     encoded = json.dumps(result, indent=2)
     if args.output:

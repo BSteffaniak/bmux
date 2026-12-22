@@ -408,10 +408,15 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             return;
         }
         crate::stats::count_window_event(matches!(event, WindowEvent::RedrawRequested));
-        // A key's latency trace starts at its arrival, before translation.
-        let key_trace = matches!(event, WindowEvent::KeyboardInput { .. })
-            .then(|| bmux_perf_telemetry::trace::begin_key(|_| {}))
-            .flatten();
+        // A key press's latency trace starts at its arrival, before translation. Releases
+        // and repeats are not traced: a press is what a person waits to see answered.
+        let key_trace = matches!(
+            &event,
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == winit::event::ElementState::Pressed && !event.repeat
+        )
+        .then(|| bmux_perf_telemetry::trace::begin_key(|_| {}))
+        .flatten();
         if let Some(adapter) = self.accessibility.as_mut() {
             adapter.process_event(window, &event);
             if matches!(

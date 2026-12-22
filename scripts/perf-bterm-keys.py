@@ -8,8 +8,8 @@
 
 Starts a private X server (Xvfb, its own display number) with Mesa's software Vulkan
 (lavapipe), launches bterm on a private managed root with latency tracing on
-(`BMUX_LATENCY_TRACE=1`; its companion inherits it and writes its marks to the runtime's
-`companion-startup.log`), types --keys characters into the window with xdotool (XTEST),
+(`BMUX_LATENCY_TRACE=1`; its companion inherits it and writes its marks to its runtime
+directory's `companion-startup.log`), types --keys characters into the window with xdotool (XTEST),
 one every --interval seconds so each echoes before the next, then joins both processes'
 marks with `bmux-perf-tools report-key-latency`: key arrival to PTY write, accepted frame,
 main-thread receipt, surface acquisition and present, per stage.
@@ -67,6 +67,24 @@ def owned_processes(root, keep):
         except OSError:
             continue
     return owned
+
+
+def companion_runtime_dirs(pids):
+    """Runtime directories of managed companions among `pids`: a managed companion's
+    runtime lives outside the managed root, in a short per-user directory
+    (`/tmp/bt-<uid>/<hash>`, for the socket path), named by its `server.pid`."""
+    found = []
+    for base in {Path(f"/tmp/bt-{os.getuid()}"), Path(tempfile.gettempdir()) / f"bt-{os.getuid()}"}:
+        if not base.is_dir():
+            continue
+        for directory in base.iterdir():
+            try:
+                pid = int((directory / "server.pid").read_text().split()[0])
+            except (OSError, ValueError, IndexError):
+                continue
+            if pid in pids and directory not in found:
+                found.append(directory)
+    return found
 
 
 def main():
@@ -149,7 +167,10 @@ def main():
             subprocess.run([xdotool, "key", "--window", window, key], env=xenv, check=True, timeout=10)
             time.sleep(args.interval)
         time.sleep(1.0)
-        companion_logs = list((root / "managed").rglob("companion-startup.log"))
+        runtimes = companion_runtime_dirs(owned_processes(root, [bterm.pid]))
+        companion_logs = [path / "companion-startup.log" for path in runtimes]
+        if not companion_logs:
+            raise RuntimeError("the companion's runtime directory (its marks) was not found")
         inputs = [str(root / "bterm.stderr"), *map(str, companion_logs)]
         report = root / "keys.json"
         command = [args.perf_tools, "report-key-latency", "--scenario", "bterm-x11", "--out-json", str(report)]
@@ -165,6 +186,7 @@ def main():
         failure = f"{type(error).__name__}: {error}"
     finally:
         pids = owned_processes(root, [bterm.pid] if bterm else [])
+        runtimes = companion_runtime_dirs(pids)
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -180,6 +202,8 @@ def main():
             bterm.wait()
         os.killpg(server.pid, signal.SIGTERM)
         server.wait()
+        for runtime in runtimes:
+            shutil.rmtree(runtime, ignore_errors=True)
     result["failure"] = failure
     encoded = json.dumps(result, indent=2)
     if args.output:
