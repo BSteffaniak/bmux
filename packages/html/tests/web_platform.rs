@@ -78,6 +78,21 @@ macro_rules! web_platform_suite {
             }
 
             #[test]
+            fn hidden_pages_keep_timers_and_pause_animation_frames() {
+                let document = load(
+                    r#"<body><script>window.log = [];
+                    setTimeout(() => log.push('timer'), 5);
+                    requestAnimationFrame(() => log.push('frame'));</script></body>"#,
+                );
+                document.set_hidden(true).unwrap();
+                document.tick(Duration::from_millis(50)).unwrap();
+                assert_eq!(eval(&document, "log.join()"), "timer");
+                document.set_hidden(false).unwrap();
+                document.tick(Duration::from_millis(60)).unwrap();
+                assert_eq!(eval(&document, "log.join()"), "timer,frame");
+            }
+
+            #[test]
             fn linked_pages_exchange_messages_through_the_host() {
                 use bmux_html::models::WindowEvent;
                 let opener = load(

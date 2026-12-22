@@ -538,6 +538,9 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     // (compiled on first use), `("required")`, `("policy", name)`, `("sink", sink,
     // sample)`; `("csp")` whether any policy applies, `("eval")` whether compiling a
     // string would violate one, `("hook")` route string compilation through the page.
+    native!("windowsSource", |s, rt, a| JsResult::Ok(
+        crate::platform::WINDOWS.to_string()
+    ));
     native!("trustedTypes", |s, rt, a| {
         let op = a.string(0)?;
         JsResult::Ok(match op.as_str() {

@@ -19,6 +19,9 @@ use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, Value
 pub const PRELUDE: &str = include_str!("prelude.js");
 /// The Trusted Types API, which the prelude compiles the first time a page uses it.
 pub const TRUSTED_TYPES: &str = include_str!("trusted_types.js");
+/// Linked windows (cross-origin frames, other tabs' pages), which the prelude compiles the
+/// first time a page reaches one.
+pub const WINDOWS: &str = include_str!("windows.js");
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
