@@ -1483,11 +1483,12 @@ impl Runtime {
                             _ => return self.type_error("Concat operand is not a string"),
                         }
                     }
-                    let total: usize = parts.iter().map(|&p| self.heap.str_len(p)).sum();
-                    if total > super::MAX_STRING_UNITS {
+                    let Some(s) = self
+                        .heap
+                        .concat_many_within(&parts, super::MAX_STRING_UNITS)
+                    else {
                         return self.range_error("Invalid string length");
-                    }
-                    let s = self.heap.concat_many(&parts);
+                    };
                     r!(dst) = Val::string(s);
                 }
                 Instr::Jmp { target } => {

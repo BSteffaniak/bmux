@@ -289,6 +289,8 @@ fn this_ta(rt: &mut Runtime, this: &Value, method: &str) -> JsResult<(Gc, TypedA
 
 /// `ValidateTypedArray`: returns the object, data and current length.
 fn validate(rt: &mut Runtime, this: &Value, method: &str) -> JsResult<(Gc, TypedArrayData, usize)> {
+    // Counted once per call on the shared counter; the loops check by index (`loop_tick`).
+    rt.native_tick()?;
     let (g, t) = this_ta(rt, this, method)?;
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error(&format!(
@@ -469,7 +471,7 @@ fn construct(
         }
         let g = rt.allocate_typed_array(kind, proto, len as u64)?;
         for i in 0..len {
-            rt.native_tick()?;
+            rt.loop_tick(i as u64)?;
             let v = rt.ta_get(src, i);
             rt.ta_put(g, i, &v);
         }
@@ -814,7 +816,7 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         return rt.type_error("typed array is detached or out of bounds");
     };
     for k in start..end.min(new_len) {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         rt.ta_put(g, k, &v);
     }
     Ok(Value::Object(g))
@@ -829,7 +831,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let mut cb = rt.callback(&f, &arg(args, 1));
     let mut kept = Vec::new();
     for k in 0..len {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         let v = rt.ta_get(g, k);
         if rt
             .call_callback(&mut cb, &[Val::from(&v), Val::from(num(k)), Val::object(g)])?
@@ -883,7 +885,7 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let from = from as usize;
         for k in (0..=from).rev() {
-            rt.native_tick()?;
+            rt.loop_tick(k as u64)?;
             #[allow(clippy::cast_precision_loss)]
             let valid = rt.ta_valid_index(g, k as f64).is_some();
             if valid && rt.ta_get(g, k).strict_equals(&target, &rt.heap) {
@@ -894,7 +896,7 @@ fn search(rt: &mut Runtime, this: &Value, args: &[Value], s: Search) -> JsResult
     }
     let start = rel(rt, &arg(args, 1), len, 0)?;
     for k in start..len {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         let v = rt.ta_get(g, k);
         #[allow(clippy::cast_precision_loss)]
         let hit = if matches!(s, Search::Includes) {
@@ -923,7 +925,7 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     };
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         if k > 0 {
             sep.append_to(&mut out, &rt.heap);
         }
@@ -944,7 +946,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     let mut cb = rt.callback(&callback, &arg(args, 1));
     let a = species_create(rt, g, &[num(len)], Some(len))?;
     for k in 0..len {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         let v = rt.ta_get(g, k);
         let m = rt.call_callback(&mut cb, &[Val::from(v), Val::from(num(k)), Val::object(g)])?;
         #[allow(clippy::cast_precision_loss)]
@@ -975,7 +977,7 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
         }
     };
     for k in it {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         let v = rt.ta_get(g, k);
         acc = rt
             .call_callback(
@@ -1042,7 +1044,7 @@ fn set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
         return rt.range_error("offset is out of bounds");
     }
     for i in 0..src_len {
-        rt.native_tick()?;
+        rt.loop_tick(i)?;
         let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
         let v = rt.get(src, k)?;
         #[allow(clippy::cast_precision_loss)]
@@ -1210,7 +1212,7 @@ fn to_locale_string(
     let mut out = JsStr::empty(&rt.heap);
     let key = rt.atoms.key_str("toLocaleString");
     for k in 0..len {
-        rt.native_tick()?;
+        rt.loop_tick(k as u64)?;
         if k > 0 {
             let comma = JsStr::from_text(",", &mut rt.heap);
             out = rt.concat_strings(out, comma)?;

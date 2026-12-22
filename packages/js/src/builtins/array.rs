@@ -155,9 +155,6 @@ fn plain_dense(rt: &Runtime, o: Gc) -> Option<&crate::heap::DenseVec> {
 }
 
 fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
-    // Every builtin loop over an array-like reads through here or `has_i`: a script-chosen
-    // length cannot run it past the bounds.
-    rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(i)
             .ok()
@@ -170,7 +167,6 @@ fn get_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<Value> {
 }
 
 fn has_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<bool> {
-    rt.native_tick()?;
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(i).is_ok_and(|i| d.has(i)));
     }
@@ -356,6 +352,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         array_create(rt, len, None)?
     };
     for k in 0..len {
+        rt.loop_tick(k)?;
         let v = get_i(rt, src, k)?;
         let mv = if mapping {
             rt.call_callback(&mut mapper, &[Val::from(v), num_v(k)])?
@@ -388,7 +385,13 @@ fn of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsRe
     Ok(Value::Object(a))
 }
 
+/// `this` as an object and its length, for a builtin that loops over it. The call counts once
+/// on the runtime's shared tick counter and each loop checks the bounds by its own index
+/// ([`Runtime::loop_tick`]): a script-chosen length cannot run a loop past the bounds, and
+/// builtins nested through native callbacks (each loop shorter than a check's period) are
+/// still counted call by call.
 fn this_obj(rt: &mut Runtime, this: &Value) -> JsResult<(Gc, u64)> {
+    rt.native_tick()?;
     let o = rt.to_object(this)?;
     let len = rt.length_of_array_like(o)?;
     Ok((o, len))
@@ -453,6 +456,7 @@ fn concat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
                 return rt.type_error("array too long");
             }
             for k in 0..len {
+                rt.loop_tick(k)?;
                 if let Some(v) = present_i(rt, eg, k)? {
                     let v = v.into_value();
                     create_i(rt, a, n, v)?;
@@ -488,6 +492,7 @@ fn copy_within(
         (i128::from(from), i128::from(to), 1)
     };
     while count > 0 {
+        rt.loop_tick(count)?;
         let (f, t) = (
             u64::try_from(from).unwrap_or(0),
             u64::try_from(to).unwrap_or(0),
@@ -530,9 +535,8 @@ fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<Callback> 
 
 /// Element `k` of `o` when it is present (`HasProperty`, then `Get`).
 fn present_i(rt: &mut Runtime, o: Gc, k: u64) -> JsResult<Option<Val>> {
-    // Counts toward the native loop bounds as `has_i` and `get_i` do (a holey plain array
-    // with a script-chosen length calls no callback for its holes).
-    rt.native_tick()?;
+    // Every loop that calls this checks the native loop bounds itself (`Runtime::loop_tick`),
+    // so a holey plain array with a script-chosen length stays bounded without a tick here.
     if let Some(d) = plain_dense(rt, o) {
         return Ok(usize::try_from(k)
             .ok()
@@ -555,6 +559,7 @@ fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     let (o, len) = this_obj(rt, this)?;
     let mut f = callback(rt, args, "Array.prototype.every")?;
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)?
             && !rt
                 .call_callback(&mut f, &[v, num_v(k), Val::object(o)])?
@@ -570,6 +575,7 @@ fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let (o, len) = this_obj(rt, this)?;
     let mut f = callback(rt, args, "Array.prototype.some")?;
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)?
             && rt
                 .call_callback(&mut f, &[v, num_v(k), Val::object(o)])?
@@ -585,6 +591,7 @@ fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let (o, len) = this_obj(rt, this)?;
     let mut f = callback(rt, args, "Array.prototype.forEach")?;
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
             rt.call_callback(&mut f, &[v, num_v(k), Val::object(o)])?;
         }
@@ -598,6 +605,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     let mut f = callback(rt, args, "Array.prototype.map")?;
     let a = species_create(rt, o, len)?;
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
             let m = rt.call_callback(&mut f, &[v, num_v(k), Val::object(o)])?;
             create_i(rt, a, k, m.into_value())?;
@@ -613,6 +621,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let a = species_create(rt, o, 0)?;
     let mut to = 0;
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)?
             && rt
                 .call_callback(&mut f, &[v.clone(), num_v(k), Val::object(o)])?
@@ -651,7 +660,7 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         return Ok(Value::Object(o));
     }
     for k in start..end {
-        rt.native_tick()?;
+        rt.loop_tick(k)?;
         set_i(rt, o, k, v.clone())?;
     }
     Ok(Value::Object(o))
@@ -670,6 +679,7 @@ fn find_generic(
     let mut k: i128 = if reverse { i128::from(len) - 1 } else { 0 };
     while (reverse && k >= 0) || (!reverse && k < i128::from(len)) {
         let ku = u64::try_from(k).unwrap_or(0);
+        rt.loop_tick(ku)?;
         let v = get_i(rt, o, ku)?;
         if rt
             .call_callback(&mut f, &[Val::from(&v), num_v(ku), Val::object(o)])?
@@ -731,6 +741,8 @@ fn flatten_into(
     level: u32,
 ) -> JsResult<()> {
     for k in 0..source_len {
+        // The shared counter, not `loop_tick`: each nested array runs its own short loop.
+        rt.native_tick()?;
         let Some(el) = present_i(rt, source, k)? else {
             continue;
         };
@@ -805,6 +817,7 @@ fn includes(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let start = rel(rt, &arg(args, 1), len, 0)?;
     let target = arg(args, 0);
     for k in start..len {
+        rt.loop_tick(k)?;
         let v = get_i(rt, o, k)?;
         if v.same_value_zero(&target, &rt.heap) {
             return Ok(Value::Bool(true));
@@ -821,6 +834,7 @@ fn index_of(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let start = rel(rt, &arg(args, 1), len, 0)?;
     let target = arg(args, 0);
     for k in start..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
             let v = v.into_value();
             if v.strict_equals(&target, &rt.heap) {
@@ -858,6 +872,7 @@ fn last_index_of(
     let mut k = k as i128;
     while k >= 0 {
         let ku = u64::try_from(k).unwrap_or(0);
+        rt.loop_tick(ku)?;
         if let Some(v) = present_i(rt, o, ku)? {
             let v = v.into_value();
             if v.strict_equals(&target, &rt.heap) {
@@ -887,7 +902,7 @@ fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
             if out.len() > (1 << 30) {
                 return rt.range_error("Invalid string length");
             }
-            rt.native_tick_building(out.len() * 2)?;
+            rt.loop_tick_building(k, out.len() * 2)?;
         }
         Ok(JsStr::from_units(out, &mut rt.heap))
     })();
@@ -935,6 +950,7 @@ fn to_locale_string(
                 out = rt.concat_strings(out, comma)?;
             }
             let v = get_i(rt, o, k)?;
+            rt.loop_tick(k)?;
             if !v.is_nullish() {
                 let k = rt_atom_tls(rt);
                 let s = rt.invoke(&v, k, &pass)?;
@@ -1027,6 +1043,7 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
                 return rt.type_error("Reduce of empty array with no initial value");
             }
             let ku = u64::try_from(k).unwrap_or(0);
+            rt.loop_tick(ku)?;
             k += step;
             if let Some(v) = present_i(rt, o, ku)? {
                 break v.into_value();
@@ -1035,6 +1052,7 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
     });
     while in_range(k) {
         let ku = u64::try_from(k).unwrap_or(0);
+        rt.loop_tick(ku)?;
         if let Some(v) = present_i(rt, o, ku)? {
             acc = rt.call_callback(&mut f, &[acc, v, num_v(ku), Val::object(o)])?;
         }
@@ -1060,6 +1078,7 @@ fn reverse(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> Js
     let (o, len) = this_obj(rt, this)?;
     let mid = len / 2;
     for lower in 0..mid {
+        rt.loop_tick(lower)?;
         let upper = len - lower - 1;
         let le = has_i(rt, o, lower)?;
         let lv = if le {
@@ -1130,6 +1149,7 @@ fn shift(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsRe
     }
     let first = get_i(rt, o, 0)?;
     for k in 1..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
             let v = v.into_value();
             set_i(rt, o, k - 1, v)?;
@@ -1151,6 +1171,7 @@ fn unshift(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) ->
         }
         let mut k = len;
         while k > 0 {
+            rt.loop_tick(k)?;
             if let Some(v) = present_i(rt, o, k - 1)? {
                 let v = v.into_value();
                 set_i(rt, o, k + n - 1, v)?;
@@ -1200,6 +1221,7 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     }
     let mut n = 0;
     for i in k..fin {
+        rt.loop_tick(i)?;
         if let Some(v) = present_i(rt, o, i)? {
             let v = v.into_value();
             create_i(rt, a, n, v)?;
@@ -1283,6 +1305,7 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     }
     let mut items = Vec::new();
     for k in 0..len {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
             items.push(v.into_value());
         }
@@ -1294,6 +1317,7 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     }
     // Every hole found before sorting is deleted afterwards (DeletePropertyOrThrow).
     for k in n..len {
+        rt.loop_tick(k)?;
         delete_i(rt, o, k)?;
     }
     Ok(Value::Object(o))
@@ -1322,6 +1346,7 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     }
     let a = species_create(rt, o, del)?;
     for k in 0..del {
+        rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, start + k)? {
             let v = v.into_value();
             create_i(rt, a, k, v)?;
@@ -1331,6 +1356,7 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let ic = items.len() as u64;
     if ic < del {
         for k in start..len - del {
+            rt.loop_tick(k)?;
             if let Some(v) = present_i(rt, o, k + del)? {
                 let v = v.into_value();
                 set_i(rt, o, k + ic, v)?;
@@ -1340,12 +1366,14 @@ fn splice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
         }
         let mut k = len;
         while k > len - del + ic {
+            rt.loop_tick(k)?;
             delete_i(rt, o, k - 1)?;
             k -= 1;
         }
     } else if ic > del {
         let mut k = len - del;
         while k > start {
+            rt.loop_tick(k)?;
             if let Some(v) = present_i(rt, o, k + del - 1)? {
                 let v = v.into_value();
                 set_i(rt, o, k + ic - 1, v)?;
@@ -1366,6 +1394,7 @@ fn to_reversed(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -
     let (o, len) = this_obj(rt, this)?;
     let a = array_create(rt, len, None)?;
     for k in 0..len {
+        rt.loop_tick(k)?;
         let v = get_i(rt, o, len - k - 1)?;
         create_i(rt, a, k, v)?;
     }
@@ -1381,6 +1410,7 @@ fn to_sorted(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     let a = array_create(rt, len, None)?;
     let mut items = Vec::new();
     for k in 0..len {
+        rt.loop_tick(k)?;
         items.push(get_i(rt, o, k)?);
     }
     let sorted = sort_values(rt, items, &cmp)?;
@@ -1420,6 +1450,7 @@ fn to_spliced(
     let a = array_create(rt, new_len, None)?;
     let mut i = 0;
     for k in 0..start {
+        rt.loop_tick(k)?;
         let v = get_i(rt, o, k)?;
         create_i(rt, a, i, v)?;
         i += 1;
@@ -1429,6 +1460,7 @@ fn to_spliced(
         i += 1;
     }
     for k in start + skip..len {
+        rt.loop_tick(k)?;
         let v = get_i(rt, o, k)?;
         create_i(rt, a, i, v)?;
         i += 1;
@@ -1454,6 +1486,7 @@ fn with(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let a = array_create(rt, len, None)?;
     let v = arg(args, 1);
     for k in 0..len {
+        rt.loop_tick(k)?;
         let x = if k == actual {
             v.clone()
         } else {

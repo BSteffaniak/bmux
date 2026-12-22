@@ -2070,7 +2070,7 @@ impl Runtime {
         }
         let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
         for i in 0..len {
-            self.native_tick()?;
+            self.loop_tick(i)?;
             let k = index_key(i, &mut self.atoms);
             out.push(self.get(g, k)?);
         }

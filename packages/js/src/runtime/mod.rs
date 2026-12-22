@@ -985,6 +985,32 @@ impl Runtime {
         }
     }
 
+    /// The bound check of a native loop whose trip count comes from a script, by the loop's
+    /// own index `k` (which moves by one each iteration): every 1024 iterations it runs
+    /// [`Runtime::native_tick`]'s checks. Unlike that counter it costs nothing but a test of a
+    /// register, so hot builtin loops (every array method) use it. The builtin also counts
+    /// once per call on the shared counter, so builtins nested through native callbacks are
+    /// still bounded; a recursive walk (flattening, JSON) keeps the shared counter per
+    /// iteration, which also counts the iterations of short inner loops.
+    #[inline]
+    pub(crate) fn loop_tick(&mut self, k: u64) -> JsResult<()> {
+        if k & 1023 == 1023 {
+            self.native_bound(1024, 0)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Runtime::loop_tick`] for a loop building `building` bytes off the heap.
+    #[inline]
+    pub(crate) fn loop_tick_building(&mut self, k: u64, building: usize) -> JsResult<()> {
+        if k & 1023 == 1023 {
+            self.native_bound(1024, building)
+        } else {
+            Ok(())
+        }
+    }
+
     /// [`Runtime::native_tick`] for a loop building `building` bytes off the heap (a string
     /// being joined or serialized), which count against the heap bound.
     #[inline]
@@ -1006,6 +1032,8 @@ impl Runtime {
 
     /// The checks of [`Runtime::native_tick`]: `steps` charged, the interrupt, the deadline,
     /// and the heap bound with `extra` bytes more (without collecting).
+    #[cold]
+    #[inline(never)]
     fn native_bound(&mut self, steps: u64, extra: usize) -> JsResult<()> {
         if self.step_limited {
             if self.steps_left < steps {
@@ -1072,10 +1100,10 @@ impl Runtime {
 
     /// `a + b` for strings: a `RangeError` past the longest string (2^30 code units).
     pub(crate) fn concat_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
-        if self.heap.str_len(a) + self.heap.str_len(b) > MAX_STRING_UNITS {
+        let Some(s) = self.heap.concat_str_within(a, b, MAX_STRING_UNITS) else {
             return self.range_error("Invalid string length");
-        }
-        Ok(a.concat(b, &mut self.heap))
+        };
+        Ok(s)
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {

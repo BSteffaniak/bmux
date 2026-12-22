@@ -73,7 +73,21 @@ impl Heap {
     ///
     /// Panics if the result would be 2^32 code units or longer.
     pub fn concat_str(&mut self, a: JsStr, b: JsStr) -> JsStr {
+        self.concat_str_within(a, b, u32::MAX as usize - 1)
+            .expect("strings are shorter than 2^32 units")
+    }
+
+    /// [`Heap::concat_str`], or `None` when the result would be longer than `max` code units
+    /// (`max` is below 2^32). The lengths are read once, for the bound and the concatenation.
+    pub fn concat_str_within(&mut self, a: JsStr, b: JsStr, max: usize) -> Option<JsStr> {
         let (la, lb) = (self.str_len(a), self.str_len(b));
+        if la + lb > max {
+            return None;
+        }
+        Some(self.concat_str_unchecked(a, b, la, lb))
+    }
+
+    fn concat_str_unchecked(&mut self, a: JsStr, b: JsStr, la: usize, lb: usize) -> JsStr {
         if lb == 0 {
             return a;
         }
@@ -89,7 +103,7 @@ impl Heap {
             self.pin(g);
             return JsStr(g);
         }
-        let len = u32::try_from(len).expect("strings are shorter than 2^32 units");
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
         let g = self.space.alloc_rope(len, a.0, b.0);
         self.pin(g);
         JsStr(g)
@@ -115,8 +129,26 @@ impl Heap {
     }
 
     /// The concatenation of `parts`: one flat cell when short, otherwise a chain of ropes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the result would be 2^32 code units or longer.
     pub fn concat_many(&mut self, parts: &[JsStr]) -> JsStr {
+        self.concat_many_within(parts, u32::MAX as usize - 1)
+            .expect("strings are shorter than 2^32 units")
+    }
+
+    /// [`Heap::concat_many`], or `None` when the result would be longer than `max` code units
+    /// (`max` is below 2^32).
+    pub fn concat_many_within(&mut self, parts: &[JsStr], max: usize) -> Option<JsStr> {
         let len: usize = parts.iter().map(|&p| self.str_len(p)).sum();
+        if len > max {
+            return None;
+        }
+        Some(self.concat_many_unchecked(parts, len))
+    }
+
+    fn concat_many_unchecked(&mut self, parts: &[JsStr], len: usize) -> JsStr {
         if len == 0 {
             return self.empty;
         }
