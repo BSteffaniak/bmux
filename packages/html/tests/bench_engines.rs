@@ -236,6 +236,39 @@ mod gates {
         }
     }
 
+    /// `--cache-growth`: what a long-lived process keeps when it visits `pages` distinct
+    /// pages, each with its own small script (an app's inline code): the code cache's bytes
+    /// and the process's anonymous resident memory every tenth page (`bmux_js` builds).
+    pub fn cache_growth(pages: usize) {
+        bmux_bench::allocations::set_counting(false);
+        println!("| pages | code cache KiB | RssAnon KiB | VmHWM KiB |");
+        println!("| ---: | ---: | ---: | ---: |");
+        for i in 1..=pages {
+            let script = format!(
+                "window.page{i} = function () {{ var items = []; for (var j = 0; j < 20; j++) \
+                 {{ items.push({{ id: j, label: 'page {i} item ' + j }}); }} return items; }}; \
+                 document.body.textContent = String(window.page{i}().length); /* {} */",
+                "-".repeat(1500)
+            );
+            let document = library(&format!(
+                "<!doctype html><html><body><p>{i}</p><script>{script}</script></body></html>"
+            ));
+            let _ = document.layout(Viewport::new(40, 10));
+            drop(document);
+            if i % 10 == 0 || i == pages {
+                #[cfg(feature = "bmux_js")]
+                let cache = bmux_web_api::bmux_js::code_cache_bytes() / 1024;
+                #[cfg(not(feature = "bmux_js"))]
+                let cache = 0;
+                println!(
+                    "| {i} | {cache} | {} | {} |",
+                    metrics::status_kib("RssAnon"),
+                    metrics::status_kib("VmHWM")
+                );
+            }
+        }
+    }
+
     pub fn child(name: &str, runs: usize) {
         // Wall time and profiles: counting allocations would tax the engine that allocates more.
         bmux_bench::allocations::set_counting(false);
@@ -603,6 +636,10 @@ fn main() {
                 "regressions against {path}:\n{}",
                 regressions.join("\n")
             );
+            return;
+        }
+        if args.iter().any(|a| a == "--cache-growth") {
+            gates::cache_growth(number("--pages").unwrap_or(50));
             return;
         }
         if args.iter().any(|a| a == "--bench") {

@@ -1056,6 +1056,14 @@ fn code_cache() -> &'static crate::code_cache::CodeCache {
     CACHE.get_or_init(crate::code_cache::CodeCache::default)
 }
 
+/// The bytes the process's `bmux_js` code cache holds: code, sources and bookkeeping, as its
+/// bound (192 MiB, least recently used evicted first) counts them (diagnostics and
+/// benchmarks).
+#[must_use]
+pub fn code_cache_bytes() -> usize {
+    code_cache().bytes()
+}
+
 /// Evaluates a classic script. The runtime reuses (or fills) the code cache for large sources
 /// so a page that loads the same bundle again skips parsing and compiling it.
 fn eval_cached(rt: &mut Runtime, source: &str, name: &str) -> Result<Value, bmux_js::JsError> {

@@ -7,7 +7,7 @@
 //! always runs the code of identical source. The stored source is the copy the
 //! engine's code keeps too ([`CodeCache::store_shared`], [`CodeCache::lookup_shared`]),
 //! so a script's text is held once however many documents run it. A cache holds at most
-//! [`MAX_CACHE_BYTES`] of code and evicts the least recently used.
+//! [`MAX_CACHE_BYTES`] of code and sources and evicts the least recently used.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -21,7 +21,7 @@ pub const MIN_CACHED_SOURCE: usize = 16 * 1024;
 /// tiniest scripts are left out (an inline handler, a one-line bootstrap).
 #[cfg(feature = "bmux_js")]
 pub const MIN_CACHED_BMUX_JS_SOURCE: usize = 256;
-/// The most code, in bytes, a cache keeps.
+/// The most code and source, in bytes, a cache keeps.
 pub const MAX_CACHE_BYTES: usize = 192 * 1024 * 1024;
 
 struct Entry {
@@ -30,16 +30,22 @@ struct Entry {
     used: u64,
 }
 
-#[derive(Default)]
 struct Inner {
     entries: BTreeMap<(u64, usize), Entry>,
     bytes: usize,
     clock: u64,
+    /// The most bytes it keeps ([`MAX_CACHE_BYTES`] unless made smaller for a test).
+    limit: usize,
 }
 
 /// One engine's cache.
-#[derive(Default)]
 pub struct CodeCache(Mutex<Inner>);
+
+impl Default for CodeCache {
+    fn default() -> Self {
+        Self::with_limit(MAX_CACHE_BYTES)
+    }
+}
 
 fn key(source: &str) -> (u64, usize) {
     let mut hasher = std::hash::DefaultHasher::new();
@@ -48,6 +54,17 @@ fn key(source: &str) -> (u64, usize) {
 }
 
 impl CodeCache {
+    /// A cache keeping at most `limit` bytes (see [`entry_cost`]).
+    #[must_use]
+    pub const fn with_limit(limit: usize) -> Self {
+        Self(Mutex::new(Inner {
+            entries: BTreeMap::new(),
+            bytes: 0,
+            clock: 0,
+            limit,
+        }))
+    }
+
     /// The cached code of `source`.
     pub fn lookup(&self, source: &str) -> Option<Arc<[u8]>> {
         self.lookup_shared(source).map(|(bytecode, _)| bytecode)
@@ -76,13 +93,14 @@ impl CodeCache {
 
     /// [`CodeCache::store`] keeping `source` itself (the runtime's copy) as the entry's source.
     pub fn store_shared(&self, source: &Arc<str>, bytecode: Vec<u8>) {
-        if bytecode.len() > MAX_CACHE_BYTES {
+        let cost = entry_cost(source.len(), bytecode.len());
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if cost > cache.limit {
             return;
         }
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         cache.clock += 1;
         let clock = cache.clock;
-        while cache.bytes + bytecode.len() > MAX_CACHE_BYTES {
+        while cache.bytes + cost > cache.limit {
             let Some(oldest) = cache
                 .entries
                 .iter()
@@ -92,10 +110,10 @@ impl CodeCache {
                 break;
             };
             if let Some(entry) = cache.entries.remove(&oldest) {
-                cache.bytes -= entry.bytecode.len();
+                cache.bytes -= entry.cost();
             }
         }
-        cache.bytes += bytecode.len();
+        cache.bytes += cost;
         // Code offered again for the same source keeps the stored copy of the source.
         let shared = cache
             .entries
@@ -111,7 +129,57 @@ impl CodeCache {
             },
         );
         if let Some(old) = old {
-            cache.bytes -= old.bytecode.len();
+            cache.bytes -= old.cost();
         }
+    }
+
+    /// The bytes the cache holds (code, sources and per-entry overhead, as its bound counts
+    /// them).
+    #[cfg(any(feature = "bmux_js", test))]
+    pub fn bytes(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).bytes
+    }
+}
+
+/// What an entry counts against [`MAX_CACHE_BYTES`]: its code, its source (small scripts'
+/// sources are as big as their code) and its bookkeeping.
+const fn entry_cost(source: usize, bytecode: usize) -> usize {
+    const ENTRY_OVERHEAD: usize = 128;
+    source + bytecode + ENTRY_OVERHEAD
+}
+
+impl Entry {
+    fn cost(&self) -> usize {
+        entry_cost(self.source.len(), self.bytecode.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeCache;
+
+    fn page(i: usize) -> String {
+        format!("var page{i} = {i}; /* {} */", "x".repeat(300))
+    }
+
+    #[test]
+    fn many_distinct_small_scripts_stay_within_the_bound() {
+        const LIMIT: usize = 64 * 1024;
+        let cache = CodeCache::with_limit(LIMIT);
+        for i in 0..1000 {
+            cache.store(&page(i), vec![0; 400]);
+            assert!(
+                cache.bytes() <= LIMIT,
+                "{} bytes after {i} pages",
+                cache.bytes()
+            );
+        }
+        // The least recently used went first.
+        assert!(cache.lookup(&page(999)).is_some());
+        assert!(cache.lookup(&page(0)).is_none());
+        // Code offered again for a source replaces its entry instead of adding one.
+        let before = cache.bytes();
+        cache.store(&page(999), vec![0; 400]);
+        assert!(cache.bytes() <= before);
     }
 }
