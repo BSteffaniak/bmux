@@ -152,13 +152,12 @@ impl<'s> Compiler<'_, 's> {
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::Number(n) => {
-                let c = self.str_const(crate::string::ConstStr::from(
-                    crate::number::number_to_string(*n),
-                ));
+                let s = self.name(&crate::number::number_to_string(*n));
+                let c = self.str_const(self.cstr(s.0));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::BigInt(d) => {
-                let c = self.str_const(crate::string::ConstStr::from(&**d));
+                let c = self.str_const(self.cstr(d.0));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             PropKey::Computed(e) => {

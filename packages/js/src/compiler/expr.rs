@@ -138,7 +138,7 @@ impl<'s> Compiler<'_, 's> {
     /// evaluated and converted in order into its own register of a contiguous block.
     fn concat_parts(&mut self, parts: &[TemplatePart<'s>], dst: Reg) -> CResult<()> {
         if parts.is_empty() {
-            let c = self.str_const(ConstStr::from_units(Vec::new()));
+            let c = self.str_const(ConstStr::empty());
             self.emit(Instr::LoadConst { dst, idx: c });
             return Ok(());
         }
@@ -148,7 +148,7 @@ impl<'s> Compiler<'_, 's> {
             let r = base + u16::try_from(i).unwrap_or(u16::MAX);
             match part {
                 TemplatePart::Text(t) => {
-                    let c = self.str_const(ConstStr::from_units(t.to_vec()));
+                    let c = self.str_const(self.cstr_units(*t));
                     self.emit(Instr::LoadConst { dst: r, idx: c });
                 }
                 TemplatePart::Expr(x, op) => {
@@ -389,10 +389,7 @@ impl<'s> Compiler<'_, 's> {
                 });
             }
             Expr::RegExp { pattern, flags, .. } => {
-                let c = self.konst(Const::RegExp(
-                    ConstStr::from(&**pattern),
-                    ConstStr::from(&**flags),
-                ));
+                let c = self.konst(Const::RegExp(self.cstr(pattern.0), self.cstr(flags.0)));
                 self.emit(Instr::NewRegExp { dst, idx: c });
             }
             Expr::Array(items, _) => {
@@ -986,7 +983,10 @@ impl<'s> Compiler<'_, 's> {
                         crate::ast::FunctionKind::Setter => 2,
                         _ => 0,
                     };
-                    let name = key.static_name().map(ConstStr::from);
+                    let name = match key {
+                        PropKey::Name(s) => Some(self.cstr_units(s)),
+                        _ => None,
+                    };
                     let code = self.compile_function(f, name.clone())?;
                     let c = self.konst(Const::Function(code));
                     let v = self.reg();

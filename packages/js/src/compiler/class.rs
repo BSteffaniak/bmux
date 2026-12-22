@@ -91,7 +91,7 @@ impl<'s> Compiler<'_, 's> {
         self.open_scope(ScopeKind::Block, &names, false);
         for p in &private {
             let r = self.reg();
-            let desc = self.str_const(ConstStr::from(&**p));
+            let desc = self.str_const(self.cstr(p.0));
             self.emit(Instr::NewPrivateName { dst: r, desc });
             self.init_name(p, r);
             self.free_to(r);
@@ -106,9 +106,9 @@ impl<'s> Compiler<'_, 's> {
         };
         let class_name = c
             .name
-            .as_deref()
-            .or_else(|| name.map(|n| &**n))
-            .map_or_else(ConstStr::empty, ConstStr::from);
+            .map(|n| n.0)
+            .or_else(|| name.map(|n| n.0))
+            .map_or_else(ConstStr::empty, |n| self.cstr(n));
         let derived = c.super_class.is_some();
         let ctor_ref = match c.constructor {
             Some(f) => f,
@@ -150,8 +150,8 @@ impl<'s> Compiler<'_, 's> {
                     };
                     let Some(f) = &mem.value else { continue };
                     if let PropKey::Private(n) = &mem.key {
-                        let pn = format!("#{n}");
-                        let code = self.compile_function(f, Some(ConstStr::from(pn.as_str())))?;
+                        let pn = self.name(&format!("#{n}"));
+                        let code = self.compile_function(f, Some(self.cstr(pn.0)))?;
                         let ci = self.konst(Const::Function(code));
                         let fr = self.reg();
                         self.emit(Instr::NewClosure { dst: fr, idx: ci });

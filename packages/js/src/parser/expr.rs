@@ -1193,9 +1193,12 @@ impl<'a> Parser<'a> {
                 let TokenKind::RegExp { body, flags } = &self.tok.kind else {
                     return self.unexpected();
                 };
-                let (pattern, flags): (Name<'a>, Name<'a>) =
-                    (self.name_str(body), self.name_str(flags));
-                if let Err(msg) = crate::regexp::validate(&pattern, &flags) {
+                // The body and flags are slices of the source.
+                let (pattern, flags): (Name<'a>, Name<'a>) = (Name(body), Name(flags));
+                // A lazily compiled function's body was checked by its first parse.
+                if self.reparse_offset.is_none()
+                    && let Err(msg) = crate::regexp::validate(&pattern, &flags)
+                {
                     return self.error(format!("invalid regular expression: {msg}"), start);
                 }
                 self.advance()?;

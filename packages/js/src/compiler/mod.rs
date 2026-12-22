@@ -429,7 +429,7 @@ impl<'a, 's> Compiler<'a, 's> {
         self.unit_strs
             .borrow_mut()
             .entry(u)
-            .or_insert_with(|| ConstStr::from_units(u.to_vec()))
+            .or_insert_with(|| ConstStr::from_slice(u))
             .clone()
     }
 
@@ -647,8 +647,8 @@ impl<'a, 's> Compiler<'a, 's> {
         f.ics - 1
     }
 
-    fn throw_error(&mut self, kind: ErrorKind, msg: &str) {
-        let msg = self.str_const(ConstStr::from(msg));
+    fn throw_error(&mut self, kind: ErrorKind, msg: &'static str) {
+        let msg = self.str_const(self.cstr(msg));
         self.emit(Instr::ThrowError { kind, msg });
     }
 

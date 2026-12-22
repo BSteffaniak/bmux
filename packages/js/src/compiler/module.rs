@@ -192,7 +192,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         for f in fns {
             let local: Name<'s> = f.name.unwrap_or(Name("*default*"));
             let name = if f.name.is_none() {
-                Some(ConstStr::from("default"))
+                Some(self.cstr("default"))
             } else {
                 None
             };
