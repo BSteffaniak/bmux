@@ -128,9 +128,10 @@ fn parsed(face: &FaceData) -> Option<&'static Face<'static>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     *faces.entry(key).or_insert_with(|| {
-        // Parsed views borrow their data: a copy is kept for the process.
-        let data: &'static [u8] = Box::leak(face.data.to_vec().into_boxed_slice());
-        Face::parse(data, face.index)
+        // Parsed views borrow their data: a handle to it (shared with the font database,
+        // not a copy) is kept for the process.
+        let data: &'static Arc<[u8]> = Box::leak(Box::new(Arc::clone(&face.data)));
+        Face::parse(&data[..], face.index)
             .ok()
             .map(|face| &*Box::leak(Box::new(face)))
     })
