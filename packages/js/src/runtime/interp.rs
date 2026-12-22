@@ -1062,15 +1062,20 @@ impl Runtime {
                     );
                     r!(dst) = Val::from(Value::Object(g));
                 }
-                Instr::NewArray { dst } => {
+                Instr::NewArray { dst, cap } => {
                     let p = self.intrinsics.array_prototype;
-                    let g = self.heap.alloc(Object::new(
+                    let mut o = Object::new(
                         Some(p),
                         ObjectKind::Array {
                             length: 0,
                             length_writable: true,
                         },
-                    ));
+                    );
+                    if cap > 0 {
+                        o.elements =
+                            crate::object::Elements::Dense(Vec::with_capacity(usize::from(cap)));
+                    }
+                    let g = self.heap.alloc(o);
                     r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::ArrayPush { arr, src } => {

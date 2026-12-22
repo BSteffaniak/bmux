@@ -594,9 +594,10 @@ functions, promises, generator and async-function coroutines and `for`-`in` iter
 their kind payload inline in the object's cell after its inline slots (`heap::CellBox`, a `Box`
 whose storage is the cell), so creating one is a single cell allocation. Allocator calls fell
 77% on hooks and 27% on closures, 5–6% on virtual-list and chart.js, 1–1.6% on the other
-pages; instructions fell 12% on hooks and 0.5–2.5% on the pages (against the lazy-sweep
-commit's baselines). `arguments` objects were already made only when a function refers to
-them (or has a direct `eval`).
+pages; instructions fell 9% on hooks and 0.3–1.7% on the pages. `arguments` objects were already made only when a function refers to
+them (or has a direct `eval`). Array literals without a spread reserve their element count up front
+(`NewArray`'s capacity), instead of growing from empty by doubling: splay's allocator calls fell
+46% and its peak from 82.8 to 76.4 MB.
 
 Whether 3b's inline slots worsened pauses (a run read median 3.7 / max 12.9 ms after 3b,
 against 2.2 / 9.4 before): no. Interleaved runs of the binary before 3b, after 3b and with lazy

@@ -502,8 +502,10 @@ define_instrs! {
         dst: Reg,
         slots: u8,
     },
+    /// A new array with room for `cap` elements (a literal's element count).
     NewArray {
         dst: Reg,
+        cap: u16,
     },
     ArrayPush {
         arr: Reg,

@@ -196,7 +196,7 @@ impl Compiler<'_> {
         });
         let excluded = if rest.is_some() {
             let a = self.reg();
-            self.emit(Instr::NewArray { dst: a });
+            self.emit(Instr::NewArray { dst: a, cap: 0 });
             Some(a)
         } else {
             None
@@ -371,7 +371,7 @@ impl Compiler<'_> {
                 _ => None,
             };
             let arr = self.reg();
-            self.emit(Instr::NewArray { dst: arr });
+            self.emit(Instr::NewArray { dst: arr, cap: 0 });
             let v = self.reg();
             let top = self.here();
             let jd = self.emit(Instr::JmpTrue {

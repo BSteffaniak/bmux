@@ -391,7 +391,14 @@ impl Compiler<'_> {
                 self.emit(Instr::NewRegExp { dst, idx: c });
             }
             Expr::Array(items, _) => {
-                self.emit(Instr::NewArray { dst });
+                // A literal with a spread grows by the spread's length anyway.
+                let spread = items.iter().flatten().any(|it| it.spread);
+                let cap = if spread {
+                    0
+                } else {
+                    u16::try_from(items.len()).unwrap_or(u16::MAX)
+                };
+                self.emit(Instr::NewArray { dst, cap });
                 for it in items {
                     match it {
                         None => {
@@ -675,7 +682,7 @@ impl Compiler<'_> {
 
     fn spread_args(&mut self, args: &[ExprOrSpread]) -> CResult<Reg> {
         let arr = self.reg();
-        self.emit(Instr::NewArray { dst: arr });
+        self.emit(Instr::NewArray { dst: arr, cap: 0 });
         for a in args {
             let t = self.reg();
             self.expr(&a.expr, t)?;
