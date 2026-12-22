@@ -666,3 +666,142 @@ fn object_keys_values_and_entries_keep_property_order_and_attributes() {
         "1,2,b,a|one,two,1,2|1:one,2:two,b:1,a:2|1,2|p,1,r,3|0,1"
     );
 }
+
+/// Operands read from locals' own registers keep their evaluation order: a local an
+/// expression evaluated later assigns is copied first.
+#[test]
+fn register_operands_in_place() {
+    // Callee and receiver read before the arguments reassign them.
+    check(
+        "(function () { var f = () => 1, g = () => 2; return f(f = g) + f() })()",
+        "3",
+    );
+    check(
+        "(function () { var o = {m() { return this.v }, v: 1}, p = {m: o.m, v: 2}; return o.m(o = p) + o.m() })()",
+        "3",
+    );
+    check(
+        "(function () { var C = function () { this.v = 1 }, D = function () { this.v = 2 }; return new C(C = D).v + new C().v })()",
+        "3",
+    );
+    check(
+        "(function () { var o = {k(){ return this === o }}; return o.k() })()",
+        "true",
+    );
+    // Stores: the object and key are those before the right side ran.
+    check(
+        "(function () { var o = {}, p = {}, k = 'a'; o[k] = (k = 'b', o = p, 1); return Object.keys(p).length + ':' + Object.keys(o).join() })()",
+        "0:",
+    );
+    check(
+        "(function () { var a = {}, b = {}, o = a; o.x = (o = b, 1); return [a.x, b.x].join() })()",
+        "1,",
+    );
+    check(
+        "(function () { var o = {x: 1}, k = 'x'; o[k] += (k = 'y', 1); return JSON.stringify(o) })()",
+        "{\"x\":2}",
+    );
+    // Returning a local copies it before `finally` runs.
+    check(
+        "(function () { var x = 1; try { return x } finally { x = 2 } })()",
+        "1",
+    );
+    check(
+        "(function () { let x = 1; for (const y of [1]) { return x } })()",
+        "1",
+    );
+    // A `var` keeps its old value when a later part of its initializer throws.
+    check(
+        "(function () { var x = 1; try { var x = 2 || 0, y = x; x = x ? (() => { throw 0 })() : 3 } catch (e) {} return x })()",
+        "2",
+    );
+    check(
+        "(function () { var x = 1; try { x = true && (() => { throw 0 })() } catch (e) {} return x })()",
+        "1",
+    );
+    check(
+        "(function () { const c = 0 ? 1 : 2; let l = c > 1 ? 'a' : 'b'; return c + l })()",
+        "2a",
+    );
+    // Object literals built in place.
+    check(
+        "(function () { let o = {a: 1, b: 2}; var p = {o}; return p.o.b })()",
+        "2",
+    );
+    check(
+        "(function () { var o = {a: 1}; o = {a: o.a + 1, b: o}; return o.a + o.b.a })()",
+        "3",
+    );
+    // `for-in` keys go straight to a `var`, which keeps the last key.
+    check(
+        "(function () { var k = 'none', ks = ''; for (k in {a: 1, b: 2}) ks += k; for (k in {}) ; return ks + k })()",
+        "abb",
+    );
+    // Destructuring straight into bindings; the source stays readable.
+    check(
+        "(function () { const {a, b: c = 5, d = a} = {a: 1, b: undefined}; return [a, c, d].join() })()",
+        "1,5,1",
+    );
+    check(
+        "(function () { var x = {a: {b: 2}, b: 3}, y; ({a: x, b: y} = x); return JSON.stringify(x) + y })()",
+        "{\"b\":2}3",
+    );
+    check(
+        "(function () { var a = 1; try { ({a = (() => { throw 0 })()} = {}) } catch (e) {} return a })()",
+        "1",
+    );
+    check(
+        "(function () { const {length, 0: z} = 'hi'; return length + z })()",
+        "2h",
+    );
+}
+
+/// Conditions jump on each operand of `&&` / `||`, nested either way: each agrees with the
+/// operator's value.
+#[test]
+fn short_circuit_conditions() {
+    let forms = [
+        "a || (b || c)",
+        "(a || b) || c",
+        "a && (b && c)",
+        "(a && b) && c",
+        "a && (b || c)",
+        "a || (b && c)",
+        "(a || b) && (c || a)",
+        "(a && b) || (c && !a)",
+        "!(a || b && c)",
+        "!(a && b) || !c",
+    ];
+    let mut body = String::new();
+    for f in forms {
+        body.push_str(&format!(
+            "v = {f}; if ({f}) {{ if (!v) bad++ }} else if (v) bad++; \
+             while ({f}) {{ if (!v) bad++; break }} n += ({f}) ? 1 : 0; "
+        ));
+    }
+    let src = format!(
+        "(function () {{ var bad = 0, n = 0, v; for (var i = 0; i < 8; i++) {{ \
+         var a = i & 1, b = i & 2, c = i & 4; {body} }} return bad + ':' + n }})()"
+    );
+    let n: usize = (0..8)
+        .map(|i| {
+            let (a, b, c) = (i & 1 != 0, i & 2 != 0, i & 4 != 0);
+            [
+                a || b || c,
+                a || b || c,
+                a && b && c,
+                a && b && c,
+                a && (b || c),
+                a || (b && c),
+                (a || b) && (c || a),
+                (a && b) || (c && !a),
+                !(a || b && c),
+                !(a && b) || !c,
+            ]
+            .iter()
+            .filter(|x| **x)
+            .count()
+        })
+        .sum();
+    check(&src, &format!("0:{n}"));
+}

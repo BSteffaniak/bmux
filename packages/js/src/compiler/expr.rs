@@ -58,6 +58,10 @@ const fn is_simple<'s>(e: &'s Expr<'s>) -> bool {
 pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
     let any = |xs: &'s [Expr<'s>]| xs.iter().any(|x| assigns(x, name));
     let args = |xs: &'s [ExprOrSpread<'s>]| xs.iter().any(|x| assigns(&x.expr, name));
+    let key = |k: &PropKey<'s>| match k {
+        PropKey::Computed(x) => assigns(x, name),
+        _ => false,
+    };
     let prop = |p: &MemberProp| match p {
         MemberProp::Computed(k) => assigns(k, name),
         MemberProp::Name(_) | MemberProp::Private(_) => false,
@@ -94,6 +98,21 @@ pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
             object, prop: p, ..
         } => assigns(object, name) || prop(p),
         Expr::Seq(xs, _) => any(xs),
+        Expr::Object(props, _) => props.iter().any(|p| match p {
+            Prop::KeyValue(k, v) => key(k) || assigns(v, name),
+            Prop::Method(k, _) => key(k),
+            Prop::Spread(x) | Prop::Proto(x) => assigns(x, name),
+        }),
+        Expr::Assign { target, value, .. } => {
+            (match &**target {
+                Pattern::Ident(n, _) => &**n == name,
+                Pattern::Expr(t) => match t.unparen() {
+                    Expr::Member { object, prop: p, .. } => assigns(object, name) || prop(p),
+                    _ => true,
+                },
+                _ => true,
+            }) || assigns(value, name)
+        }
         _ => true,
     }
 }
@@ -116,6 +135,8 @@ pub(super) fn writes_dst_last<'s>(e: &'s Expr<'s>) -> bool {
             optional, callee, ..
         } => !optional && !matches!(&**callee, Expr::Ident(n, _) if &**n == "eval"),
         Expr::Member { optional, .. } => !optional,
+        // Each branch writes the register once, the test not at all.
+        Expr::Cond(_, c, a, _) => writes_dst_last(c) && writes_dst_last(a),
         _ => false,
     }
 }
@@ -172,12 +193,17 @@ impl<'s> Compiler<'_, 's> {
 
     /// The register of `name` when it is a plain, initialized, assignable local.
     pub(super) fn plain_local(&self, name: &str) -> Option<Reg> {
-        match self.resolve(name) {
-            Resolved::Local {
-                reg,
-                check: false,
-                kind: BindKind::Var | BindKind::Let | BindKind::Class,
-            } => Some(reg),
+        match self.local_binding(name) {
+            Some((reg, BindKind::Var | BindKind::Let | BindKind::Class, false)) => Some(reg),
+            _ => None,
+        }
+    }
+
+    /// The register of a `let`, `const` or `class` binding `name` being initialized, when it
+    /// is a local needing no TDZ check.
+    pub(super) fn init_local(&self, name: &str) -> Option<Reg> {
+        match self.local_binding(name) {
+            Some((reg, BindKind::Let | BindKind::Const | BindKind::Class, false)) => Some(reg),
             _ => None,
         }
     }
@@ -200,6 +226,23 @@ impl<'s> Compiler<'_, 's> {
                     });
                     return Ok(());
                 }
+            }
+            Expr::Assign {
+                op: AssignOp::Assign,
+                target,
+                value,
+                ..
+            } if matches!(&**target, Pattern::Expr(t) if matches!(t.unparen(), Expr::Member { .. })) =>
+            {
+                // The stored value need not be copied into a result register.
+                if let Pattern::Expr(t) = &**target
+                    && let Some(r) = self.member_ref(t, false, Some(value))?
+                {
+                    let v = self.expr_any(value)?;
+                    self.member_ref_set(&r, v);
+                }
+                self.free_to(m);
+                return Ok(());
             }
             Expr::Assign {
                 op, target, value, ..
@@ -227,6 +270,14 @@ impl<'s> Compiler<'_, 's> {
                         }
                         _ => {}
                     }
+                } else if let (AssignOp::Assign, Pattern::Ident(n, _)) = (op, &**target)
+                    && let Some(v) = self.stable_local(value, &|_| false)
+                    && !matches!(self.resolve(n), Resolved::Dynamic(_))
+                {
+                    // An environment or global binding stores a local's register directly.
+                    self.store_name(n, v);
+                    self.free_to(m);
+                    return Ok(());
                 }
             }
             Expr::Seq(items, _) => {
@@ -282,6 +333,21 @@ impl<'s> Compiler<'_, 's> {
                 Ok(j)
             }
             Expr::Unary(UnaryOp::Not, x, _) => self.cond_jump(x, !jump_if),
+            // Short-circuit operators jump on each operand's truthiness, never building the
+            // value: `a && b` is falsy when either is, `a || b` truthy when either is.
+            Expr::Logical(op @ (LogicalOp::And | LogicalOp::Or), a, b, _) => {
+                let either = (*op == LogicalOp::Or) == jump_if;
+                if either {
+                    let ja = self.cond_jump(a, jump_if)?;
+                    let jb = self.cond_jump(b, jump_if)?;
+                    Ok(self.chain_jumps(ja, jb))
+                } else {
+                    let skip = self.cond_jump(a, !jump_if)?;
+                    let jb = self.cond_jump(b, jump_if)?;
+                    self.patch_here(skip);
+                    Ok(jb)
+                }
+            }
             _ => {
                 let r = self.expr_any(test)?;
                 let j = if jump_if {
@@ -304,11 +370,7 @@ impl<'s> Compiler<'_, 's> {
     /// Returns a register holding `e`'s value: the binding register itself for plain local
     /// variables, otherwise a fresh temporary.
     fn expr_any(&mut self, e: &'s Expr<'s>) -> CResult<Reg> {
-        if let Expr::Ident(n, _) = e
-            && let Resolved::Local {
-                reg, check: false, ..
-            } = self.resolve(n)
-        {
+        if let Some(reg) = self.stable_local(e, &|_| false) {
             return Ok(reg);
         }
         let r = self.reg();
@@ -373,7 +435,8 @@ impl<'s> Compiler<'_, 's> {
                 exprs,
                 ..
             } => {
-                let (callee, this) = self.callee_and_this(tag)?;
+                let (callee, this) =
+                    self.callee_and_this(tag, &|n| exprs.iter().any(|x| assigns(x, n)))?;
                 let args = self.regs(u16::try_from(exprs.len() + 1).unwrap_or(u16::MAX));
                 let c = self.konst(Const::Template(owned_template(strings)));
                 self.emit(Instr::TemplateObject { dst: args, idx: c });
@@ -503,8 +566,15 @@ impl<'s> Compiler<'_, 's> {
                 ..
             } => self.call(callee, args, *optional, dst)?,
             Expr::New { callee, args, span } => {
-                let c = self.reg();
-                self.expr(callee, c)?;
+                let c = if let Some(c) =
+                    self.stable_local(callee, &|n| args.iter().any(|a| assigns(&a.expr, n)))
+                {
+                    c
+                } else {
+                    let c = self.reg();
+                    self.expr(callee, c)?;
+                    c
+                };
                 if args.iter().any(|a| a.spread) {
                     let arr = self.spread_args(args)?;
                     self.mark_position(span.start);
@@ -697,8 +767,59 @@ impl<'s> Compiler<'_, 's> {
         Ok(arr)
     }
 
-    /// Evaluates a callee and its `this` value.
-    fn callee_and_this(&mut self, callee: &'s Expr<'s>) -> CResult<(Reg, Reg)> {
+    /// The register of `e` itself when it is a plain local that can be read in place, with no
+    /// copy: nothing evaluated before the register is read assigns it (`later` says whether
+    /// those expressions may assign a name).
+    pub(super) fn stable_local(
+        &self,
+        e: &'s Expr<'s>,
+        later: &dyn Fn(&str) -> bool,
+    ) -> Option<Reg> {
+        match e.unparen() {
+            Expr::Ident(n, _) => match self.local_binding(n) {
+                Some((reg, _, false)) if !later(n) => Some(reg),
+                _ => None,
+            },
+            // (`this` is a register binding only in derived constructors, where it may be
+            // uninitialized, so it is always loaded.)
+            _ => None,
+        }
+    }
+
+    /// Evaluates a callee and its `this` value. Either may be a local's own register when the
+    /// call's arguments (`later`) cannot assign it.
+    fn callee_and_this(
+        &mut self,
+        callee: &'s Expr<'s>,
+        later: &dyn Fn(&str) -> bool,
+    ) -> CResult<(Reg, Reg)> {
+        if let Expr::Member {
+            object,
+            prop,
+            optional,
+            ..
+        } = callee
+        {
+            let key_assigns = |n: &str| match prop {
+                MemberProp::Computed(k) => assigns(k, n),
+                _ => false,
+            };
+            if let Some(this) = self.stable_local(object, &|n| later(n) || key_assigns(n)) {
+                if *optional {
+                    self.optional_check(this);
+                }
+                let f = self.reg();
+                self.member_get(this, prop, f)?;
+                return Ok((f, this));
+            }
+        }
+        if matches!(callee, Expr::Ident(..))
+            && let Some(f) = self.stable_local(callee, later)
+        {
+            let this = self.reg();
+            self.emit(Instr::LoadUndef { dst: this });
+            return Ok((f, this));
+        }
         let f = self.regs(2);
         let this = f + 1;
         match callee {
@@ -738,7 +859,7 @@ impl<'s> Compiler<'_, 's> {
             Expr::Paren(inner, _)
                 if matches!(&**inner, Expr::Member { .. } | Expr::SuperMember(..)) =>
             {
-                return self.callee_and_this(inner);
+                return self.callee_and_this(inner, later);
             }
             // `(a?.b)()` keeps `a` as the receiver (undefined when the chain short-circuits).
             Expr::Paren(inner, _) if matches!(&**inner, Expr::OptionalChain(c, _) if matches!(c.unparen(), Expr::Member { .. })) =>
@@ -747,13 +868,14 @@ impl<'s> Compiler<'_, 's> {
                     return Ok((f, this));
                 };
                 self.chain_exits.push(Vec::new());
-                let (f2, this2) = self.callee_and_this(chain.unparen())?;
+                let inner_mark = self.mark();
+                let (f2, this2) = self.callee_and_this(chain.unparen(), later)?;
                 self.emit(Instr::Mov { dst: f, src: f2 });
                 self.emit(Instr::Mov {
                     dst: this,
                     src: this2,
                 });
-                self.free_to(f2);
+                self.free_to(inner_mark);
                 let exits = self.chain_exits.pop().unwrap_or_default();
                 if !exits.is_empty() {
                     let j = self.jmp();
@@ -783,7 +905,8 @@ impl<'s> Compiler<'_, 's> {
     ) -> CResult<()> {
         // `eval?.()` is an ordinary (indirect) call.
         let is_eval = !optional && matches!(callee, Expr::Ident(n, _) if &**n == "eval");
-        let (f, this) = self.callee_and_this(callee)?;
+        let (f, this) =
+            self.callee_and_this(callee, &|n| args.iter().any(|a| assigns(&a.expr, n)))?;
         if optional {
             self.optional_check(f);
         }
@@ -933,7 +1056,9 @@ impl<'s> Compiler<'_, 's> {
     }
 
     fn object_literal(&mut self, props: &'s [Prop<'s>], dst: Reg) -> CResult<()> {
-        let obj = self.reg();
+        // Built in place, like array literals: `dst` is a temporary or a `let` / `const`
+        // binding being initialized, which no property value can read.
+        let obj = dst;
         // The literal's own properties size its inline slots (a literal with a spread, or an
         // empty one, gets the default: properties are usually added after).
         let slots = if props.is_empty() || props.iter().any(|p| matches!(p, Prop::Spread(_))) {
@@ -963,21 +1088,27 @@ impl<'s> Compiler<'_, 's> {
                     if named.is_none() {
                         self.property_key(key, k)?;
                     }
-                    let v = self.reg();
-                    if let Some(n) = self.key_name(key) {
-                        self.expr_named(value, v, Some(&n))?;
-                    } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
-                        self.expr(value, v)?;
+                    // A local's value is read after the key, in its own register.
+                    let v = if let Some(v) = self.stable_local(value, &|_| false) {
+                        v
                     } else {
-                        self.expr(value, v)?;
-                        if value.is_anonymous_function() {
-                            self.emit(Instr::SetFunctionName {
-                                func: v,
-                                name: k,
-                                prefix: 0,
-                            });
+                        let v = self.reg();
+                        if let Some(n) = self.key_name(key) {
+                            self.expr_named(value, v, Some(&n))?;
+                        } else if matches!(key, PropKey::Number(_) | PropKey::BigInt(_)) {
+                            self.expr(value, v)?;
+                        } else {
+                            self.expr(value, v)?;
+                            if value.is_anonymous_function() {
+                                self.emit(Instr::SetFunctionName {
+                                    func: v,
+                                    name: k,
+                                    prefix: 0,
+                                });
+                            }
                         }
-                    }
+                        v
+                    };
                     if let Some(name) = named {
                         let ic = self.ic();
                         self.emit(Instr::DefineNamed {
@@ -1035,7 +1166,6 @@ impl<'s> Compiler<'_, 's> {
             }
             self.free_to(pm);
         }
-        self.emit(Instr::Mov { dst, src: obj });
         Ok(())
     }
 
@@ -1049,6 +1179,16 @@ impl<'s> Compiler<'_, 's> {
                         }
                         Resolved::Dynamic(a) => {
                             self.emit(Instr::GetNameTypeof { dst, name: a });
+                        }
+                        Resolved::Local {
+                            reg, check: false, ..
+                        } => {
+                            self.emit(Instr::Un {
+                                op: UnOp::Typeof,
+                                dst,
+                                src: reg,
+                            });
+                            return Ok(());
                         }
                         _ => self.load_name(n, dst),
                     }
@@ -1182,15 +1322,39 @@ impl<'s> Compiler<'_, 's> {
     /// Evaluates a member reference once. With `read_first` (compound assignment and
     /// updates, which read before writing) a nullish base throws before the key is
     /// converted, as `GetValue` does.
-    fn member_ref(&mut self, e: &'s Expr<'s>, read_first: bool) -> CResult<Option<MemberRef>> {
+    /// Evaluates the reference `e` for a store whose right side (`value`, evaluated after the
+    /// reference) follows. The object and key may be locals' own registers when nothing
+    /// evaluated before the store assigns them.
+    fn member_ref(
+        &mut self,
+        e: &'s Expr<'s>,
+        read_first: bool,
+        value: Option<&'s Expr<'s>>,
+    ) -> CResult<Option<MemberRef>> {
+        let value_assigns = |n: &str| value.is_some_and(|v| assigns(v, n));
         Ok(match e.unparen() {
             Expr::Member { object, prop, .. } => {
-                let obj = self.reg();
-                self.expr(object, obj)?;
+                let key_assigns = |n: &str| match prop {
+                    MemberProp::Computed(k) => assigns(k, n),
+                    _ => false,
+                };
+                let obj = if let Some(obj) =
+                    self.stable_local(object, &|n| key_assigns(n) || value_assigns(n))
+                {
+                    obj
+                } else {
+                    let obj = self.reg();
+                    self.expr(object, obj)?;
+                    obj
+                };
                 Some(match prop {
                     MemberProp::Name(n) => {
                         let name = self.atom(n);
                         MemberRef::Named { obj, name }
+                    }
+                    // A read-modify-write converts the key in its register.
+                    MemberProp::Computed(k) if !read_first && let Some(key) = self.stable_local(k, &value_assigns) => {
+                        MemberRef::Keyed { obj, key }
                     }
                     MemberProp::Computed(k) => {
                         let key = self.reg();
@@ -1401,7 +1565,7 @@ impl<'s> Compiler<'_, 's> {
             });
             return Ok(());
         }
-        let Some(r) = self.member_ref(target, true)? else {
+        let Some(r) = self.member_ref(target, true, None)? else {
             return Ok(());
         };
         let old = self.reg();
@@ -1456,7 +1620,7 @@ impl<'s> Compiler<'_, 's> {
                     }
                 }
                 Pattern::Expr(e) => {
-                    if let Some(r) = self.member_ref(e, false)? {
+                    if let Some(r) = self.member_ref(e, false, Some(value))? {
                         self.expr(value, dst)?;
                         self.member_ref_set(&r, dst);
                     }
@@ -1488,7 +1652,7 @@ impl<'s> Compiler<'_, 's> {
                         b: v,
                     });
                     self.store_name(n, dst);
-                } else if let Some(r) = self.member_ref(target_expr, true)? {
+                } else if let Some(r) = self.member_ref(target_expr, true, Some(value))? {
                     let cur = self.reg();
                     self.member_ref_get(&r, cur);
                     let v = self.reg();
@@ -1542,7 +1706,7 @@ impl<'s> Compiler<'_, 's> {
                     self.expr_named(value, dst, Some(n))?;
                     self.store_name(n, dst);
                     self.patch_here(j);
-                } else if let Some(r) = self.member_ref(target_expr, true)? {
+                } else if let Some(r) = self.member_ref(target_expr, true, Some(value))? {
                     self.member_ref_get(&r, dst);
                     let j = short(self, dst);
                     self.expr(value, dst)?;

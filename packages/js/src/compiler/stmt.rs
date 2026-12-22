@@ -308,19 +308,46 @@ impl<'s> Compiler<'_, 's> {
                     } else {
                         BindMode::Init
                     };
+                    // A `let` or `const` initializer can build its value in the binding's
+                    // register: if it throws part-way, the binding's scope is left with it
+                    // (and it cannot assign the binding, which is in its TDZ meanwhile). A
+                    // `var` stays visible to a `catch` in the function, so its register is
+                    // written only by the initializer's last instruction.
+                    let direct = match (&d.init, &d.target) {
+                        (Some(init), Pattern::Ident(n, _)) => {
+                            if *kind == VarKind::Var {
+                                self.plain_local(n).filter(|_| {
+                                    super::expr::writes_dst_last(init)
+                                        && !super::expr::assigns(init, n)
+                                })
+                            } else {
+                                self.init_local(n)
+                            }
+                        }
+                        _ => None,
+                    };
+                    // A local's value binds from its own register (patterns only read it).
+                    let in_place = match &d.init {
+                        Some(init) if direct.is_none() => self
+                            .stable_local(init, &|_| false)
+                            .filter(|_| match &d.target {
+                                Pattern::Ident(n, _) => {
+                                    !matches!(self.resolve(n), super::Resolved::Dynamic(_))
+                                }
+                                Pattern::Object { .. } => true,
+                                _ => false,
+                            }),
+                        _ => None,
+                    };
                     match &d.init {
-                        Some(init)
-                            if matches!(&d.target, Pattern::Ident(n, _)
-                                if self.plain_local(n).is_some()
-                                    && !super::expr::assigns(init, n)
-                                    && super::expr::writes_dst_last(init)) =>
-                        {
-                            if let Pattern::Ident(n, _) = &d.target
-                                && let Some(reg) = self.plain_local(n)
-                            {
+                        Some(init) if let Some(reg) = direct => {
+                            if let Pattern::Ident(n, _) = &d.target {
                                 self.expr_named(init, reg, Some(n))?;
                                 self.init_name(n, reg);
                             }
+                        }
+                        Some(_) if let Some(v) = in_place => {
+                            self.bind_pattern(&d.target, v, mode)?;
                         }
                         Some(init) => {
                             let r = self.reg();
@@ -385,10 +412,21 @@ impl<'s> Compiler<'_, 's> {
             }
             Stmt::Return(e, span) => {
                 self.mark_position(span.start);
+                let hint = self.field_name.take();
+                // A local returns from its own register (the routes out of `finally` blocks
+                // copy it first); a derived constructor and an async generator rewrite it.
+                if let Some(e) = e
+                    && !self.fr().is_derived
+                    && !(self.fr().is_async && self.fr().is_generator)
+                    && let Some(r) = self.stable_local(e, &|_| false)
+                {
+                    self.compile_jump(Route::Return, Some(r));
+                    self.free_to(m);
+                    return Ok(());
+                }
                 let r = self.reg();
                 match e {
                     Some(e) => {
-                        let hint = self.field_name.take();
                         self.expr_named(e, r, hint.as_ref())?;
                         if self.fr().is_async && self.fr().is_generator {
                             self.emit(Instr::Await { dst: r, src: r });
@@ -560,8 +598,8 @@ impl<'s> Compiler<'_, 's> {
         let depth_now = self.fr().env_depth;
         let n = self.fr().jumps.len();
         for i in (0..n).rev() {
-            let entry = self.fr().jumps[i].clone();
-            match entry {
+            // The entry's plain fields (its lists are not copied).
+            let entry = match &self.fr().jumps[i] {
                 Jump::Target {
                     labels,
                     is_loop,
@@ -570,12 +608,43 @@ impl<'s> Compiler<'_, 's> {
                     ..
                 } => {
                     let matches = match &route {
-                        Route::Break(None) => is_switch_or_loop,
+                        Route::Break(None) => *is_switch_or_loop,
                         Route::Break(Some(l)) => labels.contains(l),
-                        Route::Continue(None) => is_loop,
-                        Route::Continue(Some(l)) => is_loop && labels.contains(l),
+                        Route::Continue(None) => *is_loop,
+                        Route::Continue(Some(l)) => *is_loop && labels.contains(l),
                         Route::Return => false,
                     };
+                    JumpStep::Target {
+                        matches,
+                        env_depth: *env_depth,
+                    }
+                }
+                Jump::Finally {
+                    kind_reg,
+                    value_reg,
+                    env_depth,
+                    ..
+                } => JumpStep::Finally {
+                    kind_reg: *kind_reg,
+                    value_reg: *value_reg,
+                    env_depth: *env_depth,
+                },
+                Jump::IterClose {
+                    iter,
+                    is_async,
+                    done,
+                } => JumpStep::IterClose {
+                    iter: *iter,
+                    is_async: *is_async,
+                    done: *done,
+                },
+                Jump::Completion { to, from } => JumpStep::Completion {
+                    to: *to,
+                    from: *from,
+                },
+            };
+            match entry {
+                JumpStep::Target { matches, env_depth } => {
                     if matches {
                         for _ in env_depth..depth_now {
                             self.emit(Instr::PopEnv);
@@ -594,11 +663,10 @@ impl<'s> Compiler<'_, 's> {
                         return;
                     }
                 }
-                Jump::Finally {
+                JumpStep::Finally {
                     kind_reg,
                     value_reg,
                     env_depth,
-                    ..
                 } => {
                     let id = if let Jump::Finally { routes, .. } = &mut self.f().jumps[i] {
                         routes.push(route);
@@ -625,12 +693,12 @@ impl<'s> Compiler<'_, 's> {
                     }
                     return;
                 }
-                Jump::IterClose {
+                JumpStep::IterClose {
                     iter,
                     is_async,
                     done,
                 } => self.close_on_jump(iter, is_async, done),
-                Jump::Completion { to, from } => {
+                JumpStep::Completion { to, from } => {
                     if !matches!(route, Route::Return) {
                         self.emit(Instr::Mov { dst: to, src: from });
                     }
@@ -828,7 +896,13 @@ impl<'s> Compiler<'_, 's> {
                 let iter = self.reg();
                 self.emit(Instr::ForInStart { dst: iter, obj });
                 let top = self.here();
-                let val = self.reg();
+                // A `var` or plain target that is a register local takes each key directly.
+                let direct = match left {
+                    ForHead::Var(VarKind::Var, Pattern::Ident(n, _), _)
+                    | ForHead::Target(Pattern::Ident(n, _)) => self.plain_local(n),
+                    _ => None,
+                };
+                let val = direct.unwrap_or_else(|| self.reg());
                 let jd = self.emit(Instr::ForInNext {
                     dst: val,
                     iter,
@@ -1223,4 +1297,26 @@ impl<'s> Compiler<'_, 's> {
         self.patch_here(after);
         Ok(())
     }
+}
+
+/// What `compile_jump` needs of one enclosing jump entry.
+enum JumpStep {
+    Target {
+        matches: bool,
+        env_depth: u16,
+    },
+    Finally {
+        kind_reg: Reg,
+        value_reg: Reg,
+        env_depth: u16,
+    },
+    IterClose {
+        iter: Reg,
+        is_async: bool,
+        done: Option<Reg>,
+    },
+    Completion {
+        to: Reg,
+        from: Reg,
+    },
 }

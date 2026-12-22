@@ -72,6 +72,67 @@ impl<'s> Compiler<'_, 's> {
         }
     }
 
+    /// Binds `{ name: x }` or `{ name: x = d }` (and the shorthands) by reading the property
+    /// straight into `x`'s register: a register local, with a default only when initializing
+    /// (an assigned `var` keeps its old value if the default throws). Whether it applied.
+    fn bind_named_prop_direct(
+        &mut self,
+        p: &'s crate::ast::PatProp<'s>,
+        src: Reg,
+        mode: BindMode,
+    ) -> CResult<bool> {
+        let PropKey::Name(key) = &p.key else {
+            return Ok(false);
+        };
+        // Index-like keys stay on the keyed path.
+        if key
+            .first()
+            .is_none_or(|&u| (u16::from(b'0')..=u16::from(b'9')).contains(&u))
+        {
+            return Ok(false);
+        }
+        let (n, default) = match &p.value {
+            Pattern::Ident(n, _) => (n, None),
+            Pattern::Assign(t, d) if mode == BindMode::Init => match &**t {
+                Pattern::Ident(n, _) => (n, Some(d)),
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let reg = match mode {
+            BindMode::Init => self.init_local(n),
+            BindMode::Assign => self.plain_local(n),
+        };
+        // The source object stays readable for the properties after this one.
+        let Some(reg) = reg.filter(|&r| r != src) else {
+            return Ok(false);
+        };
+        if default.is_some_and(|d| super::expr::assigns(d, n)) {
+            return Ok(false);
+        }
+        let name = self.atoms.intern(key).0;
+        let ic = self.ic();
+        self.emit(Instr::GetProp {
+            dst: reg,
+            obj: src,
+            name,
+            ic,
+        });
+        if let Some(d) = default {
+            let j = self.emit(Instr::JmpNotUndefined {
+                src: reg,
+                target: u32::MAX,
+            });
+            self.expr_named(d, reg, Some(n))?;
+            self.patch_here(j);
+        }
+        match mode {
+            BindMode::Init => self.init_name(n, reg),
+            BindMode::Assign => self.store_name(n, reg),
+        }
+        Ok(true)
+    }
+
     fn prepare_target(&mut self, e: &'s Expr<'s>) -> CResult<Prepared> {
         Ok(match e.unparen() {
             Expr::Member { object, prop, .. } => {
@@ -202,6 +263,10 @@ impl<'s> Compiler<'_, 's> {
         };
         for p in props {
             let pm = self.mark();
+            if excluded.is_none() && self.bind_named_prop_direct(p, src, mode)? {
+                self.free_to(pm);
+                continue;
+            }
             let key = self.reg();
             self.prop_key(&p.key, key)?;
             if let Some(a) = excluded {

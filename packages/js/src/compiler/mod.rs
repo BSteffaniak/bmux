@@ -439,6 +439,10 @@ impl Drop for Compiler<'_, '_> {
     }
 }
 
+/// Marks a pending jump's target as the index of the next jump in its list (see
+/// `Compiler::chain_jumps`); real targets are instruction indices below it.
+const CHAINED: u32 = 1 << 31;
+
 fn exact<T>(v: &mut Vec<T>) -> Vec<T> {
     let mut out = Vec::with_capacity(v.len());
     out.append(v);
@@ -745,8 +749,38 @@ impl<'a, 's> Compiler<'a, 's> {
         }
     }
 
-    /// Points the jump at `at` to `target`.
+    /// Points the jump at `at` to `target`, and every jump chained to it (see
+    /// [`Self::chain_jumps`]).
     fn patch(&mut self, at: u32, target: u32) {
+        let mut at = at;
+        loop {
+            let old = self.patch_one(at, target);
+            if old == u32::MAX || old & CHAINED == 0 {
+                break;
+            }
+            at = old & !CHAINED;
+        }
+    }
+
+    /// Joins two pending jumps (`later` emitted after `head`) into one list that a single
+    /// [`Self::patch`] points at one target; returns the list.
+    fn chain_jumps(&mut self, head: u32, later: u32) -> u32 {
+        // `later` may be a list itself: link its last jump to `head`.
+        let mut at = later;
+        loop {
+            let old = self.patch_one(at, CHAINED | head);
+            if old == u32::MAX || old & CHAINED == 0 {
+                break;
+            }
+            // Not the end: restore the link and go on.
+            self.patch_one(at, old);
+            at = old & !CHAINED;
+        }
+        later
+    }
+
+    /// Sets one jump's target; returns the old one.
+    fn patch_one(&mut self, at: u32, target: u32) -> u32 {
         let instr = &mut self.f().instrs[at as usize];
         match instr {
             Instr::Jmp { target: t }
@@ -761,8 +795,8 @@ impl<'a, 's> Compiler<'a, 's> {
             | Instr::IterNext { done: t, .. }
             | Instr::ForInNext { done: t, .. }
             | Instr::IterCall { missing: t, .. }
-            | Instr::ResumeDispatch { ret_target: t, .. } => *t = target,
-            _ => {}
+            | Instr::ResumeDispatch { ret_target: t, .. } => std::mem::replace(t, target),
+            _ => u32::MAX,
         }
     }
 
@@ -938,6 +972,28 @@ impl<'a, 's> Compiler<'a, 's> {
 
     fn resolve(&self, name: &str) -> Resolved {
         self.resolve_from(name, false)
+    }
+
+    /// `(register, kind, TDZ check)` when `name` resolves to a register binding of the
+    /// function being compiled: what [`Self::resolve`] says as `Resolved::Local`, found
+    /// without searching the enclosing functions when it is not one.
+    fn local_binding(&self, name: &str) -> Option<(Reg, BindKind, bool)> {
+        for scope in self.fr().scopes.iter().rev() {
+            if matches!(scope.kind, ScopeKind::With | ScopeKind::EvalOuter) {
+                return None;
+            }
+            if let Some(b) = scope.bindings.get(name) {
+                return match b.loc {
+                    Loc::Reg(reg) if !matches!(b.kind, BindKind::Import(_)) => Some((
+                        reg,
+                        b.kind,
+                        b.kind.lexical() && !(b.initialized && !scope.no_tdz_elision),
+                    )),
+                    _ => None,
+                };
+            }
+        }
+        None
     }
 
     /// Resolves `name` from the current point, or (`from_inner`) from inside a function

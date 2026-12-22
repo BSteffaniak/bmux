@@ -250,21 +250,17 @@ impl<'s> Compiler<'_, 's> {
                     let code = self.compile_function(f, None)?;
                     self.field_name = None;
                     let ci = self.konst(Const::Function(code));
-                    let fr = self.regs(2);
+                    let fr = self.reg();
                     self.emit(Instr::NewClosure { dst: fr, idx: ci });
                     self.emit(Instr::SetHome {
                         func: fr,
                         home: ctor,
                     });
-                    self.emit(Instr::Mov {
-                        dst: fr + 1,
-                        src: ctor,
-                    });
                     self.emit(Instr::Call {
                         dst: v,
                         callee: fr,
-                        this: fr + 1,
-                        args: fr + 2,
+                        this: ctor,
+                        args: fr + 1,
                         argc: 0,
                     });
                 }
