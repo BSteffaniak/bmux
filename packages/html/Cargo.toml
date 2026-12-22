@@ -29,6 +29,8 @@ bmux_html_parser = { workspace = true, optional = true }
 bmux_layout      = { workspace = true, optional = true, features = ["text"] }
 bmux_paint       = { workspace = true, optional = true }
 bmux_text        = { workspace = true, optional = true }
+# Scoped threads for parallel layout (simulated under switchy_thread's simulator).
+switchy_thread = { workspace = true, optional = true, features = ["std"] }
 
 # quickjs
 bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
@@ -65,6 +67,7 @@ fail-on-warnings = [
     "bmux_layout?/fail-on-warnings",
     "bmux_paint?/fail-on-warnings",
     "bmux_text?/fail-on-warnings",
+    "switchy_thread?/fail-on-warnings",
 ]
 
 # SVG islands and SVG images drawn by bmux_svg. Only the native backend rasterizes SVG (the
@@ -85,6 +88,7 @@ native = [
     "bmux_paint/raster",
     "bmux_svg?/dom",
     "dep:bmux_text",
+    "dep:switchy_thread",
 ]
 # Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).
 bmux_js = ["bmux_web_api?/bmux_js", "quickjs"]
