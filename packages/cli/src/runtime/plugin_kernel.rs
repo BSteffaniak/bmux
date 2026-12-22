@@ -748,6 +748,10 @@ pub(in crate::runtime) struct AuthenticatedServiceInvocation {
     context: bmux_server::ServiceInvokeContext,
     runtime: switchy_async::runtime::Handle,
     cancellation: bmux_plugin_sdk::ServiceCancellation,
+    /// The selected slots this invocation takes from, in place of the process's own: a test
+    /// that fills a pool must not share it with the tests running beside it.
+    #[cfg(test)]
+    selected_slots: Option<Arc<switchy_async::sync::Semaphore>>,
 }
 
 pub(in crate::runtime) struct CancelProviderOnDrop(bmux_plugin_sdk::ServiceCancellation);
@@ -1360,19 +1364,19 @@ impl AuthenticatedServiceInvocation {
     /// thread, at most until the client's deadline or the slot wait runs out.
     fn selected_slot(
         &self,
-        executor: &SelectedRequestExecutor,
+        slots: &Arc<switchy_async::sync::Semaphore>,
         request: &bmux_ipc::Request,
         in_runtime: bool,
     ) -> bmux_plugin_sdk::Result<Option<switchy_async::sync::OwnedSemaphorePermit>> {
         let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
-        Ok(match executor.slots.clone().try_acquire_owned() {
+        Ok(match slots.clone().try_acquire_owned() {
             Ok(permit) => Some(permit),
             // Admitted over the bound: a caller holding a host slot never waits for one (see
             // `HostCallbackExecutor`).
             Err(_) if holds_host_slot() => None,
             Err(_) => {
                 let wait = self.bounded_wait(HOST_SLOT_WAIT);
-                let take = || wait_for_slot(&self.runtime, &executor.slots, wait);
+                let take = || wait_for_slot(&self.runtime, slots, wait);
                 let permit = if in_runtime {
                     switchy_async::task::block_in_place(take)
                 } else {
@@ -1416,8 +1420,10 @@ impl AuthenticatedServiceInvocation {
                 "synchronous host dispatch requires async port on current-thread runtime".into(),
             ));
         }
-        let executor = SelectedRequestExecutor::get()?;
-        let permit = self.selected_slot(executor, &request, current.is_some())?;
+        let slots = &SelectedRequestExecutor::get()?.slots;
+        #[cfg(test)]
+        let slots = self.selected_slots.as_ref().unwrap_or(slots);
+        let permit = self.selected_slot(slots, &request, current.is_some())?;
         // Admission belongs to the spawned effect, not to recv_timeout below.
         // Closure racing this acquisition either rejects before spawn or must
         // wait for the owned effect to settle.
@@ -1529,6 +1535,8 @@ impl AuthenticatedServiceInvocation {
             context,
             runtime: switchy_async::runtime::Handle::current(),
             cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+            #[cfg(test)]
+            selected_slots: None,
         }
     }
 
@@ -3409,8 +3417,12 @@ mod tests {
     }
 
     /// A server whose `test.leaf` query answers `[5]`, and whose `test.chain` query makes it
-    /// synchronously from a host callback (as a pane start invokes the resurrection plugin).
-    fn chained_server(directory: &switchy_fs::standard::temp_dir::TempDir) -> BmuxServer {
+    /// synchronously from a host callback (as a pane start invokes the resurrection plugin),
+    /// taking its selected slot from `slots`.
+    fn chained_server(
+        directory: &switchy_fs::standard::temp_dir::TempDir,
+        slots: &Arc<switchy_async::sync::Semaphore>,
+    ) -> BmuxServer {
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
         ));
@@ -3424,6 +3436,7 @@ mod tests {
             )
             .unwrap();
         let context = server.host_service_context();
+        let slots = slots.clone();
         server
             .register_service_handler(
                 "test.chain",
@@ -3431,7 +3444,8 @@ mod tests {
                 "chain/v1",
                 "read",
                 move |_, _, _| {
-                    let authority = AuthenticatedServiceInvocation::new(context.clone());
+                    let authority = AuthenticatedServiceInvocation::new(context.clone())
+                        .with_selected_slots(&slots);
                     async move {
                         let response = AuthenticatedServiceInvocation::dispatch_host_callback(
                             switchy_async::runtime::Handle::current(),
@@ -3463,14 +3477,29 @@ mod tests {
         .unwrap()
     }
 
-    /// Hold every selected slot but `left`.
-    fn hold_selected_slots(left: usize) -> Vec<switchy_async::sync::OwnedSemaphorePermit> {
-        let slots = &SelectedRequestExecutor::get().unwrap().slots;
-        let mut held = Vec::new();
-        while slots.available_permits() > left {
-            held.push(slots.clone().try_acquire_owned().unwrap());
+    /// A pool of selected slots of its own, and permits holding all of them but `left`. The
+    /// process's pool is shared with the tests running beside this one, which would free held
+    /// slots, or find none.
+    fn full_selected_slots(
+        left: usize,
+    ) -> (
+        Arc<switchy_async::sync::Semaphore>,
+        Vec<switchy_async::sync::OwnedSemaphorePermit>,
+    ) {
+        const HELD: usize = 4;
+        let slots = Arc::new(switchy_async::sync::Semaphore::new(HELD + left));
+        let held = (0..HELD)
+            .map(|_| slots.clone().try_acquire_owned().unwrap())
+            .collect();
+        (slots, held)
+    }
+
+    impl AuthenticatedServiceInvocation {
+        /// Take selected slots from `slots` instead of the process's pool.
+        fn with_selected_slots(mut self, slots: &Arc<switchy_async::sync::Semaphore>) -> Self {
+            self.selected_slots = Some(slots.clone());
+            self
         }
-        held
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3478,9 +3507,10 @@ mod tests {
         // Restoring panes: selected work holds every slot, and the last one's provider makes
         // a selected request of its own from a callback.
         let directory = private_scope_directory();
-        let server = chained_server(&directory);
-        let held = hold_selected_slots(1);
-        let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
+        let (slots, held) = full_selected_slots(1);
+        let server = chained_server(&directory, &slots);
+        let authority = AuthenticatedServiceInvocation::new(server.host_service_context())
+            .with_selected_slots(&slots);
         let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.chain", "chain/v1"))
         })
@@ -3496,9 +3526,10 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_selected_request_waits_for_a_slot_rather_than_fail() {
         let directory = private_scope_directory();
-        let server = chained_server(&directory);
-        let held = hold_selected_slots(0);
-        let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
+        let (slots, held) = full_selected_slots(0);
+        let server = chained_server(&directory, &slots);
+        let authority = AuthenticatedServiceInvocation::new(server.host_service_context())
+            .with_selected_slots(&slots);
         let request = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.leaf", "leaf/v1"))
         });
@@ -3514,14 +3545,15 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_selected_request_stops_waiting_for_a_slot_at_the_deadline() {
         let directory = private_scope_directory();
-        let server = chained_server(&directory);
-        let held = hold_selected_slots(0);
+        let (slots, held) = full_selected_slots(0);
+        let server = chained_server(&directory, &slots);
         let deadline = Instant::now() + std::time::Duration::from_millis(50);
         let authority = AuthenticatedServiceInvocation::new(
             server
                 .host_service_context()
                 .with_request_deadline(Some(deadline)),
-        );
+        )
+        .with_selected_slots(&slots);
         let started = Instant::now();
         let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.leaf", "leaf/v1"))
@@ -4505,7 +4537,8 @@ mod tests {
         let (instance, activation, invocation) = selected_effect_scope();
         // Saturate every selected executor slot AND execute on a current-thread
         // runtime where synchronous dispatch_selected_request_typed would reject.
-        let held = hold_selected_slots(0);
+        let (slots, held) = full_selected_slots(0);
+        let authority = authority.with_selected_slots(&slots);
         assert_eq!(
             switchy_async::runtime::Handle::current().runtime_flavor(),
             switchy_async::RuntimeFlavor::CurrentThread
@@ -4606,7 +4639,8 @@ mod tests {
         let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
 
         // Hold all SelectedRequestExecutor slots: direct async dispatch must not touch them.
-        let held_slots = hold_selected_slots(0);
+        let (slots, held_slots) = full_selected_slots(0);
+        let authority = authority.with_selected_slots(&slots);
         let reply = authority
             .invoke_service_async(
                 invocation.try_admit().unwrap(),
@@ -4660,7 +4694,8 @@ mod tests {
             server
                 .host_service_context()
                 .with_request_deadline(Some(deadline)),
-        );
+        )
+        .with_selected_slots(&slots);
         let started = Instant::now();
         let timeout_err = timed_authority
             .invoke_service_async(
