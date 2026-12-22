@@ -40,6 +40,9 @@ pub struct RecordingRuntime {
     /// Where a dynamic activation reports what this runtime keeps, so the
     /// host forwards it; `None` when the host calls the sink directly.
     interest: Option<crate::host_capture::InterestReporter>,
+    /// Whether this rolling runtime already removed the runs earlier server
+    /// processes left in its root (see [`Self::prune_orphaned_rolling_runs`]).
+    orphans_pruned: bool,
 }
 
 /// Which part of the rolling recording a cut keeps.
@@ -158,6 +161,7 @@ impl RecordingRuntime {
             process_capture: false,
             writer_ack: None,
             interest: None,
+            orphans_pruned: false,
         }
     }
 
@@ -177,6 +181,7 @@ impl RecordingRuntime {
             process_capture: false,
             writer_ack: None,
             interest: None,
+            orphans_pruned: false,
         }
     }
 
@@ -261,6 +266,11 @@ impl RecordingRuntime {
                 self.root_dir.display()
             )
         })?;
+
+        if self.rolling_window_secs.is_some() && !self.orphans_pruned {
+            self.orphans_pruned = true;
+            self.prune_orphaned_rolling_runs();
+        }
 
         let id = Uuid::new_v4();
         let name = normalize_recording_name(name)?;
@@ -408,6 +418,43 @@ impl RecordingRuntime {
         RecordingStatus {
             active,
             queue_len: 0,
+        }
+    }
+
+    /// Remove the rolling runs earlier processes left in this runtime's root.
+    ///
+    /// The root is scoped to one runtime directory, which one server owns, and
+    /// a rolling run is only ever read (cut) while it is the active one, so
+    /// every run already there when this runtime first starts is an orphan of
+    /// a server that exited or crashed: without this, each server start leaves
+    /// its whole rolling window on disk for good. Only recording directories
+    /// (named by their id) are removed; a failure is logged, never fatal.
+    fn prune_orphaned_rolling_runs(&self) {
+        let entries = match std::fs::read_dir(&self.root_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                switchy_log::warn!(
+                    "failed listing rolling recordings in {}: {error}",
+                    self.root_dir.display()
+                );
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let is_run = entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| Uuid::parse_str(name).is_ok());
+            if !is_run {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                switchy_log::warn!(
+                    "failed removing orphaned rolling recording {}: {error}",
+                    entry.path().display()
+                );
+            }
         }
     }
 
@@ -2618,6 +2665,69 @@ mod tests {
         );
 
         let _ = runtime.stop(None).expect("rolling recording should stop");
+    }
+
+    #[test]
+    fn rolling_start_removes_runs_earlier_servers_left_behind() {
+        let root = temp_dir();
+        let rolling_root = root.join(".rolling").join("scope");
+        let orphan = rolling_root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("events_0.bin"), b"stale").unwrap();
+        let unrelated_dir = rolling_root.join("not-a-run");
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        let unrelated_file = rolling_root.join(Uuid::new_v4().to_string());
+        std::fs::write(&unrelated_file, b"file").unwrap();
+
+        let mut runtime = RecordingRuntime::new_rolling(rolling_root.clone(), 64, 300);
+        let first = runtime
+            .start(
+                None,
+                false,
+                None,
+                RecordingProfile::Functional,
+                vec![RecordingEventKind::PaneOutputRaw],
+            )
+            .expect("rolling recording should start");
+        assert!(!orphan.exists(), "an orphaned run is removed");
+        assert!(unrelated_dir.exists(), "only recording directories go");
+        assert!(unrelated_file.exists(), "files are left alone");
+        let first_dir = rolling_root.join(first.id.to_string());
+        assert!(first_dir.is_dir());
+        let _ = runtime.stop(None).expect("rolling recording should stop");
+
+        // Runs this runtime made itself are not orphans.
+        let second = runtime
+            .start(
+                None,
+                false,
+                None,
+                RecordingProfile::Functional,
+                vec![RecordingEventKind::PaneOutputRaw],
+            )
+            .expect("rolling recording should restart");
+        assert!(first_dir.is_dir());
+        assert!(rolling_root.join(second.id.to_string()).is_dir());
+        let _ = runtime.stop(None).expect("rolling recording should stop");
+    }
+
+    #[test]
+    fn manual_start_keeps_existing_recordings() {
+        let root = temp_dir();
+        let kept = root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&kept).unwrap();
+        let mut runtime = RecordingRuntime::new(root, 64, 30);
+        runtime
+            .start(
+                None,
+                false,
+                None,
+                RecordingProfile::Functional,
+                vec![RecordingEventKind::PaneOutputRaw],
+            )
+            .expect("recording should start");
+        assert!(kept.is_dir());
+        let _ = runtime.stop(None).expect("recording should stop");
     }
 
     #[test]
