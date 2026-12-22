@@ -432,7 +432,13 @@ impl Dom {
             .retain(|_, it| it.root != id && it.reference != id);
         let slot = &mut self.slots[id.index()];
         slot.node = None;
-        slot.generation = slot.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        // Generations stay below 2^20, so packed ids leave their top 12 bits to hosts
+        // (frame namespaces); a slot reused a million times starts again at 1.
+        slot.generation = slot
+            .generation
+            .checked_add(1)
+            .filter(|next| next.get() < crate::node::GENERATION_LIMIT)
+            .unwrap_or(NonZeroU32::MIN);
         self.free_slots
             .push(u32::try_from(id.index()).unwrap_or(u32::MAX));
         self.live -= 1;

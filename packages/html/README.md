@@ -151,7 +151,7 @@ engine crates, with no third-party engine code (`src/native/`):
   `::before` / `::after` (strings, `attr()`, quotes, `counter(list-item)`),
   closed `<details>` showing only their summary, images (decoded by
   `bmux_raster`, SVG images sized from their root), inline SVG, canvas, video /
-  iframe / embed / object placeholders, and form controls with intrinsic
+  iframe (without a frame document) / embed / object placeholders, and form controls with intrinsic
   sizes.
 * **Paint.** Fragments in CSS paint order (stacking contexts) become boxes,
   table cell borders as joined rules (with the table frame), bars, fieldset
@@ -282,6 +282,41 @@ the view by `unconsumed_scroll`; show `reveal`. `bmux_html_view`'s
 `HtmlViewState::scroll_request` applies an unconsumed request to a view.
 `tests/native_scroll.rs` replicates the bmux.dev docs shell.
 
+### Frames
+
+A frame document (an `<iframe>`'s, created by the web platform's frames; see
+`bmux_web_api`'s `frames.rs`) is a page of its own: its host shows it with
+`LayoutEngine::attach_frame(iframe, Subdocument { id, page })`, giving it a
+`FrameId` unique in the page tree. The frame lays itself out incrementally for
+a viewport the size of its `<iframe>`'s content box; the page owns the frame's
+root scroll and composes the frame's latest snapshot into its own
+(`bmux_html::frames`), so nothing of the page's layout or paint is redone when
+only a frame changes:
+
+* **Ids.** Frame items carry their frame in the top 12 bits of their node and
+  island ids (`NodeId::in_frame`, `NodeId::frame`, `NodeId::local`; the same on
+  `IslandId`). DOM generations stay below 2^20 so a document's own ids never use
+  them. Frames of frames keep the ids their frame page gave them.
+* **Painting.** Boxes, rules, runs and islands of the frame move to the content
+  box less the root scroll, clipped to it (and to the clips around the
+  `<iframe>`), and paint after the page's. Links (with run and island link
+  indexes renumbered), focus targets, anchors and scroll containers are
+  appended. The `<iframe>` itself is listed as a scroll container: its content
+  box, the frame's root offset and its document's extent.
+* **Queries.** `full_snapshot` / `full_metadata` hold the frames' whole
+  documents, so `find_all`, `focus_step`, `anchor` and `links_in` see their
+  content (scroll chains into a frame are not followed yet). `hit_test`
+  descends into frames and returns namespaced nodes; `frame_at(point)` gives
+  the frame, its `<iframe>` and the cell in the frame document; frames of frames
+  are found by asking the frame's page in turn. `island_content` serves frame
+  islands. `scroll_frame(iframe, cols, rows)` moves a frame's root.
+* **Changes.** A page needs layout (or paint) when a frame does.
+
+`Document::frames`, `Document::frame_at` and `Document::scroll_frame` expose
+these to hosts. Input routing into frames (dispatching to the frame document,
+wheel chaining into `scroll_frame`) is the frames owner's: the page dispatches
+events to its own document.
+
 ### Suites
 
 Every suite runs on the simulator and native: facade conformance, scripts, the
@@ -335,7 +370,9 @@ rule sets `content`; rule-hash and bloom lookups no longer allocate.
 * Group opacity is applied per painted item (`bmux_layout` does not expose its
   stacking context tree to `bmux_paint` yet).
 * Parse-time scripts report errors without stack traces.
-* Video and frames are placeholders.
+* Video is a placeholder; frames show only once the web platform created them
+  (pages with scripts, `bmux_js`), and frame content paints after the page's
+  (content positioned over an `<iframe>` shows under the frame).
 * Scroll containers scroll instantly (no smooth scrolling, `scroll-snap`,
   `scroll-padding` / `scroll-margin` or `scrollend`), and `overscroll-behavior`
   does not stop scroll chaining. Scripts cannot read or set the host's

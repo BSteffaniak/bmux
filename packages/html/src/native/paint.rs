@@ -26,6 +26,8 @@ pub struct PageSource<'a> {
     pub assets: &'a AssetLoader,
     /// Loaded images.
     pub images: &'a Images,
+    /// The frames shown in `<iframe>`s (which paint them, not a placeholder).
+    pub frames: Option<&'a std::collections::BTreeMap<NodeId, crate::frames::FrameSlot>>,
 }
 
 const fn key(id: Id) -> NodeKey {
@@ -243,7 +245,9 @@ impl PaintSource for PageSource<'_> {
         {
             out.push(ControlContent::Text { text, placeholder });
         }
-        if matches!(tag, "iframe" | "video" | "embed" | "object") {
+        let framed =
+            tag == "iframe" && self.frames.is_some_and(|frames| frames.contains_key(&node));
+        if matches!(tag, "iframe" | "video" | "embed" | "object") && !framed {
             let label = match tag {
                 "video" => "[video]",
                 "iframe" => "[frame]",

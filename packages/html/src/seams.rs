@@ -276,8 +276,47 @@ pub trait LayoutEngine {
     /// A node's border box from the latest layout.
     fn node_rect(&self, node: NodeId) -> Option<CellRect>;
 
-    /// The deepest element painted at `point` in the latest layout.
+    /// The deepest element painted at `point` in the latest layout (a frame document's
+    /// node, namespaced by its frame, where a frame shows: [`NodeId::frame`]).
     fn hit_test(&self, point: CellPoint) -> Option<NodeId>;
+
+    // ---- frames ----
+    //
+    // A frame document is a page of its own, shown in its `<iframe>` (see the crate
+    // README, "Frames"). The page owns the frame's root scroll and composes the frame's
+    // snapshot into its own; frames of frames are their frame page's. The defaults show
+    // no frames.
+
+    /// Show `frame` in the `<iframe>` `element` (this page's own node) from the next layout
+    /// on, replacing any frame shown there.
+    fn attach_frame(&mut self, element: NodeId, frame: crate::frames::Subdocument) {
+        let _ = (element, frame);
+    }
+
+    /// Stop showing the frame of `element`.
+    fn detach_frame(&mut self, element: NodeId) {
+        let _ = element;
+    }
+
+    /// The frames this page shows, by `<iframe>` element.
+    fn frames(&self) -> Vec<(NodeId, crate::frames::Subdocument)> {
+        Vec::new()
+    }
+
+    /// The frame showing at `point` of the latest layout, with the cell in the frame
+    /// document (its root scroll applied). A frame's own frames are found by asking its
+    /// page in turn.
+    fn frame_at(&self, point: CellPoint) -> Option<crate::frames::FrameHit> {
+        let _ = point;
+        None
+    }
+
+    /// Scroll the root of the frame shown in `element` by `cols` / `rows` cells; whether it
+    /// moved (the next layout shows it).
+    fn scroll_frame(&mut self, element: NodeId, cols: i32, rows: i32) -> bool {
+        let _ = (element, cols, rows);
+        false
+    }
 
     /// Whether the document changed since the latest layout, so geometry
     /// queries need a new one.

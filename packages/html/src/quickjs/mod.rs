@@ -235,6 +235,8 @@ pub struct PageHost {
     /// The origins of the documents this one is framed in, nearest first (empty for a
     /// top-level document).
     pub ancestors: Vec<String>,
+    /// The last frame id given out in this page tree (shared with the page's frames).
+    pub frame_ids: Rc<Cell<u16>>,
     /// What the page asked the host for (shared with its frames).
     pub activations: Rc<RefCell<Vec<Activation>>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
@@ -256,6 +258,25 @@ pub struct PageHost {
 }
 
 impl PageHost {
+    /// Show `page` (a frame's document) in the `<iframe>` `element`, under a new frame id
+    /// (past `FrameId::MAX` frames a frame runs but does not show).
+    fn show_frame(&self, element: NodeId, page: &SharedPage) {
+        let id = self.frame_ids.get().saturating_add(1);
+        if id > bmux_html_models::FrameId::MAX {
+            return;
+        }
+        self.frame_ids.set(id);
+        if let Ok(mut parent) = self.page.try_borrow_mut() {
+            parent.attach_frame(
+                element,
+                crate::frames::Subdocument {
+                    id: bmux_html_models::FrameId(id),
+                    page: Rc::clone(page),
+                },
+            );
+        }
+    }
+
     fn sweep_canvases(&self) {
         let page = self.page.borrow();
         self.canvas_sizes
@@ -666,6 +687,7 @@ impl WebHost for PageHost {
             }
         };
         let page = pages(&source, assets.clone());
+        self.show_frame(element, &page);
         let host = Rc::new(Self {
             page,
             assets,
@@ -682,6 +704,7 @@ impl WebHost for PageHost {
                 serialized_origin(&url)
             },
             ancestors,
+            frame_ids: Rc::clone(&self.frame_ids),
             activations: Rc::clone(&self.activations),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(BTreeMap::new()),
@@ -1213,6 +1236,7 @@ impl QuickJs {
             frame_pages,
             origin,
             ancestors: Vec::new(),
+            frame_ids: Rc::new(Cell::new(0)),
             activations: Rc::new(RefCell::new(Vec::new())),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),

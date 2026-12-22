@@ -62,6 +62,7 @@ mod assets;
 mod cell_sheet;
 mod controls;
 mod document;
+pub mod frames;
 mod raster;
 mod script;
 mod seams;

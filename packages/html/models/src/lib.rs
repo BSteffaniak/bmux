@@ -32,6 +32,71 @@ impl fmt::Display for NodeId {
     }
 }
 
+/// A nested browsing context's document (an `<iframe>`'s) among its page's frames: 0 is the
+/// top-level document.
+///
+/// Snapshots of a page show its frames' content with the frames' node and island ids
+/// namespaced: the frame id sits in the top [`FrameId::BITS`] bits of the id
+/// ([`NodeId::in_frame`]), which a document's own ids never use, so ids stay stable and a
+/// frame's node is told from the page's by a shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FrameId(pub u16);
+
+impl FrameId {
+    /// The top-level document.
+    pub const TOP: Self = Self(0);
+    /// Bits of an id that hold its frame.
+    pub const BITS: u32 = 12;
+    /// The largest frame id.
+    pub const MAX: u16 = (1 << Self::BITS) - 1;
+    /// Where the frame bits start.
+    const SHIFT: u32 = 64 - Self::BITS;
+    /// The id bits a document's own ids use.
+    const LOCAL: u64 = (1 << Self::SHIFT) - 1;
+
+    /// Whether this is the top-level document.
+    #[must_use]
+    pub const fn is_top(self) -> bool {
+        self.0 == 0
+    }
+
+    const fn of(bits: u64) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        // The top 12 bits.
+        Self((bits >> Self::SHIFT) as u16)
+    }
+
+    const fn tag(self, bits: u64) -> u64 {
+        if Self::of(bits).is_top() {
+            bits | ((self.0 as u64 & Self::MAX as u64) << Self::SHIFT)
+        } else {
+            bits
+        }
+    }
+}
+
+impl NodeId {
+    /// A frame document's node as its page's snapshots name it. Ids already in a frame (a
+    /// frame's own frames) keep theirs.
+    #[must_use]
+    pub const fn in_frame(self, frame: FrameId) -> Self {
+        Self(frame.tag(self.0))
+    }
+
+    /// The frame whose document the node is in ([`FrameId::TOP`] for the page's own).
+    #[must_use]
+    pub const fn frame(self) -> FrameId {
+        FrameId::of(self.0)
+    }
+
+    /// The node's id in its own document.
+    #[must_use]
+    pub const fn local(self) -> Self {
+        Self(self.0 & FrameId::LOCAL)
+    }
+}
+
 /// Identity of one raster island within a snapshot's document.
 ///
 /// The same element keeps the same island id across layouts of one document.
@@ -42,6 +107,26 @@ pub struct IslandId(pub u64);
 impl fmt::Display for IslandId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "i{}", self.0)
+    }
+}
+
+impl IslandId {
+    /// A frame document's island as its page's snapshots name it (see [`NodeId::in_frame`]).
+    #[must_use]
+    pub const fn in_frame(self, frame: FrameId) -> Self {
+        Self(frame.tag(self.0))
+    }
+
+    /// The frame whose document the island is in.
+    #[must_use]
+    pub const fn frame(self) -> FrameId {
+        FrameId::of(self.0)
+    }
+
+    /// The island's id in its own document.
+    #[must_use]
+    pub const fn local(self) -> Self {
+        Self(self.0 & FrameId::LOCAL)
     }
 }
 

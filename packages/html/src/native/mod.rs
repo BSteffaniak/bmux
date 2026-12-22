@@ -159,6 +159,8 @@ pub struct NativePage {
     /// The latest focus order: DOM version, focus targets (node, tab index) as painted, and
     /// their sorted order.
     focus_order: Option<FocusOrder>,
+    /// Frame documents shown in `<iframe>`s, by element ([`LayoutEngine::attach_frame`]).
+    frames: BTreeMap<NodeId, crate::frames::FrameSlot>,
 }
 
 impl std::fmt::Debug for NativePage {
@@ -219,6 +221,7 @@ impl NativePage {
             scrolled: Vec::new(),
             facts: None,
             focus_order: None,
+            frames: BTreeMap::new(),
         };
         if !scripting {
             page.finish_parsing();
@@ -831,6 +834,7 @@ impl NativePage {
                 styles: &self.styles,
                 assets: &self.assets,
                 images: &self.images,
+                frames: Some(&self.frames),
             },
             &changes,
             &dirty,
@@ -865,6 +869,7 @@ impl NativePage {
                 styles: &self.styles,
                 assets: &self.assets,
                 images: &self.images,
+                frames: Some(&self.frames),
             },
         );
         Ok(Kept {
@@ -988,6 +993,16 @@ impl NativePage {
             bmux_paint::cells::project_all
         };
         let mut snapshot = project(&laid.list, &laid.tree, laid.cell).snapshot;
+        // Frames go where the projected tree has their `<iframe>`s.
+        if !self.frames.is_empty() {
+            let keys = self.frame_keys();
+            compose_frames(
+                &mut self.frames,
+                &keys,
+                &laid,
+                (&mut snapshot, self.viewport, Some((offsets, metadata_only))),
+            );
+        }
         laid.tree
             .set_scroll(&scroll::painted(&self.scroll, laid.cell));
         // Gathered at the offsets the tree had.
@@ -1125,7 +1140,33 @@ impl NativePage {
         });
         self.laid_key = Some(laid_key);
         self.scroll_dirty = false;
+        if !self.frames.is_empty() {
+            let keys = self.frame_keys();
+            if let Some(laid) = self.laid.as_ref() {
+                compose_frames(
+                    &mut self.frames,
+                    &keys,
+                    laid,
+                    (&mut snapshot, viewport, None),
+                );
+            }
+        }
         Ok(snapshot)
+    }
+
+    /// Whether a frame's page says `need` (it changed since the latest composition).
+    fn frames_need(&self, need: impl Fn(&dyn Page) -> bool) -> bool {
+        self.frames
+            .values()
+            .any(|slot| slot.sub.page.try_borrow().is_ok_and(|page| need(&*page)))
+    }
+
+    /// The attached frames' elements with their layout keys.
+    fn frame_keys(&self) -> Vec<(NodeId, Option<NodeKey>)> {
+        self.frames
+            .keys()
+            .map(|&node| (node, self.key(node)))
+            .collect()
     }
 
     fn event_target(&self, target: EventTargetId) -> Option<bmux_dom::EventTarget> {
@@ -1816,6 +1857,14 @@ impl LayoutEngine for NativePage {
     }
 
     fn hit_test(&self, point: CellPoint) -> Option<NodeId> {
+        if let Some(hit) = self.frame_at(point)
+            && let Some(slot) = self.frames.values().find(|slot| slot.sub.id == hit.frame)
+            && let Ok(page) = slot.sub.page.try_borrow()
+        {
+            return page
+                .hit_test(hit.point)
+                .map(|node| node.in_frame(hit.frame));
+        }
         let laid = self.laid.as_ref()?;
         #[allow(clippy::cast_precision_loss)]
         // Cell coordinates are far below f32 precision limits.
@@ -1903,7 +1952,53 @@ impl LayoutEngine for NativePage {
     }
 
     fn needs_paint(&self) -> bool {
-        self.scroll_dirty
+        self.scroll_dirty || self.frames_need(|page| page.needs_paint())
+    }
+
+    fn attach_frame(&mut self, element: NodeId, frame: crate::frames::Subdocument) {
+        self.frames
+            .insert(element, crate::frames::FrameSlot::new(frame));
+        // The `<iframe>` paints its frame instead of a placeholder.
+        if let Some(id) = self.id(element) {
+            self.paint_dirty.push(id.to_bits());
+        }
+        self.scroll_dirty = true;
+    }
+
+    fn detach_frame(&mut self, element: NodeId) {
+        if self.frames.remove(&element).is_some() {
+            if let Some(id) = self.id(element) {
+                self.paint_dirty.push(id.to_bits());
+            }
+            self.scroll_dirty = true;
+        }
+    }
+
+    fn frames(&self) -> Vec<(NodeId, crate::frames::Subdocument)> {
+        self.frames
+            .iter()
+            .map(|(&element, slot)| (element, slot.sub.clone()))
+            .collect()
+    }
+
+    fn frame_at(&self, point: CellPoint) -> Option<crate::frames::FrameHit> {
+        self.frames.iter().rev().find_map(|(&element, slot)| {
+            slot.local_point(point)
+                .map(|point| crate::frames::FrameHit {
+                    frame: slot.sub.id,
+                    element,
+                    point,
+                })
+        })
+    }
+
+    fn scroll_frame(&mut self, element: NodeId, cols: i32, rows: i32) -> bool {
+        let moved = self
+            .frames
+            .get_mut(&element)
+            .is_some_and(|slot| slot.scroll_by(cols, rows));
+        self.scroll_dirty |= moved;
+        moved
     }
 
     fn scroll_metrics_px(&self, node: NodeId) -> Option<[f64; 4]> {
@@ -1939,6 +2034,7 @@ impl LayoutEngine for NativePage {
     fn needs_layout(&self) -> bool {
         self.parser.is_some()
             || self.native.dom.has_pending_invalidations()
+            || self.frames_need(|page| page.needs_layout())
             || self
                 .laid_key
                 .is_none_or(|(version, generation, images, _)| {
@@ -1956,6 +2052,22 @@ impl Page for NativePage {
 
     fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError> {
         let missing = || HtmlError::new(ErrorKind::NotFound, format!("no island {island}"));
+        if !island.frame().is_top() {
+            // A frame's island: its page has it (a frame of a frame: its frame page's).
+            return self
+                .frames
+                .values()
+                .find_map(|slot| {
+                    let page = slot.sub.page.try_borrow().ok()?;
+                    let local = if slot.sub.id == island.frame() {
+                        island.local()
+                    } else {
+                        island
+                    };
+                    page.island_content(local).ok()
+                })
+                .ok_or_else(missing);
+        }
         if !self.laid.as_ref().is_some_and(|laid| {
             laid.list.nodes.iter().flat_map(|node| &node.items).any(|item| {
                     matches!(item, bmux_paint::DisplayItem::Island(found) if found.island == island)
@@ -2247,6 +2359,103 @@ impl bmux_paint::raster::IslandPixels for IslandMap<'_> {
     }
 }
 
+/// Compose the attached frames into `snapshot` of the latest layout: each frame lays
+/// itself out for its `<iframe>`'s content box and its snapshot is merged in, moved,
+/// scrolled and clipped there (see [`crate::frames`]). With `whole`, the frames' whole
+/// documents go in (their full snapshots at those offsets, or metadata only), unclipped.
+fn compose_frames(
+    frames: &mut BTreeMap<NodeId, crate::frames::FrameSlot>,
+    keys: &[(NodeId, Option<NodeKey>)],
+    laid: &Laid,
+    (snapshot, viewport, whole): (
+        &mut LayoutSnapshot,
+        Viewport,
+        Option<(SnapshotOffsets, bool)>,
+    ),
+) {
+    for &(element, key) in keys {
+        let place = key.and_then(|key| {
+            let &index = laid.tree.fragments_of(key).first()?;
+            let cells = |rect| {
+                let snapped = bmux_layout::snap::snap_rect(rect, laid.cell);
+                let at = |v: i32| u32::try_from(v.max(0)).unwrap_or(0);
+                let col = at(snapped.col);
+                let row = at(snapped.row);
+                CellRect::new(
+                    col,
+                    row,
+                    at(snapped.col + snapped.cols).saturating_sub(col),
+                    at(snapped.row + snapped.rows).saturating_sub(row),
+                )
+            };
+            let content = cells(laid.tree.content_rect(index));
+            let visible = laid
+                .tree
+                .clip_rect(index)
+                .map_or(content, |clip| cells(clip).intersection(&content));
+            (!content.is_empty()).then_some((content, visible))
+        });
+        let Some(slot) = frames.get_mut(&element) else {
+            continue;
+        };
+        slot.place = place;
+        let Some((content, visible)) = place else {
+            continue;
+        };
+        let Ok(mut page) = slot.sub.page.try_borrow_mut() else {
+            // The frame's page is busy (a frame script asked for its parent's layout).
+            continue;
+        };
+        let frame_viewport = Viewport {
+            cols: u16::try_from(content.width).unwrap_or(u16::MAX),
+            rows: u16::try_from(content.height).unwrap_or(u16::MAX),
+            ..viewport
+        };
+        let Ok(child) = page.layout(frame_viewport) else {
+            continue;
+        };
+        slot.extent = CellPoint::new(child.cols, child.rows);
+        let max = slot.max_scroll(content);
+        slot.scroll = CellPoint::new(slot.scroll.col.min(max.col), slot.scroll.row.min(max.row));
+        let offset = (
+            i64::from(content.col) - i64::from(slot.scroll.col),
+            i64::from(content.row) - i64::from(slot.scroll.row),
+        );
+        let child = match whole {
+            Some((offsets, metadata_only)) => {
+                let whole_child = if metadata_only {
+                    page.full_metadata(offsets)
+                } else {
+                    page.full_snapshot(offsets)
+                };
+                let Some(whole_child) = whole_child else {
+                    continue;
+                };
+                whole_child
+            }
+            None => child,
+        };
+        drop(page);
+        let offset = match whole {
+            Some((SnapshotOffsets::Origin, _)) => (i64::from(content.col), i64::from(content.row)),
+            _ => offset,
+        };
+        crate::frames::merge(
+            snapshot,
+            &child,
+            crate::frames::Placement {
+                frame: slot.sub.id,
+                offset,
+                visible: whole.is_none().then_some(visible),
+            },
+        );
+        if let Some(pane) = crate::frames::frame_pane(element, slot) {
+            snapshot.scroll_containers.push(pane);
+        }
+    }
+    crate::snapshot::index_bands(snapshot, crate::snapshot::DEFAULT_BAND_ROWS);
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
@@ -2259,6 +2468,110 @@ mod tests {
         let assets = AssetLoader::new(None, PagePolicy::default(), Arc::new(crate::NoAssets))
             .expect("loader");
         NativePage::load(source, assets, false)
+    }
+
+    /// A page with an `<iframe>` (content box at column 2, row 2, 20 x 4 cells) showing a
+    /// frame document of ten lines.
+    fn framed() -> (NativePage, NodeId, crate::seams::SharedPage) {
+        let mut parent = page(
+            "<body style='margin:0'><p style='margin:0'>Top</p>\
+             <p style='margin:0'><iframe id=f style='display:block;margin-left:2ch;width:20ch;\
+             height:4em;border:0'></iframe></p><p style='margin:0'>After</p></body>",
+        );
+        let mut body = String::from("<body style='margin:0'>");
+        for i in 0..10 {
+            let _ = write!(
+                body,
+                "<p style='margin:0'><a href='#l{i}' id=l{i}>Line {i}</a></p>"
+            );
+        }
+        let child: crate::seams::SharedPage =
+            std::rc::Rc::new(std::cell::RefCell::new(page(&body)));
+        let element = parent.element_by_id("f").expect("iframe");
+        parent.attach_frame(
+            element,
+            crate::frames::Subdocument {
+                id: crate::models::FrameId(3),
+                page: std::rc::Rc::clone(&child),
+            },
+        );
+        (parent, element, child)
+    }
+
+    #[test]
+    fn frames_show_in_their_iframes_namespaced_clipped_and_scrolled() {
+        let (mut parent, element, child) = framed();
+        let frame = crate::models::FrameId(3);
+        let snapshot = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        let text = |snapshot: &LayoutSnapshot, text: &str| {
+            snapshot.runs.iter().find(|run| run.text == text).cloned()
+        };
+        let first = text(&snapshot, "Line 0").expect("the frame shows");
+        assert_eq!(first.node.frame(), frame);
+        assert!(first.node.local().frame().is_top());
+        // In the content box, under the paragraph before it.
+        assert_eq!((first.origin.col, first.origin.row), (2, 1));
+        assert_eq!(first.clip, Some(CellRect::new(2, 1, 20, 4)));
+        // Only what the box shows.
+        assert!(text(&snapshot, "Line 3").is_some());
+        assert!(text(&snapshot, "Line 4").is_none(), "clipped below the box");
+        assert!(
+            snapshot
+                .runs
+                .iter()
+                .all(|run| !run.text.contains("[frame]"))
+        );
+        assert!(text(&snapshot, "After").is_some_and(|run| run.origin.row == 5));
+        // Links and focus targets come along, namespaced; the link index follows.
+        let link = first.link.expect("a link run");
+        assert_eq!(snapshot.links[link as usize].node, first.node);
+        assert!(snapshot.focusables.iter().any(|f| f.node == first.node));
+        // The iframe is a scroll container of the page: its root offset and extent.
+        let pane = snapshot
+            .scroll_containers
+            .iter()
+            .find(|pane| pane.node == element)
+            .expect("the frame's pane");
+        assert_eq!(pane.rect, CellRect::new(2, 1, 20, 4));
+        assert_eq!(pane.extent.row, 10);
+        // Hit testing descends into the frame.
+        let hit = parent.frame_at(CellPoint::new(3, 2)).expect("in the frame");
+        assert_eq!((hit.frame, hit.element), (frame, element));
+        assert_eq!(hit.point, CellPoint::new(1, 1));
+        let node = parent.hit_test(CellPoint::new(3, 2)).expect("a node");
+        assert_eq!(node.frame(), frame);
+        assert_eq!(child.borrow().hit_test(hit.point), Some(node.local()));
+        assert!(parent.frame_at(CellPoint::new(3, 0)).is_none());
+        // Scrolling the frame's root moves its content in the box, within its extent.
+        assert!(parent.scroll_frame(element, 0, 3));
+        let scrolled = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        assert!(text(&scrolled, "Line 2").is_none());
+        assert!(text(&scrolled, "Line 3").is_some_and(|run| run.origin.row == 1));
+        assert!(text(&scrolled, "Line 6").is_some_and(|run| run.origin.row == 4));
+        assert!(parent.scroll_frame(element, 0, 100));
+        assert!(!parent.scroll_frame(element, 0, 1), "at the end");
+        let end = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        assert!(text(&end, "Line 9").is_some_and(|run| run.origin.row == 4));
+        // Whole-document snapshots hold every line of the frame.
+        let whole = parent
+            .full_metadata(SnapshotOffsets::Origin)
+            .expect("metadata");
+        let frame_links = whole
+            .links
+            .iter()
+            .filter(|link| link.node.frame() == frame)
+            .count();
+        assert_eq!(frame_links, 10);
+        // A frame that changes shows on the parent's next layout.
+        let changed = child.borrow().element_by_id("l9").expect("line");
+        child
+            .borrow_mut()
+            .set_attribute(changed, "style", "color: red")
+            .expect("style");
+        assert!(parent.needs_layout());
+        parent.detach_frame(element);
+        let plain = parent.relayout(Viewport::new(40, 12)).expect("layout");
+        assert!(plain.runs.iter().all(|run| run.node.frame().is_top()));
     }
 
     /// A long document: `count` sections of a heading and a paragraph, each section its own

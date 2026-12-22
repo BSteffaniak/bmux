@@ -9,6 +9,10 @@ use bmux_css::selectors::ElementState;
 
 use crate::forms::FormState;
 
+/// Node generations stay below this (2^20): packed ids ([`NodeId::to_bits`]) leave their
+/// top 12 bits zero for hosts to namespace them (a page's frames).
+pub const GENERATION_LIMIT: u32 = 1 << 20;
+
 /// A generational reference to a node in a [`crate::Dom`].
 ///
 /// The index names an arena slot and the generation counts how many nodes have lived in that
@@ -38,7 +42,8 @@ impl NodeId {
     }
 
     /// The id packed into 64 bits (generation in the high half): a stable opaque key, for
-    /// example a style map key or a facade `NodeId`.
+    /// example a style map key or a facade `NodeId`. Generations stay below
+    /// [`GENERATION_LIMIT`], so the top 12 bits are always zero.
     #[must_use]
     pub const fn to_bits(self) -> u64 {
         ((self.generation.get() as u64) << 32) | self.index as u64

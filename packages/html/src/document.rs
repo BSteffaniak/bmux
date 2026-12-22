@@ -653,6 +653,45 @@ impl Document {
         })
     }
 
+    /// The frame documents the page shows, by `<iframe>` element (see the crate README,
+    /// "Frames").
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn frames(&self) -> Result<Vec<(NodeId, crate::models::FrameId)>, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .page
+                .borrow()
+                .frames()
+                .into_iter()
+                .map(|(element, frame)| (element, frame.id))
+                .collect()
+        })
+    }
+
+    /// The frame showing at `point` of the latest layout, with the cell in the frame's
+    /// document. Snapshot items of frames carry their frame in their ids
+    /// ([`NodeId::frame`](crate::models::NodeId::frame)).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn frame_at(&self, point: CellPoint) -> Result<Option<crate::frames::FrameHit>, HtmlError> {
+        self.with_page(move |hosted| hosted.page.borrow().frame_at(point))
+    }
+
+    /// Scroll the root of the frame shown in the `<iframe>` `element` by `cols` / `rows`
+    /// cells; whether it moved (the next layout shows it).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn scroll_frame(&self, element: NodeId, cols: i32, rows: i32) -> Result<bool, HtmlError> {
+        self.with_page(move |hosted| hosted.page.borrow_mut().scroll_frame(element, cols, rows))
+    }
+
     /// The anchor a fragment (`#name` or `name`) names, anywhere in the document (scroll
     /// containers may have scrolled it away), with the scrolls that bring it into view.
     /// Layout snapshots list only the anchors of what their scrollports show.

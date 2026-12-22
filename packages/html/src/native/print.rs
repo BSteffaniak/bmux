@@ -302,6 +302,7 @@ impl NativePage {
                 styles: &self.styles,
                 assets: &self.assets,
                 images: &self.images,
+                frames: None,
             },
         );
         let mut snapshot = bmux_paint::cells::project_all(&list, &tree, cell).snapshot;
