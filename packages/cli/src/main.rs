@@ -4,6 +4,19 @@
 
 use std::process::ExitCode;
 
+/// mimalloc returns freed pages to the system; glibc's malloc keeps them in
+/// per-thread arenas, so a server running hundreds of pane and runtime threads
+/// for days grows to gigabytes it no longer uses.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Most threads the primary runtime runs blocking work on at once (Tokio's
+/// default is 512). Blocking jobs are short (PTY writes, file IO, joins at pane
+/// exit); past this many, further jobs queue instead of each holding a thread
+/// and its stack. Each pane serializes its own input writes, so one stuck pane
+/// holds at most a thread or two.
+const MAX_BLOCKING_THREADS: u16 = 128;
+
 /// Configure the primary multi-thread async runtime with identifiable worker
 /// thread names (`bmux-rt`).
 ///
@@ -12,7 +25,10 @@ use std::process::ExitCode;
 /// sizing).
 fn build_primary_runtime() -> Result<switchy_async::runtime::Runtime, switchy_async::Error> {
     let mut builder = switchy_async::runtime::Builder::new_multi_thread();
-    builder.thread_name("bmux-rt").enable_all();
+    builder
+        .thread_name("bmux-rt")
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .enable_all();
     builder.build()
 }
 

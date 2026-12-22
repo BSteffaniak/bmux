@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 bmux_bench = { workspace = true, optional = true }
+# The `bmux` executable's global allocator (src/main.rs).
+mimalloc = { workspace = true }
 bmux_bench_cli = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
 bmux_frontend_runtime = { workspace = true }

@@ -30,6 +30,8 @@ bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 bterm_native_renderer = { workspace = true }
+# The `bterm` executable's global allocator (src/main.rs).
+mimalloc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [

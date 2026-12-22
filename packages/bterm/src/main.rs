@@ -3,6 +3,11 @@
 
 use std::process::ExitCode;
 
+/// mimalloc returns freed pages to the system instead of keeping them in
+/// glibc's per-thread arenas (renderer, attachment and runtime threads).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let result = bterm::app::run();
     // Phase events buffered for exit (`BMUX_PHASE_TIMING_MODE=buffered`), latency marks
