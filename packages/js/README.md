@@ -562,7 +562,10 @@ so borrowing an object borrows its slots; growing goes through `Heap::reserve_sl
 object is borrowed). Allocator calls fell sharply where objects dominate (raytrace -49%,
 property-access -45%, deltablue -35%, splay -26%, hooks -24%, richards -19%), and instructions
 fell on object-heavy workloads (raytrace -4.7%, splay -3.7%, hooks -3.3%). Not done yet from
-step 3: slack tracking for object literals (they get the default four slots). Prototypes in
+step 3 at the time: slack tracking for object literals (done later: an object literal now gets
+exactly as many inline slots as it has own properties, up to 16, known when it is compiled;
+literals with a spread and empty literals keep the default four; splay's peak fell from 90.5 to
+82.8 MB and array-functional's from 21.7 to 17.6 MB). Prototypes in
 the shape and validity cells are deprioritized: prototype-dependent inline caches check one
 global prototype epoch, and that epoch moves only about 95–100 times in a whole page run (react,
 mermaid, chart.js; nearly all during library setup), so the misses it causes are not measurable

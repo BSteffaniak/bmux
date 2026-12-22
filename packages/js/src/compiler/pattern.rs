@@ -252,7 +252,7 @@ impl Compiler<'_> {
                 _ => None,
             };
             let o = self.reg();
-            self.emit(Instr::NewObject { dst: o });
+            self.emit(Instr::NewObject { dst: o, slots: 0 });
             self.emit(Instr::CopyDataProps {
                 dst: o,
                 src,

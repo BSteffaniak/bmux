@@ -926,7 +926,19 @@ impl Compiler<'_> {
 
     fn object_literal(&mut self, props: &[Prop], dst: Reg) -> CResult<()> {
         let obj = self.reg();
-        self.emit(Instr::NewObject { dst: obj });
+        // The literal's own properties size its inline slots (a literal with a spread, or an
+        // empty one, gets the default: properties are usually added after).
+        let slots = if props.is_empty() || props.iter().any(|p| matches!(p, Prop::Spread(_))) {
+            0
+        } else {
+            let named = props
+                .iter()
+                .filter(|p| !matches!(p, Prop::Proto(_)))
+                .count()
+                .min(crate::heap::MAX_INLINE_SLOTS);
+            u8::try_from(named.max(1)).unwrap_or(0)
+        };
+        self.emit(Instr::NewObject { dst: obj, slots });
         for p in props {
             let pm = self.mark();
             match p {

@@ -1054,9 +1054,12 @@ impl Runtime {
                         next = target as usize;
                     }
                 }
-                Instr::NewObject { dst } => {
+                Instr::NewObject { dst, slots } => {
                     let p = self.intrinsics.object_prototype;
-                    let g = self.heap.alloc(Object::new(Some(p), ObjectKind::Ordinary));
+                    let g = self.heap.alloc_with_slots(
+                        Object::new(Some(p), ObjectKind::Ordinary),
+                        usize::from(slots),
+                    );
                     r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::NewArray { dst } => {

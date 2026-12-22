@@ -497,8 +497,10 @@ define_instrs! {
         jump_if: bool,
     },
 
+    /// A new ordinary object with `slots` inline property slots (0 for the default).
     NewObject {
         dst: Reg,
+        slots: u8,
     },
     NewArray {
         dst: Reg,
