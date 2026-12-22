@@ -8,16 +8,16 @@
           "allocations_per_frame": 398.82,
           "max_allocations": 434,
           "allocated_bytes_per_frame": 50558,
-          "instructions_per_frame": 44034398
+          "instructions_per_frame": 41650711
         },
         "step": {
           "allocations_per_frame": 2.46,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 641,
-          "instructions_per_frame": 896703
+          "instructions_per_frame": 896699
         }
       },
-      "output_bytes_per_frame": 40513,
+      "output_bytes_per_frame": 22868,
       "live_growth_bytes": 48236
     },
     {
@@ -28,16 +28,16 @@
           "allocations_per_frame": 398.82,
           "max_allocations": 434,
           "allocated_bytes_per_frame": 50558,
-          "instructions_per_frame": 54675819
+          "instructions_per_frame": 45893691
         },
         "step": {
           "allocations_per_frame": 2.46,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 641,
-          "instructions_per_frame": 896703
+          "instructions_per_frame": 896700
         }
       },
-      "output_bytes_per_frame": 146377,
+      "output_bytes_per_frame": 26954,
       "live_growth_bytes": 48236
     },
     {
@@ -47,8 +47,8 @@
         "draw": {
           "allocations_per_frame": 491.68,
           "max_allocations": 561,
-          "allocated_bytes_per_frame": 9469109,
-          "instructions_per_frame": 482970111
+          "allocated_bytes_per_frame": 253716,
+          "instructions_per_frame": 188391670
         },
         "step": {
           "allocations_per_frame": 2.46,
@@ -65,10 +65,10 @@
       "frames": 120,
       "phases": {
         "draw": {
-          "allocations_per_frame": 498.67,
+          "allocations_per_frame": 497.71,
           "max_allocations": 568,
-          "allocated_bytes_per_frame": 9472869,
-          "instructions_per_frame": 964432386
+          "allocated_bytes_per_frame": 265504,
+          "instructions_per_frame": 283053153
         },
         "step": {
           "allocations_per_frame": 2.46,
