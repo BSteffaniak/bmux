@@ -265,6 +265,15 @@ pub trait JsRuntime<'js>: Sized + 'js {
     ///
     /// * The conversion throws (a symbol, or a throwing `toString`).
     fn to_string(&self, value: &Self::Value) -> JsResult<String>;
+    /// Calls `f` with `ToString(value)`, without allocating a Rust string where the engine
+    /// can lend the text (short ASCII strings on `bmux_js`).
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws (a symbol, or a throwing `toString`).
+    fn with_str<T>(&self, value: &Self::Value, f: impl FnOnce(&str) -> T) -> JsResult<T> {
+        self.to_string(value).map(|text| f(&text))
+    }
 
     /// The global object.
     fn global(&self) -> Self::Value;
@@ -286,6 +295,18 @@ pub trait JsRuntime<'js>: Sized + 'js {
     ///
     /// * `value` is not an object, or reading it throws.
     fn array_items(&self, value: &Self::Value) -> JsResult<Vec<Self::Value>>;
+    /// The elements of an array (or array-like object), in order, each converted with
+    /// `ToNumber`.
+    ///
+    /// # Errors
+    ///
+    /// * `value` is not an object, or reading it or a conversion throws.
+    fn array_numbers(&self, value: &Self::Value) -> JsResult<Vec<f64>> {
+        self.array_items(value)?
+            .iter()
+            .map(|item| self.to_number(item))
+            .collect()
+    }
     /// A new `Uint8Array` holding a copy of `bytes`.
     ///
     /// # Errors

@@ -561,6 +561,22 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         self.lift(r)
     }
 
+    fn with_str<T>(&self, value: &BmuxJsValue, f: impl FnOnce(&str) -> T) -> JsResult<T> {
+        // Short ASCII strings (method names, fonts, colors) are copied to the stack; `f` runs
+        // outside the engine borrow.
+        let mut buf = [0_u8; 64];
+        let copied = match value.value() {
+            Value::String(s) => self.with(|rt| rt.copy_ascii(s, &mut buf)),
+            _ => None,
+        };
+        if let Some(n) = copied
+            && let Ok(text) = std::str::from_utf8(&buf[..n])
+        {
+            return Ok(f(text));
+        }
+        self.to_string(value).map(|text| f(&text))
+    }
+
     fn global(&self) -> BmuxJsValue {
         let v = self.with(|rt| Value::Object(rt.global_object()));
         self.wrap(v)
@@ -592,6 +608,18 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
             out.push(self.wrap(self.lift(item)?));
         }
         Ok(out)
+    }
+
+    fn array_numbers(&self, value: &BmuxJsValue) -> JsResult<Vec<f64>> {
+        if let Value::Object(g) = value.value()
+            && let Some(numbers) = self.with(|rt| rt.dense_numbers(g))
+        {
+            return Ok(numbers);
+        }
+        self.array_items(value)?
+            .iter()
+            .map(|item| self.to_number(item))
+            .collect()
     }
 
     fn new_bytes(&self, bytes: &[u8]) -> JsResult<BmuxJsValue> {

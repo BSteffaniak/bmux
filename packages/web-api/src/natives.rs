@@ -274,6 +274,19 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
             .map_or_else(|| Ok(String::new()), |value| self.rt.to_string(value))
     }
 
+    /// Calls `f` with the argument as a string (empty when absent), lent by the engine where
+    /// it can (see [`JsRuntime::with_str`]).
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn with_string<T>(&self, index: usize, f: impl FnOnce(&str) -> T) -> JsResult<T> {
+        match self.call.arg(index) {
+            Some(value) => self.rt.with_str(value, f),
+            None => Ok(f("")),
+        }
+    }
+
     /// The argument as a string, `None` when absent, `undefined` or `null`.
     ///
     /// # Errors
@@ -318,11 +331,7 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
         let Some(value) = self.present(index) else {
             return Ok(Vec::new());
         };
-        self.rt
-            .array_items(value)?
-            .iter()
-            .map(|item| self.rt.to_number(item))
-            .collect()
+        self.rt.array_numbers(value)
     }
 
     /// The argument as a list of strings.
@@ -1134,7 +1143,9 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
 
     // ---- text and canvas ----
     native!("measure", |s, rt, a| {
-        let metrics = s.host.measure_text(&a.string(0)?, &a.string(1)?);
+        let metrics = a.with_string(0, |font| {
+            JsResult::Ok(s.host.measure_text(font, &a.string(1)?))
+        })??;
         JsResult::Ok(vec![
             metrics.width,
             metrics.ascent,
@@ -1154,10 +1165,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let Some(n) = a.node(0)? else {
             return Ok(None);
         };
-        let method = a.string(1)?;
-        let args = a.numbers(2)?;
-        let text = a.opt_string(3)?;
-        JsResult::Ok(s.host.canvas_call(n, &method, &args, text.as_deref()))
+        // The method name is lent rather than copied into a `String` (converted first, as
+        // the arguments after it).
+        a.with_string(1, |method| {
+            let args = a.numbers(2)?;
+            let text = a.opt_string(3)?;
+            JsResult::Ok(s.host.canvas_call(n, method, &args, text.as_deref()))
+        })?
     });
     native!("canvasSet", |s, rt, a| {
         if let Some(n) = a.node(0)? {

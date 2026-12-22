@@ -1638,6 +1638,41 @@ impl Runtime {
         self.heap.to_rust_string(s)
     }
 
+    /// Copies an ASCII string into `out` when it fits, returning its length (`None` for
+    /// longer strings and strings with other characters): text for the host without a Rust
+    /// `String`.
+    #[must_use]
+    pub fn copy_ascii(&self, s: JsStr, out: &mut [u8]) -> Option<usize> {
+        match self.heap.str_units(s) {
+            crate::heap::StrUnits::Latin1(bytes)
+                if bytes.len() <= out.len() && bytes.is_ascii() =>
+            {
+                out[..bytes.len()].copy_from_slice(bytes);
+                Some(bytes.len())
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of array `g` as numbers when every element is a number held in its
+    /// dense storage (reading them runs no script); `None` for anything else.
+    #[must_use]
+    pub fn dense_numbers(&self, g: Gc) -> Option<Vec<f64>> {
+        let o = self.heap.obj(g);
+        let ObjectKind::Array { length, .. } = o.kind else {
+            return None;
+        };
+        let len = length as usize;
+        if len == 0 {
+            return Some(Vec::new());
+        }
+        let v = o.elements.dense_vec()?;
+        if v.len() != len {
+            return None;
+        }
+        (0..len).map(|i| v.get(i)?.as_number()).collect()
+    }
+
     /// The code units of a string.
     #[must_use]
     pub fn string_units(&self, s: JsStr) -> &[u16] {
