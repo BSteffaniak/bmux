@@ -1002,13 +1002,18 @@ impl AssetLoader {
     /// # Errors
     ///
     /// * `base` is not a URL relative references can resolve against.
-    pub fn frame(&self, base: &str, inherit: bool) -> Result<Self, HtmlError> {
+    pub fn frame(
+        &self,
+        base: &str,
+        inherit: bool,
+        response: &DocumentResponse,
+    ) -> Result<Self, HtmlError> {
         let loader = Self::with_network(
             Some(base),
             self.policy.clone(),
             Arc::clone(&self.resolver),
             &self.network,
-            &DocumentResponse::default(),
+            response,
         )?;
         if inherit {
             let csp = self.csp_list();
@@ -1021,6 +1026,31 @@ impl AssetLoader {
             }
         }
         Ok(loader)
+    }
+
+    /// Fetch a frame's document (`src` of an `<iframe>`, CSP `frame-src`): its final URL,
+    /// body, and response (status and header fields, which govern the frame's document).
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch_for`].
+    pub fn fetch_frame(&self, url: &str) -> Result<(String, Vec<u8>, DocumentResponse), HtmlError> {
+        let url = self.resolve_href(url);
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = fetchers
+            .for_url(&url, &self.base)
+            .fetch_frame_document(&url);
+        drop(fetchers);
+        let (asset, headers) = result.map_err(|e| error(&url, &e))?;
+        let final_url = if asset.url.is_empty() { url } else { asset.url };
+        Ok((
+            final_url,
+            asset.bytes,
+            DocumentResponse {
+                headers,
+                status: asset.status,
+            },
+        ))
     }
 
     /// The document's CSP list (response headers and `<meta>` policies so far).

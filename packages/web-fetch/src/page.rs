@@ -165,7 +165,39 @@ impl<B: BlockingTransport> PageFetcher<B> {
         self.load(request, destination)
     }
 
+    /// Fetch the document of a frame (`destination` `iframe`): the asset and its response
+    /// header fields, whose CSP, `Referrer-Policy` and `X-Frame-Options` govern the frame.
+    ///
+    /// # Errors
+    ///
+    /// * The network error.
+    pub fn fetch_frame_document(
+        &self,
+        href: &str,
+    ) -> Result<(Asset, Vec<(String, String)>), NetworkError> {
+        let url = self.resolve(href)?;
+        // A navigation (not a no-cors subresource, which opaque-response blocking would
+        // refuse for HTML), following redirects.
+        let request = Request::new(url)
+            .with_destination(Destination::IFrame)
+            .with_mode(Mode::Navigate)
+            .with_credentials(CredentialsMode::Include)
+            .with_client(self.client.clone());
+        let mut headers = Vec::new();
+        let asset = self.load_with(request, Destination::IFrame, Some(&mut headers))?;
+        Ok((asset, headers))
+    }
+
     fn load(&self, request: Request, destination: Destination) -> Result<Asset, NetworkError> {
+        self.load_with(request, destination, None)
+    }
+
+    fn load_with(
+        &self,
+        request: Request,
+        destination: Destination,
+        headers: Option<&mut Vec<(String, String)>>,
+    ) -> Result<Asset, NetworkError> {
         let (response, bytes) = self.fetcher.fetch_bytes(request)?;
         let internal = response.internal_response();
         let context = match destination {
@@ -182,6 +214,14 @@ impl<B: BlockingTransport> PageFetcher<B> {
             &SniffInput::from_headers(&internal.header_list),
             &bytes,
         );
+        if let Some(headers) = headers {
+            headers.extend(internal.header_list.iter().map(|(name, value)| {
+                (
+                    name.to_string(),
+                    String::from_utf8_lossy(value).into_owned(),
+                )
+            }));
+        }
         Ok(Asset {
             url: internal
                 .url()

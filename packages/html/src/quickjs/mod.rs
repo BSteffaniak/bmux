@@ -19,7 +19,7 @@ use bmux_web_api::{
     FrameDocument, LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform,
 };
 
-use crate::assets::AssetLoader;
+use crate::assets::{AssetLoader, DocumentResponse};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, PixelSize,
@@ -92,6 +92,70 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
 /// source, parsed to the end (the web platform runs its scripts), under `assets`.
 pub type FramePages = Rc<dyn Fn(&str, AssetLoader) -> SharedPage>;
 
+/// The serialized origin of the document at `url` (`null` when opaque).
+fn serialized_origin(url: &str) -> String {
+    bmux_web_fetch::Url::parse(url).map_or_else(
+        |_| "null".to_string(),
+        |url| url.origin().ascii_serialization(),
+    )
+}
+
+/// Whether the document fetched for a frame at `url` may be shown in it: its CSP
+/// `frame-ancestors` (which, when present, overrides `X-Frame-Options`), else its
+/// `X-Frame-Options` (`DENY`, or `SAMEORIGIN` with every ancestor same-origin), against the
+/// origins of the documents it would be framed in (nearest first).
+fn framing_allowed(
+    url: &str,
+    response: &DocumentResponse,
+    ancestors: &[String],
+) -> Result<(), &'static str> {
+    let Ok(target) = bmux_web_fetch::Url::parse(url) else {
+        return Ok(());
+    };
+    let header = |name: &'static str| {
+        response
+            .headers
+            .iter()
+            .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.to_ascii_lowercase())
+    };
+    if header("content-security-policy").any(|value| value.contains("frame-ancestors")) {
+        let headers: bmux_web_fetch::headers::HeaderList = response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes().to_vec()))
+            .collect();
+        let opaque = || {
+            bmux_web_fetch::Url::parse("data:,")
+                .map(|u| u.origin())
+                .expect("a data: URL parses")
+        };
+        let origins: Vec<bmux_web_fetch::Origin> = ancestors
+            .iter()
+            .map(|origin| {
+                bmux_web_fetch::Url::parse(origin).map_or_else(|_| opaque(), |url| url.origin())
+            })
+            .collect();
+        let csp = bmux_web_fetch::csp::CspList::from_headers(&headers);
+        return if csp.check_frame_ancestors(&target, &origins).blocked {
+            Err("its Content-Security-Policy frame-ancestors forbids it")
+        } else {
+            Ok(())
+        };
+    }
+    let Some(options) = header("x-frame-options").next() else {
+        return Ok(());
+    };
+    let target_origin = target.origin().ascii_serialization();
+    match options.split(',').next().unwrap_or("").trim() {
+        "deny" => Err("its X-Frame-Options is DENY"),
+        "sameorigin" if ancestors.iter().any(|origin| *origin != target_origin) => {
+            Err("its X-Frame-Options is SAMEORIGIN")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The document as the web platform sees it.
 pub struct PageHost {
     pub page: SharedPage,
@@ -103,6 +167,11 @@ pub struct PageHost {
     pub console: Rc<RefCell<Vec<ConsoleMessage>>>,
     /// Pages for `<iframe>` documents (`None`: no frames).
     pub frame_pages: Option<FramePages>,
+    /// The document's origin, serialized (`null` when opaque).
+    pub origin: String,
+    /// The origins of the documents this one is framed in, nearest first (empty for a
+    /// top-level document).
+    pub ancestors: Vec<String>,
     pub activations: RefCell<Vec<Activation>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
     pub storage: RefCell<BTreeMap<String, String>>,
@@ -505,19 +574,39 @@ impl WebHost for PageHost {
         let base = self.assets.base().to_string();
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
-        let blank = || (String::new(), "about:blank".to_string(), true);
-        let (source, url, inherit) = srcdoc.map_or_else(
+        let blank = || {
+            (
+                String::new(),
+                "about:blank".to_string(),
+                true,
+                DocumentResponse::default(),
+            )
+        };
+        let mut ancestors = vec![self.origin.clone()];
+        ancestors.extend(self.ancestors.iter().cloned());
+        let (source, url, inherit, response) = srcdoc.map_or_else(
             || {
                 src.map_or_else(blank, |src| {
                     let url = self.assets.resolve_href(&src);
                     if url == "about:blank" {
                         return blank();
                     }
-                    match self
-                        .assets
-                        .fetch_for(&url, bmux_web_fetch::Destination::IFrame)
-                    {
-                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url, false),
+                    match self.assets.fetch_frame(&url) {
+                        Ok((url, bytes, response)) => {
+                            if let Err(refusal) = framing_allowed(&url, &response, &ancestors) {
+                                self.log(
+                                    ConsoleLevel::Error,
+                                    format!("refused to display {url} in a frame: {refusal}"),
+                                );
+                                return blank();
+                            }
+                            (
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                                url,
+                                false,
+                                response,
+                            )
+                        }
                         Err(error) => {
                             self.log(
                                 ConsoleLevel::Error,
@@ -528,10 +617,17 @@ impl WebHost for PageHost {
                     }
                 })
             },
-            |doc| (doc, "about:srcdoc".to_string(), true),
+            |doc| {
+                (
+                    doc,
+                    "about:srcdoc".to_string(),
+                    true,
+                    DocumentResponse::default(),
+                )
+            },
         );
         let document_base = if inherit { base } else { url.clone() };
-        let assets = match self.assets.frame(&document_base, inherit) {
+        let assets = match self.assets.frame(&document_base, inherit, &response) {
             Ok(assets) => assets,
             Err(error) => {
                 self.log(
@@ -550,6 +646,14 @@ impl WebHost for PageHost {
             viewport: Cell::new(self.viewport.get()),
             console: Rc::clone(&self.console),
             frame_pages: Some(Rc::clone(pages)),
+            origin: if opaque {
+                "null".to_string()
+            } else if inherit {
+                self.origin.clone()
+            } else {
+                serialized_origin(&url)
+            },
+            ancestors,
             activations: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(BTreeMap::new()),
@@ -1070,6 +1174,7 @@ impl QuickJs {
             .as_ref()
             .map(|hook| hook.load(assets.base()))
             .unwrap_or_default();
+        let origin = serialized_origin(assets.base());
         let host = Rc::new(PageHost {
             page,
             assets,
@@ -1078,6 +1183,8 @@ impl QuickJs {
             viewport: Cell::new(Viewport::new(80, 24)),
             console: Rc::new(RefCell::new(Vec::new())),
             frame_pages,
+            origin,
+            ancestors: Vec::new(),
             activations: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),

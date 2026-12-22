@@ -7,8 +7,45 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bmux_html::models::{PagePolicy, Viewport};
-use bmux_html::{AssetRequest, HtmlEngine};
+use bmux_html::fetch::headers::HeaderList;
+use bmux_html::fetch::{BlockingTransport, HttpRequest, HttpResponse, NetworkError};
+use bmux_html::models::{NetworkPolicy, PagePolicy, ScriptPolicy, Viewport};
+use bmux_html::{AssetRequest, HtmlEngine, NetworkHooks};
+
+/// Serves `https://frames.test/<name>.html` documents with framing and policy headers.
+struct FrameServer;
+
+impl BlockingTransport for FrameServer {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        let url = request.url.as_str().to_string();
+        let name = url
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".html")
+            .to_string();
+        let mut headers = HeaderList::new();
+        headers.append("Content-Type", "text/html");
+        match name.as_str() {
+            "deny" => headers.append("X-Frame-Options", "DENY"),
+            "sameorigin" => headers.append("X-Frame-Options", "SAMEORIGIN"),
+            "ancestors" => {
+                headers.append("X-Frame-Options", "DENY");
+                headers.append(
+                    "Content-Security-Policy",
+                    "frame-ancestors https://app.test",
+                );
+            }
+            "none" => headers.append("Content-Security-Policy", "frame-ancestors 'none'"),
+            "noeval" => headers.append("Content-Security-Policy", "script-src 'unsafe-inline'"),
+            _ => {}
+        }
+        let body = format!(
+            "<script>let e; try {{ eval('1'); e = 'eval'; }} catch (x) {{ e = x.name; }} parent.postMessage('{name}:' + e, '*');</script>"
+        );
+        Ok(HttpResponse::new(200, headers, body))
+    }
+}
 
 const BASE: &str = "https://app.test/site/";
 
@@ -201,6 +238,55 @@ macro_rules! frames_suite {
             }
         }
     };
+}
+
+#[test]
+fn fetched_frames_follow_their_response_headers() {
+    let engines = [
+        #[cfg(feature = "simulator")]
+        HtmlEngine::simulator(),
+        #[cfg(feature = "native")]
+        HtmlEngine::native(),
+    ];
+    for engine in engines {
+        let document = engine
+            .with_network(NetworkHooks {
+                transport: Some(Arc::new(FrameServer)),
+                ..NetworkHooks::default()
+            })
+            .load(
+                r#"<body><script>window.got = []; addEventListener('message', (e) => got.push(e.data));</script>
+                <iframe src="https://frames.test/plain.html"></iframe>
+                <iframe src="https://frames.test/deny.html"></iframe>
+                <iframe src="https://frames.test/sameorigin.html"></iframe>
+                <iframe src="https://frames.test/ancestors.html"></iframe>
+                <iframe src="https://frames.test/none.html"></iframe>
+                <iframe src="https://frames.test/noeval.html"></iframe></body>"#,
+                Some(BASE),
+                PagePolicy {
+                    script: ScriptPolicy::On,
+                    network: NetworkPolicy::Allow {
+                        hosts: std::collections::BTreeSet::new(),
+                    },
+                    ..PagePolicy::default()
+                },
+            )
+            .expect("load");
+        let _ = document.layout(Viewport::new(40, 10));
+        settle(&document);
+        let refused: Vec<String> = document
+            .take_console()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .filter(|t| t.starts_with("refused to display"))
+            .collect();
+        assert_eq!(refused.len(), 3, "{refused:?}");
+        assert_eq!(
+            eval(&document, "got.sort().join(' ')"),
+            "ancestors:eval noeval:EvalError plain:eval"
+        );
+    }
 }
 
 #[cfg(feature = "simulator")]
