@@ -144,14 +144,41 @@ pub struct Closure {
     pub env: Option<Gc>,
     /// `[[HomeObject]]` for `super` lookups.
     pub home: Option<Gc>,
-    /// For class constructors: instance field records in definition order.
-    pub fields: Vec<FieldRecord>,
-    /// For class constructors: the private methods/accessors to install on instances.
-    pub private_methods: Vec<(Atom, PrivateElement)>,
+    /// For class constructors with fields or private methods: what instances get (boxed:
+    /// most functions have none, and the closure lives in every function object's cell).
+    pub class: Option<Box<ClassElements>>,
     /// `[[ClassFieldInitializerName]]` / brand marker for private names.
     pub is_class_constructor: bool,
     /// `[[Realm]]` (a [`crate::runtime::Realm`] index).
     pub realm: u32,
+}
+
+/// A class constructor's instance elements.
+#[derive(Debug, Clone, Default)]
+pub struct ClassElements {
+    /// Instance field records in definition order.
+    pub fields: Vec<FieldRecord>,
+    /// The private methods/accessors to install on instances.
+    pub private_methods: Vec<(Atom, PrivateElement)>,
+}
+
+impl Closure {
+    /// Instance field records in definition order.
+    #[must_use]
+    pub fn fields(&self) -> &[FieldRecord] {
+        self.class.as_ref().map_or(&[], |c| &c.fields)
+    }
+
+    /// The private methods/accessors to install on instances.
+    #[must_use]
+    pub fn private_methods(&self) -> &[(Atom, PrivateElement)] {
+        self.class.as_ref().map_or(&[], |c| &c.private_methods)
+    }
+
+    /// The instance elements, created on first use.
+    pub fn class_mut(&mut self) -> &mut ClassElements {
+        self.class.get_or_insert_default()
+    }
 }
 
 /// A class instance field.

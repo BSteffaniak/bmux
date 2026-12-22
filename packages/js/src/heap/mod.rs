@@ -615,11 +615,11 @@ impl Heap {
                 ObjectKind::Function(c) => {
                     refs.extend(c.env.iter().copied());
                     refs.extend(c.home.iter().copied());
-                    for fr in &c.fields {
+                    for fr in c.fields() {
                         Self::push_value(refs, &fr.key);
                         refs.extend(fr.init.iter().copied());
                     }
-                    for (_, p) in &c.private_methods {
+                    for (_, p) in c.private_methods() {
                         match p {
                             PrivateElement::Field(v) => Self::push_value(refs, v),
                             PrivateElement::Method(m) => refs.push(*m),

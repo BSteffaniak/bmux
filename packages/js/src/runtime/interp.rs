@@ -1328,7 +1328,7 @@ impl Runtime {
                     if let Value::Object(cg) = c
                         && let ObjectKind::Function(cl) = &mut self.heap.obj_mut(cg).kind
                     {
-                        cl.fields.push(FieldRecord {
+                        cl.class_mut().fields.push(FieldRecord {
                             key: k,
                             private,
                             init: i,
@@ -3219,8 +3219,7 @@ impl Runtime {
                 code,
                 env,
                 home,
-                fields: Vec::new(),
-                private_methods: Vec::new(),
+                class: None,
                 is_class_constructor: false,
                 realm: self.realm,
             },
@@ -3544,7 +3543,7 @@ impl Runtime {
             self.heap.obj_mut(*cg).private.vec_mut()
         } else {
             match &mut self.heap.obj_mut(*cg).kind {
-                ObjectKind::Function(cl) => &mut cl.private_methods,
+                ObjectKind::Function(cl) => &mut cl.class_mut().private_methods,
                 _ => return,
             }
         };
@@ -3580,7 +3579,10 @@ impl Runtime {
     /// `InitializeInstanceElements`.
     pub(crate) fn init_instance(&mut self, o: Gc, ctor: Gc) -> JsResult<()> {
         let (methods, fields) = match &self.heap.obj(ctor).kind {
-            ObjectKind::Function(c) => (c.private_methods.clone(), c.fields.clone()),
+            ObjectKind::Function(c) => match &c.class {
+                Some(e) => (e.private_methods.clone(), e.fields.clone()),
+                None => return Ok(()),
+            },
             _ => return Ok(()),
         };
         for (n, e) in methods {
@@ -3644,8 +3646,7 @@ impl Runtime {
                 code,
                 env,
                 home: Some(proto),
-                fields: Vec::new(),
-                private_methods: Vec::new(),
+                class: None,
                 is_class_constructor: true,
                 realm: self.realm,
             },
