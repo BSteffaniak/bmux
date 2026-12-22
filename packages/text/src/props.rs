@@ -2,7 +2,8 @@
 
 use crate::tables::{
     BIDI_BRACKETS, BIDI_CLASS, BIDI_MIRRORING, EAST_ASIAN_WIDTH, EMOJI, FLAGS, GENERAL_CATEGORY,
-    LINE_BREAK, SCRIPT, SCRIPT_EXTENSIONS, SCRIPT_SETS, VERTICAL_ORIENTATION, WORD_BREAK,
+    LINE_BREAK, SCRIPT, SCRIPT_EXTENSIONS, SCRIPT_SET_ENDS, SCRIPT_SET_ITEMS, VERTICAL_ORIENTATION,
+    WORD_BREAK,
 };
 pub use crate::tables::{
     BidiClass, EastAsianWidth, GeneralCategory, LineBreak, Script, UNICODE_VERSION,
@@ -109,7 +110,15 @@ pub fn script_extensions(ch: char) -> &'static [Script] {
             let i = usize::from(SCRIPT.get(ch));
             &SCRIPTS[i..=i]
         },
-        |i| SCRIPT_SETS[usize::from(SCRIPT_EXTENSIONS[i].2)],
+        |i| {
+            let set = usize::from(SCRIPT_EXTENSIONS[i].2);
+            let start = if set == 0 {
+                0
+            } else {
+                usize::from(SCRIPT_SET_ENDS[set - 1])
+            };
+            &SCRIPT_SET_ITEMS[start..usize::from(SCRIPT_SET_ENDS[set])]
+        },
     )
 }
 

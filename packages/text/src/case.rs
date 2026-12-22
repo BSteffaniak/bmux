@@ -2,7 +2,7 @@
 
 use crate::mapped::MappedText;
 use crate::props::{char_flags, general_category};
-use crate::tables::{FULL_WIDTH, SIMPLE_CASE, SPECIAL_CASE};
+use crate::tables::{FULL_WIDTH, SIMPLE_CASE, SPECIAL_CASE, SPECIAL_TEXT};
 use crate::word::word_boundaries;
 
 /// Languages with tailored case mappings in `SpecialCasing.txt`.
@@ -40,8 +40,18 @@ fn simple(ch: char) -> Option<(char, char, char)> {
 
 fn special(ch: char) -> Option<(&'static str, &'static str, &'static str)> {
     let i = SPECIAL_CASE.binary_search_by_key(&ch, |e| e.0).ok()?;
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(SPECIAL_CASE[i - 1].3)
+    };
     let (_, lower, title, upper) = SPECIAL_CASE[i];
-    Some((lower, title, upper))
+    let (lower, title, upper) = (usize::from(lower), usize::from(title), usize::from(upper));
+    Some((
+        &SPECIAL_TEXT[start..lower],
+        &SPECIAL_TEXT[lower..title],
+        &SPECIAL_TEXT[title..upper],
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

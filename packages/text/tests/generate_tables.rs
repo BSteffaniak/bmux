@@ -211,20 +211,32 @@ impl Out {
             writeln!(self.0, "        Self::{ident},").unwrap();
         }
         self.0.push_str("    ];\n\n");
+        // The aliases are one string with end offsets: a `match` returning each would compile
+        // to a table of string pointers, one load-time relocation per value.
+        let joined: String = values
+            .names
+            .iter()
+            .map(|(short, _)| short.as_str())
+            .collect();
+        let mut end = 0;
+        let ends: Vec<String> = values
+            .names
+            .iter()
+            .map(|(short, _)| {
+                end += short.len();
+                end.to_string()
+            })
+            .collect();
         writeln!(
             self.0,
-            "    /// The short UCD alias of this value.\n    #[must_use]\n    #[allow(clippy::too_many_lines)] // One arm per value.\n    pub const fn short_name(self) -> &'static str {{\n        match self {{"
+            "    /// Every value's short UCD alias, in table order, in one string.\n    const SHORT_NAMES: &'static str = \"{joined}\";\n\n    /// Where each alias ends in `SHORT_NAMES` (it starts where the previous one ends).\n    const SHORT_ENDS: [u16; {}] = [{}];\n",
+            ends.len(),
+            ends.join(", ")
         )
         .unwrap();
-        for (short, long) in &values.names {
-            let ident = if long_idents {
-                ident(long)
-            } else {
-                short.clone()
-            };
-            writeln!(self.0, "            Self::{ident} => \"{short}\",").unwrap();
-        }
-        self.0.push_str("        }\n    }\n\n");
+        self.0.push_str(
+            "    /// The short UCD alias of this value.\n    #[must_use]\n    pub const fn short_name(self) -> &'static str {\n        let i = self as usize;\n        let start = if i == 0 { 0 } else { Self::SHORT_ENDS[i - 1] as usize };\n        Self::SHORT_NAMES.split_at(Self::SHORT_ENDS[i] as usize).0.split_at(start).1\n    }\n\n",
+        );
         self.0.push_str(
             "    /// Parse a short UCD alias.\n    #[must_use]\n    pub fn from_short_name(name: &str) -> Option<Self> {\n        Self::ALL.iter().copied().find(|v| v.short_name() == name)\n    }\n}\n\n",
         );
@@ -432,14 +444,38 @@ fn generate() -> String {
         ext_ranges.push((lo, hi, id));
     }
     ext_ranges.sort_unstable();
-    out.0.push_str("/// Distinct `Script_Extensions` sets.\n");
-    out.0
-        .push_str("pub static SCRIPT_SETS: &[&[Script]] = &[\n");
-    for set in &sets {
-        let items: Vec<String> = set.iter().map(|s| format!("Script::{s}")).collect();
-        writeln!(out.0, "    &[{}],", items.join(", ")).unwrap();
+    // The sets are one array with end offsets: a slice per set would be a load-time relocation
+    // each.
+    let items: Vec<String> = sets
+        .iter()
+        .flatten()
+        .map(|s| format!("Script::{s}"))
+        .collect();
+    writeln!(
+        out.0,
+        "/// Distinct `Script_Extensions` sets, concatenated.\npub static SCRIPT_SET_ITEMS: [Script; {}] = [",
+        items.len()
+    )
+    .unwrap();
+    for chunk in items.chunks(6) {
+        writeln!(out.0, "    {},", chunk.join(", ")).unwrap();
     }
     out.0.push_str("];\n\n");
+    let mut end = 0;
+    let ends: Vec<String> = sets
+        .iter()
+        .map(|s| {
+            end += s.len();
+            end.to_string()
+        })
+        .collect();
+    writeln!(
+        out.0,
+        "/// Where each set ends in [`SCRIPT_SET_ITEMS`] (it starts where the previous one ends).\npub static SCRIPT_SET_ENDS: [u16; {}] = [{}];\n",
+        ends.len(),
+        ends.join(", ")
+    )
+    .unwrap();
     out.0.push_str(
         "/// `(first, last, set)` code point ranges with explicit `Script_Extensions`.\n",
     );
@@ -499,10 +535,6 @@ fn generate() -> String {
     out.0.push_str("];\n\n");
 
     // Unconditional SpecialCasing entries.
-    out.0
-        .push_str("/// `(code point, lower, title, upper)` unconditional full case mappings.\n");
-    out.0
-        .push_str("pub static SPECIAL_CASE: &[(char, &str, &str, &str)] = &[\n");
     let mut special = BTreeSet::new();
     for line in read("SpecialCasing.txt").lines() {
         let content = line.split('#').next().unwrap().trim();
@@ -514,17 +546,36 @@ fn generate() -> String {
             continue; // Conditional mappings are implemented in `case.rs`.
         }
         let cp = u32::from_str_radix(f[0], 16).unwrap();
-        special.insert((
-            cp,
-            str_lit(&hex_list(f[1])),
-            str_lit(&hex_list(f[2])),
-            str_lit(&hex_list(f[3])),
-        ));
+        special.insert((cp, hex_list(f[1]), hex_list(f[2]), hex_list(f[3])));
     }
-    for (cp, lower, title, upper) in special {
-        writeln!(out.0, "    ({}, {lower}, {title}, {upper}),", char_lit(cp)).unwrap();
+    // The mappings are one string with end offsets: three `&str`s per entry would be three
+    // load-time relocations.
+    let mut text: Vec<u32> = Vec::new();
+    let mut rows = String::new();
+    for (cp, lower, title, upper) in &special {
+        let mut ends = Vec::new();
+        for part in [lower, title, upper] {
+            text.extend(part);
+            let bytes: usize = text
+                .iter()
+                .map(|&c| char::from_u32(c).unwrap().len_utf8())
+                .sum();
+            ends.push(bytes.to_string());
+        }
+        writeln!(rows, "    ({}, {}),", char_lit(*cp), ends.join(", ")).unwrap();
     }
-    out.0.push_str("];\n\n");
+    writeln!(
+        out.0,
+        "/// The full case mappings of [`SPECIAL_CASE`], concatenated.\npub const SPECIAL_TEXT: &str = {};\n",
+        str_lit(&text)
+    )
+    .unwrap();
+    writeln!(
+        out.0,
+        "/// `(code point, lower end, title end, upper end)` unconditional full case mappings: each\n/// mapping ends at its offset in [`SPECIAL_TEXT`] and starts where the previous one ends.\npub static SPECIAL_CASE: [(char, u16, u16, u16); {}] = [\n{rows}];\n",
+        special.len()
+    )
+    .unwrap();
 
     out.0.push_str(
         "/// `(code point, full-width form)` from `<wide>` and `<narrow>` decompositions.\n",
