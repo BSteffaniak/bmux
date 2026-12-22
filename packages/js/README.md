@@ -801,6 +801,21 @@ array-functional −1.0%. Tried and not kept: prefetching children's headers bef
 them, and marking them a few cells after they are found (a prefetch queue): no time difference
 outside noise on this machine, +0.6–2% instructions.
 
+Preparing moving collection and realm images: `Heap::relocate_cell` rewrites a cell's raw
+internal addresses after cells moved (slot vectors, inline kind payloads, environment bindings
+and accessor-pair addresses; `Gc` handles are cage offsets and need nothing), given a map from
+old to new byte addresses; property access keeps its direct pointers. `Heap::adopt_regions`
+takes over regions copied in from an image into a fresh heap: their cells are immortal (an
+`IMMORTAL` header bit: never marked or swept, their children traced as roots by major
+collections, written through the barrier like any old cell). Whether evacuating the nursery
+would pay, measured at the end of runs: the cage's resident memory is within 1.0–1.7x of the
+live cells' bytes (splay 28.3 MB resident for 28.5 MB of cells, json 19.4 for 11.2, mermaid 8.7
+for 7.1, react 1.0 for 0.8) and, on pages, a tenth of the process peak or less (mermaid 8.7 of
+79 MB), so compaction could return about 2 MB on the largest page; allocation (cell, region and
+object setup) is about 4% of splay's cycles, of which a bump-only nursery could save half;
+minor pauses already meet their targets. Moving cells is therefore not planned until a
+workload shows fragmentation or allocation cost that this does not cover.
+
 Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
 objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K
 arrays (96-byte cells plus 80-byte element buffers from `malloc`, 11 MB); QuickJS holds about

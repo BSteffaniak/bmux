@@ -14,13 +14,13 @@ mod space;
 mod strings;
 
 pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Sparse};
-pub use slots::{CellBox, EnvSlots, PackedSlot, SlotVec};
+pub use slots::{CellBox, EnvSlots, PackedSlot, Relocate, SlotVec};
 use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
 use space::Space;
-pub use space::{SpaceOptions, StrUnits};
+pub use space::{AdoptRegion, SpaceOptions, StrUnits};
 
 use crate::object::{
     GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,
@@ -1026,26 +1026,9 @@ impl Heap {
             self.mark(self.pins[i]);
         }
         if self.minor {
-            // Old cells written since the last collection may point at young ones: trace
-            // their children (the old cells themselves stay unmarked: they are live).
-            let mut refs = Vec::new();
-            let remembered = std::mem::take(&mut self.remembered);
-            for &g in &remembered {
-                refs.clear();
-                self.children(g, &mut refs);
-                for &r in &refs {
-                    self.mark(r);
-                }
-            }
-            self.remembered = remembered;
-            let ropes = std::mem::take(self.remembered_ropes.get_mut());
-            for &g in &ropes {
-                refs.clear();
-                self.rope_children(g, &mut refs);
-                for &r in &refs {
-                    self.mark(r);
-                }
-            }
+            self.mark_remembered();
+        } else {
+            self.mark_immortal_children();
         }
         self.trace();
         // The weak containers still alive (marked, or old in a minor collection).
@@ -1154,12 +1137,73 @@ impl Heap {
         e
     }
 
+    /// Takes over regions of cells copied in from a realm image (see
+    /// [`space::Space::adopt_regions`]); returns the cage base the image's bytes go to.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the heap already allocated cells, or a description is invalid.
+    pub fn adopt_regions(&mut self, regions: &[AdoptRegion]) -> std::ptr::NonNull<u8> {
+        self.space.adopt_regions(regions);
+        self.space.base()
+    }
+
+    /// Rewrites cell `g`'s raw internal addresses after cells moved (see
+    /// [`space::Space::relocate_cell`]).
+    ///
+    /// # Safety
+    ///
+    /// As for [`space::Space::relocate_cell`].
+    pub unsafe fn relocate_cell(&mut self, g: Gc, map: Relocate<'_>) {
+        // SAFETY: the caller's contract.
+        unsafe { self.space.relocate_cell(g, map) };
+    }
+
     /// The write barrier's slow path: records old cell `g` in the remembered set.
     #[cold]
     #[inline(never)]
     fn remember(&mut self, g: Gc) {
         if self.space.remember(g) {
             self.remembered.push(g);
+        }
+    }
+
+    /// A minor collection's extra roots: old cells written since the last collection may
+    /// point at young ones, so their children are marked (the old cells themselves stay
+    /// unmarked: they are live).
+    fn mark_remembered(&mut self) {
+        let mut refs = Vec::new();
+        let remembered = std::mem::take(&mut self.remembered);
+        for &g in &remembered {
+            refs.clear();
+            self.children(g, &mut refs);
+            for &r in &refs {
+                self.mark(r);
+            }
+        }
+        self.remembered = remembered;
+        let ropes = std::mem::take(self.remembered_ropes.get_mut());
+        for &g in &ropes {
+            refs.clear();
+            self.rope_children(g, &mut refs);
+            for &r in &refs {
+                self.mark(r);
+            }
+        }
+    }
+
+    /// A major collection's extra roots: immortal (adopted image) cells are never marked,
+    /// so their children are marked here.
+    fn mark_immortal_children(&mut self) {
+        let mut refs = Vec::new();
+        for g in self.space.immortal_cells() {
+            if self.space.is_live(g) {
+                refs.clear();
+                self.children(g, &mut refs);
+                for &r in &refs {
+                    self.mark(r);
+                }
+            }
         }
     }
 

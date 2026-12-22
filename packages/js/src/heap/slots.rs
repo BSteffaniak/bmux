@@ -29,6 +29,12 @@ const TAG_LAZY: u64 = 0xFFFF << TAG_SHIFT;
 const TAG_MASK: u64 = 0xFFFF << TAG_SHIFT;
 const LAZY_BUILTIN: u64 = 1 << 32;
 
+/// Maps a byte's old address to its new one, for relocating cells' raw internal pointers.
+///
+/// It covers a moved cell's old location and the cells it points at (see
+/// [`crate::heap::Heap::relocate_cell`]); addresses outside any moved cell map to themselves.
+pub type Relocate<'a> = &'a dyn Fn(usize) -> usize;
+
 /// One shaped property's storage in eight bytes (see the module docs).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -93,6 +99,19 @@ impl PackedSlot {
             NonNull::new((self.0 & !TAG_MASK) as usize as *mut u8)
         } else {
             None
+        }
+    }
+
+    /// Rewrites an accessor slot's pair address after the pair cell moved.
+    ///
+    /// # Safety
+    ///
+    /// `map` must send the pair's old address to where its bytes now are.
+    pub(super) unsafe fn relocate(&mut self, map: Relocate<'_>) {
+        if self.0 & TAG_MASK == TAG_ACCESSOR {
+            let addr = map((self.0 & !TAG_MASK) as usize) as u64;
+            assert!(addr & TAG_MASK == 0, "pair cell addresses fit 48 bits");
+            self.0 = TAG_ACCESSOR | addr;
         }
     }
 
@@ -268,6 +287,27 @@ impl SlotVec {
         Some(unsafe { self.ptr.as_ptr().add(self.len as usize).read() })
     }
 
+    /// Rewrites the storage address and the accessor slots' pair addresses after cells moved
+    /// (the owning object's cell, the slots cell, or pair cells).
+    ///
+    /// # Safety
+    ///
+    /// `map` must send every old address the vector refers to (its storage, its accessor
+    /// pairs) to where those bytes now are, and the storage must be readable there.
+    pub(super) unsafe fn relocate(&mut self, map: Relocate<'_>) {
+        if self.capacity() == 0 {
+            return;
+        }
+        // SAFETY: the caller's map gives the storage's new address, which holds the same
+        // `cap` slots (of which `len` are initialized).
+        self.ptr =
+            unsafe { NonNull::new_unchecked(map(self.ptr.as_ptr() as usize) as *mut PackedSlot) };
+        for slot in self.as_mut_slice() {
+            // SAFETY: as above, for each accessor's pair.
+            unsafe { slot.relocate(map) };
+        }
+    }
+
     /// Takes the slots out, leaving the vector empty (its cell becomes garbage).
     pub fn take(&mut self) -> Vec<Slot> {
         let out = self.iter().collect();
@@ -314,6 +354,21 @@ impl EnvSlots {
     }
 }
 
+impl EnvSlots {
+    /// Rewrites the values' address after the environment's cell moved.
+    ///
+    /// # Safety
+    ///
+    /// `map` must send the old address of the values to where they now are.
+    pub(super) unsafe fn relocate(&mut self, map: Relocate<'_>) {
+        if self.len != 0 {
+            // SAFETY: the caller's map gives the values' new, initialized address.
+            self.ptr =
+                unsafe { NonNull::new_unchecked(map(self.ptr.as_ptr() as usize) as *mut Val) };
+        }
+    }
+}
+
 impl std::ops::Deref for EnvSlots {
     type Target = [Val];
     fn deref(&self) -> &[Val] {
@@ -354,6 +409,18 @@ impl<T> CellBox<T> {
     /// (and never move it to another object), past its payload, that nothing else refers to.
     pub(super) const unsafe fn inline(ptr: NonNull<T>) -> Self {
         Self { ptr }
+    }
+}
+
+impl<T> CellBox<T> {
+    /// Rewrites the payload's address after the owning object's cell moved.
+    ///
+    /// # Safety
+    ///
+    /// `map` must send the payload's old address to where it now is.
+    pub(super) unsafe fn relocate(&mut self, map: Relocate<'_>) {
+        // SAFETY: the caller's map gives the payload's new, initialized address.
+        self.ptr = unsafe { NonNull::new_unchecked(map(self.ptr.as_ptr() as usize) as *mut T) };
     }
 }
 

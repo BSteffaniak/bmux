@@ -188,6 +188,30 @@ impl<'a> StrUnits<'a> {
     }
 }
 
+/// A region taken over by [`Space::adopt_regions`].
+#[derive(Clone, Copy, Debug)]
+pub enum AdoptRegion {
+    /// An unused region (left decommitted).
+    Empty,
+    /// Cells of one size class, bumped up to `bump` (a byte offset in the region), `live`
+    /// of them.
+    Class {
+        /// The class's cell size in bytes.
+        cell_bytes: u32,
+        /// Where the region's cells end.
+        bump: u32,
+        /// The cells.
+        live: u32,
+    },
+    /// One large cell spanning `regions` regions.
+    Large {
+        /// The span, in regions.
+        regions: u32,
+        /// The cell's size in bytes.
+        cell_bytes: u32,
+    },
+}
+
 /// A string cell's representation.
 pub enum StrCell<'a> {
     /// Flat code units.
@@ -201,6 +225,9 @@ const MARK: u32 = 1;
 const SURVIVED: u32 = 2;
 /// The write barrier recorded the old cell since the last collection.
 const REMEMBERED: u32 = 4;
+/// The cell is immortal (an adopted realm image's): never marked, never swept; a major
+/// collection traces its children as roots (see `Space::adopt_regions`).
+pub const IMMORTAL: u32 = 8;
 
 /// A cell header.
 #[repr(C)]
@@ -282,6 +309,7 @@ enum RegionState {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools)] // Independent per-region states, read one at a time.
 struct Region {
     used: Use,
     state: RegionState,
@@ -302,6 +330,8 @@ struct Region {
     young: bool,
     /// Listed in its class's `free_regions` (possibly stale; checked when taken).
     listed: bool,
+    /// Holds immortal cells (an adopted image): never swept, pooled or decommitted.
+    immortal: bool,
 }
 
 /// How a space reserves its cage.
@@ -604,6 +634,7 @@ impl State {
             free_head: 0,
             young: false,
             listed: false,
+            immortal: false,
         };
         index
     }
@@ -647,6 +678,7 @@ impl State {
             free_head: 0,
             young: true,
             listed: false,
+            immortal: false,
         };
         for interior in index + 1..index + total {
             self.regions[interior as usize].used = Use::Interior;
@@ -672,6 +704,7 @@ impl State {
                 free_head: 0,
                 young: false,
                 listed: false,
+                immortal: false,
             },
             count as usize,
         ));
@@ -1244,7 +1277,8 @@ impl Space {
         // SAFETY: a readable, initialized header (invariants 1–3).
         let h = unsafe { self.header(g).as_ref() };
         h.kind != KIND_FREE
-            && (h.flags & MARK != 0 || (h.flags & SURVIVED != 0 && self.state.borrow().minor))
+            && (h.flags & (MARK | IMMORTAL) != 0
+                || (h.flags & SURVIVED != 0 && self.state.borrow().minor))
     }
 
     /// Whether `g` survived a collection (an old cell), or was marked by the last one and
@@ -1307,11 +1341,140 @@ impl Space {
     pub const fn mark(&mut self, g: Gc) -> bool {
         // SAFETY: a readable, initialized header (invariants 1–3); `&mut self` is exclusive.
         let h = unsafe { self.header(g).as_mut() };
-        if h.kind == KIND_FREE || h.flags & MARK != 0 {
+        if h.kind == KIND_FREE || h.flags & (MARK | IMMORTAL) != 0 {
             return false;
         }
         h.flags |= MARK;
         true
+    }
+
+    /// Takes over regions whose cells were copied in from elsewhere (a realm image), in
+    /// region order from the cage's start, before this space allocated anything: each
+    /// region's cells must have headers flagged `SURVIVED | IMMORTAL` with their size in
+    /// granules above `SIZE_SHIFT` (0 for a large cell), and must be written to
+    /// `base() + index * REGION_BYTES` after this call commits them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the space already holds regions, or a description is invalid.
+    pub fn adopt_regions(&mut self, regions: &[AdoptRegion]) {
+        let state = self.state.get_mut();
+        assert!(state.regions.is_empty(), "adopt regions into a fresh space");
+        let mut index = 0_u32;
+        for r in regions {
+            match *r {
+                AdoptRegion::Empty => {
+                    state.frontier(1);
+                }
+                AdoptRegion::Class {
+                    cell_bytes,
+                    bump,
+                    live,
+                } => {
+                    let class = CLASSES
+                        .iter()
+                        .position(|&c| c == cell_bytes)
+                        .expect("a size class");
+                    assert!(bump as usize <= REGION_BYTES, "bump inside the region");
+                    state.frontier(1);
+                    state.commit(index, 1);
+                    #[allow(clippy::cast_possible_truncation)] // 31 classes.
+                    let used = Use::Class(class as u8);
+                    state.regions[index as usize] = Region {
+                        used,
+                        state: RegionState::Active,
+                        cell_bytes,
+                        bump,
+                        live,
+                        unswept: false,
+                        free_head: 0,
+                        young: false,
+                        listed: false,
+                        immortal: true,
+                    };
+                }
+                AdoptRegion::Large {
+                    regions: span,
+                    cell_bytes,
+                } => {
+                    state.frontier(span);
+                    state.commit(index, span);
+                    state.regions[index as usize] = Region {
+                        used: Use::Large(span),
+                        state: RegionState::Active,
+                        cell_bytes,
+                        bump: u32::try_from(FIRST_CELL + cell_bytes as usize)
+                            .expect("large cell under 4 GiB"),
+                        live: 1,
+                        unswept: false,
+                        free_head: 0,
+                        young: false,
+                        listed: false,
+                        immortal: true,
+                    };
+                    for interior in index + 1..index + span {
+                        state.regions[interior as usize].used = Use::Interior;
+                        state.regions[interior as usize].immortal = true;
+                    }
+                    index += span;
+                    continue;
+                }
+            }
+            index += 1;
+        }
+        state.live = state.regions.iter().map(|r| r.live as usize).sum();
+    }
+
+    /// The live immortal cells (adopted image cells), whose children a major collection
+    /// traces as roots.
+    #[allow(clippy::needless_collect)] // The snapshot must not hold the state borrow.
+    pub fn immortal_cells(&self) -> impl Iterator<Item = Gc> + use<> {
+        let state = self.state.borrow();
+        let cells: Vec<Gc> = (0..state.regions.len())
+            .filter(|&i| state.regions[i].immortal && state.regions[i].used != Use::Interior)
+            .flat_map(|i| state.boundaries(i))
+            .collect();
+        drop(state);
+        cells.into_iter()
+    }
+
+    /// The cage's first byte (cell `g` lives at `base + g * 8`).
+    #[must_use]
+    pub const fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    /// Rewrites the raw addresses in cell `g`'s payload after cells moved (the cell itself,
+    /// or the slots, pair and kind-payload storage it points at): slot vectors, accessor
+    /// pairs, inline kind payloads and environment bindings. `Gc` handles are not touched
+    /// (they are cage offsets).
+    ///
+    /// # Safety
+    ///
+    /// `g` must be a live cell at its new place, and `map` must send every old address its
+    /// payload points at to where those bytes now are.
+    pub unsafe fn relocate_cell(&mut self, g: Gc, map: crate::heap::Relocate<'_>) {
+        use crate::object::{ObjectKind, Props};
+        if let Some(o) = self.object_mut(g) {
+            // SAFETY: the caller's map covers the object's storage.
+            unsafe {
+                if let Props::Shaped(slots) = &mut o.props {
+                    slots.relocate(map);
+                }
+                match &mut o.kind {
+                    ObjectKind::Function(b) => b.relocate(map),
+                    ObjectKind::Native(b) => b.relocate(map),
+                    ObjectKind::Bound(b) => b.relocate(map),
+                    ObjectKind::Promise(b) => b.relocate(map),
+                    ObjectKind::Generator(b) => b.relocate(map),
+                    ObjectKind::ForIn(b) => b.relocate(map),
+                    _ => {}
+                }
+            }
+        } else if let Some(e) = self.env_mut(g) {
+            // SAFETY: as above.
+            unsafe { e.slots.relocate(map) };
+        }
     }
 
     /// Every allocated cell (free cells and dead ones of unswept regions included; see
@@ -1365,7 +1528,10 @@ impl Space {
         }
         for index in 0..state.regions.len() {
             let region = &mut state.regions[index];
-            if region.state != RegionState::Active || region.used == Use::Interior {
+            if region.state != RegionState::Active
+                || region.used == Use::Interior
+                || region.immortal
+            {
                 continue;
             }
             // A minor collection marked only young cells: regions without any keep their
@@ -1755,5 +1921,129 @@ mod tests {
         let b = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
         let seen: Vec<_> = space.objects().map(|(g, _)| g).collect();
         assert_eq!(seen, vec![a, b]);
+    }
+    /// Moves cell `g` to a fresh cell of its size (a bitwise copy; the old cell becomes
+    /// free without dropping its payload); returns the new cell and the old address range.
+    fn move_cell(space: &Space, g: crate::value::Gc) -> (crate::value::Gc, std::ops::Range<usize>) {
+        let bytes = space.cell_bytes(g);
+        let new = space.cell(bytes);
+        let old = space.header(g).as_ptr().cast::<u8>();
+        let to = space.header(new).as_ptr().cast::<u8>();
+        // SAFETY: two distinct cells of `bytes` bytes; the old one is retired without a drop,
+        // so its payload has one owner (the copy).
+        unsafe {
+            std::ptr::copy_nonoverlapping(old, to, bytes);
+            (*space.header(g).as_ptr()).kind = super::KIND_FREE;
+        }
+        let start = old as usize;
+        (new, start..start + bytes)
+    }
+
+    #[test]
+    fn relocated_cells_read_back() {
+        use crate::heap::PackedSlot;
+        use crate::object::{PromiseData, PromiseState, Props, Slot};
+        let mut space = space();
+        let target = space.alloc_object(Object::new(None, ObjectKind::Ordinary));
+        let pair = space.alloc_accessor(Some(target), None);
+        let o = space.alloc_object_payload(
+            Object::new(None, ObjectKind::Ordinary),
+            2,
+            PromiseData {
+                state: PromiseState::Pending {
+                    fulfill: Vec::new(),
+                    reject: Vec::new(),
+                },
+                handled: true,
+            },
+            ObjectKind::Promise,
+        );
+        if let Props::Shaped(s) = &mut space.object_mut(o).unwrap().props {
+            s.push(PackedSlot::data(Val::number(7.0)));
+            s.push(pair);
+        }
+        let e = space.alloc_env(env(), 3, |i| {
+            Val::number(f64::from(u32::try_from(i).unwrap()))
+        });
+        let pair_cell = space.cell_of_payload(pair.pair().unwrap());
+        // Move the object, the environment and the accessor pair's cell.
+        let (o2, o_old) = move_cell(&space, o);
+        let (e2, e_old) = move_cell(&space, e);
+        let (p2, p_old) = move_cell(&space, pair_cell);
+        let at = |g: crate::value::Gc| space.header(g).as_ptr() as usize;
+        let moved = [(o_old, at(o2)), (e_old, at(e2)), (p_old, at(p2))];
+        let map = |a: usize| {
+            moved
+                .iter()
+                .find(|(range, _)| range.contains(&a))
+                .map_or(a, |(range, to)| to + (a - range.start))
+        };
+        for g in [o2, e2] {
+            // SAFETY: the moved cells and every cell they point at are covered by `map`.
+            unsafe { space.relocate_cell(g, &map) };
+        }
+        let obj = space.object(o2).unwrap();
+        let Props::Shaped(s) = &obj.props else {
+            panic!("shaped");
+        };
+        assert!(matches!(s.get(0), Some(Slot::Data(v)) if v.as_number() == Some(7.0)));
+        assert!(
+            matches!(s.get(1), Some(Slot::Accessor { get: Some(t), set: None }) if t == target)
+        );
+        assert_eq!(
+            space.cell_of_payload(s.as_slice()[1].pair().unwrap()),
+            p2,
+            "the accessor now names the moved pair cell"
+        );
+        assert!(matches!(&obj.kind, ObjectKind::Promise(p) if p.handled));
+        let env = space.env(e2).unwrap();
+        assert_eq!(env.slots.len(), 3);
+        assert_eq!(env.slots[2].as_number(), Some(2.0));
+    }
+
+    #[test]
+    fn adopted_immortal_regions_survive_collections() {
+        let mut space = space();
+        space.adopt_regions(&[
+            super::AdoptRegion::Class {
+                cell_bytes: 32,
+                bump: u32::try_from(super::FIRST_CELL + 32).unwrap(),
+                live: 1,
+            },
+            super::AdoptRegion::Empty,
+        ]);
+        let g = crate::value::Gc::from_raw(u32::try_from(super::FIRST_CELL / GRANULE).unwrap());
+        // SAFETY: the adopted region is committed; write one one-byte string cell there.
+        #[allow(clippy::cast_ptr_alignment)] // Cell payloads are 8-aligned.
+        unsafe {
+            let h = super::header_at(space.base(), g);
+            h.as_ptr().write(super::Header {
+                kind: super::KIND_STR8,
+                flags: super::SURVIVED | super::IMMORTAL | ((32 / 8) << super::SIZE_SHIFT),
+            });
+            let head = h.as_ptr().cast::<u8>().add(super::HEADER);
+            head.cast::<super::StrHead>().write(super::StrHead {
+                len: 2,
+                hash: std::cell::Cell::new(0),
+            });
+            head.add(std::mem::size_of::<super::StrHead>())
+                .copy_from(b"hi".as_ptr(), 2);
+        }
+        assert!(!space.mark(g), "immortal cells are not marked");
+        assert!(space.is_live(g));
+        for minor in [false, true] {
+            space.set_minor(minor);
+            space.begin_sweep(0, minor);
+            space.finish_sweep();
+            assert!(matches!(
+                space.string(g),
+                Some(super::StrCell::Flat(_, super::StrUnits::Latin1(b"hi")))
+            ));
+        }
+        assert_eq!(space.immortal_cells().collect::<Vec<_>>(), vec![g]);
+        assert_eq!(space.cell_bytes(g), 32);
+        // New cells still go to regions of their own.
+        let fresh = space.alloc_str8(b"x");
+        assert_ne!(super::State::region_index(fresh), 0);
     }
 }
