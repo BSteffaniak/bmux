@@ -288,6 +288,11 @@ impl RenderBackend for GpuBackend {
                 "cells are made on the CPU".to_owned(),
             ));
         }
+        if spec.samples != [1, 1] {
+            return Err(RenderError::Unsupported(
+                "several samples per pixel are only drawn on the CPU".to_owned(),
+            ));
+        }
         Ok(())
     }
 

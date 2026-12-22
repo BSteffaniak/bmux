@@ -1,6 +1,7 @@
 //! The pixel buffer and how it becomes cells.
 
 use bmux_color::Rgb;
+use bmux_color::ansi::XTERM_16;
 use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::image::{
     ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat,
@@ -322,7 +323,10 @@ fn half_block(upper: Color, lower: Color) -> (&'static str, Style) {
 pub struct ColorHold {
     threshold: u8,
     cells: Size,
-    shown: Vec<Option<[Rgb; 2]>>,
+    /// How many pixels a cell shows.
+    pixels: usize,
+    /// Each cell's pixels, packed ([`pack`]); `0` for a cell that showed nothing yet.
+    shown: Vec<u32>,
 }
 
 impl ColorHold {
@@ -332,6 +336,7 @@ impl ColorHold {
         Self {
             threshold,
             cells: Size::new(0, 0),
+            pixels: 2,
             shown: Vec::new(),
         }
     }
@@ -344,16 +349,22 @@ impl ColorHold {
 
     /// Forget what every cell showed.
     pub fn clear(&mut self) {
-        self.shown.fill(None);
+        self.shown.fill(0);
     }
 
     /// Track a viewport of `cells`; a new size forgets everything.
     pub fn resize(&mut self, cells: Size) {
-        if cells != self.cells {
+        self.resize_for(cells, 2);
+    }
+
+    /// Track `cells` of `pixels` pixels each; another size of either forgets everything.
+    pub(super) fn resize_for(&mut self, cells: Size, pixels: usize) {
+        if cells != self.cells || pixels != self.pixels {
             self.cells = cells;
+            self.pixels = pixels;
+            let count = usize::from(cells.width) * usize::from(cells.height) * pixels;
             self.shown.clear();
-            self.shown
-                .resize(usize::from(cells.width) * usize::from(cells.height), None);
+            self.shown.resize(count, 0);
         }
     }
 
@@ -361,32 +372,42 @@ impl ColorHold {
     /// showed last when both are within the threshold of that, else `pixels`, which it then
     /// remembers. Outside the tracked size, `pixels` unchanged.
     pub fn hold(&mut self, column: u16, row: u16, pixels: [Rgb; 2]) -> [Rgb; 2] {
-        if column >= self.cells.width || row >= self.cells.height {
+        if column >= self.cells.width || row >= self.cells.height || self.pixels != 2 {
             return pixels;
         }
         let index = usize::from(row) * usize::from(self.cells.width) + usize::from(column);
-        held(&mut self.shown[index], self.threshold, pixels)
+        let mut pixels = pixels.map(pack);
+        held(
+            &mut self.shown[index * 2..index * 2 + 2],
+            self.threshold,
+            &mut pixels,
+        );
+        pixels.map(unpack)
     }
 
-    /// What each cell showed, row by row, for [`held`].
-    pub(super) fn cells_mut(&mut self) -> &mut [Option<[Rgb; 2]>] {
+    /// What each cell showed, row by row, each its pixels, for [`held`].
+    pub(super) fn pixels_mut(&mut self) -> &mut [u32] {
         &mut self.shown
     }
 }
 
-/// [`ColorHold::hold`] of the cell that showed `shown`.
-pub(super) fn held(shown: &mut Option<[Rgb; 2]>, threshold: u8, pixels: [Rgb; 2]) -> [Rgb; 2] {
-    let close = |a: Rgb, b: Rgb| {
-        a.r.abs_diff(b.r) <= threshold
-            && a.g.abs_diff(b.g) <= threshold
-            && a.b.abs_diff(b.b) <= threshold
+/// [`ColorHold::hold`] of the cell that showed `shown`, for its new `pixels` (as many), both
+/// packed.
+#[inline]
+pub(super) fn held(shown: &mut [u32], threshold: u8, pixels: &mut [u32]) {
+    let close = |(a, b): (&u32, &u32)| {
+        // A cell that showed nothing has no alpha, which is too far from a pixel's.
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        a[3] == b[3]
+            && a[..3]
+                .iter()
+                .zip(&b[..3])
+                .all(|(a, b)| a.abs_diff(*b) <= threshold)
     };
-    match *shown {
-        Some(shown) if close(shown[0], pixels[0]) && close(shown[1], pixels[1]) => shown,
-        _ => {
-            *shown = Some(pixels);
-            pixels
-        }
+    if shown.iter().zip(&*pixels).all(close) {
+        pixels.copy_from_slice(shown);
+    } else {
+        shown.copy_from_slice(pixels);
     }
 }
 
@@ -439,9 +460,12 @@ pub enum Palette {
         /// Whether to dither.
         dither: bool,
     },
+    /// The 16 ANSI colours, nearest by squared distance in RGB to xterm's defaults, or to the
+    /// terminal's own where [`CellOptions::ansi`](super::CellOptions::ansi) has them.
+    Ansi16,
 }
 
-/// The 4 × 4 Bayer matrix.
+/// The 4 × 4 Bayer matrix, by row and column.
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 /// The xterm colour cube's channel levels.
@@ -455,20 +479,77 @@ impl Palette {
             Self::TrueColor => Color::Rgb(color.r, color.g, color.b),
             Self::Xterm256 { dither } => {
                 let color = if dither {
-                    // Thresholds spread over about one cube step (40), centred on zero.
-                    let level = i16::from(BAYER[usize::from(y % 4)][usize::from(x % 4)]);
-                    let offset = (level * 2 + 1) * 40 / 32 - 20;
-                    let shift = |channel: u8| {
-                        u8::try_from((i16::from(channel) + offset).clamp(0, 255)).unwrap_or(0)
-                    };
-                    Rgb::new(shift(color.r), shift(color.g), shift(color.b))
+                    Inks::Xterm.shifted(color, usize::from(x), usize::from(y))
                 } else {
                     color
                 };
                 Color::Indexed(xterm_256(color))
             }
+            Self::Ansi16 => Inks::Ansi(XTERM_16).nearest(color).0,
         }
     }
+}
+
+/// The colours a palette comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Inks {
+    /// Every one.
+    All,
+    /// xterm's 16 to 255.
+    Xterm,
+    /// The 16 ANSI colours, as the terminal shows them.
+    Ansi([Rgb; 16]),
+}
+
+impl Inks {
+    /// The cell colour nearest to `color`, and the colour that shows.
+    #[inline]
+    pub(super) fn nearest(&self, color: Rgb) -> (Color, Rgb) {
+        match self {
+            Self::All => (Color::Rgb(color.r, color.g, color.b), color),
+            Self::Xterm => {
+                let index = xterm_256(color);
+                (Color::Indexed(index), bmux_color::ansi::xterm_256(index))
+            }
+            Self::Ansi(colors) => {
+                let mut nearest = (i32::MAX, 0);
+                for (index, &candidate) in colors.iter().enumerate() {
+                    let distance = distance(color, candidate);
+                    if distance < nearest.0 {
+                        nearest = (distance, index);
+                    }
+                }
+                (Color::ANSI_16[nearest.1], colors[nearest.1])
+            }
+        }
+    }
+
+    /// `color` moved by the ordered dither's threshold of pixel `(x, y)`: each channel by
+    /// `(2 · level + 1) · step / 32 - step / 2` (rounded down), with the level of [`BAYER`] and a
+    /// step of about how far the palette's colours lie apart, clamped.
+    #[inline]
+    pub(super) fn shifted(&self, color: Rgb, x: usize, y: usize) -> Rgb {
+        let step = match self {
+            Self::All => return color,
+            Self::Xterm => 40,
+            Self::Ansi(_) => 96,
+        };
+        let level = i16::from(BAYER[y % 4][x % 4]);
+        let offset = (level * 2 + 1) * step / 32 - step / 2;
+        let shift =
+            |channel: u8| u8::try_from((i16::from(channel) + offset).clamp(0, 255)).unwrap_or(0);
+        Rgb::new(shift(color.r), shift(color.g), shift(color.b))
+    }
+}
+
+/// The squared distance between two colours in RGB.
+#[inline]
+fn distance(a: Rgb, b: Rgb) -> i32 {
+    let square = |a: u8, b: u8| {
+        let delta = i32::from(a) - i32::from(b);
+        delta * delta
+    };
+    square(a.r, b.r) + square(a.g, b.g) + square(a.b, b.b)
 }
 
 /// The nearest xterm colour among the cube and the grey ramp (16–255), by squared distance in

@@ -5,12 +5,12 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bmux_cpu_dispatch::{Limit, tier_name, with_limit};
-use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePayload;
 
 use super::backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
+use super::encode::{CellPixels, Coloring, Diffusion, Grid, finish, samples_supported};
 use super::frame::{ColorHold, FrameBuffer};
-use super::output::{CellFrame, RenderSpec, Rendered};
+use super::output::{CellFrame, Dither, RenderSpec, Rendered};
 use super::raster::RasterStats;
 use super::scene::SceneList;
 use super::tiles::{Job, Outputs, Tiles};
@@ -52,6 +52,9 @@ pub struct CpuBackend {
     frames: Spares<FrameBuffer>,
     cells: Spares<CellFrame>,
     images: Spares<[u8]>,
+    /// The cells' pixels of frames whose errors are diffused, and the errors.
+    pixels: Vec<Vec<CellPixels>>,
+    diffusion: Diffusion,
 }
 
 /// A frame submitted and not collected.
@@ -126,9 +129,25 @@ impl CpuBackend {
                 })
             })
             .map(|mut hold| {
-                hold.resize(scene.cells());
+                let pixels = spec.cells.map_or(2, |options| {
+                    let [columns, rows] = options.encoding.density();
+                    usize::from(columns * rows)
+                });
+                hold.resize_for(scene.cells(), pixels);
                 hold
             });
+        let diffused = spec
+            .cells
+            .is_some_and(|options| options.inks().1 == Dither::ErrorDiffusion);
+        let pixels = diffused.then(|| {
+            let cells = scene.cells();
+            let mut pixels = self.pixels.pop().unwrap_or_default();
+            pixels.resize(
+                usize::from(cells.width) * usize::from(cells.height),
+                CellPixels::default(),
+            );
+            pixels
+        });
         Buffers {
             frame: spec
                 .frame
@@ -144,9 +163,33 @@ impl CpuBackend {
                     .unwrap_or_else(|| std::iter::repeat_n(0, length).collect())
             }),
             hold,
+            pixels,
             scene,
             spec,
         }
+    }
+
+    /// Diffuse the errors of `buffers`' cells, whose pixels are drawn, and encode them.
+    fn diffuse(&mut self, buffers: &mut Buffers) {
+        let Some(mut pixels) = buffers.pixels.take() else {
+            return;
+        };
+        let cells = buffers.scene.cells();
+        if let (Some(options), Some(frame)) = (&buffers.spec.cells, &mut buffers.cells)
+            && let Some(frame) = Arc::get_mut(frame)
+        {
+            let grid = Grid::new(options.encoding, buffers.spec.samples);
+            finish(
+                &mut pixels,
+                &mut self.diffusion,
+                options.encoding,
+                grid,
+                usize::from(cells.width),
+                &Coloring::new(options),
+                frame.cells_mut(),
+            );
+        }
+        self.pixels.push(pixels);
     }
 
     /// What was drawn into `buffers`, which are kept for reuse.
@@ -158,6 +201,7 @@ impl CpuBackend {
             cells,
             hold,
             image,
+            pixels: _,
         } = buffers;
         let mut rendered = Rendered::new(stats);
         if let Some(hold) = hold {
@@ -206,7 +250,9 @@ impl CpuBackend {
                 self.drawing = drawing;
                 return;
             }
-            let scenes = drawing.iter().map(|(_, buffers)| &*buffers.scene);
+            let scenes = drawing
+                .iter()
+                .map(|(_, buffers)| (&*buffers.scene, buffers.spec.samples));
             let threads = self.tiles.threads(scenes, self.most_threads());
             let jobs = drawing.iter_mut().map(|(_, buffers)| buffers.job());
             let tiles = &mut self.tiles;
@@ -214,7 +260,11 @@ impl CpuBackend {
                 Some(limit) => with_limit(limit, || tiles.draw(jobs, threads)),
                 None => tiles.draw(jobs, threads),
             }
-            while let Some((index, buffers)) = drawing.pop() {
+            while let Some((index, mut buffers)) = drawing.pop() {
+                match self.simd {
+                    Some(limit) => with_limit(limit, || self.diffuse(&mut buffers)),
+                    None => self.diffuse(&mut buffers),
+                }
                 let stats = self.tiles.stats[drawing.len()];
                 self.waiting[index].state = State::Drawn(self.rendered(buffers, stats));
             }
@@ -231,6 +281,7 @@ struct Buffers {
     frame: Option<Arc<FrameBuffer>>,
     cells: Option<Arc<CellFrame>>,
     hold: Option<ColorHold>,
+    pixels: Option<Vec<CellPixels>>,
     image: Option<Arc<[u8]>>,
 }
 
@@ -238,6 +289,7 @@ impl Buffers {
     fn job(&mut self) -> Job<'_> {
         Job {
             scene: &self.scene,
+            samples: self.spec.samples,
             outputs: Outputs {
                 frame: self.frame.as_mut().and_then(Arc::get_mut),
                 cells: self
@@ -246,6 +298,7 @@ impl Buffers {
                     .and_then(Arc::get_mut)
                     .zip(self.spec.cells),
                 hold: self.hold.as_mut(),
+                pixels: self.pixels.as_deref_mut(),
                 image: self
                     .image
                     .as_mut()
@@ -268,8 +321,8 @@ impl RenderBackend for CpuBackend {
         BackendInfo::new("CPU", format!("{tier}, {threads}"), false)
     }
 
-    fn supports(&self, _spec: &RenderSpec) -> Result<(), RenderError> {
-        Ok(())
+    fn supports(&self, spec: &RenderSpec) -> Result<(), RenderError> {
+        samples_supported(spec.samples)
     }
 
     fn submit(&mut self, scene: &Arc<SceneList>, spec: &RenderSpec) -> Result<Ticket, RenderError> {
@@ -277,16 +330,29 @@ impl RenderBackend for CpuBackend {
         if let Some(options) = &spec.cells {
             let [columns, rows] = options.encoding.density();
             let (cells, pixels) = (scene.cells(), scene.pixels());
-            let wanted = Size::new(
-                cells.width.saturating_mul(columns),
-                cells.height.saturating_mul(rows),
-            );
-            if pixels != wanted {
+            let wanted = [
+                cells.width.checked_mul(columns),
+                cells.height.checked_mul(rows),
+            ];
+            if wanted != [Some(pixels.width), Some(pixels.height)] {
                 return Err(RenderError::Unsupported(format!(
-                    "{:?} cells need a view of {} x {} pixels, not {} x {}",
-                    options.encoding, wanted.width, wanted.height, pixels.width, pixels.height
+                    "{:?} cells need a view of {columns} x {rows} pixels per cell, not {} x {} \
+                     pixels for {} x {} cells",
+                    options.encoding, pixels.width, pixels.height, cells.width, cells.height
                 )));
             }
+        }
+        let [across, down] = spec.samples;
+        let pixels = scene.pixels();
+        let sides = [
+            pixels.width.checked_mul(across),
+            pixels.height.checked_mul(down),
+        ];
+        if sides.contains(&None) || sides[1] == Some(u16::MAX) {
+            return Err(RenderError::Unsupported(format!(
+                "{} x {} pixels of {across} x {down} samples",
+                pixels.width, pixels.height
+            )));
         }
         if self.waiting.len() >= MAX_WAITING {
             self.waiting.pop_front();

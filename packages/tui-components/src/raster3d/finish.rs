@@ -192,22 +192,32 @@ const fn scatter(value: u64) -> u64 {
 }
 
 impl Finish {
-    /// Finish the pixels of row `y` from column `x0` on, of a view of `size` pixels: `colors`
-    /// (packed, see [`pack`]) with their depths `depth` (`0` where nothing was drawn).
-    pub(super) fn apply(&self, size: Size, y: u16, x0: u16, colors: &mut [u32], depth: &[f64]) {
+    /// Finish the samples of row `y` from column `x0` on, of a view of `size` samples, `across`
+    /// and `down` to a pixel: `colors` (packed, see [`pack`]) with their depths `depth` (`0`
+    /// where nothing was drawn). The sky's rows and its stars are of whole pixels.
+    pub(super) fn apply(
+        &self,
+        size: Size,
+        [across, down]: [u16; 2],
+        y: u16,
+        x0: u16,
+        colors: &mut [u32],
+        depth: &[f64],
+    ) {
         if let Background::Gradient(gradient) = &self.background {
-            let sky = gradient.row(y);
+            let row = y / down;
+            let sky = gradient.row(row);
             let packed = pack(sky);
             for (color, &depth) in colors.iter_mut().zip(depth) {
                 *color = if depth > 0.0 { *color } else { packed };
             }
             if let Some(stars) = gradient.stars.filter(|stars| stars.amount > 0.0) {
                 let block = stars.size.map(|side| side.max(1));
-                if f64::from(y) < f64::from(block[1]).mul_add(-3.0, gradient.horizon_row) {
+                if f64::from(row) < f64::from(block[1]).mul_add(-3.0, gradient.horizon_row) {
                     for ((x, color), &depth) in (x0..).zip(colors.iter_mut()).zip(depth) {
                         if depth <= 0.0 {
-                            let x = i64::from(x / block[0]) + stars.shift;
-                            *color = pack(stars.over(sky, x, y / block[1]));
+                            let x = i64::from(x / across / block[0]) + stars.shift;
+                            *color = pack(stars.over(sky, x, row / block[1]));
                         }
                     }
                 }

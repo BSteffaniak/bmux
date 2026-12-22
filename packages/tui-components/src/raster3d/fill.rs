@@ -142,13 +142,13 @@ pub(super) struct Disc {
     pub radius_x: f64,
     pub radius_y: f64,
     pub inverse: f64,
-    /// Keep only the pixels whose centres lie within the radii.
+    /// Keep only the pixels whose centres lie within the radii (half a view's pixel at least).
     pub round: bool,
     pub coverage: f64,
     pub tag: u32,
 }
 
-/// An end of a projected streak.
+/// An end of a projected streak, in pixels of the view, however many samples each has.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StrokeEnd {
     pub x: f64,
@@ -167,6 +167,8 @@ pub(super) struct Stroke {
     pub colors: [[f64; 3]; 2],
     pub coverage: f64,
     pub tag: u32,
+    /// A sample's width and height, in pixels.
+    pub sample: [f64; 2],
 }
 
 impl Prim {
@@ -799,8 +801,8 @@ fn disc(target: &mut Target<'_>, bounds: Bounds, color: u32, disc: &Disc) -> u64
         for px in cut.x0..=cut.x1 {
             if disc.round {
                 let (dx, dy) = (
-                    (f64::from(px) + 0.5 - disc.x) / disc.radius_x.max(0.5),
-                    (f64::from(py) + 0.5 - disc.y) / disc.radius_y.max(0.5),
+                    (f64::from(px) + 0.5 - disc.x) / disc.radius_x,
+                    (f64::from(py) + 0.5 - disc.y) / disc.radius_y,
                 );
                 if dx.mul_add(dx, dy * dy) > 1.0 {
                     continue;
@@ -821,16 +823,21 @@ fn stroke(target: &mut Target<'_>, bounds: Bounds, stroke: &Stroke) -> u64 {
     let Some(cut) = target.cut(bounds) else {
         return 0;
     };
-    let Stroke { tail, head, .. } = stroke;
+    let Stroke {
+        tail,
+        head,
+        sample: [across, down],
+        ..
+    } = stroke;
     let (dx, dy) = (head.x - tail.x, head.y - tail.y);
     let length = dx.mul_add(dx, dy * dy);
     // The pixel under the head is always drawn, so a streak never vanishes.
     let head_pixel = (head.x.floor(), head.y.floor());
     let mut written = 0;
     for py in cut.y0..=cut.y1 {
-        let cy = f64::from(py) + 0.5;
+        let cy = (f64::from(py) + 0.5) * down;
         for px in cut.x0..=cut.x1 {
-            let cx = f64::from(px) + 0.5;
+            let cx = (f64::from(px) + 0.5) * across;
             // Where along the stroke the pixel's centre lies nearest, `0` at the tail.
             let t = if length > 0.0 {
                 ((cx - tail.x).mul_add(dx, (cy - tail.y) * dy) / length).clamp(0.0, 1.0)
@@ -840,8 +847,8 @@ fn stroke(target: &mut Target<'_>, bounds: Bounds, stroke: &Stroke) -> u64 {
             let (nx, ny) = (dx.mul_add(t, tail.x), dy.mul_add(t, tail.y));
             let half = (head.half - tail.half).mul_add(t, tail.half);
             let (ex, ey) = (cx - nx, cy - ny);
-            let inside = ex.mul_add(ex, ey * ey) <= half * half
-                || (f64::from(px), f64::from(py)) == head_pixel;
+            let inside =
+                ex.mul_add(ex, ey * ey) <= half * half || (cx.floor(), cy.floor()) == head_pixel;
             if !inside || !screen_door(px, py, stroke.coverage) {
                 continue;
             }

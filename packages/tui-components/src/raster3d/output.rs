@@ -2,12 +2,15 @@
 
 use std::sync::Arc;
 
+use bmux_color::Rgb;
+use bmux_color::ansi::XTERM_16;
 use bmux_tui::geometry::Size;
 use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::{Color, Style};
 
-use super::frame::{FrameBuffer, PaintOptions};
+use super::frame::{FrameBuffer, Inks, PaintOptions, Palette};
+use super::glyphs::{BRAILLE, OCTANTS, QUADRANTS, SEXTANTS};
 use super::raster::RasterStats;
 
 /// What one [`RenderBackend::submit`](super::RenderBackend::submit) should give: any of the
@@ -15,7 +18,7 @@ use super::raster::RasterStats;
 ///
 /// Nothing is asked for at first, and a backend only does what is. Built with its methods, so
 /// a new output or setting changes no caller.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct RenderSpec {
     /// Give the scene's pixels with their depths and tags ([`Rendered::frame`]).
@@ -28,6 +31,20 @@ pub struct RenderSpec {
     /// ([`CellOptions::hold`]) looks at the stream's last one, so a backend that draws two
     /// views needs a stream for each.
     pub stream: u32,
+    /// How many samples each pixel of the scene's view is the mean of, across and down: 1, 2 or
+    /// 4 each. More make edges smoother and change nothing else: sizes in pixels (a sprite's
+    /// least, the sky's rows, its stars, the pattern of [`Dither`]) stay what they are. The
+    /// screen door of dithered draws is a sample fine, so its mean is a transparency.
+    ///
+    /// Cells and images are of whole pixels. The pixels of [`Self::frame`] are the samples:
+    /// there are `samples` times as many each way.
+    pub samples: [u16; 2],
+}
+
+impl Default for RenderSpec {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RenderSpec {
@@ -39,6 +56,7 @@ impl RenderSpec {
             cells: None,
             image: None,
             stream: 0,
+            samples: [1, 1],
         }
     }
 
@@ -71,6 +89,13 @@ impl RenderSpec {
         self.stream = stream;
         self
     }
+
+    /// Take `samples` samples (across, down) for each pixel ([`Self::samples`](field@Self::samples)).
+    #[must_use]
+    pub const fn samples(mut self, samples: [u16; 2]) -> Self {
+        self.samples = samples;
+        self
+    }
 }
 
 /// How pixels become cells.
@@ -84,6 +109,33 @@ pub struct CellOptions {
     /// Keep what a cell showed in its stream's last frame while every one of its pixels is
     /// within this of it, per channel (`0`: off; see [`ColorHold`](super::ColorHold)).
     pub hold: u8,
+    /// How a palette of fixed colours shows the ones between them. No effect on
+    /// [`Palette::TrueColor`].
+    pub dither: Dither,
+    /// The terminal's 16 colours for [`Palette::Ansi16`], where they are known (from
+    /// `bmux_tui::capabilities::TerminalColorReport`); xterm's otherwise.
+    pub ansi: Option<[Rgb; 16]>,
+    /// Bring only the cells that changed back from where the cells are made. This is about
+    /// cost alone: [`Rendered::cells`] is the whole frame either way, and a backend that makes
+    /// cells where they are needed ignores it.
+    pub diff_readback: bool,
+}
+
+/// How a palette of fixed colours shows the ones between them.
+///
+/// [`super::CellEncoder`]'s algorithm works on the pixels a cell shows, before the glyph is chosen,
+/// so with more pixels per cell the pattern is finer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Dither {
+    /// Not at all: every pixel its nearest colour, in bands.
+    #[default]
+    None,
+    /// By a fixed 4 × 4 pattern (Bayer's): still where the picture is, and as cheap as none.
+    /// The same as [`Palette::Xterm256`]'s own `dither`.
+    Ordered,
+    /// By passing each pixel's error on to its neighbours (Floyd and Steinberg): the closest
+    /// colours, but the pattern flickers in a moving picture, and one thread does it.
+    ErrorDiffusion,
 }
 
 impl CellOptions {
@@ -113,6 +165,39 @@ impl CellOptions {
         self.hold = threshold;
         self
     }
+
+    /// Return these options with `dither`.
+    #[must_use]
+    pub const fn dither(mut self, dither: Dither) -> Self {
+        self.dither = dither;
+        self
+    }
+
+    /// Return these options with the terminal's 16 ANSI colours.
+    #[must_use]
+    pub const fn ansi(mut self, colors: Option<[Rgb; 16]>) -> Self {
+        self.ansi = colors;
+        self
+    }
+
+    /// Return these options with [`Self::diff_readback`] on or off.
+    #[must_use]
+    pub const fn diff_readback(mut self, on: bool) -> Self {
+        self.diff_readback = on;
+        self
+    }
+
+    /// The palette's colours, and how it is dithered.
+    pub(super) fn inks(&self) -> (Inks, Dither) {
+        match self.paint.palette {
+            Palette::TrueColor => (Inks::All, Dither::None),
+            Palette::Xterm256 { dither: true } if self.dither == Dither::None => {
+                (Inks::Xterm, Dither::Ordered)
+            }
+            Palette::Xterm256 { .. } => (Inks::Xterm, self.dither),
+            Palette::Ansi16 => (Inks::Ansi(self.ansi.unwrap_or(XTERM_16)), self.dither),
+        }
+    }
 }
 
 /// The glyphs cells are made of: which part of a cell shows its foreground.
@@ -122,15 +207,48 @@ pub enum CellEncoding {
     /// Two pixels, one above the other: `▀`, or a space where they are equal.
     #[default]
     HalfBlocks,
+    /// Four pixels, 2 × 2 (`▚`).
+    Quadrants,
+    /// Six pixels, 2 × 3 (Unicode 13).
+    Sextants,
+    /// Eight pixels, 2 × 4 (Unicode 16).
+    Octants,
+    /// Eight dots, 2 × 4 (`⢕`): in every terminal's fonts, but the dots leave most of the cell
+    /// to the background.
+    Braille,
 }
 
 impl CellEncoding {
-    /// The pixels per cell (columns, rows) it shows: the density of the view to draw
-    /// ([`View::with_density`](super::View::with_density)).
+    /// Every encoding, fewer pixels per cell first.
+    pub const ALL: [Self; 5] = [
+        Self::HalfBlocks,
+        Self::Quadrants,
+        Self::Sextants,
+        Self::Octants,
+        Self::Braille,
+    ];
+
+    /// The name settings use.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::HalfBlocks => "half-blocks",
+            Self::Quadrants => "quadrants",
+            Self::Sextants => "sextants",
+            Self::Octants => "octants",
+            Self::Braille => "braille",
+        }
+    }
+
+    /// The pixels per cell (columns, rows) it shows. A view drawn as these cells has this
+    /// density ([`View::with_density`](super::View::with_density)).
     #[must_use]
     pub const fn density(self) -> [u16; 2] {
         match self {
             Self::HalfBlocks => [1, 2],
+            Self::Quadrants => [2, 2],
+            Self::Sextants => [2, 3],
+            Self::Octants | Self::Braille => [2, 4],
         }
     }
 
@@ -145,6 +263,10 @@ impl CellEncoding {
                 0b10 => "▄",
                 _ => "█",
             },
+            Self::Quadrants => QUADRANTS[(pattern & 0xf) as usize],
+            Self::Sextants => SEXTANTS[(pattern & 0x3f) as usize],
+            Self::Octants => OCTANTS[pattern as usize],
+            Self::Braille => BRAILLE[pattern as usize],
         }
     }
 }
@@ -211,6 +333,11 @@ impl CellFrame {
     #[must_use]
     pub fn cells(&self) -> &[RasterCell] {
         &self.cells
+    }
+
+    /// Its cells, to change.
+    pub(super) fn cells_mut(&mut self) -> &mut [RasterCell] {
+        &mut self.cells
     }
 
     /// Cell `(x, y)`.

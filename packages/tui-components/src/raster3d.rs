@@ -1,5 +1,8 @@
-//! Solid 3D scenes (feature `raster3d`): a z-buffered triangle rasterizer drawing into a
-//! caller-owned pixel buffer, painted into cells as half blocks, two pixels per cell.
+//! Solid 3D scenes (feature `raster3d`): a z-buffered triangle rasterizer, shown as terminal
+//! cells or as an image.
+//!
+//! Cells are half blocks, quadrants, sextants, octants or braille. [`Raster3d`] chooses among all
+//! of it for a target and draws; the rest is what it is made of.
 //!
 //! The [`crate::world`] module puts components on surfaces in space; this module draws solid
 //! meshes (buildings, roads, vehicles) that hide each other per pixel. It reuses the world's
@@ -66,6 +69,26 @@
 //! // Then, in a paint: frame.paint(cx, 0, 0, &PaintOptions::default());
 //! ```
 //!
+//! # Choosing
+//!
+//! [`Raster3d::builder`] has every lever, each with a default, and
+//! [`build`](Raster3dBuilder::build) settles them for a [`TargetCapabilities`]:
+//!
+//! | Lever | Choices | Unless said |
+//! | --- | --- | --- |
+//! | [`backend`](Raster3dBuilder::backend) | [`Backend`]: automatic, a GPU (which one), the CPU (threads, vector instructions) | the user's settings, else automatic |
+//! | [`output`](Raster3dBuilder::output), [`or_output`](Raster3dBuilder::or_output) | a list of [`Output`]s, the first the target shows | pixels where the presenter draws them, else the finest blocks the target is known to draw |
+//! | [`supersample`](Raster3dBuilder::supersample) | 1, 2, 4, 8 or 16 samples for each pixel | 1 |
+//! | [`density`](Raster3dBuilder::density) | an image's pixels per cell | 8 × 16, or 16 × 32 for large cells |
+//! | [`palette`](Raster3dBuilder::palette) | [`Palette`]: every colour, xterm's 256, the 16 ANSI colours | what the target has |
+//! | [`dither`](Raster3dBuilder::dither) | [`Dither`]: none, ordered, error diffusion | none |
+//! | [`frame_latency`](Raster3dBuilder::frame_latency) | frames a GPU may be behind | 0 |
+//! | [`diff_readback`](Raster3dBuilder::diff_readback) | whether a GPU sends back only changed cells | yes |
+//! | [`fallback`](Raster3dBuilder::fallback) | the CPU draws what the backend cannot, or an error | the CPU |
+//!
+//! [`Raster3d::report`] says what was chosen, what was not, and why. This crate links no GPU:
+//! a [`BackendProvider`] from one that does brings it.
+//!
 //! # Backends
 //!
 //! A [`Recorder`] has [`Rasterizer`]'s draws, takes meshes and textures as [`MeshRef`]s and
@@ -93,9 +116,17 @@
 //!
 //! # Pixels
 //!
-//! A viewport of `w × h` cells is `w × 2h` pixels. Cell `(x, y)` is painted as `▀` with the
-//! upper pixel `(x, 2y)` as foreground and the lower `(x, 2y + 1)` as background, or as a space
-//! on the background where both are equal. Pixel `(px, py)` is sampled at its centre.
+//! A viewport of `w × h` cells drawn at a density of `dx × dy` pixels per cell
+//! ([`View::with_density`]) is `w·dx × h·dy` pixels. Pixel `(px, py)` is sampled at its centre.
+//! What has a size in pixels (a sprite's or streak's least, stars, the screen door of
+//! [`Rasterizer::draw_dithered`]) has it in these: half as large on screen at twice the density.
+//! [`RenderSpec::samples`] smooths edges without changing any of that: each pixel becomes the
+//! mean of several samples.
+//!
+//! As half blocks a cell shows two pixels: `▀` with the upper pixel `(x, 2y)` as foreground and
+//! the lower `(x, 2y + 1)` as background, or a space on the background where both are equal.
+//! The other [`CellEncoding`]s show 2 × 2 to 2 × 4 pixels in two colours, the pattern and
+//! colours of the least squared error ([`CellEncoder`] has the algorithm).
 //!
 //! # Clipping, filling and depth
 //!
@@ -115,17 +146,21 @@
 
 mod asset;
 mod backend;
+mod builder;
 mod cpu;
 mod effects;
+mod encode;
 mod fill;
 mod finish;
 mod frame;
+mod glyphs;
 mod grid;
 mod mesh;
 mod output;
 mod raster;
 mod scene;
 mod surfaces;
+mod target;
 mod texture;
 mod tiles;
 mod transform;
@@ -133,18 +168,24 @@ mod view;
 
 pub use asset::{Asset, AssetKey, MeshRef, TextureRef};
 pub use backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
+pub use builder::{BuildError, Choice, Drawn, Output, Raster3d, Raster3dBuilder, Report};
 pub use cpu::CpuBackend;
 pub use effects::{LIGHT_TILE, PointLight, Spot, Sprite, Streak};
+pub use encode::{CellEncoder, DrawnView};
 pub use finish::{Background, ColorGrade, Finish, SkyGradient, SpeedLines, Stars};
 pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
 pub use output::{
-    CellEncoding, CellFrame, CellOptions, CellTags, RasterCell, RenderSpec, Rendered,
+    CellEncoding, CellFrame, CellOptions, CellTags, Dither, RasterCell, RenderSpec, Rendered,
 };
 pub use raster::{Instance, PreparedMesh, RasterStats, Rasterizer};
 pub use scene::{Draw, MeshDraw, QuadDraw, Recorder, SceneList};
 pub use surfaces::{SurfaceRaster, SurfaceRasterStats, SurfaceStyle, TextMode};
+pub use target::{
+    Backend, BackendProvider, BackendRequest, CpuProvider, Fallback, Provided, Rejected,
+    TargetCapabilities, cpu_backend,
+};
 pub use texture::{TEXT_INK, Texture, TextureMaterial, TextureOptions, TexturedQuad, Wrap};
 pub use transform::{Affine, Transform};
 pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
@@ -152,7 +193,11 @@ pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
 #[cfg(test)]
 mod backend_tests;
 #[cfg(test)]
+mod builder_tests;
+#[cfg(test)]
 mod effect_tests;
+#[cfg(test)]
+mod encode_tests;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(test)]

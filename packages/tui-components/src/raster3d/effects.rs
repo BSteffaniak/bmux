@@ -269,6 +269,22 @@ fn span(center: f64, radius: f64, size: u16) -> Option<(u16, u16)> {
     Some(range)
 }
 
+/// The samples a sprite or streak may cover along one axis, `samples` to a pixel: those whose
+/// centres lie within `radius` of `center` (both in pixels), or all of the pixel containing
+/// `center` when no pixel's centre does; `None` when outside `0..size` samples. With one sample
+/// to a pixel this is [`span`].
+#[inline(always)]
+fn covered(center: f64, radius: f64, size: u16, samples: u16) -> Option<(u16, u16)> {
+    let scale = f64::from(samples);
+    let dot = (center - radius - 0.5).ceil() > (center + radius - 0.5).floor();
+    if samples == 1 || !dot {
+        return span(center * scale, radius * scale, size);
+    }
+    // Between the centres of the pixel's first and last samples.
+    let half = scale * 0.5;
+    span(center.floor().mul_add(scale, half), half - 0.5, size)
+}
+
 /// `t` eased from `0` at `low` to `1` at `high` (a smoothstep).
 #[inline(always)]
 fn smooth(low: f64, high: f64, t: f64) -> f64 {
@@ -379,33 +395,36 @@ pub(super) fn prepare_sprite(geometry: &mut Geometry, view: &View, sprite: &Spri
         (lens.fx * right).mul_add(inverse, lens.cx),
         (-lens.fy * up).mul_add(inverse, lens.cy),
     );
-    let pixels = view.pixels();
+    let (pixels, samples) = (view.pixels(), view.samples());
+    let scale = samples.map(f64::from);
+    // Sizes in pixels are the same however many samples a pixel has.
+    let (x, y) = (x / scale[0], y / scale[1]);
     let least = if sprite.min_pixels.is_finite() {
         sprite.min_pixels.max(0.0) * 0.5
     } else {
         0.0
     };
     let (radius_x, radius_y) = (
-        (size * 0.5 * lens.fx * inverse).max(least),
-        (size * 0.5 * lens.fy * inverse).max(least),
+        (size * 0.5 * lens.fx * inverse / scale[0]).max(least),
+        (size * 0.5 * lens.fy * inverse / scale[1]).max(least),
     );
     let (Some((x0, x1)), Some((y0, y1))) = (
-        span(x, radius_x, pixels.width),
-        span(y, radius_y, pixels.height),
+        covered(x, radius_x, pixels.width, samples[0]),
+        covered(y, radius_y, pixels.height, samples[1]),
     ) else {
         geometry.stats.instances_culled += 1;
         return;
     };
     geometry.stats.instances_drawn += 1;
     let disc = Disc {
-        x,
-        y,
-        radius_x,
-        radius_y,
+        x: x * scale[0],
+        y: y * scale[1],
+        radius_x: radius_x.max(0.5) * scale[0],
+        radius_y: radius_y.max(0.5) * scale[1],
         inverse,
         // A disc keeps the pixels whose centres lie within it (always the one under its
         // centre, so a small one stays a dot).
-        round: sprite.round && x1 > x0 && y1 > y0,
+        round: sprite.round && x1 - x0 >= samples[0] && y1 - y0 >= samples[1],
         coverage: sprite.coverage,
         tag: sprite.tag,
     };
@@ -420,18 +439,20 @@ pub(super) fn prepare_streak(geometry: &mut Geometry, view: &View, streak: &Stre
         geometry.stats.instances_culled += 1;
         return;
     };
-    let pixels = view.pixels();
+    let (pixels, samples) = (view.pixels(), view.samples());
     let reach = tail.half.max(head.half);
     let (Some((x0, x1)), Some((y0, y1))) = (
-        span(
+        covered(
             f64::midpoint(tail.x.min(head.x), tail.x.max(head.x)),
             (tail.x - head.x).abs().mul_add(0.5, reach),
             pixels.width,
+            samples[0],
         ),
-        span(
+        covered(
             f64::midpoint(tail.y.min(head.y), tail.y.max(head.y)),
             (tail.y - head.y).abs().mul_add(0.5, reach),
             pixels.height,
+            samples[1],
         ),
     ) else {
         geometry.stats.instances_culled += 1;
@@ -444,6 +465,7 @@ pub(super) fn prepare_streak(geometry: &mut Geometry, view: &View, streak: &Stre
         colors: [streak.tail, streak.color].map(|color| [color.r, color.g, color.b].map(f64::from)),
         coverage: streak.coverage,
         tag: streak.tag,
+        sample: samples.map(|samples| 1.0 / f64::from(samples)),
     };
     let bounds = Bounds { x0, x1, y0, y1 };
     geometry.push(Prim::other(bounds, 0), Look::Stroke(stroke));
@@ -926,13 +948,14 @@ fn streak_ends(view: &View, streak: &Streak) -> Option<(StrokeEnd, StrokeEnd)> {
     } else {
         1.0
     };
+    let [across, down] = view.samples().map(f64::from);
     let project = |[right, up, depth]: [f64; 3]| {
         let inverse = 1.0 / depth;
         StrokeEnd {
-            x: (lens.fx * right).mul_add(inverse, lens.cx),
-            y: (-lens.fy * up).mul_add(inverse, lens.cy),
+            x: (lens.fx * right).mul_add(inverse, lens.cx) / across,
+            y: (-lens.fy * up).mul_add(inverse, lens.cy) / down,
             inverse,
-            half: (width * lens.fx * inverse).max(least) * 0.5,
+            half: (width * lens.fx * inverse / across).max(least) * 0.5,
         }
     };
     let (tail, head) = (project(a), project(b));

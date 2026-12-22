@@ -7870,6 +7870,7 @@ dependencies = [
  "bmux_color",
  "bmux_cpu_dispatch",
  "bmux_keyboard",
+ "bmux_render_policy",
  "bmux_terminal_grid",
  "bmux_text_edit",
  "bmux_tui",

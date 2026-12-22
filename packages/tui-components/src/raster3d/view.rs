@@ -58,6 +58,8 @@ pub struct View {
     height: u16,
     planes: [Plane; 6],
     unit_planes: [Plane; 6],
+    /// Samples per pixel, across and down: more than one only from [`Self::sampled`].
+    samples: [u16; 2],
 }
 
 impl View {
@@ -98,6 +100,40 @@ impl View {
         // so a world surface's cells land on exactly the pixels under them.
         lens.cx = f64::from(cells.width / 2) * f64::from(dx);
         lens.cy = f64::from(cells.height / 2) * f64::from(dy);
+        Some(Self::framed(lens, cells, width, height, [1, 1]))
+    }
+
+    /// This view with `samples` samples to a pixel, across and down: what is a pixel to the
+    /// methods of the result is a sample. `None` when that is more across or down than a buffer
+    /// may have.
+    ///
+    /// Scaling by a power of two is exact, so a scene's vertices lie where they do in a view of
+    /// that many times the density.
+    pub(super) fn sampled(&self, samples: [u16; 2]) -> Option<Self> {
+        if samples == [1, 1] {
+            return Some(*self);
+        }
+        let width = self.width.checked_mul(samples[0])?;
+        let height = self.height.checked_mul(samples[1])?;
+        if height == u16::MAX {
+            return None;
+        }
+        let [across, down] = samples.map(f64::from);
+        let mut lens = self.lens;
+        lens.fx *= across;
+        lens.cx *= across;
+        lens.fy *= down;
+        lens.cy *= down;
+        Some(Self::framed(lens, self.cells, width, height, samples))
+    }
+
+    /// Samples per pixel, across and down.
+    pub(super) const fn samples(&self) -> [u16; 2] {
+        self.samples
+    }
+
+    /// The view through `lens`, its frustum worked out.
+    fn framed(lens: Lens, cells: Size, width: u16, height: u16, samples: [u16; 2]) -> Self {
         let (w, h) = (f64::from(width), f64::from(height));
         let (fx, fy, cx, cy) = (lens.fx, lens.fy, lens.cx, lens.cy);
         let near = lens.camera.near;
@@ -140,14 +176,15 @@ impl View {
                 d: 0.0,
             },
         ];
-        Some(Self {
+        Self {
             lens,
             cells,
             width,
             height,
             planes,
             unit_planes: planes.map(Plane::normalized),
-        })
+            samples,
+        }
     }
 
     /// The pixel lens.
