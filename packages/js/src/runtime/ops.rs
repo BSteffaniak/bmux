@@ -893,6 +893,31 @@ impl Runtime {
     pub fn has_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<bool> {
         let mut cur = g;
         loop {
+            // Ordinary storage answers without a descriptor (as `[[Get]]` does).
+            let o = self.heap.obj(cur);
+            let ordinary = !matches!(
+                (&o.kind, key),
+                (
+                    ObjectKind::Proxy(_)
+                        | ObjectKind::String(_)
+                        | ObjectKind::Arguments { env: Some(_), .. }
+                        | ObjectKind::Namespace(_)
+                        | ObjectKind::TypedArray(_),
+                    _,
+                ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
+            );
+            if ordinary {
+                if o.get_own(&self.shapes, key).is_some() {
+                    return Ok(true);
+                }
+                match o.proto {
+                    Some(p) => {
+                        cur = p;
+                        continue;
+                    }
+                    None => return Ok(false),
+                }
+            }
             if let Some((t, h)) = self.proxy_parts(cur)? {
                 let Some(trap) = self.trap(h, names::HAS)? else {
                     return self.has_property(t, key);
@@ -1627,7 +1652,41 @@ impl Runtime {
     ///
     /// * A proxy trap throws.
     pub fn create_data_property(&mut self, g: Gc, key: PropertyKey, v: Value) -> JsResult<bool> {
+        if self.plain_data_define(g, key) {
+            self.define_value(g, key, v, WEC);
+            return Ok(true);
+        }
         self.define_own_property(g, key, PropDesc::data(v, WEC))
+    }
+
+    /// Whether `CreateDataProperty(g, key, ...)` reduces to storing the value: `g` is an
+    /// ordinary object (or an array and `key` an index it may take), and `key` is absent
+    /// from an extensible object or a data property that is already writable, enumerable
+    /// and configurable. No descriptor is built for it.
+    fn plain_data_define(&self, g: Gc, key: PropertyKey) -> bool {
+        let o = self.heap.obj(g);
+        let ok_kind = match (&o.kind, key) {
+            (ObjectKind::Ordinary, _) => true,
+            (
+                ObjectKind::Array {
+                    length,
+                    length_writable,
+                },
+                PropertyKey::Index(i),
+            ) => i != u32::MAX && (i < *length || *length_writable),
+            _ => false,
+        };
+        if !ok_kind {
+            return false;
+        }
+        let current = match key {
+            PropertyKey::Atom(a) => o.get_named(&self.shapes, a).map(|(_, p)| p),
+            PropertyKey::Index(i) => o.get_element(i),
+        };
+        match current {
+            None => o.extensible(),
+            Some(p) => p.attrs == WEC && matches!(p.slot, Slot::Data(_)),
+        }
     }
 
     /// `CreateDataPropertyOrThrow`.
