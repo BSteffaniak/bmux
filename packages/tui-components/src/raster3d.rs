@@ -13,6 +13,9 @@
 //!   together.
 //! - [`Transform`] compiles to an [`Affine`]; an [`Instance`] is an affine and an optional tint,
 //!   so one mesh draws many times.
+//! - [`PreparedMesh`] retains a static placement across camera and lighting changes.
+//!   Use [`Rasterizer::draw_prepared`] for a fixed placement or
+//!   [`PreparedMesh::draw_or_fallback`] when the source or transform can change.
 //! - [`View`]: a camera over a pixel grid (the world's lens at twice the vertical resolution)
 //!   and its frustum; [`Environment`]: sky, [`DirectionalLight`], ambient and [`Fog`].
 //! - [`Rasterizer`]: caller-owned scratch. [`Rasterizer::begin`] clears a [`FrameBuffer`],
@@ -96,7 +99,7 @@ pub use effects::{LIGHT_TILE, PointLight, Spot, Sprite, Streak};
 pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
-pub use raster::{Instance, RasterStats, Rasterizer};
+pub use raster::{Instance, PreparedMesh, RasterStats, Rasterizer};
 pub use surfaces::{SurfaceRaster, SurfaceRasterStats, SurfaceStyle, TextMode};
 pub use texture::{TEXT_INK, Texture, TextureMaterial, TextureOptions, TexturedQuad, Wrap};
 pub use transform::{Affine, Transform};
