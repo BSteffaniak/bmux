@@ -112,4 +112,12 @@ pub trait PaintSource {
 
     /// Text the element shows as a control (values, placeholders, sliders, labels).
     fn controls(&self, element: NodeKey) -> Vec<ControlContent>;
+
+    /// A value that changes whenever anything the answers above depend on may have changed
+    /// (styles, the tree, attributes, focus), so a display list can keep what it derived
+    /// from them across builds while the value holds (a new layout of the same document at
+    /// another width). `None` (the default): derive everything again each build.
+    fn memo_epoch(&self) -> Option<u64> {
+        None
+    }
 }

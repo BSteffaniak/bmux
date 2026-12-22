@@ -223,6 +223,23 @@ impl PaintSource for PageSource<'_> {
         })
     }
 
+    fn memo_epoch(&self) -> Option<u64> {
+        // Styles, the tree and attributes, image loads and focus: what the answers read.
+        let dom = self.dom();
+        let focused = dom.focused_element(dom.document()).map_or(0, Id::to_bits);
+        let mut epoch: u64 = 0xcbf2_9ce4_8422_2325;
+        for part in [
+            dom.version(),
+            self.styles.generation,
+            self.images.completions,
+            focused,
+            self.frames.map_or(0, |frames| frames.len() as u64),
+        ] {
+            epoch = (epoch ^ part).wrapping_mul(0x0100_0000_01b3);
+        }
+        Some(epoch)
+    }
+
     fn controls(&self, element: NodeKey) -> Vec<ControlContent> {
         let mut out = Vec::new();
         let Some(id) = Self::element(element) else {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::Visibility as CssVisibility;
 use bmux_css::properties::values::{Display, DisplayInside, DisplayInternal, TextDecorationLine};
-use bmux_html_models::{LineStyle, NodeId, Rgba, TextStyle};
+use bmux_html_models::{ComputedStyle, LineStyle, NodeId, Rgba, TextStyle};
 use bmux_layout::fragment::FragmentKind;
 use bmux_layout::geom::{Point, Rect};
 use bmux_layout::input::NodeKey;
@@ -173,6 +173,9 @@ fn update_with(
     rebuild.sort_unstable();
     rebuild.dedup();
     let Some(source) = source else {
+        if !dirty.is_empty() {
+            list.memo.clear();
+        }
         // Deferred: the items wait for `realize`; until then the fragments may hold metadata.
         for &index in &rebuild {
             let node = &mut list.nodes[index];
@@ -199,14 +202,21 @@ fn update_with(
         }
         return;
     };
+    let epoch = source.memo_epoch();
+    if epoch.is_none() || list.memo.epoch != epoch || !dirty.is_empty() {
+        list.memo.clear();
+        list.memo.epoch = epoch;
+    }
+    let mut memo = std::mem::take(&mut list.memo);
     let mut builder = Builder {
         tree,
         source,
         list,
         out: Vec::new(),
-        links: BTreeMap::new(),
+        links: std::mem::take(&mut memo.links),
         opacity: Vec::new(),
-        runs: BTreeMap::new(),
+        runs: std::mem::take(&mut memo.runs),
+        elements: std::mem::take(&mut memo.elements),
     };
     for &index in &rebuild {
         builder.out.clear();
@@ -226,6 +236,10 @@ fn update_with(
         node.meta = meta;
         node.generation = node.generation.wrapping_add(1);
     }
+    memo.links = std::mem::take(&mut builder.links);
+    memo.runs = std::mem::take(&mut builder.runs);
+    memo.elements = std::mem::take(&mut builder.elements);
+    list.memo = memo;
     meta_moved |= refresh_meta_below(list, tree, &rebuild, &changes.freed);
     if meta_moved {
         list.meta_order = meta_order(list, tree);
@@ -382,10 +396,46 @@ struct Builder<'a> {
     /// What every text fragment of a text node styled by a key in a block shares, by
     /// (text node, style key, block): the lines of one text all paint alike.
     runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
+    /// What every fragment of an element key shares ([`ElementShared`]).
+    elements: BTreeMap<NodeKey, Arc<ElementShared>>,
+}
+
+/// What display list builds derived from the source, kept across builds while
+/// [`PaintSource::memo_epoch`] holds and no fragment's paint was marked dirty.
+#[derive(Debug, Clone, Default)]
+pub struct Memo {
+    epoch: Option<u64>,
+    runs: BTreeMap<(NodeKey, NodeKey, NodeKey), Option<RunShared>>,
+    links: BTreeMap<NodeKey, Option<u32>>,
+    elements: BTreeMap<NodeKey, Arc<ElementShared>>,
+}
+
+impl PartialEq for Memo {
+    /// Memos are caches: lists that hold the same items are equal whatever they keep.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Memo {
+    fn clear(&mut self) {
+        self.epoch = None;
+        self.runs.clear();
+        self.links.clear();
+        self.elements.clear();
+    }
+}
+
+/// What an element box's item takes from its element and style alone.
+#[derive(Debug)]
+struct ElementShared {
+    semantics: crate::source::Semantics,
+    computed: ComputedStyle,
+    role: BoxRole,
 }
 
 /// What a text fragment's item takes from its node, style and block ([`Builder::runs`]).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct RunShared {
     node: NodeId,
     style: TextStyle,
@@ -495,35 +545,16 @@ impl<'a> Builder<'a> {
         let local_content = local.deflate(&fragment.border).deflate(&fragment.padding);
         let real = pseudo.is_none();
         let visible = style.inherited.visibility == CssVisibility::Visible;
-        let semantics = if real {
-            self.source.semantics(element)
+        let shared = if let Some(shared) = self.elements.get(&key) {
+            Arc::clone(shared)
         } else {
-            crate::source::Semantics::default()
+            let shared = Arc::new(self.element_shared(index, element, style, heavy, real));
+            self.elements.insert(key, Arc::clone(&shared));
+            shared
         };
-        let mut computed = conv::computed(style);
-        if real {
-            conv::weigh(heavy, &mut computed.borders);
-        }
-        // Translucent backgrounds blend with what their ancestors paint.
-        if let Some(color) = computed.background.filter(|color| color.a < u8::MAX)
-            && let Some(under) = self.backdrop(element, !real)
-        {
-            computed.background = Some(conv::composite(color, under));
-        }
-        let role = if matches!(
-            style.reset.display,
-            Display::Internal(DisplayInternal::TableCell)
-        ) {
-            BoxRole::TableCell {
-                table: self.table_of(index),
-            }
-        } else if is_table(style) {
-            BoxRole::Table {
-                borders: conv::borders(style),
-            }
-        } else {
-            BoxRole::Block
-        };
+        let semantics = &shared.semantics;
+        let computed = shared.computed;
+        let role = shared.role;
         let legend = semantics
             .legend
             .and_then(|legend| self.tree.fragments_of(legend).first().copied());
@@ -549,7 +580,7 @@ impl<'a> Builder<'a> {
             radii: conv::radii(style, local.width),
             role,
             bar: bar.filter(|_| real),
-            anchor: semantics.anchor.map(Arc::from),
+            anchor: semantics.anchor.as_deref().map(Arc::from),
             focus: semantics.focus,
             legend,
             opacity,
@@ -644,6 +675,52 @@ impl<'a> Builder<'a> {
                 font_size,
                 opacity,
             }));
+        }
+    }
+
+    /// What every fragment of an element (or pseudo-element) paints alike: semantics, its
+    /// converted style with translucent backgrounds composited, and its table role.
+    fn element_shared(
+        &self,
+        index: usize,
+        element: NodeKey,
+        style: &ComputedValues,
+        heavy: [bool; 4],
+        real: bool,
+    ) -> ElementShared {
+        let semantics = if real {
+            self.source.semantics(element)
+        } else {
+            crate::source::Semantics::default()
+        };
+        let mut computed = conv::computed(style);
+        if real {
+            conv::weigh(heavy, &mut computed.borders);
+        }
+        // Translucent backgrounds blend with what their ancestors paint.
+        if let Some(color) = computed.background.filter(|color| color.a < u8::MAX)
+            && let Some(under) = self.backdrop(element, !real)
+        {
+            computed.background = Some(conv::composite(color, under));
+        }
+        let role = if matches!(
+            style.reset.display,
+            Display::Internal(DisplayInternal::TableCell)
+        ) {
+            BoxRole::TableCell {
+                table: self.table_of(index),
+            }
+        } else if is_table(style) {
+            BoxRole::Table {
+                borders: conv::borders(style),
+            }
+        } else {
+            BoxRole::Block
+        };
+        ElementShared {
+            semantics,
+            computed,
+            role,
         }
     }
 

@@ -418,6 +418,9 @@ pub struct CellPainter {
     /// The document rows (CSS px, top and bottom) of root content to paint, when the host
     /// shows only those ([`Self::set_window`]).
     window: Option<(f32, f32)>,
+    /// The latest paint's snapshot list lengths (boxes, rules, runs, islands, links,
+    /// focusables, anchors): the next paint reserves as much.
+    sizes: [usize; 7],
 }
 
 /// The document's metadata ops by subtree, as the latest paints applied them.
@@ -633,6 +636,15 @@ impl CellPainter {
         let generation = self.generation;
         let mut projector = Projector::new(list, tree, cell);
         projector.window = self.window;
+        let [boxes, rules, runs, islands, links, focusables, anchors] = self.sizes;
+        let snapshot = &mut projector.snapshot;
+        snapshot.boxes.reserve(boxes);
+        snapshot.rules.reserve(rules);
+        snapshot.runs.reserve(runs);
+        snapshot.islands.reserve(islands);
+        snapshot.links.reserve(links);
+        snapshot.focusables.reserve(focusables);
+        snapshot.anchors.reserve(anchors);
         let mut visited = 0usize;
         // The document's metadata, in tree order, then what the layers show, in paint order.
         if list.nodes.first().is_some_and(|node| node.meta_below) && tree.get(0).is_some() {
@@ -661,6 +673,16 @@ impl CellPainter {
             }
         }
         projector.finish();
+        let snapshot = &projector.snapshot;
+        self.sizes = [
+            snapshot.boxes.len(),
+            snapshot.rules.len(),
+            snapshot.runs.len(),
+            snapshot.islands.len(),
+            snapshot.links.len(),
+            snapshot.focusables.len(),
+            snapshot.anchors.len(),
+        ];
         if self.live > KEEP.max(4 * visited) {
             self.evict(generation);
         }
@@ -858,7 +880,7 @@ impl CellPainter {
                     }
                 }
                 (_, anchors) => {
-                    let mut ops = Vec::new();
+                    let mut ops = Vec::with_capacity(4);
                     projector.record(item, &mut ops);
                     let meta = partition_phases(&mut ops);
                     let entry = Entry {
@@ -1820,19 +1842,34 @@ impl<'a> Projector<'a> {
         let start_col =
             ((px.x + placement.residual.x) / cw).round() as i64 + i64::from(placement.col);
         let slice = item.as_str();
-        let mut clusters: Vec<(usize, &str)> = Vec::new();
-        let mut offset = 0;
-        for grapheme in bmux_cell_geometry::graphemes(slice) {
-            clusters.push((offset, grapheme));
-            offset += grapheme.len();
-        }
+        // Clusters in visual order: logical order, reversed for right-to-left text.
+        let mut reversed: Vec<(usize, &str)> = Vec::new();
         if item.rtl {
-            clusters.reverse();
+            let mut offset = 0;
+            for grapheme in bmux_cell_geometry::graphemes(slice) {
+                reversed.push((offset, grapheme));
+                offset += grapheme.len();
+            }
+            reversed.reverse();
         }
+        let mut logical = 0;
+        let mut forward = bmux_cell_geometry::graphemes(slice);
+        let mut reversed = reversed.into_iter();
+        let mut next = move || {
+            if item.rtl {
+                return reversed.next();
+            }
+            let grapheme = forward.next()?;
+            let at = logical;
+            logical += grapheme.len();
+            Some((at, grapheme))
+        };
+        let capacity = slice.len();
         let mut col = start_col;
         let mut pending: Option<Pending> = None;
+        // Most text makes one run.
         let mut runs: Vec<Pending> = Vec::new();
-        for (byte, grapheme) in clusters {
+        while let Some((byte, grapheme)) = next() {
             let source = item.range.start + byte..item.range.start + byte + grapheme.len();
             if grapheme == "\t" {
                 let tab = 8 - (col - i64::from(context_left)).rem_euclid(8);
@@ -1862,7 +1899,7 @@ impl<'a> Projector<'a> {
                 continue;
             }
             let start = u32::try_from(col).unwrap_or(u32::MAX);
-            let run = pending.get_or_insert_with(|| Pending::new(start));
+            let run = pending.get_or_insert_with(|| Pending::new(start, capacity));
             run.push(grapheme, width, source);
             col += i64::from(width);
         }
@@ -1947,7 +1984,7 @@ impl<'a> Projector<'a> {
         } else {
             item.style
         };
-        let mut run = Pending::new(content.col);
+        let mut run = Pending::new(content.col, text.len());
         let mut offset = 0usize;
         for grapheme in bmux_cell_geometry::graphemes(&text) {
             let width = u8::try_from(bmux_cell_geometry::grapheme_width(grapheme)).unwrap_or(2);
@@ -2174,12 +2211,12 @@ struct Pending {
 }
 
 impl Pending {
-    const fn new(col: u32) -> Self {
+    fn new(col: u32, capacity: usize) -> Self {
         Self {
             col,
             width: 0,
-            text: String::new(),
-            clusters: Vec::new(),
+            text: String::with_capacity(capacity),
+            clusters: Vec::with_capacity(capacity),
             source_start: u32::MAX,
             source_end: 0,
         }

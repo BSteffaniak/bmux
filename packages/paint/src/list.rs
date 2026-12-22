@@ -36,6 +36,9 @@ pub struct DisplayList {
     /// The fragments with metadata items (focus targets, anchors, links), in tree order:
     /// projections add the document's metadata from these in this order.
     pub meta_order: Vec<usize>,
+    /// What builds derived from nodes and styles, kept while the source says nothing
+    /// changed ([`crate::PaintSource::memo_epoch`]).
+    pub(crate) memo: crate::build::Memo,
 }
 
 /// One fragment's items.
