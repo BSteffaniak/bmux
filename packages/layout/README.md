@@ -269,11 +269,11 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
   lies outside it keep unrotated static positions; table cells, inline boxes and replaced
   elements are never orthogonal roots.
 - Fragmentation cuts laid-out content rather than laying it out again per fragmentainer: a
-  box's inline size cannot change between columns, and a page of another inline size lays
-  the whole document out again at it and goes on from the same content (the text that
-  started the next line, or the box and offset), so where the new layout breaks lines
-  differently the page starts at the line holding that text (repeating what precedes it
-  on that line). `column-span: all` applies to direct children
+  box's inline size cannot change between columns. A page of another inline size lays the
+  document out again at it and goes on from the same content: a paragraph broken mid-way
+  is laid out from the exact text offset (`Engine::resume`: the inline content before it
+  goes, inline boxes still open around it stay), so nothing repeats or is lost; a box
+  sliced mid-way goes on from the same offset into it. `column-span: all` applies to direct children
   only. Page-margin boxes (`@top-center` and the like) are not boxes of this tree:
   `bmux_css` resolves them per page (`PageBox::margin_boxes`, `MarginBoxKind::rect`) and
   hosts paint them (`bmux_html`'s print path draws their text).

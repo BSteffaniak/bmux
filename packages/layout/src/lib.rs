@@ -520,7 +520,7 @@ impl LayoutTree {
             left: left_page(0),
             blank: false,
         });
-        let mut flow = self.paged_flow(first.area(), measurer);
+        let mut flow = self.paged_flow(first.area(), measurer, None);
         let mut pages = Vec::new();
         let mut from = 0.0;
         let mut forced = None;
@@ -553,7 +553,13 @@ impl LayoutTree {
             // from the same content (the box or line the previous page ended before).
             if (page_area.width - flow.inline).abs() > 0.5 {
                 let anchor = fragmentation::anchor_at(&flow.items, from);
-                flow = self.paged_flow(spec.area(), measurer);
+                // A paragraph broken mid-way goes on from the exact text: its content is laid
+                // out again from there, so nothing before the break repeats.
+                let resume = match &anchor {
+                    Some(fragmentation::Anchor::Text { node, offset }) => Some((*node, *offset)),
+                    _ => None,
+                };
+                flow = self.paged_flow(spec.area(), measurer, resume);
                 from = anchor
                     .and_then(|anchor| fragmentation::locate(&flow.items, &anchor))
                     .unwrap_or(from)
@@ -597,12 +603,25 @@ impl LayoutTree {
 
     /// The document laid out (logical frame) for pages whose area is `area` (physical): its
     /// fragments, break points and end.
-    fn paged_flow(&mut self, area: Size, measurer: &dyn TextMeasurer) -> PagedFlow {
+    fn paged_flow(
+        &mut self,
+        area: Size,
+        measurer: &dyn TextMeasurer,
+        resume: Option<(NodeKey, usize)>,
+    ) -> PagedFlow {
         let viewport = Size::new(
             AvailableSpace::Definite(area.width),
             AvailableSpace::Definite(area.height),
         );
-        let document = self.layout_logical(viewport, measurer);
+        let document = if resume.is_some() {
+            // Caches of its own: the resumed content is not the document's.
+            let kept = std::mem::take(&mut self.cache);
+            let document = self.layout_logical_with(viewport, measurer, resume);
+            self.cache = kept;
+            document
+        } else {
+            self.layout_logical(viewport, measurer)
+        };
         let inline = if self.boxes.writing_mode().is_vertical() {
             area.height
         } else {
@@ -636,6 +655,17 @@ impl LayoutTree {
 
     /// Lays the document out in its root's logical frame.
     fn layout_logical(&mut self, viewport: Viewport, measurer: &dyn TextMeasurer) -> Arc<Fragment> {
+        self.layout_logical_with(viewport, measurer, None)
+    }
+
+    /// [`Self::layout_logical`], with inline content resuming at `resume` (see
+    /// `Engine::resume`).
+    fn layout_logical_with(
+        &mut self,
+        viewport: Viewport,
+        measurer: &dyn TextMeasurer,
+        resume: Option<(NodeKey, usize)>,
+    ) -> Arc<Fragment> {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
         }
@@ -654,6 +684,7 @@ impl LayoutTree {
                 stats: &mut self.stats,
                 subgrids: std::collections::BTreeMap::new(),
                 viewport,
+                resume,
             };
             layout_document(&mut engine, logical_viewport)
         }

@@ -267,6 +267,57 @@ fn growth_from_cloned_decorations_shifts_only_what_is_below() {
     assert_eq!(boxes(&pages[1], nodes[2])[0].1, 5.0);
 }
 
+/// The words of every text fragment on `pages`, in reading order.
+fn words(pages: &[Page]) -> Vec<String> {
+    fn walk(f: &Fragment, x: f32, y: f32, out: &mut Vec<(f32, f32, String)>) {
+        if let FragmentKind::Text(text) = &f.kind {
+            out.push((y, x, text.as_str().to_string()));
+        }
+        for c in &f.children {
+            walk(&c.fragment, x + c.offset.x, y + c.offset.y, out);
+        }
+    }
+    let mut out = Vec::new();
+    for page in pages {
+        let mut texts = Vec::new();
+        walk(&page.fragment, 0.0, 0.0, &mut texts);
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        out.extend(texts.into_iter().flat_map(|(_, _, text)| {
+            text.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        }));
+    }
+    out
+}
+
+#[test]
+fn width_changes_neither_repeat_nor_lose_text() {
+    // Words of mixed lengths so line breaks differ at every width; pages two lines tall at
+    // widths that change each page.
+    let text = "alpha be gamma de epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+    let widths = [60.0, 130.0, 90.0, 200.0, 70.0, 110.0];
+    let (pages, _) = pages_with(
+        &format!(r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1">{text}</div>"#),
+        &mut |request| PageSpec {
+            size: Size::new(widths[request.index % widths.len()], 20.0),
+            margins: Sides::ZERO,
+        },
+    );
+    let expected: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    assert_eq!(words(&pages), expected);
+    assert!(pages.len() > 3, "{} pages", pages.len());
+    // The same through inline boxes that a break falls inside.
+    let (pages, _) = pages_with(
+        r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><span>alpha be gamma</span> de <b>epsilon zeta eta theta iota</b> kappa <i>lambda mu nu xi</i> omicron pi rho sigma tau upsilon phi chi psi omega</div>"#,
+        &mut |request| PageSpec {
+            size: Size::new(widths[request.index % widths.len()], 20.0),
+            margins: Sides::ZERO,
+        },
+    );
+    assert_eq!(words(&pages), expected);
+}
+
 #[test]
 fn pages_of_another_width_lay_the_content_out_again() {
     // Ten 10px words: on the 50px-wide first page two words fit per line, so its three

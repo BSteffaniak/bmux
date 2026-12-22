@@ -367,7 +367,8 @@ fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<
     // basis (one entry); other content is kept for the latest basis.
     let key = cb_width.map(f32::to_bits);
     let cache = &e.cache[container.index()].inline;
-    if let Some((cached, prepared)) = cache
+    if e.resume.is_none()
+        && let Some((cached, prepared)) = cache
         && (!prepared.basis_dependent || *cached == key)
     {
         return Arc::clone(prepared);
@@ -378,8 +379,64 @@ fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<
         prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
     }
     let prepared = Arc::new(prepared);
-    e.cache[container.index()].inline = Some((key, Arc::clone(&prepared)));
+    if e.resume.is_none() {
+        e.cache[container.index()].inline = Some((key, Arc::clone(&prepared)));
+    }
     prepared
+}
+
+/// The inline content of a context resuming at `node`'s source text offset `offset`: what
+/// precedes it goes (text, atomic inlines, floats, inline boxes that closed), the text item
+/// holding it starts there, and the inline boxes still open around it stay open. `None`
+/// when the context does not hold that text.
+fn resume_items(
+    e: &Engine<'_>,
+    text: &str,
+    items: &[Item],
+    maps: &[SourceMap],
+    (node, offset): (crate::input::NodeKey, usize),
+) -> Option<Vec<Item>> {
+    let tree = e.tree;
+    let (index, at) = items.iter().enumerate().find_map(|(index, item)| {
+        let ItemKind::Text { start, end } = item.kind else {
+            return None;
+        };
+        if tree.get(item.box_id).node != Some(node) {
+            return None;
+        }
+        let map = &maps[item.map];
+        // The first context offset at or past the source offset, within this item.
+        let mut at = None;
+        let mut position = start;
+        while position < end {
+            if map.source(position) >= offset {
+                at = Some(position);
+                break;
+            }
+            position += text[position..].chars().next().map_or(1, char::len_utf8);
+        }
+        at.map(|at| (index, at))
+    })?;
+    let mut open: Vec<usize> = Vec::new();
+    for (i, item) in items[..index].iter().enumerate() {
+        match item.kind {
+            ItemKind::Open => open.push(i),
+            ItemKind::Close => {
+                if let Some(position) = open.iter().rposition(|&o| items[o].box_id == item.box_id) {
+                    open.remove(position);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out: Vec<Item> = open.into_iter().map(|i| items[i]).collect();
+    let mut first = items[index];
+    if let ItemKind::Text { end, .. } = first.kind {
+        first.kind = ItemKind::Text { start: at, end };
+    }
+    out.push(first);
+    out.extend_from_slice(&items[index + 1..]);
+    Some(out)
 }
 
 /// Whether an inline box's margins, borders and padding depend on the percentage basis.
@@ -398,8 +455,16 @@ fn prepare(e: &Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Prepared 
     };
     collector.collect(e, container);
     let Collector {
-        text, items, maps, ..
+        text,
+        mut items,
+        maps,
+        ..
     } = collector;
+    if let Some(resume) = e.resume
+        && let Some(resumed) = resume_items(e, &text, &items, &maps, resume)
+    {
+        items = resumed;
+    }
     let tree = e.tree;
     let mut pieces: Vec<Piece> = Vec::with_capacity(items.len() * 2);
     let mut segments: Vec<TextSegment> = Vec::new();

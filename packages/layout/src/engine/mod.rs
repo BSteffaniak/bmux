@@ -266,6 +266,10 @@ pub struct Engine<'a> {
     pub subgrids: std::collections::BTreeMap<BoxId, grid::SubgridTracks>,
     /// The viewport, physical (the initial containing block orthogonal flows fall back to).
     pub viewport: crate::Viewport,
+    /// Lay the inline content holding this text node's source offset out from there (the
+    /// rest of a paragraph a page of another width continues; see `fragmentation`). Set
+    /// only for a layout with caches of its own.
+    pub resume: Option<(crate::input::NodeKey, usize)>,
 }
 
 /// Sizes a box takes from its own style, as border-box values.
