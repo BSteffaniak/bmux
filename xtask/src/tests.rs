@@ -43,6 +43,19 @@ fn change_inventory(source: &Path, mutation: impl FnOnce(&mut Value)) {
     .unwrap();
 }
 
+/// The GPU probe ships beside `bmux`, under its own name in a slot too.
+#[test]
+fn the_gpu_probe_is_staged_and_installed_when_built() {
+    let root = root();
+    let build = fixture(root.path());
+    write_executable(&build.join("bmux-gpu-probe"), b"probe");
+    let stage = root.path().join("stage");
+    artifacts::stage(&build, &stage, "x86_64-unknown-linux-gnu").unwrap();
+    let slot = root.path().join("slot");
+    artifacts::install(&stage, &slot, Some("bmux-test")).unwrap();
+    assert_eq!(fs::read(slot.join("bmux-gpu-probe")).unwrap(), b"probe");
+}
+
 #[test]
 fn stage_install_slots_and_platform_policy() {
     let root = root();

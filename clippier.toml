@@ -25,11 +25,14 @@ repository    = "BSteffaniak/bmux"
 scope = "@bmux"
 
 [[dist.products]]
-description = "Modern terminal multiplexer written in Rust"
-formats     = ["archive", "deb", "installer", "npm", "rpm"]
-id          = "bmux"
-package     = "bmux_cli"
-tag         = "v{version}"
+# `bmux render backends` runs bmux-gpu-probe from beside bmux; bmux itself may not link wgpu.
+bin-packages = { bmux-gpu-probe = "bmux_gpu_probe" }
+bins         = ["bmux", "bmux-gpu-probe"]
+description  = "Modern terminal multiplexer written in Rust"
+formats      = ["archive", "deb", "installer", "npm", "rpm"]
+id           = "bmux"
+package      = "bmux_cli"
+tag          = "v{version}"
 targets = [
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu",

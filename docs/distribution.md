@@ -46,7 +46,8 @@ gpgcheck=1
 ## npm packages
 
 - Main packages: `bmux` and its alias `@bmux/cli`
-- Platform packages: `@bmux/<platform>`, each holding the `bmux` executable
+- Platform packages: `@bmux/<platform>`, each holding `bmux` and
+  `bmux-gpu-probe`
 
 The main package's launcher runs the executable of the installed platform
 package and nothing else; it never falls back to a `bmux` on `PATH`.
@@ -60,11 +61,11 @@ workflow `clippier-dist.yml`, which `.github/workflows/release.yml` calls.
 Each target is built once; the archives, deb/rpm packages and npm packages
 are all made from those binaries:
 
-- `bmux-VERSION-TARGET.tar.gz` (`.zip` on Windows): `bmux`, `LICENSE` and an
-  `artifacts.json` inventory of their sizes and SHA-256 digests,
+- `bmux-VERSION-TARGET.tar.gz` (`.zip` on Windows): `bmux`, `bmux-gpu-probe`
+  (which `bmux render backends` runs), `LICENSE` and an `artifacts.json` inventory of their sizes and SHA-256 digests,
   listed in `SHA256SUMS` with GitHub build provenance attestations
 - `bmux_VERSION_ARCH.deb` and `bmux-VERSION-1.ARCH.rpm`, installing
-  `/usr/bin/bmux` and the inventory at `/usr/share/bmux/artifacts.json`,
+  `/usr/bin/bmux`, `/usr/bin/bmux-gpu-probe` and the inventory at `/usr/share/bmux/artifacts.json`,
   added to the signed apt and rpm repositories of the channel
 - the npm packages above
 - `install.sh` and `install.ps1`, and the channel's `latest.json`, at

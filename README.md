@@ -40,8 +40,9 @@ On Windows, install a release from PowerShell with
 `irm https://packages.bmux.dev/install.ps1 | iex`. A source build is at
 `%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release\bmux.exe` after
 `cargo xtask build --profile release` (or `target\release\bmux.exe` after a
-plain `cargo build --release -p bmux_cli`). Use the built binary's full path, or
-add its directory to `PATH` before using the examples below.
+plain `cargo build --release -p bmux_cli -p bmux_gpu_probe`). Use the built
+binary's full path, or add its directory to `PATH` before using the examples
+below.
 
 ## Current CLI Workflow
 

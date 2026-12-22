@@ -225,11 +225,17 @@ fn staging(destination: &Path) -> Result<switchy_fs::standard::temp_dir::TempDir
         .prefix(".bmux-stage-")
         .tempdir_in(parent)?)
 }
-/// Stage the release payload: the `bmux` binary, the Rust installer and an
-/// `artifacts.json` inventory of both.
+/// Stage the release payload: the `bmux` binary, the Rust installer, the GPU probe if it was
+/// built (`bmux render backends` says so when it is missing) and an `artifacts.json`
+/// inventory of them.
 pub fn stage(source: &Path, destination: &Path, target: &str) -> Result<()> {
     let unix = unix_target(target)?;
-    let selected = [
+    let probe = if unix {
+        "bmux-gpu-probe"
+    } else {
+        "bmux-gpu-probe.exe"
+    };
+    let mut selected = vec![
         (
             if unix { "bmux" } else { "bmux.exe" },
             if unix { "bmux" } else { "bmux.exe" },
@@ -243,7 +249,10 @@ pub fn stage(source: &Path, destination: &Path, target: &str) -> Result<()> {
             },
         ),
     ];
-    for (name, _) in selected {
+    if source.join(probe).exists() {
+        selected.push((probe, probe));
+    }
+    for (name, _) in &selected {
         let file = regular(&source.join(name))?;
         if unix {
             executable(&file)?;

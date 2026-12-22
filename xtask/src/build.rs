@@ -1,4 +1,4 @@
-//! Product build: the CLI and its installer are one unit.
+//! Product build: the CLI, its GPU probe and its installer are one unit.
 use crate::artifacts::{self, Result, error};
 use std::{path::Path, process::Command};
 
@@ -37,6 +37,10 @@ pub(crate) fn arguments(target: &str, profile: &str, features: &Features) -> Res
         "--bin",
         "bmux",
         "-p",
+        "bmux_gpu_probe",
+        "--bin",
+        "bmux-gpu-probe",
+        "-p",
         "xtask",
         "--bin",
         "xtask",
@@ -73,7 +77,7 @@ pub(crate) fn run(
         .current_dir(workspace)
         .status()?;
     if !status.success() {
-        return Err(error("product build failed (CLI and installer)"));
+        return Err(error("product build failed (CLI, GPU probe and installer)"));
     }
     Ok(())
 }
@@ -89,12 +93,14 @@ mod tests {
             for pair in [
                 ["-p", "bmux_cli"],
                 ["--bin", "bmux"],
+                ["-p", "bmux_gpu_probe"],
+                ["--bin", "bmux-gpu-probe"],
                 ["-p", "xtask"],
                 ["--bin", "xtask"],
             ] {
                 assert!(args.windows(2).any(|window| window == pair), "{pair:?}");
             }
-            assert_eq!(args.iter().filter(|arg| *arg == "--bin").count(), 2);
+            assert_eq!(args.iter().filter(|arg| *arg == "--bin").count(), 3);
             assert_eq!(args.iter().filter(|arg| *arg == "--target").count(), 1);
             assert_eq!(args.iter().filter(|arg| *arg == "--profile").count(), 1);
             assert!(args.windows(2).any(|pair| pair == ["--profile", "dev"]));
