@@ -4,7 +4,7 @@ use super::iterator::create_array_iterator;
 use super::object::is_array_value;
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
-use crate::object::{IterKind, ObjectKind};
+use crate::object::{IterKind, ObjectKind, Slot};
 use crate::runtime::ops::{PropDesc, index_key};
 use crate::runtime::{Callback, Runtime};
 use crate::shape::{CONFIGURABLE, WEC, WRITABLE};
@@ -29,7 +29,8 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.define_method(a, "from", 1, from);
     rt.define_method(a, "isArray", 1, is_array);
     rt.define_method(a, "of", 0, of);
-    getter(rt, a, symbols::SPECIES.into(), "[Symbol.species]", species);
+    rt.intrinsics.array_species_getter =
+        getter(rt, a, symbols::SPECIES.into(), "[Symbol.species]", species);
     let methods: &[(&str, u32, crate::object::NativeFnPtr)] = &[
         ("at", 1, at),
         ("concat", 1, concat),
@@ -223,8 +224,36 @@ pub fn array_create(rt: &mut Runtime, len: u64, proto: Option<Gc>) -> JsResult<G
     ))
 }
 
+/// Whether `ArraySpeciesCreate(orig, len)` is `ArrayCreate(len)` with no observable step: an
+/// array of this realm's `Array.prototype` with no own `constructor`, whose prototype's
+/// `constructor` is the data property `%Array%`, and `%Array%[@@species]` is still the
+/// original getter (which returns `%Array%`).
+fn plain_species(rt: &Runtime, orig: Gc) -> bool {
+    let i = &rt.intrinsics;
+    let o = rt.heap.obj(orig);
+    if !matches!(o.kind, ObjectKind::Array { .. })
+        || o.proto != Some(i.array_prototype)
+        || o.get_named(&rt.shapes, names::CONSTRUCTOR).is_some()
+    {
+        return false;
+    }
+    let ctor = rt
+        .heap
+        .obj(i.array_prototype)
+        .get_named(&rt.shapes, names::CONSTRUCTOR);
+    if !matches!(&ctor, Some((_, p)) if matches!(&p.slot, Slot::Data(v) if v.as_object() == Some(i.array)))
+    {
+        return false;
+    }
+    let species = rt.heap.obj(i.array).get_named(&rt.shapes, symbols::SPECIES);
+    matches!(species, Some((_, p)) if matches!(p.slot, Slot::Accessor { get: Some(g), .. } if g == i.array_species_getter))
+}
+
 /// `ArraySpeciesCreate`.
 fn species_create(rt: &mut Runtime, orig: Gc, len: u64) -> JsResult<Gc> {
+    if plain_species(rt, orig) {
+        return array_create(rt, len, None);
+    }
     if !is_array_value(rt, &Value::Object(orig))? {
         return array_create(rt, len, None);
     }
@@ -245,7 +274,9 @@ fn species_create(rt: &mut Runtime, orig: Gc, len: u64) -> JsResult<Gc> {
             c = Value::Undefined;
         }
     }
-    if c.is_undefined() {
+    // `new %Array%(len)` of this realm is `ArrayCreate(len)` (its `prototype` cannot change,
+    // and both throw a RangeError past 2^32 - 1), so the usual species skips the call.
+    if c.is_undefined() || matches!(c, Value::Object(cg) if cg == rt.intrinsics.array) {
         return array_create(rt, len, None);
     }
     if !rt.is_constructor(&c) {
@@ -601,7 +632,27 @@ fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
 fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
     let mut f = callback(rt, args, "Array.prototype.map")?;
-    let a = species_create(rt, o, len)?;
+    let a =
+        if len <= 1 << 16 && plain_species(rt, o) && rt.heap.obj(o).element_slots() as u64 >= len {
+            // The result will hold a value per present element of this filled array: room for
+            // them up front.
+            let mut arr = crate::object::Object::new(
+                Some(rt.intrinsics.array_prototype),
+                ObjectKind::Array {
+                    length: u32::try_from(len).unwrap_or(u32::MAX),
+                    length_writable: true,
+                },
+            );
+            if len > 0 {
+                arr.elements = crate::object::Elements::dense(
+                    crate::heap::DenseVec::with_capacity(usize::try_from(len).unwrap_or(0)),
+                );
+            }
+            // Rooted for the callbacks to come (`Runtime::alloc` roots what natives make).
+            rt.alloc(arr)
+        } else {
+            species_create(rt, o, len)?
+        };
     for k in 0..len {
         rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {

@@ -135,6 +135,7 @@ intrinsics! {
     data_view_prototype,
     typed_array,
     typed_array_prototype,
+    array_species_getter,
 }
 
 /// A realm handle: its own intrinsics, global object and global lexical bindings, sharing the
