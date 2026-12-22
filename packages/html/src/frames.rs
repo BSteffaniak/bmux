@@ -14,7 +14,9 @@
 //! content box, root offset and the frame document's extent), so hosts route wheel input
 //! over it the way they do for panes ([`crate::LayoutEngine::scroll_frame`]).
 
-use bmux_html_models::{CellPoint, CellRect, FrameId, LayoutSnapshot, NodeId, ScrollContainer};
+use bmux_html_models::{CellPoint, FrameId, NodeId};
+#[cfg(feature = "native")]
+use bmux_html_models::{CellRect, LayoutSnapshot, ScrollContainer};
 
 use crate::seams::SharedPage;
 
@@ -50,6 +52,7 @@ pub struct FrameHit {
 }
 
 /// A frame attached to a page: its document, root scroll and where the latest layout put it.
+#[cfg(feature = "native")]
 pub(crate) struct FrameSlot {
     pub sub: Subdocument,
     /// The frame document's root scroll offset (columns, rows).
@@ -60,6 +63,7 @@ pub(crate) struct FrameSlot {
     pub place: Option<(CellRect, CellRect)>,
 }
 
+#[cfg(feature = "native")]
 impl FrameSlot {
     pub const fn new(sub: Subdocument) -> Self {
         Self {
@@ -108,6 +112,7 @@ impl FrameSlot {
 
 /// Where a frame's snapshot goes in its page's: cells move by `offset` (the content box
 /// origin less the root scroll) and, for a shown snapshot, are clipped to `visible`.
+#[cfg(feature = "native")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Placement {
     pub frame: FrameId,
@@ -116,6 +121,7 @@ pub(crate) struct Placement {
     pub visible: Option<CellRect>,
 }
 
+#[cfg(feature = "native")]
 impl Placement {
     fn point(&self, point: CellPoint) -> Option<CellPoint> {
         let col = u32::try_from(i64::from(point.col) + self.offset.0).ok()?;
@@ -154,6 +160,7 @@ impl Placement {
 /// Merge `child` (a frame document's snapshot) into `parent` as `place` says. Painted items
 /// go after the parent's (the frame paints over its `<iframe>`); links, focus targets, anchors
 /// and scroll containers are appended in the frame's order.
+#[cfg(feature = "native")]
 pub(crate) fn merge(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Placement) {
     let links = merge_links(parent, child, place);
     merge_painted(parent, child, place, &links);
@@ -161,6 +168,7 @@ pub(crate) fn merge(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: 
 }
 
 /// The frame's links that show, appended; returns each child link's index in `parent`.
+#[cfg(feature = "native")]
 fn merge_links(
     parent: &mut LayoutSnapshot,
     child: &LayoutSnapshot,
@@ -195,6 +203,7 @@ fn merge_links(
 }
 
 /// The frame's boxes, rules, text runs and islands that show, appended.
+#[cfg(feature = "native")]
 fn merge_painted(
     parent: &mut LayoutSnapshot,
     child: &LayoutSnapshot,
@@ -266,6 +275,7 @@ fn merge_painted(
 }
 
 /// The frame's focus targets, anchors and scroll containers that show, appended.
+#[cfg(feature = "native")]
 fn merge_targets(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Placement) {
     let shows = |rect: CellRect| {
         place
@@ -305,6 +315,7 @@ fn merge_targets(parent: &mut LayoutSnapshot, child: &LayoutSnapshot, place: Pla
 
 /// The `<iframe>` `element` as a scroll container of its page's snapshot: its content box,
 /// what shows of it, the frame's root offset and its document's extent.
+#[cfg(feature = "native")]
 pub(crate) fn frame_pane(element: NodeId, slot: &FrameSlot) -> Option<ScrollContainer> {
     let (content, visible) = slot.place?;
     Some(ScrollContainer {
