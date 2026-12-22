@@ -42,7 +42,13 @@ struct Writer<'a> {
     strings: Vec<Atom>,
     /// A placeholder's cached body did not decode: the code is not written at all.
     failed: bool,
+    /// The bytes whose atom table seeded this writer's (same indices), with that table: an
+    /// undecoded placeholder from them is copied as it is, without decoding it.
+    verbatim: Option<Seed>,
 }
+
+/// Code-cache bytes and their atom table (see [`Writer::seed`]).
+type Seed = (Arc<[u8]>, Rc<[Atom]>);
 
 /// Where a function's body is in the code-cache bytes it was loaded from, decoded on the
 /// function's first call (see the module docs).
@@ -140,7 +146,17 @@ impl Writer<'_> {
             return;
         }
         if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref()) {
-            // Never called here: decoded (with its own bytes' atoms) to be written again.
+            // Never called here. From the bytes that seeded the atom table, its encoding is
+            // copied as it is (its atom indices mean the same here); from other bytes it is
+            // decoded with their atoms and written again.
+            if let Some((blob, atoms)) = &self.verbatim
+                && Arc::ptr_eq(blob, &body.blob)
+                && Rc::ptr_eq(atoms, &body.atoms)
+                && let Some(bytes) = body.blob.get(body.start..body.end)
+            {
+                self.out.extend_from_slice(bytes);
+                return;
+            }
             match body.decode() {
                 Some(c) => self.function(&c),
                 None => self.failed = true,
@@ -434,7 +450,14 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
         table: BTreeMap::new(),
         strings: Vec::new(),
         failed: false,
+        verbatim: None,
     };
+    // Code loaded from a code cache is written again by copying the bodies nothing called
+    // from those bytes, so the table starts as theirs. Their length is about the result's.
+    if let Some(body) = first_cached(code) {
+        w.seed(body);
+        w.out.reserve_exact(body.blob.len() + body.blob.len() / 8);
+    }
     w.u32(VERSION);
     w.bool(info.is_some());
     w.text(code.script_name());
@@ -454,6 +477,38 @@ fn finish(code: &FunctionCode, atoms: &Atoms, info: Option<&ModuleInfo>) -> Vec<
         return Vec::new();
     }
     w.out
+}
+
+/// The first undecoded placeholder in `f`'s tree of functions.
+fn first_cached(f: &FunctionCode) -> Option<&CachedBody> {
+    if let Some(l) = &f.lazy {
+        if let Some(c) = l.compiled.get() {
+            return first_cached(c);
+        }
+        return l.cached.as_ref();
+    }
+    f.consts.iter().find_map(|c| match c {
+        Const::Function(g) => first_cached(g),
+        Const::Class(c) => first_cached(&c.constructor),
+        _ => None,
+    })
+}
+
+impl Writer<'_> {
+    /// Starts the atom table as `body`'s bytes' (index for index), unless an atom repeats in
+    /// it (then the table starts empty and nothing is copied).
+    fn seed(&mut self, body: &CachedBody) {
+        for (i, &a) in body.atoms.iter().enumerate() {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            if self.table.insert(a, i).is_some() {
+                self.table.clear();
+                self.strings.clear();
+                return;
+            }
+            self.strings.push(a);
+        }
+        self.verbatim = Some((Arc::clone(&body.blob), Rc::clone(&body.atoms)));
+    }
 }
 
 /// Serializes a compiled script (empty when a placeholder it holds could not be decoded from
@@ -1072,6 +1127,32 @@ mod tests {
         assert_eq!(serialize(&back, &fresh), bytes);
         assert_eq!(back.code(), code.code());
         assert!(deserialize(&bytes[..bytes.len() - 1], &mut fresh, src).is_none());
+    }
+
+    #[test]
+    fn writes_bodies_nothing_called_as_they_were_loaded() {
+        let src = "function f(a) { return a + 1; } function g() { return f(2); } g";
+        let arena = crate::arena::Arena::new();
+        let program = parse(src, &arena, ParseOptions::default()).unwrap();
+        let mut atoms = Atoms::new();
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
+        let code = c.compile_program(&program).unwrap();
+        drop(c);
+        let bytes = serialize(&code, &atoms);
+        let mut fresh = Atoms::new();
+        let back = deserialize(&bytes, &mut fresh, src).unwrap();
+        let body = first_cached(&back).expect("an undecoded body");
+        // Damage the length of the body's instructions: decoding it fails, so only a copy of
+        // its bytes can write it again.
+        let mut damaged = bytes.clone();
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let body_at = (body.start..body.end - 4)
+            .find(|&at| u32_at(at) == body.end - at - 4)
+            .expect("the body's length");
+        damaged[body_at + 4..body_at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let back = deserialize(&damaged, &mut fresh, src).unwrap();
+        assert!(first_cached(&back).unwrap().decode().is_none());
+        assert_eq!(serialize(&back, &fresh), damaged);
     }
 
     #[test]
