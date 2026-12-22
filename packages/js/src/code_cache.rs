@@ -7,7 +7,6 @@
 //! interned again on load, so the bytes do not depend on the runtime that compiled them.
 //! Inline caches start empty.
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -16,8 +15,8 @@ use crate::atoms::Atoms;
 use crate::bigint::BigInt;
 use crate::bytecode::TemplateStrings;
 use crate::bytecode::{
-    ClassDesc, Const, FunctionCode, GlobalDecls, Handler, IcEntry, Instr, LazyCode, OuterNames,
-    OuterRef, Reader, ScopeDesc, ThisMode,
+    ClassDesc, Const, Feedback, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
+    Reader, ScopeDesc, ThisMode,
 };
 use crate::compiler::BindKind;
 use crate::module::ModuleInfo;
@@ -25,7 +24,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -91,13 +90,11 @@ impl Writer<'_> {
             return;
         }
         self.units(f.name.units());
-        self.len(f.instrs.len());
-        for i in &f.instrs {
-            let mut i = *i;
-            if let Some(name) = i.atom_field() {
-                *name = self.atom_index(Atom(*name));
-            }
-            i.encode(&mut self.out);
+        self.len(f.code.len());
+        self.out.extend_from_slice(&f.code);
+        self.len(f.names.len());
+        for a in &f.names {
+            self.atom(*a);
         }
         self.len(f.consts.len());
         for c in &f.consts {
@@ -131,7 +128,8 @@ impl Writer<'_> {
             self.u32(h.target);
             self.u16(h.env_depth);
         }
-        self.len(f.ics.len());
+        self.u32(f.feedback.props);
+        self.u32(f.feedback.globals);
         self.bool(f.source.is_some());
         self.u32(f.span.0);
         self.u32(f.span.1);
@@ -139,11 +137,8 @@ impl Writer<'_> {
         self.bool(f.is_class_constructor);
         self.bool(f.is_derived);
         self.bool(f.is_module);
-        self.len(f.positions.len());
-        for (a, b) in &f.positions {
-            self.u32(*a);
-            self.u32(*b);
-        }
+        self.len(f.positions.bytes().len());
+        self.out.extend_from_slice(f.positions.bytes());
         self.len(f.param_names.len());
         for a in &f.param_names {
             self.atom(*a);
@@ -431,14 +426,8 @@ impl Loader<'_, '_> {
     fn function(&mut self) -> Option<Rc<FunctionCode>> {
         let name = ConstStr::from_units(self.units()?);
         let n = self.len()?;
-        let mut instrs = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
-            let mut i = Instr::decode(&mut self.r)?;
-            if let Some(name) = i.atom_field() {
-                *name = self.atoms.get(*name as usize)?.0;
-            }
-            instrs.push(i);
-        }
+        let code: Box<[u8]> = self.r.take(n)?.into();
+        let names = self.atoms()?.into_boxed_slice();
         let n = self.len()?;
         let mut consts = Vec::with_capacity(n.min(1 << 20));
         for _ in 0..n {
@@ -477,7 +466,7 @@ impl Loader<'_, '_> {
                 env_depth: self.r.u16()?,
             });
         }
-        let ics = self.len()?;
+        let feedback = Feedback::new(self.r.u32()?, self.r.u32()?);
         let has_source = self.bool()?;
         let span = (self.r.u32()?, self.r.u32()?);
         let needs_args = self.bool()?;
@@ -485,19 +474,17 @@ impl Loader<'_, '_> {
         let is_derived = self.bool()?;
         let is_module = self.bool()?;
         let n = self.len()?;
-        let mut positions = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
-            positions.push((self.r.u32()?, self.r.u32()?));
-        }
+        let positions = crate::bytecode::Positions::from_bytes(self.r.take(n)?)?;
         let param_names = self.atoms()?;
         let lazy = if self.bool()? {
             Some(Box::new(self.lazy()?))
         } else {
             None
         };
-        Some(Rc::new(FunctionCode {
+        let f = FunctionCode {
             name,
-            instrs,
+            code,
+            names,
             consts,
             num_regs,
             length,
@@ -507,10 +494,8 @@ impl Loader<'_, '_> {
             is_generator,
             strict,
             this_mode,
-            handlers,
-            ics: (0..ics.min(1 << 24))
-                .map(|_| Cell::new(IcEntry::default()))
-                .collect(),
+            handlers: handlers.into(),
+            feedback,
             source: has_source.then(|| self.source.clone()),
             span,
             needs_args,
@@ -522,7 +507,11 @@ impl Loader<'_, '_> {
             param_names,
             lazy,
             slack: crate::bytecode::Slack::default(),
-        }))
+        };
+        // Bytes from outside are checked before anything runs them.
+        crate::bytecode::verify::verify(&f).ok()?;
+        crate::bytecode::stats::note_function(0, f.code.len(), 0, f.meta_bytes());
+        Some(Rc::new(f))
     }
 
     fn lazy(&mut self) -> Option<LazyCode> {
@@ -826,7 +815,7 @@ mod tests {
         fresh.intern_str("shift the atom numbering");
         let back = deserialize(&bytes, &mut fresh, src).unwrap();
         assert_eq!(serialize(&back, &fresh), bytes);
-        assert_eq!(back.instrs.len(), code.instrs.len());
+        assert_eq!(back.code, code.code);
         assert!(deserialize(&bytes[..bytes.len() - 1], &mut fresh, src).is_none());
     }
 

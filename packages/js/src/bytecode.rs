@@ -17,6 +17,10 @@ pub struct TemplateStrings {
     /// Raw values.
     pub raw: Vec<Rc<[u16]>>,
 }
+pub mod encode;
+pub mod verify;
+
+pub use verify::VerifyError;
 
 /// A register index within a frame.
 pub type Reg = u16;
@@ -78,47 +82,629 @@ pub enum ErrorKind {
     Range,
 }
 
-/// Defines [`Instr`] together with its compact binary encoding (one tag byte, then each field
-/// little endian), used by the code cache.
+/// A register operand that may be [`Reg::MAX`] for "none".
+pub type OptReg = u16;
+/// The first register of a block whose length another operand gives (checked with the
+/// block, so it may equal the register count for an empty block).
+pub type RegBlock = u16;
+/// An environment slot: two bytes even in a narrow instruction (big scopes have hundreds of
+/// bindings, and a slot alone should not make the instruction wide).
+pub type Slot16 = u16;
+/// A jump target: an instruction index while compiling, a byte offset in encoded code.
+pub type Label = u32;
+/// A property or binding name: an atom while compiling, an index into
+/// [`FunctionCode::names`] in encoded code.
+pub type NameIx = u32;
+/// An index into [`FunctionCode::consts`].
+pub type ConstIx = u32;
+/// An inline cache site: a per-function site number while compiling, an index into the
+/// function's feedback of the site's kind in encoded code.
+pub type IcIx = u32;
+
+/// A fieldless operand type with a small, dense index: folded into the opcode, or one byte.
+pub(crate) trait Fold: Copy + Sized {
+    /// The number of values.
+    const COUNT: u8;
+    /// The value's index.
+    fn index(self) -> u8;
+    /// The value at `i`.
+    fn from_index(i: u8) -> Option<Self>;
+}
+
+/// `Fold` for a fieldless enum listed in `ALL` order.
+macro_rules! fold_enum {
+    ($ty:ident, [$($v:ident),* $(,)?]) => {
+        impl Fold for $ty {
+            #[allow(clippy::cast_possible_truncation)] // Fewer than 256 values.
+            const COUNT: u8 = [$($ty::$v),*].len() as u8;
+            // `ALL` lists the values in declaration order (a test checks it).
+            fn index(self) -> u8 {
+                self as u8
+            }
+            fn from_index(i: u8) -> Option<Self> {
+                const ALL: &[$ty] = &[$($ty::$v),*];
+                ALL.get(usize::from(i)).copied()
+            }
+        }
+    };
+}
+
+fold_enum!(
+    BinOp,
+    [
+        Add,
+        Sub,
+        Mul,
+        Div,
+        Mod,
+        Exp,
+        Shl,
+        Shr,
+        UShr,
+        BitAnd,
+        BitOr,
+        BitXor,
+        Eq,
+        NotEq,
+        StrictEq,
+        StrictNotEq,
+        Lt,
+        Gt,
+        LtEq,
+        GtEq,
+        In,
+        InstanceOf,
+    ]
+);
+fold_enum!(
+    UnOp,
+    [
+        Neg,
+        Plus,
+        Not,
+        BitNot,
+        Typeof,
+        Inc,
+        Dec,
+        ToNumeric,
+        ToPropertyKey,
+        ToString,
+        ToObject,
+        ToPrimString,
+    ]
+);
+fold_enum!(ErrorKind, [Type, Reference, Syntax, Range]);
+
+impl Fold for bool {
+    const COUNT: u8 = 2;
+    fn index(self) -> u8 {
+        u8::from(self)
+    }
+    fn from_index(i: u8) -> Option<Self> {
+        match i {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// What an operand is, for the verifier and for rewriting operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperandKind {
+    /// A jump target.
+    Label,
+    /// A name.
+    Name,
+    /// A constant.
+    Const,
+    /// An inline cache site.
+    Ic,
+}
+
+/// The width of an unsigned scaled operand.
+pub(crate) const fn need_u(v: u32) -> usize {
+    if v <= 0xFF {
+        1
+    } else if v <= 0xFFFF {
+        2
+    } else {
+        4
+    }
+}
+
+/// The width of a signed scaled operand.
+pub(crate) const fn need_i(v: i32) -> usize {
+    if v >= i8::MIN as i32 && v <= i8::MAX as i32 {
+        1
+    } else if v >= i16::MIN as i32 && v <= i16::MAX as i32 {
+        2
+    } else {
+        4
+    }
+}
+
+/// The byte at `at`. Trusted reads (`T`) skip the bounds check: they decode only verified
+/// code, every instruction of which lies inside it (see [`Instr::decode_trusted`]).
+#[inline(always)] // Measured: the dispatch loop's decoding must fold to constants.
+#[allow(clippy::inline_always)]
+fn byte<const T: bool>(b: &[u8], at: usize) -> Option<u8> {
+    if T {
+        debug_assert!(at < b.len());
+        // SAFETY: only `decode_trusted` passes `T`, whose callers guarantee `at` is inside a
+        // verified instruction.
+        Some(unsafe { *b.get_unchecked(at) })
+    } else {
+        b.get(at).copied()
+    }
+}
+
+#[inline(always)] // Measured: the dispatch loop's decoding must fold to constants.
+#[allow(clippy::inline_always)]
+fn get_u<const W: usize, const T: bool>(b: &[u8], p: &mut usize) -> Option<u32> {
+    let at = *p;
+    let v = match W {
+        1 => u32::from(byte::<T>(b, at)?),
+        2 => u32::from(u16::from_le_bytes([
+            byte::<T>(b, at)?,
+            byte::<T>(b, at + 1)?,
+        ])),
+        _ => u32::from_le_bytes([
+            byte::<T>(b, at)?,
+            byte::<T>(b, at + 1)?,
+            byte::<T>(b, at + 2)?,
+            byte::<T>(b, at + 3)?,
+        ]),
+    };
+    *p = at + W;
+    Some(v)
+}
+
+#[inline(always)] // Measured: the dispatch loop's decoding must fold to constants.
+#[allow(clippy::inline_always)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // Sign extension.
+fn get_i<const W: usize, const T: bool>(b: &[u8], p: &mut usize) -> Option<i32> {
+    let v = get_u::<W, T>(b, p)?;
+    Some(match W {
+        1 => i32::from(v as u8 as i8),
+        2 => i32::from(v as u16 as i16),
+        _ => v as i32,
+    })
+}
+
+/// Writes the low `W` bytes of `v` (little endian) at `buf[n..]`.
+#[inline(always)] // Measured: the dispatch loop's decoding must fold to constants.
+#[allow(clippy::inline_always)]
+fn put_w<const W: usize>(v: u32, buf: &mut [u8; 32], n: usize) {
+    buf[n..n + W].copy_from_slice(&v.to_le_bytes()[..W]);
+}
+
+/// Per-field code of [`define_instrs`], chosen by the field's type token (`[fold]` fields are
+/// folded into the opcode and take no bytes).
+macro_rules! op_field {
+    (count [fold] $t:ident) => {
+        <$t as Fold>::COUNT
+    };
+    (count [] $t:ident) => {
+        1
+    };
+
+    (size [fold] $t:ident, $w:expr) => {
+        0
+    };
+    (size [] u8, $w:expr) => {
+        1
+    };
+    (size [] bool, $w:expr) => {
+        1
+    };
+    (size [] Slot16, $w:expr) => {
+        if $w == 1 { 2 } else { $w }
+    };
+    (size [] ErrorKind, $w:expr) => {
+        1
+    };
+    (size [] $t:ident, $w:expr) => {
+        $w
+    };
+
+    (need [fold] $t:ident, $v:expr) => {
+        1
+    };
+    (need [] u8, $v:expr) => {
+        1
+    };
+    (need [] bool, $v:expr) => {
+        1
+    };
+    (need [] Slot16, $v:expr) => {
+        1
+    };
+    (need [] ErrorKind, $v:expr) => {
+        1
+    };
+    (need [] i32, $v:expr) => {
+        need_i(*$v)
+    };
+    (need [] Label, $v:expr) => {
+        need_i((*$v).cast_signed())
+    };
+    (need [] $t:ident, $v:expr) => {
+        need_u(u32::from(*$v))
+    };
+
+    (fold [fold] $t:ident, $v:expr, $acc:ident, $mul:ident) => {
+        $acc += u32::from(Fold::index(*$v)) * $mul;
+        $mul *= u32::from(<$t as Fold>::COUNT);
+    };
+    (fold [] $t:ident, $v:expr, $acc:ident, $mul:ident) => {};
+
+    (put [fold] $t:ident, $v:expr, $W:ident, $buf:ident, $n:ident) => {};
+    (put [] u8, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        $buf[$n] = *$v;
+        $n += 1;
+    }};
+    (put [] bool, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        $buf[$n] = u8::from(*$v);
+        $n += 1;
+    }};
+    (put [] Slot16, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        if $W == 1 {
+            put_w::<2>(u32::from(*$v), &mut $buf, $n);
+            $n += 2;
+        } else {
+            put_w::<$W>(u32::from(*$v), &mut $buf, $n);
+            $n += $W;
+        }
+    }};
+    (put [] ErrorKind, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        $buf[$n] = Fold::index(*$v);
+        $n += 1;
+    }};
+    (put [] i32, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        put_w::<$W>((*$v).cast_unsigned(), &mut $buf, $n);
+        $n += $W;
+    }};
+    (put [] Label, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        put_w::<$W>(*$v, &mut $buf, $n);
+        $n += $W;
+    }};
+    (put [] $t:ident, $v:expr, $W:ident, $buf:ident, $n:ident) => {{
+        put_w::<$W>(u32::from(*$v), &mut $buf, $n);
+        $n += $W;
+    }};
+
+    (get [fold] $t:ident, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {{
+        let c = <$t as Fold>::COUNT;
+        let x = <$t as Fold>::from_index($acc % c)?;
+        $acc /= c;
+        x
+    }};
+    (get [] u8, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {{
+        let x = byte::<$T>($b, $p)?;
+        $p += 1;
+        x
+    }};
+    (get [] bool, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {{
+        let x = byte::<$T>($b, $p)?;
+        let x = if $T {
+            x != 0
+        } else {
+            <bool as Fold>::from_index(x)?
+        };
+        $p += 1;
+        x
+    }};
+    (get [] ErrorKind, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {{
+        let x = <ErrorKind as Fold>::from_index(byte::<$T>($b, $p)?)?;
+        $p += 1;
+        x
+    }};
+    (get [] i32, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        get_i::<$W, $T>($b, &mut $p)?
+    };
+    (get [] Label, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {{
+        let rel = get_i::<$W, $T>($b, &mut $p)?;
+        u32::try_from($start).ok()?.checked_add_signed(rel)?
+    }};
+    (get [] Reg, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+    };
+    (get [] OptReg, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+    };
+    (get [] Slot16, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        if $W == 1 {
+            u16::try_from(get_u::<2, $T>($b, &mut $p)?).ok()?
+        } else {
+            u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+        }
+    };
+    (get [] u16, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+    };
+    (get [] RegBlock, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        u16::try_from(get_u::<$W, $T>($b, &mut $p)?).ok()?
+    };
+    (get [] $t:ident, $b:ident, $p:ident, $start:ident, $acc:ident, $W:ident, $T:ident) => {
+        get_u::<$W, $T>($b, &mut $p)?
+    };
+
+    (visit_reg [] Reg, $v:expr, $f:ident) => {
+        $f(*$v, false)
+    };
+    (visit_reg [] OptReg, $v:expr, $f:ident) => {
+        $f(*$v, true)
+    };
+    (visit_reg [$($x:ident)?] $t:ident, $v:expr, $f:ident) => {};
+
+    (visit32 [] Label, $v:expr, $f:ident) => {
+        $f(OperandKind::Label, $v)
+    };
+    (visit32 [] NameIx, $v:expr, $f:ident) => {
+        $f(OperandKind::Name, $v)
+    };
+    (visit32 [] ConstIx, $v:expr, $f:ident) => {
+        $f(OperandKind::Const, $v)
+    };
+    (visit32 [] IcIx, $v:expr, $f:ident) => {
+        $f(OperandKind::Ic, $v)
+    };
+    (visit32 [$($x:ident)?] $t:ident, $v:expr, $f:ident) => {};
+}
+
+/// Defines [`Instr`] together with its variable-length encoding.
+///
+/// An encoded instruction is an optional width prefix ([`op::WIDE`] or [`op::EXTRA_WIDE`]),
+/// one opcode byte and its operands. Fields marked `@fold` (operators, flags) are folded into
+/// the opcode, so `Bin { op: Add, .. }` has an opcode of its own. Registers, counts, indices,
+/// immediates and jump targets (relative to the instruction's first byte, signed) take one
+/// byte each, or two after `WIDE` and four after `EXTRA_WIDE`; `u8`, `bool` and `ErrorKind`
+/// fields always take one byte.
 macro_rules! define_instrs {
-    ($( $(#[$meta:meta])* $name:ident $({ $($field:ident : $ty:ty),* $(,)? })? ),* $(,)?) => {
-        /// Instructions. Jump targets are absolute instruction indices.
+    ($( $(#[$meta:meta])* $name:ident $({ $( $(@$fold:ident)? $field:ident : $ty:ident ),* $(,)? })? ),* $(,)?) => {
+        /// Instructions.
+        ///
+        /// While compiling, jump targets are instruction indices, names atoms and inline
+        /// cache fields site numbers; decoded from encoded code they are byte offsets, name
+        /// table indices and feedback indices.
         #[derive(Debug, Clone, Copy)]
         #[allow(missing_docs)]
         pub enum Instr {
             $( $(#[$meta])* $name $({ $($field: $ty),* })? ),*
         }
 
+        /// The variants of [`Instr`], without fields.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        #[allow(missing_docs)]
+        pub(crate) enum Variant {
+            $( $name ),*
+        }
+
+        const VARIANTS: &[Variant] = &[$(Variant::$name),*];
+
+        /// How many opcodes each variant takes (the product of its folded fields' counts).
+        const FOLD_COUNTS: &[u8] = &[$( 1 $( $( * op_field!(count [$($fold)?] $ty) )* )? ),*];
+
+        /// Opcode bytes: each variant's first opcode (a folded variant's operators follow it
+        /// in [`Fold`] order).
+        #[allow(non_upper_case_globals, missing_docs)]
+        pub mod op {
+            $( pub const $name: u8 = super::opcode_base(super::Variant::$name as usize); )*
+            /// Prefix: the next instruction's scaled operands take two bytes.
+            pub const WIDE: u8 = super::opcode_base(super::VARIANTS.len());
+            /// Prefix: the next instruction's scaled operands take four bytes.
+            pub const EXTRA_WIDE: u8 = WIDE + 1;
+        }
+
         impl Instr {
-            /// Appends the instruction's encoding to `out`.
-            #[allow(unused_assignments, clippy::too_many_lines)]
-            pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-                let mut tag: u8 = 0;
-                $(
-                    if let Self::$name $({ $($field),* })? = self {
-                        out.push(tag);
-                        $( $( Field::put($field, out); )* )?
-                        return;
-                    }
-                    tag += 1;
-                )*
+            /// The variant.
+            pub(crate) const fn variant(&self) -> Variant {
+                match self {
+                    $( Self::$name { .. } => Variant::$name ),*
+                }
             }
 
-            /// Decodes one instruction.
-            #[allow(unused_assignments, clippy::too_many_lines)]
-            pub(crate) fn decode(r: &mut Reader<'_>) -> Option<Self> {
-                let t = r.u8()?;
-                let mut tag: u8 = 0;
-                $(
-                    if t == tag {
-                        return Some(Self::$name $({ $($field: Field::get(r)?),* })?);
-                    }
-                    tag += 1;
-                )*
-                None
+            /// The operand width the instruction needs (1, 2 or 4).
+            #[inline]
+            #[allow(unused_mut, unused_variables)]
+            pub(crate) fn width(&self) -> usize {
+                match self {
+                    $( Self::$name $({ $($field),* })? => {
+                        let mut w = 1;
+                        $( $( {
+                            let n = op_field!(need [$($fold)?] $ty, $field);
+                            if n > w {
+                                w = n;
+                            }
+                        } )* )?
+                        w
+                    } ),*
+                }
+            }
+
+            /// The encoded length at operand width `w`, prefix included.
+            #[inline]
+            #[allow(unused_variables)]
+            pub(crate) const fn len_at(&self, w: usize) -> usize {
+                let prefix = if w > 1 { 1 } else { 0 };
+                prefix + 1 + match self {
+                    $( Self::$name { .. } => 0 $( $( + op_field!(size [$($fold)?] $ty, w) )* )? ),*
+                }
+            }
+
+            /// Appends the encoding at operand width `w` (at least [`Instr::width`]). Jump
+            /// targets must already be relative to the instruction's first byte.
+            #[inline]
+            pub(crate) fn encode(&self, w: usize, out: &mut Vec<u8>) {
+                match w {
+                    1 => self.encode_w::<1>(out),
+                    2 => self.encode_w::<2>(out),
+                    _ => self.encode_w::<4>(out),
+                }
+            }
+
+            #[inline]
+            #[allow(
+                unused_mut,
+                unused_variables,
+                unused_assignments,
+                non_snake_case,
+                clippy::cast_possible_truncation
+            )]
+            fn encode_w<const W: usize>(&self, out: &mut Vec<u8>) {
+                let mut buf = [0u8; 32];
+                let mut n = if W > 1 {
+                    buf[0] = if W == 2 { op::WIDE } else { op::EXTRA_WIDE };
+                    1
+                } else {
+                    0
+                };
+                match self {
+                    $( Self::$name $({ $($field),* })? => {
+                        let mut acc: u32 = 0;
+                        let mut mul: u32 = 1;
+                        $( $( op_field!(fold [$($fold)?] $ty, $field, acc, mul); )* )?
+                        buf[n] = op::$name + acc as u8;
+                        n += 1;
+                        $( $( op_field!(put [$($fold)?] $ty, $field, W, buf, n); )* )?
+                        out.extend_from_slice(&buf[..n]);
+                    } ),*
+                }
+            }
+
+            /// Decodes the instruction whose opcode `op` is at `at` with operand width `W`
+            /// (`start` is its first byte, the prefix when there is one): the instruction, with
+            /// absolute jump targets, and the offset after it.
+            #[inline]
+            pub(crate) fn decode_op<const W: usize>(
+                op: u8,
+                b: &[u8],
+                at: usize,
+                start: usize,
+            ) -> Option<(Self, usize)> {
+                Self::decode_inner::<W, false>(op, b, at, start)
+            }
+
+            /// [`Instr::decode_op`] without bounds checks, for the dispatch loop.
+            ///
+            /// # Safety
+            ///
+            /// `b` must be verified code (see [`verify`]) and `start` the first byte of one of
+            /// its instructions, whose opcode `op` is at `at` and which has width `W`.
+            #[cfg_attr(not(debug_assertions), inline(always))]
+            pub(crate) unsafe fn decode_trusted<const W: usize>(
+                op: u8,
+                b: &[u8],
+                at: usize,
+                start: usize,
+            ) -> Option<(Self, usize)> {
+                Self::decode_inner::<W, true>(op, b, at, start)
+            }
+
+            /// The decoder; `T` skips bounds checks (only for [`Instr::decode_trusted`]).
+            #[cfg_attr(not(debug_assertions), inline(always))]
+            #[allow(unused_mut, unused_variables, unused_assignments, non_snake_case)]
+            fn decode_inner<const W: usize, const T: bool>(
+                op: u8,
+                b: &[u8],
+                at: usize,
+                start: usize,
+            ) -> Option<(Self, usize)> {
+                let (v, fold) = OPS[usize::from(op)];
+                let variant = *VARIANTS.get(usize::from(v))?;
+                let mut p = at + 1;
+                let mut acc = fold;
+                match variant {
+                    $( Variant::$name => {
+                        let i = Self::$name $({ $( $field: op_field!(get [$($fold)?] $ty, b, p, start, acc, W, T) ),* })?;
+                        Some((i, p))
+                    } ),*
+                }
+            }
+
+            /// Calls `f` with every register operand (`true` for one that may be
+            /// `Reg::MAX`).
+            #[allow(unused_variables)]
+            pub(crate) fn for_each_reg(&self, mut f: impl FnMut(u16, bool)) {
+                match self {
+                    $( Self::$name $({ $($field),* })? => {
+                        $( $(
+                            op_field!(visit_reg [$($fold)?] $ty, $field, f);
+                        )* )?
+                    } ),*
+                }
+            }
+
+            /// Calls `f` with every 32-bit index or jump target operand.
+            #[allow(unused_variables)]
+            pub(crate) fn for_each_index_mut(&mut self, mut f: impl FnMut(OperandKind, &mut u32)) {
+                match self {
+                    $( Self::$name $({ $($field),* })? => {
+                        $( $(
+                            op_field!(visit32 [$($fold)?] $ty, $field, f);
+                        )* )?
+                    } ),*
+                }
             }
         }
     };
+}
+
+/// The opcode a variant's encodings start at.
+#[allow(clippy::cast_possible_truncation)] // Asserted below to stay under 256.
+const fn opcode_base(variant: usize) -> u8 {
+    let mut s = 0usize;
+    let mut k = 0;
+    while k < variant {
+        s += FOLD_COUNTS[k] as usize;
+        k += 1;
+    }
+    s as u8
+}
+
+const _: () = {
+    let mut s = 0usize;
+    let mut k = 0;
+    while k < FOLD_COUNTS.len() {
+        s += FOLD_COUNTS[k] as usize;
+        k += 1;
+    }
+    assert!(s + 2 <= 256, "too many opcodes");
+    assert!(VARIANTS.len() < 255);
+};
+
+/// Opcode byte to (variant index, folded index); variant 255 marks a byte that is not an
+/// opcode (the prefixes included).
+static OPS: [(u8, u8); 256] = {
+    let mut t = [(0xFF_u8, 0_u8); 256];
+    let mut i = 0;
+    let mut base = 0usize;
+    while i < FOLD_COUNTS.len() {
+        let mut f = 0;
+        while f < FOLD_COUNTS[i] {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                t[base + f as usize] = (i as u8, f);
+            }
+            f += 1;
+        }
+        base += FOLD_COUNTS[i] as usize;
+        i += 1;
+    }
+    t
+};
+
+/// Decodes the instruction at byte offset `pc` of `code`: the instruction and the offset
+/// after it.
+#[inline]
+pub(crate) fn decode(code: &[u8], pc: usize) -> Option<(Instr, usize)> {
+    match *code.get(pc)? {
+        op::WIDE => Instr::decode_op::<2>(*code.get(pc + 1)?, code, pc + 1, pc),
+        op::EXTRA_WIDE => Instr::decode_op::<4>(*code.get(pc + 1)?, code, pc + 1, pc),
+        o => Instr::decode_op::<1>(o, code, pc, pc),
+    }
 }
 
 /// A little-endian byte reader for decoding cached code.
@@ -165,120 +751,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// An instruction field type with a fixed binary encoding.
-pub(crate) trait Field: Sized {
-    fn put(&self, out: &mut Vec<u8>);
-    fn get(r: &mut Reader<'_>) -> Option<Self>;
-}
-
-impl Field for u8 {
-    fn put(&self, out: &mut Vec<u8>) {
-        out.push(*self);
-    }
-    fn get(r: &mut Reader<'_>) -> Option<Self> {
-        r.u8()
-    }
-}
-
-impl Field for bool {
-    fn put(&self, out: &mut Vec<u8>) {
-        out.push(u8::from(*self));
-    }
-    fn get(r: &mut Reader<'_>) -> Option<Self> {
-        r.u8().map(|b| b != 0)
-    }
-}
-
-impl Field for u16 {
-    fn put(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
-    }
-    fn get(r: &mut Reader<'_>) -> Option<Self> {
-        r.u16()
-    }
-}
-
-impl Field for u32 {
-    fn put(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
-    }
-    fn get(r: &mut Reader<'_>) -> Option<Self> {
-        r.u32()
-    }
-}
-
-impl Field for i32 {
-    fn put(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
-    }
-    fn get(r: &mut Reader<'_>) -> Option<Self> {
-        r.u32().map(u32::cast_signed)
-    }
-}
-
-/// `Field` for a fieldless enum listed in `ALL` order.
-macro_rules! enum_field {
-    ($ty:ident, [$($v:ident),* $(,)?]) => {
-        impl Field for $ty {
-            fn put(&self, out: &mut Vec<u8>) {
-                const ALL: &[$ty] = &[$($ty::$v),*];
-                let i = ALL.iter().position(|x| x == self).unwrap_or(0);
-                out.push(u8::try_from(i).unwrap_or(0));
-            }
-            fn get(r: &mut Reader<'_>) -> Option<Self> {
-                const ALL: &[$ty] = &[$($ty::$v),*];
-                ALL.get(usize::from(r.u8()?)).copied()
-            }
-        }
-    };
-}
-
-enum_field!(
-    BinOp,
-    [
-        Add,
-        Sub,
-        Mul,
-        Div,
-        Mod,
-        Exp,
-        Shl,
-        Shr,
-        UShr,
-        BitAnd,
-        BitOr,
-        BitXor,
-        Eq,
-        NotEq,
-        StrictEq,
-        StrictNotEq,
-        Lt,
-        Gt,
-        LtEq,
-        GtEq,
-        In,
-        InstanceOf,
-    ]
-);
-enum_field!(
-    UnOp,
-    [
-        Neg,
-        Plus,
-        Not,
-        BitNot,
-        Typeof,
-        Inc,
-        Dec,
-        ToNumeric,
-        ToPropertyKey,
-        ToString,
-        ToObject,
-        ToPrimString,
-    ]
-);
-enum_field!(ErrorKind, [Type, Reference, Syntax, Range]);
-
 define_instrs! {
     Nop,
     Mov {
@@ -301,7 +773,7 @@ define_instrs! {
     },
     LoadConst {
         dst: Reg,
-        idx: u32,
+        idx: ConstIx,
     },
     LoadEmpty {
         dst: Reg,
@@ -324,7 +796,7 @@ define_instrs! {
     /// Throws a `ReferenceError` naming `name` when `src` is empty (TDZ).
     CheckTdz {
         src: Reg,
-        name: u32,
+        name: NameIx,
     },
     /// Throws when `this` is uninitialized in a derived constructor.
     CheckThis {
@@ -335,27 +807,27 @@ define_instrs! {
         src: Reg,
     },
     ThrowConstAssign {
-        name: u32,
+        name: NameIx,
     },
     ThrowError {
         kind: ErrorKind,
-        msg: u32,
+        msg: ConstIx,
     },
 
     GetEnv {
         dst: Reg,
         depth: u16,
-        slot: u16,
+        slot: Slot16,
     },
     SetEnv {
         depth: u16,
-        slot: u16,
+        slot: Slot16,
         src: Reg,
     },
     /// `names`: constant index of the slot names, `flags`: 1 = function variable scope.
     PushEnv {
         size: u16,
-        names: u32,
+        names: ConstIx,
         flags: u8,
     },
     PopEnv,
@@ -367,144 +839,144 @@ define_instrs! {
 
     GetGlobal {
         dst: Reg,
-        name: u32,
-        ic: u32,
+        name: NameIx,
+        ic: IcIx,
     },
     /// Like `GetGlobal` but yields `undefined` for unresolvable names (`typeof x`).
     GetGlobalTypeof {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     SetGlobal {
-        name: u32,
+        name: NameIx,
         src: Reg,
-        ic: u32,
+        ic: IcIx,
     },
     /// Initializes a global lexical binding.
     InitGlobalLex {
-        name: u32,
+        name: NameIx,
         src: Reg,
     },
     /// Instantiates script-level declarations: constant index of the declaration list.
     DeclareGlobals {
-        idx: u32,
+        idx: ConstIx,
     },
     GetName {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     GetNameTypeof {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     /// Resolves `name` for a call: `dst` = function, `dst + 1` = `this` (a `with` object or undefined).
     GetNameCall {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     SetName {
-        name: u32,
+        name: NameIx,
         src: Reg,
     },
     /// Initializes a binding found dynamically (eval-declared lexical / var).
     InitName {
-        name: u32,
+        name: NameIx,
         src: Reg,
     },
     DeleteName {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     /// Resolves `name` once for a read-modify-write: `dst` = the object environment's binding
     /// object holding it (a `with` object, eval variables or the global object), otherwise
     /// `undefined` (declarative bindings are not deletable, so later accesses resolve again).
     ResolveRef {
         dst: Reg,
-        name: u32,
+        name: NameIx,
     },
     /// Reads `name` through a reference from `ResolveRef`.
     GetRef {
         dst: Reg,
         base: Reg,
-        name: u32,
+        name: NameIx,
     },
     /// Writes `name` through a reference from `ResolveRef`.
     SetRef {
         base: Reg,
-        name: u32,
+        name: NameIx,
         src: Reg,
     },
     /// Sloppy direct eval: declare `var name` in the caller's variable scope.
     EvalDeclareVar {
-        name: u32,
+        name: NameIx,
         function: bool,
     },
     /// Sloppy direct eval: check `var name` can be declared (every check runs before the
     /// first declaration).
     EvalCheckVar {
-        name: u32,
+        name: NameIx,
         function: bool,
     },
 
     Bin {
-        op: BinOp,
+        @fold op: BinOp,
         dst: Reg,
         a: Reg,
         b: Reg,
     },
     Un {
-        op: UnOp,
+        @fold op: UnOp,
         dst: Reg,
         src: Reg,
     },
     /// Concatenates the `count` strings in `src..src + count` into one string in `dst`.
     Concat {
         dst: Reg,
-        src: Reg,
+        src: RegBlock,
         count: u16,
     },
 
     Jmp {
-        target: u32,
+        target: Label,
     },
     JmpTrue {
         cond: Reg,
-        target: u32,
+        target: Label,
     },
     JmpFalse {
         cond: Reg,
-        target: u32,
+        target: Label,
     },
     JmpNullish {
         src: Reg,
-        target: u32,
+        target: Label,
     },
     JmpNotNullish {
         src: Reg,
-        target: u32,
+        target: Label,
     },
     JmpUndefined {
         src: Reg,
-        target: u32,
+        target: Label,
     },
     JmpNotUndefined {
         src: Reg,
-        target: u32,
+        target: Label,
     },
     /// Jumps when `src` is strictly equal to `b` (switch dispatch).
     JmpStrictEq {
         a: Reg,
         b: Reg,
-        target: u32,
+        target: Label,
     },
     /// Compares `a` and `b` with the relational or equality operator `op` and jumps when the
     /// result's truthiness equals `jump_if`.
     JmpCmp {
-        op: BinOp,
+        @fold op: BinOp,
         a: Reg,
         b: Reg,
-        target: u32,
-        jump_if: bool,
+        target: Label,
+        @fold jump_if: bool,
     },
 
     /// A new ordinary object with `slots` inline property slots (0 for the default).
@@ -531,14 +1003,14 @@ define_instrs! {
     GetProp {
         dst: Reg,
         obj: Reg,
-        name: u32,
-        ic: u32,
+        name: NameIx,
+        ic: IcIx,
     },
     SetProp {
         obj: Reg,
-        name: u32,
+        name: NameIx,
         src: Reg,
-        ic: u32,
+        ic: IcIx,
     },
     GetElem {
         dst: Reg,
@@ -580,7 +1052,7 @@ define_instrs! {
     CopyDataProps {
         dst: Reg,
         src: Reg,
-        excluded: Reg,
+        excluded: OptReg,
     },
     SetProtoLiteral {
         obj: Reg,
@@ -625,7 +1097,7 @@ define_instrs! {
     /// Creates a fresh private name (a unique symbol) described by constant `desc`.
     NewPrivateName {
         dst: Reg,
-        desc: u32,
+        desc: ConstIx,
     },
     SetHome {
         func: Reg,
@@ -642,29 +1114,29 @@ define_instrs! {
     },
     NewRegExp {
         dst: Reg,
-        idx: u32,
+        idx: ConstIx,
     },
     NewClosure {
         dst: Reg,
-        idx: u32,
+        idx: ConstIx,
     },
     TemplateObject {
         dst: Reg,
-        idx: u32,
+        idx: ConstIx,
     },
     /// Creates a class: `dst` = constructor, `dst + 1` = prototype. `heritage` is
     /// `Reg::MAX` without `extends`.
     CreateClass {
         dst: Reg,
-        idx: u32,
-        heritage: Reg,
+        idx: ConstIx,
+        heritage: OptReg,
     },
     /// Appends an instance field record to a class constructor (`init` is `Reg::MAX` when the
     /// field has no initializer).
     AddField {
         ctor: Reg,
         key: Reg,
-        init: Reg,
+        init: OptReg,
         private: bool,
     },
     /// Runs the field initializer and private methods for `this` (constructor prologue).
@@ -679,7 +1151,7 @@ define_instrs! {
         dst: Reg,
         callee: Reg,
         this: Reg,
-        args: Reg,
+        args: RegBlock,
         argc: u16,
     },
     CallSpread {
@@ -691,7 +1163,7 @@ define_instrs! {
     New {
         dst: Reg,
         callee: Reg,
-        args: Reg,
+        args: RegBlock,
         argc: u16,
     },
     NewSpread {
@@ -703,7 +1175,7 @@ define_instrs! {
     SuperCall {
         dst: Reg,
         func: Reg,
-        args: Reg,
+        args: RegBlock,
         argc: u16,
     },
     SuperCallSpread {
@@ -715,15 +1187,15 @@ define_instrs! {
     CallEval {
         dst: Reg,
         callee: Reg,
-        args: Reg,
+        args: RegBlock,
         argc: u16,
-        scope: u32,
+        scope: ConstIx,
     },
     CallEvalSpread {
         dst: Reg,
         callee: Reg,
         arr: Reg,
-        scope: u32,
+        scope: ConstIx,
     },
     Return {
         src: Reg,
@@ -742,7 +1214,7 @@ define_instrs! {
     IterNext {
         dst: Reg,
         iter: Reg,
-        done: u32,
+        done: Label,
     },
     /// Calls next and stores the raw result object.
     IterNextRaw {
@@ -778,7 +1250,7 @@ define_instrs! {
         iter: Reg,
         mode: u8,
         value: Reg,
-        missing: u32,
+        missing: Label,
     },
     ForInStart {
         dst: Reg,
@@ -787,7 +1259,7 @@ define_instrs! {
     ForInNext {
         dst: Reg,
         iter: Reg,
-        done: u32,
+        done: Label,
     },
 
     /// Suspends a freshly called generator (after parameter initialization).
@@ -811,7 +1283,7 @@ define_instrs! {
     ResumeDispatch {
         mode: Reg,
         value: Reg,
-        ret_target: u32,
+        ret_target: Label,
     },
 
     CreateArguments {
@@ -868,9 +1340,9 @@ impl Instr {
     }
 }
 
-/// Constants referenced by instructions.
 /// What an inline cache entry caches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum IcKind {
     /// Nothing yet.
     #[default]
@@ -913,6 +1385,185 @@ pub struct IcEntry {
     pub epoch: u32,
 }
 
+/// One global name inline cache entry (see [`IcEntry`]; `epoch` is the global lexical
+/// version).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GlobalIc {
+    /// The kind ([`IcKind::Own`], [`IcKind::GlobalDict`] or [`IcKind::GlobalLex`]).
+    pub kind: IcKind,
+    /// The global object's shape + 1 ([`IcKind::Own`]).
+    pub shape: u32,
+    /// The slot, or the global lexical binding's index.
+    pub slot: u32,
+    /// The global lexical version the entry was recorded in.
+    pub epoch: u32,
+}
+
+/// A function's inline caches, allocated only once the function is warm.
+///
+/// One [`IcEntry`] per property site and one [`GlobalIc`] per global name site, so code that
+/// runs once never pays for them. Until then sites record nothing, and every would-be recording counts
+/// toward the warm-up budget (one more than the number of sites: a function's second run
+/// allocates them, a run-once body whose loops hit no site twice never does).
+#[derive(Debug, Default)]
+pub struct Feedback {
+    /// Property sites.
+    pub props: u32,
+    /// Global name sites.
+    pub globals: u32,
+    misses: Cell<u32>,
+    prop_entries: std::cell::OnceCell<Box<[Cell<IcEntry>]>>,
+    global_entries: std::cell::OnceCell<Box<[Cell<GlobalIc>]>>,
+}
+
+impl Feedback {
+    /// Feedback for `props` property sites and `globals` global sites, not allocated yet.
+    #[must_use]
+    pub fn new(props: u32, globals: u32) -> Self {
+        Self {
+            props,
+            globals,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the caches are allocated.
+    #[must_use]
+    pub fn is_allocated(&self) -> bool {
+        self.prop_entries.get().is_some()
+    }
+
+    /// Bytes the allocated caches take.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.prop_entries
+            .get()
+            .map_or(0, |p| std::mem::size_of_val(&**p))
+            + self
+                .global_entries
+                .get()
+                .map_or(0, |g| std::mem::size_of_val(&**g))
+    }
+
+    /// Property site `i`'s entry (empty before allocation).
+    #[inline]
+    #[must_use]
+    pub fn prop(&self, i: u32) -> IcEntry {
+        self.prop_entries
+            .get()
+            .and_then(|p| p.get(i as usize))
+            .map_or_else(IcEntry::default, Cell::get)
+    }
+
+    /// Global site `i`'s entry (empty before allocation).
+    #[inline]
+    #[must_use]
+    pub fn global(&self, i: u32) -> GlobalIc {
+        self.global_entries
+            .get()
+            .and_then(|p| p.get(i as usize))
+            .map_or_else(GlobalIc::default, Cell::get)
+    }
+
+    /// Records `e` for property site `i` once the function is warm.
+    #[inline]
+    pub fn set_prop(&self, i: u32, e: IcEntry) {
+        if let Some(c) = self.entries().and_then(|(p, _)| p.get(i as usize)) {
+            c.set(e);
+        }
+    }
+
+    /// Records `e` for global site `i` once the function is warm.
+    #[inline]
+    pub fn set_global(&self, i: u32, e: GlobalIc) {
+        if let Some(c) = self.entries().and_then(|(_, g)| g.get(i as usize)) {
+            c.set(e);
+        }
+    }
+
+    /// The caches, allocating them when this recording ends the warm-up.
+    fn entries(&self) -> Option<Entries<'_>> {
+        if let (Some(p), Some(g)) = (self.prop_entries.get(), self.global_entries.get()) {
+            return Some((p, g));
+        }
+        let m = self.misses.get() + 1;
+        self.misses.set(m);
+        if m <= self.props + self.globals {
+            return None;
+        }
+        let p = self.prop_entries.get_or_init(|| {
+            (0..self.props)
+                .map(|_| Cell::new(IcEntry::default()))
+                .collect()
+        });
+        let g = self.global_entries.get_or_init(|| {
+            (0..self.globals)
+                .map(|_| Cell::new(GlobalIc::default()))
+                .collect()
+        });
+        stats::note_feedback(std::mem::size_of_val(&**p) + std::mem::size_of_val(&**g));
+        Some((p, g))
+    }
+}
+
+/// A function's allocated property and global entries.
+type Entries<'a> = (&'a [Cell<IcEntry>], &'a [Cell<GlobalIc>]);
+
+/// Process-wide counters of compiled code, for measurement (`bmux_js::bytecode::stats`).
+pub mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static FUNCTIONS: AtomicU64 = AtomicU64::new(0);
+    static INSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
+    static CODE_BYTES: AtomicU64 = AtomicU64::new(0);
+    static META_BYTES: AtomicU64 = AtomicU64::new(0);
+    static FEEDBACK_BYTES: AtomicU64 = AtomicU64::new(0);
+    static WIDE: AtomicU64 = AtomicU64::new(0);
+
+    /// What the counters hold.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct CodeStats {
+        /// Functions compiled (or loaded from a code cache).
+        pub functions: u64,
+        /// Their instructions.
+        pub instructions: u64,
+        /// Encoded instruction bytes.
+        pub code_bytes: u64,
+        /// Instructions with a width prefix.
+        pub wide: u64,
+        /// The rest of their compiled form: the function record, name table, constant
+        /// table, exception handlers and source positions.
+        pub meta_bytes: u64,
+        /// Inline cache bytes allocated.
+        pub feedback_bytes: u64,
+    }
+
+    pub(crate) fn note_function(instructions: usize, code: usize, wide: usize, meta: usize) {
+        FUNCTIONS.fetch_add(1, Ordering::Relaxed);
+        INSTRUCTIONS.fetch_add(instructions as u64, Ordering::Relaxed);
+        CODE_BYTES.fetch_add(code as u64, Ordering::Relaxed);
+        WIDE.fetch_add(wide as u64, Ordering::Relaxed);
+        META_BYTES.fetch_add(meta as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_feedback(bytes: usize) {
+        FEEDBACK_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// The counters since the process started.
+    #[must_use]
+    pub fn read() -> CodeStats {
+        CodeStats {
+            functions: FUNCTIONS.load(Ordering::Relaxed),
+            instructions: INSTRUCTIONS.load(Ordering::Relaxed),
+            code_bytes: CODE_BYTES.load(Ordering::Relaxed),
+            wide: WIDE.load(Ordering::Relaxed),
+            meta_bytes: META_BYTES.load(Ordering::Relaxed),
+            feedback_bytes: FEEDBACK_BYTES.load(Ordering::Relaxed),
+        }
+    }
+}
+
 /// An environment's binding names and flags, shared by every environment a scope creates.
 #[derive(Debug)]
 pub struct EnvLayout {
@@ -922,6 +1573,7 @@ pub struct EnvLayout {
     pub flags: Rc<[u8]>,
 }
 
+/// Constants referenced by instructions.
 #[derive(Debug, Clone)]
 pub enum Const {
     /// A number.
@@ -1004,7 +1656,7 @@ pub struct ClassDesc {
 /// An exception handler range.
 #[derive(Debug, Clone, Copy)]
 pub struct Handler {
-    /// First covered instruction.
+    /// First covered instruction (an index while compiling, a byte offset when encoded).
     pub start: u32,
     /// One past the last covered instruction.
     pub end: u32,
@@ -1031,8 +1683,10 @@ pub enum ThisMode {
 pub struct FunctionCode {
     /// The function's name (may be empty).
     pub name: ConstStr,
-    /// Instructions.
-    pub instrs: Vec<Instr>,
+    /// The encoded instructions (see [`define_instrs`]); verified before they run.
+    pub code: Box<[u8]>,
+    /// The names instructions refer to (their `NameIx` operands index it).
+    pub names: Box<[Atom]>,
     /// Constants.
     pub consts: Vec<Const>,
     /// Register count.
@@ -1052,9 +1706,9 @@ pub struct FunctionCode {
     /// `this` binding mode.
     pub this_mode: ThisMode,
     /// Exception handlers (innermost first for nested ranges).
-    pub handlers: Vec<Handler>,
-    /// Inline cache entries, one per property or global access site.
-    pub ics: Box<[Cell<IcEntry>]>,
+    pub handlers: Box<[Handler]>,
+    /// Inline caches, allocated once the function is warm.
+    pub feedback: Feedback,
     /// Source text for `Function.prototype.toString`.
     pub source: Option<Rc<str>>,
     /// Byte range of this function in `source`.
@@ -1069,8 +1723,8 @@ pub struct FunctionCode {
     pub is_derived: bool,
     /// Whether the code is a module body.
     pub is_module: bool,
-    /// Source positions: (instruction index, byte offset), sparse and ascending.
-    pub positions: Vec<(u32, u32)>,
+    /// Source positions: (instruction byte offset, source byte offset), sparse and ascending.
+    pub positions: Positions,
     /// Simple parameter names (for mapped arguments objects).
     pub param_names: Vec<Atom>,
     /// For a function not compiled yet: how to parse and compile it on its first call.
@@ -1165,5 +1819,135 @@ impl FunctionCode {
                 | FunctionKind::DerivedConstructor
         ) && !self.is_async
             && !self.is_generator
+    }
+}
+
+/// Source positions, compactly: a byte stream of (byte offset delta, unsigned LEB128;
+/// source offset delta, signed LEB128) pairs, ascending by byte offset.
+#[derive(Debug, Clone, Default)]
+pub struct Positions(Box<[u8]>);
+
+impl Positions {
+    /// Encodes `(code byte offset, source byte offset)` pairs, ascending by code offset.
+    #[must_use]
+    pub fn new(pairs: &[(u32, u32)]) -> Self {
+        let mut out = Vec::with_capacity(pairs.len() * 3);
+        let (mut pc, mut at) = (0u32, 0i64);
+        for &(p, a) in pairs {
+            leb_u(u64::from(p.saturating_sub(pc)), &mut out);
+            leb_i(i64::from(a) - at, &mut out);
+            pc = p;
+            at = i64::from(a);
+        }
+        Self(out.into_boxed_slice())
+    }
+
+    /// The pairs.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let mut r = 0;
+        let (mut pc, mut at) = (0u32, 0i64);
+        std::iter::from_fn(move || {
+            if r >= self.0.len() {
+                return None;
+            }
+            let dp = read_leb_u(&self.0, &mut r)?;
+            let da = read_leb_i(&self.0, &mut r)?;
+            pc = pc.checked_add(u32::try_from(dp).ok()?)?;
+            at = at.checked_add(da)?;
+            Some((pc, u32::try_from(at).ok()?))
+        })
+    }
+
+    /// The source offset recorded last at or before code offset `pc`.
+    #[must_use]
+    pub fn at(&self, pc: u32) -> Option<u32> {
+        self.iter().take_while(|p| p.0 <= pc).last().map(|p| p.1)
+    }
+
+    /// The encoded bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Positions from encoded bytes (`None` if they do not decode).
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let p = Self(bytes.into());
+        let mut n = 0usize;
+        let mut r = 0;
+        while r < bytes.len() {
+            read_leb_u(bytes, &mut r)?;
+            read_leb_i(bytes, &mut r)?;
+            n += 1;
+        }
+        (p.iter().count() == n).then_some(p)
+    }
+}
+
+fn leb_u(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn leb_i(v: i64, out: &mut Vec<u8>) {
+    // Zigzag.
+    leb_u(((v << 1) ^ (v >> 63)).cast_unsigned(), out);
+}
+
+fn read_leb_u(b: &[u8], r: &mut usize) -> Option<u64> {
+    let mut v = 0u64;
+    let mut shift = 0;
+    loop {
+        let x = *b.get(*r)?;
+        *r += 1;
+        if shift >= 64 {
+            return None;
+        }
+        v |= u64::from(x & 0x7F) << shift;
+        if x & 0x80 == 0 {
+            return Some(v);
+        }
+        shift += 7;
+    }
+}
+
+fn read_leb_i(b: &[u8], r: &mut usize) -> Option<i64> {
+    let u = read_leb_u(b, r)?;
+    Some((u >> 1).cast_signed() ^ -((u & 1).cast_signed()))
+}
+
+/// Records a freshly compiled function in [`stats`] (and, in debug builds, checks the
+/// compiler's output with the verifier).
+pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) {
+    #[cfg(debug_assertions)]
+    if let Err(e) = verify::verify(f) {
+        panic!(
+            "the compiler emitted {e} in {:?}:\n{}",
+            f.name.to_rust_string(),
+            encode::disassemble(f)
+        );
+    }
+    stats::note_function(instructions, f.code.len(), wide, f.meta_bytes());
+}
+
+impl FunctionCode {
+    /// Bytes this function's compiled form takes besides its instruction bytes and
+    /// feedback: the record itself and its tables (not nested functions).
+    #[must_use]
+    pub fn meta_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(&*self.names)
+            + self.consts.capacity() * std::mem::size_of::<Const>()
+            + std::mem::size_of_val(&*self.handlers)
+            + self.positions.bytes().len()
+            + self.param_names.capacity() * std::mem::size_of::<Atom>()
     }
 }

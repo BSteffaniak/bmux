@@ -230,6 +230,7 @@ fn metrics_child(engine: &str, name: &str) {
             metrics::take_pauses()
         )
     );
+    println!("{}", metrics::code_line(name));
 }
 
 struct Measured {
@@ -467,6 +468,7 @@ fn compare(filter: Option<&str>, runs: usize) {
 
 fn measure_all(engine: &str, filter: Option<&str>) -> Vec<metrics::Metrics> {
     metrics::print_header(engine);
+    let mut codes = Vec::new();
     let mut all = Vec::new();
     for name in names() {
         if filter.is_some_and(|f| !name.contains(f)) {
@@ -477,6 +479,10 @@ fn measure_all(engine: &str, filter: Option<&str>) -> Vec<metrics::Metrics> {
             .unwrap_or_else(|| panic!("{engine} {name}: no metrics\n{stdout}"));
         metrics::print_row(&m);
         all.push(m);
+        codes.push(stdout);
+    }
+    for stdout in &codes {
+        metrics::print_code_row(stdout);
     }
     all
 }

@@ -299,7 +299,8 @@ impl<'s> Compiler<'_, 's> {
 fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCode {
     crate::bytecode::FunctionCode {
         name: c.name.clone(),
-        instrs: c.instrs.clone(),
+        code: c.code.clone(),
+        names: c.names.clone(),
         consts: c.consts.clone(),
         num_regs: c.num_regs,
         length: c.length,
@@ -310,11 +311,7 @@ fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCod
         strict: c.strict,
         this_mode: c.this_mode,
         handlers: c.handlers.clone(),
-        ics: c
-            .ics
-            .iter()
-            .map(|x| std::cell::Cell::new(x.get()))
-            .collect(),
+        feedback: crate::bytecode::Feedback::new(c.feedback.props, c.feedback.globals),
         source: c.source.clone(),
         span: c.span,
         needs_args: c.needs_args,

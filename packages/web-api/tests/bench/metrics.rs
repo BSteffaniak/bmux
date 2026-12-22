@@ -528,3 +528,47 @@ fn subsystem(symbol: &str) -> &'static str {
     }
     "other"
 }
+
+/// A `CODE` line with `bmux_js`'s compiled code counters for this process (empty without
+/// `bmux_js`): functions, instructions, instruction bytes, wide instructions, the rest of
+/// the compiled form, and inline cache bytes allocated.
+pub fn code_line(name: &str) -> String {
+    #[cfg(feature = "bmux_js")]
+    {
+        let s = bmux_web_api::bmux_js::code_stats::read();
+        format!(
+            "CODE {name} {} {} {} {} {} {}",
+            s.functions, s.instructions, s.code_bytes, s.wide, s.meta_bytes, s.feedback_bytes
+        )
+    }
+    #[cfg(not(feature = "bmux_js"))]
+    {
+        let _ = name;
+        String::new()
+    }
+}
+
+/// Prints the `CODE` line of a child's output as a table row, if there is one.
+pub fn print_code_row(stdout: &str) {
+    let Some(line) = stdout.lines().find(|l| l.starts_with("CODE ")) else {
+        return;
+    };
+    let f: Vec<&str> = line.split(' ').collect();
+    let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    #[allow(clippy::cast_precision_loss)] // Display only.
+    let per = if n(3) == 0 {
+        0.0
+    } else {
+        n(4) as f64 / n(3) as f64
+    };
+    println!(
+        "CODE {}: {} functions, {} instructions, {:.1} KiB instructions ({per:.2} bytes each, {} wide), {:.1} KiB tables, {:.1} KiB feedback",
+        f.get(1).unwrap_or(&""),
+        n(2),
+        n(3),
+        n(4) as f64 / 1024.0,
+        n(5),
+        n(6) as f64 / 1024.0,
+        n(7) as f64 / 1024.0,
+    );
+}

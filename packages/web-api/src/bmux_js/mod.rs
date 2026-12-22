@@ -18,6 +18,7 @@ use bmux_js::host::{HostProperty, LocalSlot, RootTable, Rooted, SettledState};
 use bmux_js::value::Termination;
 use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
+pub use bmux_js::bytecode::stats as code_stats;
 /// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
 

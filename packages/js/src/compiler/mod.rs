@@ -11,7 +11,6 @@ mod module;
 mod pattern;
 mod stmt;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
@@ -482,14 +481,10 @@ impl<'a, 's> Compiler<'a, 's> {
         is_class_constructor: bool,
     ) -> Rc<FunctionCode> {
         let mut ctx = self.fns.pop().expect("function context");
-        // Compiled code lives as long as its closures: it gets exact-size copies, and the
-        // buffers go back for the next function.
-        let (instrs, consts, handlers, positions) = (
-            exact(&mut ctx.instrs),
-            exact(&mut ctx.consts),
-            exact(&mut ctx.handlers),
-            exact(&mut ctx.positions),
-        );
+        // Compiled code lives as long as its closures: it gets exact-size copies (the encoder
+        // reads the instructions, handlers and positions in place), and the buffers go back
+        // for the next function.
+        let consts = exact(&mut ctx.consts);
         let this_mode = if ctx.kind == FunctionKind::Arrow {
             ThisMode::Lexical
         } else if ctx.strict {
@@ -497,13 +492,11 @@ impl<'a, 's> Compiler<'a, 's> {
         } else {
             ThisMode::Sloppy
         };
-        let ics = (0..ctx.ics)
-            .map(|_| Cell::new(crate::bytecode::IcEntry::default()))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        let enc = crate::bytecode::encode::encode(&mut ctx.instrs, &ctx.handlers, &ctx.positions);
         let code = Rc::new(FunctionCode {
             name,
-            instrs,
+            code: enc.code,
+            names: enc.names,
             consts,
             num_regs: ctx.max_reg.max(param_regs),
             length,
@@ -513,8 +506,8 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: ctx.is_generator,
             strict: ctx.strict,
             this_mode,
-            handlers,
-            ics,
+            handlers: enc.handlers,
+            feedback: crate::bytecode::Feedback::new(enc.prop_sites, enc.global_sites),
             source: Some(self.source.clone()),
             span,
             needs_args,
@@ -522,12 +515,13 @@ impl<'a, 's> Compiler<'a, 's> {
             is_class_constructor,
             is_derived: ctx.is_derived,
             is_module: ctx.is_module,
-            positions,
+            positions: enc.positions,
             param_names: Vec::new(),
             lazy: None,
             slack: crate::bytecode::Slack::default(),
         });
         self.recycle_buffers(ctx);
+        crate::bytecode::note_compiled(&code, enc.instructions, enc.wide);
         code
     }
 
@@ -865,7 +859,8 @@ impl<'a, 's> Compiler<'a, 's> {
             name: name
                 .or_else(|| func.name.map(|n| self.cstr(n.0)))
                 .unwrap_or_else(ConstStr::empty),
-            instrs: Vec::new(),
+            code: Box::new([]),
+            names: Box::new([]),
             consts: Vec::new(),
             num_regs: 0,
             length: lazy.length,
@@ -875,8 +870,8 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: func.is_generator,
             strict: func.strict,
             this_mode,
-            handlers: Vec::new(),
-            ics: Box::new([]),
+            handlers: Box::new([]),
+            feedback: crate::bytecode::Feedback::default(),
             source: Some(self.source.clone()),
             span: (func.span.start, func.span.end),
             needs_args: false,
@@ -884,7 +879,7 @@ impl<'a, 's> Compiler<'a, 's> {
             is_class_constructor: false,
             is_derived: func.kind == FunctionKind::DerivedConstructor,
             is_module: false,
-            positions: Vec::new(),
+            positions: crate::bytecode::Positions::default(),
             param_names: Vec::new(),
             lazy: Some(Box::new(LazyCode {
                 offset: lazy.offset,

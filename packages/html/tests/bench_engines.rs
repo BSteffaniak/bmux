@@ -306,6 +306,7 @@ mod gates {
                 metrics::take_pauses()
             )
         );
+        println!("{}", metrics::code_line(name));
     }
 
     pub fn baseline_path() -> String {
@@ -317,6 +318,7 @@ mod gates {
 
     pub fn measure_all(filter: Option<&str>) -> Vec<metrics::Metrics> {
         metrics::print_header(ENGINE);
+        let mut codes = Vec::new();
         let mut all = Vec::new();
         for name in WORKLOADS {
             if filter.is_some_and(|f| !name.contains(f)) {
@@ -327,6 +329,10 @@ mod gates {
                 .unwrap_or_else(|| panic!("{name}: no metrics\n{stdout}"));
             metrics::print_row(&m);
             all.push(m);
+            codes.push(stdout);
+        }
+        for stdout in &codes {
+            metrics::print_code_row(stdout);
         }
         all
     }
