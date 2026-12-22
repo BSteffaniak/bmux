@@ -63,10 +63,15 @@ impl InstructionCounter {
 
     #[cfg(target_os = "linux")]
     fn open(inherit: bool) -> Option<Self> {
+        Self::open_event(1, inherit) // PERF_COUNT_HW_INSTRUCTIONS
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_event(config: u64, inherit: bool) -> Option<Self> {
         use std::os::fd::FromRawFd;
         let attr = PerfEventAttr {
-            kind: 0,   // PERF_TYPE_HARDWARE
-            config: 1, // PERF_COUNT_HW_INSTRUCTIONS
+            kind: 0, // PERF_TYPE_HARDWARE
+            config,
             size: u32::try_from(std::mem::size_of::<PerfEventAttr>()).ok()?,
             flags: EXCLUDE_KERNEL | EXCLUDE_HV | if inherit { INHERIT } else { 0 },
             ..PerfEventAttr::default()
@@ -117,6 +122,43 @@ impl InstructionCounter {
     #[must_use]
     pub fn read(&self) -> u64 {
         0
+    }
+}
+
+/// User-space CPU cycles, as [`InstructionCounter`] counts instructions: the wall-time
+/// companion that machine load changes less (it leaves out time spent waiting for the CPU).
+/// Linux only (`perf_event_open`); `None` elsewhere.
+pub struct CycleCounter(InstructionCounter);
+
+impl CycleCounter {
+    /// A counter of this thread's user-space cycles, if the platform provides one.
+    #[must_use]
+    pub fn new() -> Option<Self> {
+        Self::open(false)
+    }
+
+    /// A counter of the cycles of this thread and of the threads it starts afterwards (counts
+    /// of a thread that ended are included).
+    #[must_use]
+    pub fn inherited() -> Option<Self> {
+        Self::open(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open(inherit: bool) -> Option<Self> {
+        let counter = InstructionCounter::open_event(0, inherit)?; // PERF_COUNT_HW_CPU_CYCLES
+        (counter.read() > 0).then_some(Self(counter))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    const fn open(_inherit: bool) -> Option<Self> {
+        None
+    }
+
+    /// The cycles counted so far.
+    #[must_use]
+    pub fn read(&self) -> u64 {
+        self.0.read()
     }
 }
 

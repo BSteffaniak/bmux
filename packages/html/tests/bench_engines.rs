@@ -13,6 +13,10 @@
 //! # fail on a >3% instruction or allocation regression against tests/bench/baseline-<engine>.txt
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --check-baseline
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --update-baseline
+//! # page turns (cold and warm), interleaved with the QuickJS build's (`--no-run` prints its
+//! # path): medians of wall time, user cycles and instructions (see the crate README)
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
+//!     --turns --other <bench_engines built with native,quickjs> [--runs 9] [--filter react]
 //! # a profile of one workload grouped by subsystem (needs perf and symbols)
 //! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
@@ -556,6 +560,227 @@ mod gates {
             println!("| {name} | {} | {} | {} |", fields[3], fields[4], fields[5]);
         }
     }
+
+    /// The pages `--turns` loads, in order.
+    pub const TURN_PAGES: &[&str] = &[
+        "blank",
+        "react-todomvc",
+        "preact-todomvc",
+        "vue-todomvc",
+        "router",
+        "virtual-list",
+        "chart.js",
+        "d3",
+        "mermaid",
+    ];
+
+    /// A page's document, loaded (its scripts have not run yet).
+    fn turn_document(name: &str) -> bmux_html::Document {
+        let app = |name: &'static str, source: &str| open(name, source).document;
+        match name {
+            "blank" => library(
+                "<!doctype html><html><body><p>hi</p><script>window.x = 1;</script></body></html>",
+            ),
+            "react-todomvc" => app("react", frameworks::REACT_TODO),
+            "preact-todomvc" => app("preact", frameworks::PREACT_TODO),
+            "vue-todomvc" => app("vue", frameworks::VUE_TODO),
+            "router" => app("router", frameworks::ROUTER),
+            "virtual-list" => HtmlEngine::native()
+                .load(
+                    VIRTUAL_LIST,
+                    Some("https://pages.local/"),
+                    PagePolicy::default(),
+                )
+                .expect("load"),
+            "chart.js" => library(libraries::CHART),
+            "d3" => library(libraries::D3),
+            "mermaid" => library(libraries::MERMAID),
+            _ => panic!("unknown page {name}"),
+        }
+    }
+
+    /// The process's thread count (`/proc/self/status`).
+    fn threads() -> u64 {
+        metrics::status_kib("Threads")
+    }
+
+    /// One page turn: the page loaded, its scripts run and settled (timers and frames until
+    /// nothing is due), laid out and painted, then closed. Wall time, and the user-space
+    /// cycles and instructions of every thread the turn used (counted once the document's
+    /// thread has ended).
+    fn turn(name: &str) -> (Duration, u64, u64) {
+        let threads_before = threads();
+        let cycles = bmux_bench::instructions::CycleCounter::inherited();
+        let instructions = bmux_bench::instructions::InstructionCounter::inherited();
+        let read = || {
+            (
+                cycles
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::CycleCounter::read),
+                instructions
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::InstructionCounter::read),
+            )
+        };
+        let (c0, i0) = read();
+        let start = Instant::now();
+        let document = turn_document(name);
+        let viewport = Viewport::new(80, 40);
+        // Scripts run on the first layout.
+        let _ = document.layout(viewport);
+        let mut clock = 0;
+        frameworks::settle(&document, &mut clock);
+        let _ = document.layout(viewport);
+        let wall = start.elapsed();
+        drop(document);
+        // An ended thread's counts join the inherited counters.
+        for _ in 0..2000 {
+            if threads() <= threads_before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (c1, i1) = read();
+        (wall, c1.saturating_sub(c0), i1.saturating_sub(i0))
+    }
+
+    /// `--turn-child`: a cold turn of `name` in this fresh process, then a warm one (a second
+    /// document: the engine's code cache, if any, is populated).
+    pub fn turn_child(name: &str) {
+        bmux_bench::allocations::set_counting(false);
+        println!("ENGINE {ENGINE}");
+        for kind in ["cold", "warm"] {
+            let (wall, cycles, instructions) = turn(name);
+            println!("TURN {kind} {} {cycles} {instructions}", wall.as_nanos());
+        }
+    }
+
+    /// The median of `v` (sorted in place).
+    fn median(v: &mut [f64]) -> f64 {
+        v.sort_by(f64::total_cmp);
+        let n = v.len();
+        if n == 0 {
+            return f64::NAN;
+        }
+        if n % 2 == 1 {
+            v[n / 2]
+        } else {
+            f64::midpoint(v[n / 2 - 1], v[n / 2])
+        }
+    }
+
+    /// Samples of one engine, page and kind: wall ns, cycles, instructions.
+    #[derive(Default)]
+    struct TurnSamples {
+        wall: Vec<f64>,
+        cycles: Vec<f64>,
+        instructions: Vec<f64>,
+    }
+
+    /// `--turns`: page turns of this binary's engine, interleaved run by run with those of
+    /// `other` (the same bench built with the other engine) when given. Medians of `runs`
+    /// fresh processes per page, engine and kind.
+    #[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
+    pub fn turns(runs: usize, other: Option<&str>, filter: Option<&str>) {
+        let me = std::env::current_exe().expect("bench binary");
+        let mut binaries = vec![me.to_string_lossy().into_owned()];
+        binaries.extend(other.map(str::to_string));
+        let pages: Vec<&str> = TURN_PAGES
+            .iter()
+            .copied()
+            .filter(|p| filter.is_none_or(|f| p.contains(f)))
+            .collect();
+        let mut engines = vec![String::new(); binaries.len()];
+        let mut samples: std::collections::BTreeMap<(usize, usize, usize), TurnSamples> =
+            std::collections::BTreeMap::new();
+        for _ in 0..runs {
+            for (p, page) in pages.iter().enumerate() {
+                for (b, binary) in binaries.iter().enumerate() {
+                    let output = Command::new(binary)
+                        .args(["--turn-child", page])
+                        .output()
+                        .expect("child process");
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success(),
+                        "{binary} --turn-child {page} failed:\n{stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    for line in stdout.lines() {
+                        let fields: Vec<&str> = line.split_whitespace().collect();
+                        match fields.as_slice() {
+                            ["ENGINE", name] => engines[b] = (*name).to_string(),
+                            ["TURN", kind, wall, cycles, instructions] => {
+                                let k = usize::from(*kind == "warm");
+                                let s = samples.entry((p, k, b)).or_default();
+                                let num = |v: &str| v.parse::<u64>().unwrap_or(0) as f64;
+                                s.wall.push(num(wall));
+                                s.cycles.push(num(cycles));
+                                s.instructions.push(num(instructions));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        let names = engines.join(" / ");
+        println!(
+            "page turns, median of {runs} interleaved fresh processes ({names}; ratio = first / second)"
+        );
+        println!();
+        print!("| page | turn |");
+        for e in &engines {
+            print!(" {e} ms | {e} Mcycles | {e} Minstr |");
+        }
+        if engines.len() == 2 {
+            print!(" wall ratio | cycles ratio |");
+        }
+        println!();
+        print!("| --- | --- |");
+        for _ in &engines {
+            print!(" ---: | ---: | ---: |");
+        }
+        if engines.len() == 2 {
+            print!(" ---: | ---: |");
+        }
+        println!();
+        let mut logs = [[0.0_f64; 2]; 2];
+        for (k, log) in logs.iter_mut().enumerate() {
+            for (p, page) in pages.iter().enumerate() {
+                let kind = if k == 0 { "cold" } else { "warm" };
+                print!("| {page} | {kind} |");
+                let mut med = Vec::new();
+                for b in 0..binaries.len() {
+                    let s = samples.entry((p, k, b)).or_default();
+                    let (w, c, i) = (
+                        median(&mut s.wall) / 1e6,
+                        median(&mut s.cycles) / 1e6,
+                        median(&mut s.instructions) / 1e6,
+                    );
+                    print!(" {w:.2} | {c:.1} | {i:.1} |");
+                    med.push((w, c));
+                }
+                if let [(w0, c0), (w1, c1)] = med.as_slice() {
+                    print!(" {:.2} | {:.2} |", w0 / w1, c0 / c1);
+                    log[0] += (w0 / w1).ln();
+                    log[1] += (c0 / c1).ln();
+                }
+                println!();
+            }
+        }
+        if engines.len() == 2 {
+            println!();
+            for (k, kind) in ["cold", "warm"].iter().enumerate() {
+                let n = pages.len() as f64;
+                println!(
+                    "geomean {kind}: wall {:.3}, cycles {:.3}",
+                    (logs[k][0] / n).exp(),
+                    (logs[k][1] / n).exp()
+                );
+            }
+        }
+    }
 }
 
 fn main() {
@@ -585,11 +810,24 @@ fn main() {
             gates::metrics_child(&args[at + 1]);
             return;
         }
+        if let Some(at) = args.iter().position(|a| a == "--turn-child") {
+            gates::turn_child(&args[at + 1]);
+            return;
+        }
         let filter = args
             .iter()
             .position(|a| a == "--filter")
             .and_then(|at| args.get(at + 1))
             .map(String::as_str);
+        if args.iter().any(|a| a == "--turns") {
+            let other = args
+                .iter()
+                .position(|a| a == "--other")
+                .and_then(|at| args.get(at + 1))
+                .map(String::as_str);
+            gates::turns(number("--runs").unwrap_or(9), other, filter);
+            return;
+        }
         if args.iter().any(|a| a == "--peak-sites") {
             let stacks = if args.iter().any(|a| a == "--no-stacks") {
                 "--no-stacks"

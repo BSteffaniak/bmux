@@ -457,6 +457,26 @@ script engines' gates (`bench_engines --check-baseline`), and refresh the
 baseline with `--update-baseline` when they improve the counts. `--wall`
 prints wall-clock medians of the same steps (not a gate).
 
+Page turns against QuickJS (the engine performance plan's G1 speed criterion; not a gate):
+`bench_engines --turns` loads each page (a blank page, the TodoMVC apps, the router app,
+the virtual list, chart.js, d3 and mermaid), runs its scripts on the first layout, settles
+its timers and animation frames, lays it out and paints it again, and closes it. A cold turn
+is the first in a fresh process (parse and compile included); a warm turn is a second
+document of the same page in that process (code caches populated). Each run of each page
+is a fresh child process, and `--other` interleaves the children of the same bench built
+with the other engine, run by run, so both share the machine's load. It reports medians of
+wall time, user-space cycles and instructions (all threads of the turn, counted once the
+document's thread has ended) per page, turn and engine, their ratios (this build over the
+other) and their geomean per kind.
+
+```sh
+# the QuickJS build of the bench: note the path of the executable it prints
+cargo test --release -p bmux_html --features native,quickjs --test bench_engines --no-run
+# bmux_js against it: 9 runs (the default) of every page, or `--runs N`, `--filter react`
+cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
+    --turns --other target/.../release/deps/bench_engines-<hash>
+```
+
 ### Known gaps
 
 * Structural changes (nodes inserted or removed, shadow roots, slot assignment,
