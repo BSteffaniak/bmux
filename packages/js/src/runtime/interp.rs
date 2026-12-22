@@ -612,6 +612,18 @@ impl Runtime {
                         reload!();
                         continue;
                     }
+                    // The entry frame of a call from Rust (a callback, a getter) returning
+                    // a plain value: the activation ends here.
+                    if frame.ret == Ret::Native
+                        && !frame.construct
+                        && frame.async_promise.is_none()
+                        && !self.gc_due()
+                    {
+                        let v = r!(src).get();
+                        self.frames.truncate(fi);
+                        self.stack.truncate(base);
+                        return Ok(v);
+                    }
                     slow!();
                 }
                 _ => slow!(),
