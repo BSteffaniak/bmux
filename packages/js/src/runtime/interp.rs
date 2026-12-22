@@ -352,7 +352,7 @@ impl Runtime {
                     };
                     if let (Some($x), Some($y)) = (r!(a).as_number(), r!(b).as_number()) {
                         let taken = $c;
-                        if taken != $jump_if || (target as usize) > pc || !self.gc_due() {
+                        if taken != $jump_if || (target as usize) > pc || !self.gc_due_fast() {
                             if taken == $jump_if {
                                 next = target as usize;
                             }
@@ -529,7 +529,7 @@ impl Runtime {
                         let Instr::Jmp { target } = i else {
                             unreachable!()
                         };
-                        if (target as usize) > pc || !self.gc_due() {
+                        if (target as usize) > pc || !self.gc_due_fast() {
                             next = target as usize;
                             continue;
                         }
@@ -857,7 +857,7 @@ impl Runtime {
                             && !frame.construct
                             && frame.async_promise.is_none()
                             && fi >= entry
-                            && !self.gc_due()
+                            && !self.gc_due_fast()
                         {
                             let v = r!(src).clone();
                             self.pop_frame();
@@ -872,7 +872,7 @@ impl Runtime {
                         if frame.ret == Ret::Native
                             && !frame.construct
                             && frame.async_promise.is_none()
-                            && !self.gc_due()
+                            && !self.gc_due_fast()
                         {
                             let v = r!(src).get();
                             self.pop_frame();
@@ -938,7 +938,7 @@ impl Runtime {
                             let Instr::Jmp { target } = i else {
                                 unreachable!()
                             };
-                            if (target as usize) > pc || !self.gc_due() {
+                            if (target as usize) > pc || !self.gc_due_fast() {
                                 next = target as usize;
                                 continue;
                             }

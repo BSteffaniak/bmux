@@ -912,6 +912,16 @@ impl Runtime {
         (self.atoms.live_len(), self.shapes.live_len())
     }
 
+    /// The dispatch loop's collection check at back-edges and returns: the allocation
+    /// budget and the heap limit only. Address-space pressure (`Heap::near_capacity`, which
+    /// reads the cage's commit state) is left to the periodic safe point every few thousand
+    /// instructions, as checking it here cost a return about 30 instructions.
+    #[inline]
+    pub(crate) fn gc_due_fast(&self) -> bool {
+        self.heap.allocated_since_gc() > self.heap.gc_threshold
+            || self.max_heap.is_some_and(|max| self.heap.bytes > max)
+    }
+
     /// Whether [`Runtime::maybe_gc`] would collect.
     #[inline]
     pub(crate) fn gc_due(&self) -> bool {
