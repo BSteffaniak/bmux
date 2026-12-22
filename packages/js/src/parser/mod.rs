@@ -327,8 +327,8 @@ pub(crate) struct Parts<'a> {
     private_scopes: Vec<PrivateScope<'a>>,
     fn_flags: Vec<FnFlags>,
     direct_evals: Vec<u32>,
-    ref_log: Vec<(u32, &'a str)>,
-    inner_log: Vec<(u32, &'a str)>,
+    ref_log: Vec<Logged<'a>>,
+    inner_log: Vec<Logged<'a>>,
     names_scratch: Vec<&'a str>,
     names_out: Vec<&'a str>,
     source_names: Vec<crate::bytecode::SourceName>,
@@ -452,10 +452,10 @@ pub(crate) struct Parser<'a> {
     /// function's entries are replaced by its outward references (with its offset), so an
     /// open function's entries are its references, and its nested functions' outward ones
     /// (the capture analysis's `Refs`, collected while parsing).
-    pub ref_log: Vec<(u32, &'a str)>,
+    pub ref_log: Vec<Logged<'a>>,
     /// The outward references of closed functions whose enclosing function is still open
     /// (entries as in [`Self::ref_log`]): an open function's captures.
-    pub inner_log: Vec<(u32, &'a str)>,
+    pub inner_log: Vec<Logged<'a>>,
     /// The captures of the function just closed, and a scratch list of names.
     pub names_scratch: Vec<&'a str>,
     pub names_out: Vec<&'a str>,
@@ -967,7 +967,7 @@ impl<'a> Parser<'a> {
         at: u32,
         binding: bool,
     ) -> Result<(), SyntaxError> {
-        self.ref_log.push((at, name));
+        self.ref_log.push(Logged::new(at, name));
         match name {
             "yield" => {
                 if self.ctx.yield_kw || self.ctx.strict {
@@ -1170,6 +1170,49 @@ fn starts_expression_continuation(t: &Token<'_>) -> bool {
         TokenKind::Template(_) => true,
         TokenKind::Identifier { name, .. } => name == "in" || name == "instanceof",
         _ => false,
+    }
+}
+
+/// An entry of the reference logs ([`Parser::ref_log`]): a name and the offset it was
+/// logged at, in sixteen bytes (a `(u32, &str)` takes 24; mermaid's prelude parse logs some
+/// 130 000 at once).
+#[derive(Clone, Copy)]
+pub struct Logged<'a> {
+    ptr: std::ptr::NonNull<u8>,
+    len: u32,
+    /// The offset.
+    pub at: u32,
+    life: std::marker::PhantomData<&'a str>,
+}
+
+impl<'a> Logged<'a> {
+    /// `name`, logged at `at`.
+    #[inline]
+    #[must_use]
+    pub fn new(at: u32, name: &'a str) -> Self {
+        // Names are slices of a source (offsets are `u32`s), static names or short decoded
+        // text, so their length fits.
+        debug_assert!(u32::try_from(name.len()).is_ok());
+        Self {
+            ptr: std::ptr::NonNull::from(name.as_bytes()).cast(),
+            len: u32::try_from(name.len()).unwrap_or(0),
+            at,
+            life: std::marker::PhantomData,
+        }
+    }
+
+    /// The name.
+    #[inline]
+    #[must_use]
+    pub const fn name(self) -> &'a str {
+        // SAFETY: `ptr` and `len` are those of a `&'a str` (`len` is never truncated: when it
+        // would be, it is 0), so this is that string again.
+        unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                self.ptr.as_ptr(),
+                self.len as usize,
+            ))
+        }
     }
 }
 

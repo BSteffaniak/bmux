@@ -1006,8 +1006,10 @@ impl<'a> Parser<'a> {
             if !self.ctx.new_target {
                 return self.error("`new.target` outside of a function", start);
             }
-            self.ref_log
-                .push((start, crate::compiler::analysis::NEW_TARGET));
+            self.ref_log.push(super::Logged::new(
+                start,
+                crate::compiler::analysis::NEW_TARGET,
+            ));
             self.advance()?;
             return Ok(Expr::NewTarget(self.span_from(start)));
         }
@@ -1085,7 +1087,7 @@ impl<'a> Parser<'a> {
             {
                 use crate::compiler::analysis::{CALLEE, NEW_TARGET, THIS};
                 self.ref_log
-                    .extend([(start, THIS), (start, NEW_TARGET), (start, CALLEE)]);
+                    .extend([THIS, NEW_TARGET, CALLEE].map(|n| super::Logged::new(start, n)));
             }
             let args = self.parse_arguments()?;
             return Ok(Expr::SuperCall(self.slice(args), self.span_from(start)));
@@ -1095,7 +1097,8 @@ impl<'a> Parser<'a> {
         }
         {
             use crate::compiler::analysis::{HOME, THIS};
-            self.ref_log.extend([(start, HOME), (start, THIS)]);
+            self.ref_log
+                .extend([HOME, THIS].map(|n| super::Logged::new(start, n)));
         }
         if self.eat(Punct::Dot)? {
             let TokenKind::Identifier { name, .. } = &self.tok.kind else {
@@ -1232,8 +1235,10 @@ impl<'a> Parser<'a> {
                 if !escaped {
                     match name_s.as_ref() {
                         "this" => {
-                            self.ref_log
-                                .push((span.start, crate::compiler::analysis::THIS));
+                            self.ref_log.push(super::Logged::new(
+                                span.start,
+                                crate::compiler::analysis::THIS,
+                            ));
                             self.advance()?;
                             return Ok(Expr::This(span));
                         }
@@ -1731,7 +1736,7 @@ impl<'a> Parser<'a> {
         } else {
             self.arena.alloc_str(&format!("#{name}"))
         };
-        self.ref_log.push((at, text));
+        self.ref_log.push(super::Logged::new(at, text));
     }
 
     pub fn reference_private(&mut self, name: &Name<'a>, at: u32) -> Result<(), SyntaxError> {

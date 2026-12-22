@@ -1,6 +1,8 @@
 //! Functions, arrow functions, methods and classes.
 
-use super::{Ctx, FnFlags, Parser, PrivateKind, PrivateScope, ScopeKind, is_strict_reserved, skip};
+use super::{
+    Ctx, FnFlags, Logged, Parser, PrivateKind, PrivateScope, ScopeKind, is_strict_reserved, skip,
+};
 use crate::ast::{
     Class, ClassMember, ClassMemberKind, Expr, Function, FunctionKind, Name, Param, PropKey, Stmt,
 };
@@ -232,7 +234,7 @@ impl<'a> Parser<'a> {
         };
         if self.ref_log[refs_start.min(self.ref_log.len())..]
             .iter()
-            .any(|(_, n)| !in_source(&Name(n)) && !is_static(n))
+            .any(|e| !in_source(&Name(e.name())) && !is_static(e.name()))
         {
             return Ok(());
         }
@@ -263,7 +265,7 @@ impl<'a> Parser<'a> {
         let begin = if is_arrow {
             // The parameters were logged in the enclosing function, from `start` on.
             let mut i = flags.body_mark.min(len);
-            while i > 0 && self.ref_log[i - 1].0 >= start {
+            while i > 0 && self.ref_log[i - 1].at >= start {
                 i -= 1;
             }
             i
@@ -277,7 +279,7 @@ impl<'a> Parser<'a> {
         let Some(scope) = self.scopes.last() else {
             return begin;
         };
-        let at = self.ref_log.get(begin).map_or(start, |e| e.0);
+        let at = self.ref_log.get(begin).map_or(start, |e| e.at);
         let declared = |n: &'a str, in_body: bool| {
             let name = Name(n);
             scope.params.contains(&name)
@@ -297,7 +299,7 @@ impl<'a> Parser<'a> {
         seen.clear();
         let mut w = begin;
         for r in begin..len {
-            let n = self.ref_log[r].1;
+            let n = self.ref_log[r].name();
             let bit = if r >= body { 2 } else { 1 };
             let mut h = n.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -308,12 +310,12 @@ impl<'a> Parser<'a> {
                 match table[slot] {
                     u32::MAX => {
                         table[slot] = u32::try_from(w - begin).unwrap_or(u32::MAX - 1);
-                        self.ref_log[w] = (at, n);
+                        self.ref_log[w] = Logged::new(at, n);
                         seen.push(bit);
                         w += 1;
                         break;
                     }
-                    k if self.ref_log[begin + k as usize].1 == n => {
+                    k if self.ref_log[begin + k as usize].name() == n => {
                         seen[k as usize] |= bit;
                         break;
                     }
@@ -323,7 +325,7 @@ impl<'a> Parser<'a> {
         }
         let mut kept = begin;
         for r in begin..w {
-            let (n, bits) = (self.ref_log[r].1, seen[r - begin]);
+            let (n, bits) = (self.ref_log[r].name(), seen[r - begin]);
             let outward =
                 (bits & 1 != 0 && !declared(n, false)) || (bits & 2 != 0 && !declared(n, true));
             if outward {
@@ -344,7 +346,7 @@ impl<'a> Parser<'a> {
         let len = self.inner_log.len();
         let mut begin = flags.inner_start.min(len);
         if is_arrow {
-            while begin > 0 && self.inner_log[begin - 1].0 >= start {
+            while begin > 0 && self.inner_log[begin - 1].at >= start {
                 begin -= 1;
             }
         }
@@ -357,7 +359,7 @@ impl<'a> Parser<'a> {
         table.clear();
         table.resize(size, u32::MAX);
         for r in begin..len {
-            let n = self.inner_log[r].1;
+            let n = self.inner_log[r].name();
             let mut h = n.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
             });
@@ -392,7 +394,7 @@ impl<'a> Parser<'a> {
         let outward = &self.ref_log[flags.refs_start.min(self.ref_log.len())..];
         let mut names = std::mem::take(&mut self.names_out);
         names.clear();
-        names.extend(outward.iter().map(|e| e.1));
+        names.extend(outward.iter().map(|e| e.name()));
         let outward = self.arena.alloc_slice(&names);
         let inner = self.arena.alloc_slice(&self.names_scratch);
         self.names_out = names;
@@ -430,7 +432,10 @@ impl<'a> Parser<'a> {
         };
         self.source_names.clear();
         self.extra_names.clear();
-        for &(_, n) in &self.ref_log[flags.refs_start.min(self.ref_log.len())..] {
+        for n in self.ref_log[flags.refs_start.min(self.ref_log.len())..]
+            .iter()
+            .map(|e| e.name())
+        {
             let sn = in_source(n).unwrap_or_else(|| {
                 if let Some(i) = crate::bytecode::STATIC_NAMES.iter().position(|s| *s == n) {
                     crate::bytecode::SourceName {
@@ -610,15 +615,15 @@ impl<'a> Parser<'a> {
         let lazy = self.alloc(lazy);
         // What the parse logged from its start on (an arrow function's parameters) is in its
         // record; its references count as the enclosing function's, as if it had been parsed.
-        while self.ref_log.last().is_some_and(|e| e.0 >= offset) {
+        while self.ref_log.last().is_some_and(|e| e.at >= offset) {
             self.ref_log.pop();
         }
-        while self.inner_log.last().is_some_and(|e| e.0 >= offset) {
+        while self.inner_log.last().is_some_and(|e| e.at >= offset) {
             self.inner_log.pop();
         }
         for (_, n) in lazy.ref_entries(src) {
-            self.ref_log.push((offset, n));
-            self.inner_log.push((offset, n));
+            self.ref_log.push(Logged::new(offset, n));
+            self.inner_log.push(Logged::new(offset, n));
         }
         let end = lazy.span.end;
         self.lx.seek(end as usize);
