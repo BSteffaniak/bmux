@@ -17,6 +17,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use crate::allocation_sites;
+
 /// Allocation requests made and the bytes they asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Allocations {
@@ -107,6 +109,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         if !pointer.is_null() {
             allocated(layout.size());
             grew(layout.size());
+            if allocation_sites::ON.load(Ordering::Relaxed) {
+                allocation_sites::allocated(pointer, layout.size());
+            }
         }
         pointer
     }
@@ -117,6 +122,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         if !pointer.is_null() {
             allocated(layout.size());
             grew(layout.size());
+            if allocation_sites::ON.load(Ordering::Relaxed) {
+                allocation_sites::allocated(pointer, layout.size());
+            }
         }
         pointer
     }
@@ -125,6 +133,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: the caller passes a pointer this allocator returned, with its layout.
         unsafe { System.dealloc(pointer, layout) };
         shrank(layout.size());
+        if allocation_sites::ON.load(Ordering::Relaxed) {
+            allocation_sites::freed(pointer);
+        }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -132,6 +143,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let next = unsafe { System.realloc(pointer, layout, new_size) };
         if !next.is_null() {
             allocated(new_size);
+            if allocation_sites::ON.load(Ordering::Relaxed) {
+                allocation_sites::moved(pointer, next, new_size);
+            }
             if new_size >= layout.size() {
                 grew(new_size - layout.size());
             } else {

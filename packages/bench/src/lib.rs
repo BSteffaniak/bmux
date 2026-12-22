@@ -1,4 +1,5 @@
 //! BMUX-owned portable terminal workloads, measurement, and analysis.
+pub mod allocation_sites;
 pub mod allocations;
 pub mod analysis;
 pub mod artifact;

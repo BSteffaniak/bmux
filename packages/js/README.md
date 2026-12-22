@@ -533,7 +533,18 @@ cargo test --release -p bmux_html --features native,bmux_js --test bench_engines
 scripts/bench-js-engines.sh cargo test --release -p bmux_web_api --features quickjs,bmux_js --test bench_engines -- --compare
 # a cold page profile grouped by subsystem (perf; symbols need the `profiling` profile)
 scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html --features native,bmux_js --test bench_engines -- --profile react-todomvc
+# who owns each page's peak memory (not a gate; `--no-stacks` for the resident set alone)
+cargo test --profile profiling -p bmux_html --features native,bmux_js --test bench_engines -- --peak-sites [--filter mermaid]
 ```
+
+`--peak-sites` runs each page cold in a fresh process and prints the resident set at its
+sampled peak by mapping (the cell heap's cage, `malloc`'s memory, stacks, the executable's
+pages), the executable's resident pages by section, crate and module (`mincore` against its
+symbol table), and the live Rust heap at its own peak by owner: every allocation records its
+call stack (`bmux_bench::allocation_sites`, glibc `backtrace`, only in this mode), and each
+site is folded to its first frame outside the allocator, the standard library and collection
+crates. Run it with `--features native,quickjs` for QuickJS's numbers in the same shape (its C
+heap shows up as `malloc` slack, since only Rust allocations are tracked).
 
 `--check-baseline` fails when a workload's instructions or allocator calls exceed the committed
 baseline (`bmux_web_api/tests/bench/baseline-bmux_js.txt`, `bmux_html/tests/bench/baseline-bmux_js.txt`)

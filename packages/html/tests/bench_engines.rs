@@ -16,6 +16,10 @@
 //! # a profile of one workload grouped by subsystem (needs perf and symbols)
 //! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
+//! # who owns each page's peak memory: resident set by mapping, the live Rust heap at its peak
+//! # by owner (allocation call stacks; slow, not a gate, needs the `profiling` profile's symbols)
+//! cargo test --profile profiling -p bmux_html --features native,bmux_js --test bench_engines \
+//!     -- --peak-sites [--filter react] [--no-stacks: the resident set alone, no call stacks]
 //! ```
 //!
 //! Each workload runs in a fresh child process: `cold` is the first run in
@@ -31,6 +35,10 @@
 #[cfg(all(feature = "native", feature = "quickjs"))]
 #[path = "../../web-api/tests/bench/metrics.rs"]
 mod metrics;
+
+#[cfg(all(feature = "native", feature = "quickjs"))]
+#[path = "../../web-api/tests/bench/peak_sites.rs"]
+mod peak_sites;
 
 #[global_allocator]
 static ALLOCATOR: bmux_bench::allocations::CountingAllocator =
@@ -459,6 +467,12 @@ fn main() {
             );
             return;
         }
+        if let Some(at) = args.iter().position(|a| a == "--peak-sites-child") {
+            let name = args[at + 1].clone();
+            let stacks = !args.iter().any(|a| a == "--no-stacks");
+            peak_sites::child(&name, gates::ENGINE, stacks, || gates::run(&name));
+            return;
+        }
         if let Some(at) = args.iter().position(|a| a == "--metrics-child") {
             gates::metrics_child(&args[at + 1]);
             return;
@@ -468,6 +482,22 @@ fn main() {
             .position(|a| a == "--filter")
             .and_then(|at| args.get(at + 1))
             .map(String::as_str);
+        if args.iter().any(|a| a == "--peak-sites") {
+            let stacks = if args.iter().any(|a| a == "--no-stacks") {
+                "--no-stacks"
+            } else {
+                "--stacks"
+            };
+            for name in gates::WORKLOADS {
+                if filter.is_none_or(|f| name.contains(f)) {
+                    print!(
+                        "{}",
+                        metrics::run_child(&["--peak-sites-child", name, stacks])
+                    );
+                }
+            }
+            return;
+        }
         if let Some(at) = args.iter().position(|a| a == "--profile") {
             gates::profile(&args[at + 1], number("--runs").unwrap_or(20));
             return;
