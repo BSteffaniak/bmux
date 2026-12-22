@@ -623,6 +623,17 @@ a slot needs no heap, and inline cache hits test one comparison for "data slot".
 fell from 70.8 to 65.2 MB, json's from 32.1 to 28.7 MB and array-functional's from 16.8 to
 14.6 MB, at no measurable instruction cost (within ±0.7% everywhere).
 
+Collection pacing counts cells exactly: the space adds up the bytes of every cell it hands out
+(strings, ropes and their flattening, environments, slot and pair cells included), the
+`malloc` memory a cell owns is noted where it grows (element buffers, map entries, buffers), and
+the trace measures the live size the same way (each marked cell's size plus its object's
+`malloc` memory) instead of the per-slot estimates that overstated splay's live size by half.
+Splay now collects 22 times instead of 16 and peaks at 53.6 MB instead of 65.2 (QuickJS: 39.8);
+the extra marking costs it 3.1% instructions (wall time within noise in interleaved runs: 1.30–
+1.58 s before, 1.32–1.56 s after). Elsewhere: hooks −2.1% and regexp −2.0% instructions (fewer
+collections), array-functional +1.7% and virtual-list +1.3% (one more collection each);
+mermaid's pauses read 0.5 / 2.8 ms.
+
 Where the remaining memory is. Splay keeps about 36 MB live at its peak: 124 K two-property
 objects (128-byte cells, 15.9 MB), 64 K strings (UTF-16, 111 bytes on average, 7.2 MB), 64 K
 arrays (96-byte cells plus 80-byte element buffers from `malloc`, 11 MB); QuickJS holds about

@@ -226,6 +226,8 @@ pub struct Space {
     /// The cage base, cached (it never moves).
     base: NonNull<u8>,
     state: RefCell<State>,
+    /// Bytes of cells allocated since [`Space::take_allocated`] (collection pacing).
+    allocated: std::cell::Cell<usize>,
 }
 
 /// The allocator's bookkeeping.
@@ -588,7 +590,25 @@ impl Space {
                 unswept_large: Vec::new(),
                 live: 0,
             }),
+            allocated: std::cell::Cell::new(0),
         }
+    }
+
+    /// Bytes of cells allocated since the last [`Space::take_allocated`].
+    #[inline]
+    pub const fn allocated(&self) -> usize {
+        self.allocated.get()
+    }
+
+    /// Returns [`Space::allocated`] and starts counting again.
+    pub const fn take_allocated(&self) -> usize {
+        self.allocated.replace(0)
+    }
+
+    /// A free cell of at least `bytes` bytes, counted for pacing.
+    fn cell(&self, bytes: usize) -> Gc {
+        self.allocated.set(self.allocated.get() + bytes);
+        self.state.borrow_mut().alloc_cell(self.base, bytes)
     }
 
     /// Live cells.
@@ -629,7 +649,7 @@ impl Space {
         use crate::heap::PackedSlot as Slot;
         const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
         let bytes = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`): the object payload,
         // then `inline` 8-aligned slots starting `OBJECT_BYTES` into the cell, which only the
@@ -674,7 +694,7 @@ impl Space {
         const { assert!(std::mem::align_of::<T>() <= GRANULE) };
         let payload_at = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
         let bytes = payload_at + std::mem::size_of::<T>();
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: a free cell of at least `bytes` bytes (as in `alloc_object_inline`): the
         // object payload, `inline` slots, then the 8-aligned kind payload, which only the
@@ -726,7 +746,7 @@ impl Space {
     fn alloc_env_cell(&self, e: Env, len: usize) -> (Gc, *mut Val) {
         const ENV_BYTES: usize = cell_bytes_of::<Env>();
         let bytes = ENV_BYTES + len * std::mem::size_of::<Val>();
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`): the payload, then
         // `len` 8-aligned values starting `ENV_BYTES` into the cell.
@@ -778,7 +798,7 @@ impl Space {
         use crate::heap::PackedSlot;
         let cap = cap.max(slots.len()).max(1);
         let bytes = HEADER + cap * std::mem::size_of::<PackedSlot>();
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: a free cell of at least `bytes` bytes (as in `alloc`); a packed slot is
         // 8-aligned and the slots follow the 8-byte header. The copies are plain data.
@@ -807,7 +827,7 @@ impl Space {
     pub fn alloc_accessor(&self, get: Option<Gc>, set: Option<Gc>) -> crate::heap::PackedSlot {
         type Pair = [Option<Gc>; 2];
         let bytes = const { cell_bytes_of::<Pair>() };
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: a free cell with room for the pair after the header (as in `alloc`); the
         // pair is plain data, written before the kind word.
@@ -826,7 +846,7 @@ impl Space {
 
     fn alloc<T>(&self, kind: u32, value: T) -> Gc {
         let bytes = const { cell_bytes_of::<T>() };
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: `alloc_cell` returned a free cell boundary of committed memory with room for
         // `bytes` bytes, 8-aligned (invariants 1 and 2), that nothing references; `T` fits
@@ -850,7 +870,7 @@ impl Space {
         let total: usize = parts.iter().map(|p| p.len()).sum();
         let len = u32::try_from(total).expect("strings are shorter than 2^32 units");
         let bytes = HEADER + std::mem::size_of::<StrHead>() + total * 2;
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: as in `alloc_str16`: a free cell of at least `bytes` bytes, 8-aligned, holding
         // the head and then `total` units, written part by part within those bounds. The parts
@@ -879,7 +899,7 @@ impl Space {
     pub fn alloc_str16(&self, units: &[u16]) -> Gc {
         let len = u32::try_from(units.len()).expect("strings are shorter than 2^32 units");
         let bytes = HEADER + std::mem::size_of::<StrHead>() + units.len() * 2;
-        let g = self.state.borrow_mut().alloc_cell(self.base, bytes);
+        let g = self.cell(bytes);
         let header = self.header(g);
         // SAFETY: as in `alloc`: a free cell of at least `bytes` bytes. The head is 8-aligned
         // (cells start at 8-byte granules) and the units (2-aligned) follow it.

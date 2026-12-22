@@ -17,17 +17,12 @@ use crate::value::{Gc, Val, Value};
 pub const ROPE_THRESHOLD: usize = 256;
 
 /// Estimated bytes of a string cell, for collection pacing.
-const fn string_bytes(len: usize) -> usize {
-    16 + 2 * len
-}
-
 impl Heap {
     /// Allocates a string holding `units`.
     pub fn alloc_str(&mut self, units: &[u16]) -> JsStr {
         if units.is_empty() {
             return self.empty;
         }
-        self.account(string_bytes(units.len()));
         let g = self.space.alloc_str16(units);
         self.pin(g);
         JsStr(g)
@@ -64,11 +59,9 @@ impl Heap {
             let g = self
                 .space
                 .alloc_str16_parts(&[self.units(a), self.units(b)]);
-            self.account(string_bytes(len));
             self.pin(g);
             return JsStr(g);
         }
-        self.account(40);
         let len = u32::try_from(len).expect("strings are shorter than 2^32 units");
         let g = self.space.alloc_rope(len, a.0, b.0);
         self.pin(g);
@@ -89,7 +82,6 @@ impl Heap {
         if raw != 0 {
             return JsStr(Gc::from_raw(raw));
         }
-        self.account(string_bytes(1));
         let g = self.space.alloc_str16(&[u]);
         self.chars[usize::from(u)] = g.raw();
         JsStr(g)
@@ -119,7 +111,6 @@ impl Heap {
             let slices: Vec<&[u16]> = parts.iter().map(|&p| self.units(p)).collect();
             self.space.alloc_str16_parts(&slices)
         };
-        self.account(string_bytes(len));
         self.pin(g);
         JsStr(g)
     }
@@ -142,14 +133,13 @@ impl Heap {
             }
         }
         let g = self.space.alloc_str16_parts(&[&self.units(s)[start..end]]);
-        self.account(string_bytes(end - start));
         self.pin(g);
         JsStr(g)
     }
 
     /// Allocates a `BigInt`.
     pub fn alloc_bigint(&mut self, b: BigInt) -> JsBigInt {
-        self.account(32 + 4 * b.magnitude().len());
+        self.account(4 * b.magnitude().len());
         let g = self.space.alloc_bigint(b);
         self.pin(g);
         JsBigInt(g)

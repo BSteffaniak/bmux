@@ -751,7 +751,7 @@ impl Runtime {
     /// Whether [`Runtime::maybe_gc`] would collect.
     #[inline]
     pub(crate) fn gc_due(&self) -> bool {
-        self.heap.allocated_since_gc > self.heap.gc_threshold
+        self.heap.allocated_since_gc() > self.heap.gc_threshold
             || self.heap.near_capacity()
             || self.max_heap.is_some_and(|max| self.heap.bytes > max)
     }
@@ -764,7 +764,7 @@ impl Runtime {
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
-        if self.heap.allocated_since_gc > self.heap.gc_threshold {
+        if self.heap.allocated_since_gc() > self.heap.gc_threshold {
             self.gc();
         }
         if self.heap.near_capacity() {

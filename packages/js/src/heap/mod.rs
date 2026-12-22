@@ -142,14 +142,11 @@ pub(crate) fn notify_collection(event: CollectionEvent) {
 /// The least empty-region memory kept committed after a collection.
 const RETAIN_MIN: usize = 4 << 20;
 
-const OBJECT_BASE: usize = 160;
-
 /// Slots in an object's first slots cell when nothing better is known.
 const INITIAL_SLOTS: usize = 4;
 
 /// The most inline slots slack tracking gives an object.
 pub const MAX_INLINE_SLOTS: usize = 16;
-const ENV_BASE: usize = 96;
 
 /// The smallest allocation volume between collections. After a collection the next one runs
 /// once as many bytes were allocated as survived (the heap at most doubles between
@@ -157,13 +154,15 @@ const ENV_BASE: usize = 96;
 /// mark per allocated byte.
 const MIN_GC_THRESHOLD: usize = 1 << 20;
 
-fn object_size(o: &Object) -> usize {
+/// The `malloc` memory an object owns outside its cell (estimated), for collection pacing:
+/// cells are counted exactly by the space.
+fn external_size(o: &Object) -> usize {
     let props = match &o.props {
-        Props::Shaped(slots) => slots.len() * 24,
-        Props::Dict(_) => 256,
+        Props::Shaped(_) => 0,
+        Props::Dict(d) => 64 + d.capacity() * 48,
     };
     let elems = match &o.elements {
-        Elements::Dense(v) => v.len() * 16,
+        Elements::Dense(v) => v.capacity() * 8,
         Elements::Sparse(m) => m.len() * 64,
     };
     let kind = match &o.kind {
@@ -175,7 +174,7 @@ fn object_size(o: &Object) -> usize {
         ObjectKind::ArrayBuffer(b) => b.bytes.len(),
         _ => 0,
     };
-    OBJECT_BASE + props + elems + kind
+    props + elems + kind
 }
 
 impl Heap {
@@ -210,14 +209,24 @@ impl Heap {
         self.pins.push(g);
     }
 
+    /// Counts `size` bytes of `malloc` memory a new cell owns (the cell itself is counted by
+    /// the space).
     pub(crate) const fn account(&mut self, size: usize) {
         self.bytes += size;
         self.allocated_since_gc += size;
     }
 
+    /// Bytes allocated since the last collection: cells (exact) plus `malloc` memory noted for
+    /// them.
+    #[inline]
+    #[must_use]
+    pub const fn allocated_since_gc(&self) -> usize {
+        self.allocated_since_gc + self.space.allocated()
+    }
+
     /// Allocates an object with `slots` inline property slots (0: the default for its kind).
     pub fn alloc_with_slots(&mut self, o: Object, slots: usize) -> Gc {
-        self.account(object_size(&o));
+        self.account(external_size(&o));
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
@@ -231,7 +240,7 @@ impl Heap {
 
     /// Allocates an object.
     pub fn alloc(&mut self, o: Object) -> Gc {
-        self.account(object_size(&o));
+        self.account(external_size(&o));
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
@@ -263,7 +272,7 @@ impl Heap {
         inline: usize,
     ) -> Gc {
         let o = Object::new(proto, ObjectKind::Ordinary);
-        self.account(object_size(&o));
+        self.account(external_size(&o));
         if let Some(p) = o.proto {
             self.mark_proto(p);
         }
@@ -296,7 +305,7 @@ impl Heap {
         } else {
             s.capacity() * 2
         });
-        // Pacing counts property storage per property added (`object_size`, `note_growth`).
+        // Pacing counts the new cell (the space counts every cell).
         let grown = self.space.alloc_slots(s.as_slice(), cap);
         self.obj_mut(g).props = Props::Shaped(grown);
     }
@@ -329,7 +338,6 @@ impl Heap {
     /// Gives object `g` the shaped properties `slots` described by `shape` (a fresh object
     /// built in one step).
     pub fn set_shaped_slots(&mut self, g: Gc, slots: &[Slot], shape: crate::shape::ShapeId) {
-        self.account(slots.len() * 24);
         let fits = matches!(&self.obj(g).props, Props::Shaped(s) if s.is_empty() && s.capacity() >= slots.len());
         if !fits {
             let fresh = self.space.alloc_slots(&[], slots.len());
@@ -374,7 +382,6 @@ impl Heap {
         len: usize,
         init: impl FnMut(usize) -> crate::value::Val,
     ) -> Gc {
-        self.account(ENV_BASE + len * 16);
         let g = self.space.alloc_env(e, len, init);
         if self.pin_objects {
             self.pin(g);
@@ -385,7 +392,6 @@ impl Heap {
     /// Allocates a copy of environment `g` (a loop iteration's fresh bindings).
     pub fn copy_env(&mut self, g: Gc) -> Gc {
         let e = self.env(g);
-        let len = e.slots.len();
         let copy = Env {
             slots: EnvSlots::EMPTY,
             parent: e.parent,
@@ -395,7 +401,6 @@ impl Heap {
             var_scope: e.var_scope,
             module: e.module,
         };
-        self.account(ENV_BASE + len * 16);
         let n = self.space.alloc_env_copy(copy, g);
         if self.pin_objects {
             self.pin(n);
@@ -573,7 +578,7 @@ impl Heap {
             refs.extend(e.parent.iter().copied());
             refs.extend(e.with_object.iter().copied());
             refs.extend(e.extra_vars.iter().copied());
-            return ENV_BASE + e.slots.len() * 16;
+            return self.space.cell_bytes(g);
         }
         let Some(o) = self.space.object(g) else {
             self.rope_children(g, refs);
@@ -747,7 +752,7 @@ impl Heap {
                 ObjectKind::DataView(v) => refs.push(v.buffer),
             }
         }
-        object_size(o)
+        self.space.cell_bytes(g) + external_size(o)
     }
 
     /// Processes the mark worklist.
@@ -898,6 +903,7 @@ impl Heap {
         let freed = self.freed_before;
         self.bytes = live_bytes;
         self.allocated_since_gc = 0;
+        self.space.take_allocated();
         self.gc_threshold = self
             .gc_interval
             .unwrap_or_else(|| live_bytes.max(MIN_GC_THRESHOLD));

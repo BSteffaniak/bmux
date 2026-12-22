@@ -58,9 +58,14 @@ pub struct Dict {
 
 impl Dict {
     /// All slots (for tracing).
+    pub fn slots(&self) -> impl Iterator<Item = &Slot> {
+        self.entries.iter().flatten().map(|(_, s, _)| s)
+    }
+
+    /// Entries, deleted ones included (for heap accounting).
     #[must_use]
-    pub fn slots(&self) -> Vec<&Slot> {
-        self.entries.iter().flatten().map(|(_, s, _)| s).collect()
+    pub const fn capacity(&self) -> usize {
+        self.entries.len()
     }
 
     /// The keys, in insertion order.
