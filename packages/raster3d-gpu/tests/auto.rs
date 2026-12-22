@@ -8,11 +8,14 @@ use std::time::{Duration, Instant};
 
 use bmux_gpu::policy::{AdapterSelector, Backend, Consumer, Layer, Settings, gpu_request};
 use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, Unavailable, wgpu};
-use bmux_raster3d_gpu::{AutoBackend, GpuBackend};
+use bmux_raster3d_gpu::{AutoBackend, GpuBackend, GpuProvider};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
 use bmux_tui_components::raster3d::{
-    CellOptions, CpuBackend, Recorder, RenderBackend, RenderError, RenderSpec, SceneList, Wait,
+    Backend as Wanted, BackendProvider, BackendRequest, CellEncoder, CellEncoding, CellFrame,
+    CellOptions, CpuBackend, Dither, DrawnView, Fallback, FrameBuffer, Output, PaintOptions,
+    Palette, Raster3d, Recorder, RenderBackend, RenderError, RenderSpec, SceneList,
+    TargetCapabilities, Wait,
 };
 
 const LONG: Duration = Duration::from_secs(120);
@@ -80,13 +83,25 @@ fn the_cpu_draws_at_once_and_the_gpu_when_it_is_ready() {
     let report = backend.report();
     assert!(report.adapter.is_some(), "{report}");
     assert_eq!(report.streams[&0].why, "backend = \"gpu\"");
-    // Cells are the CPU's, bit for bit.
-    let cells = RenderSpec::new().cells(CellOptions::new()).stream(1);
+    // Cells whose errors are diffused are the CPU's, and it says why.
+    let options = CellOptions::new()
+        .paint(PaintOptions {
+            palette: Palette::Ansi16,
+            quantize: 0,
+        })
+        .dither(Dither::ErrorDiffusion);
+    let cells = RenderSpec::new().cells(options).stream(1);
     let (ours, reference) = (
         backend.render(&scene(2), &cells).expect("drawn"),
         CpuBackend::new().render(&scene(2), &cells).expect("drawn"),
     );
     assert_eq!(ours.cells(), reference.cells());
+    let choice = backend.report().streams[&1].clone();
+    assert!(
+        !choice.gpu && choice.why.contains("error diffusion"),
+        "{choice:?}"
+    );
+    assert!(backend.report().streams[&0].gpu);
 }
 
 #[test]
@@ -231,4 +246,156 @@ fn the_gpu_or_nothing_is_ready_at_once() {
     }
     let mut gpu = GpuBackend::checked(shared(), &settings(Backend::Gpu)).expect("a GPU");
     assert!(gpu.render(&scene(1), &FRAME).is_ok());
+}
+
+fn request(backend: Wanted, fallback: Fallback, setting: Backend) -> BackendRequest {
+    BackendRequest {
+        backend,
+        settings: settings(setting),
+        fallback,
+    }
+}
+
+#[test]
+fn the_provider_gives_what_was_asked_for() {
+    if support::skipped() {
+        return;
+    }
+    let shared = shared();
+    let provider = GpuProvider::on(shared, EAGER);
+    // The CPU, by the program or by the settings: no GPU is looked for.
+    for (backend, setting) in [(Wanted::CPU, Backend::Gpu), (Wanted::Auto, Backend::Cpu)] {
+        for fallback in [Fallback::Cpu, Fallback::Fail] {
+            let request = request(backend.clone(), fallback, setting);
+            let provided = provider.provide(&request).expect("always there");
+            assert!(!provided.backend.info().gpu, "{provided:?}");
+        }
+    }
+    assert_eq!(shared.health(), bmux_gpu::Health::Unused);
+    // The GPU or nothing: ready at once, whether the program or the settings ask.
+    for (backend, setting) in [
+        (Wanted::Gpu(None), Backend::Cpu),
+        (Wanted::Auto, Backend::Gpu),
+    ] {
+        let request = request(backend, Fallback::Fail, setting);
+        let provided = provider.provide(&request).expect("a GPU");
+        assert!(provided.backend.info().gpu, "{provided:?}");
+    }
+    let missing = Some(AdapterSelector::parse("no such adapter").expect("a name"));
+    let nothing = request(Wanted::Gpu(missing.clone()), Fallback::Fail, Backend::Auto);
+    let refused = provider.provide(&nothing).expect_err("no such adapter");
+    assert!(matches!(refused, RenderError::Unsupported(_)), "{refused}");
+    // With the CPU to stand in, it draws, whatever becomes of the GPU.
+    let standing_in = request(Wanted::Gpu(missing), Fallback::Cpu, Backend::Auto);
+    let mut provided = provider.provide(&standing_in).expect("the CPU at least");
+    let drawn = provided.backend.render(&scene(1), &FRAME).expect("drawn");
+    let reference = CpuBackend::new().render(&scene(1), &FRAME).expect("drawn");
+    assert_eq!(drawn.frame(), reference.frame());
+    assert!(provided.why.contains("the program asked"), "{provided:?}");
+}
+
+/// A raster on the GPU alone, whose frames are `latency` late.
+fn raster(shared: &'static SharedGpu, latency: u8, fallback: Fallback) -> Raster3d {
+    Raster3d::builder()
+        .provider(GpuProvider::on(shared, EAGER))
+        .settings(settings(Backend::Gpu))
+        .fallback(fallback)
+        .output(Output::Cells(CellEncoding::Quadrants))
+        .diff_readback(true)
+        .frame_latency(latency)
+        .build(&TargetCapabilities::TRUE_COLOR)
+        .expect("a GPU")
+}
+
+fn quadrants(seed: u64) -> impl FnMut([u16; 2]) -> Arc<SceneList> {
+    move |density| {
+        let mut recorder = Recorder::new();
+        support::scene(seed, Size::new(40, 16), density).record(&mut recorder);
+        recorder.finish()
+    }
+}
+
+/// Late frames are the same frames, tags and all, only later.
+#[test]
+fn a_late_frame_is_whole() {
+    if support::skipped() {
+        return;
+    }
+    let shared = shared();
+    let mut now = raster(shared, 0, Fallback::Fail);
+    // The same scene twice, and then another.
+    let expected: Vec<_> = (0..12)
+        .map(|frame| {
+            let drawn = now.draw(quadrants(frame / 2)).expect("drawn");
+            Arc::clone(drawn.cells().expect("asked for"))
+        })
+        .collect();
+    assert_ne!(expected[0], expected[2]);
+    for latency in [1, 3] {
+        let mut late = raster(shared, latency, Fallback::Fail);
+        for frame in 0..12 {
+            let drawn = late.draw(quadrants(frame / 2)).expect("drawn");
+            let shows = usize::try_from(frame).expect("few");
+            let shows = shows.saturating_sub(usize::from(latency));
+            assert_eq!(drawn.cells(), Some(&expected[shows]), "{latency}: {frame}");
+        }
+        let last = late
+            .settle()
+            .expect("drawn")
+            .expect("some are on their way");
+        assert_eq!(last.cells(), expected.last());
+    }
+}
+
+/// Cells on their way as changes when the device goes are drawn all the same, and those of the
+/// next device start whole.
+#[test]
+fn cells_outlive_their_device() {
+    if support::skipped() {
+        return;
+    }
+    let shared = shared();
+    let mut backend = auto(shared, Backend::Gpu);
+    assert!(backend.settle(LONG));
+    let options = CellOptions::new().diff_readback(true);
+    let spec = RenderSpec::new().frame().cells(options);
+    for _ in 0..2 {
+        // One is collected, which those on their way build on.
+        for seed in [0, 0, 1] {
+            let drawn = backend.render(&scene(seed), &spec).expect("drawn");
+            assert_own_cells(&drawn, &options);
+        }
+        assert!(backend.info().gpu, "{}", backend.report());
+        let tickets: Vec<_> = (0..3)
+            .map(|seed| backend.submit(&scene(seed), &spec).expect("submitted"))
+            .collect();
+        lose(shared);
+        for (seed, ticket) in (0..3).zip(tickets) {
+            let drawn = backend.collect(ticket, Wait::Block).expect("drawn");
+            let reference = CpuBackend::new()
+                .render(&scene(seed), &spec)
+                .expect("drawn");
+            assert_eq!(drawn.expect("waited").cells(), reference.cells(), "{seed}");
+        }
+        backend.render(&scene(0), &spec).expect("drawn");
+        assert!(backend.settle(LONG));
+    }
+}
+
+/// `drawn`'s cells are those of its frame.
+fn assert_own_cells(drawn: &bmux_tui_components::raster3d::Rendered, options: &CellOptions) {
+    let mut frame = FrameBuffer::clone(drawn.frame().expect("asked for"));
+    let cells = frame.cells();
+    let (colors, _, tags) = frame.buffers_mut(frame.pixels());
+    let view = DrawnView {
+        colors,
+        tags,
+        cells,
+        samples: [1, 1],
+    };
+    let mut expected = CellFrame::default();
+    CellEncoder::new()
+        .encode(&view, options, None, &mut expected)
+        .expect("fits");
+    assert_eq!(**drawn.cells().expect("asked for"), expected);
 }

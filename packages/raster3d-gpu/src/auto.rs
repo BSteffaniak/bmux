@@ -11,11 +11,12 @@ use bmux_cpu_dispatch::Limit;
 use bmux_gpu::{ContextOptions, RetryPolicy, SharedGpu, Unavailable};
 use bmux_render_policy::{AdapterKind, AdapterRequest, Backend, Consumer, Settings, gpu_request};
 use bmux_tui_components::raster3d::{
-    BackendInfo, CpuBackend, RenderBackend, RenderError, RenderSpec, Rendered, SceneList, Ticket,
-    Wait,
+    BackendInfo, CellEncoding, CellOptions, CpuBackend, Dither, RenderBackend, RenderError,
+    RenderSpec, Rendered, SceneList, Ticket, Wait,
 };
 
 use crate::backend::GpuBackend;
+use crate::cells::{dither, palette};
 use crate::check::{check, check_scene};
 
 /// Uncollected frames kept before the oldest is dropped.
@@ -37,7 +38,7 @@ const WORTH: f64 = 0.9;
 pub struct Choice {
     /// Whether the GPU draws it.
     pub gpu: bool,
-    /// Pixels of the frame it was decided for.
+    /// Pixels of the frame it was decided for, or samples where a pixel has several.
     pub pixels: u64,
     /// Why.
     pub why: String,
@@ -53,7 +54,7 @@ pub struct Report {
     pub adapter: Option<String>,
     /// Why there is a GPU, or none.
     pub why: String,
-    /// The choice for each stream of frames drawn as images or pixels so far.
+    /// The choice for each stream of frames drawn so far.
     pub streams: BTreeMap<u32, Choice>,
 }
 
@@ -105,26 +106,37 @@ struct Kind {
     pixels: u64,
     lit: bool,
     frame: bool,
+    image: bool,
+    /// The encoding, the palette and the dither, which cost what they cost on either.
+    cells: Option<(CellEncoding, u32, Dither)>,
+    samples: [u16; 2],
 }
 
 impl Kind {
     fn of(scene: &SceneList, spec: &RenderSpec) -> Self {
         let size = scene.pixels();
-        let pixels = u64::from(size.width) * u64::from(size.height);
+        let [across, down] = spec.samples.map(u64::from);
+        let pixels = u64::from(size.width) * u64::from(size.height) * across * down;
         Self {
             stream: spec.stream,
             size: (pixels * pixels / 2).max(1).ilog2() / 2,
             pixels,
             lit: !scene.lights().is_empty(),
             frame: spec.frame,
+            image: spec.image.is_some(),
+            cells: spec.cells.map(|options| {
+                let palette = palette(options.paint.palette);
+                (options.encoding, palette, dither(&options))
+            }),
+            samples: spec.samples,
         }
     }
 
-    const fn like(self, other: Self) -> bool {
-        self.stream == other.stream
-            && self.size == other.size
-            && self.lit == other.lit
-            && self.frame == other.frame
+    fn like(self, other: Self) -> bool {
+        self == Self {
+            pixels: self.pixels,
+            ..other
+        }
     }
 }
 
@@ -391,21 +403,23 @@ impl AutoBackend {
         let Gpu::Here(gpu) = &self.gpu else {
             return false;
         };
-        if gpu.supports(spec).is_err() {
-            return false;
-        }
         let kind = Kind::of(scene, spec);
-        if self.forced {
-            if !self.decided.iter().any(|(decided, _)| decided.like(kind)) {
+        let known = match gpu.supports(spec) {
+            Err(error) => Some((false, error.to_string())),
+            Ok(()) if self.forced => Some((true, "backend = \"gpu\"".to_owned())),
+            Ok(()) => None,
+        };
+        if let Some((gpu, why)) = known {
+            if !self.decided.last().is_some_and(|(last, _)| last.like(kind)) {
                 let choice = Choice {
-                    gpu: true,
+                    gpu,
                     pixels: kind.pixels,
-                    why: "backend = \"gpu\"".to_owned(),
+                    why,
                     times: None,
                 };
                 self.decide(kind, choice);
             }
-            return true;
+            return gpu;
         }
         if let Some((_, choice)) = self.decided.iter().find(|(decided, _)| decided.like(kind)) {
             return choice.gpu && self.wanted.is_none();
@@ -485,13 +499,18 @@ fn prepared(
 }
 
 /// How long the CPU and the GPU take for `scene`: the median of a few frames of each, turn
-/// about, so that whatever else the machine does slows both.
+/// about, so that whatever else the machine does slows both. Cells are read back whole: the same
+/// frame again has none that changed, which the next frames of a moving view will have.
 fn tried(
     gpu: &mut GpuBackend,
     cpu: &mut CpuBackend,
     scene: &Arc<SceneList>,
     spec: &RenderSpec,
 ) -> Result<[Duration; 2], RenderError> {
+    let mut spec = *spec;
+    spec.cells = spec
+        .cells
+        .map(|options| CellOptions::diff_readback(options, false));
     let mut times = [[Duration::ZERO; TRIALS]; 2];
     for trial in 0..=TRIALS {
         for (at, backend) in [&mut *cpu as &mut dyn RenderBackend, &mut *gpu]
@@ -499,7 +518,7 @@ fn tried(
             .enumerate()
         {
             let started = Instant::now();
-            backend.render(scene, spec)?;
+            backend.render(scene, &spec)?;
             // The first sends meshes and makes buffers.
             if let Some(trial) = trial.checked_sub(1) {
                 times[at][trial] = started.elapsed();

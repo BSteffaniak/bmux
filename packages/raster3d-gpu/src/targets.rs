@@ -17,7 +17,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn new(
+    pub(crate) fn new(
         device: &wgpu::Device,
         label: &str,
         [width, height]: [u32; 2],

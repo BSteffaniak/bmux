@@ -51,6 +51,59 @@ fn seeded_scenes_are_the_cpus_within_tolerance() {
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// With several samples to a pixel, every sample is the CPU's, and so are the pixels they average
+/// to, but for a few along edges where one sample of a pixel is on the other side: at most
+/// [`AVERAGES`] of them for each four samples, and by no more than one sample counts.
+#[test]
+fn samples_are_the_cpus_within_tolerance() {
+    let Some(context) = context() else { return };
+    let mut gpu = GpuBackend::new(&context).expect("supported");
+    let mut recorder = Recorder::new();
+    let mut wrong = Vec::new();
+    for samples in [[2, 2], [2, 4], [4, 2], [1, 4]] {
+        let count = samples[0] * samples[1];
+        for seed in 0..24 {
+            let scene = support::scene(seed, Size::new(60, 20), [2, 4]);
+            scene.record(&mut recorder);
+            support::finish(seed, &scene.view, &mut recorder);
+            let scene = recorder.finish();
+            let name = format!("samples{}x{}-seed{seed}", samples[0], samples[1]);
+            let spec = RenderSpec::new()
+                .frame()
+                .image(ImagePixelFormat::Rgba8)
+                .samples(samples);
+            let reference = CpuBackend::new().render(&scene, &spec).expect("drawn");
+            let drawn = gpu.render(&scene, &spec).expect("drawn");
+            let frames = [&reference, &drawn].map(|drawn| drawn.frame().expect("asked for"));
+            let frames = compare::compare(frames[0], frames[1], |_, _| ()).expect("of one size");
+            wrong.extend(frames.verdict().err().map(|why| format!("{name}: {why}")));
+            let [reference, drawn] = [&reference, &drawn].map(support::pictured);
+            let size = reference.pixels();
+            let apart: Vec<_> = (0..size.height)
+                .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let [a, b] = [&reference, &drawn].map(|frame| {
+                        let color = frame.pixel(x, y).expect("a pixel");
+                        [color.r, color.g, color.b]
+                    });
+                    (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0)
+                })
+                .filter(|apart| *apart > compare::COLOR)
+                .collect();
+            let most = f64::from(size.width) * f64::from(size.height) * AVERAGES;
+            let one = 255 / count + u16::from(compare::COLOR);
+            #[allow(clippy::cast_precision_loss)] // Counts of pixels.
+            if apart.len() as f64 > most * f64::from(count) / 4.0
+                || apart.iter().any(|apart| u16::from(*apart) > one)
+            {
+                let by = apart.iter().max();
+                wrong.push(format!("{name}: {} pixels, by up to {by:?}", apart.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// The texels of `layer`, a word each.
 fn words(context: &GpuContext, encoder: wgpu::CommandEncoder, layers: &[&Layer]) -> Vec<Vec<u32>> {
     let mut encoder = encoder;

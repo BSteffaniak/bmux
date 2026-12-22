@@ -6,9 +6,10 @@ use bmux_color::Rgb;
 use bmux_gpu::{GpuContext, check_device};
 use bmux_tui::geometry::Size;
 use bmux_tui_components::raster3d::{
-    CpuBackend, DirectionalLight, Environment, Fog, FrameBuffer, Instance, Material, Mesh,
-    PointLight, Recorder, RenderBackend, RenderSpec, SceneList, Shading, Sprite, Streak, Texture,
-    TextureMaterial, TexturedQuad, Transform, View,
+    CellEncoder, CellEncoding, CellFrame, CellOptions, CpuBackend, DirectionalLight, DrawnView,
+    Environment, Fog, FrameBuffer, Instance, Material, Mesh, PointLight, Recorder, RenderBackend,
+    RenderSpec, SceneList, Shading, Sprite, Streak, Texture, TextureMaterial, TexturedQuad,
+    Transform, View,
 };
 use bmux_tui_components::world::{Camera, Vec3};
 
@@ -16,9 +17,9 @@ use crate::backend::GpuBackend;
 use crate::compare::compare;
 
 /// A small scene with every kind of draw, light and fog in it.
-fn scene() -> Option<Arc<SceneList>> {
+fn scene(density: [u16; 2]) -> Option<Arc<SceneList>> {
     let camera = Camera::new(Vec3::new(0.0, 3.0, -9.0), Vec3::new(0.0, 0.5, 2.0)).clip(0.2, 60.0);
-    let view = View::with_density(&camera, Size::new(24, 12), 2.0, [8, 16])?;
+    let view = View::with_density(&camera, Size::new(24, 12), 2.0, density)?;
     let environment = Environment {
         sky: Rgb::new(90, 140, 210),
         light: DirectionalLight {
@@ -118,13 +119,14 @@ fn scene() -> Option<Arc<SceneList>> {
     Some(recorder.finish())
 }
 
-/// Draw a small scene of everything on `gpu` and on the CPU, and compare.
+/// Draw a small scene of everything on `gpu` and on the CPU, and compare; then the cells made of
+/// it.
 ///
 /// # Errors
 ///
 /// What went wrong, or how the pictures differ.
 pub fn check_scene(gpu: &mut GpuBackend) -> Result<(), String> {
-    let scene = scene().ok_or("no view")?;
+    let scene = scene([8, 16]).ok_or("no view")?;
     let spec = RenderSpec::new().frame();
     let frame = |backend: &mut dyn RenderBackend| -> Result<Arc<FrameBuffer>, String> {
         let rendered = backend
@@ -134,7 +136,45 @@ pub fn check_scene(gpu: &mut GpuBackend) -> Result<(), String> {
     };
     let reference = frame(&mut CpuBackend::new())?;
     let drawn = frame(gpu)?;
-    compare(&reference, &drawn, |_, _| ())?.verdict()
+    compare(&reference, &drawn, |_, _| ())?.verdict()?;
+    check_cells(gpu, CellEncoding::Octants)?;
+    check_cells(gpu, CellEncoding::HalfBlocks)
+}
+
+/// Compare the cells `gpu` makes of its own samples with those the CPU makes of them. The scene
+/// has no finish, so its frame is what its cells show.
+fn check_cells(gpu: &mut GpuBackend, encoding: CellEncoding) -> Result<(), String> {
+    let [columns, rows] = encoding.density();
+    let scene = scene([columns, rows]).ok_or("no view")?;
+    let options = CellOptions::new().encoding(encoding).diff_readback(true);
+    let samples = [2, 2];
+    let spec = RenderSpec::new().frame().cells(options).samples(samples);
+    let rendered = gpu
+        .render(&scene, &spec)
+        .map_err(|error| error.to_string())?;
+    let (frame, cells) = rendered.frame().zip(rendered.cells()).ok_or("no cells")?;
+    let mut frame = FrameBuffer::clone(frame);
+    let (colors, _, tags) = frame.buffers_mut(frame.pixels());
+    let view = DrawnView {
+        colors,
+        tags,
+        cells: scene.cells(),
+        samples,
+    };
+    let mut expected = CellFrame::default();
+    CellEncoder::new()
+        .encode(&view, &options, None, &mut expected)
+        .map_err(|error| error.to_string())?;
+    if **cells == expected {
+        return Ok(());
+    }
+    let wrong = cells.cells().iter().zip(expected.cells());
+    Err(format!(
+        "{} of {} {} are wrong",
+        wrong.filter(|(gpu, cpu)| gpu != cpu).count(),
+        expected.cells().len(),
+        encoding.name()
+    ))
 }
 
 /// Whether `context` can be trusted with scenes: that it draws and computes at all, then a scene

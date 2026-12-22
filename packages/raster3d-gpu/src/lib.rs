@@ -8,11 +8,13 @@
 mod assets;
 mod auto;
 mod backend;
+mod cells;
 mod check;
 pub mod compare;
 mod pipelines;
 mod prepare;
 mod projection;
+mod provider;
 mod renderer;
 mod resolve;
 mod targets;
@@ -21,7 +23,9 @@ mod words;
 
 pub use auto::{AutoBackend, Choice, Report};
 pub use backend::GpuBackend;
+pub use cells::{CellStream, CellTicket, DrawnSamples, GpuCells};
 pub use check::{check, check_scene};
 pub use projection::DepthScale;
+pub use provider::GpuProvider;
 pub use renderer::{Drawn, GpuRaster3d};
 pub use targets::{Layer, SceneTargets, Wanted};

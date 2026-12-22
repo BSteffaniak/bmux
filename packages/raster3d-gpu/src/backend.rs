@@ -9,13 +9,14 @@ use bmux_gpu::{GpuContext, Readback, ReadbackError, ReadbackRing};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui_components::raster3d::{
-    BackendInfo, FrameBuffer, RasterStats, RenderBackend, RenderError, RenderSpec, Rendered,
-    SceneList, Ticket, Wait,
+    BackendInfo, CellOptions, FrameBuffer, RasterStats, RenderBackend, RenderError, RenderSpec,
+    Rendered, SceneList, Ticket, Wait,
 };
 
+use crate::cells::{CellStream, CellTicket, DrawnSamples, GpuCells, supported};
 use crate::projection::DepthScale;
 use crate::renderer::{GpuRaster3d, one_line};
-use crate::targets::{SceneTargets, Wanted};
+use crate::targets::{Layer, SceneTargets, Wanted};
 
 /// Uncollected frames kept before the oldest is dropped.
 const MAX_WAITING: usize = 8;
@@ -28,14 +29,20 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Draws scenes on the GPU and reads them back.
 ///
-/// It draws [`RenderSpec::frame`] and [`RenderSpec::image`]; cells are still made on the CPU,
-/// so it refuses [`RenderSpec::cells`]. Its frames are the CPU's within the tolerances of
-/// [`compare`](crate::compare), not bit for bit. Submitting starts the GPU at once: several
-/// views of one moment are best all submitted before the first is collected.
+/// It draws all a [`RenderSpec`] may ask for but
+/// [`Dither::ErrorDiffusion`](bmux_tui_components::raster3d::Dither::ErrorDiffusion). Its frames
+/// are the CPU's within the tolerances of [`compare`](crate::compare), not bit for bit; what it
+/// makes of a frame's samples, cells and averages, is what the CPU makes of the same samples.
+///
+/// Submitting starts the GPU at once: several views of one moment are best all submitted before
+/// the first is collected. Frames may be collected later than the next ones are submitted
+/// (up to eight wait), so that the CPU and the GPU work at the same time. A frame's cells
+/// always come with their own tags.
 #[derive(Debug)]
 pub struct GpuBackend {
     renderer: GpuRaster3d,
-    targets: BTreeMap<u32, SceneTargets>,
+    views: BTreeMap<u32, View>,
+    cells: GpuCells,
     waiting: VecDeque<Job>,
     spare: Vec<Ring>,
     submitted: u64,
@@ -43,6 +50,25 @@ pub struct GpuBackend {
 }
 
 type Ring = ReadbackRing<1>;
+
+/// What a stream of frames is drawn into.
+#[derive(Debug)]
+struct View {
+    targets: SceneTargets,
+    cells: CellStream,
+    /// The image, where a pixel has several samples.
+    averaged: Option<Layer>,
+}
+
+impl View {
+    fn new(context: &GpuContext, samples: [u16; 2]) -> Self {
+        Self {
+            targets: SceneTargets::with_samples(context, samples),
+            cells: CellStream::new(context),
+            averaged: None,
+        }
+    }
+}
 
 /// A texture on its way back.
 #[derive(Debug)]
@@ -54,12 +80,16 @@ struct Part {
 #[derive(Debug)]
 struct Job {
     ticket: Ticket,
+    /// In pixels, and how many samples each has.
     size: Size,
+    samples: [u16; 2],
+    stream: u32,
     stats: RasterStats,
     depth_scale: DepthScale,
     /// Colours, depths and tags.
     frame: Option<[Part; 3]>,
     image: Option<(Part, ImagePixelFormat)>,
+    cells: Option<CellTicket>,
 }
 
 impl GpuBackend {
@@ -71,7 +101,8 @@ impl GpuBackend {
     pub fn new(context: &GpuContext) -> Result<Self, RenderError> {
         Ok(Self {
             renderer: GpuRaster3d::new(context)?,
-            targets: BTreeMap::new(),
+            views: BTreeMap::new(),
+            cells: GpuCells::new(context)?,
             waiting: VecDeque::new(),
             spare: Vec::new(),
             submitted: 0,
@@ -89,6 +120,15 @@ impl GpuBackend {
     /// The renderer: its context, its assets, its timings.
     pub const fn renderer(&mut self) -> &mut GpuRaster3d {
         &mut self.renderer
+    }
+
+    /// Bytes of cells read back so far, for all streams.
+    #[must_use]
+    pub fn cell_bytes_read(&self) -> u64 {
+        self.views
+            .values()
+            .map(|view| view.cells.bytes_read())
+            .sum()
     }
 
     /// Frames submitted, not collected and not dropped.
@@ -129,14 +169,19 @@ impl GpuBackend {
         encoder: &mut wgpu::CommandEncoder,
         scene: &SceneList,
         spec: &RenderSpec,
-        targets: &mut SceneTargets,
+        view: &mut View,
     ) -> Result<Job, RenderError> {
         let wanted = Wanted {
             scene: spec.frame,
-            shown: spec.image.is_some(),
+            shown: spec.image.is_some() || spec.cells.is_some(),
         };
+        let View {
+            targets,
+            cells,
+            averaged,
+        } = view;
         let drawn = self.renderer.render_into(encoder, scene, targets, wanted)?;
-        let texture = |layer: Option<&crate::Layer>| layer.map(|layer| layer.texture.clone());
+        let texture = |layer: Option<&Layer>| layer.map(|layer| layer.texture.clone());
         let frame = if spec.frame {
             let [colors, depths, tags] = [targets.scene(), targets.depth(), targets.tags()]
                 .map(|layer| self.part(encoder, texture(layer).as_ref()));
@@ -147,19 +192,67 @@ impl GpuBackend {
         let image = spec
             .image
             .map(|format| {
-                self.part(encoder, texture(targets.shown()).as_ref())
+                let picture = if spec.samples == [1, 1] {
+                    targets.shown()
+                } else {
+                    self.average(encoder, targets, scene.pixels(), averaged)
+                };
+                self.part(encoder, texture(picture).as_ref())
                     .map(|part| (part, format))
             })
             .transpose()?;
+        let cells = match (&spec.cells, targets.shown(), targets.tags()) {
+            (Some(options), Some(colors), Some(tags)) => {
+                let samples = DrawnSamples {
+                    colors: &colors.view,
+                    tags: &tags.view,
+                    cells: scene.cells(),
+                    samples: spec.samples,
+                };
+                Some(self.cells.encode(encoder, cells, &samples, options)?)
+            }
+            _ => None,
+        };
         self.submitted += 1;
         Ok(Job {
             ticket: Ticket::new(self.submitted),
             size: scene.pixels(),
+            samples: spec.samples,
+            stream: spec.stream,
             stats: drawn.stats,
             depth_scale: targets.depth_scale(),
             frame,
             image,
+            cells,
         })
+    }
+
+    /// Record averaging the finished samples of `targets` into `averaged`, made to fit.
+    fn average<'a>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &SceneTargets,
+        pixels: Size,
+        averaged: &'a mut Option<Layer>,
+    ) -> Option<&'a Layer> {
+        let size = [pixels.width, pixels.height].map(u32::from);
+        let layer = averaged
+            .take()
+            .filter(|layer| [layer.texture.width(), layer.texture.height()] == size)
+            .unwrap_or_else(|| {
+                Layer::new(
+                    self.renderer.context().device(),
+                    "raster3d averaged",
+                    size,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    wgpu::TextureUsages::STORAGE_BINDING,
+                )
+            });
+        let layer = averaged.insert(layer);
+        let from = &targets.shown()?.view;
+        self.cells
+            .average(encoder, from, targets.samples(), &layer.view, pixels);
+        Some(layer)
     }
 
     fn release(&mut self, ring: Ring) {
@@ -169,6 +262,9 @@ impl GpuBackend {
     }
 
     fn drop_job(&mut self, job: Job) {
+        if let Some((ticket, view)) = job.cells.zip(self.views.get_mut(&job.stream)) {
+            view.cells.give_up(ticket);
+        }
         let parts = job.frame.into_iter().flatten();
         for Part { mut ring, ticket } in parts.chain(job.image.map(|(part, _)| part)) {
             ring.discard(ticket);
@@ -205,9 +301,13 @@ impl GpuBackend {
             return Err(RenderError::Failed(error.to_string()));
         }
         let parts = job.frame.iter().flatten();
-        Ok(parts
-            .chain(job.image.iter().map(|(part, _)| part))
-            .all(|part| part.ring.arrived(&part.ticket)))
+        let cells = job.cells.zip(self.views.get(&job.stream));
+        Ok(
+            cells.is_none_or(|(ticket, view)| view.cells.arrived(ticket))
+                && parts
+                    .chain(job.image.iter().map(|(part, _)| part))
+                    .all(|part| part.ring.arrived(&part.ticket)),
+        )
     }
 
     fn lost(&self) -> RenderError {
@@ -217,9 +317,22 @@ impl GpuBackend {
 
     fn finish(&mut self, job: Job) -> Result<Rendered, RenderError> {
         let mut rendered = Rendered::new(job.stats);
+        // First, as the frames after it build on it.
+        if let Some(ticket) = job.cells {
+            let timeout = self.timeout;
+            let cells = self.views.get_mut(&job.stream).map_or_else(
+                || Err(ReadbackError::Unknown),
+                |view| view.cells.collect(ticket, timeout),
+            );
+            rendered = rendered.with_cells(cells.map_err(|error| self.failure(&error))?);
+        }
         if let Some([colors, depths, tags]) = job.frame {
             let mut frame = FrameBuffer::new();
-            let (frame_colors, frame_depths, frame_tags) = frame.buffers_mut(job.size);
+            let samples = Size::new(
+                job.size.width.saturating_mul(job.samples[0]),
+                job.size.height.saturating_mul(job.samples[1]),
+            );
+            let (frame_colors, frame_depths, frame_tags) = frame.buffers_mut(samples);
             self.read(colors, |read| fill(frame_colors, &read, |word| word))?;
             let scale = job.depth_scale;
             self.read(depths, |read| {
@@ -241,6 +354,28 @@ impl GpuBackend {
         }
         Ok(rendered)
     }
+}
+
+/// Whether `scene` has the pixels that cells of `options` are made of.
+fn fits(scene: &SceneList, options: &CellOptions) -> Result<(), RenderError> {
+    let [columns, rows] = options.encoding.density();
+    let (cells, pixels) = (scene.cells(), scene.pixels());
+    let wanted = [
+        cells.width.checked_mul(columns),
+        cells.height.checked_mul(rows),
+    ];
+    if wanted == [Some(pixels.width), Some(pixels.height)] {
+        return Ok(());
+    }
+    Err(RenderError::Unsupported(format!(
+        "{} cells need a view of {columns} x {rows} pixels per cell, not {} x {} pixels for {} x \
+         {} cells",
+        options.encoding.name(),
+        pixels.width,
+        pixels.height,
+        cells.width,
+        cells.height
+    )))
 }
 
 /// Copy the words of `read`, row by row, into `to`.
@@ -283,21 +418,24 @@ impl RenderBackend for GpuBackend {
     }
 
     fn supports(&self, spec: &RenderSpec) -> Result<(), RenderError> {
-        if spec.cells.is_some() {
-            return Err(RenderError::Unsupported(
-                "cells are made on the CPU".to_owned(),
-            ));
+        if !spec
+            .samples
+            .iter()
+            .all(|samples| matches!(samples, 1 | 2 | 4))
+        {
+            let [across, down] = spec.samples;
+            return Err(RenderError::Unsupported(format!(
+                "{across} x {down} samples per pixel: expected 1, 2 or 4 each way"
+            )));
         }
-        if spec.samples != [1, 1] {
-            return Err(RenderError::Unsupported(
-                "several samples per pixel are only drawn on the CPU".to_owned(),
-            ));
-        }
-        Ok(())
+        spec.cells.as_ref().map_or(Ok(()), supported)
     }
 
     fn submit(&mut self, scene: &Arc<SceneList>, spec: &RenderSpec) -> Result<Ticket, RenderError> {
         self.supports(spec)?;
+        if let Some(options) = &spec.cells {
+            fits(scene, options)?;
+        }
         let context = self.renderer.context().clone();
         if context.is_lost() {
             return Err(self.lost());
@@ -308,12 +446,15 @@ impl RenderBackend for GpuBackend {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("raster3d"),
         });
-        let mut targets = self
-            .targets
+        let mut view = self
+            .views
             .remove(&spec.stream)
-            .unwrap_or_else(|| SceneTargets::new(&context));
-        let recorded = self.record(&mut encoder, scene, spec, &mut targets);
-        self.targets.insert(spec.stream, targets);
+            .unwrap_or_else(|| View::new(&context, spec.samples));
+        if view.targets.samples() != spec.samples {
+            view.targets = SceneTargets::with_samples(&context, spec.samples);
+        }
+        let recorded = self.record(&mut encoder, scene, spec, &mut view);
+        self.views.insert(spec.stream, view);
         let mut job = match recorded {
             Ok(job) => job,
             Err(error) => {
@@ -329,11 +470,19 @@ impl RenderBackend for GpuBackend {
         for part in parts.chain(job.image.iter_mut().map(|(part, _)| part)) {
             part.ring.submitted(&part.ticket, submission.clone());
         }
+        let view = self.views.get_mut(&spec.stream);
+        if let Some((ticket, view)) = job.cells.zip(view) {
+            view.cells.submitted(ticket, &submission);
+        }
         let invalid = switchy_async::owned::block_on(invalid.pop());
         let memory = switchy_async::owned::block_on(memory.pop());
         let error = invalid.or(memory);
         if let Some(error) = error {
             self.drop_job(job);
+            // What it left in the buffers is not known.
+            if let Some(view) = self.views.get_mut(&spec.stream) {
+                view.cells.forget();
+            }
             return Err(if context.is_lost() {
                 self.lost()
             } else {

@@ -42,7 +42,7 @@ const fn entry(binding: u32, visibility: ShaderStages, ty: BindingType) -> BindG
     }
 }
 
-const fn buffer(ty: BufferBindingType) -> BindingType {
+pub const fn buffer(ty: BufferBindingType) -> BindingType {
     BindingType::Buffer {
         ty,
         has_dynamic_offset: false,
@@ -50,7 +50,7 @@ const fn buffer(ty: BufferBindingType) -> BindingType {
     }
 }
 
-const fn texture(sample_type: wgpu::TextureSampleType) -> BindingType {
+pub const fn texture(sample_type: wgpu::TextureSampleType) -> BindingType {
     BindingType::Texture {
         sample_type,
         view_dimension: wgpu::TextureViewDimension::D2,
@@ -174,49 +174,78 @@ fn module(device: &wgpu::Device, label: &str, source: Cow<'static, str>) -> wgpu
     })
 }
 
+/// What a compute shader binds, by number.
+pub fn compute_bindings(
+    device: &wgpu::Device,
+    label: &str,
+    entries: &[(u32, BindingType)],
+) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|&(binding, ty)| entry(binding, ShaderStages::COMPUTE, ty))
+        .collect();
+    bindings(device, label, &entries)
+}
+
+/// A texture of colours a compute shader writes.
+pub const fn written() -> BindingType {
+    BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format: TextureFormat::Rgba8Unorm,
+        view_dimension: wgpu::TextureViewDimension::D2,
+    }
+}
+
+pub fn compute_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    layout: &wgpu::BindGroupLayout,
+    constants: &[(&str, f64)],
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layouts(device, label, &[Some(layout)])),
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            ..wgpu::PipelineCompilationOptions::default()
+        },
+        cache: None,
+    })
+}
+
 /// What `resolve.wgsl` binds, and its pipelines: without lights, and with.
 fn resolving(device: &wgpu::Device) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 2]) {
-    let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
-    let compute = ShaderStages::COMPUTE;
+    let label = "raster3d resolve";
     let read = buffer(BufferBindingType::Storage { read_only: true });
-    let resolve_layout = bindings(
+    let resolve_layout = compute_bindings(
         device,
-        "raster3d resolve",
+        label,
         &[
-            entry(0, compute, buffer(BufferBindingType::Uniform)),
-            entry(1, compute, read),
-            entry(2, compute, read),
-            entry(3, compute, texture(unfiltered)),
-            entry(4, compute, texture(wgpu::TextureSampleType::Depth)),
-            entry(
-                5,
-                compute,
-                BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: TextureFormat::Rgba8Unorm,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
+            (0, buffer(BufferBindingType::Uniform)),
+            (1, read),
+            (2, read),
+            (
+                3,
+                texture(wgpu::TextureSampleType::Float { filterable: false }),
             ),
+            (4, texture(wgpu::TextureSampleType::Depth)),
+            (5, written()),
         ],
     );
-    let layout = layouts(device, "raster3d resolve", &[Some(&resolve_layout)]);
-    let shader = module(
-        device,
-        "raster3d resolve",
-        include_str!("shaders/resolve.wgsl").into(),
-    );
+    let shader = module(device, label, include_str!("shaders/resolve.wgsl").into());
     let pipelines = [0.0, 1.0].map(|lit| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("raster3d resolve"),
-            layout: Some(&layout),
-            module: &shader,
-            entry_point: Some("resolve"),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("LIT", lit)],
-                ..wgpu::PipelineCompilationOptions::default()
-            },
-            cache: None,
-        })
+        compute_pipeline(
+            device,
+            label,
+            &shader,
+            "resolve",
+            &resolve_layout,
+            &[("LIT", lit)],
+        )
     });
     (resolve_layout, pipelines)
 }

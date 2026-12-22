@@ -24,7 +24,7 @@ use bmux_tui_components::raster3d::{
 use bmux_tui_components::world::{Camera, Vec3};
 
 /// A small seeded generator (`SplitMix64`).
-struct Seeded(u64);
+pub struct Seeded(pub u64);
 
 impl Seeded {
     const fn next(&mut self) -> u64 {
@@ -35,11 +35,11 @@ impl Seeded {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, count: u32) -> u32 {
+    pub fn below(&mut self, count: u32) -> u32 {
         u32::try_from(self.next() % u64::from(count)).expect("below a u32")
     }
 
-    fn one_in(&mut self, count: u32) -> bool {
+    pub fn one_in(&mut self, count: u32) -> bool {
         self.below(count) == 0
     }
 
@@ -57,7 +57,12 @@ impl Seeded {
         )
     }
 
-    fn color(&mut self) -> Rgb {
+    /// Three channels' bits.
+    pub fn color_word(&mut self) -> u32 {
+        self.below(1 << 24)
+    }
+
+    pub fn color(&mut self) -> Rgb {
         let bits = self.next().to_le_bytes();
         Rgb::new(bits[0], bits[1], bits[2])
     }
@@ -389,7 +394,7 @@ pub fn dump(name: &str, frame: &FrameBuffer, marks: &[(u16, u16)]) {
 }
 
 /// The image of `rendered` as a frame of colours alone.
-fn pictured(rendered: &Rendered) -> FrameBuffer {
+pub fn pictured(rendered: &Rendered) -> FrameBuffer {
     let Some(ImagePayload::Pixels {
         bytes,
         width,
