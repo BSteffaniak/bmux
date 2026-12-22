@@ -1078,6 +1078,18 @@ impl<E: JsEngine> WebPlatform<E> {
         (ms >= 0.0 && ms.is_finite()).then(|| Duration::from_secs_f64(ms / 1000.0))
     }
 
+    /// Count instruction samples by script name (see [`JsEngine::set_script_profile`]).
+    pub fn set_script_profile(&self, on: bool) {
+        self.engine.set_script_profile(on);
+    }
+
+    /// The instruction samples counted since profiling started, by script name
+    /// (`bmux:prelude.js` is the web platform's own JavaScript).
+    #[must_use]
+    pub fn take_script_profile(&self) -> Vec<(String, u64)> {
+        self.engine.take_script_profile()
+    }
+
     /// Collect garbage, releasing detached nodes nothing refers to.
     pub fn collect_garbage(&mut self) {
         // Finalizers run as jobs; a few rounds release chains of wrappers.

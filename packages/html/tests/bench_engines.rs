@@ -223,6 +223,62 @@ mod gates {
         );
     }
 
+    /// Where a workload's scripts spend their instructions (`bmux_js` samples one in 4096
+    /// instructions by script): the web platform's own JavaScript (`bmux:` scripts, the
+    /// bridge's JavaScript half) against the page's. Prints a table.
+    pub fn scripts(name: &str, runs: usize) {
+        let path = std::env::temp_dir().join(format!("bmux-scripts-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // SAFETY: set before any engine starts, on the only thread that reads it.
+        unsafe { std::env::set_var("BMUX_JS_SCRIPT_PROFILE", &path) };
+        for _ in 0..runs {
+            run(name);
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        let mut by_script = std::collections::BTreeMap::<String, u64>::new();
+        let mut by_function = std::collections::BTreeMap::<String, u64>::new();
+        for line in text.lines() {
+            let mut fields = line.splitn(3, '\t');
+            let (Some(count), Some(script)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let count = count.parse::<u64>().unwrap_or(0);
+            *by_script.entry(script.to_string()).or_default() += count;
+            if script.starts_with("bmux:") {
+                let function = fields.next().unwrap_or("");
+                *by_function
+                    .entry(format!("{script} {function}"))
+                    .or_default() += count;
+            }
+        }
+        let total = by_script.values().sum::<u64>().max(1);
+        let platform: u64 = by_script
+            .iter()
+            .filter(|(script, _)| script.starts_with("bmux:") || script.as_str() == "eval")
+            .map(|(_, n)| n)
+            .sum();
+        #[allow(clippy::cast_precision_loss)] // Sample counts.
+        let percent = |n: u64| n as f64 * 100.0 / total as f64;
+        println!("| script ({ENGINE}, {name}, {runs} runs, {total} samples) | instructions |");
+        println!("| --- | ---: |");
+        let mut rows: Vec<(String, u64)> = by_script.into_iter().collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+        for (script, n) in rows.iter().take(12) {
+            println!("| {script} | {:.1}% |", percent(*n));
+        }
+        println!(
+            "| web platform JavaScript (bmux:*) | {:.1}% |",
+            percent(platform)
+        );
+        let mut functions: Vec<(String, u64)> = by_function.into_iter().collect();
+        functions.sort_by_key(|row| std::cmp::Reverse(row.1));
+        println!("\n| web platform function | instructions |\n| --- | ---: |");
+        for (function, n) in functions.iter().take(25) {
+            println!("| {function} | {:.1}% |", percent(*n));
+        }
+    }
+
     /// Child mode: one cold run, measured.
     pub fn metrics_child(name: &str) {
         metrics::observe_pauses();
@@ -420,6 +476,10 @@ fn main() {
         }
         if args.iter().any(|a| a == "--bench") {
             gates::bench(filter, number("--runs").unwrap_or(3));
+            return;
+        }
+        if let Some(at) = args.iter().position(|a| a == "--scripts") {
+            gates::scripts(&args[at + 1], number("--runs").unwrap_or(3));
             return;
         }
     }

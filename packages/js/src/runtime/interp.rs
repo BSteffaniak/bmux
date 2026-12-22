@@ -213,6 +213,14 @@ impl Runtime {
                 };
                 if check {
                     self.frames[fi].pc = next;
+                    if let Some(profile) = self.script_profile.as_mut() {
+                        // Keyed by the code (kept alive here), named when the samples are taken.
+                        let key = Rc::as_ptr(&code) as usize;
+                        profile
+                            .entry(key)
+                            .or_insert_with(|| (Rc::clone(&code), 0))
+                            .1 += 1;
+                    }
                     if self.interrupt.get() {
                         self.interrupt.set(false);
                         return Err(Throw::Terminate(Termination::Interrupted));

@@ -55,7 +55,7 @@
     // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
     markScriptsStarted(node[ID]);
     mutated(node, "childList", { removedNodes: removed, addedNodes: node.childNodes });
-    repin();
+    for (const n of removed) repin(n[ID]);
   }
   // Store a value that already passed its Trusted Types check.
   function withoutTrustedTypes(body) {
@@ -136,7 +136,7 @@
   const shadowRoots = new Map();
   const cache = new Map(); // id -> WeakRef(wrapper)
   const pinned = new Set(); // connected wrappers with listeners
-  const listened = new Set(); // WeakRefs to wrappers that have listeners
+  const listened = new Map(); // id -> WeakRef to a wrapper that has listeners
   const registry = new FinalizationRegistry((id) => {
     const entry = cache.get(id);
     if (entry && entry.deref() === undefined) cache.delete(id);
@@ -216,15 +216,31 @@
     if (hasHandlers(node) && H.connected(node[ID])) pinned.add(node);
   }
 
-  function repin() {
-    for (const node of pinned) if (!H.connected(node[ID])) pinned.delete(node);
-    for (const ref of listened) {
-      const node = ref.deref();
-      if (!node) {
-        listened.delete(ref);
-        continue;
-      }
-      pinIfListened(node);
+  function listen(node) {
+    if (!listened.has(node[ID])) listened.set(node[ID], new WeakRef(node));
+    pinIfListened(node);
+  }
+
+  // A listened wrapper is pinned while connected.
+  function repinOne(id, ref) {
+    const node = ref.deref();
+    if (!node) { listened.delete(id); return; }
+    if (hasHandlers(node) && H.connected(id)) pinned.add(node); else pinned.delete(node);
+  }
+
+  // The subtree at `id` was connected or disconnected: repin the listened wrappers in it
+  // (by walking the listened wrappers when they are few, else the subtree).
+  function repin(id) {
+    if (listened.size === 0) return;
+    if (listened.size <= 32 || id === undefined) {
+      for (const [lid, ref] of listened) repinOne(lid, ref);
+      return;
+    }
+    const at = listened.get(id);
+    if (at) repinOne(id, at);
+    for (const n of H.subtree(id)) {
+      const ref = listened.get(n);
+      if (ref) repinOne(n, ref);
     }
   }
 
@@ -642,8 +658,7 @@
         options.signal.addEventListener("abort", () => removeListener(this, type, l));
       }
       if (this[ID] !== undefined) {
-        listened.add(new WeakRef(this));
-        pinIfListened(this);
+        listen(this);
       }
     },
     removeEventListener(type, fn, options) {
@@ -749,7 +764,7 @@
     if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
     mutated(parent, "childList", { addedNodes: [node], nextSibling: ref || null });
     if (H.connected(cid)) {
-      repin();
+      repin(cid);
       if (ceDefinitions.size) connectCustom(cid);
       runInsertedScripts(cid);
     }
@@ -765,7 +780,7 @@
     H.remove(id);
     mutated(parent, "childList", { removedNodes: [node] });
     if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
-    repin();
+    repin(id);
     return node;
   }
 
@@ -825,7 +840,7 @@
         H.setText(this[ID], text);
       }
       mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
-      repin();
+      for (const n of removed) repin(n[ID]);
     }
     get nodeValue() { const k = H.kind(this[ID]); return k === 3 || k === 8 ? H.text(this[ID]) : null; }
     set nodeValue(v) { const k = H.kind(this[ID]); if (k === 3 || k === 8) this.textContent = v; }
@@ -1150,8 +1165,7 @@
         if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
         this[HS].set(type, typeof fn === "function" ? fn : null);
         if (typeof fn === "function") {
-          listened.add(new WeakRef(this));
-          pinIfListened(this);
+          listen(this);
         } else if (!hasHandlers(this)) {
           pinned.delete(this);
         }
@@ -1240,7 +1254,7 @@
       htmlFragmentInto(this, text);
       markScriptsStarted(this[ID]);
       mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
-      repin();
+      for (const n of removed) repin(n[ID]);
     }
     get outerHTML() { return serializeNode(this); }
     set outerHTML(v) {

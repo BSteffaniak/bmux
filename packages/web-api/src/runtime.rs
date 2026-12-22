@@ -548,4 +548,13 @@ pub trait JsEngine: Sized {
         let _ = active;
         false
     }
+    /// Count instruction samples by script name (for profiles); engines that cannot ignore
+    /// it.
+    fn set_script_profile(&self, on: bool) {
+        let _ = on;
+    }
+    /// The instruction samples counted since profiling started, by script name.
+    fn take_script_profile(&self) -> Vec<(String, u64)> {
+        Vec::new()
+    }
 }

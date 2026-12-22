@@ -101,6 +101,33 @@ pub struct BmuxJsEngine {
     shared: Rc<Shared>,
     deadline: Rc<Cell<Option<Instant>>>,
     loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>>,
+    /// Where the script profile goes when the engine is dropped
+    /// (`BMUX_JS_SCRIPT_PROFILE`, a diagnostics hook for benchmarks).
+    profile_out: Option<std::path::PathBuf>,
+}
+
+impl Drop for BmuxJsEngine {
+    fn drop(&mut self) {
+        let Some(path) = &self.profile_out else {
+            return;
+        };
+        let Ok(mut runtime) = self.runtime.try_borrow_mut() else {
+            return;
+        };
+        let mut lines = String::new();
+        for (name, count) in runtime.take_script_profile() {
+            use std::fmt::Write as _;
+            let _ = writeln!(lines, "{count}\t{name}");
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(lines.as_bytes());
+        }
+    }
 }
 
 impl std::fmt::Debug for BmuxJsEngine {
@@ -150,11 +177,17 @@ impl JsEngine for BmuxJsEngine {
             compile_hook: RefCell::new(None),
         });
         let deadline = runtime.deadline_handle();
+        // Benchmarks ask for a profile of where scripts spend their instructions.
+        let profile_out = std::env::var_os("BMUX_JS_SCRIPT_PROFILE").map(std::path::PathBuf::from);
+        if profile_out.is_some() {
+            runtime.set_script_profile(true);
+        }
         Ok(Self {
             runtime: RefCell::new(runtime),
             shared,
             deadline,
             loader,
+            profile_out,
         })
     }
 
@@ -181,6 +214,14 @@ impl JsEngine for BmuxJsEngine {
             runtime.host_safe_point();
             runtime.collect_garbage();
         }
+    }
+
+    fn set_script_profile(&self, on: bool) {
+        self.runtime.borrow_mut().set_script_profile(on);
+    }
+
+    fn take_script_profile(&self) -> Vec<(String, u64)> {
+        self.runtime.borrow_mut().take_script_profile()
     }
 
     fn hook_compile_strings(&self, active: Rc<Cell<bool>>) -> bool {

@@ -401,6 +401,37 @@ impl Document {
         })
     }
 
+    /// Count where the document's scripts spend their instructions: samples by script name
+    /// (`bmux:prelude.js` is the web platform's own JavaScript), for profiles. Engines that
+    /// cannot count report nothing.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn set_script_profile(&self, on: bool) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| {
+            if let Some(engine) = hosted.script.as_mut() {
+                engine.set_script_profile(on);
+            }
+        })
+    }
+
+    /// The instruction samples counted since profiling started (see
+    /// [`Self::set_script_profile`]).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn take_script_profile(&self) -> Result<Vec<(String, u64)>, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .script
+                .as_mut()
+                .map(|engine| engine.take_script_profile())
+                .unwrap_or_default()
+        })
+    }
+
     /// Tell scripts about a linked top-level context ([`WindowEvent`]): this page's opener, a
     /// message from a page it is linked with, or that one closed. What scripts request in
     /// response (a reply's [`Activation::PostMessage`], say) waits in

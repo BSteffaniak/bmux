@@ -944,6 +944,16 @@ pub trait ScriptEngine {
         Ok(())
     }
 
+    /// Count instruction samples by script name (profiles); the default does not.
+    fn set_script_profile(&mut self, on: bool) {
+        let _ = on;
+    }
+
+    /// The instruction samples counted since profiling started, by script name.
+    fn take_script_profile(&mut self) -> Vec<(String, u64)> {
+        Vec::new()
+    }
+
     /// The bitmap size of a `<canvas>` element scripts draw on.
     fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
 

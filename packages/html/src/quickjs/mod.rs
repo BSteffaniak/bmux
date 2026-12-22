@@ -1504,6 +1504,14 @@ impl ScriptEngine for QuickJs {
             .map_err(|error| stopped(&error))
     }
 
+    fn set_script_profile(&mut self, on: bool) {
+        self.platform.set_script_profile(on);
+    }
+
+    fn take_script_profile(&mut self) -> Vec<(String, u64)> {
+        self.platform.take_script_profile()
+    }
+
     fn set_hidden(&mut self, hidden: bool) -> Result<(), HtmlError> {
         self.platform
             .set_visibility(hidden)

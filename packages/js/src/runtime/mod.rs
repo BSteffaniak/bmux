@@ -317,6 +317,9 @@ pub struct Runtime {
     /// `(native depth, realm)` of the innermost native call that crossed into another realm:
     /// the realm that called it (see `Runtime::caller_realm`).
     pub(crate) native_caller: (u32, u32),
+    /// Instruction samples by script name while profiling (see
+    /// `Runtime::set_script_profile`).
+    pub(crate) script_profile: Option<BTreeMap<usize, (Rc<FunctionCode>, u64)>>,
     pub(crate) global_lex: GlobalLexTable,
     /// Changes whenever a global lexical binding is added (global inline caches check it).
     pub(crate) global_lex_version: u32,
@@ -411,6 +414,7 @@ impl Runtime {
             global_lex_counter: 1,
             run_caller_realm: 0,
             native_caller: (u32::MAX, 0),
+            script_profile: None,
             global_lex: GlobalLexTable::default(),
             global_lex_version: 1,
             stack: Vec::with_capacity(1024),
@@ -687,6 +691,35 @@ impl Runtime {
             None => u64::MAX,
         };
         self.step_limited = steps.is_some();
+    }
+
+    /// Count where scripts spend their instructions: one sample per 4096 instructions, for
+    /// the function running then. `false` stops counting and drops the counts.
+    pub fn set_script_profile(&mut self, on: bool) {
+        self.script_profile = on.then(BTreeMap::new);
+    }
+
+    /// The samples counted since profiling started or was last taken, by function: its
+    /// script's name, a tab, and the function's name (`(anonymous)` for none) and source
+    /// offset.
+    pub fn take_script_profile(&mut self) -> Vec<(String, u64)> {
+        self.script_profile
+            .as_mut()
+            .map(|profile| {
+                std::mem::take(profile)
+                    .into_values()
+                    .map(|(code, n)| {
+                        let name = code.name.to_rust_string();
+                        let name = if name.is_empty() {
+                            "(anonymous)".to_string()
+                        } else {
+                            name
+                        };
+                        (format!("{}\t{name}@{}", code.script_name, code.span.0), n)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Sets the module loader used by `import` declarations and `import()`.
