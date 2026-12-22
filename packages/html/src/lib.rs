@@ -363,7 +363,7 @@ fn start_scripts(
     hosted: &mut document::Hosted,
     hooks: ScriptHooks,
     #[cfg(feature = "quickjs")] frames: Option<quickjs::FramePages>,
-    #[cfg(not(feature = "quickjs"))] frames: Option<()>,
+    #[cfg(not(feature = "quickjs"))] _frames: Option<()>,
 ) {
     apply_document_metadata(
         &*hosted.page.borrow(),

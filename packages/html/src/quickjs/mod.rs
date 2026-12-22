@@ -92,6 +92,69 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
 /// source, parsed to the end (the web platform runs its scripts), under `assets`.
 pub type FramePages = Rc<dyn Fn(&str, AssetLoader) -> SharedPage>;
 
+impl PageHost {
+    /// The source, URL, whether it inherits its parent's origin, and response of a frame's
+    /// document: its `srcdoc`, or its `src` fetched (and refused when its framing headers
+    /// forbid `ancestors`), or an empty `about:blank`.
+    fn frame_source(
+        &self,
+        srcdoc: Option<String>,
+        src: Option<String>,
+        ancestors: &[String],
+    ) -> (String, String, bool, DocumentResponse) {
+        let blank = || {
+            (
+                String::new(),
+                "about:blank".to_string(),
+                true,
+                DocumentResponse::default(),
+            )
+        };
+        srcdoc.map_or_else(
+            || {
+                src.map_or_else(blank, |src| {
+                    let url = self.assets.resolve_href(&src);
+                    if url == "about:blank" {
+                        return blank();
+                    }
+                    match self.assets.fetch_frame(&url) {
+                        Ok((url, bytes, response)) => {
+                            if let Err(refusal) = framing_allowed(&url, &response, ancestors) {
+                                self.log(
+                                    ConsoleLevel::Error,
+                                    format!("refused to display {url} in a frame: {refusal}"),
+                                );
+                                return blank();
+                            }
+                            (
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                                url,
+                                false,
+                                response,
+                            )
+                        }
+                        Err(error) => {
+                            self.log(
+                                ConsoleLevel::Error,
+                                format!("cannot load frame {url}: {}", error.message),
+                            );
+                            blank()
+                        }
+                    }
+                })
+            },
+            |doc| {
+                (
+                    doc,
+                    "about:srcdoc".to_string(),
+                    true,
+                    DocumentResponse::default(),
+                )
+            },
+        )
+    }
+}
+
 /// The serialized origin of the document at `url` (`null` when opaque).
 fn serialized_origin(url: &str) -> String {
     bmux_web_fetch::Url::parse(url).map_or_else(
@@ -588,58 +651,9 @@ impl WebHost for PageHost {
         let base = self.assets.base().to_string();
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
-        let blank = || {
-            (
-                String::new(),
-                "about:blank".to_string(),
-                true,
-                DocumentResponse::default(),
-            )
-        };
         let mut ancestors = vec![self.origin.clone()];
         ancestors.extend(self.ancestors.iter().cloned());
-        let (source, url, inherit, response) = srcdoc.map_or_else(
-            || {
-                src.map_or_else(blank, |src| {
-                    let url = self.assets.resolve_href(&src);
-                    if url == "about:blank" {
-                        return blank();
-                    }
-                    match self.assets.fetch_frame(&url) {
-                        Ok((url, bytes, response)) => {
-                            if let Err(refusal) = framing_allowed(&url, &response, &ancestors) {
-                                self.log(
-                                    ConsoleLevel::Error,
-                                    format!("refused to display {url} in a frame: {refusal}"),
-                                );
-                                return blank();
-                            }
-                            (
-                                String::from_utf8_lossy(&bytes).into_owned(),
-                                url,
-                                false,
-                                response,
-                            )
-                        }
-                        Err(error) => {
-                            self.log(
-                                ConsoleLevel::Error,
-                                format!("cannot load frame {url}: {}", error.message),
-                            );
-                            blank()
-                        }
-                    }
-                })
-            },
-            |doc| {
-                (
-                    doc,
-                    "about:srcdoc".to_string(),
-                    true,
-                    DocumentResponse::default(),
-                )
-            },
-        );
+        let (source, url, inherit, response) = self.frame_source(srcdoc, src, &ancestors);
         let document_base = if inherit { base } else { url.clone() };
         let assets = match self.assets.frame(&document_base, inherit, &response) {
             Ok(assets) => assets,

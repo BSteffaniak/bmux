@@ -1498,6 +1498,53 @@ fn submit(hosted: &mut Hosted, form: NodeId, submitter: Option<NodeId>) {
 }
 
 /// An element's activation behavior after an uncancelled click.
+/// A link's default action: a link to another browsing context (`target`) asks the host for
+/// one; other links are reported for the host to follow (a fragment scrolls its target in).
+fn follow_link(hosted: &mut Hosted, node: NodeId) {
+    let (href, target, rel) = {
+        let page = hosted.page.borrow();
+        (
+            page.attribute(node, "href"),
+            page.attribute(node, "target"),
+            page.attribute(node, "rel"),
+        )
+    };
+    let Some(href) = href else {
+        return;
+    };
+    let target = target.map(|t| t.trim().to_string()).unwrap_or_default();
+    if !matches!(
+        target.to_ascii_lowercase().as_str(),
+        "" | "_self" | "_parent" | "_top"
+    ) {
+        // Another browsing context: a new tab (the host decides).
+        let rel = rel.unwrap_or_default().to_ascii_lowercase();
+        let noopener = target.eq_ignore_ascii_case("_blank")
+            && !rel.split_ascii_whitespace().any(|r| r == "opener")
+            || rel
+                .split_ascii_whitespace()
+                .any(|r| r == "noopener" || r == "noreferrer");
+        hosted.activations.push(Activation::OpenWindow {
+            href: hosted.assets.resolve_href(&href),
+            target,
+            noopener,
+        });
+        return;
+    }
+    hosted.activations.push(Activation::Link {
+        node,
+        href: hosted.assets.resolve_href(&href),
+    });
+    set_focus(hosted, Some(node));
+    // A fragment link scrolls its target into view (the host still decides about the
+    // navigation itself).
+    if let Some(target) = same_document_fragment(hosted, &href)
+        .and_then(|fragment| fragment_target(hosted, &fragment))
+    {
+        reveal_node(hosted, target, ScrollAlign::Start);
+    }
+}
+
 fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
     if depth > 4 {
         return;
@@ -1510,49 +1557,7 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
         return;
     }
     match tag.as_deref() {
-        Some("a") => {
-            let (href, target, rel) = {
-                let page = hosted.page.borrow();
-                (
-                    page.attribute(node, "href"),
-                    page.attribute(node, "target"),
-                    page.attribute(node, "rel"),
-                )
-            };
-            if let Some(href) = href {
-                let target = target.map(|t| t.trim().to_string()).unwrap_or_default();
-                if !matches!(
-                    target.to_ascii_lowercase().as_str(),
-                    "" | "_self" | "_parent" | "_top"
-                ) {
-                    // Another browsing context: a new tab (the host decides).
-                    let rel = rel.unwrap_or_default().to_ascii_lowercase();
-                    let noopener = target.eq_ignore_ascii_case("_blank")
-                        && !rel.split_ascii_whitespace().any(|r| r == "opener")
-                        || rel
-                            .split_ascii_whitespace()
-                            .any(|r| r == "noopener" || r == "noreferrer");
-                    hosted.activations.push(Activation::OpenWindow {
-                        href: hosted.assets.resolve_href(&href),
-                        target,
-                        noopener,
-                    });
-                    return;
-                }
-                hosted.activations.push(Activation::Link {
-                    node,
-                    href: hosted.assets.resolve_href(&href),
-                });
-                set_focus(hosted, Some(node));
-                // A fragment link scrolls its target into view (the host still decides
-                // about the navigation itself).
-                if let Some(target) = same_document_fragment(hosted, &href)
-                    .and_then(|fragment| fragment_target(hosted, &fragment))
-                {
-                    reveal_node(hosted, target, ScrollAlign::Start);
-                }
-            }
-        }
+        Some("a") => follow_link(hosted, node),
         Some("summary") => {
             let details = hosted.page.borrow().parent(node);
             if let Some(details) = details {
