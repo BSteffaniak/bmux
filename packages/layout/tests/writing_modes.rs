@@ -113,7 +113,6 @@ fn an_orthogonal_flex_container_keeps_its_formatting() {
 /// `vertical-rl`) stacks its children in its own direction (an independent formatting
 /// context, CSS Writing Modes 3 §3.2).
 #[test]
-#[ignore = "W1: parallel but opposite frames lay out in the parent's direction"]
 fn vertical_lr_inside_vertical_rl_flips_its_block_flow() {
     let doc = layout(
         r#"<div style="writing-mode:vertical-rl;height:100px;width:100px"><div style="writing-mode:vertical-lr"><div style="width:20px"></div><div style="width:30px"></div></div></div>"#,
@@ -126,7 +125,6 @@ fn vertical_lr_inside_vertical_rl_flips_its_block_flow() {
 
 /// An inline box with another writing mode than its parent becomes an inline-block (§3.2).
 #[test]
-#[ignore = "W2: orthogonal inlines are not inline-blocks"]
 fn an_orthogonal_inline_becomes_an_inline_block() {
     let doc = layout(
         r#"<div><span style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</span></div>"#,
@@ -163,7 +161,6 @@ fn a_static_position_in_an_orthogonal_flow_is_rotated() {
 /// The fallback size of an orthogonal flow (§7.3.1) is bounded by its containing block's
 /// `max-height`...
 #[test]
-#[ignore = "W5: the fallback size ignores max sizes"]
 fn the_orthogonal_fallback_takes_the_containing_blocks_max_size() {
     let doc = layout(
         r#"<div style="max-height:30px"><div style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</div></div>"#,
@@ -174,7 +171,6 @@ fn the_orthogonal_fallback_takes_the_containing_blocks_max_size() {
 
 /// ... and by the nearest fixed-size scrollport.
 #[test]
-#[ignore = "W5: the fallback size ignores scrollports"]
 fn the_orthogonal_fallback_takes_a_fixed_scrollport() {
     let doc = layout(
         r#"<div style="height:30px;overflow:auto"><div><div style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</div></div></div>"#,
@@ -191,4 +187,25 @@ fn vertical_multicol_runs_columns_down_the_inline_axis() {
         400.0,
     );
     assert_xywh(doc.xywh(2), (370.0, 50.0, 30.0, 50.0));
+}
+
+/// An inline box parallel to its parent but flowing the other way is an inline-block too.
+#[test]
+fn a_parallel_inline_of_another_mode_becomes_an_inline_block() {
+    let doc = layout(
+        r#"<div style="writing-mode:vertical-rl;height:100px;font-size:10px;line-height:10px"><span style="writing-mode:vertical-lr">aa bb</span></div>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(1);
+    assert_eq!((w, h), (10.0, 50.0));
+}
+
+/// The containing block's minimum size floors its maximum in the fallback (§7.3.1).
+#[test]
+fn the_orthogonal_fallback_floors_the_max_size_by_the_min_size() {
+    let doc = layout(
+        r#"<div style="max-height:30px;min-height:40px"><div style="writing-mode:vertical-rl;font-size:10px;line-height:10px">aa bb</div></div>"#,
+        400.0,
+    );
+    assert_eq!(doc.xywh(1).3, 40.0);
 }

@@ -29,6 +29,15 @@ const fn logical_to_physical(mode: WritingMode) -> [usize; 4] {
     }
 }
 
+/// Whether boxes of writing modes `a` and `b` lay out in the same logical frame (the same
+/// mapping of logical sides to physical ones; `sideways-rl` differs from `vertical-rl` only in
+/// how glyphs turn).
+#[must_use]
+pub const fn same_frame(a: WritingMode, b: WritingMode) -> bool {
+    let (a, b) = (logical_to_physical(a), logical_to_physical(b));
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
 fn pick<T: Clone>(physical: [&T; 4], mode: WritingMode) -> [T; 4] {
     let map = logical_to_physical(mode);
     [

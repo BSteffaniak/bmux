@@ -51,6 +51,46 @@ const fn fallback_inline(e: &Engine<'_>, frames: Orthogonal) -> Option<f32> {
     }
 }
 
+/// The space the contents may take along their inline axis when the containing block's
+/// block size is indefinite (CSS Writing Modes 4 §7.3.1): the smaller of the initial
+/// containing block's extent and the nearest ancestor scrollport of a fixed size, no larger
+/// than the containing block's maximum size (floored by its minimum).
+fn fallback_space(e: &Engine<'_>, id: BoxId, frames: Orthogonal) -> Option<f32> {
+    let tree = e.tree;
+    let none = Size::new(None, None);
+    let mut space = fallback_inline(e, frames);
+    // Ancestors in the parent's frame (an orthogonal box above turns the axes).
+    let mut at = tree.get(id).parent;
+    while let Some(ancestor) = at {
+        let b = tree.get(ancestor);
+        if b.orthogonal.is_some() {
+            break;
+        }
+        if b.style.is_scroll_container()
+            && let Some(height) = b.style.preferred_size(none).height
+        {
+            // The scrollport: the padding box less the scrollbar.
+            let scrollport = (height
+                - b.style.border().vertical()
+                - b.style.scrollbar_gutter(e.config.scrollbar_width).height)
+                .max(0.0);
+            space = Some(space.map_or(scrollport, |v| v.min(scrollport)));
+            break;
+        }
+        at = b.parent;
+    }
+    if let Some(parent) = tree.get(id).parent {
+        let style = &tree.get(parent).style;
+        let pb = style.padding_border(None).vertical();
+        let content = |v: Option<f32>| v.map(|v| (v - pb).max(0.0));
+        if let Some(max) = content(style.max_size(none).height) {
+            let max = content(style.min_size(none).height).map_or(max, |min| max.max(min));
+            space = Some(space.map_or(max, |v| v.min(max)));
+        }
+    }
+    space
+}
+
 /// The contents' inline size when the box's height leaves it open: fit-content against
 /// `space`.
 fn fit_inline(e: &mut Engine<'_>, contents: BoxId, space: Option<f32>) -> f32 {
@@ -84,12 +124,21 @@ fn layout_contents(
     )
 }
 
+/// Whether the box's frames share their axes (parallel writing modes flowing the other way):
+/// it then sizes as any block container does, only its contents' frame differs.
+const fn parallel(frames: Orthogonal) -> bool {
+    frames.outer.is_vertical() == frames.inner.is_vertical()
+}
+
 /// The width (in the parent's frame) of the box's border box as an intrinsic contribution.
-pub fn intrinsic_orthogonal(e: &mut Engine<'_>, id: BoxId) -> f32 {
+pub fn intrinsic_orthogonal(e: &mut Engine<'_>, id: BoxId, constraint: Constraint) -> f32 {
     let (frames, contents) = parts(e, id);
     let style = &e.tree.get(id).style;
     let pb = style.padding_border(None);
-    let space = fallback_inline(e, frames).map(|v| (v - pb.vertical()).max(0.0));
+    if parallel(frames) {
+        return e.intrinsic(contents, constraint) + pb.horizontal();
+    }
+    let space = fallback_space(e, id, frames).map(|v| (v - pb.vertical()).max(0.0));
     let inline = fit_inline(e, contents, space);
     let output = layout_contents(e, contents, inline, None, Mode::Size);
     output.size.height + pb.horizontal()
@@ -121,13 +170,22 @@ pub fn layout_orthogonal(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output 
     );
     let content_width = width.map(|w| (w - pb.horizontal()).max(0.0));
     let content_height = height.map(|h| (h - pb.vertical()).max(0.0));
+    if parallel(frames) {
+        return layout_parallel(
+            e,
+            id,
+            &input,
+            (width, height),
+            (content_width, content_height),
+        );
+    }
     let inline = content_height.unwrap_or_else(|| {
         let space = input
             .available
             .height
             .definite()
             .or(cb.height)
-            .or_else(|| fallback_inline(e, frames))
+            .or_else(|| fallback_space(e, id, frames))
             .map(|v| (v - pb.vertical()).max(0.0));
         let fit = fit_inline(e, contents, space);
         let min = own.min.height.map(|v| (v - pb.vertical()).max(0.0));
@@ -143,6 +201,62 @@ pub fn layout_orthogonal(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output 
         }),
         height.unwrap_or_else(|| mapped.height + pb.vertical()),
     );
+    finish(e, id, frames, &input, size, output)
+}
+
+/// Lays out a box whose writing mode is parallel to its parent's but flows the other way:
+/// sized as a block container is (its width its contents' inline size, fit-content against
+/// the available width when not known), only its contents lay out in their own frame.
+fn layout_parallel(
+    e: &mut Engine<'_>,
+    id: BoxId,
+    input: &Input,
+    (width, height): (Option<f32>, Option<f32>),
+    (content_width, content_height): (Option<f32>, Option<f32>),
+) -> Output {
+    let (frames, contents) = parts(e, id);
+    let style = &e.tree.get(id).style;
+    let pb = style.padding_border(input.parent.width);
+    let own = e.own_sizes(id, input);
+    let inline = content_width.unwrap_or_else(|| {
+        let space = input
+            .available
+            .width
+            .definite()
+            .map(|v| (v - pb.horizontal()).max(0.0));
+        let fit = fit_inline(e, contents, space);
+        let min = own.min.width.map(|v| (v - pb.horizontal()).max(0.0));
+        let max = own.max.width.map(|v| (v - pb.horizontal()).max(0.0));
+        clamp_opt(fit, min, max)
+    });
+    let output = layout_contents(e, contents, inline, content_height, input.mode);
+    let size = Size::new(
+        width.unwrap_or_else(|| inline + pb.horizontal()),
+        height.unwrap_or_else(|| {
+            clamp_opt(
+                output.size.height + pb.vertical(),
+                own.min.height,
+                own.max.height,
+            )
+        }),
+    );
+    finish(e, id, frames, input, size, output)
+}
+
+/// The box's output of `size` holding its contents' `output`, mapped from their frame into
+/// the parent's.
+fn finish(
+    e: &Engine<'_>,
+    id: BoxId,
+    frames: Orthogonal,
+    input: &Input,
+    size: Size,
+    output: Output,
+) -> Output {
+    let b = e.tree.get(id);
+    let style = &b.style;
+    let cb = input.parent;
+    let pb = style.padding_border(cb.width);
     let content_origin = Point::new(pb.left, pb.top);
     let hoisted = output
         .hoisted

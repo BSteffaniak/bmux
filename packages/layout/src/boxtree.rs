@@ -336,6 +336,7 @@ impl BoxTree {
             node_boxes: BTreeMap::new(),
             blocked: None,
             reused: std::collections::BTreeSet::new(),
+            parent_mode: None,
         };
         let root = source.root().and_then(|node| builder.build_root(node));
         if let Some(root) = root {
@@ -459,12 +460,14 @@ impl BoxTree {
             return None;
         };
         let data = own(data);
+        let parent_mode = Some(self.get(parent).style.inherited.writing_mode);
         let mut builder = Builder {
             source,
             boxes: std::mem::take(&mut self.boxes),
             node_boxes: std::mem::take(&mut self.node_boxes),
             blocked: Some(blocked),
             reused: std::collections::BTreeSet::new(),
+            parent_mode,
         };
         let built = builder.build_element(node, data, context);
         let reused = std::mem::take(&mut builder.reused);
@@ -529,6 +532,7 @@ impl BoxTree {
             node_boxes: BTreeMap::new(),
             blocked: None,
             reused,
+            parent_mode: None,
         };
         builder.set_parents(id, Some(parent));
         self.boxes = builder.boxes;
@@ -589,12 +593,14 @@ impl BoxTree {
             garbage.extend(self.subtree(id));
         }
         // Insert.
+        let mode = parent_style.inherited.writing_mode;
         let mut builder = Builder {
             source,
             boxes: std::mem::take(&mut self.boxes),
             node_boxes: std::mem::take(&mut self.node_boxes),
             blocked: None,
             reused: std::collections::BTreeSet::new(),
+            parent_mode: Some(mode),
         };
         let mut added = Vec::new();
         let mut failed = false;
@@ -1000,6 +1006,8 @@ struct Builder<'s, S: LayoutSource + ?Sized> {
     blocked: Option<&'s std::collections::BTreeSet<NodeKey>>,
     /// Existing boxes kept with their subtrees.
     reused: std::collections::BTreeSet<BoxId>,
+    /// The writing mode of the box whose children are being built (`None` for the root).
+    parent_mode: Option<WritingMode>,
 }
 
 /// A child of an element in box generation terms (after `display: contents` flattening).
@@ -1050,8 +1058,9 @@ fn split_orthogonal(
     split
 }
 
-/// Splits `id` when its writing mode is orthogonal to `frame`: its contents move to a new
-/// anonymous child, returned with the box's writing mode.
+/// Splits `id` when its writing mode lays out in another frame than `frame` (orthogonal to
+/// it, or parallel but flowing the other way): its contents move to a new anonymous child,
+/// returned with the box's writing mode.
 fn split_box(
     boxes: &mut Vec<LayoutBox>,
     id: BoxId,
@@ -1065,7 +1074,7 @@ fn split_box(
             b.kind,
             BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table
         )
-        && mode.is_vertical() != frame.is_vertical();
+        && !crate::writing::same_frame(mode, frame);
     if !candidate {
         return None;
     }
@@ -1427,6 +1436,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
     ) -> Vec<BoxId> {
         let mut items = Vec::new();
         self.collect_items(node, &mut items);
+        let outer = self.parent_mode.replace(style.inherited.writing_mode);
         let mut boxes = Vec::with_capacity(items.len());
         for item in items {
             match item {
@@ -1448,6 +1458,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                 }
             }
         }
+        self.parent_mode = outer;
         boxes
     }
 
@@ -1471,6 +1482,20 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             || style.is_absolutely_positioned();
         if blockify && display != Display::Contents {
             display = display.blockify();
+        }
+        // An inline box whose writing mode differs from its parent's is an inline-block
+        // (CSS Writing Modes 4 §3.1).
+        if display == Display::INLINE
+            && matches!(data.kind, ElementKind::Normal)
+            && self
+                .parent_mode
+                .is_some_and(|mode| mode != style.inherited.writing_mode)
+        {
+            display = Display::Normal {
+                outside: DisplayOutside::Inline,
+                inside: DisplayInside::FlowRoot,
+                list_item: false,
+            };
         }
         if display != style.reset.display {
             Arc::make_mut(&mut style.reset).display = display;

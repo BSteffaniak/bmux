@@ -542,7 +542,7 @@ impl Engine<'_> {
                 let pb = b.style.padding_border(None).horizontal();
                 self.skipped(id).and_then(|(width, _)| width).unwrap_or(0.0) + pb
             }
-            _ if b.orthogonal.is_some() => orthogonal::intrinsic_orthogonal(self, id),
+            _ if b.orthogonal.is_some() => orthogonal::intrinsic_orthogonal(self, id, constraint),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
                 block::intrinsic_block(self, id, constraint)
             }

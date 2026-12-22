@@ -76,9 +76,15 @@ is written for this engine (no Taffy dependency).
      the box (its style in the parent's frame) and an anonymous child holding its contents
      in their own frame; it lays out as an independent formatting context
      (`engine::orthogonal`): a definite height is the contents' inline size, otherwise they
-     fit against the containing block's height or the initial containing block's, a
-     definite width is their block size, and its intrinsic contribution is their block
-     size at that fallback inline size.
+     fit against the containing block's height or, when that is indefinite, the fallback
+     of §7.3.1 (the smaller of the initial containing block's extent and the nearest
+     ancestor scrollport of a fixed size, no larger than the containing block's maximum
+     size floored by its minimum); a definite width is their block size, and its intrinsic
+     contribution is their block size at that fallback inline size. A box whose writing mode
+     is parallel to its parent's but flows the other way (`vertical-lr` in `vertical-rl`)
+     is split the same way and sizes as a block container does, its contents laid out in
+     their own frame. An inline box whose writing mode differs from its parent's is an
+     inline-block (§3.1).
    - **Tables** (CSS 2.1 §17): slot grid with colspan / rowspan, header / footer ordering,
      automatic and fixed column widths (column elements, percentages), row heights with
      baseline / middle / bottom alignment, `border-spacing`, collapsed border resolution,
@@ -345,11 +351,9 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
 
 ## Not yet implemented
 
-- Writing modes: `text-orientation` is not applied to glyphs; boxes whose writing modes are
-  parallel but opposite (`vertical-lr` inside `vertical-rl`) lay out in their parent's
-  direction; absolutely positioned descendants of an orthogonal flow whose containing block
-  lies outside it keep unrotated static positions; table cells, inline boxes and replaced
-  elements are never orthogonal roots.
+- Writing modes: `text-orientation` is not applied to glyphs; absolutely positioned
+  descendants of an orthogonal flow whose containing block lies outside it keep unrotated
+  static positions; table cells and replaced elements are never orthogonal roots.
 - Fragmentation cuts laid-out content rather than laying it out again per fragmentainer: a
   box's inline size cannot change between columns. A page of another inline size lays the
   document out again at it and goes on from the same content: a paragraph broken mid-way
