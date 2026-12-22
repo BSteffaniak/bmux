@@ -2608,6 +2608,10 @@ pub(crate) enum PaneRuntimeCommand {
         _permit: switchy_async::sync::OwnedSemaphorePermit,
     },
     AuthorizedInput(Vec<u8>, input_authority::InputAuthority),
+    /// The terminal's reply to a query its program wrote (the output reader
+    /// generates it). Written as the server's own input, but a reply that
+    /// cannot be written does not end the pane.
+    Reply(Vec<u8>),
     /// A producer fence must be ordered behind every already-admitted PTY write.
     InputFence(switchy_thread::sync::mpsc::SyncSender<()>),
     Input(Vec<u8>),
@@ -9585,12 +9589,13 @@ impl SessionRuntimeManager {
                                             client_id: None,
                                         },
                                     );
-                                    if let Ok(mut writer) = writer_for_reader.lock() {
-                                        if writer.write_all(&reply).is_err() {
-                                            break;
-                                        }
-                                        let _ = writer.flush();
-                                    } else {
+                                    // Written by the pane's input task, in order with its
+                                    // input: a reply never makes this reader wait for a
+                                    // program that is not reading its input.
+                                    if fence_input_for_reader
+                                        .send(PaneRuntimeCommand::Reply(reply))
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                 }
@@ -9846,6 +9851,7 @@ impl SessionRuntimeManager {
                                     authority: Some(authority),
                                     answer: Some(answer),
                                     _permit: Some(permit),
+                                    reply: false,
                                 }, &input_retired)).await
                             }
                             Some(PaneRuntimeCommand::AuthorizedInput(bytes, authority)) => {
@@ -9854,6 +9860,7 @@ impl SessionRuntimeManager {
                                     authority: Some(authority),
                                     answer: None,
                                     _permit: None,
+                                    reply: false,
                                 }, &input_retired)).await
                             }
                             Some(PaneRuntimeCommand::Input(bytes)) => {
@@ -9862,6 +9869,16 @@ impl SessionRuntimeManager {
                                     authority: None,
                                     answer: None,
                                     _permit: None,
+                                    reply: false,
+                                }, &input_retired)).await
+                            }
+                            Some(PaneRuntimeCommand::Reply(bytes)) => {
+                                switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
+                                    bytes,
+                                    authority: None,
+                                    answer: None,
+                                    _permit: None,
+                                    reply: true,
                                 }, &input_retired)).await
                             }
                             Some(PaneRuntimeCommand::InputFence(ack)) => {

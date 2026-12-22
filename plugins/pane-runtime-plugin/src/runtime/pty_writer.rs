@@ -61,6 +61,25 @@ impl PtyWriter {
         self.present().map(WriterGuard)
     }
 
+    /// Take the writer until the returned loan drops if nobody holds it
+    /// now; `None` while a synchronous write holds it (or it is lent).
+    ///
+    /// # Errors
+    /// Fails when a holder panicked.
+    pub(crate) fn try_lend(self: &Arc<Self>) -> Option<Result<Lent, Poisoned>> {
+        let mut slot = match self.slot.try_lock() {
+            Ok(slot) => slot,
+            Err(switchy_thread::sync::TryLockError::WouldBlock) => return None,
+            Err(switchy_thread::sync::TryLockError::Poisoned(_)) => return Some(Err(Poisoned)),
+        };
+        let writer = slot.take()?;
+        drop(slot);
+        Some(Ok(Lent {
+            writer: Some(writer),
+            home: Arc::clone(self),
+        }))
+    }
+
     /// Take the writer until the returned loan drops, waiting while a
     /// synchronous write holds it.
     ///
@@ -137,6 +156,18 @@ mod tests {
             assert!(writer.slot.lock().unwrap().is_none());
         }
         writer.lock().unwrap().write_all(b"reply").unwrap();
+    }
+
+    #[test]
+    fn try_lend_takes_only_a_free_writer() {
+        let writer = PtyWriter::new(Box::new(Vec::new()));
+        let lent = writer.try_lend().unwrap().unwrap();
+        assert!(writer.try_lend().is_none(), "already lent");
+        drop(lent);
+        let guard = writer.lock().unwrap();
+        assert!(writer.try_lend().is_none(), "held for a reply");
+        drop(guard);
+        assert!(writer.try_lend().is_some());
     }
 
     #[test]

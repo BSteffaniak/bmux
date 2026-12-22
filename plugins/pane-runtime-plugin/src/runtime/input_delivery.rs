@@ -136,6 +136,9 @@ pub(crate) struct Input {
     pub(crate) answer: Option<WriteReceiptSender>,
     /// The process-wide write slot the input holds until it is written.
     pub(crate) _permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
+    /// The terminal's own reply to its program: local input whose failure
+    /// is reported, not taken as a broken terminal.
+    pub(crate) reply: bool,
 }
 
 impl Input {
@@ -215,13 +218,16 @@ impl Inputs {
     }
 
     fn settle(mut input: Input, result: io::Result<()>) -> io::Result<()> {
-        let local = input.authority.is_none();
+        let local = input.authority.is_none() && !input.reply;
         match result {
             Ok(()) => {
                 input.answer(Ok(()));
                 Ok(())
             }
             Err(error) => {
+                if input.reply {
+                    switchy_log::debug!(%error, "terminal reply not written");
+                }
                 input.answer(Err(format!(
                     "PTY input write failed ({error}); do not replay"
                 )));
@@ -267,6 +273,17 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|error| io::Error::other(format!("PTY input worker failed: {error}")))
 }
 
+/// Write `bytes[offset..end]` with `lent`, flushing when it ends the input.
+fn write_piece(lent: &mut Lent, bytes: &[u8], offset: usize, end: usize) -> io::Result<usize> {
+    lent.write(&bytes[offset..end]).and_then(|count| {
+        // The last piece is flushed with it; revoked input never is.
+        if count == end - offset && end == bytes.len() {
+            lent.flush()?;
+        }
+        Ok(count)
+    })
+}
+
 async fn deliver(
     writer: Arc<PtyWriter>,
     authority: Option<InputAuthority>,
@@ -274,21 +291,45 @@ async fn deliver(
     written: Arc<AtomicU64>,
 ) -> io::Result<()> {
     // Held for the whole input: no protocol reply interleaves with its bytes.
-    let mut lent: Lent = blocking(move || writer.lend()).await??;
+    // Most input (a keystroke) is one piece: when the writer is free, it is
+    // taken and the piece written in one blocking job, checked just before
+    // as every piece is. Only when the writer was busy (a reply being
+    // written) does taking it wait, and the check then runs again once it
+    // is held.
+    if let Some(authority) = &authority {
+        authority.check().await?;
+    }
+    let first_end = bytes.len().min(PIECE);
+    let (mut lent, returned, first) = blocking(move || {
+        let (mut lent, held_at_once) = match writer.try_lend() {
+            Some(lent) => (lent?, true),
+            None => (writer.lend()?, false),
+        };
+        let first = (held_at_once && !bytes.is_empty())
+            .then(|| write_piece(&mut lent, &bytes, 0, first_end));
+        Ok::<_, io::Error>((lent, bytes, first))
+    })
+    .await??;
+    bytes = returned;
     let mut offset = 0;
+    if let Some(wrote) = first {
+        match wrote? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            count => {
+                offset = count;
+                written.fetch_add(count as u64, Ordering::SeqCst);
+            }
+        }
+    }
+    // Every later piece (and a first one the wait for the writer held
+    // back) is checked again once the writer is held.
     while offset < bytes.len() {
         if let Some(authority) = &authority {
             authority.check().await?;
         }
         let end = bytes.len().min(offset + PIECE);
         let (back, returned, wrote) = blocking(move || {
-            let wrote = lent.write(&bytes[offset..end]).and_then(|count| {
-                // The last piece is flushed with it; revoked input never is.
-                if count == end - offset && end == bytes.len() {
-                    lent.flush()?;
-                }
-                Ok(count)
-            });
+            let wrote = write_piece(&mut lent, &bytes, offset, end);
             (lent, bytes, wrote)
         })
         .await?;
@@ -559,6 +600,7 @@ mod tests {
             authority: Some(authority(&allowed, "denied")),
             answer: Some(WriteReceiptSender::Async(answer)),
             _permit: None,
+            reply: false,
         };
         (input, answered)
     }
@@ -569,6 +611,7 @@ mod tests {
             authority: None,
             answer: None,
             _permit: None,
+            reply: false,
         }
     }
 
@@ -609,6 +652,28 @@ mod tests {
         inputs.offer(fifth, &retired).await.unwrap();
         assert_eq!(fifth_answer.await.unwrap(), Ok(()));
         assert_eq!(output.bytes(), b"firstthirdfourthfifth");
+    }
+
+    /// A terminal reply that cannot be written is reported, not taken as a
+    /// broken terminal (the server's own input failing would end the pane).
+    #[switchy_async::test]
+    async fn a_failed_reply_does_not_break_the_terminal() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("EIO"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut inputs = Inputs::new(PtyWriter::new(Box::new(Broken)));
+        let reply = Input {
+            reply: true,
+            ..unanswered(b"\x1b[?62c")
+        };
+        inputs.offer(reply, &|| false).await.unwrap();
+        assert!(inputs.offer(unanswered(b"local"), &|| false).await.is_err());
     }
 
     /// Input to a retired terminal is refused, not written.
