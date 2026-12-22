@@ -50,11 +50,14 @@ report-key-latency --input FILE...` joins the marks per key by `seq`, then pane
 and order,
 and prints `key_to_<stage>` percentiles; keys must arrive one at a time (each
 after its
-echo), as the benchmarks send them. To trace a real window, start bterm (and so
-its
-companion) with `BMUX_LATENCY_TRACE=1 BMUX_PHASE_TIMING_MODE=buffered`, type
-slowly, exit,
-and pass both stderr logs.
+echo), as the benchmarks send them. To trace a real window, start bterm with
+`BMUX_LATENCY_TRACE=1
+BMUX_PHASE_TIMING_MODE=buffered` (a managed companion it launches keeps those
+two
+switches; its stderr is the runtime directory's `companion-startup.log`), type
+slowly, exit
+(buffered marks are written at exit), and pass bterm's stderr and that log.
+`scripts/perf-bterm-keys.py` does this on X11 (Xvfb) with typed keys.
 
 ### Echo benchmark and `perf/bterm-key-latency.toml`
 

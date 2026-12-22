@@ -148,7 +148,7 @@ def main():
         "TERM": "xterm-256color",
         "BTERM_RENDER_TELEMETRY": "1",
         # Names the root in every child's environment, so the sampler can find them.
-        "BTERM_IDLE_ROOT": str(root),
+        "PERF_IDLE_ROOT": str(root),
     })
     stderr_path = root / "bterm.stderr"
     with open(stderr_path, "wb") as stderr:
