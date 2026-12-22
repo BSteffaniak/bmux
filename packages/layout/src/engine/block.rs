@@ -596,6 +596,17 @@ impl FlowStart {
 
     /// The record of what `part` added since the start, when it can be replayed.
     pub(super) fn finish(self, bfc: &Bfc, part: &FlowOut) -> Option<Flow> {
+        self.finish_from(bfc, part, (0, 0))
+    }
+
+    /// [`Self::finish`] for what `out` added past `from` (lengths of its children and
+    /// hoisted boxes), its baselines being the part's own.
+    fn finish_from(
+        self,
+        bfc: &Bfc,
+        out: &FlowOut,
+        (children, hoisted): (usize, usize),
+    ) -> Option<Flow> {
         let probe = bfc.floats.end_probe(self.outer_probe);
         let recordable = self.settled
             && settled(bfc)
@@ -604,10 +615,10 @@ impl FlowStart {
         recordable.then(|| Flow {
             pos: self.pos,
             margin_in: self.margin,
-            entries: part.children.clone(),
-            hoisted: part.hoisted.clone(),
-            first_baseline: part.first_baseline,
-            last_baseline: part.last_baseline,
+            entries: out.children[children..].to_vec(),
+            hoisted: out.hoisted[hoisted..].to_vec(),
+            first_baseline: out.first_baseline,
+            last_baseline: out.last_baseline,
             pos_out: bfc.pos,
             margin_out: bfc.margin,
             ceiling: (bfc.floats.ceiling() > self.ceiling).then(|| bfc.floats.ceiling()),
@@ -639,12 +650,15 @@ fn flow_and_record(
     out: &mut FlowOut,
 ) -> Option<Arc<ChildFlow>> {
     let start = FlowStart::new(bfc);
-    let mut part = FlowOut::default();
+    // The child adds to `out` directly (no output of its own to allocate and append),
+    // with `out`'s baselines set aside so the record takes the child's own.
+    let from = (out.children.len(), out.hoisted.len());
+    let baselines = (out.first_baseline.take(), out.last_baseline.take());
     let stopped = e.stopped;
-    layout_flow_child(e, child, bfc, cb, &mut part);
+    layout_flow_child(e, child, bfc, cb, out);
     // A child holding a flow that stopped early (progressive layout) is not recorded.
     let record = (e.stopped == stopped)
-        .then(|| start.finish(bfc, &part))
+        .then(|| start.finish_from(bfc, out, from))
         .flatten()
         .map(|flow| {
             Arc::new(ChildFlow {
@@ -654,7 +668,12 @@ fn flow_and_record(
                 flow,
             })
         });
-    out.append(&mut part);
+    // As appending the child's own output would leave them.
+    if out.first_baseline.is_some() {
+        out.first_baseline = baselines.0.or(out.first_baseline);
+    } else {
+        (out.first_baseline, out.last_baseline) = baselines;
+    }
     record
 }
 
