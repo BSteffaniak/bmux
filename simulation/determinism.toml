@@ -404,12 +404,6 @@ verdict = "restricted"
 reason = "Thread-local generator seeded from the OS. No scanned crate may call it (rand-like entry points are forbidden); reached only inside other dependencies."
 
 [[audit]]
-name = "fdeflate"
-version = "=0.3.7"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
-
-[[audit]]
 name = "fixedbitset"
 version = "=0.5.9"
 verdict = "not-run"
@@ -1194,12 +1188,6 @@ name = "plist"
 version = "=1.10.4"
 verdict = "not-run"
 reason = "Linked through netdev; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
-
-[[audit]]
-name = "png"
-version = "=0.18.1"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
 name = "polyval"

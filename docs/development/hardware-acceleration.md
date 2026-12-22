@@ -645,3 +645,49 @@ A dense frame allocated 9.47 MB before and allocates 0.25 MB now. Nearly all of 
 pixels': with 1/64 of them it was only 12 KB less. Instructions per frame
 (`racer_metrics`, one thread) went from 483 to 188 million (`drive-pixels`) and from 964 to 283
 million (`night-pixels`).
+
+## HW2: 2D raster, codecs and terminal float kernels
+
+Times are of the fastest run, single-threaded, on the machine of HW0's baselines,
+before and after measured in turn.
+
+### PNG encoding
+
+A fast encode spent 28 to 55% of its time choosing each row's filter. The filters
+and their costs have AVX2 and SSE4.1 versions; the PNG is the same bytes on every
+tier.
+
+| Fast encode | Portable ms | SSE4.1 ms | AVX2 ms |
+| --- | ---: | ---: | ---: |
+| photo 1024x768 | 11.25 | 10.32 | 9.55 |
+| ui 1024x768 | 1.07 | 1.04 | 0.98 |
+| chart 800x400 | 0.83 | 0.66 | 0.59 |
+| resvg 300x300 | 0.61 | 0.46 | 0.41 |
+
+That made the encoder match the `png` crate, so `bmux_image` uses `RowEncoder` for
+everything it encodes and `png` is no longer a dependency. Both encoders were
+called as `bmux_image` calls them (a row at a time, 16 KiB chunks, fast setting,
+adaptive filter), 200 encodes per image, the fewest user cycles of three runs on
+AVX2 (`perf stat -e cycles:u`):
+
+| Image | `png` cycles | bmux cycles | `png` bytes | bmux bytes |
+| --- | ---: | ---: | ---: | ---: |
+| landscape 1280x960 | 10.9 G | 10.3 G | 2,047,009 | 2,011,584 |
+| landscape 320x240 | 0.77 G | 0.81 G | 110,384 | 131,916 |
+| gradient 1280x960 | 2.92 G | 2.75 G | 344,012 | 168,070 |
+| text-like 1280x960 | 4.82 G | 5.22 G | 1,766,357 | 601,760 |
+| chart 800x400 | 0.54 G | 0.52 G | 28,240 | 25,032 |
+| resvg 300x300 | 0.42 G | 0.42 G | 52,702 | 54,446 |
+
+What to know about it:
+
+- On the portable tier the encoder takes 28% (landscape) to 49% (gradient) more
+  cycles than the `png` crate. That is every x86-64 CPU without SSE4.1.
+- Its speed on aarch64 is not measured. It runs the portable loops there.
+- The small photo's PNG is 20% larger; text and flat images are much smaller.
+- The balanced setting, for fitted images made without a cancellation token, takes
+  up to 27% longer than the crate's (613 against 485 ms for the landscape) for the
+  same size or less, but for 0.7% more on the chart.
+
+`tools/codec-reference` keeps the crate, outside this workspace, to repeat the
+comparison: `cargo run --release --bin png -- bench FILE...`.

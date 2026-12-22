@@ -1,21 +1,30 @@
 //! Bounded cell-geometry clipping for decoded pane image fragments.
 use crate::model::{ImagePayload, PixelBuffer, PixelFormat};
+#[cfg(any(feature = "kitty", feature = "iterm2"))]
+use bmux_raster::png::{ColorType, Compression, Layout, RowEncoder};
 use bmux_tui::geometry::Rect;
 
 /// Incremental RGBA PNG encoding. Each compression/filter input is at most one
-/// validated row (16 KiB); cancellation is checked between rows and before
-/// finalization. Native PNG passthrough never calls this function.
+/// validated row (16 KiB); cancellation is checked before each row, before
+/// finalization (which compresses at most the encoder's held-back block, not the
+/// raster) and before the PNG is returned. Native PNG passthrough never calls
+/// this function.
 #[cfg(any(feature = "kitty", feature = "iterm2"))]
 pub(crate) fn encode_rgba_png_cancellable(
     pixels: &PixelBuffer,
     mut cancelled: impl FnMut() -> bool,
 ) -> std::io::Result<Vec<u8>> {
-    use std::io::Write;
-    let interrupted =
-        || std::io::Error::new(std::io::ErrorKind::Interrupted, "PNG encoding cancelled");
-    if cancelled() {
-        return Err(interrupted());
-    }
+    let mut check = || {
+        if cancelled() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "PNG encoding cancelled",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
     if pixels.format != PixelFormat::Rgba8
         || pixels.width == 0
         || pixels.height == 0
@@ -25,61 +34,61 @@ pub(crate) fn encode_rgba_png_cancellable(
     {
         return Err(std::io::Error::other("invalid RGBA PNG dimensions"));
     }
-    // A shared callback permits the output sink to reject publication during
-    // explicit finalization and the codec's Drop finalization paths as well.
-    let callback = std::cell::RefCell::new(&mut cancelled);
-    struct Sink<'a, F> {
-        bytes: &'a mut Vec<u8>,
-        cancelled: &'a std::cell::RefCell<F>,
-    }
-    impl<F: FnMut() -> bool> Write for Sink<'_, F> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if (self.cancelled.borrow_mut())() {
-                return Err(std::io::Error::other("PNG output cancelled"));
-            }
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            if (self.cancelled.borrow_mut())() {
-                Err(std::io::Error::other("PNG flush cancelled"))
-            } else {
-                Ok(())
-            }
-        }
-    }
     let mut bytes = Vec::new();
-    {
-        let sink = Sink {
-            bytes: &mut bytes,
-            cancelled: &callback,
-        };
-        let mut encoder = png::Encoder::new(sink, pixels.width, pixels.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        // Fast selects the locked fdeflate streaming backend. Feed at most one
-        // row per call; output chunks are capped at 16 KiB. Finalization retains
-        // compressor state (not the whole raster). Cancellation on the sink also
-        // prevents trailer/IDAT publication during drop.
-        encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::Filter::Adaptive);
-        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-        let mut stream = writer
-            .stream_writer_with_size(16 * 1024)
+    let mut encoder = rgba_png_encoder(pixels, Compression::Fast, &mut bytes)?;
+    for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
+        check()?;
+        encoder
+            .write_row(row, &mut bytes)
             .map_err(std::io::Error::other)?;
-        for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
-            if (callback.borrow_mut())() {
-                return Err(interrupted());
-            }
-            stream.write_all(row)?;
-        }
-        if (callback.borrow_mut())() {
-            return Err(interrupted());
-        }
-        stream.finish().map_err(std::io::Error::other)?;
-        writer.finish().map_err(std::io::Error::other)?;
     }
+    check()?;
+    encoder.finish(&mut bytes).map_err(std::io::Error::other)?;
+    check()?;
     Ok(bytes)
+}
+
+/// Encode `pixels` as a PNG smaller than their own `data`, or give up as soon as the
+/// image data written reaches that size: incompressible input holds at most one
+/// output chunk and the encoder's block beyond it.
+#[cfg(feature = "kitty")]
+pub(crate) fn encode_rgba_png_smaller(
+    pixels: &PixelBuffer,
+    compression: Compression,
+) -> Option<Vec<u8>> {
+    let limit = pixels.data.len();
+    let mut bytes = Vec::new();
+    let mut encoder = rgba_png_encoder(pixels, compression, &mut bytes).ok()?;
+    for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
+        encoder.write_row(row, &mut bytes).ok()?;
+        if bytes.len() >= limit {
+            return None;
+        }
+    }
+    encoder.finish(&mut bytes).ok()?;
+    (bytes.len() < limit).then_some(bytes)
+}
+
+/// An encoder of eight-bit RGBA rows whose output leaves in chunks of at most 16 KiB.
+#[cfg(any(feature = "kitty", feature = "iterm2"))]
+fn rgba_png_encoder(
+    pixels: &PixelBuffer,
+    compression: Compression,
+    out: &mut Vec<u8>,
+) -> std::io::Result<RowEncoder> {
+    let layout = Layout {
+        color: ColorType::Rgba,
+        sixteen_bit: false,
+    };
+    RowEncoder::new(
+        pixels.width,
+        pixels.height,
+        layout,
+        compression,
+        16 * 1024,
+        out,
+    )
+    .map_err(std::io::Error::other)
 }
 
 #[cfg(all(test, any(feature = "kitty", feature = "iterm2")))]
@@ -212,11 +221,8 @@ mod png_cancellation_tests {
                 steps >= stop
             })
             .unwrap_err();
-            assert!(steps >= stop);
-            assert!(matches!(
-                error.kind(),
-                std::io::ErrorKind::Interrupted | std::io::ErrorKind::Other
-            ));
+            assert_eq!(steps, stop);
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
         }
     }
 }

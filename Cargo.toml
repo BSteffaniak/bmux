@@ -608,7 +608,6 @@ memchr   = { version = "2.8.3", default-features = false, features = ["std"] }
 # The bmux and bterm executables' global allocator: it returns freed memory to the
 # system, where glibc's per-thread arenas keep it (a long-running server grows to gigabytes).
 mimalloc = { version = "0.1.52", default-features = false }
-png = { version = "0.18.1", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rcgen = { version = "0.14.10", default-features = false, features = [

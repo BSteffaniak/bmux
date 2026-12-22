@@ -16,8 +16,6 @@ bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats"] }
 bmux_tui                   = { workspace = true }
 memchr                     = { workspace = true }
-# PNG encoding until bmux_raster's own encoder matches its speed.
-png             = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
 switchy_deflate = { workspace = true, optional = true }
 switchy_uuid    = { workspace = true }

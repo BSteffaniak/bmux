@@ -1225,33 +1225,20 @@ impl TuiImageCompositor {
     }
 }
 
-// Retain a lossless wire representation only when smaller than RGBA. Fixed
-// output storage bounds even incompressible/adversarial input to the raster size.
+// Retain a lossless wire representation only when smaller than RGBA.
 #[cfg(feature = "kitty")]
 fn encode_fitted_png(payload: &mut ImagePayload) {
-    encode_fitted_png_with_compression(payload, png::Compression::Balanced);
+    encode_fitted_png_with_compression(payload, bmux_raster::png::Compression::Balanced);
 }
 
 #[cfg(feature = "kitty")]
-fn encode_fitted_png_with_compression(payload: &mut ImagePayload, compression: png::Compression) {
+fn encode_fitted_png_with_compression(
+    payload: &mut ImagePayload,
+    compression: bmux_raster::png::Compression,
+) {
     let pixels = payload.pixels.as_ref().expect("fitted pixels");
-    let mut storage = vec![0; pixels.data.len()];
-    let mut output = std::io::Cursor::new(storage.as_mut_slice());
-    let mut encoder = png::Encoder::new(&mut output, pixels.width, pixels.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(compression);
-    encoder.set_filter(png::Filter::Adaptive);
-    if encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&pixels.data))
-        .is_ok()
-    {
-        let length = usize::try_from(output.position()).expect("bounded PNG length");
-        if length < pixels.data.len() {
-            storage.truncate(length);
-            payload.raw = Some(storage);
-        }
+    if let Some(png) = crate::compositor::clipping::encode_rgba_png_smaller(pixels, compression) {
+        payload.raw = Some(png);
     }
 }
 
@@ -3526,7 +3513,10 @@ mod tests {
                 data: image.rgba,
             }),
         };
-        for compression in [png::Compression::Fast, png::Compression::Balanced] {
+        for compression in [
+            bmux_raster::png::Compression::Fast,
+            bmux_raster::png::Compression::Balanced,
+        ] {
             let mut times = Vec::new();
             let mut bytes = 0;
             for _ in 0..10 {
