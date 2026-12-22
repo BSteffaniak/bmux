@@ -87,6 +87,7 @@ impl CachedBody {
             atoms: Rc::clone(&self.atoms),
             script: Rc::clone(&self.script),
             bare: Rc::clone(&self.bare),
+            scratch: Vec::new(),
         };
         let f = l.function(true)?;
         (l.r.done() && f.lazy.is_none()).then_some(f)
@@ -542,9 +543,29 @@ struct Loader<'a> {
     /// The script with its source, and without (for functions written without one).
     script: Rc<crate::bytecode::Script>,
     bare: Rc<crate::bytecode::Script>,
+    /// Code units of the string being read, reused (no allocation per string).
+    scratch: Vec<u16>,
 }
 
 impl Loader<'_> {
+    /// A string written as code units, as a `ConstStr` (the shared empty one when empty).
+    fn const_str(&mut self) -> Option<ConstStr> {
+        let n = self.len()?;
+        let bytes = self.r.take(n.checked_mul(2)?)?;
+        if n == 0 {
+            return Some(ConstStr::empty());
+        }
+        self.scratch.clear();
+        self.scratch.extend(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c)),
+        );
+        Some(ConstStr::from_slice(&self.scratch))
+    }
+
     fn len(&mut self) -> Option<usize> {
         self.r.u32().map(|n| n as usize)
     }
@@ -584,7 +605,7 @@ impl Loader<'_> {
     /// body's place, decoded on its first call.
     fn function(&mut self, eager: bool) -> Option<Rc<FunctionCode>> {
         let start = self.r.at();
-        let name = ConstStr::from_units(self.units()?);
+        let name = self.const_str()?;
         let length = self.r.u32()?;
         let kind = self.kind()?;
         let is_async = self.bool()?;
@@ -825,7 +846,7 @@ impl Loader<'_> {
     fn konst(&mut self) -> Option<Const> {
         Some(match self.r.u8()? {
             0 => Const::Number(f64::from_bits(self.r.u64()?)),
-            1 => Const::String(ConstStr::from_units(self.units()?)),
+            1 => Const::String(self.const_str()?),
             2 => Const::BigInt(Rc::new(BigInt::parse_digits(&self.text()?, 16)?)),
             3 => Const::Function(self.function(false)?),
             4 => {
@@ -845,10 +866,7 @@ impl Loader<'_> {
                 }
                 Const::Template(Rc::new(TemplateStrings { cooked, raw }))
             }
-            5 => Const::RegExp(
-                ConstStr::from_units(self.units()?),
-                ConstStr::from_units(self.units()?),
-            ),
+            5 => Const::RegExp(self.const_str()?, self.const_str()?),
             6 => {
                 let names = self.atoms()?;
                 let n = self.len()?;
@@ -899,7 +917,7 @@ impl Loader<'_> {
             }
             9 => {
                 let constructor = self.function(false)?;
-                let name = ConstStr::from_units(self.units()?);
+                let name = self.const_str()?;
                 let derived = self.bool()?;
                 Const::Class(Rc::new(ClassDesc {
                     constructor,
@@ -991,15 +1009,18 @@ fn load(
     let mut tr = Reader::new(bytes.get(at..table_at)?);
     let n = tr.u32()? as usize;
     let mut table = Vec::with_capacity(n.min(1 << 20));
+    // Each name is decoded into the same buffer (interning copies only new text).
+    let mut units: Vec<u16> = Vec::new();
     for _ in 0..n {
         let len = tr.u32()? as usize;
         let raw = tr.take(len.checked_mul(2)?)?;
-        let units: Vec<u16> = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
+        units.clear();
+        units.extend(
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c)),
+        );
         table.push(atoms.intern(&units));
     }
     let mut l = Loader {
@@ -1016,6 +1037,7 @@ fn load(
             name: Rc::from(""),
             from_cache: true,
         }),
+        scratch: units,
     };
     if l.r.u32()? != VERSION {
         return None;
