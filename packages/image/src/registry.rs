@@ -2026,6 +2026,69 @@ mod tests {
         assert_eq!(budget.used(), 0);
     }
 
+    /// Images cut by the viewport are decoded, cropped and encoded again on a scroll. What the
+    /// registries then keep is what the shared budget was charged, and no buffer keeps much
+    /// more memory than the bytes it was charged for.
+    #[cfg(all(feature = "kitty", feature = "sixel"))]
+    #[test]
+    fn clipped_images_are_charged_for_what_they_keep() {
+        // Noise: neither encoder can make it small.
+        let mut state = 1_u32;
+        let pixels = crate::model::PixelBuffer {
+            width: 160,
+            height: 160,
+            format: crate::model::PixelFormat::Rgba8,
+            data: (0..160 * 160 * 4)
+                .map(|at| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    if at % 4 == 3 { 255 } else { (state >> 24) as u8 }
+                })
+                .collect(),
+        };
+        let budget = ImageBudget::new(0);
+        let mut panes = [ImageProtocol::KittyGraphics, ImageProtocol::Sixel].map(|protocol| {
+            let mut registry = ImageRegistry::with_limits(limits(0, 0, &budget));
+            registry.add_image(
+                protocol,
+                ImagePayload {
+                    raw: None,
+                    pixels: Some(pixels.clone()),
+                },
+                ImagePosition { row: 2, col: 0 },
+                ImageCellSize { rows: 10, cols: 20 },
+                ImagePixelSize {
+                    width: 160,
+                    height: 160,
+                },
+            );
+            registry.settle();
+            registry
+        });
+        for rows in [1, 1, 1, 4, 3, 2] {
+            for registry in &mut panes {
+                registry.scroll_up(rows).unwrap();
+            }
+            let payloads = || {
+                panes.iter().flat_map(|registry| {
+                    let history = registry.history.values().map(|(image, _)| &image.payload);
+                    history.chain(registry.images.iter().map(|image| &image.payload))
+                })
+            };
+            assert_eq!(budget.used(), payloads().map(payload_bytes).sum::<usize>());
+            let kept: usize = payloads()
+                .map(|payload| {
+                    payload.raw.as_ref().map_or(0, Vec::capacity)
+                        + payload.pixels.as_ref().map_or(0, |pixels| pixels.data.capacity())
+                })
+                .sum();
+            assert!(kept <= budget.used() + budget.used() / 16, "{kept} for {}", budget.used());
+        }
+        // Scrolled out of view, only the history's originals are left.
+        assert_eq!(budget.used(), 2 * pixels.data.len());
+        drop(panes);
+        assert_eq!(budget.used(), 0);
+    }
+
     /// The change log keeps ids, not copies of payloads.
     #[test]
     fn the_change_log_keeps_no_payload_copies() {
