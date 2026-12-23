@@ -231,3 +231,64 @@ fn forks_read_the_shared_words_and_their_origin_keeps_what_they_shape() {
     }
     assert_eq!(cache.len(), before, "nothing left to shape");
 }
+
+/// `(text, width, height)` of every text fragment.
+fn text_sizes(tree: &FragmentTree) -> Vec<(String, f32, f32)> {
+    tree.fragments()
+        .filter_map(|(index, f)| match &f.fragment.kind {
+            FragmentKind::Text(t) => {
+                let rect = tree.rect(index);
+                Some((t.as_str().to_string(), rect.width, rect.height))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A measurer of half-em Latin and one-em wide characters (terminal-like), laying out.
+fn layout_with(markup_text: &str, upright: bool) -> FragmentTree {
+    let (source, _) = markup::parse(markup_text);
+    let mut layout = LayoutTree::new(&source);
+    let font = MonospaceFont {
+        advance: 0.5,
+        ascent: 0.8,
+        descent: 0.2,
+        fixed: false,
+    };
+    let cache = bmux_layout::text_engine::ShapeCache::new();
+    let mut measurer = TextEngineMeasurer::with_cache(&font, &cache);
+    if upright {
+        measurer = measurer.all_upright();
+    }
+    let viewport = Size::new(
+        AvailableSpace::Definite(400.0),
+        AvailableSpace::Definite(600.0),
+    );
+    // Twice: the second layout reads the shaped words back from the cache.
+    layout.layout(viewport, &measurer);
+    LayoutTree::new(&source).layout(viewport, &measurer)
+}
+
+/// In a vertical line, characters set upright (CJK in `mixed` lines, everything in
+/// `upright` ones) advance down the line by the em box's height, the others by their
+/// horizontal advance (turned with the line); `sideways` lines turn everything.
+#[test]
+fn vertical_lines_advance_upright_clusters_by_their_vertical_advance() {
+    let page = |orientation: &str| {
+        format!(
+            r#"<div style="writing-mode:vertical-rl;text-orientation:{orientation};font-size:10px;line-height:10px;height:300px">ab日本</div>"#
+        )
+    };
+    // a, b: 5px each; 日, 本: an em each (10px).
+    assert_eq!(text_sizes(&layout_with(&page("mixed"), false))[0].2, 30.0);
+    assert_eq!(text_sizes(&layout_with(&page("upright"), false))[0].2, 40.0);
+    assert_eq!(
+        text_sizes(&layout_with(&page("sideways"), false))[0].2,
+        30.0
+    );
+    // A medium that cannot turn glyphs sets every one upright, a row each.
+    assert_eq!(text_sizes(&layout_with(&page("sideways"), true))[0].2, 40.0);
+    // Horizontal text is unchanged.
+    let horizontal = r#"<div style="font-size:10px;line-height:10px">ab日本</div>"#;
+    assert_eq!(text_sizes(&layout_with(horizontal, true))[0].1, 30.0);
+}

@@ -21,9 +21,10 @@ use bmux_text::linebreak::{
     Hyphens, LineBreakOptions, LineBreakStrictness, WordBreakMode, line_breaks,
 };
 use bmux_text::props::Script;
-use bmux_text::shape::{ShapeRequest, shape};
+use bmux_text::shape::{ShapeRequest, shape, shape_upright};
+use bmux_text::vertical::{GlyphOrientation, TextOrientation, orientation_runs};
 
-use crate::text::{BreakAfter, FontMetrics, TextMeasurer, TextSegment};
+use crate::text::{BreakAfter, FontMetrics, TextMeasurer, TextSegment, upright_orientation};
 
 /// Words longer than this (in bytes) are shaped without the cache.
 const CACHED_WORD_BYTES: usize = 64;
@@ -34,8 +35,15 @@ const CACHED_WORDS: usize = 32 * 1024;
 /// `(cluster end, advance)` per grapheme cluster of a shaped word.
 type Clusters = Arc<[(usize, f32)]>;
 
-/// Shaped words by font size (bits) and word.
+/// Shaped words by key ([`word_key`]: the font size, and whether set upright) and word.
 type Words = BTreeMap<u32, BTreeMap<Box<str>, Clusters>>;
+
+/// The cache key of words shaped at font size `size`: its bits, with the sign bit (never set
+/// for a font size) for words set upright in a vertical line.
+const fn word_key(size: f32, upright: bool) -> u32 {
+    let bits = size.to_bits();
+    if upright { bits | 1 << 31 } else { bits }
+}
 
 /// Shaped words for one font face, kept across layouts.
 ///
@@ -77,17 +85,17 @@ impl ShapeCache {
         self.count.set(0);
     }
 
-    fn get(&self, size: f32, word: &str) -> Option<Clusters> {
-        self.words.borrow().get(&size.to_bits())?.get(word).cloned()
+    fn get(&self, key: u32, word: &str) -> Option<Clusters> {
+        self.words.borrow().get(&key)?.get(word).cloned()
     }
 
-    fn insert(&self, size: f32, word: &str, clusters: Clusters) {
+    fn insert(&self, key: u32, word: &str, clusters: Clusters) {
         if self.count.get() >= CACHED_WORDS {
             self.clear();
         }
         let mut words = self.words.borrow_mut();
         if Arc::make_mut(&mut words)
-            .entry(size.to_bits())
+            .entry(key)
             .or_default()
             .insert(Box::from(word), clusters)
             .is_none()
@@ -133,6 +141,8 @@ pub struct TextEngineMeasurer<'f> {
     shared: Option<&'f (dyn ShapingFont + Sync)>,
     /// Words shaped before a fork, read before `cache` (a forked measurer's).
     base: Option<&'f Words>,
+    /// Whether vertical text is set upright whatever its `text-orientation`.
+    all_upright: bool,
 }
 
 impl std::fmt::Debug for TextEngineMeasurer<'_> {
@@ -150,6 +160,7 @@ impl<'f> TextEngineMeasurer<'f> {
             cache: None,
             shared: None,
             base: None,
+            all_upright: false,
         }
     }
 
@@ -162,6 +173,7 @@ impl<'f> TextEngineMeasurer<'f> {
             cache: Some(cache),
             shared: None,
             base: None,
+            all_upright: false,
         }
     }
 
@@ -174,7 +186,30 @@ impl<'f> TextEngineMeasurer<'f> {
             cache: Some(cache),
             shared: Some(font),
             base: None,
+            all_upright: false,
         }
+    }
+
+    /// This measurer setting every glyph of a vertical line upright, whatever the text's
+    /// `text-orientation` or sideways writing mode: for media that cannot turn glyphs, such
+    /// as terminal cells, which stack one glyph per row.
+    #[must_use]
+    pub const fn all_upright(mut self) -> Self {
+        self.all_upright = true;
+        self
+    }
+
+    /// How text of `style` is set in its lines: `None` when every glyph is laid out as
+    /// horizontal text (horizontal and sideways lines).
+    fn orientation(&self, style: &ComputedValues) -> Option<TextOrientation> {
+        use bmux_css::properties::keywords::TextOrientation as Css;
+        if self.all_upright && style.inherited.writing_mode.is_vertical() {
+            return Some(TextOrientation::Upright);
+        }
+        upright_orientation(style).map(|o| match o {
+            Css::Upright => TextOrientation::Upright,
+            _ => TextOrientation::Mixed,
+        })
     }
 }
 
@@ -184,6 +219,7 @@ struct Forked<'f> {
     font: &'f (dyn ShapingFont + Sync),
     base: Arc<Words>,
     cache: ShapeCache,
+    all_upright: bool,
 }
 
 impl Forked<'_> {
@@ -193,6 +229,7 @@ impl Forked<'_> {
             cache: Some(&self.cache),
             shared: None,
             base: Some(&self.base),
+            all_upright: self.all_upright,
         }
     }
 }
@@ -219,6 +256,7 @@ impl TextMeasurer for Forked<'_> {
             font: self.font,
             base: Arc::clone(&self.base),
             cache: ShapeCache::new(),
+            all_upright: self.all_upright,
         }))
     }
 
@@ -282,30 +320,42 @@ fn options(style: &ComputedValues) -> LineBreakOptions {
 
 impl TextEngineMeasurer<'_> {
     /// `(cluster end, advance)` per grapheme cluster with letter / word spacing applied.
+    /// In vertical lines with upright text, clusters set upright advance down the line by
+    /// their vertical advances, the others by their horizontal ones (turned with the line).
     fn advances(&self, text: &str, style: &ComputedValues) -> Vec<(usize, f32)> {
         let size = style.inherited.font_size;
+        let orientation = self.orientation(style);
         let mut clusters = Vec::new();
         match self.cache {
             Some(cache) => {
                 for (start, word) in words(text) {
-                    if word.len() > CACHED_WORD_BYTES {
-                        self.shape_into(word, start, size, &mut clusters);
-                        continue;
+                    match orientation {
+                        None => self.word_into(cache, (word, start), size, false, &mut clusters),
+                        Some(orientation) => {
+                            for (range, set) in orientation_runs(word, orientation) {
+                                let upright = set == GlyphOrientation::Upright;
+                                let piece = (&word[range.clone()], start + range.start);
+                                self.word_into(cache, piece, size, upright, &mut clusters);
+                            }
+                        }
                     }
-                    let based = self
-                        .base
-                        .and_then(|base| base.get(&size.to_bits())?.get(word).cloned());
-                    let shaped = based.or_else(|| cache.get(size, word)).unwrap_or_else(|| {
-                        let mut shaped = Vec::new();
-                        self.shape_into(word, 0, size, &mut shaped);
-                        let shaped: Clusters = shaped.into();
-                        cache.insert(size, word, Arc::clone(&shaped));
-                        shaped
-                    });
-                    clusters.extend(shaped.iter().map(|&(end, advance)| (start + end, advance)));
                 }
             }
-            None => self.shape_into(text, 0, size, &mut clusters),
+            None => match orientation {
+                None => self.shape_into(text, 0, size, false, &mut clusters),
+                Some(orientation) => {
+                    for (range, set) in orientation_runs(text, orientation) {
+                        let upright = set == GlyphOrientation::Upright;
+                        self.shape_into(
+                            &text[range.clone()],
+                            range.start,
+                            size,
+                            upright,
+                            &mut clusters,
+                        );
+                    }
+                }
+            },
         }
         let (letter, word) = (style.inherited.letter_spacing, style.inherited.word_spacing);
         if letter != 0.0 || word != 0.0 {
@@ -324,8 +374,44 @@ impl TextEngineMeasurer<'_> {
         clusters
     }
 
-    /// Appends `(cluster end + offset, advance)` for each grapheme cluster of `text`.
-    fn shape_into(&self, text: &str, offset: usize, size: f32, out: &mut Vec<(usize, f32)>) {
+    /// Appends the clusters of `word` (at `start` in the measured text), from the cache
+    /// when it has them.
+    fn word_into(
+        &self,
+        cache: &ShapeCache,
+        (word, start): (&str, usize),
+        size: f32,
+        upright: bool,
+        out: &mut Vec<(usize, f32)>,
+    ) {
+        if word.len() > CACHED_WORD_BYTES {
+            self.shape_into(word, start, size, upright, out);
+            return;
+        }
+        let key = word_key(size, upright);
+        let based = self
+            .base
+            .and_then(|base| base.get(&key)?.get(word).cloned());
+        let shaped = based.or_else(|| cache.get(key, word)).unwrap_or_else(|| {
+            let mut shaped = Vec::new();
+            self.shape_into(word, 0, size, upright, &mut shaped);
+            let shaped: Clusters = shaped.into();
+            cache.insert(key, word, Arc::clone(&shaped));
+            shaped
+        });
+        out.extend(shaped.iter().map(|&(end, advance)| (start + end, advance)));
+    }
+
+    /// Appends `(cluster end + offset, advance)` for each grapheme cluster of `text`, set
+    /// upright in a vertical line when `upright`.
+    fn shape_into(
+        &self,
+        text: &str,
+        offset: usize,
+        size: f32,
+        upright: bool,
+        out: &mut Vec<(usize, f32)>,
+    ) {
         let request = ShapeRequest {
             text,
             script: Script::Common,
@@ -334,9 +420,13 @@ impl TextEngineMeasurer<'_> {
             size,
             features: &[],
         };
-        let run = shape(self.font, &request);
+        let clusters = if upright {
+            shape_upright(self.font, &request).upright_clusters(text)
+        } else {
+            shape(self.font, &request).clusters(text)
+        };
         out.extend(
-            run.clusters(text)
+            clusters
                 .into_iter()
                 .map(|cluster| (offset + cluster.text.end, cluster.advance)),
         );
@@ -347,11 +437,17 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         let size = style.inherited.font_size;
         let m = self.font.metrics(size);
-        FontMetrics {
+        let metrics = FontMetrics {
             ascent: m.ascent,
             descent: m.descent,
             line_gap: m.line_gap,
             x_height: m.x_height.unwrap_or(size * 0.5),
+        };
+        // Lines with upright text align on the central baseline.
+        if self.orientation(style).is_some() {
+            metrics.central()
+        } else {
+            metrics
         }
     }
 
@@ -411,6 +507,7 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
             font,
             base: self.cache.map(ShapeCache::snapshot).unwrap_or_default(),
             cache: ShapeCache::new(),
+            all_upright: self.all_upright,
         }))
     }
 

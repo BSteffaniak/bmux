@@ -339,6 +339,19 @@ hyphens and wide characters; `ahem()` for the test font). With the `text` featur
 `text_engine::TextEngineMeasurer` adapts `bmux_text` (UAX #14 with CSS tailorings, shaped
 advances, UAX #9 levels).
 
+Vertical text (CSS Writing Modes 4 §5.1): in `vertical-rl` / `-lr` lines whose
+`text-orientation` is `mixed` or `upright` (`text::upright_orientation`), clusters set
+upright (UAX #50 `U` / `Tu` in mixed lines, all in upright ones; `bmux_text::vertical`)
+advance down the line by their vertical advance (`bmux_text::shape::shape_upright`: `vert`
+alternates and `vmtx` with a real font, the em box's height otherwise) and the others by
+their horizontal advance, turned with the line; such lines measure about the central
+baseline (`FontMetrics::central`), and `upright` text runs left to right (no bidi
+levels, `is_rtl` false). Sideways lines (`text-orientation: sideways`, `sideways-*`)
+measure everything as horizontal text on the alphabetic baseline.
+`TextEngineMeasurer::all_upright` sets every glyph of a vertical line upright, for media
+that cannot turn glyphs (terminal cells stack one per row). `MonospaceMeasurer` follows
+the same rules, taking wide characters as the ones set upright in mixed lines.
+
 ## Conformance
 
 `tests/taffy/*.xml` vendors the `border_box_ltr` variants of Taffy's Chrome-generated fixtures

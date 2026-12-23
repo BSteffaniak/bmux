@@ -7,7 +7,9 @@
 //! terminal cell layout.
 
 use bmux_css::properties::ComputedValues;
-use bmux_css::properties::keywords::{LineBreak, TextWrapMode, WhiteSpaceCollapse, WordBreak};
+use bmux_css::properties::keywords::{
+    LineBreak, TextOrientation, TextWrapMode, WhiteSpaceCollapse, WordBreak, WritingMode,
+};
 
 /// Whether spaces ending a line drop out of its measured width.
 ///
@@ -19,6 +21,24 @@ pub fn trailing_spaces_hang(style: &ComputedValues) -> bool {
         WhiteSpaceCollapse::BreakSpaces => false,
         WhiteSpaceCollapse::Preserve => style.inherited.text_wrap_mode == TextWrapMode::Wrap,
         _ => true,
+    }
+}
+
+/// How text of `style` is set in its lines when some of it stands upright.
+///
+/// CSS Writing Modes 4 §5.1: `Some(Mixed)` or `Some(Upright)` in a `vertical-rl` /
+/// `vertical-lr` line whose `text-orientation` is not `sideways`, `None` in horizontal and
+/// sideways lines (every glyph laid out as horizontal text, turned with the line).
+#[must_use]
+pub fn upright_orientation(style: &ComputedValues) -> Option<TextOrientation> {
+    match style.inherited.writing_mode {
+        WritingMode::VerticalRl | WritingMode::VerticalLr => {
+            match style.inherited.text_orientation {
+                TextOrientation::Sideways => None,
+                orientation => Some(orientation),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -36,6 +56,18 @@ pub struct FontMetrics {
 }
 
 impl FontMetrics {
+    /// These metrics about the central baseline (CSS Writing Modes 4 §4.2: lines with
+    /// upright text align on it): half the content area above, half below.
+    #[must_use]
+    pub const fn central(self) -> Self {
+        let half = f32::midpoint(self.ascent, self.descent);
+        Self {
+            ascent: half,
+            descent: half,
+            ..self
+        }
+    }
+
     /// The content-area height.
     #[must_use]
     pub fn content_height(&self) -> f32 {
@@ -158,6 +190,10 @@ impl<T: TextMeasurer + ?Sized> TextMeasurer for Box<T> {
 
 /// A fixed-advance measurer: every character is `advance_em` font-sizes wide (wide East Asian
 /// characters twice that, combining marks and zero-width characters zero).
+///
+/// In vertical lines with upright text ([`upright_orientation`]) it measures about the
+/// central baseline, and characters set upright (all of them for `upright`, wide ones for
+/// `mixed`) advance by the em box's height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonospaceMeasurer {
     /// Advance per character, in ems.
@@ -201,7 +237,18 @@ impl MonospaceMeasurer {
         if cells == 0 {
             return 0.0;
         }
-        let mut width = f32::from(cells) * self.advance_em * font_size;
+        // Upright in a vertical line: an em box's height (a row of cells). Wide characters
+        // stand for the ones UAX #50 sets upright in `mixed` lines.
+        let upright = match upright_orientation(style) {
+            Some(TextOrientation::Upright) => true,
+            Some(_) => cells == 2,
+            None => false,
+        };
+        let mut width = if upright {
+            (self.ascent_em + self.descent_em) * font_size
+        } else {
+            f32::from(cells) * self.advance_em * font_size
+        };
         width += style.inherited.letter_spacing;
         if ch == ' ' || ch == '\u{a0}' {
             width += style.inherited.word_spacing;
@@ -238,11 +285,16 @@ impl TextMeasurer for MonospaceMeasurer {
 
     fn metrics(&self, style: &ComputedValues) -> FontMetrics {
         let size = style.inherited.font_size;
-        FontMetrics {
+        let metrics = FontMetrics {
             ascent: self.ascent_em * size,
             descent: self.descent_em * size,
             line_gap: self.line_gap_em * size,
             x_height: 0.5 * size,
+        };
+        if upright_orientation(style).is_some() {
+            metrics.central()
+        } else {
+            metrics
         }
     }
 

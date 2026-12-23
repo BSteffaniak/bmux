@@ -310,3 +310,46 @@ fn a_replaced_element_keeps_its_ratio_in_a_vertical_frame() {
     let (_, _, w, h) = doc.xywh(2);
     assert_eq!((w, h), (20.0, 5.0));
 }
+
+/// Lines with upright text (`text-orientation` mixed or upright in `vertical-*` modes)
+/// align on the central baseline: text of every size is centred across the line.
+#[test]
+fn vertical_lines_align_on_the_central_baseline() {
+    let doc = layout(
+        r#"<div style="writing-mode:vertical-rl;font-size:10px;line-height:40px;height:100px"><span>a</span><span style="font-size:20px">b</span></div>"#,
+        400.0,
+    );
+    let centre = |n: usize| {
+        let (x, _, w, _) = doc.xywh(n);
+        x + w / 2.0
+    };
+    assert!(
+        (centre(1) - centre(2)).abs() < 1e-3,
+        "{} {}",
+        centre(1),
+        centre(2)
+    );
+    // Sideways lines keep the alphabetic baseline: the boxes' centres differ.
+    let doc = layout(
+        r#"<div style="writing-mode:vertical-rl;text-orientation:sideways;font-size:10px;line-height:40px;height:100px"><span>a</span><span style="font-size:20px">b</span></div>"#,
+        400.0,
+    );
+    let centre = |n: usize| {
+        let (x, _, w, _) = doc.xywh(n);
+        x + w / 2.0
+    };
+    assert!((centre(1) - centre(2)).abs() > 1.0);
+}
+
+/// `text-orientation: upright` makes the used direction `ltr`: a right-to-left line of it
+/// starts at the top.
+#[test]
+fn upright_text_runs_left_to_right() {
+    let page = |orientation: &str| {
+        format!(
+            r#"<div><div style="writing-mode:vertical-rl;direction:rtl;text-orientation:{orientation};font-size:10px;line-height:10px;height:100px"><span>ab</span></div></div>"#
+        )
+    };
+    assert_eq!(layout(&page("upright"), 400.0).xywh(2).1, 0.0);
+    assert_eq!(layout(&page("mixed"), 400.0).xywh(2).1, 80.0);
+}

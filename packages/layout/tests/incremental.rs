@@ -506,3 +506,33 @@ fn a_new_containing_block_of_a_positioned_box_in_an_orthogonal_flow_rebuilds() {
         );
     }
 }
+
+/// A change of `text-orientation` relayouts its lines as a layout from scratch does: their
+/// advances, baselines and direction follow it.
+#[test]
+fn a_text_orientation_change_relayouts_as_a_fresh_layout() {
+    let (mut source, nodes) = markup::parse(
+        r#"<div><div style="writing-mode:vertical-rl;direction:rtl;height:150px;font-size:10px;line-height:20px"><p>ab <span style="font-size:20px">cd</span> 日本 ef</p></div></div>"#,
+    );
+    let measurer = MonospaceMeasurer::default();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    let parent = source.style(nodes[1]).cloned();
+    for orientation in ["upright", "sideways", "mixed"] {
+        let style = style_from_css(
+            parent.as_ref(),
+            &format!("display:block;text-orientation:{orientation}"),
+        );
+        source.set_style(nodes[2], style.clone());
+        if layout.update_style(nodes[2], &style) == StyleChange::Rebuild {
+            layout.rebuild(&source);
+        }
+        let incremental = layout.layout(viewport(), &measurer);
+        let fresh = LayoutTree::new(&source).layout(viewport(), &measurer);
+        assert_eq!(
+            geometry(&incremental, &source, &nodes),
+            geometry(&fresh, &source, &nodes),
+            "{orientation}"
+        );
+    }
+}

@@ -236,7 +236,13 @@ pub trait StyleExt {
 
     /// Right-to-left inline direction.
     fn is_rtl(&self) -> bool {
-        self.css().inherited.direction == Direction::Rtl
+        let inherited = &self.css().inherited;
+        // `text-orientation: upright` in a vertical line makes the used direction `ltr`
+        // (CSS Writing Modes 4 §5.1).
+        inherited.direction == Direction::Rtl
+            && !(inherited.text_orientation
+                == bmux_css::properties::keywords::TextOrientation::Upright
+                && crate::text::upright_orientation(self.css()).is_some())
     }
 
     /// Space reserved for scrollbars: `(vertical scrollbar width, horizontal scrollbar height)`.

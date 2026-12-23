@@ -413,10 +413,7 @@ pub fn warm(
 ) -> Warmed {
     let prepared = prepared.unwrap_or_else(|| {
         let mut prepared = prepare(e, container, Some(width));
-        if !prepared.pieces.is_empty() {
-            let rtl = e.tree.get(container).style.is_rtl();
-            prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
-        }
+        prepared.levels = bidi_levels(e, container, &prepared);
         Arc::new(prepared)
     });
     let lines = (!prepared.pieces.is_empty() && !prepared.has_floats && !prepared.has_atomics())
@@ -465,6 +462,19 @@ pub fn store_warmed(cache: &mut BoxCache, warmed: Warmed, trash: &mut super::Tra
     trash.lines(cache.lines[0].replace((key, Arc::new(lines))));
 }
 
+/// The bidi levels of `container`'s prepared content: none (every character strong
+/// left-to-right) in lines of `text-orientation: upright` text (CSS Writing Modes 4 §5.1).
+fn bidi_levels(e: &Engine<'_>, container: BoxId, prepared: &Prepared) -> Option<Vec<u8>> {
+    use bmux_css::properties::keywords::TextOrientation;
+    let style = &e.tree.get(container).style;
+    let upright = style.inherited.text_orientation == TextOrientation::Upright
+        && crate::text::upright_orientation(style).is_some();
+    if prepared.pieces.is_empty() || upright {
+        return None;
+    }
+    e.measurer.bidi_levels(&prepared.text, style.is_rtl())
+}
+
 /// The prepared content of a context with bidi levels, from the box's cache when it was
 /// prepared for the same percentage basis since the box (or anything inside it) changed:
 /// collecting and measuring text does not depend on the line width.
@@ -480,10 +490,7 @@ fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<
         return Arc::clone(prepared);
     }
     let mut prepared = prepare(e, container, cb_width);
-    if !prepared.pieces.is_empty() {
-        let rtl = e.tree.get(container).style.is_rtl();
-        prepared.levels = e.measurer.bidi_levels(&prepared.text, rtl);
-    }
+    prepared.levels = bidi_levels(e, container, &prepared);
     let prepared = Arc::new(prepared);
     if e.resume.is_none() {
         e.cache[container.index()].inline = Some((key, Arc::clone(&prepared)));
