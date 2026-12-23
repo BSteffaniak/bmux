@@ -1682,6 +1682,49 @@ fn measure(name: &str, replay: impl Fn() -> Replay, frames: &[Frame]) -> Option<
 /// pane of two while the left one is fed the frames; with `motion`, the image moves each frame.
 #[cfg(all(feature = "image-kitty", feature = "image-sixel"))]
 fn image_replay(size: (u16, u16), kitty: bool, motion: u16) -> Replay {
+    // A gradient, so encoders do real work.
+    let (width, height) = (320_u32, 320_u32);
+    let pixels: Vec<u8> = (0..width * height)
+        .flat_map(|index| {
+            let (x, y) = (index % width, index / width);
+            [
+                u8::try_from(x % 256).unwrap_or(0),
+                u8::try_from(y % 256).unwrap_or(0),
+                u8::try_from((x + y) % 256).unwrap_or(0),
+                255,
+            ]
+        })
+        .collect();
+    picture_replay(size, kitty, motion, (width, height), pixels)
+}
+
+/// The same with a picture of very many colours, as a photo has: what encoders with a palette
+/// find hardest.
+#[cfg(all(feature = "image-kitty", feature = "image-sixel"))]
+fn photo_replay(size: (u16, u16), kitty: bool, motion: u16) -> Replay {
+    let photo = include_bytes!("../../raster/src/bench/photo.jpg");
+    let photo = bmux_raster::decode(photo, 8192, 8192, 64 * 1024 * 1024).expect("a photo");
+    let edge = 320;
+    let row = photo.width as usize * 4;
+    let pixels: Vec<u8> = photo
+        .rgba
+        .chunks(row)
+        .take(edge)
+        .flat_map(|line| &line[..edge * 4])
+        .copied()
+        .collect();
+    picture_replay(size, kitty, motion, (320, 320), pixels)
+}
+
+/// [`image_replay`] with `pixels` (red, green, blue, alpha) of `width` x `height`.
+#[cfg(all(feature = "image-kitty", feature = "image-sixel"))]
+fn picture_replay(
+    size: (u16, u16),
+    kitty: bool,
+    motion: u16,
+    (width, height): (u32, u32),
+    pixels: Vec<u8>,
+) -> Replay {
     use bmux_tui::image::{
         ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat, ImagePlacement,
     };
@@ -1699,19 +1742,6 @@ fn image_replay(size: (u16, u16), kitty: bool, motion: u16) -> Replay {
     );
     let right = replay.scene.surfaces[1].content_rect;
     let destination = bmux_tui::geometry::Rect::new(right.x + 4, 4, 40, 20);
-    // A gradient, so encoders do real work.
-    let (width, height) = (320_u32, 320_u32);
-    let pixels: Vec<u8> = (0..width * height)
-        .flat_map(|index| {
-            let (x, y) = (index % width, index / width);
-            [
-                u8::try_from(x % 256).unwrap_or(0),
-                u8::try_from(y % 256).unwrap_or(0),
-                u8::try_from((x + y) % 256).unwrap_or(0),
-                255,
-            ]
-        })
-        .collect();
     replay.images.push(ImagePlacement {
         fit: ImageFit::Stretch,
         allocation: None,
@@ -1764,7 +1794,8 @@ fn busiest_variants(size: (u16, u16), corpus: &corpus::Generated) -> Vec<Scenari
 
 /// The scenarios the metrics cover: every generated corpus on one pane; the busiest ones with
 /// an observer, without scroll passthrough, and across two panes; scattered edits; and (with
-/// image features) an image beside streaming output and a moving image, on Kitty and sixel.
+/// image features) an image beside streaming output and a moving image, on Kitty and sixel, and
+/// a moving photo on sixel.
 fn metrics_report() -> Report {
     let size = size();
     let frames = 300;
@@ -1855,6 +1886,11 @@ fn metrics_report() -> Report {
                 &stream,
             ));
         }
+        report.scenarios.extend(measure(
+            "image/sixel/moving-photo",
+            || photo_replay(size, false, 1),
+            &stream,
+        ));
     }
     report
 }

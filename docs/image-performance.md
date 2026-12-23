@@ -181,9 +181,26 @@ The render benchmark's `image/sixel/moving` writes, text included, per frame:
 | 128 registers (default) | 82,779 | -3.3% |
 | 256 registers | 92,895 | +8.5% |
 
-So 128 is the default. `SixelOptions::approximated(256)` in the `ImageConfig` a
-presenter is given asks for more; `city_racer --output sixel --sixel-colors 256`
-does so.
+So 128 is the default.
+
+**Pictures of very many colours cost more than before.** A photo has a new colour
+at nearly every pixel, so its runs are short: at 128 registers the test picture
+takes about three times the bytes of the old cube (130 against 42 KiB at 640 x
+384, 743 against 248 at 1600 x 960), for about 16 dB less error. That is fine on a local
+terminal. Over a slow link ask for 16 registers: the size is about the old cube's
+(39 and 231 KiB), and it still looks better (34.6 against 24.8 dB). The benchmark
+`image/sixel/moving-photo` watches the size of such pictures.
+
+The number is set, the first that says one:
+
+1. for one image, by its key: `ImageKey::with_colors(Some(16))`, or for a 3D view
+   `Raster3d::builder().sixel_colors(16)` (`city_racer --output sixel
+   --sixel-colors 16`). It is a hint inside the process: a serialized key has none;
+2. for all an application shows, by the `ImageConfig` its presenter is given:
+   `SixelOptions::default().approximated(16)`.
+
+An image that has at most 256 colours keeps them all in either case;
+`SixelOptions::colors` lowers that.
 
 Quantizing on the GPU is not worth it: choosing the palette takes 1 to 6 ms of a
 racer frame, and the pixels must come back to be written as text anyway.

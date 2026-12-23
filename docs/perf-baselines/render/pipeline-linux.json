@@ -553,6 +553,29 @@
       },
       "output_bytes_per_frame": 85639,
       "live_growth_bytes": 783499
+    },
+    {
+      "name": "image/sixel/moving-photo",
+      "frames": 271,
+      "phases": {
+        "apply": {
+          "allocations_per_frame": 0.02,
+          "max_allocations": 3,
+          "allocated_bytes_per_frame": 56
+        },
+        "frame": {
+          "allocations_per_frame": 3.0,
+          "max_allocations": 3,
+          "allocated_bytes_per_frame": 1715
+        },
+        "render": {
+          "allocations_per_frame": 56.0,
+          "max_allocations": 58,
+          "allocated_bytes_per_frame": 17825
+        }
+      },
+      "output_bytes_per_frame": 139601,
+      "live_growth_bytes": 723917
     }
   ]
 }
