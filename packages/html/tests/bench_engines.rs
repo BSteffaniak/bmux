@@ -717,11 +717,16 @@ mod gates {
         let _ = document.layout(viewport);
         let wall = start.elapsed();
         drop(document);
-        // An ended thread's counts join the inherited counters.
-        for _ in 0..2000 {
-            if threads() <= threads_before {
-                break;
-            }
+        // An ended thread's counts join the inherited counters. The next turn starts only once
+        // this document's thread has ended, so its teardown (the engine offering the code it
+        // compiled to the process's cache) is over however slowly it runs (under valgrind,
+        // serializing a large bundle's code takes seconds).
+        let waiting = Instant::now();
+        while threads() > threads_before {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(600),
+                "the document's thread has not ended"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         let (c1, i1) = read();
