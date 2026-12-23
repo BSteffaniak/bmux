@@ -33,6 +33,8 @@ fn attach_survives_a_server_kill_and_restart() {
     drive.attach(&server, "survivor", &[]);
     drive.ok(&["wait", "--text", "lifeboat", "--timeout", "60"], "attach");
 
+    // A change is saved a moment later; a killed server restores what it saved.
+    support::assert_success(&server.run(&["server", "save"]), "save the session");
     server.kill();
     let lost = drive.ok(
         &[
