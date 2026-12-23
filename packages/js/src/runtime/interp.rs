@@ -213,8 +213,9 @@ impl Runtime {
     #[allow(
         clippy::too_many_lines,
         clippy::cognitive_complexity,
-        clippy::float_cmp
-    )] // The dispatch loop.
+        clippy::float_cmp,
+        unused_assignments
+    )] // The dispatch loop (a decoded `Jmp` sets `next` before jumping).
     #[cfg_attr(
         all(
             any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -249,6 +250,18 @@ impl Runtime {
                 regs = self.stack.as_mut_ptr().wrapping_add(base);
             };
         }
+        // Charges `$spent` steps at a checkpoint (see `jump!`), running the periodic checks
+        // when they are due. The top frame's `pc` must be current.
+        macro_rules! charge {
+            ($spent:expr) => {{
+                let spent: u64 = $spent;
+                if spent < self.check_left {
+                    self.check_left -= spent;
+                } else {
+                    self.checkpoint_due(spent)?;
+                }
+            }};
+        }
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
@@ -261,6 +274,8 @@ impl Runtime {
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
                 sync_regs!();
+                // A call, return or throw is a checkpoint (a return charges its frame's run).
+                charge!(1);
             }};
         }
         // Register `$i` of the current frame. SAFETY (here and in `set_r!`): the code was
@@ -284,11 +299,6 @@ impl Runtime {
                 *unsafe { &mut *regs.add($i as usize) } = v;
             }};
         }
-        // Instructions until the next periodic check (every instruction under a step limit,
-        // which also counts down the step budget).
-        let slice: u32 = if self.step_limited { 1 } else { 1 << 12 };
-        let mut budget = slice;
-        let mut tick: u32 = 0;
         loop {
             let pc = next;
             debug_assert!(
@@ -305,45 +315,18 @@ impl Runtime {
             let op = unsafe { *bytes.get_unchecked(pc) };
             // The frame's stored `pc` is only brought up to date before work that may need
             // it (anything that can call, throw or suspend): the fast paths below cannot.
-            budget -= 1;
-            if budget == 0 {
-                budget = slice;
-                let check = if self.step_limited {
-                    if self.steps_left == 0 {
-                        return Err(Throw::Terminate(Termination::StepLimit));
+            // Steps and the periodic checks are charged at checkpoints (`jump!`, `reload!`),
+            // not per instruction; only the script profile sees every instruction.
+            #[cfg(feature = "script-profile")]
+            if self.step_limited {
+                if let Some(ops) = self.op_profile.as_mut() {
+                    ops.record(bytes, pc);
+                }
+                if self.script_profile.is_some() {
+                    self.profile_ticks = self.profile_ticks.wrapping_add(1);
+                    if self.profile_ticks.trailing_zeros() >= 6 {
+                        self.sample_script(&code);
                     }
-                    self.steps_left -= 1;
-                    tick = tick.wrapping_add(1);
-                    #[cfg(feature = "script-profile")]
-                    if let Some(ops) = self.op_profile.as_mut() {
-                        ops.record(bytes, pc);
-                    }
-                    #[cfg(feature = "script-profile")]
-                    if self.script_profile.is_some() {
-                        self.profile_ticks = self.profile_ticks.wrapping_add(1);
-                        if self.profile_ticks.trailing_zeros() >= 6 {
-                            self.sample_script(&code);
-                        }
-                    }
-                    tick.trailing_zeros() >= 12
-                } else {
-                    true
-                };
-                if check {
-                    // Past the instruction, as before a slow path.
-                    self.frames[fi].pc = decode(bytes, pc).map_or(pc + 1, |(_, n)| n);
-                    if self.interrupt.get() {
-                        self.interrupt.set(false);
-                        return Err(Throw::Terminate(Termination::Interrupted));
-                    }
-                    if self
-                        .deadline
-                        .get()
-                        .is_some_and(|d| std::time::Instant::now() >= d)
-                    {
-                        return Err(Throw::Terminate(Termination::Interrupted));
-                    }
-                    self.safepoint_gc()?;
                 }
             }
             // Decodes the instruction at `pc` (whose opcode, the constant `$op`, is at `$at`,
@@ -364,6 +347,24 @@ impl Runtime {
                     i
                 }};
             }
+            // Jumps to `$t`. A backward jump is a checkpoint charged with the loop body it
+            // closes, where the periodic checks (or a due collection) run. Every unbounded run
+            // of a frame passes one (a loop's back edge) or a call or return (`reload!`).
+            macro_rules! jump {
+                ($t:expr) => {{
+                    let t = $t as usize;
+                    if t <= pc {
+                        let spent = steps_between(t, pc);
+                        if spent < self.check_left && !self.gc_due_fast() {
+                            self.check_left -= spent;
+                        } else {
+                            self.frames[fi].pc = t;
+                            self.checkpoint_due(spent)?;
+                        }
+                    }
+                    next = t;
+                }};
+            }
             macro_rules! slow {
                 ($instr:expr) => {{
                     self.frames[fi].pc = next;
@@ -371,6 +372,11 @@ impl Runtime {
                         Flow::Next => {
                             next = self.frames[fi].pc;
                             sync_regs!();
+                            // A backward move on the slow path (a jump, a loop's next
+                            // iteration, a handler) is a checkpoint too.
+                            if next <= pc {
+                                charge!(steps_between(next, pc));
+                            }
                         }
                         Flow::Reload => reload!(),
                         Flow::Done(v) => return Ok(Val::from(v)),
@@ -432,13 +438,10 @@ impl Runtime {
                         unreachable!()
                     };
                     if let (Some($x), Some($y)) = (r!(a).as_number(), r!(b).as_number()) {
-                        let taken = $c;
-                        if taken != $jump_if || (target as usize) > pc || !self.gc_due_fast() {
-                            if taken == $jump_if {
-                                next = target as usize;
-                            }
-                            continue;
+                        if ($c) == $jump_if {
+                            jump!(target);
                         }
+                        continue;
                     }
                     slow!(i);
                 }};
@@ -447,8 +450,10 @@ impl Runtime {
             macro_rules! fast_ops {
                 ($W:literal, $at:expr, $o:expr) => {
                     match $o {
-                    op::Nop => {
+                    op::Checkpoint => {
                         next = $at + 1;
+                        self.frames[fi].pc = next;
+                        charge!(CHECKPOINT_STEPS);
                     }
                     op::Mov => {
                         let Instr::Mov { dst, src } = dec!($W, $at, op::Mov) else {
@@ -626,11 +631,7 @@ impl Runtime {
                         let Instr::Jmp { target } = i else {
                             unreachable!()
                         };
-                        if (target as usize) > pc || !self.gc_due_fast() {
-                            next = target as usize;
-                            continue;
-                        }
-                        slow!(i);
+                        jump!(target);
                     }
                     op::LoadConst => {
                         let i = dec!($W, $at, op::LoadConst);
@@ -649,7 +650,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if r!(cond).truthy(&self.heap) {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::JmpFalse => {
@@ -657,7 +658,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if !r!(cond).truthy(&self.heap) {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     JMP_LT => jmp_cmp!($W, $at, JMP_LT, false, |x, y| x < y),
@@ -834,7 +835,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if r!(src).is_nullish() {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::JmpNotNullish => {
@@ -842,7 +843,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if !r!(src).is_nullish() {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::JmpUndefined => {
@@ -850,7 +851,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if r!(src).is_undefined() {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::JmpNotUndefined => {
@@ -858,7 +859,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if !r!(src).is_undefined() {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::JmpStrictEq => {
@@ -866,7 +867,7 @@ impl Runtime {
                             unreachable!()
                         };
                         if r!(a).strict_equals(&r!(b), &self.heap) {
-                            next = target as usize;
+                            jump!(target);
                         }
                     }
                     op::GetGlobal => {
@@ -985,6 +986,8 @@ impl Runtime {
                             && !self.gc_due_fast()
                         {
                             let v = r!(src).clone();
+                            // The frame's straight-line run is at most its return position.
+                            self.check_left = self.check_left.saturating_sub(steps_between(0, pc));
                             self.pop_frame();
                             let caller = self.frames.len() - 1;
                             let cb = self.frames[caller].base;
@@ -1063,11 +1066,7 @@ impl Runtime {
                             let Instr::Jmp { target } = i else {
                                 unreachable!()
                             };
-                            if (target as usize) > pc || !self.gc_due_fast() {
-                                next = target as usize;
-                                continue;
-                            }
-                            slow!(i);
+                            jump!(target);
                         }
                         op::JmpTrue => {
                             let Instr::JmpTrue { cond, target } = dec!(2, pc + 1, op::JmpTrue)
@@ -1075,7 +1074,7 @@ impl Runtime {
                                 unreachable!()
                             };
                             if r!(cond).truthy(&self.heap) {
-                                next = target as usize;
+                                jump!(target);
                             }
                         }
                         op::JmpFalse => {
@@ -1084,7 +1083,7 @@ impl Runtime {
                                 unreachable!()
                             };
                             if !r!(cond).truthy(&self.heap) {
-                                next = target as usize;
+                                jump!(target);
                             }
                         }
                         _ => {
@@ -1114,6 +1113,45 @@ impl Runtime {
             }
             fast_ops!(1, pc, op);
         }
+    }
+
+    /// A checkpoint of the dispatch loop whose `spent` steps exhaust what is left before the
+    /// periodic checks (or one where a collection is due): the steps are charged to the
+    /// budget, the interrupt and the deadline are checked, a due collection runs, and the
+    /// next chunk of steps is taken from the budget. The top frame's `pc` is current.
+    #[cold]
+    #[inline(never)]
+    fn checkpoint_due(&mut self, spent: u64) -> JsResult<()> {
+        let over = spent.saturating_sub(self.check_left);
+        self.check_left = 0;
+        if self.step_limited {
+            if self.steps_left <= over {
+                self.steps_left = 0;
+                return Err(Throw::Terminate(Termination::StepLimit));
+            }
+            self.steps_left -= over;
+        }
+        if self.interrupt.get() {
+            self.interrupt.set(false);
+            return Err(Throw::Terminate(Termination::Interrupted));
+        }
+        if self
+            .deadline
+            .get()
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return Err(Throw::Terminate(Termination::Interrupted));
+        }
+        self.safepoint_gc()?;
+        let chunk = if self.step_limited {
+            let chunk = self.steps_left.min(CHECK_CHUNK);
+            self.steps_left -= chunk;
+            chunk
+        } else {
+            CHECK_CHUNK
+        };
+        self.check_left = chunk;
+        Ok(())
     }
 
     /// Executes one instruction outside the fast paths of [`Runtime::exec`] (the full
@@ -1167,7 +1205,7 @@ impl Runtime {
         }
         'body: {
             match instr {
-                Instr::Nop | Instr::Debugger => {}
+                Instr::Checkpoint | Instr::Debugger => {}
                 Instr::Mov { dst, src } => {
                     let v = r!(src).clone();
                     r!(dst) = v;
@@ -5539,6 +5577,20 @@ const JMP_NOT_EQ: u8 = jmp_cmp(BinOp::NotEq, false);
 const JMP_NOT_EQ_IF: u8 = jmp_cmp(BinOp::NotEq, true);
 const JMP_STRICT_NOT_EQ: u8 = jmp_cmp(BinOp::StrictNotEq, false);
 const JMP_STRICT_NOT_EQ_IF: u8 = jmp_cmp(BinOp::StrictNotEq, true);
+
+/// Steps between the periodic checks of the dispatch loop (interrupt, deadline, collection).
+const CHECK_CHUNK: u64 = 1 << 12;
+
+/// The steps a `Checkpoint` in straight-line code charges (it follows at most a few hundred
+/// instructions, see `compiler::stmt`).
+const CHECKPOINT_STEPS: u64 = 256;
+
+/// The steps charged for running the bytecode from `from` to `to` (a loop body at its back
+/// edge, a frame up to its return; see `jump!` in [`Runtime::exec`]): about one per
+/// instruction (bytecode averages about two bytes an instruction), and at least one.
+const fn steps_between(from: usize, to: usize) -> u64 {
+    (to.saturating_sub(from) >> 1) as u64 + 1
+}
 
 #[cfg(test)]
 mod lookup_cache_tests {

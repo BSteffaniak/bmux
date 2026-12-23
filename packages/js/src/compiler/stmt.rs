@@ -291,6 +291,13 @@ impl<'s> Compiler<'_, 's> {
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // One arm per statement form.
     pub(super) fn stmt(&mut self, s: &'s Stmt<'s>) -> CResult<()> {
+        // Long straight-line code gets a checkpoint every so often, so the step budget and
+        // the periodic checks see it (loops, calls and returns are checkpoints already).
+        if self.here().saturating_sub(self.fr().checkpoint_at) >= CHECKPOINT_EVERY {
+            self.emit(Instr::Checkpoint);
+            let at = self.here();
+            self.f().checkpoint_at = at;
+        }
         let m = self.mark();
         match s {
             Stmt::Expr(e, span) => {
@@ -1330,3 +1337,6 @@ enum JumpStep {
         from: Reg,
     },
 }
+
+/// Instructions of straight-line code between two `Checkpoint`s (at statement boundaries).
+const CHECKPOINT_EVERY: u32 = 256;

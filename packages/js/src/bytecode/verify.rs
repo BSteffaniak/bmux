@@ -435,7 +435,7 @@ fn check(f: &FunctionCode, mut flow: Option<&mut Option<Flow>>) -> Result<(), Ve
     let mut starts = vec![0u64; code.len().div_ceil(64) + 1];
     let mut targets: Vec<(usize, u32)> = Vec::new();
     let mut pc = 0;
-    let mut last = Variant::Nop;
+    let mut last = Variant::Checkpoint;
     while pc < code.len() {
         let err = |what| VerifyError { at: pc, what };
         starts[pc / 64] |= 1 << (pc % 64);

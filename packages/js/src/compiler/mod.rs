@@ -253,6 +253,8 @@ struct FnCtx<'s> {
     next_reg: u16,
     max_reg: u16,
     ics: u32,
+    /// The instruction index of the last `Checkpoint` (or the start).
+    checkpoint_at: u32,
     env_depth: u16,
     jumps: Vec<Jump<'s>>,
     captures: Captures<'s>,
@@ -555,6 +557,7 @@ impl<'a, 's> Compiler<'a, 's> {
             next_reg: 0,
             max_reg: 0,
             ics: 0,
+            checkpoint_at: 0,
             env_depth: 0,
             jumps: b.jumps,
             captures,

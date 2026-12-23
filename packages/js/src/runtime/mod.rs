@@ -455,6 +455,9 @@ pub struct Runtime {
     pub(crate) typeof_atoms: [Atom; 8],
     pub(crate) native_depth: u32,
     pub(crate) steps_left: u64,
+    /// Steps left before the dispatch loop's next periodic check (see
+    /// `Runtime::checkpoint_due`), already taken from `steps_left`.
+    pub(crate) check_left: u64,
     pub(crate) step_limited: bool,
     pub(crate) max_heap: Option<usize>,
     /// Iterations of native loops since the last bound check (see [`Runtime::native_tick`]).
@@ -627,6 +630,7 @@ impl Runtime {
                 .unwrap_or(0),
             native_depth: 0,
             steps_left: options.max_steps.unwrap_or(u64::MAX),
+            check_left: 0,
             step_limited: options.max_steps.is_some(),
             max_heap: options.max_heap_bytes,
             native_ticks: 0,
@@ -1081,6 +1085,7 @@ impl Runtime {
             Some(s) => s,
             None => u64::MAX,
         };
+        self.check_left = 0;
         self.host_step_limit = steps.is_some();
         self.step_limited = steps.is_some() || self.script_profile.is_some();
     }
@@ -1103,6 +1108,7 @@ impl Runtime {
         // Sampled on the step-limited path (every 64 instructions), so the normal one pays
         // nothing.
         self.step_limited = on || self.host_step_limit;
+        self.check_left = 0;
     }
 
     /// The samples counted since profiling started or was last taken, by function: its

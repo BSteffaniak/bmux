@@ -1250,3 +1250,62 @@ fn bottom_tested_for_loops() {
         "0,2,4|0,1,10,11,20|1,2",
     );
 }
+
+/// The step budget is charged at checkpoints (back edges, calls, returns and, in long
+/// straight-line code, a checkpoint every few hundred instructions), so a long straight-line
+/// script and deep recursion are stopped soon after the budget runs out, not at their end.
+#[test]
+fn step_limit_stops_straight_line_code_and_recursion_promptly() {
+    let limited = || {
+        Runtime::new(RuntimeOptions {
+            max_steps: Some(10_000),
+            ..RuntimeOptions::default()
+        })
+    };
+    // 200 000 statements with no loop or call: about four instructions each.
+    let mut rt = limited();
+    let src = format!("var x = 0;\n{}", "x = x + 1;\n".repeat(200_000));
+    assert!(matches!(
+        rt.eval_script(&src, "straight.js"),
+        Err(bmux_js::JsError::Terminated(_))
+    ));
+    rt.set_step_budget(None);
+    let x = rt.eval_script("x", "x.js").map(|v| rt.display_value(&v));
+    let x: u32 = x.as_deref().unwrap_or("").parse().unwrap_or(u32::MAX);
+    assert!(
+        x < 10_000,
+        "straight-line code ran {x} statements past a 10 000-step budget"
+    );
+    // Deep recursion that catches its own stack overflow and recurses again (exponential
+    // work, so it would not end) is stopped by the calls it makes.
+    let mut rt = limited();
+    assert!(matches!(
+        rt.eval_script(
+            "var calls = 0; function f() { calls++; try { f(); } catch (e) { f(); } } f()",
+            "deep.js"
+        ),
+        Err(bmux_js::JsError::Terminated(_))
+    ));
+    rt.set_step_budget(None);
+    let calls = rt
+        .eval_script("calls", "c.js")
+        .map(|v| rt.display_value(&v));
+    let calls: u32 = calls.as_deref().unwrap_or("").parse().unwrap_or(u32::MAX);
+    assert!(
+        calls < 20_000,
+        "recursion made {calls} calls on a 10 000-step budget"
+    );
+    // A loop still stops (and so does one whose body is all straight-line code).
+    let mut rt = limited();
+    assert!(matches!(
+        rt.eval_script("var n = 0; for (;;) { n++; }", "loop.js"),
+        Err(bmux_js::JsError::Terminated(_))
+    ));
+    rt.set_step_budget(None);
+    let n = rt.eval_script("n", "n.js").map(|v| rt.display_value(&v));
+    let n: u32 = n.as_deref().unwrap_or("").parse().unwrap_or(u32::MAX);
+    assert!(
+        n < 10_000,
+        "a loop ran {n} iterations on a 10 000-step budget"
+    );
+}

@@ -28,7 +28,7 @@ default until the switch gate below passes.
 use bmux_js::{Runtime, RuntimeOptions, Value};
 
 let mut rt = Runtime::new(RuntimeOptions {
-    max_steps: Some(50_000_000),          // interrupt counter (instructions)
+    max_steps: Some(50_000_000),          // step budget (about one step per instruction)
     max_heap_bytes: Some(64 << 20),       // approximate heap limit
     clock: Some(Box::new(|| 0.0)),        // Date.now()
     ..RuntimeOptions::default()
@@ -42,6 +42,24 @@ rt.define_function(g, "add", 2, |rt, _this, args| {
 let v = rt.eval_script("add(1, 2)", "main.js")?;
 rt.run_jobs()?;                            // drain promise jobs
 ```
+
+Step budget (`max_steps`, `set_step_budget`): the dispatch loop does not count instructions one
+by one. It charges steps at checkpoints, where it also checks the interrupt flag, the deadline
+and whether a collection is due (every 4096 steps, or at once when a collection is due):
+
+- a backward jump (a loop's next iteration, in any jump instruction or on the slow path)
+  charges the loop body it closes, one step per two bytes of bytecode plus one;
+- a call, a return, a throw caught in another frame and a generator resume charge one step,
+  and a return charges its frame's run up to it (one step per two bytes of its position);
+- long straight-line code has a `Checkpoint` instruction at a statement boundary every 256
+  instructions, which charges 256 steps;
+- native loops over script-controlled lengths charge their iterations (`native_tick`).
+
+So every unbounded run passes checkpoints and the budget bounds execution, but a step is about
+an instruction rather than exactly one: a loop iteration costs its body's length even when a
+branch skips part of it, and straight-line code is charged when it reaches the next checkpoint
+(at most 256 instructions later, or one statement). The budget is taken in chunks of up to
+4096 steps, so a script stops within about that many steps after it runs out.
 
 Strings are heap cells: create them with `Runtime::string_value` / `string_from_units`, read
 them with `string_text` / `string_units`, and root them like objects (`host::RootTable`) to keep

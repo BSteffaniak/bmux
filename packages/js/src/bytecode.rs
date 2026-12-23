@@ -940,7 +940,9 @@ impl<'a> Reader<'a> {
 }
 
 define_instrs! {
-    Nop,
+    /// A checkpoint of the dispatch loop in long straight-line code (charges the step
+    /// budget; see `Runtime::exec`).
+    Checkpoint,
     Mov {
         dst: Reg,
         src: Reg,
