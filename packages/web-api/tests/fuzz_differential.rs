@@ -7,7 +7,10 @@
 //!
 //! * `--mode differential` (default): `bmux_js` against QuickJS;
 //! * `--mode gc-stress`: `bmux_js` normally against `bmux_js` collecting every few allocated
-//!   bytes, which turns a missing root into a different result or a crash.
+//!   bytes, which turns a missing root into a different result or a crash;
+//! * `--mode two-document`: `bmux_js` as a process's first document against later documents
+//!   (the frozen atom base, the process's code cache, and a realm image once there is one),
+//!   after checking that their realms dump alike.
 //!
 //! ```sh
 //! cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
@@ -649,6 +652,7 @@ struct Args {
     gc: bool,
     mutate: bool,
     huge: bool,
+    two_document: bool,
     out: PathBuf,
     print: Option<u64>,
     count: Option<u64>,
@@ -661,6 +665,7 @@ fn args() -> Args {
         gc: false,
         mutate: false,
         huge: false,
+        two_document: false,
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fuzz"),
         print: None,
         count: None,
@@ -676,6 +681,7 @@ fn args() -> Args {
                 a.gc = next == "gc-stress";
                 a.mutate = next == "bytecode-mutation";
                 a.huge = next == "huge-lengths";
+                a.two_document = next == "two-document";
             }
             "--out" => a.out = PathBuf::from(next),
             "--print" => a.print = next.parse().ok(),
@@ -712,6 +718,10 @@ fn main() {
     }
     if a.huge {
         huge_main(&a);
+        return;
+    }
+    if a.two_document {
+        two_document_main(&a);
         return;
     }
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
@@ -981,4 +991,220 @@ fn mutation_main(a: &Args) {
         "{programs} programs, {loads} damaged loads, {accepted} accepted and run, {panics} panics (seeds {first_panics:?}) (bytecode-mutation mode)"
     );
     assert!(!strict || panics == 0, "{panics} panics");
+}
+
+/// A process's script code cache as a host keeps one: every runtime offered a script's code
+/// shares the buffer it keeps.
+#[derive(Default)]
+struct SharedCache(std::cell::RefCell<std::collections::BTreeMap<String, CachedCode>>);
+
+/// A cached script's shared code bytes and source.
+type CachedCode = (std::sync::Arc<[u8]>, std::sync::Arc<str>);
+
+impl bmux_js::ModuleCodeCache for SharedCache {
+    fn lookup(&self, source: &str) -> Option<std::sync::Arc<[u8]>> {
+        self.0.borrow().get(source).map(|(bytes, _)| bytes.clone())
+    }
+
+    fn lookup_shared(&self, source: &str) -> Option<(std::sync::Arc<[u8]>, std::sync::Arc<str>)> {
+        self.0.borrow().get(source).cloned()
+    }
+
+    fn store(&self, source: &str, bytes: Vec<u8>) {
+        self.store_blob(&std::sync::Arc::from(source), bytes.into());
+    }
+
+    fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
+        self.0
+            .borrow_mut()
+            .insert(source.to_string(), (bytes, source.clone()));
+    }
+}
+
+/// What every document of a process runs before its own scripts, standing in for the web
+/// platform's prelude: it names many properties (they end up in the frozen atom base) and
+/// leaves a few globals behind.
+const DEFINITIONS: &str = r#"
+(function (G) {
+  "use strict";
+  class Node { constructor(id) { this.id = id; } get firstChild() { return null; } }
+  class Element extends Node { getAttribute(name) { return name; } }
+  const registry = new Map([["div", Element]]);
+  G.Node = Node;
+  G.Element = Element;
+  G.__lookup = (tag) => registry.get(tag) || Node;
+  G.__names = Object.getOwnPropertyNames(G).length;
+})(globalThis);
+"#;
+
+/// The process's frozen atom base, frozen from the first document after its definitions (as
+/// the web platform freezes it after a setup).
+fn atom_base() -> std::sync::Arc<bmux_js::atoms::AtomBase> {
+    static BASE: std::sync::OnceLock<std::sync::Arc<bmux_js::atoms::AtomBase>> =
+        std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions::default());
+        rt.eval_script(DEFINITIONS, "definitions.js")
+            .expect("the definitions run");
+        std::sync::Arc::new(rt.freeze_atoms())
+    })
+    .clone()
+}
+
+/// How a document's realm is made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Realm {
+    /// Built from scratch, on the runtime's own atom table: the first document of a process.
+    Fresh,
+    /// Built on the frozen atom base: a later document. (With a realm image this becomes
+    /// the restored realm: `Runtime::new_from_image` in place of `Runtime::new` and the
+    /// definitions, which the image already ran.)
+    Later,
+}
+
+/// A bounded runtime for one document, its realm made as `realm` says, with `cache` as its
+/// script code cache, after the definitions.
+fn document(realm: Realm, cache: &std::rc::Rc<SharedCache>) -> bmux_js::Runtime {
+    let mut rt = bmux_js::Runtime::new(bmux_js::RuntimeOptions {
+        max_steps: Some(20_000_000),
+        max_heap_bytes: Some(256 << 20),
+        atom_base: (realm == Realm::Later).then(atom_base),
+        ..bmux_js::RuntimeOptions::default()
+    });
+    rt.set_script_code_cache(Some(
+        cache.clone() as std::rc::Rc<dyn bmux_js::ModuleCodeCache>
+    ));
+    rt.eval_script(DEFINITIONS, "definitions.js")
+        .expect("the definitions run");
+    rt.set_deadline(Some(Instant::now() + Duration::from_secs(10)));
+    rt
+}
+
+/// Runs `src` as a document's script in a runtime from [`document`].
+fn run_document(src: &str, realm: Realm, cache: &std::rc::Rc<SharedCache>) -> String {
+    // A panic leaves only the cache behind, whose bytes the next runtime checks as any.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut rt = document(realm, cache);
+        match rt.eval_script(src, "fuzz.js") {
+            Ok(v) => rt.display_value(&v),
+            Err(bmux_js::JsError::Terminated(_)) => "<terminated>".to_string(),
+            Err(e) => format!("<error {}>", e.error_name()),
+        }
+    }))
+    .unwrap_or_else(|_| "<panic>".to_string())
+}
+
+/// A canonical dump of everything reachable from the global object: per object (named by
+/// the first path that reaches it, breadth first) its prototype, extensibility and each own
+/// property's key, attributes and value (objects by name). Two realms built alike dump alike.
+const REALM_DUMP: &str = r#"
+(() => {
+  const names = new Map();
+  const queue = [];
+  const out = [];
+  const ref = (v, path) => {
+    if (v === null) return "null";
+    const t = typeof v;
+    if (t !== "object" && t !== "function") {
+      if (t === "symbol") return "symbol(" + String(v.description) + ")";
+      if (t === "number" && Object.is(v, -0)) return "number:-0";
+      return t + ":" + String(v);
+    }
+    if (!names.has(v)) { names.set(v, path); queue.push(v); }
+    return "@" + names.get(v);
+  };
+  const keyText = (k) => typeof k === "symbol" ? "[" + String(k.description) + "]" : k;
+  ref(globalThis, "globalThis");
+  for (let i = 0; i < queue.length; i++) {
+    const o = queue[i];
+    const path = names.get(o);
+    out.push(path + " " + typeof o + " proto=" + ref(Object.getPrototypeOf(o), path + ".__proto__")
+      + (Object.isExtensible(o) ? "" : " sealed"));
+    for (const k of Reflect.ownKeys(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, k);
+      const at = path + "." + keyText(k);
+      const flags = (d.enumerable ? "e" : "-") + (d.configurable ? "c" : "-")
+        + ("value" in d ? (d.writable ? "w" : "-") : "a");
+      const value = "value" in d ? ref(d.value, at)
+        : "get=" + ref(d.get, at + "<get>") + " set=" + ref(d.set, at + "<set>");
+      out.push("  " + keyText(k) + " " + flags + " " + value);
+    }
+  }
+  return out.join("\n");
+})()
+"#;
+
+/// The realm dump of a document's runtime, after its definitions.
+fn realm_dump(realm: Realm) -> String {
+    let cache = std::rc::Rc::new(SharedCache::default());
+    let mut rt = document(realm, &cache);
+    match rt.eval_script(REALM_DUMP, "dump.js") {
+        Ok(v) => rt.display_value(&v),
+        Err(e) => format!("<error {}>", e.error_name()),
+    }
+}
+
+/// `--mode two-document`: each program runs as a process's first document would (a fresh
+/// realm on its own atom table, compiling it) and as later documents do (on the frozen atom
+/// base; the first of them offering its code to the process's cache, the second running the
+/// cached code). All three must agree, and the realms must dump alike first. A realm image
+/// plugs in as the later documents' realm.
+fn two_document_main(a: &Args) {
+    let (fresh, later) = (realm_dump(Realm::Fresh), realm_dump(Realm::Later));
+    if fresh != later {
+        let at = fresh
+            .lines()
+            .zip(later.lines())
+            .position(|(x, y)| x != y)
+            .unwrap_or_else(|| fresh.lines().count().min(later.lines().count()));
+        let _ = std::fs::create_dir_all(&a.out);
+        let _ = std::fs::write(a.out.join("realm-fresh.txt"), &fresh);
+        let _ = std::fs::write(a.out.join("realm-later.txt"), &later);
+        panic!(
+            "the realms differ at line {at}: {:?} / {:?} (dumps in {})",
+            fresh.lines().nth(at),
+            later.lines().nth(at),
+            a.out.display()
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(a.seconds);
+    let limit = a
+        .count
+        .unwrap_or(if a.seconds == 0 { 100 } else { u64::MAX });
+    let (mut runs, mut failures, mut cached_runs) = (0u64, 0u64, 0u64);
+    let mut seed = a.seed;
+    while runs < limit && (a.seconds == 0 || Instant::now() < deadline) {
+        let src = generate(seed);
+        let cache = std::rc::Rc::new(SharedCache::default());
+        let first = run_document(
+            &src,
+            Realm::Fresh,
+            &std::rc::Rc::new(SharedCache::default()),
+        );
+        let offered = run_document(&src, Realm::Later, &cache);
+        cached_runs += u64::from(cache.0.borrow().contains_key(&src));
+        let cached = run_document(&src, Realm::Later, &cache);
+        let terminated = [&first, &offered, &cached]
+            .iter()
+            .any(|out| out.as_str() == "<terminated>");
+        if !terminated && (first != offered || first != cached) {
+            failures += 1;
+            let _ = std::fs::create_dir_all(&a.out);
+            let report = format!(
+                "{src}\n/* first document:\n{first}\n*/\n/* later document:\n{offered}\n*/\n/* later document, cached code:\n{cached}\n*/\n"
+            );
+            let _ = std::fs::write(a.out.join(format!("{seed}.js")), report);
+            println!("MISMATCH seed {seed}");
+            if failures >= 20 {
+                break;
+            }
+        }
+        seed += 1;
+        runs += 1;
+    }
+    println!(
+        "{runs} programs ({cached_runs} from cached code), {failures} mismatches, realms of {} lines alike (two-document mode)",
+        fresh.lines().count()
+    );
+    assert_eq!(failures, 0, "mismatches written to {}", a.out.display());
 }

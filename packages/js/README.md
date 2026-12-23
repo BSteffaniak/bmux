@@ -177,6 +177,20 @@ cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_diff
     --mode bytecode-mutation --seconds 600 [--strict] [--trace]
 ```
 
+`--mode two-document` runs each program as a process's first document would (a fresh realm
+on its own atom table, compiling the program) and as later documents do (on the frozen atom
+base, the first offering its code to a shared code cache and the second running the cached
+code), after a fixed definitions script standing in for the web platform's prelude. All three
+results must agree, and first a canonical dump of everything reachable from the global object
+(prototypes, extensibility, every own property's attributes and value, objects named by the
+first path that reaches them) must be the same for both kinds of realm. A realm image (track
+J5) plugs in as the later documents' realm.
+
+```sh
+cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
+    --mode two-document --seconds 600
+```
+
 ## test262
 
 `tests/test262.bundle.gz` holds a curated subset of [test262](https://github.com/tc39/test262)
