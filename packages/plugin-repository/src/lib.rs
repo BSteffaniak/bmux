@@ -71,7 +71,7 @@ pub use iroh_base::{PublicKey, SecretKey};
 pub use key::{fingerprint, generate_key_file, parse_signing_key, read_key_file};
 pub use location::RepositoryLocation;
 pub use plan::{
-    Conflict, InstallPlan, PlanRequest, PlannedComponent, PlannedPlugin, PluginRequest,
+    Conflict, InstallPlan, Parts, PlanRequest, PlannedComponent, PlannedPlugin, PluginRequest,
 };
-pub use publish::{PublishOptions, PublishReport, PublishSource, publish};
+pub use publish::{Keep, PublishOptions, PublishReport, PublishSource, publish};
 pub use repositories::{PluginRepositories, Probe, RepositoryInfo};

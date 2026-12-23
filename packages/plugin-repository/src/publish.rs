@@ -46,10 +46,20 @@ pub struct PublishOptions {
     /// The key that will sign next. To change keys, publish with this set, later
     /// sign with both keys, and at last with the new one alone.
     pub successor: Option<PublicKey>,
-    /// Keep offering the previous index's artifacts that these sources do not
-    /// replace. That index must be signed by one of the keys.
-    pub keep_previous: bool,
+    /// What to keep offering of the previous index, besides what these sources
+    /// replace. Unless it is nothing, one of the keys must have signed that index.
+    pub keep: Keep,
     pub clock: Clock,
+}
+
+/// Which artifacts of the previous index stay on offer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Keep {
+    #[default]
+    Nothing,
+    Everything,
+    /// Those for host builds with these compatibility strings.
+    Builds(Vec<String>),
 }
 
 /// A folder in the installed layout, as `package-plugin.py --install-root`
@@ -124,8 +134,13 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
             }
         }
     }
-    if options.keep_previous {
-        for release in previous.into_iter().flat_map(|index| index.plugins) {
+    for mut release in previous.into_iter().flat_map(|index| index.plugins) {
+        release.artifacts.retain(|artifact| match &options.keep {
+            Keep::Nothing => false,
+            Keep::Everything => true,
+            Keep::Builds(builds) => builds.contains(&artifact.compatibility),
+        });
+        if !release.artifacts.is_empty() {
             keep_release(&mut releases, release);
         }
     }
@@ -189,7 +204,7 @@ fn previous_index(
     let unsigned = || index::verify(&bytes, &Expected::Unsigned).ok();
     let verified = match ours.or_else(|| if keys.is_empty() { unsigned() } else { None }) {
         Some(verified) => verified,
-        None if options.keep_previous => {
+        None if options.keep != Keep::Nothing => {
             return Err(refuse(
                 "the previous index is not signed by this key, so its entries cannot be kept",
             ));

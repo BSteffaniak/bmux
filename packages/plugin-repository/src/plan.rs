@@ -29,6 +29,18 @@ pub struct PlanRequest {
     /// their versions, besides the bundled ones. They satisfy dependencies and
     /// are never installed over.
     pub present: BTreeMap<String, String>,
+    pub parts: Parts,
+}
+
+/// Which components of the plugins a plan installs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Parts {
+    #[default]
+    All,
+    /// Those a plugin was installed with.
+    AsInstalled,
+    /// This one alone, unless the plugin is already here with others.
+    Only(ComponentRole),
 }
 
 impl PlanRequest {
@@ -37,7 +49,7 @@ impl PlanRequest {
     pub fn plugin(plugin: PluginRequest) -> Self {
         Self {
             plugins: vec![plugin],
-            present: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -208,17 +220,24 @@ impl PluginRepositories {
         self.run(move |inner| inner.plan(request)).await
     }
 
-    /// Plan updating every plugin installed from a repository.
+    /// Plan updating the plugins installed from a repository: all of them, or
+    /// those `named`.
     ///
     /// # Errors
     ///
     /// As [`Self::plan`].
-    pub async fn plan_updates(&self, present: BTreeMap<String, String>) -> Result<InstallPlan> {
+    pub async fn plan_updates(
+        &self,
+        named: Vec<String>,
+        present: BTreeMap<String, String>,
+    ) -> Result<InstallPlan> {
         self.run(move |inner| {
             let plugins = discover_installed_plugins(&inner.config.install_root)?
                 .into_iter()
                 .filter(|(id, _)| {
-                    !inner.config.bundled.contains_key(id) && !present.contains_key(id)
+                    (named.is_empty() || named.contains(id))
+                        && !inner.config.bundled.contains_key(id)
+                        && !present.contains_key(id)
                 })
                 .filter(|(_, plugin)| {
                     plugin.as_ref().is_ok_and(|plugin| {
@@ -227,7 +246,11 @@ impl PluginRepositories {
                 })
                 .map(|(id, _)| PluginRequest::new(id))
                 .collect();
-            inner.plan(PlanRequest { plugins, present })
+            inner.plan(PlanRequest {
+                plugins,
+                present,
+                parts: Parts::AsInstalled,
+            })
         })
         .await
     }
@@ -266,6 +289,7 @@ struct Resolver<'a> {
     /// Versions the host provides itself.
     host: BTreeMap<String, String>,
     requests: BTreeMap<String, PluginRequest>,
+    parts: Parts,
     installed: BTreeMap<String, Current>,
     damaged: BTreeMap<String, String>,
     chosen: BTreeMap<String, Choice<'a>>,
@@ -305,6 +329,7 @@ impl Inner {
             inner: self,
             repositories: &repositories,
             host,
+            parts: request.parts,
             requests: request
                 .plugins
                 .into_iter()
@@ -322,6 +347,17 @@ impl Inner {
 }
 
 impl<'a> Resolver<'a> {
+    /// The one component of `id` to install, or `None` for all.
+    fn only(&self, id: &str) -> Option<ComponentRole> {
+        let installed = self.installed.get(id).map(|current| current.version.only);
+        match (self.parts, installed) {
+            (Parts::All, _) | (Parts::AsInstalled, None) => None,
+            (Parts::AsInstalled, Some(only)) => only,
+            (Parts::Only(role), None) => Some(role),
+            (Parts::Only(role), Some(only)) => only.filter(|only| *only == role),
+        }
+    }
+
     fn resolve(&mut self) {
         let requested: Vec<_> = self.requests.keys().cloned().collect();
         for id in &requested {
@@ -376,6 +412,20 @@ impl<'a> Resolver<'a> {
         let Some(version) = version else {
             return !requirements.iter().any(|requirement| requirement.required);
         };
+        // One part of a plugin is not what a whole one needs.
+        if self.parts == Parts::All
+            && provided.is_none()
+            && !self.chosen.contains_key(id)
+            && requirements.iter().any(|requirement| {
+                requirement.required && self.chosen.contains_key(&requirement.plugin)
+            })
+            && self
+                .installed
+                .get(id)
+                .is_some_and(|current| current.version.only.is_some())
+        {
+            return false;
+        }
         let satisfied = requirements
             .iter()
             .all(|requirement| version::satisfies(&version, &requirement.version_req));
@@ -458,6 +508,7 @@ impl<'a> Resolver<'a> {
                     .iter()
                     .all(|requirement| version::satisfies(version, &requirement.version_req))
         };
+        let only = self.only(id);
         let mut releases: Vec<&'a Release> = repository
             .index
             .iter()
@@ -467,7 +518,7 @@ impl<'a> Resolver<'a> {
         releases.sort_by(|left, right| version::compare(&right.version, &left.version));
         let Some(newest) = releases
             .iter()
-            .find(|release| choose_artifacts(release, &self.inner.config).is_ok())
+            .find(|release| choose_artifacts(release, &self.inner.config, only).is_ok())
             .or_else(|| releases.first())
         else {
             return Err(Conflict::NotFound {
@@ -481,7 +532,7 @@ impl<'a> Resolver<'a> {
             .copied()
             .filter(|release| fits(&release.version))
         {
-            match choose_artifacts(release, &self.inner.config) {
+            match choose_artifacts(release, &self.inner.config, only) {
                 Ok(artifacts) => {
                     let current = self.installed.get(id).filter(|current| {
                         origin_id(&current.version) == Some(repository.info.id.as_str())
@@ -717,6 +768,12 @@ impl<'a> Resolver<'a> {
             compatibility: artifacts
                 .first()
                 .map(|artifact| artifact.compatibility.clone()),
+            only: self.only(id).filter(|only| {
+                release
+                    .artifacts
+                    .iter()
+                    .any(|artifact| artifact.component != *only)
+            }),
         };
         let declared = |capability: &String| {
             current.is_some_and(|current| current.capabilities.contains(capability))

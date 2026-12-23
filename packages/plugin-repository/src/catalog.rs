@@ -89,6 +89,8 @@ pub enum Availability {
     Incomplete,
     #[error("its files are larger than this host accepts")]
     TooLarge,
+    #[error("it has no part of the wanted kind")]
+    NoSuchComponent,
 }
 
 impl PluginRepositories {
@@ -209,15 +211,16 @@ impl Inner {
         installed: Option<&InstalledPlugin>,
     ) -> PluginListing {
         releases.sort_by(|left, right| version::compare(&right.version, &left.version));
+        let current = installed.and_then(|plugin| current_version(plugin).ok().flatten());
+        let only = current.as_ref().and_then(|current| current.only);
         let choices = releases
             .iter()
-            .map(|release| (*release, choose_artifacts(release, &self.config)));
+            .map(|release| (*release, choose_artifacts(release, &self.config, only)));
         let usable = choices.clone().find(|(_, artifacts)| artifacts.is_ok());
         // There is at least one release: they were grouped by id.
         let (release, artifacts) = usable
             .or_else(|| choices.clone().next())
             .unwrap_or_else(|| unreachable!("a listed plugin has a release"));
-        let current = installed.and_then(|plugin| current_version(plugin).ok().flatten());
         let bundled = self.config.bundled.contains_key(&release.id);
         let update_available = !bundled
             && artifacts.as_ref().is_ok_and(|artifacts| {
@@ -281,11 +284,12 @@ fn matches(listing: &PluginListing, words: &[String]) -> bool {
     words.iter().all(|word| text.contains(word))
 }
 
-/// The libraries of `release` this host uses: all of its components, for one
-/// accepted host build.
+/// The libraries of `release` this host uses: all of its components, or the
+/// `only` one, for one accepted host build.
 pub fn choose_artifacts<'a>(
     release: &'a Release,
     config: &Config,
+    only: Option<ComponentRole>,
 ) -> Result<Vec<&'a Artifact>, Availability> {
     let for_target: Vec<_> = release
         .artifacts
@@ -297,6 +301,7 @@ pub fn choose_artifacts<'a>(
     }
     let roles: Vec<_> = [ComponentRole::Backend, ComponentRole::Frontend]
         .into_iter()
+        .filter(|role| only.is_none_or(|only| only == *role))
         .filter(|role| {
             release
                 .artifacts
@@ -304,6 +309,9 @@ pub fn choose_artifacts<'a>(
                 .any(|artifact| artifact.component == *role)
         })
         .collect();
+    if roles.is_empty() {
+        return Err(Availability::NoSuchComponent);
+    }
     let accepted = &config.compatibility;
     for compatibility in accepted {
         let chosen: Option<Vec<_>> = roles
@@ -386,6 +394,7 @@ pub fn current_version(plugin: &InstalledPlugin) -> Result<Option<SelectedVersio
         components,
         origin: None,
         compatibility: None,
+        only: None,
     }))
 }
 

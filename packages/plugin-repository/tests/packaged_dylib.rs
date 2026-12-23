@@ -69,7 +69,7 @@ async fn a_packaged_plugin_is_published_and_installed_over_http() {
             revision: None,
             lifetime: Duration::from_secs(60),
             successor: None,
-            keep_previous: false,
+            keep: bmux_plugin_repository::Keep::Nothing,
             clock: Clock::new(|| NOW),
         },
         vec![key.clone()],

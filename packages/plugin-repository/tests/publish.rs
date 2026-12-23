@@ -2,7 +2,7 @@
 
 mod support;
 
-use bmux_plugin_repository::{Error, SecretKey, publish};
+use bmux_plugin_repository::{Error, Keep, SecretKey, publish};
 use support::{DAY, Host, Repository, plugin, request};
 
 #[switchy_async::test]
@@ -51,7 +51,7 @@ async fn previous_releases_can_be_kept() {
     let repository = Repository::with(&[plugin("example.one", "1.0.0")]).await;
     let first_file = repository.library_file();
     let mut options = repository.options(&[plugin("example.one", "2.0.0")]);
-    options.keep_previous = true;
+    options.keep = Keep::Everything;
     // Only for an index this key signed.
     let other = publish(options.clone(), vec![SecretKey::generate()]).await;
     assert!(matches!(other, Err(Error::Publish(_))), "{other:?}");
@@ -64,7 +64,7 @@ async fn previous_releases_can_be_kept() {
 
     // The same version for another host build is offered beside the first.
     let mut options = repository.options(&[plugin("example.one", "2.0.0").build("b")]);
-    options.keep_previous = true;
+    options.keep = Keep::Everything;
     options.sources[0].compatibility = "host-build-2".into();
     std::fs::remove_file(&first_file).unwrap();
     let report = publish(options, vec![repository.key.clone()])
@@ -79,6 +79,17 @@ async fn previous_releases_can_be_kept() {
         .find(|release| release.version == "2.0.0")
         .unwrap();
     assert_eq!(newest.artifacts.len(), 2);
+
+    // Or just what was built for the hosts still served.
+    let mut options = repository.options(&[plugin("example.one", "3.0.0")]);
+    options.keep = Keep::Builds(vec!["host-build-2".into()]);
+    publish(options, vec![repository.key.clone()])
+        .await
+        .unwrap();
+    let kept = repository.index().plugins;
+    let versions: Vec<_> = kept.iter().map(|release| &release.version[..]).collect();
+    assert_eq!(versions, ["2.0.0", "3.0.0"]);
+    assert_eq!(kept[0].artifacts.len(), 1);
 }
 
 #[switchy_async::test]

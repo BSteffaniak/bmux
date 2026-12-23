@@ -668,6 +668,7 @@ fn one_component(release: &Release, artifact: &Artifact) -> SelectedVersion {
         components,
         origin: None,
         compatibility: None,
+        only: None,
     }
 }
 

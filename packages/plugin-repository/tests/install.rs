@@ -9,14 +9,15 @@ use std::process::Command;
 
 use bmux_plugin::{PLUGIN_SELECTION_FILE, discover_installed_artifacts};
 use bmux_plugin_repository::{
-    Availability, Conflict, Error, Limits, PlanRequest, PluginRepositories, PluginRequest,
+    Availability, Conflict, Error, InstallPlan, Limits, Parts, PlanRequest, PluginRepositories,
+    PluginRequest,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use support::{Host, Plugin, Repository, Server, plugin, request};
 
 const BOTH: &[&str] = &["backend", "frontend"];
 
-fn only_conflict(plan: &bmux_plugin_repository::InstallPlan) -> &Conflict {
+fn only_conflict(plan: &InstallPlan) -> &Conflict {
     let [conflict] = &plan.conflicts[..] else {
         panic!("one conflict expected: {:?}", plan.conflicts);
     };
@@ -89,7 +90,10 @@ async fn install_update_roll_back_and_remove_over_folder_and_http() {
         assert_eq!(listing.installed.unwrap().version, "1.0.0");
         assert!(host.search("absent").await.unwrap().plugins.is_empty());
 
-        let plan = host.plan_updates(BTreeMap::new()).await.unwrap();
+        let plan = host
+            .plan_updates(Vec::new(), BTreeMap::new())
+            .await
+            .unwrap();
         assert_eq!(plan.steps[0].replaces.as_deref(), Some("1.0.0"));
         assert_eq!(plan.steps[0].added_capabilities, [""; 0]);
         host.apply(&plan).await.unwrap();
@@ -366,6 +370,69 @@ async fn a_rebuild_of_the_same_version_is_an_update() {
 }
 
 #[switchy_async::test]
+async fn one_part_of_a_plugin_stays_one_part_until_the_whole_is_wanted() {
+    let both = |version| plugin("example.one", version).roles(&["backend", "frontend"]);
+    let repository = Repository::with(&[
+        both("1.0.0"),
+        plugin("example.server", "1.0.0"),
+        plugin("example.user", "1.0.0").needs("example.one", "*"),
+    ])
+    .await;
+    let host = Host::with(&repository).await;
+    let frontend = |id: &str| PlanRequest {
+        parts: Parts::Only(ComponentRole::Frontend),
+        ..request(id)
+    };
+    let parts = |plan: &InstallPlan| {
+        plan.steps
+            .iter()
+            .map(|step| (step.plugin_id.clone(), step.components.len()))
+            .collect::<Vec<_>>()
+    };
+    let plan = host.plan(frontend("example.server")).await.unwrap();
+    assert!(matches!(
+        only_conflict(&plan),
+        Conflict::Incompatible { .. }
+    ));
+
+    let plan = host.plan(frontend("example.one")).await.unwrap();
+    assert_eq!(parts(&plan), [("example.one".to_owned(), 1)]);
+    host.apply(&plan).await.unwrap();
+    assert!(!host.catalog().await.unwrap().plugins[0].update_available);
+    let updates = async || {
+        host.plan_updates(Vec::new(), BTreeMap::new())
+            .await
+            .unwrap()
+    };
+    assert_eq!(parts(&updates().await), []);
+
+    repository
+        .publish(&[
+            both("2.0.0"),
+            plugin("example.user", "1.0.0").needs("example.one", "*"),
+        ])
+        .await;
+    host.refresh(&repository.id()).await.unwrap();
+    let plan = updates().await;
+    assert_eq!(parts(&plan), [("example.one".to_owned(), 1)]);
+    host.apply(&plan).await.unwrap();
+
+    // A plugin installed here in full needs all of it.
+    let plan = host.plan(request("example.user")).await.unwrap();
+    assert_eq!(
+        parts(&plan),
+        [
+            ("example.one".to_owned(), 2),
+            ("example.user".to_owned(), 1)
+        ]
+    );
+    host.apply(&plan).await.unwrap();
+    // What is here in full stays so.
+    let plan = host.plan(frontend("example.one")).await.unwrap();
+    assert_eq!((plan.steps.len(), plan.unchanged.len()), (0, 1));
+}
+
+#[switchy_async::test]
 async fn an_older_version_is_installed_only_when_asked_for() {
     let repository = Repository::with(&[
         plugin("example.one", "1.0.0"),
@@ -445,7 +512,10 @@ async fn another_repository_never_takes_over_an_installed_plugin() {
     host.approve(&second).await;
 
     // Updates come from its own repository only.
-    let plan = host.plan_updates(BTreeMap::new()).await.unwrap();
+    let plan = host
+        .plan_updates(Vec::new(), BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!((plan.steps.len(), plan.conflicts.len()), (0, 0));
     let listings = host.catalog().await.unwrap().plugins;
     assert_eq!(listings.len(), 2);
