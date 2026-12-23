@@ -271,6 +271,11 @@ pub type HostIdFn = fn(&mut crate::Runtime, usize, u32, &Value, &[Value]) -> cra
 /// state it reads lives with its realm
 /// ([`crate::Runtime::set_realm_host_data`]), so functions like it can be created on first
 /// access ([`crate::Runtime::define_host_method`]) and share no per-function allocation.
+///
+/// A realm image copies it verbatim into every runtime of the process, on any thread
+/// ([`crate::Runtime::capture_realm_image`]): `call`, `key` and `datum` must mean the same in
+/// all of them (function pointers and indexes into tables every runtime has alike, never an
+/// address of one runtime's or one thread's data).
 #[derive(Clone, Copy, Debug)]
 pub struct HostId {
     /// The entry point.

@@ -510,7 +510,14 @@ kept by path and cached again for the copy's code. A copy can be captured again.
 declines code that is not in the tree (`eval`, `Function`), host closures, generators and
 pending jobs; the host's rooted values and realm data are its own (cell handles mean the same
 cells in a copy, so it roots them again and sets its data; `bmux_web_api` does both for the
-prelude's definitions).
+prelude's definitions). What the host put in cells (host functions' identities, host
+objects' classes and slots) is copied verbatim into copies on any thread, so it must mean the
+same in every runtime of the process. The image records each closure's place in the source
+and kind, and a copy whose bytes lead a path to another function is refused. A capture whose
+own collection made finalization cleanups due declines (the runtime runs them; a copy never
+would). Not carried into copies: pending jobs (capture needs none), the rejections tracked
+for the host (a copy starts with none), and compiled regular expressions (each copy compiles
+its image's again, eagerly).
 
 Paths keep the image independent of where a runtime's code lives, which is what sharing the
 code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it

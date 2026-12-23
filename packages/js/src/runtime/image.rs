@@ -37,6 +37,28 @@ type ScriptBytes = (Arc<str>, Arc<[u8]>);
 /// the instruction's constant index.
 type Template = (Box<[u32]>, u32, crate::value::Gc);
 
+/// What a closure's code was where the capture found it: a copy checks that the function at
+/// its path is the same (its place in the source and its kind) before running it, as bytes
+/// other than the image's (a cache's later ones) are trusted only to load to the same tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mark {
+    span: (u32, u32),
+    kind: crate::ast::FunctionKind,
+    flags: [bool; 3],
+    length: u32,
+}
+
+impl Mark {
+    const fn of(code: &crate::bytecode::FunctionCode) -> Self {
+        Self {
+            span: code.span,
+            kind: code.kind,
+            flags: [code.is_async, code.is_generator, code.is_class_constructor],
+            length: code.length,
+        }
+    }
+}
+
 /// A realm as the process keeps it for copying into later runtimes (see the module docs).
 pub struct RealmImage {
     /// The atom base the image's atom ids are from.
@@ -49,6 +71,8 @@ pub struct RealmImage {
     /// script's index first) and the instruction's constant index: each copy caches them for
     /// its own code at those paths.
     templates: Box<[Template]>,
+    /// What each closure's code is (in the order of the heap image's closure codes).
+    marks: Box<[Mark]>,
     /// Runtime state, cloned into each copy (behind a lock: shapes keep lookup counters).
     state: Mutex<State>,
 }
@@ -220,6 +244,15 @@ fn load(
     let (Some(codes), Some(layouts), Some(templates)) = (codes, layouts, templates) else {
         return Err(options);
     };
+    // Each path leads to the function the capture found there.
+    let same = codes.len() == image.marks.len()
+        && codes
+            .iter()
+            .zip(&image.marks)
+            .all(|(code, mark)| Mark::of(code) == *mark);
+    if !same {
+        return Err(options);
+    }
     let space = crate::heap::SpaceOptions {
         protect_uncommitted: options.protect_uncommitted_heap,
         ..crate::heap::SpaceOptions::default()
@@ -284,6 +317,12 @@ impl Runtime {
     /// What the host keeps is its own: values it roots (cell handles mean the same cells in
     /// every copy, so a host roots them again there) and its realm data
     /// ([`Runtime::set_realm_host_data`]), which a copy starts without.
+    ///
+    /// What the host put in the realm's cells is copied verbatim into every copy, on any
+    /// thread: host functions' identities ([`crate::object::HostId`]: entry points, keys and
+    /// data) and host objects' classes and internal slots must mean the same in every runtime
+    /// of the process (function pointers, ids into tables every runtime has alike), never an
+    /// address of one runtime's or one thread's data.
     ///
     /// The runtime's state is checked first, without cost. Capture then collects (a full
     /// collection, which a capture that declines over its cells has still done: what such
@@ -483,8 +522,15 @@ impl Named {
 /// and names its scripts' functions.
 fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
     rt.heap.pins.clear();
+    let jobs = rt.jobs.len();
     rt.collect_garbage();
     rt.heap.finish_sweep();
+    // The collection found registered targets dead and queued their cleanups: they are this
+    // runtime's to run, and a copy would never run them (its registries no longer hold the
+    // cells). The runtime runs them as it would have; a later capture may then succeed.
+    if rt.jobs.len() != jobs {
+        return Err(Declined::State("finalizers due"));
+    }
     let mut named = Named {
         scripts: Vec::new(),
         tops: Vec::new(),
@@ -585,6 +631,17 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         code: &code,
         layout: &layout,
     })?;
+    // What each closure's path leads to here (the same function a copy's load must find).
+    let marks = heap
+        .closure_codes()
+        .iter()
+        .map(|path| {
+            let (script, rest) = path.split_first()?;
+            let found = code_at(named.tops.get(*script as usize)?, rest, &mut Decoded::new())?;
+            Some(Mark::of(&found))
+        })
+        .collect::<Option<Box<[Mark]>>>()
+        .ok_or(Declined::Cell("code outside the scripts"))?;
     let scripts = named.scripts;
     let state = State {
         shapes: rt.shapes.clone(),
@@ -616,6 +673,7 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         heap,
         scripts: scripts.into_boxed_slice(),
         templates: templates.into_boxed_slice(),
+        marks,
         state: Mutex::new(state),
     })
 }
@@ -657,6 +715,45 @@ mod tests {
         fn store_blob(&self, source: &Arc<str>, bytes: Arc<[u8]>) {
             *self.0.borrow_mut() = Some((bytes, Arc::clone(source)));
         }
+    }
+
+    #[test]
+    fn copies_refuse_paths_that_lead_to_other_functions() {
+        const SRC: &str = "var f = function (a, b) { return a + b; };
+            var g = async function () { return 1; }; void 0;";
+        let cache = Rc::new(Cache::default());
+        let runtime = |base: Option<&Arc<AtomBase>>| {
+            let mut rt = Runtime::new(RuntimeOptions {
+                atom_base: base.cloned(),
+                realm_image: false,
+                ..RuntimeOptions::default()
+            });
+            rt.set_script_code_cache(Some(
+                Rc::clone(&cache) as Rc<dyn crate::runtime::ModuleCodeCache>
+            ));
+            rt
+        };
+        let mut first = runtime(None);
+        run(&mut first, SRC);
+        let base = Arc::new(first.freeze_atoms());
+        drop(first);
+        let mut captured = runtime(Some(&base));
+        run(&mut captured, SRC);
+        let mut image = capture(&mut captured, &base).expect("captured");
+        assert_eq!(image.marks.len(), 2);
+        let options = || RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            ..RuntimeOptions::default()
+        };
+        let mut copy = copied(options(), &image, None).ok().expect("a copy");
+        assert_eq!(run(&mut copy, "f(1, 2) + typeof g"), "3function");
+        // Bytes whose tree has another function at a closure's path (as damaged or foreign
+        // bytes could): no copy.
+        image.marks[0].span.0 += 1;
+        assert!(copied(options(), &image, None).is_err());
+        image.marks[0].span.0 -= 1;
+        image.marks[1].flags[0] = !image.marks[1].flags[0];
+        assert!(copied(options(), &image, None).is_err());
     }
 
     #[test]
@@ -843,6 +940,36 @@ mod tests {
             ),
             "true"
         );
+    }
+
+    #[test]
+    fn finalizers_a_capture_makes_due_stay_with_the_runtime() {
+        let base = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        let options = |realm_image| RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            realm_image,
+            ..RuntimeOptions::default()
+        };
+        let mut rt = Runtime::new(options(false));
+        run(
+            &mut rt,
+            "var log = []; var r = new FinalizationRegistry(Array.prototype.push.bind(log));
+             r.register({}, 1); r.register({}, 2); 0",
+        );
+        // The capture's collection makes both cleanups due: it declines, and the runtime
+        // runs them.
+        assert_eq!(
+            capture(&mut rt, &base).err(),
+            Some(Declined::State("finalizers due"))
+        );
+        rt.run_jobs().expect("jobs");
+        assert_eq!(run(&mut rt, "log.join()"), "1,2");
+        // Nothing due now: the realm is captured, and copies see what ran.
+        let image = capture(&mut rt, &base).expect("captured");
+        let mut copied = copy(options(true), &image);
+        copied.collect_garbage();
+        copied.run_jobs().expect("jobs");
+        assert_eq!(run(&mut copied, "log.join()"), "1,2");
     }
 
     #[test]
