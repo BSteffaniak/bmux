@@ -13,7 +13,7 @@
 //! # fail on a >3% instruction or allocation regression against tests/bench/baseline-<engine>.txt
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --check-baseline
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --update-baseline
-//! # page turns (cold, warm and third), interleaved with the QuickJS build's (`--no-run` prints its
+//! # page turns (cold, warm, third and fourth), interleaved with the QuickJS build's (`--no-run` prints its
 //! # path): medians of wall time, user cycles and instructions (see the crate README)
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
 //!     --turns --other <bench_engines built with native,quickjs> [--runs 9] [--filter react]
@@ -734,12 +734,14 @@ mod gates {
     }
 
     /// The turns `--turn-child` measures, in order.
-    const TURN_KINDS: [&str; 3] = ["cold", "warm", "third"];
+    const TURN_KINDS: [&str; 4] = ["cold", "warm", "third", "fourth"];
 
     /// `--turn-child`: a cold turn of `name` in this fresh process, then a warm one (a second
-    /// document: the engine's code cache, if any, is populated) and a third (the process's
-    /// steady state: what the second document offered the cache is loaded, and one-time
-    /// work of the second setup, such as freezing a shared atom base, is done).
+    /// document: the engine's code cache, if any, is populated), a third (what the second
+    /// document offered the cache is loaded, and one-time work of the second setup, such as
+    /// freezing a shared atom base, is done) and a fourth (the process's steady state: on
+    /// `bmux_js`, documents set up from the realm image of the prelude's definitions the
+    /// third captured).
     pub fn turn_child(name: &str) {
         bmux_bench::allocations::set_counting(false);
         println!("ENGINE {ENGINE}");
@@ -950,14 +952,17 @@ mod gates {
         phase_boundary(stage.name(), start);
     }
 
-    /// `--phases-child`: a cold turn of `name`, then a warm one whose phases it prints
-    /// (instructions and cycles; `unattributed` is the rest of the turn's counts).
-    pub fn phases_child(name: &str) {
+    /// `--phases-child`: turns of `name` until the `nth` (a cold turn first: the second is a
+    /// warm one, see [`TURN_KINDS`]), whose phases it prints (instructions and cycles;
+    /// `unattributed` is the rest of the turn's counts).
+    pub fn phases_child(name: &str, nth: usize) {
         bmux_bench::allocations::set_counting(false);
         bmux_layout::probe::install(layout_boundary);
         bmux_web_api::probe::install(phase_boundary);
         println!("ENGINE {ENGINE}");
-        let _ = turn(name);
+        for _ in 1..nth.max(1) {
+            let _ = turn(name);
+        }
         let take = || {
             std::mem::take(
                 &mut *PHASES
@@ -981,10 +986,11 @@ mod gates {
         println!("PHASE total {instructions} {cycles}");
     }
 
-    /// `--phases`: each page's warm turn split by phase, medians of `runs` fresh processes per
-    /// engine (interleaved with `other`'s, as in `--turns`).
+    /// `--phases`: each page's `nth` turn (`--nth`, the warm second by default) split by
+    /// phase, medians of `runs` fresh processes per engine (interleaved with `other`'s, as in
+    /// `--turns`).
     #[allow(clippy::cast_precision_loss)] // Counts far below 2^52.
-    pub fn phases(runs: usize, other: Option<&str>, filter: Option<&str>) {
+    pub fn phases(runs: usize, nth: usize, other: Option<&str>, filter: Option<&str>) {
         let me = std::env::current_exe().expect("bench binary");
         let mut binaries = vec![me.to_string_lossy().into_owned()];
         binaries.extend(other.map(str::to_string));
@@ -998,7 +1004,7 @@ mod gates {
             for _ in 0..runs {
                 for (b, binary) in binaries.iter().enumerate() {
                     let output = Command::new(binary)
-                        .args(["--phases-child", page])
+                        .args(["--phases-child", page, "--nth", &nth.to_string()])
                         .output()
                         .expect("child process");
                     assert!(
@@ -1083,7 +1089,7 @@ fn main() {
             return;
         }
         if let Some(at) = args.iter().position(|a| a == "--phases-child") {
-            gates::phases_child(&args[at + 1]);
+            gates::phases_child(&args[at + 1], number("--nth").unwrap_or(2));
             return;
         }
         if let Some(at) = args.iter().position(|a| a == "--turn-child") {
@@ -1101,7 +1107,12 @@ fn main() {
                 .position(|a| a == "--other")
                 .and_then(|at| args.get(at + 1))
                 .map(String::as_str);
-            gates::phases(number("--runs").unwrap_or(5), other, filter);
+            gates::phases(
+                number("--runs").unwrap_or(5),
+                number("--nth").unwrap_or(2),
+                other,
+                filter,
+            );
             return;
         }
         if args.iter().any(|a| a == "--turns") {
