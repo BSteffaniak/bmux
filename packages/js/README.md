@@ -467,16 +467,17 @@ copy the regions into a fresh cage (`Space::adopt_image`), rewrite the raw addre
 old cage (slot vectors, accessor pairs, kind payloads, environment bindings) and write every
 field that owns memory outside the cage fresh (`OwnedField`: dictionary properties, element
 buffers, native functions' captured values, closures' class elements, `Map` / `Set` /
-`WeakMap` / `WeakSet` entries, bound arguments, promise reactions, regular expressions
-compiled again from source and flags), never dropping the copied bits; a panic before the
-last one is written forgets the copied cells (a failed restore leaks instead of freeing what
-is not its own). Restored cells are old and immortal: never swept, traced as roots by major
-collections, their writes recorded by the barrier. A copy's weak collections are its weak
-containers, so entries keyed by its own objects are ephemerons and cleared as anywhere (keys
-that are image cells never die). Capture declines a realm holding anything else that owns
-memory outside the cage (host closures, generators, `WeakRef`s and finalization registries,
-buffers, `Intl` objects, iterator state, errors with a stack, `BigInt`s) or a host weak
-table that is not empty, and its runtime then simply builds its realm
+`WeakMap` / `WeakSet` entries, `WeakRef` targets, finalization registries' cells, bound
+arguments, promise reactions, regular expressions compiled again from source and flags),
+never dropping the copied bits; a panic before the last one is written forgets the copied
+cells (a failed restore leaks instead of freeing what is not its own). Restored cells are old
+and immortal: never swept, traced as roots by major collections, their writes recorded by the
+barrier. A copy's weak containers from the image are its own, so what its own objects key or
+target is traced as ephemerons, cleared and finalized as anywhere (referents that are image
+cells never die). Capture declines a realm holding anything else that owns memory outside
+the cage (host closures, generators, buffers, `Intl` objects, iterator state, errors with a
+stack, `BigInt`s), a host weak table that is not empty or pending finalizers, and its runtime
+then simply builds its realm
 as before; `Runtime::realm_image_declines` lists every reason with its count of cells.
 `RuntimeOptions::realm_image = false` turns copying off. A bare realm is some 500 cells (128
 builtin functions, the rest made on first use). Image cells are never freed in a copy: they

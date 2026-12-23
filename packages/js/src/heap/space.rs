@@ -270,6 +270,10 @@ pub enum OwnedField {
     EnvLayout,
     /// A Map's, Set's, `WeakMap`'s or `WeakSet`'s entries.
     Collection(Box<crate::object::MapData>, Collection),
+    /// A `WeakRef`'s target.
+    WeakRef(crate::value::Value),
+    /// A `FinalizationRegistry`'s cleanup callback and registered cells.
+    Registry(Box<crate::object::RegistryData>),
     /// A bound function's bound arguments.
     BoundArgs(Vec<crate::value::Value>),
     /// A promise's state (its reaction lists).
@@ -287,6 +291,19 @@ pub enum OwnedField {
         /// The parsed flags.
         flag_set: crate::regexp::FlagSet,
     },
+}
+
+impl OwnedField {
+    /// Whether the field's cell is a weak container (a copy lists it as one).
+    #[must_use]
+    pub const fn is_weak(&self) -> bool {
+        matches!(
+            self,
+            Self::Collection(_, Collection::WeakMap | Collection::WeakSet)
+                | Self::WeakRef(_)
+                | Self::Registry(_)
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1821,6 +1838,15 @@ unsafe fn write_object_field(
             OwnedField::Collection(data, collection) => {
                 let kind = collection.kind(Box::new((**data).clone()));
                 std::ptr::addr_of_mut!((*o).kind).write(kind);
+            }
+            OwnedField::WeakRef(target) => {
+                std::ptr::addr_of_mut!((*o).kind)
+                    .write(crate::object::ObjectKind::WeakRef(Box::new(target.clone())));
+            }
+            OwnedField::Registry(data) => {
+                std::ptr::addr_of_mut!((*o).kind).write(
+                    crate::object::ObjectKind::FinalizationRegistry(Box::new((**data).clone())),
+                );
             }
             OwnedField::BoundArgs(args) => {
                 if let crate::object::ObjectKind::Bound(b) = &mut (*o).kind {
