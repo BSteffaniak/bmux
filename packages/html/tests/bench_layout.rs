@@ -30,6 +30,9 @@
 //! * `print/PAGE/a4`: printing (`Document::paginate`) on A4 pages of 8x16 px cells: print
 //!   styles, a layout of its own and fragmentation onto pages, each page painted. Pages:
 //!   the docs page and the root-scrolled page of about 2 000 elements.
+//! * `relayout/PAGE/edit`: a small change per step (a heading's text alternating between a
+//!   short and a longer, wrapping one), then a layout at the same width. Pages: the
+//!   root-scrolled page of about 2 000 elements and the multi-column pages.
 //! * `query/PAGE/QUERY-cold` right after a layout at a new width, and `-warm` again with
 //!   nothing changed: find (one match, many), focus steps, a fragment anchor, `links_in`.
 //!
@@ -415,7 +418,50 @@ fn measure(options: &Options) -> Report {
             print_case(&label, &source(), options, &mut report);
         }
     }
+    let edited_pages: [Page; 3] = [
+        ("root-2k", || root_scrolled(150), false),
+        ("multicol-2k", || multicol(150), false),
+        ("multicol-2k-window", || multicol(150), true),
+    ];
+    for (name, source, window) in edited_pages {
+        let label = format!("relayout/{name}/edit");
+        if options.keeps(&label) {
+            edit(&label, &source(), window, options, &mut report);
+        }
+    }
     report
+}
+
+/// A small change per step: the heading of section 75 alternates between its own text and
+/// a longer one wrapping over more lines (what follows it moves), then a layout at the
+/// same width.
+fn edit(label: &str, source: &str, window: bool, options: &Options, report: &mut Report) {
+    let document = load(source);
+    document.set_layout_threads(1).unwrap();
+    if window {
+        document.set_root_window(Some(0..40)).unwrap();
+    }
+    let _ = document.layout(Viewport::new(100, 40));
+    let heading = document
+        .with_page(|hosted| hosted.page.borrow().element_by_id("s75"))
+        .unwrap()
+        .expect("section 75");
+    let mut collect = Collect::default();
+    for step in 0..options.steps {
+        let text = if step % 2 == 0 {
+            "Section 75, edited: a longer heading that wraps over more lines than before"
+        } else {
+            "Section 75"
+        };
+        document
+            .with_page(move |hosted| hosted.page.borrow_mut().set_text_content(heading, text))
+            .unwrap()
+            .expect("textContent");
+        let snapshot = collect.run(|| document.layout(Viewport::new(100, 40)));
+        assert!(snapshot.error.is_none());
+        idle(&document, 100, snapshot.pending, step);
+    }
+    collect.finish(label.to_string(), report);
 }
 
 /// [`root_scrolled`]'s sections in a three-column multi-column container.
