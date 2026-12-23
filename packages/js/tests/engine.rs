@@ -1202,3 +1202,51 @@ fn cached_writes_never_add_properties_to_exotic_receivers() {
         "0|||foo=7|bar=8|1|",
     );
 }
+
+/// A `for` loop tests at the bottom (one jump to the test before the first iteration, then
+/// one conditional backward jump): `continue` still runs the update and the per-iteration copy
+/// of `let` bindings, labelled `break` and `continue` leave or resume the right loop, a test
+/// false before the first iteration runs no body, and closures capture each iteration's
+/// binding.
+#[test]
+fn bottom_tested_for_loops() {
+    check(
+        "var r = [];
+         for (var i = 0; i < 6; i++) { if (i % 2) continue; r.push(i); }
+         for (var j = 9; j < 3; j++) r.push('never');
+         var k = 0;
+         for (; k < 3;) k++;
+         outer: for (var a = 0; a < 4; a++) {
+           for (var b = 0; b < 4; b++) {
+             if (b === 2) continue outer;
+             if (a === 3) break outer;
+             r.push(a + '' + b);
+           }
+         }
+         var c = 0;
+         for (;;) { if (++c > 4) break; }
+         [r.join(','), i, j, k, a, b, c].join('|')",
+        "0,2,4,00,01,10,11,20,21|6|9|3|3|0|5",
+    );
+    check(
+        "var fs = [];
+         for (let i = 0; i < 5; i++) {
+           if (i === 1) continue;
+           fs.push(() => i);
+           if (i === 3) { i++; continue; }
+         }
+         var gs = [];
+         outer: for (let x = 0; x < 3; x++) {
+           for (let y = 0; y < 3; y++) {
+             gs.push(() => x * 10 + y);
+             if (y === 1) continue outer;
+             if (x === 2) break outer;
+           }
+         }
+         var hs = [];
+         for (let z = 0; z < 2; hs.push(() => z), z++) {}
+         [fs.map(f => f()).join(','), gs.map(g => g()).join(','), hs.map(h => h()).join(',')]
+           .join('|')",
+        "0,2,4|0,1,10,11,20|1,2",
+    );
+}

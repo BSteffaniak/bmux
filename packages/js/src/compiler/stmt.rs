@@ -866,11 +866,11 @@ impl<'s> Compiler<'_, 's> {
                 if per_iteration {
                     self.emit(Instr::CopyEnv);
                 }
+                // Test at the bottom, as for `while`: the update and the test end in one
+                // conditional backward jump per iteration instead of a test at the top and a
+                // jump back to it.
+                let to_test = test.map(|_| self.jmp());
                 let top = self.here();
-                let jf = match test {
-                    Some(t) => Some(self.cond_jump(t, false)?),
-                    None => None,
-                };
                 self.push_loop_target(labels);
                 self.stmt(body)?;
                 let (breaks, continues) = self.pop_loop_target();
@@ -883,9 +883,15 @@ impl<'s> Compiler<'_, 's> {
                 if let Some(u) = update {
                     self.effect_expr(u)?;
                 }
-                self.emit(Instr::Jmp { target: top });
-                if let Some(j) = jf {
-                    self.patch_here(j);
+                match (test, to_test) {
+                    (Some(t), Some(j)) => {
+                        self.patch_here(j);
+                        let jt = self.cond_jump(t, true)?;
+                        self.patch(jt, top);
+                    }
+                    _ => {
+                        self.emit(Instr::Jmp { target: top });
+                    }
                 }
                 for j in breaks {
                     self.patch_here(j);
