@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod artifact;
 pub mod config;
 pub mod corpus;
+pub mod hot_code;
 pub mod instructions;
 #[cfg(feature = "internal")]
 pub mod internal;

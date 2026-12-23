@@ -521,7 +521,7 @@ fn load_base() -> Option<usize> {
 /// Calls `f(kind, value, size, name)` for every function (`kind` 2) and data object (`kind` 1)
 /// symbol of a little-endian ELF64 file's `.symtab`, with `value` relative to the file's first
 /// loadable segment.
-fn elf_symbols(bytes: &[u8], mut f: impl FnMut(u8, usize, usize, &str)) {
+pub(crate) fn elf_symbols(bytes: &[u8], mut f: impl FnMut(u8, usize, usize, &str)) {
     let u16_at = |at: usize| -> Option<usize> {
         Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize)
     };

@@ -26,6 +26,14 @@
 //! # set alone)
 //! cargo test --profile profiling -p bmux_html --features native,bmux_js,peak-sites \
 //!     --test bench_engines -- --peak-sites [--filter react] [--no-stacks]
+//! # hot-code ordering (not a gate; needs callgrind and the `profiling` profile's symbols): run
+//! # the pages under callgrind, write the executed functions hottest first, relink this binary
+//! # with them placed together, and compare the two binaries' `exe resident` with --metrics
+//! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
+//!     --features native,bmux_js --test bench_engines -- --hot-code target/hot-code.txt
+//! nix develop -c cargo rustc --profile profiling -p bmux_html --features native,bmux_js \
+//!     --test bench_engines -- -C link-arg=-Wl,--symbol-ordering-file=target/hot-code.txt \
+//!     -C link-arg=-Wl,--no-warn-symbol-ordering
 //! ```
 //!
 //! Each workload runs in a fresh child process: `cold` is the first run in
@@ -537,6 +545,78 @@ mod gates {
         }
     }
 
+    /// `--hot-code <file>`: runs each page cold once under callgrind and writes the functions
+    /// it executed, hottest first, as an `lld --symbol-ordering-file` for relinking this very
+    /// binary (see [`bmux_bench::hot_code`]; needs the `profiling` profile's symbols).
+    pub fn hot_code(out: &str, filter: Option<&str>) {
+        use bmux_bench::hot_code::{Costs, Functions};
+        let valgrind =
+            std::env::var("BMUX_BENCH_VALGRIND").unwrap_or_else(|_| "valgrind".to_string());
+        let exe = std::env::current_exe().expect("bench binary");
+        let functions = Functions::of_executable(&std::fs::read(&exe).expect("read the bench"));
+        assert!(
+            !functions.is_empty(),
+            "no symbol table: build with --profile profiling"
+        );
+        let object = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("bench file name")
+            .to_string();
+        let data = std::env::temp_dir().join(format!("bmux-hot-code-{}.cg", std::process::id()));
+        let mut costs = Costs::default();
+        for name in WORKLOADS
+            .iter()
+            .filter(|n| filter.is_none_or(|f| n.contains(f)))
+        {
+            let status = Command::new(&valgrind)
+                .args([
+                    "--tool=callgrind",
+                    "--dump-instr=yes",
+                    "--compress-strings=no",
+                    "--compress-pos=no",
+                    "-q",
+                ])
+                .arg(format!("--callgrind-out-file={}", data.display()))
+                .arg(&exe)
+                .args(["--child", name, "1"])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{valgrind}: {e} (set BMUX_BENCH_VALGRIND or use scripts/bench-js-engines.sh)"
+                    )
+                });
+            assert!(status.success(), "callgrind failed on {name}");
+            let profile = std::fs::read_to_string(&data).expect("callgrind output");
+            costs.add_callgrind(&functions, &profile, &object);
+            eprintln!("profiled {name}");
+        }
+        let _ = std::fs::remove_file(&data);
+        let order = costs.order(&functions);
+        let mut text = String::new();
+        for (name, _, _) in &order {
+            text.push_str(name);
+            text.push('\n');
+        }
+        std::fs::write(out, text).expect("write the ordering file");
+        let executed: usize = order.iter().map(|(_, _, bytes)| bytes).sum();
+        println!(
+            "{} of {} functions executed: {} of {} KiB of code; ordering written to {out}",
+            order.len(),
+            functions.len(),
+            executed / 1024,
+            functions.linked_bytes() / 1024
+        );
+        println!(
+            "relink with it (same cargo arguments as this build), then run the new binary with \
+             --metrics for its resident pages:\n  cargo rustc --profile profiling -p bmux_html \
+             --features <these features> --test bench_engines -- \
+             -C link-arg=-Wl,--symbol-ordering-file={out} \
+             -C link-arg=-Wl,--no-warn-symbol-ordering"
+        );
+    }
+
     pub fn bench(filter: Option<&str>, runs: usize) {
         println!("| workload ({ENGINE}) | cold ms | warm ms | peak KiB |");
         println!("| --- | ---: | ---: | ---: |");
@@ -1042,6 +1122,10 @@ fn main() {
         }
         if let Some(at) = args.iter().position(|a| a == "--profile") {
             gates::profile(&args[at + 1], number("--runs").unwrap_or(20));
+            return;
+        }
+        if let Some(at) = args.iter().position(|a| a == "--hot-code") {
+            gates::hot_code(&args[at + 1], filter);
             return;
         }
         if args.iter().any(|a| a == "--metrics") {
