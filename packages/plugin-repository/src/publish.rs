@@ -1,0 +1,395 @@
+//! Publishing a repository: digest-named libraries and a signed index.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use bmux_plugin::{InstalledArtifact, discover_installed_components, filesystem};
+use bmux_plugin_runtime::rt;
+use bmux_plugin_sdk::definition::ComponentRole;
+use iroh_base::{PublicKey, SecretKey};
+
+use crate::config::{Clock, Limits};
+use crate::error::{Error, Result, io};
+use crate::fetch::Fetcher;
+use crate::index::{
+    self, Artifact, DESCRIPTION_CHARS, Expected, INDEX_FILE, INDEX_FORMAT, Index, NAME_CHARS,
+    Refusal, Release, is_file_name, sign_index,
+};
+use crate::inspect::{LibraryFacts, inspect, verify_library};
+use crate::install::make_readable;
+use crate::key::fingerprint;
+use crate::location::RepositoryLocation;
+use crate::lock::FileLock;
+use crate::text::clean;
+
+/// What to publish, and as what.
+#[derive(Debug, Clone)]
+pub struct PublishOptions {
+    /// The folder to write. An index already there is the previous one.
+    pub output: PathBuf,
+    /// The installed layouts to publish the active plugins of, one or more per
+    /// target.
+    pub sources: Vec<PublishSource>,
+    /// The repository's name and description.
+    pub name: String,
+    pub description: String,
+    /// Who publishes the plugins; a plugin's record does not say.
+    pub publisher: String,
+    /// The index's revision, which must exceed the previous one's; by default
+    /// the next one.
+    pub revision: Option<u64>,
+    /// How long hosts accept the index. Publish again before it ends, also when
+    /// nothing has changed.
+    pub lifetime: Duration,
+    /// The key that will sign next. To change keys, publish with this set, later
+    /// sign with both keys, and at last with the new one alone.
+    pub successor: Option<PublicKey>,
+    /// Keep offering the previous index's artifacts that these sources do not
+    /// replace. That index must be signed by one of the keys.
+    pub keep_previous: bool,
+    pub clock: Clock,
+}
+
+/// A folder in the installed layout, as `package-plugin.py --install-root`
+/// writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishSource {
+    pub install_root: PathBuf,
+    /// The target triple its libraries were built for.
+    pub target: String,
+    /// The compatibility string of the host build they were built for.
+    pub compatibility: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishReport {
+    pub revision: u64,
+    /// Unix seconds.
+    pub expires_at: u64,
+    pub releases: usize,
+    /// The library files the index names, sorted. Upload these before the index.
+    pub files: Vec<String>,
+    /// Libraries of the previous index that are not in the output folder, so
+    /// could not be checked. They must still be where the repository is served.
+    pub unchecked: Vec<String>,
+    pub index: PathBuf,
+    /// Fingerprints of the keys that signed the index.
+    pub signed_by: Vec<String>,
+}
+
+/// Write a repository folder: the libraries, named by digest, and then the
+/// signed index. Everything the index says about a plugin except its publisher
+/// comes from the record inside its library.
+///
+/// The result is read back the way a host reads it before the index replaces the
+/// previous one. No keys make an unsigned repository, which hosts accept only as
+/// a local folder.
+///
+/// # Errors
+///
+/// Fails for a source that is not a valid installed layout, for libraries of one
+/// plugin version that disagree with each other, for a revision that does not
+/// exceed the previous one, and for files that cannot be written. The previous
+/// index stays then.
+pub async fn publish(options: PublishOptions, keys: Vec<SecretKey>) -> Result<PublishReport> {
+    rt::spawn_blocking(move || run(&options, &keys))
+        .await
+        .map_err(|error| Error::Interrupted(error.to_string()))?
+}
+
+fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
+    let output = &options.output;
+    fs::create_dir_all(output).map_err(io(output))?;
+    let output = &output.canonicalize().map_err(io(output))?;
+    let lock = output.join(".publish.lock");
+    let _lock = FileLock::acquire(&lock).map_err(io(&lock))?;
+    let location = RepositoryLocation::Folder(output.clone());
+
+    let previous = previous_index(output, &location, options, keys)?;
+    let seen = previous.as_ref().map_or(0, |index| index.revision);
+    let revision = options.revision.unwrap_or(seen + 1);
+    if revision <= seen {
+        return Err(refuse(format!(
+            "revision {revision} does not exceed the previous index's {seen}"
+        )));
+    }
+
+    let mut releases: BTreeMap<(String, String), Release> = BTreeMap::new();
+    for source in &options.sources {
+        for role in [ComponentRole::Backend, ComponentRole::Frontend] {
+            for installed in discover_installed_components(&source.install_root, role)?.values() {
+                add_library(&mut releases, output, options, source, installed)?;
+            }
+        }
+    }
+    if options.keep_previous {
+        for release in previous.into_iter().flat_map(|index| index.plugins) {
+            keep_release(&mut releases, release);
+        }
+    }
+    if releases.is_empty() {
+        return Err(refuse("there are no plugins to publish"));
+    }
+
+    let issued_at = options.clock.now();
+    let index = Index {
+        format: INDEX_FORMAT,
+        name: options.name.clone(),
+        description: options.description.clone(),
+        revision,
+        issued_at,
+        expires_at: issued_at.saturating_add(options.lifetime.as_secs()),
+        successor: options.successor,
+        plugins: releases.into_values().collect(),
+    };
+    let bytes = sign_index(&index, keys)?;
+    let limit = Limits::default().index_bytes;
+    if bytes.len() as u64 > limit {
+        return Err(Error::TooLarge {
+            what: "the new index".into(),
+            limit,
+        });
+    }
+    let (files, unchecked) = check_output(output, &bytes, keys)?;
+
+    let path = output.join(INDEX_FILE);
+    filesystem::replace(&path, &bytes).map_err(io(&path))?;
+    make_readable(&path).map_err(io(&path))?;
+    if Fetcher::default().index(&location, limit)? != bytes {
+        return Err(refuse("the index was not written correctly"));
+    }
+    Ok(PublishReport {
+        revision,
+        expires_at: index.expires_at,
+        releases: index.plugins.len(),
+        files,
+        unchecked,
+        index: path,
+        signed_by: keys.iter().map(|key| fingerprint(&key.public())).collect(),
+    })
+}
+
+/// The index being replaced. To carry its entries over, one of `keys` must have
+/// signed it: another's entries are not signed again.
+fn previous_index(
+    output: &Path,
+    location: &RepositoryLocation,
+    options: &PublishOptions,
+    keys: &[SecretKey],
+) -> Result<Option<Index>> {
+    if !output.join(INDEX_FILE).try_exists().map_err(io(output))? {
+        return Ok(None);
+    }
+    let bytes = Fetcher::default().index(location, Limits::default().index_bytes)?;
+    let ours = keys
+        .iter()
+        .find_map(|key| index::verify(&bytes, &Expected::Key(&key.public())).ok());
+    let unsigned = || index::verify(&bytes, &Expected::Unsigned).ok();
+    let verified = match ours.or_else(|| if keys.is_empty() { unsigned() } else { None }) {
+        Some(verified) => verified,
+        None if options.keep_previous => {
+            return Err(refuse(
+                "the previous index is not signed by this key, so its entries cannot be kept",
+            ));
+        }
+        None => {
+            index::verify(&bytes, &Expected::Any { unsigned_ok: true }).map_err(refusal_error)?
+        }
+    };
+    verified.index().map(Some)
+}
+
+/// Copy one installed library into `output` and list it.
+fn add_library(
+    releases: &mut BTreeMap<(String, String), Release>,
+    output: &Path,
+    options: &PublishOptions,
+    source: &PublishSource,
+    installed: &InstalledArtifact,
+) -> Result<()> {
+    let path = &installed.library_path;
+    let bytes = fs::read(path).map_err(io(path))?;
+    let facts = inspect(&bytes)?;
+    let embedded = (&facts.id, facts.component);
+    if embedded != (&installed.plugin_id, installed.component)
+        || facts.library_sha256 != installed.library_sha256
+        || facts.declaration_sha256 != installed.declaration_sha256
+    {
+        return Err(refuse(format!(
+            "the installed library of '{}' disagrees with its receipt",
+            installed.plugin_id
+        )));
+    }
+    let expected = if source.target.contains("windows") {
+        "dll"
+    } else if source.target.contains("apple") {
+        "dylib"
+    } else {
+        "so"
+    };
+    if facts.extension != expected {
+        return Err(refuse(format!(
+            "the library of '{}' was not built for {}",
+            facts.id, source.target
+        )));
+    }
+    let artifact = Artifact {
+        target: source.target.clone(),
+        component: facts.component,
+        file: format!("{}.{}", facts.library_sha256, facts.extension),
+        size: bytes.len() as u64,
+        library_sha256: facts.library_sha256.clone(),
+        declaration_sha256: facts.declaration_sha256.clone(),
+        abi_version: facts.abi_version,
+        abi_capabilities: facts.abi_capabilities,
+        compatibility: source.compatibility.clone(),
+    };
+    let release = release_of(&facts, options);
+    let listed = releases
+        .entry((release.id.clone(), release.version.clone()))
+        .or_insert_with(|| release.clone());
+    if (Release {
+        artifacts: Vec::new(),
+        ..listed.clone()
+    }) != release
+    {
+        return Err(refuse(format!(
+            "the libraries of '{}' {} do not agree about the plugin",
+            release.id, release.version
+        )));
+    }
+    if listed
+        .artifacts
+        .iter()
+        .any(|other| same_use(other, &artifact))
+    {
+        return Err(refuse(format!(
+            "two sources have the same component of '{}' {}",
+            release.id, release.version
+        )));
+    }
+    write_library(output, &artifact, &bytes)?;
+    listed.artifacts.push(artifact);
+    Ok(())
+}
+
+fn release_of(facts: &LibraryFacts, options: &PublishOptions) -> Release {
+    Release {
+        id: facts.id.clone(),
+        version: facts.version.clone(),
+        name: facts.name.clone(),
+        description: facts.description.clone(),
+        publisher: options.publisher.clone(),
+        capabilities: facts.capabilities.clone(),
+        optional_capabilities: facts.optional_capabilities.clone(),
+        dependencies: facts.dependencies.clone(),
+        live_reload: facts.live_reload,
+        artifacts: Vec::new(),
+    }
+}
+
+/// Whether two artifacts are for the same component, target and host build.
+fn same_use(left: &Artifact, right: &Artifact) -> bool {
+    left.component == right.component
+        && left.target == right.target
+        && left.compatibility == right.compatibility
+}
+
+/// Keep what a previously published release offers and the new one does not. A
+/// release whose description of the plugin changed replaces the old one whole.
+fn keep_release(releases: &mut BTreeMap<(String, String), Release>, previous: Release) {
+    let key = (previous.id.clone(), previous.version.clone());
+    let Some(release) = releases.get_mut(&key) else {
+        releases.insert(key, previous);
+        return;
+    };
+    let about = |release: &Release| Release {
+        name: clean(&release.name, NAME_CHARS),
+        description: clean(&release.description, DESCRIPTION_CHARS),
+        publisher: clean(&release.publisher, NAME_CHARS),
+        artifacts: Vec::new(),
+        ..release.clone()
+    };
+    if about(release) != about(&previous) {
+        return;
+    }
+    // Components of one host build belong together, so builds are kept whole.
+    let rebuilt: Vec<_> = release
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.target.clone(), artifact.compatibility.clone()))
+        .collect();
+    release.artifacts.extend(
+        previous
+            .artifacts
+            .into_iter()
+            .filter(|old| !rebuilt.contains(&(old.target.clone(), old.compatibility.clone()))),
+    );
+}
+
+fn write_library(output: &Path, artifact: &Artifact, bytes: &[u8]) -> Result<()> {
+    let path = output.join(&artifact.file);
+    match fs::read(&path) {
+        Ok(existing) if existing == bytes => return Ok(()),
+        // Named by its digest, so a file with other bytes is damaged.
+        Ok(_) => filesystem::replace(&path, bytes).map_err(io(&path))?,
+        Err(_) => filesystem::publish_new(&path, bytes).map_err(io(&path))?,
+    }
+    make_readable(&path).map_err(io(&path))
+}
+
+/// Read the new index and its libraries as a host does. Returns the files it
+/// names and those that are not in `output`.
+fn check_output(
+    output: &Path,
+    bytes: &[u8],
+    keys: &[SecretKey],
+) -> Result<(Vec<String>, Vec<String>)> {
+    let public: Vec<_> = keys.iter().map(SecretKey::public).collect();
+    let expected: Vec<_> = if public.is_empty() {
+        vec![Expected::Unsigned]
+    } else {
+        public.iter().map(Expected::Key).collect()
+    };
+    let mut checked = None;
+    for expected in &expected {
+        checked = Some(
+            index::verify(bytes, expected)
+                .map_err(refusal_error)?
+                .index()?,
+        );
+    }
+    let index = checked.ok_or_else(|| refuse("the index could not be checked"))?;
+    let mut files = Vec::new();
+    let mut unchecked = Vec::new();
+    for release in &index.plugins {
+        for artifact in &release.artifacts {
+            files.push(artifact.file.clone());
+            let path = output.join(&artifact.file);
+            if is_file_name(&artifact.file) && path.is_file() {
+                let library = fs::read(&path).map_err(io(&path))?;
+                verify_library(&library, release, artifact)?;
+            } else {
+                unchecked.push(artifact.file.clone());
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    unchecked.sort();
+    unchecked.dedup();
+    Ok((files, unchecked))
+}
+
+fn refusal_error(refusal: Refusal) -> Error {
+    match refusal {
+        Refusal::Error(error) => error,
+        Refusal::OtherKey(_) => Error::Signature,
+    }
+}
+
+fn refuse(reason: impl Into<String>) -> Error {
+    Error::Publish(reason.into())
+}

@@ -6536,6 +6536,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_repository"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_plugin",
+ "bmux_plugin_artifact",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
+ "iroh-base",
+ "serde",
+ "serde_json",
+ "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_digest",
+ "switchy_error_derive 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_http",
+ "switchy_time 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_url",
+]
+
+[[package]]
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.5"
 dependencies = [

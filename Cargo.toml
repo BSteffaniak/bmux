@@ -93,6 +93,7 @@ members = [
     "packages/plugin",
     "packages/plugin-artifact",
     "packages/plugin-ident",
+    "packages/plugin-repository",
     "packages/plugin-runtime",
     "packages/plugin-ui",
     "packages/plugin-schema",
@@ -374,6 +375,7 @@ bmux_playbook_plugin_api = { version = "0.0.1-alpha.5", default-features = false
 bmux_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin" }
 bmux_plugin_artifact = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-artifact" }
 bmux_plugin_ident = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-ident" }
+bmux_plugin_repository = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-repository" }
 bmux_plugin_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-runtime" }
 bmux_plugin_schema = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-schema" }
 bmux_plugin_schema_macros = { version = "0.0.1-alpha.5", default-features = false, path = "packages/plugin-schema-macros" }

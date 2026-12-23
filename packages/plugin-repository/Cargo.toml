@@ -1,0 +1,58 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Signed plugin repositories: index format, verification, planning, installation and publishing"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "repository", "signature"]
+license     = { workspace = true }
+name        = "bmux_plugin_repository"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_plugin          = { workspace = true }
+bmux_plugin_artifact = { workspace = true }
+bmux_plugin_runtime  = { workspace = true }
+bmux_plugin_sdk      = { workspace = true }
+# Ed25519 signatures (strict verification) and key generation.
+iroh-base            = { workspace = true, features = ["key"] }
+serde                = { workspace = true, features = ["derive"] }
+serde_json           = { workspace = true }
+switchy_digest       = { workspace = true }
+switchy_error_derive = { workspace = true }
+switchy_fs           = { workspace = true, features = ["std"] }
+switchy_http         = { workspace = true, features = ["blocking"] }
+switchy_time         = { workspace = true, features = ["std"] }
+switchy_url          = { workspace = true }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dev-dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_artifact/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+]
