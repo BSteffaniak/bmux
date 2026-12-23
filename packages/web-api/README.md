@@ -159,11 +159,27 @@ are engine-wide flags (`hostsEvents`, `wrapperTable`) and the bindings learning 
 own prototypes and classes. Its attach stage (`__bmux.attach`, which the host calls right
 after) reads what the document decides: the time origin, the navigation timing entry, the URL,
 inherited base and first history entry, `origin`, the host bridges, the eval guard (CSP and
-Trusted Types) and `document`. A per-document realm image captured after the definitions can
-then serve every document whose key (this crate's `bmux_js::ImageKey`) matches: the frozen
-atom base, the prelude, those flags, the time zone and script profiling. Debug builds log the
-natives each stage calls (`probe::native_calls`), and `bmux_html`'s `prelude_stages` test
-checks that the definitions call only those, the same ones for every document.
+Trusted Types) and `document`. Debug builds log the natives each stage calls
+(`probe::native_calls`), and `bmux_html`'s `prelude_stages` test checks that the definitions
+call only those, the same ones for every document.
+
+On `bmux_js` the definitions are kept as a realm image (`src/bmux_js/definitions.rs`). The
+first document on the process's frozen atom base (the third of a process: the second freezes
+it) whose definitions an image can hold captures them right after its definitions stage
+(`JsRuntime::definitions_done`): the realm (`bmux_js::RealmImage`, the prelude's code named by
+path in bytes the capture writes again with every body compiled so far, which also go to the
+code cache) and what the native bindings recorded of the definitions (`Bindings::export`:
+their tables, each kept handle as the value it roots). Later documents whose key
+(`bmux_js::ImageKey`: the frozen atom base, the prelude, the engine-wide flags, the time zone
+and script profiling) matches get an engine copied from it (`JsEngine::new_document`) and
+skip installing the natives and running the definitions: the realm gets the document's state
+behind its natives (realm host data; the natives are bound functions by function pointer,
+which read it at each call) and the bindings their record with each value rooted again
+(`JsRuntime::adopt_definitions`); then the attach stage runs. A copy loads the prelude from
+the code cache's latest bytes, so bodies other documents compiled since come compiled, and
+offers them again when it drops. A process tries at most four captures (one declines while
+the definitions hold what images do not copy; `BMUX_JS_IMAGE_DECLINES=1` prints why), skips
+frames' realms, and `BMUX_JS_DEFINITIONS_IMAGE=0` turns images off.
 
 ## Frames
 

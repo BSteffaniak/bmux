@@ -494,15 +494,23 @@ code-cache bytes (`Runtime::capture_realm_image`, then `Runtime::from_realm_imag
 returns `None` when the bytes do not load to functions that fit): the web platform's prelude
 definitions are the case it is for. A closure's code is named by its path in the tree of
 functions its script's bytes load to (the constant index at each level, through compiled
-bodies, `runtime/code_paths.rs`), not by address, so an image never holds code: each copy
-loads the same bytes (the image keeps them, and the copy keeps the loaded trees for its life)
-and points its closures at the placeholders at those paths, which decode on their first call
-as any loaded function does. Function bodies a path goes through (to an environment's
+bodies, `runtime/code_paths.rs`), not by address, so an image never holds code. The capture
+writes each script's bytes again from its tree (as a runtime's offer when it drops), so they
+hold every body compiled so far, from source too, and paths go through all of them; the
+bytes also go to the scripts' code caches. Each copy loads the bytes (the image keeps them,
+and the copy keeps the loaded trees for its life) and points its closures at the
+placeholders at those paths, which decode on their first call as any loaded function does.
+With a script code cache (`Runtime::from_realm_image_with_cache`) a copy loads the cache's
+latest bytes for each source instead when they fit (bodies compiled since come compiled) and
+offers them again when it drops. Function bodies a path goes through (to an environment's
 layout, or to a closure made inside a body) are decoded when copying, and each image closure
 of such a placeholder is checked then against what the body needs from its environment, as
 its first call would have. Template objects (the per-site cache, keyed by code address) are
-kept by path and cached again for the copy's code. Capture declines code that is not in the
-tree (`eval`, `Function`), host closures, generators and pending jobs.
+kept by path and cached again for the copy's code. A copy can be captured again. Capture
+declines code that is not in the tree (`eval`, `Function`), host closures, generators and
+pending jobs; the host's rooted values and realm data are its own (cell handles mean the same
+cells in a copy, so it roots them again and sets its data; `bmux_web_api` does both for the
+prelude's definitions).
 
 Paths keep the image independent of where a runtime's code lives, which is what sharing the
 code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it
