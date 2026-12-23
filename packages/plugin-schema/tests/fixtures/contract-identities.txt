@@ -4,6 +4,10 @@ packages/perf-tools/bpdl/perf-noop.bpdl perf-noop bfa0a2b96a6b51c9078b9d3a6cd672
 packages/plugin-sdk/bpdl/cli-bridge.bpdl cli-command/v1 a833ac048d2a5d88fd39231a9f50db08979bfe744fc2781bc99462b0c4a3f543
 packages/plugin-sdk/bpdl/host.bpdl host-lifecycle-types 51eaa797df027ccedf932364054484441c4b9601f1baa500c7403d275025e197
 packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c2d7c53fec12755b849ddb6c7a0860b62f35d093e9ca5
+packages/plugin-sdk/bpdl/host.bpdl host-plugins-types/v1 2cea3c932fc43a7e29d88fc5fb7d3e8a20776a47c84e4a2b4cd0a21f9e95210e
+packages/plugin-sdk/bpdl/host.bpdl host-plugins-state/v1 0a1460808f9ca54082c17140a9412a94d90e91abc3e7f94c6ba090243688903c
+packages/plugin-sdk/bpdl/host.bpdl host-plugins-commands/v1 c1b604356af5c6fe30222cba4fbad3c1f267a6d1d82b37c506009499e2a73bfc
+packages/plugin-sdk/bpdl/host.bpdl host-plugins-events/v1 c426c37db01e7697af43ba6df8f00a89a8b18d15fda9f0ede73afabb1ff3ac3f
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-protocol b95c7f9a3cb0d81bb03a8d081079995e79632e1845532f713509d35a3c53f2ab
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-delta c9d8e427b9b958db5a681a8676dac904a1e757d3dd466dbbb0ba4a56ba015380
 packages/tui/bpdl/tui-input.bpdl tui-input eace78463fa8a6bff5bcd54aa9a2c3243e4291144591b3ab9219aaad29bf4490

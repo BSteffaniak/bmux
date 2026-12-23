@@ -106,12 +106,16 @@ pub mod cli_bridge {
 /// `bmux.host.remote-access/v1` is consulted for requests on admitted
 /// streams; `bmux.host.connections/v1` contributions run as client
 /// connections start and end.
+/// The `host-plugins` interfaces list and change the plugins it runs.
 // Generated code: extension points without services leave the generated
-// contract helpers trivial, and their unit-returning behaviors bind `()`.
+// contract helpers trivial, their unit-returning behaviors bind `()`, and
+// operations without parameters bind a `()` request.
 #[allow(
     clippy::derive_partial_eq_without_eq,
+    clippy::ignored_unit_patterns,
     clippy::let_unit_value,
-    clippy::missing_const_for_fn
+    clippy::missing_const_for_fn,
+    clippy::too_long_first_doc_paragraph
 )]
 pub mod host_points {
     include!(concat!(env!("OUT_DIR"), "/host.rs"));

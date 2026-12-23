@@ -10,6 +10,9 @@
 // clear) before plugins are deactivated.
 plugin bmux.host version 1;
 
+capability PLUGINS_READ = bmux.plugins.read;
+capability PLUGINS_MANAGE = bmux.plugins.manage;
+
 interface host-lifecycle-types {
     enum shutdown-phase {
         /// Commit retained state before resources are released.
@@ -104,4 +107,73 @@ extension-point connections version 1 {
         /// picks a connection to show something on.
         query attached(client: uuid) -> bool;
     }
+}
+
+// ── Running plugins ──
+//
+// Which plugins a running host executes, and bringing one of them in line
+// with what is installed. The host answers these itself. Which plugins are
+// installed, and where they come from, is not its concern.
+@interface-version(1)
+interface host-plugins-types {
+    /// One plugin the host runs now.
+    record running-plugin {
+        id: string,
+        version: string,
+        /// Built into the host's own executable.
+        bundled: bool,
+        /// The plugin declares that it can be replaced while the host runs.
+        live-reload: bool,
+    }
+
+    /// What bringing a plugin in line did.
+    @tag("kind")
+    variant change {
+        /// The running plugin already matches what is installed.
+        unchanged,
+        /// A plugin that was not running now runs.
+        started,
+        /// The installed plugin took the place of the one that ran.
+        replaced,
+        /// A plugin that is no longer installed or enabled stopped.
+        stopped,
+        /// The installed plugin did not start; the one that ran before it
+        /// runs again.
+        rolled-back { error: string },
+        /// The installed plugin did not start and nothing runs in its place.
+        failed { error: string },
+        /// The host must restart for the installed plugin to run.
+        needs-restart { reason: string },
+    }
+}
+
+@capability(PLUGINS_READ)
+@interface-version(1)
+@access(owner-local)
+interface host-plugins-state {
+    /// The plugins that run now, in activation order.
+    query running() -> list<host-plugins-types.running-plugin>;
+}
+
+@capability(PLUGINS_MANAGE)
+@interface-version(1)
+@access(owner-local)
+interface host-plugins-commands {
+    /// Bring `plugin-id` in line with what is installed and enabled: start,
+    /// replace or stop it. `reload` replaces it even when nothing changed.
+    /// An error means nothing was changed.
+    command sync(plugin-id: string, reload: bool) -> host-plugins-types.change;
+}
+
+/// The set of running plugins, published again after every change so that
+/// attached clients can follow it.
+@interface-version(1)
+interface host-plugins-events {
+    record plugin-set {
+        /// Increases with every change.
+        revision: u64,
+        plugins: list<host-plugins-types.running-plugin>,
+    }
+    @state
+    events plugin-set;
 }
