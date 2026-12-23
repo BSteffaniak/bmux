@@ -7,6 +7,10 @@ use bmux_tui::geometry::Rect;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 128;
 
+/// What an encoding depends on besides the pixels: the protocol, a cell's size, and the most
+/// colours the image was asked to take, where the protocol has palettes.
+pub(super) type Host = (Option<ImageProtocol>, u16, u16, Option<u16>);
+
 #[derive(Clone, Debug)]
 struct Source {
     protocol: ImageProtocol,
@@ -20,7 +24,7 @@ pub(super) struct Fragment {
     protocol: ImageProtocol,
     crop: Rect,
     size: (u16, u16),
-    host: (Option<ImageProtocol>, u16, u16),
+    host: Host,
     pub pixels: Arc<PixelBuffer>,
     pub encoded: Arc<Vec<u8>>,
 }
@@ -119,7 +123,7 @@ impl Cache {
         shared: Option<&Arc<PaneImage>>,
         crop: Rect,
         size: (u16, u16),
-        host: (Option<ImageProtocol>, u16, u16),
+        host: Host,
     ) -> Option<Fragment> {
         let matches_geometry = |fragment: &Fragment| {
             fragment.protocol == image.protocol
@@ -150,7 +154,7 @@ impl Cache {
         shared: Option<&Arc<PaneImage>>,
         crop: Rect,
         size: (u16, u16),
-        host: (Option<ImageProtocol>, u16, u16),
+        host: Host,
         pixels: Arc<PixelBuffer>,
         encoded: Vec<u8>,
     ) -> Fragment {

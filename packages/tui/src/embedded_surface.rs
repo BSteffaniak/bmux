@@ -14,7 +14,7 @@ use crate::component::{
 };
 use crate::event::{Event, EventOutcome};
 use crate::geometry::Rect;
-use crate::image::{ImageContribution, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat};
+use crate::image::{ImageContribution, ImageLifecycle, ImagePayload, ImagePixelFormat};
 use crate::image_scene::ImageScene;
 use crate::paint::{LocalRect, PaintCx};
 use crate::picture::{Picture, PictureBudget, PictureRecording};
@@ -309,7 +309,7 @@ fn paint_surface(
     for image in images.placements() {
         let mut image = image.clone();
         // Length-prefix the owner so namespace boundaries cannot collide.
-        image.key = ImageKey::new(format!(
+        image.key = image.key.renamed(format!(
             "{}:{}:{}:{}",
             identity.owner.len(),
             identity.owner,
@@ -617,7 +617,7 @@ mod tests {
                     }
                     for image in surface.images.placements() {
                         let mut image = image.clone();
-                        image.key = ImageKey::new(format!(
+                        image.key = image.key.renamed(format!(
                             "{}:{}:{}:{}",
                             surface.identity.owner.len(),
                             surface.identity.owner,

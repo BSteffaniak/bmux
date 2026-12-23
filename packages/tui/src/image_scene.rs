@@ -266,7 +266,7 @@ impl ImageScene {
                     clip.width,
                     clip.height
                 );
-                let mut fragment_key = ImageKey::new(base.clone());
+                let mut fragment_key = key.renamed(base.clone());
                 let mut suffix = 0_usize;
                 while self.sources.contains_key(&fragment_key)
                     || self.active.contains_key(&fragment_key)
@@ -274,7 +274,7 @@ impl ImageScene {
                         && previous_sources.get(&fragment_key) != Some(key)
                 {
                     suffix = suffix.saturating_add(1);
-                    fragment_key = ImageKey::new(format!("{base}:{suffix}"));
+                    fragment_key = key.renamed(format!("{base}:{suffix}"));
                 }
                 let mut fragment = source.clone();
                 fragment.key = fragment_key.clone();

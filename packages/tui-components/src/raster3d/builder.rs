@@ -43,8 +43,7 @@ pub enum Output {
     Presenter,
     /// Pixels through the kitty graphics protocol.
     Kitty,
-    /// Pixels through sixels. How many colours a frame gets is up to what writes it: with
-    /// `bmux_image`, the `sixel` options of the `ImageConfig` its presenter is given.
+    /// Pixels through sixels, of as many colours as [`Raster3dBuilder::sixel_colors`] says.
     Sixel,
     /// Pixels through iTerm2's inline images.
     Iterm2,
@@ -214,6 +213,7 @@ pub struct Raster3dBuilder {
     diff_readback: bool,
     latency: u8,
     stream: u32,
+    sixel_colors: Option<u16>,
 }
 
 impl fmt::Debug for Raster3dBuilder {
@@ -243,6 +243,7 @@ impl Default for Raster3dBuilder {
             diff_readback: true,
             latency: 0,
             stream: 0,
+            sixel_colors: None,
         }
     }
 }
@@ -312,6 +313,17 @@ impl Raster3dBuilder {
     #[must_use]
     pub const fn density(mut self, density: [u16; 2]) -> Self {
         self.density = Some(density);
+        self
+    }
+
+    /// The most colours (2 to 256) of a sixel image that has more than 256. Unless said, what
+    /// the presenter is set to: with `bmux_image`, its `ImageConfig::sixel`, 128 if that says
+    /// nothing. More look better and take more bytes; 16 suit a slow connection.
+    ///
+    /// The number travels in the image's key ([`Drawn::key`]).
+    #[must_use]
+    pub const fn sixel_colors(mut self, colors: u16) -> Self {
+        self.sixel_colors = Some(colors);
         self
     }
 
@@ -451,6 +463,7 @@ impl Raster3dBuilder {
             views,
             samples,
             stream: self.stream,
+            sixel_colors: self.sixel_colors,
             latency: usize::from(self.latency),
             waiting: VecDeque::new(),
             last: None,
@@ -766,6 +779,7 @@ pub struct Raster3d {
     views: Vec<ViewPlan>,
     samples: [u16; 2],
     stream: u32,
+    sixel_colors: Option<u16>,
     latency: usize,
     waiting: VecDeque<Vec<Submitted>>,
     /// The frame shown last, while the next ones are on their way.
@@ -912,7 +926,10 @@ impl Raster3d {
         let Some(frame) = self.waiting.pop_front() else {
             return Ok(None);
         };
-        let mut drawn = Drawn::default();
+        let mut drawn = Drawn {
+            sixel_colors: self.sixel_colors,
+            ..Drawn::default()
+        };
         for submitted in frame {
             let rendered = self.collect(&submitted)?;
             if submitted.spec.image.is_some() {
@@ -949,6 +966,7 @@ fn whole(collected: Result<Option<Rendered>, RenderError>) -> Result<Rendered, R
 pub struct Drawn {
     cells: Rendered,
     image: Option<Rendered>,
+    sixel_colors: Option<u16>,
 }
 
 impl Drawn {
@@ -967,6 +985,17 @@ impl Drawn {
         }
     }
 
+    /// `key` with the colours the image may take ([`Raster3dBuilder::sixel_colors`]), for
+    /// whoever places it other than with [`Self::paint`].
+    #[must_use]
+    pub const fn key(&self, key: ImageKey) -> ImageKey {
+        if self.sixel_colors.is_some() {
+            key.with_colors(self.sixel_colors)
+        } else {
+            key
+        }
+    }
+
     /// What was drawn for the cells.
     #[must_use]
     pub const fn stats(&self) -> RasterStats {
@@ -981,7 +1010,11 @@ impl Drawn {
             cells.paint(cx, i32::from(area.x), i64::from(area.y));
         }
         if let Some(image) = self.image() {
-            cx.push_image(FrameBuffer::image(key.clone(), image.clone(), area));
+            cx.push_image(FrameBuffer::image(
+                self.key(key.clone()),
+                image.clone(),
+                area,
+            ));
         }
     }
 }

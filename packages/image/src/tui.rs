@@ -744,6 +744,8 @@ impl TuiImageCompositor {
                 self.kitty_state
                     .set_sixel_source(Some((identity, whole.shared())));
             }
+            #[cfg(feature = "sixel")]
+            self.kitty_state.set_colors(placement.key.colors());
             self.kitty_state.set_placement_layer(placement.z);
             let rendered = render_image_clipped(
                 out,
@@ -757,7 +759,10 @@ impl TuiImageCompositor {
             );
             self.kitty_state.set_placement_layer(0);
             #[cfg(feature = "sixel")]
-            self.kitty_state.set_sixel_source(None);
+            {
+                self.kitty_state.set_colors(None);
+                self.kitty_state.set_sixel_source(None);
+            }
             rendered?;
             self.trim_sources();
         }
@@ -4270,6 +4275,100 @@ mod tests {
                 Some((cell.to_owned(), pixels))
             })
             .collect()
+    }
+
+    /// Each view has the colours its key asks for: in one frame, of one picture, and when only
+    /// the number changes.
+    #[cfg(feature = "sixel")]
+    #[test]
+    fn sixel_views_of_one_frame_take_the_colours_each_asks_for() {
+        let caps = HostImageCapabilities {
+            sixel: true,
+            cell_pixel_width: 8,
+            cell_pixel_height: 16,
+            ..HostImageCapabilities::default()
+        };
+        let terminal = PaneRect {
+            x: 0,
+            y: 0,
+            w: 60,
+            h: 8,
+        };
+        let picture = |blue: u8| ImagePayload::Pixels {
+            bytes: (0..160 * 128_u32)
+                .flat_map(|at| {
+                    let (x, y) = (at % 160, at / 160);
+                    [
+                        (x + y / 2).to_le_bytes()[0],
+                        (60 + y).to_le_bytes()[0],
+                        blue,
+                    ]
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            width: 160,
+            height: 128,
+            format: ImagePixelFormat::Rgb8,
+        };
+        let mut compositor = TuiImageCompositor::new();
+        // The registers of each view, left to right.
+        let mut render = |views: [(&ImagePayload, Option<u16>); 3]| {
+            let mut scene = ImageScene::default();
+            let views: Vec<_> = (0..)
+                .step_by(20)
+                .zip(views)
+                .map(|(x, (payload, colors))| {
+                    let area = Rect::new(x, 0, 20, 8);
+                    ImageContribution::Present(ImagePlacement {
+                        fit: bmux_tui::image::ImageFit::Stretch,
+                        allocation: None,
+                        key: ImageKey::new(format!("view-{x}")).with_colors(colors),
+                        payload: payload.clone(),
+                        destination: area,
+                        clip: area,
+                        lifecycle: ImageLifecycle::Frame,
+                        z: 0,
+                    })
+                })
+                .collect();
+            scene.reconcile(&views);
+            let mut out = Vec::new();
+            compositor
+                .render(&mut out, &scene, terminal, &caps, &ImageConfig::default())
+                .unwrap();
+            let out = String::from_utf8(out).unwrap();
+            [1, 21, 41].map(|column| {
+                let (_, image) = out
+                    .split_once(&format!("\u{1b}[1;{column}H\u{1b}Pq"))
+                    .expect("a sixel image");
+                let (image, _) = image.split_once('\u{1b}').unwrap();
+                image
+                    .split('#')
+                    .filter(|command| {
+                        command
+                            .split_once(';')
+                            .is_some_and(|(register, _)| register.parse::<u8>().is_ok())
+                    })
+                    .count()
+            })
+        };
+        let (one, other) = (picture(200), picture(90));
+        let near = |registers: usize, most: usize| registers <= most && registers * 2 > most;
+        // The same picture twice, and a like one as the presenter is set.
+        let shown = render([(&one, Some(16)), (&one, Some(256)), (&other, None)]);
+        assert!(near(shown[0], 16), "{shown:?}");
+        assert!(near(shown[1], 256), "{shown:?}");
+        assert!(near(shown[2], 128), "{shown:?}");
+        // The next frame: neither view continues the other's palette.
+        let next = render([(&other, Some(16)), (&other, Some(256)), (&one, None)]);
+        assert!(near(next[0], 16), "{next:?}");
+        assert!(near(next[1], 256), "{next:?}");
+        assert!(near(next[2], 128), "{next:?}");
+        // Only the numbers change.
+        let turned = render([(&other, Some(256)), (&other, None), (&one, Some(16))]);
+        assert!(near(turned[0], 256), "{turned:?}");
+        assert!(near(turned[1], 128), "{turned:?}");
+        assert!(near(turned[2], 16), "{turned:?}");
     }
 
     /// Parts of one picture have the whole's colours, and the next frame keeps them where

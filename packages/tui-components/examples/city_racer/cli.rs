@@ -80,8 +80,7 @@ pub fn main(
     let mut racer = Racer::new(options);
     let images = raster
         .as_ref()
-        .and_then(|raster| show::image_host(raster, &host))
-        .map(|host| (host, show.sixel));
+        .and_then(|raster| show::image_host(raster, &host));
     if let Some(raster) = raster {
         racer.show_with(raster);
     }

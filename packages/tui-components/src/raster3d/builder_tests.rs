@@ -7,7 +7,7 @@ use bmux_tui::buffer::Buffer;
 use bmux_tui::capabilities::{GlyphSupport, TerminalColorDepth, TerminalGlyphs, TerminalGraphics};
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Rect, Size};
-use bmux_tui::image::{ImageKey, ImagePixelFormat};
+use bmux_tui::image::{ImageContribution, ImageKey, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 
 use super::golden_tests::scene;
@@ -192,6 +192,32 @@ fn supersampling_takes_samples_and_keeps_the_view() {
     }
     let built = Raster3d::builder().supersample(3).build(&EVERYTHING);
     assert_eq!(built.expect_err("three"), BuildError::Supersample(3));
+}
+
+/// The number of colours goes with the image, to whoever writes it.
+#[test]
+fn sixel_colours_travel_in_the_images_key() {
+    let area = Rect::new(0, 0, CELLS.width, CELLS.height);
+    for asked in [None, Some(16), Some(256)] {
+        let mut builder = Raster3d::builder().output(Output::Sixel);
+        if let Some(colors) = asked {
+            builder = builder.sixel_colors(colors);
+        }
+        let mut raster = builder.build(&EVERYTHING).expect("built");
+        let drawn = raster
+            .draw(|density| recorded(1, density))
+            .expect("a frame");
+        let mut buffer = Buffer::empty(area);
+        let mut frame = Frame::new(&mut buffer);
+        drawn.paint(&mut PaintCx::new(&mut frame), area, &ImageKey::new("view"));
+        let [ImageContribution::Present(image)] = frame.images() else {
+            panic!("one image");
+        };
+        assert_eq!(image.key, ImageKey::new("view").with_colors(asked));
+        // A key that says so itself keeps its number, unless the builder has one.
+        let own = drawn.key(ImageKey::new("own").with_colors(Some(64)));
+        assert_eq!(own.colors(), asked.or(Some(64)));
+    }
 }
 
 /// An image comes with cells for those who see no pixels, each drawn at its own density.

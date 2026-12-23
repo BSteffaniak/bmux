@@ -9,22 +9,64 @@ use crate::geometry::Rect;
 /// second image.
 ///
 /// Keys are shared, not copied: scenes, placements and compositors clone them every frame.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// A key also says how many colours its image may take, where that is a choice
+/// ([`Self::with_colors`]). That is part of the identity: the image with another number of
+/// colours is another image, which is removed by its own key. It is a hint for presenters in this
+/// process: a serialized key is its text only.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(from = "String", into = "String"))]
-pub struct ImageKey(std::sync::Arc<str>);
+pub struct ImageKey {
+    text: std::sync::Arc<str>,
+    colors: Option<u16>,
+}
 
 impl ImageKey {
     /// Create an image key from caller-owned text.
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into().into())
+        Self {
+            text: value.into().into(),
+            colors: None,
+        }
+    }
+
+    /// This key for an image of at most `colors` colours, on hosts whose images have a palette
+    /// (sixel) and if it has more than fit there. `None` leaves it to the presenter's settings.
+    #[must_use]
+    pub const fn with_colors(mut self, colors: Option<u16>) -> Self {
+        self.colors = colors;
+        self
+    }
+
+    /// The most colours asked for, if any were.
+    #[must_use]
+    pub const fn colors(&self) -> Option<u16> {
+        self.colors
+    }
+
+    /// A key of other text for the same image, as for one shown inside another surface.
+    #[must_use]
+    pub fn renamed(&self, value: impl Into<String>) -> Self {
+        Self::new(value).with_colors(self.colors)
     }
 
     /// Return the key text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+}
+
+impl std::fmt::Debug for ImageKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut key = f.debug_tuple("ImageKey");
+        key.field(&self.text);
+        if let Some(colors) = self.colors {
+            key.field(&colors);
+        }
+        key.finish()
     }
 }
 
@@ -42,7 +84,7 @@ impl From<&str> for ImageKey {
 
 impl From<ImageKey> for String {
     fn from(key: ImageKey) -> Self {
-        key.0.as_ref().to_owned()
+        key.text.as_ref().to_owned()
     }
 }
 
@@ -249,6 +291,20 @@ mod tests {
             assert_eq!(json, "\"pane:1:image\"");
             assert_eq!(serde_json::from_str::<ImageKey>(&json).unwrap(), key);
         }
+    }
+
+    #[test]
+    fn colors_are_part_of_the_identity_and_survive_renaming() {
+        let key = ImageKey::new("view");
+        let few = key.clone().with_colors(Some(16));
+        assert_ne!(key, few);
+        assert_eq!(few.renamed("host:view").colors(), Some(16));
+        assert_eq!(few.renamed("view"), few);
+        assert_eq!(
+            format!("{key:?} {few:?}"),
+            "ImageKey(\"view\") ImageKey(\"view\", 16)"
+        );
+        assert_eq!(String::from(few), "view");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! How the view is drawn and shown: the flags for everything `Raster3d::builder` offers, to try
 //! each on the terminal at hand.
 //!
-//! Any of these but `--sixel-colors` makes the game draw through a `Raster3d` instead of its own two drawings:
+//! Any of these makes the game draw through a `Raster3d` instead of its own two drawings:
 //!
 //! - `--output LIST`: comma separated, the first this terminal shows: `auto`, `pixels` (its
 //!   best image protocol), `cells` (the finest blocks it draws itself), `half-blocks`,
@@ -17,7 +17,6 @@
 //! `--assume-all` takes the terminal to show every glyph and image protocol, for one that is not
 //! recognized. `--report` prints what would be chosen here and why, and exits.
 
-use bmux_image::SixelOptions;
 use bmux_image::host_caps::{HostImageCapabilities, detect_from_env};
 use bmux_image::model::ImageProtocol;
 use bmux_tui::capabilities::TerminalGlyphs;
@@ -36,8 +35,7 @@ pub struct Show {
     density: Option<[u16; 2]>,
     palette: Option<Palette>,
     dither: Option<Dither>,
-    /// How sixel frames get their colours.
-    pub sixel: SixelOptions,
+    sixel_colors: Option<u16>,
     pub backend: Option<Backend>,
     threads: Option<std::num::NonZeroUsize>,
     simd: Option<bmux_cpu_dispatch::Limit>,
@@ -96,8 +94,7 @@ impl Show {
                 });
             }
             "--sixel-colors" => {
-                let registers: u16 = parse(name, Some(&value()))?;
-                self.sixel = self.sixel.approximated(registers.clamp(2, 256));
+                self.sixel_colors = Some(parse(name, Some(&value()))?);
             }
             "--backend" => {
                 self.backend = Some(match value().as_str() {
@@ -150,6 +147,7 @@ impl Show {
             || self.density.is_some()
             || self.palette.is_some()
             || self.dither.is_some()
+            || self.sixel_colors.is_some()
             || self.backend.is_some()
             || self.threads.is_some()
             || self.simd.is_some()
@@ -183,6 +181,9 @@ impl Show {
         }
         if let Some(density) = self.density {
             builder = builder.density(density);
+        }
+        if let Some(colors) = self.sixel_colors {
+            builder = builder.sixel_colors(colors);
         }
         let asked = (options.palette != Palette::TrueColor).then_some(options.palette);
         if let Some(palette) = self.palette.or(asked) {

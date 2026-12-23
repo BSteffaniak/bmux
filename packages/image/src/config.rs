@@ -24,6 +24,7 @@ pub struct SixelOptions {
     /// The colour registers to use, 2 to 256: no more than the terminal has.
     pub colors: u16,
     /// The registers for a picture of more colours than [`Self::colors`], if that is not fewer.
+    /// An image whose key asks for a number (`ImageKey::with_colors` of `bmux_tui`) gets that.
     ///
     /// Each doubling is worth 1 to 3 dB, but shortens the runs of a colour: from 128 to 256 a
     /// picture took 7 to 57% more bytes.

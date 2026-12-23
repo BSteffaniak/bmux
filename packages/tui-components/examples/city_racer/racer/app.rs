@@ -924,7 +924,7 @@ impl Racer {
             let (x, y) = (i32::from(area.x), i64::from(area.y));
             self.scene.paint(cx, x, y, Some(&layout));
             if let Some(image) = self.scene.image() {
-                let key = ImageKey::new(VIEW_IMAGE);
+                let key = self.scene.image_key(ImageKey::new(VIEW_IMAGE));
                 cx.push_image(FrameBuffer::image(key, image.clone(), area));
                 // A billboard seen cell for cell was painted as text: the image would cover
                 // it with the board's texels, so it shows the cells there.

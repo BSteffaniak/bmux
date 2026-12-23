@@ -20,7 +20,7 @@
 
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
-use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+use bmux_tui::image::{ImageKey, ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 use bmux_tui_components::raster3d::{
     Background, CellOptions, ColorGrade, CpuBackend, Drawn, Fog, FrameBuffer, Instance, Material,
@@ -444,6 +444,15 @@ impl Scene3d {
         match &self.raster {
             Some((_, drawn)) => drawn.image(),
             None => self.pixels.rendered.image(),
+        }
+    }
+
+    /// `key` for [`Self::image`], with what its `Raster3d` asks of whoever writes it.
+    #[must_use]
+    pub const fn image_key(&self, key: ImageKey) -> ImageKey {
+        match &self.raster {
+            Some((_, drawn)) => drawn.key(key),
+            None => key,
         }
     }
 

@@ -28,7 +28,7 @@ use bmux_tui::focus::FocusScopeId;
 use bmux_tui::frame::{Cursor, Frame};
 use bmux_tui::geometry::Rect;
 use bmux_tui::hit::{HitId, HitRegion};
-use bmux_tui::image::{ImageContribution, ImageKey, ImageLifecycle};
+use bmux_tui::image::{ImageContribution, ImageLifecycle};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::presentation::PreparedPresentation;
 use bmux_tui::selection::{
@@ -1086,7 +1086,7 @@ impl PreparedEmbeddedSurface {
             }
             if let ImageContribution::Present(image) = image {
                 let mut image = image.clone();
-                image.key = ImageKey::new(self.scoped(image.key.as_str()));
+                image.key = image.key.renamed(self.scoped(image.key.as_str()));
                 image.lifecycle = ImageLifecycle::Frame;
                 cx.push_image(ImageContribution::Present(image));
             }

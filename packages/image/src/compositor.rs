@@ -102,6 +102,27 @@ impl KittyHostState {
         self.sixel.set_source(source);
     }
 
+    /// Give the images rendered next at most `colors` colours where they have a palette, or as
+    /// many as the options say.
+    #[cfg(feature = "sixel")]
+    pub(crate) const fn set_colors(&mut self, colors: Option<u16>) {
+        self.sixel.set_colors(colors);
+    }
+
+    /// The most registers of an image rendered next, if `caps` has it encoded with some.
+    #[cfg(feature = "sixel")]
+    fn colors(&self, caps: &HostImageCapabilities) -> Option<u16> {
+        (caps.preferred_protocol() == Some(crate::model::ImageProtocol::Sixel))
+            .then(|| self.sixel.current().approximated)
+    }
+
+    /// Without sixel, no image is encoded with a palette.
+    #[cfg(not(feature = "sixel"))]
+    #[allow(clippy::unused_self)] // As with sixel.
+    const fn colors(&self, _: &HostImageCapabilities) -> Option<u16> {
+        None
+    }
+
     pub(crate) fn set_cancellation(
         &mut self,
         cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -772,6 +793,7 @@ pub(crate) fn render_image_clipped(
             caps.preferred_protocol(),
             caps.cell_pixel_width,
             caps.cell_pixel_height,
+            state.colors(caps),
         );
         let prepared = if let Some(fragment) = state.cache.find(image, shared, crop, size, host) {
             fragment
