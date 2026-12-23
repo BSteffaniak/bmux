@@ -3677,6 +3677,13 @@ impl LoadedExecution {
         Ok(())
     }
 
+    /// Whether [`Self::destroy`] completed: the instance released everything it
+    /// owned, and only its library's image remains.
+    #[must_use]
+    pub fn is_destroyed(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.destroyed)
+    }
+
     /// Explicit retirement only after deactivation and outcome acknowledgement.
     ///
     /// # Errors

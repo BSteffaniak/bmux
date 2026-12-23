@@ -58,6 +58,21 @@ impl ShutdownRegistry {
         Ok(())
     }
 
+    /// Give up `id`'s participant, so an owner that stops before the host does
+    /// runs its own step and a successor can register. `None` when it has
+    /// none.
+    ///
+    /// # Errors
+    /// Shutdown already started, so the step belongs to that run.
+    pub fn take(&self, id: &str) -> Result<Option<Arc<dyn ShutdownParticipant>>, String> {
+        let mut state = self.0.lock().map_err(|_| "shutdown registry poisoned")?;
+        if state.completion.is_some() {
+            return Err("shutdown already started".into());
+        }
+        let index = state.participants.iter().position(|p| p.id() == id);
+        Ok(index.map(|index| state.participants.remove(index)))
+    }
+
     /// Run once, sharing the retained result with concurrent/repeated observers.
     ///
     /// # Errors
@@ -208,6 +223,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(registry.run().await, Ok(()));
+    }
+
+    #[switchy_async::test]
+    async fn a_taken_participant_runs_only_for_its_taker_and_frees_its_id() {
+        let registry = ShutdownRegistry::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let participant = || {
+            Arc::new(Participant {
+                id: "owner",
+                phase: ShutdownPhase::Persist,
+                calls: Arc::clone(&calls),
+                fail: false,
+            })
+        };
+        registry.register(participant()).unwrap();
+        let taken = registry.take("owner").unwrap().expect("registered");
+        taken.shutdown().await.unwrap();
+        assert!(registry.take("owner").unwrap().is_none());
+        registry.register(participant()).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        registry.run().await.unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(registry.take("owner").is_err(), "the run owns every step");
     }
 
     #[switchy_async::test]

@@ -39,33 +39,79 @@ pub fn register(
     startup: &StartupRegistry,
     shutdown: &ShutdownRegistry,
 ) -> bmux_plugin_sdk::Result<()> {
-    let failure = |details: String| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
     for extension in points.set::<lifecycle::Point>()?.snapshot()? {
-        let phase = extension.data.shutdown.map(|phase| match phase {
-            Phase::Persist => ShutdownPhase::Persist,
-            Phase::Release => ShutdownPhase::Release,
-            Phase::Clear => ShutdownPhase::Clear,
-        });
-        let runs_at_startup = extension.data.startup;
-        let extension = Arc::new(extension);
-        if runs_at_startup {
-            startup
-                .register(Arc::new(Hook {
-                    extension: Arc::clone(&extension),
-                    phase: None,
-                }))
-                .map_err(failure)?;
+        let (at_startup, at_shutdown) = steps(extension);
+        if let Some(step) = at_startup {
+            startup.register(step).map_err(failure)?;
         }
-        if let Some(phase) = phase {
-            shutdown
-                .register(Arc::new(Hook {
-                    extension,
-                    phase: Some(phase),
-                }))
-                .map_err(failure)?;
+        if let Some(step) = at_shutdown {
+            shutdown.register(step).map_err(failure)?;
         }
     }
     Ok(())
+}
+
+/// Bring one plugin into a host that already started: run its startup step
+/// now, then register its shutdown step.
+///
+/// # Errors
+/// The point is not declared, the startup step failed, or the host is
+/// already shutting down.
+pub async fn join(
+    points: &ExtensionPoints,
+    plugin_id: &str,
+    shutdown: &ShutdownRegistry,
+) -> bmux_plugin_sdk::Result<()> {
+    for extension in points.set::<lifecycle::Point>()?.snapshot()? {
+        if extension.plugin_id != plugin_id {
+            continue;
+        }
+        let (at_startup, at_shutdown) = steps(extension);
+        if let Some(step) = at_startup {
+            step.run().await.map_err(failure)?;
+        }
+        if let Some(step) = at_shutdown {
+            shutdown.register(step).map_err(failure)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take one plugin out of a host that keeps running: run its shutdown step
+/// now, and never again at the host's own shutdown.
+///
+/// # Errors
+/// The step failed, or the host is already shutting down and runs it itself.
+pub async fn leave(plugin_id: &str, shutdown: &ShutdownRegistry) -> bmux_plugin_sdk::Result<()> {
+    if let Some(step) = shutdown.take(plugin_id).map_err(failure)? {
+        step.shutdown().await.map_err(failure)?;
+    }
+    Ok(())
+}
+
+const fn failure(details: String) -> bmux_plugin_sdk::PluginError {
+    bmux_plugin_sdk::PluginError::ServiceProtocol { details }
+}
+
+/// The startup and shutdown steps one contribution asks for.
+fn steps(extension: Extension<lifecycle::Point>) -> (Option<Arc<Hook>>, Option<Arc<Hook>>) {
+    let phase = extension.data.shutdown.map(|phase| match phase {
+        Phase::Persist => ShutdownPhase::Persist,
+        Phase::Release => ShutdownPhase::Release,
+        Phase::Clear => ShutdownPhase::Clear,
+    });
+    let runs_at_startup = extension.data.startup;
+    let extension = Arc::new(extension);
+    let hook = |phase| {
+        Arc::new(Hook {
+            extension: Arc::clone(&extension),
+            phase,
+        })
+    };
+    (
+        runs_at_startup.then(|| hook(None)),
+        phase.map(|phase| hook(Some(phase))),
+    )
 }
 
 /// One contribution's step.
@@ -191,5 +237,30 @@ mod tests {
                 "b.release:Shutdown { phase: Release }",
             ]
         );
+    }
+
+    #[switchy_async::test]
+    async fn a_plugin_joins_and_leaves_a_running_host() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let points = ExtensionPoints::new();
+        declare(&points).unwrap();
+        let shutdown = ShutdownRegistry::default();
+        let data = lifecycle::Data {
+            startup: true,
+            shutdown: Some(Phase::Release),
+        };
+        // Twice: leaving frees the id for the plugin's next instance.
+        for _ in 0..2 {
+            contribute(&points, "a.live", &data, &calls);
+            contribute(&points, "b.other", &data, &calls);
+            join(&points, "a.live", &shutdown).await.unwrap();
+            leave("a.live", &shutdown).await.unwrap();
+            points.withdraw("a.live");
+            points.withdraw("b.other");
+        }
+        let once = ["a.live:Startup", "a.live:Shutdown { phase: Release }"];
+        assert_eq!(*calls.lock().unwrap(), [once, once].concat());
+        shutdown.run().await.unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 4, "no step is left behind");
     }
 }
