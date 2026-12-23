@@ -189,28 +189,66 @@ fn the_cache_keeps_an_image_linkable_after_its_first_directory_is_removed() {
     verify(&other, &hash).unwrap();
 }
 
-#[test]
-fn only_the_most_recent_anchors_are_kept() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let mut images = Vec::new();
-    for build in 0..5 {
-        let source = root.path().join(format!("worker-{build}"));
-        let bytes = format!("#!/bin/sh\necho {build}\n");
-        std::fs::write(&source, &bytes).unwrap();
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let hash = hex(&switchy_digest::sha256(bytes.as_bytes()));
-        retain(&source, &root.path().join("images"), "owner", &hash).unwrap();
-        images.push(hash);
-        // Distinct status-change times order the anchors.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let anchors = super::digest_cache::tests::isolate().join("anchors");
-    let mut kept: Vec<_> = std::fs::read_dir(anchors)
+/// Retains an executable printing `text` for `owner`, in a directory removed at once,
+/// and returns its digest.
+fn retain_and_forget(root: &Path, owner: &str, text: &str) -> String {
+    let source = root.join(format!("worker-{text}"));
+    let bytes = format!("#!/bin/sh\necho {text}\n");
+    std::fs::write(&source, &bytes).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let hash = hex(&switchy_digest::sha256(bytes.as_bytes()));
+    let images = root.join("images");
+    retain(&source, &images, owner, &hash).unwrap();
+    std::fs::remove_dir_all(images).unwrap();
+    // Distinct status-change times order the anchors.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    hash
+}
+
+/// The digests whose anchors `owner` keeps.
+fn anchored(owner: &str) -> Vec<String> {
+    let suffix = format!(".{}", hex(&switchy_digest::sha256(owner.as_bytes())));
+    let mut kept: Vec<_> = std::fs::read_dir(super::digest_cache::tests::isolate().join("anchors"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(&suffix).map(str::to_owned)
+        })
         .collect();
     kept.sort();
+    kept
+}
+
+#[test]
+fn only_an_owners_most_recent_anchors_are_kept() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let images: Vec<_> = (0..5)
+        .map(|build| retain_and_forget(root.path(), "recent-anchors", &format!("recent-{build}")))
+        .collect();
     let mut expected = images[2..].to_vec();
     expected.sort();
-    assert_eq!(kept, expected);
+    assert_eq!(anchored("recent-anchors"), expected);
+}
+
+/// A server that loads several dynamic plugins still links its own executable's image.
+#[test]
+fn other_owners_images_do_not_push_out_an_anchor() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let executable = retain_and_forget(root.path(), "anchored-executable", "executable");
+    for plugin in 0..5 {
+        retain_and_forget(root.path(), "anchored-plugins", &format!("plugin-{plugin}"));
+    }
+    assert_eq!(anchored("anchored-executable"), [executable.as_str()]);
+
+    // Linked, not copied: the source is gone.
+    std::fs::remove_file(root.path().join("worker-executable")).unwrap();
+    let source = root.path().join("worker-executable");
+    let image = retain(
+        &source,
+        &root.path().join("other"),
+        "anchored-executable",
+        &executable,
+    );
+    let output = std::process::Command::new(image.unwrap()).output().unwrap();
+    assert_eq!(output.stdout, b"executable\n");
 }

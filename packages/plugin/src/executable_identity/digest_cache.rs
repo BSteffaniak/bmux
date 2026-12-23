@@ -23,9 +23,11 @@
 //! removing one directory's image would otherwise make every other link read the
 //! bytes again): a read-only file this user created can only change in place if the
 //! same user deliberately makes it writable, writes it and restores its modification
-//! time. Any other change to an image is verified again. The cache keeps its own link of the images of
-//! the few most recent digests (an anchor), so they remain linkable after the
-//! directories they were first published in are removed.
+//! time. Any other change to an image is verified again. The cache keeps its own link of
+//! each owner's images of the few most recent digests (an anchor), so they remain linkable
+//! after the directories they were first published in are removed. Owners are counted apart:
+//! a host loading many dynamic plugins would otherwise push out the anchor of its own
+//! executable, by far the most expensive image to copy again.
 //!
 //! Entries live in a private, user-owned directory: `BMUX_EXECUTABLE_DIGEST_CACHE`
 //! when set to an absolute path, otherwise the user's cache directory (found from the
@@ -182,8 +184,19 @@ pub(super) fn known_images(sha256: &str) -> Vec<PathBuf> {
         let Some(directory) = directory() else {
             return Vec::new();
         };
-        let anchor = directory.join(ANCHORS).join(sha256);
-        let mut images: Vec<PathBuf> = anchor.exists().then_some(anchor).into_iter().collect();
+        // The same bytes serve every owner, whoever's anchor keeps them.
+        let mut images: Vec<PathBuf> = std::fs::read_dir(directory.join(ANCHORS))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| anchor_digest(name) == sha256)
+            })
+            .map(|entry| entry.path())
+            .collect();
         images.extend(
             read_entry(&directory.join(image_entry(sha256)))
                 .iter()
@@ -235,10 +248,11 @@ pub(super) fn remember_image(sha256: &str, image: &Path) {
 }
 
 /// Keep the cache's own link of `image` (open as `file`), a verified image of
-/// `sha256`, so later processes can link it after `image` itself is removed. The
-/// anchors of all but the most recent few digests are removed.
+/// `sha256` retained for `owner` (its directory's name), so later processes can link
+/// it after `image` itself is removed. All but the owner's most recent few anchors
+/// are removed.
 #[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))] // Trivial without a cache.
-pub(super) fn anchor(file: &File, image: &Path, sha256: &str) {
+pub(super) fn anchor(file: &File, image: &Path, owner: &str, sha256: &str) {
     #[cfg(unix)]
     {
         let Some(directory) = directory() else {
@@ -248,7 +262,7 @@ pub(super) fn anchor(file: &File, image: &Path, sha256: &str) {
         if super::retained::private_directory(&anchors).is_err() {
             return;
         }
-        let anchor = anchors.join(sha256);
+        let anchor = anchors.join(format!("{sha256}.{owner}"));
         if std::fs::symlink_metadata(&anchor).is_ok() {
             return;
         }
@@ -257,7 +271,7 @@ pub(super) fn anchor(file: &File, image: &Path, sha256: &str) {
     }
     #[cfg(not(unix))]
     {
-        let _ = (file, image, sha256);
+        let _ = (file, image, owner, sha256);
     }
 }
 
@@ -265,11 +279,22 @@ pub(super) fn anchor(file: &File, image: &Path, sha256: &str) {
 #[cfg(unix)]
 const ANCHORS: &str = "anchors";
 
-/// How many digests' anchors are kept: a few recent builds.
+/// How many digests' anchors are kept for each owner: a few recent builds.
 #[cfg(unix)]
 const ANCHORS_KEPT: usize = 3;
 
-/// Remove all but the [`ANCHORS_KEPT`] most recently linked anchors (linking an
+/// How long an anchor without an owner, which older builds make, is kept after it was
+/// last linked: those builds may still be in use, but nothing else removes the last ones.
+#[cfg(unix)]
+const UNOWNED_ANCHOR_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// The digest an anchor named `<digest>.<owner>` (or just `<digest>`) links.
+#[cfg(unix)]
+fn anchor_digest(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(digest, _)| digest)
+}
+
+/// Remove all but each owner's [`ANCHORS_KEPT`] most recently linked anchors (linking an
 /// image updates its status-change time).
 #[cfg(unix)]
 fn prune_anchors(anchors: &Path) {
@@ -277,19 +302,30 @@ fn prune_anchors(anchors: &Path) {
     let Ok(listing) = std::fs::read_dir(anchors) else {
         return;
     };
-    let mut entries: Vec<_> = listing
-        .flatten()
-        .filter_map(|entry| {
-            let metadata = entry.metadata().ok()?;
-            Some(((metadata.ctime(), metadata.ctime_nsec()), entry.path()))
-        })
-        .collect();
-    if entries.len() <= ANCHORS_KEPT {
-        return;
+    let mut owners = std::collections::BTreeMap::<String, Vec<_>>::new();
+    for entry in listing.flatten() {
+        let (Ok(metadata), Ok(name)) = (entry.metadata(), entry.file_name().into_string()) else {
+            continue;
+        };
+        let owner = name.split_once('.').map_or("", |(_, owner)| owner);
+        owners
+            .entry(owner.to_owned())
+            .or_default()
+            .push(((metadata.ctime(), metadata.ctime_nsec()), entry.path()));
     }
-    entries.sort();
-    for (_, path) in &entries[..entries.len() - ANCHORS_KEPT] {
-        let _ = std::fs::remove_file(path);
+    let expired = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|now| i64::try_from(now.as_secs().saturating_sub(UNOWNED_ANCHOR_SECONDS)).ok());
+    for (owner, mut entries) in owners {
+        entries.sort();
+        let surplus = entries.len().saturating_sub(ANCHORS_KEPT);
+        for (index, ((linked, _), path)) in entries.iter().enumerate() {
+            let expired = owner.is_empty() && expired.is_some_and(|expired| *linked < expired);
+            if index < surplus || expired {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 

@@ -164,7 +164,7 @@ fn link_known(
                     .map_err(|error| error.to_string())?;
                 #[cfg(not(unix))]
                 let _ = directory;
-                digest_cache::anchor(&file, destination, digest);
+                digest_cache::anchor(&file, destination, owner_name(directory), digest);
                 digest_cache::remember_image(digest, destination);
                 return Ok(Some(destination.to_path_buf()));
             }
@@ -189,6 +189,15 @@ fn owner_directory(root: &Path, owner: &str) -> Result<PathBuf, String> {
     private_directory(root)?;
     private_directory(&directory)?;
     directory.canonicalize().map_err(|error| error.to_string())
+}
+
+/// The name of the owner directory that `directory`, one digest's, is in.
+fn owner_name(directory: &Path) -> &str {
+    directory
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default()
 }
 
 /// Publish a verified staged image at `destination` (in `directory`), never
@@ -234,7 +243,7 @@ fn publish(
         // build trust them without reading them again.
         Some(file) => {
             digest_cache::record_published(&file, expected);
-            digest_cache::anchor(&file, destination, expected);
+            digest_cache::anchor(&file, destination, owner_name(directory), expected);
         }
         None => verify(destination, expected)?,
     }
