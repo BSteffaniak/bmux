@@ -89,6 +89,21 @@ pub trait ShapingFont {
         None
     }
 
+    /// The vertical advance of `glyph` at `size` px, set upright in a vertical line. The
+    /// default (a face without vertical metrics) is the em box's height: ascent plus
+    /// descent.
+    fn vertical_advance(&self, _glyph: GlyphId, size: f32) -> f32 {
+        let m = self.metrics(size);
+        m.ascent + m.descent
+    }
+
+    /// Shape a run set upright in a vertical line (top to bottom, with vertical alternates
+    /// and vertical metrics; see [`crate::shape::shape_upright`] for the glyphs' form), or
+    /// return `None` to use the basic shaper's upright form.
+    fn shape_upright(&self, _request: &ShapeRequest<'_>) -> Option<ShapedRun> {
+        None
+    }
+
     /// Whether the face covers `ch`. Default-ignorable characters count as covered.
     fn covers(&self, ch: char) -> bool {
         self.glyph(ch).is_some() || char_flags(ch).default_ignorable()
@@ -197,6 +212,29 @@ impl ShapingFont for MonospaceFont {
             let advance = unit * cells as f32;
             (cluster.chars().next().map_or(0, u32::from), advance)
         }))
+    }
+
+    fn shape_upright(&self, request: &ShapeRequest<'_>) -> Option<ShapedRun> {
+        // One glyph per grapheme, a row (an em) each, centred across the line.
+        let unit = self.advance * self.scale(request.size);
+        let m = self.metrics(request.size);
+        let mut run = ShapedRun::per_grapheme(request.text, |cluster| {
+            let cells = grapheme_width(cluster);
+            #[allow(clippy::cast_precision_loss)] // At most 2.
+            let width = unit * cells as f32;
+            (cluster.chars().next().map_or(0, u32::from), width)
+        });
+        for glyph in &mut run.glyphs {
+            glyph.x_offset = -glyph.x_advance / 2.0;
+            glyph.y_offset = -m.ascent;
+            glyph.y_advance = if glyph.x_advance > 0.0 {
+                m.ascent + m.descent
+            } else {
+                0.0
+            };
+            glyph.x_advance = 0.0;
+        }
+        Some(run)
     }
 }
 

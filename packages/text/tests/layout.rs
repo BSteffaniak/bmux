@@ -702,3 +702,44 @@ fn random_paragraphs_lay_out() {
         }
     }
 }
+
+/// Upright runs of a vertical line advance down it: by the face's vertical advance (the em
+/// box's height when it has no vertical metrics) through the basic shaper, by a row per
+/// grapheme in a monospace face, centred across the line either way.
+#[test]
+fn upright_runs_advance_down_the_line() {
+    use bmux_text::shape::shape_upright;
+    let request = |text| ShapeRequest {
+        text,
+        script: bmux_text::props::Script::Latin,
+        direction: Direction::Ltr,
+        language: None,
+        size: 10.0,
+        features: &[],
+    };
+    let shaped = shape_upright(&AsciiFont, &request("AV"));
+    // Ascent 9 + descent 3, and no kerning across a vertical line's glyph advances.
+    let advances: Vec<f32> = shaped
+        .upright_clusters("AV")
+        .iter()
+        .map(|c| c.advance)
+        .collect();
+    assert_eq!(advances, [12.0, 12.0]);
+    assert!((shaped.upright_advance() - 24.0).abs() < 1e-3);
+    for glyph in &shaped.glyphs {
+        assert_eq!(
+            (glyph.x_advance, glyph.x_offset, glyph.y_offset),
+            (0.0, -2.5, -9.0)
+        );
+    }
+    // Terminal cells: a row each, wide characters as wide as two cells.
+    let cells = MonospaceFont::cells(8.0, 16.0);
+    let shaped = shape_upright(&cells, &request("a日"));
+    let advances: Vec<f32> = shaped
+        .upright_clusters("a日")
+        .iter()
+        .map(|c| c.advance)
+        .collect();
+    assert_eq!(advances, [16.0, 16.0]);
+    assert_eq!(shaped.glyphs[1].x_offset, -8.0);
+}

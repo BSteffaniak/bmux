@@ -39,7 +39,9 @@ glyph ids, UTF-8 cluster offsets and advances / offsets in font units, in
 visual order. `shape_directed` takes an explicit direction and `shape_with`
 takes `ShapeOptions` (direction including vertical, language, features and a
 `Normalizer`); `text::TextFace` adapts them to `bmux_text`'s `ShapingFont`
-(scaled to px, logical order).
+(scaled to px, logical order), including upright runs of vertical lines
+(`ShapingFont::shape_upright`: top to bottom with `vert`, `vmtx` advances and
+`VORG` origins, advancing down the line) and `ShapingFont::vertical_advance`.
 
 The pipeline follows HarfBuzz's `hb-ot-shape`: a feature map built in stages
 with pauses (mask bits, per-syllable and manual-joiner lookups, required

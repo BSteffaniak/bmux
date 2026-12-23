@@ -11,6 +11,8 @@
 //!   [`font::FontProvider`]), a basic shaper and run itemization.
 //! * [`layout`]: CSS inline layout of a paragraph into line boxes, in CSS px or snapped to
 //!   terminal cells.
+//! * [`vertical`]: which clusters of a vertical line stand upright (UAX #50, CSS
+//!   `text-orientation`); [`shape::shape_upright`] shapes them top to bottom.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -27,6 +29,7 @@ pub mod mapped;
 pub mod props;
 pub mod shape;
 mod tables;
+pub mod vertical;
 pub mod whitespace;
 pub mod word;
 

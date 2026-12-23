@@ -46,7 +46,8 @@ pub struct Glyph {
     pub cluster: usize,
     /// Horizontal advance in px.
     pub x_advance: f32,
-    /// Vertical advance in px (zero for horizontal text).
+    /// Vertical advance in px: zero for horizontal text, and for upright runs of a vertical
+    /// line ([`shape_upright`]) the advance down the line (positive; `x_advance` is zero).
     pub y_advance: f32,
     /// Horizontal offset from the pen position in px.
     pub x_offset: f32,
@@ -101,11 +102,29 @@ impl ShapedRun {
         self.glyphs.iter().map(|g| g.x_advance).sum()
     }
 
+    /// Total advance down the line of an upright run ([`shape_upright`]), in px.
+    #[must_use]
+    pub fn upright_advance(&self) -> f32 {
+        self.glyphs.iter().map(|g| g.y_advance).sum()
+    }
+
     /// Group glyphs into clusters for `text` (the text that was shaped). Clusters are merged so
     /// that each starts on a grapheme boundary and covers a contiguous glyph range, so line
     /// breaking and hit testing never split a grapheme or a ligature.
     #[must_use]
     pub fn clusters(&self, text: &str) -> Vec<GlyphCluster> {
+        self.clusters_along(text, false)
+    }
+
+    /// [`Self::clusters`] of an upright run ([`shape_upright`]): their advances are down
+    /// the line.
+    #[must_use]
+    pub fn upright_clusters(&self, text: &str) -> Vec<GlyphCluster> {
+        self.clusters_along(text, true)
+    }
+
+    fn clusters_along(&self, text: &str, upright: bool) -> Vec<GlyphCluster> {
+        let along = |g: &Glyph| if upright { g.y_advance } else { g.x_advance };
         let graphemes: Vec<usize> = grapheme_indices(text).map(|(i, _)| i).collect();
         let mut out: Vec<GlyphCluster> = Vec::new();
         let mut g = 0;
@@ -115,7 +134,7 @@ impl ShapedRun {
             while end_glyph < self.glyphs.len() && self.glyphs[end_glyph].cluster == start {
                 end_glyph += 1;
             }
-            let advance: f32 = self.glyphs[g..end_glyph].iter().map(|x| x.x_advance).sum();
+            let advance: f32 = self.glyphs[g..end_glyph].iter().map(along).sum();
             let on_grapheme = graphemes.binary_search(&start).is_ok();
             match out.last_mut() {
                 Some(last) if !on_grapheme || start <= last.text.start => {
@@ -227,4 +246,39 @@ pub fn basic_shape(font: &dyn ShapingFont, request: &ShapeRequest<'_>) -> Shaped
 pub fn shape(font: &dyn ShapingFont, request: &ShapeRequest<'_>) -> ShapedRun {
     font.shape(request)
         .unwrap_or_else(|| basic_shape(font, request))
+}
+
+/// Shape a run set upright in a vertical line (CSS Writing Modes 4 §5.1).
+///
+/// The run is clusters [`crate::vertical::orientation_runs`] sets upright. It is shaped
+/// with the font's own upright shaper ([`ShapingFont::shape_upright`]: vertical alternates,
+/// vertical metrics) if it has one, otherwise with the basic shaper, each glyph advancing
+/// by [`ShapingFont::vertical_advance`] and centred across the line.
+///
+/// Glyphs advance down the line by `y_advance` (positive) with `x_advance` zero
+/// ([`ShapedRun::upright_clusters`] and [`ShapedRun::upright_advance`] read it). The pen sits on the line's
+/// centre at the top of the glyph's em box (its vertical origin); `x_offset` and `y_offset`
+/// (y up) place the glyph's horizontal origin from there, as OpenType vertical layout does.
+/// The request's direction is ignored: upright text runs top to bottom.
+#[must_use]
+pub fn shape_upright(font: &dyn ShapingFont, request: &ShapeRequest<'_>) -> ShapedRun {
+    if let Some(run) = font.shape_upright(request) {
+        return run;
+    }
+    let ascent = font.metrics(request.size).ascent;
+    let mut run = basic_shape(font, request);
+    for glyph in &mut run.glyphs {
+        let width = font.advance(glyph.id, request.size);
+        // A mark keeps its place over its base (no advance of its own).
+        let mark = glyph.x_advance == 0.0;
+        glyph.y_advance = if mark || glyph.id == INVISIBLE_GLYPH {
+            0.0
+        } else {
+            font.vertical_advance(glyph.id, request.size)
+        };
+        glyph.x_advance = 0.0;
+        glyph.x_offset = -width / 2.0;
+        glyph.y_offset = -ascent;
+    }
+    run
 }

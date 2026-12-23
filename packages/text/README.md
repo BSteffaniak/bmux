@@ -18,6 +18,7 @@ sans-IO and deterministic.
 | `mapped` | `MappedText`: transformed text with a map from every output byte to its source offset. |
 | `font` | The font boundary: `ShapingFont` (metrics, cmap, advances, optional `kerning`, optional full `shape` for OpenType GSUB/GPOS), `FontProvider` (fallback chains and per-cluster fallback), `MonospaceFont` (em-based or fixed terminal cells) and `FontList`. |
 | `shape` | `ShapeRequest`, `Glyph`, `ShapedRun`, `GlyphCluster`; `basic_shape` (cmap lookup, zero-advance marks, pair kerning, `.notdef` per unrenderable grapheme) and `shape` (the font's own shaper first). |
+| `vertical` | Vertical lines (CSS Writing Modes 4 §5.1, UAX #50): `orientation_runs` splits text into runs set upright or sideways for `text-orientation` mixed / upright / sideways (`Tr` characters lie sideways); `shape::shape_upright` shapes an upright run top to bottom with the font's own upright shaper (`ShapingFont::shape_upright`: vertical alternates, `vmtx` / `VORG`) or the basic shaper with `ShapingFont::vertical_advance` (the em box's height by default), glyphs advancing down the line by `y_advance` (`ShapedRun::upright_clusters`). `MonospaceFont` sets each grapheme upright in one row, centred across the line. |
 | `itemize` | Runs of one script (neutrals resolved through paired brackets and neighbours), bidi level, font (first covering face in the chain, then provider fallback) and style. |
 | `layout` | `Paragraph::new(items, styles, paragraph_style, fonts)` prepares text runs and atomic inline boxes once; `layout(width)` returns `LineBox`es with positioned `Fragment`s (glyphs and clusters in visual order, source ranges), break opportunities, `min_content_width` / `max_content_width`, baselines from font metrics with half-leading and `vertical-align`, `text-align` / `text-align-last` / `text-indent` / `text-justify`, `letter-spacing` / `word-spacing` / `tab-size`, soft-hyphen hyphens, and `LineBox::ellipsis_cut` for `text-overflow`. `ParagraphStyle::cells` snaps every grapheme to whole cells using `bmux_cell_geometry` widths. |
 
@@ -72,6 +73,8 @@ second for line layout at 300 px.
 * Emergency breaks for `overflow-wrap` fall on grapheme cluster boundaries.
 * `vertical-align` supports `baseline`, shifts, `top` and `bottom`; `middle`, `text-top` and
   `text-bottom` need the parent's metrics and are left to the layout engine.
-* `text-wrap: balance / pretty`, `hanging-punctuation`, `text-autospace` and vertical writing
-  modes (beyond the `Vertical_Orientation` data) are not implemented.
+* `text-wrap: balance / pretty`, `hanging-punctuation` and `text-autospace` are not
+  implemented. Vertical text has orientation runs and upright shaping (`vertical`);
+  `Paragraph` lays lines out horizontally only, and `text-combine-upright` is not
+  implemented.
 * Sentence segmentation (UAX #29 sentences) is not included; CSS layout does not need it.
