@@ -42,14 +42,15 @@ pub struct RegExpFast {
 }
 
 impl RegExpFast {
-    /// The fast-path state without the compiled-pattern cache, as a realm image keeps it;
-    /// `None` once patterns were compiled (their automata stay with their runtime).
-    pub(crate) fn image(&self) -> Option<RegExpFastImage> {
-        self.compiled.is_empty().then_some(RegExpFastImage {
+    /// The fast-path state without the compiled-pattern cache, as a realm image keeps it
+    /// (compiled patterns and their automata stay with their runtime; a copy's `RegExp`
+    /// objects compile theirs again).
+    pub(crate) const fn image(&self) -> RegExpFastImage {
+        RegExpFastImage {
             instance_shape: self.instance_shape,
             proto: self.proto,
             species: self.species,
-        })
+        }
     }
 
     /// The fast-path state a realm image kept, with an empty compiled-pattern cache.

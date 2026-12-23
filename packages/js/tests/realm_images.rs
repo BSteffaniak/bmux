@@ -33,7 +33,9 @@ impl ModuleCodeCache for Cache {
 }
 
 /// Definitions a platform would run in every document: closures over shared state, classes
-/// with fields and accessors, arrays, prototype chains, a frozen API object.
+/// with fields and accessors, arrays, prototype chains, a frozen API object, collections, a
+/// bound function, promises (one pending with a reaction), a regular expression and a tagged
+/// template site.
 const DEFINITIONS: &str = r#"
 var platform = (function (G) {
   "use strict";
@@ -44,7 +46,23 @@ var platform = (function (G) {
   class Derived extends Base { #secret = 7; extra = "x"; describe() { return "derived " + super.describe() + " " + this.#secret; } }
   function next() { counter += 1; log.push(counter); return counter; }
   function make(tag) { return { tag, id: next(), children: [] }; }
-  const api = Object.freeze({ next, make, tags, Base, Derived, history: () => log.slice() });
+  const registry = new Map([["a", 1], [tags, 2]]);
+  const seen = new Set(["x", 3]);
+  const bound = function (a, b, c) { return a + b + c + this.k; }.bind({ k: 1 }, 10, 20);
+  let settled = "no";
+  let resolveIt;
+  const pending = new Promise((r) => { resolveIt = r; });
+  pending.then((v) => { settled = v; });
+  const resolved = Promise.resolve(5);
+  const word = /([a-z]+)-(\d+)/gi;
+  const site = (s, ...v) => s;
+  function t() { return site`q${0}r`; }
+  const firstTemplate = t();
+  const api = Object.freeze({
+    next, make, tags, Base, Derived, history: () => log.slice(),
+    registry, seen, bound, resolveIt: (v) => resolveIt(v), settled: () => settled, resolved,
+    word, t, firstTemplate,
+  });
   G.platform = api;
   G.helper = (x) => api.make(tags[x % tags.length]);
   return api;
@@ -59,6 +77,12 @@ const PROBE: &str = r#"{
   out.push(d.describe(), d.twice, d.extra, d instanceof platform.Base, Object.isFrozen(platform));
   platform.tags.push("a");
   out.push(platform.tags.join(), typeof platform.make, platform.make("b").children.length);
+  out.push(platform.registry.get("a"), platform.registry.get(platform.tags), platform.seen.has(3), [...platform.seen].join());
+  platform.registry.set("b", 2); platform.seen.delete("x");
+  out.push(platform.registry.size, platform.seen.size, platform.bound(3));
+  out.push(platform.word.exec("Abc-12")[2], platform.word.lastIndex, "x-1 yy-22".replace(platform.word, "$2"));
+  out.push(platform.t() === platform.firstTemplate, platform.firstTemplate.raw.join("_"), Object.isFrozen(platform.firstTemplate));
+  platform.resolveIt("done");
   out.join("|");
 }"#;
 
@@ -103,6 +127,9 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
         };
         let mut copy = Runtime::from_realm_image(options, &image).expect("on the image's base");
         assert_eq!(run(&mut copy, PROBE), expected);
+        // The pending promise's reaction runs once the probe resolved it.
+        copy.run_jobs().expect("jobs");
+        assert_eq!(run(&mut copy, "platform.settled()"), "done");
         copy.collect_garbage();
         assert_eq!(
             run(
@@ -112,6 +139,20 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
             "4|4"
         );
     }
+    // A copy is captured as any realm: copies of that image start where it was.
+    let on_base = || RuntimeOptions {
+        atom_base: Some(Arc::clone(&base)),
+        ..RuntimeOptions::default()
+    };
+    let mut copy = Runtime::from_realm_image(on_base(), &image).unwrap();
+    assert_eq!(run(&mut copy, "platform.next()"), "1");
+    let again = copy.capture_realm_image().expect("a copy is captured");
+    let mut second = Runtime::from_realm_image(on_base(), &again).unwrap();
+    assert_eq!(
+        run(&mut second, "platform.next() + '|' + platform.history()"),
+        "2|1,2"
+    );
+    assert_eq!(run(&mut copy, "platform.next()"), "2");
     // A copy collecting every few bytes keeps everything it reaches.
     let mut stressed = Runtime::from_realm_image(
         RuntimeOptions {
@@ -130,21 +171,40 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
 #[test]
 fn capture_declines_what_it_does_not_copy() {
     let cache = Rc::new(Cache::default());
-    let src = "var m = new Map([[1, 2]]);";
+    // A suspended generator (twice) and a weak map: the census names them all.
+    let src = "var m = new Map([[1, 2]]); var w = new WeakMap([[m, 1]]);
+        function* gen() { yield 1; yield 2; } var g = gen(), h = gen(); g.next(); h.next();";
     let mut first = runtime(&cache, None);
     run(&mut first, src);
     let base = Arc::new(first.freeze_atoms());
     drop(first);
     let mut later = runtime(&cache, Some(&base));
     run(&mut later, src);
+    let declines = later.realm_image_declines();
+    assert_eq!(declines.get("generator"), Some(&2), "{declines:?}");
+    assert_eq!(
+        declines.get("weak references or finalizers"),
+        Some(&1),
+        "{declines:?}"
+    );
     assert!(later.capture_realm_image().is_err());
     // Nothing changed for the runtime that declined.
-    assert_eq!(run(&mut later, "m.get(1)"), "2");
+    assert_eq!(run(&mut later, "m.get(1) + g.next().value + w.get(m)"), "5");
     // Code from `eval` is not in any script's tree.
     let mut evaluated = runtime(&cache, Some(&base));
     run(
         &mut evaluated,
         "var f = eval('(function () { return 1; })');",
     );
+    let declines = evaluated.realm_image_declines();
+    assert_eq!(
+        declines.get("code outside the scripts"),
+        Some(&1),
+        "{declines:?}"
+    );
     assert!(evaluated.capture_realm_image().is_err());
+    // A realm of only what images copy has nothing to decline.
+    let mut plain = runtime(&cache, Some(&base));
+    run(&mut plain, "var p = Promise.resolve(1), s = new Set([1]);");
+    assert!(plain.realm_image_declines().is_empty());
 }

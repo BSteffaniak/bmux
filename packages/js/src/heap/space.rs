@@ -241,6 +241,25 @@ pub enum OwnedField {
     Closure(Option<Box<crate::object::ClassElements>>),
     /// An environment's layout: the next of the layouts the restore is given.
     EnvLayout,
+    /// A Map's entries (`false`) or a Set's (`true`).
+    Collection(Box<crate::object::MapData>, bool),
+    /// A bound function's bound arguments.
+    BoundArgs(Vec<crate::value::Value>),
+    /// A promise's state (its reaction lists).
+    Promise(crate::object::PromiseState),
+    /// A regular expression, compiled again from its source and flags in each copy (compiled
+    /// patterns stay with their runtime): its source and flags strings (cells of the image),
+    /// the source's code units and the parsed flags.
+    RegExp {
+        /// `[[OriginalSource]]`.
+        source: crate::string::JsStr,
+        /// `[[OriginalFlags]]`.
+        flags: crate::string::JsStr,
+        /// The source's code units.
+        units: Box<[u16]>,
+        /// The parsed flags.
+        flag_set: crate::regexp::FlagSet,
+    },
 }
 
 #[cfg(test)]
@@ -1545,8 +1564,7 @@ impl Space {
     /// region's description, and the bytes of the regions holding cells (region index, bytes
     /// from the region's start to its last cell's end), with every live cell's header flagged
     /// `SURVIVED | IMMORTAL` (marks and barrier bits cleared, size kept). Free cells are copied
-    /// as they are; an adopting space never reuses them. `None` while a sweep is pending, or
-    /// when the space itself holds adopted cells.
+    /// as they are; an adopting space never reuses them. `None` while a sweep is pending.
     #[must_use]
     pub fn export_regions(&self) -> Option<ExportedRegions> {
         if !self.exportable() {
@@ -1623,14 +1641,18 @@ impl Space {
         })
     }
 
-    /// Whether [`Space::export_regions`] can export the space now: every sweep finished, and
-    /// no adopted cells of its own.
+    /// Whether [`Space::export_regions`] can export the space now: every sweep finished.
+    ///
+    /// A space holding adopted cells (a copy of an image) exports them too: they are never
+    /// swept, so a dead one keeps its payload, and everything it names stays live (its
+    /// children are roots of every major collection). Its regions are never allocated into,
+    /// so their bytes are as the adoption and later writes left them.
     #[must_use]
     pub fn exportable(&self) -> bool {
         let state = self.state.borrow();
         let pending =
             state.unswept.iter().any(|u| !u.is_empty()) || !state.unswept_large.is_empty();
-        !pending && !state.regions.iter().any(|r| r.immortal || r.unswept)
+        !pending && !state.regions.iter().any(|r| r.unswept)
     }
 
     /// Takes over a realm image's regions ([`Space::export_regions`]) in this fresh space:
@@ -1723,40 +1745,98 @@ impl Space {
             let o: *mut Object = o;
             // SAFETY: `o` is an adopted object whose field holds copied bits aliasing the
             // exporter's allocation: it is overwritten without being read or dropped.
-            unsafe {
-                match field {
-                    OwnedField::Dict(d) => {
-                        std::ptr::addr_of_mut!((*o).props)
-                            .write(crate::object::Props::Dict(d.clone()));
-                    }
-                    OwnedField::NativeData(values) => {
-                        if let crate::object::ObjectKind::Native(n) = &mut (*o).kind {
-                            std::ptr::addr_of_mut!(n.data).write(values.clone());
-                        } else {
-                            panic!("native data of an object that is not a native function");
-                        }
-                    }
-                    OwnedField::Elements(elements) => {
-                        std::ptr::addr_of_mut!((*o).elements).write(elements.clone());
-                    }
-                    OwnedField::EnvLayout => {}
-                    OwnedField::Closure(class) => {
-                        let Some(code) = codes.next() else {
-                            panic!("a closure without its code");
-                        };
-                        if let crate::object::ObjectKind::Function(c) = &mut (*o).kind {
-                            std::ptr::addr_of_mut!(c.code).write(std::rc::Rc::clone(code));
-                            std::ptr::addr_of_mut!(c.class).write(class.clone());
-                        } else {
-                            panic!("closure fields of an object that is not a closure");
-                        }
-                    }
-                }
-            }
+            unsafe { write_object_field(o, field, &mut codes) };
         }
         guard.1 = true;
     }
+}
 
+/// Writes an adopted object's owned field fresh ([`Space::adopt_image`]), taking a closure's
+/// code from `codes`.
+///
+/// # Safety
+///
+/// `o` must be an adopted object whose `field` holds copied bits aliasing the exporter's
+/// allocation, which are overwritten without being read or dropped.
+unsafe fn write_object_field(
+    o: *mut Object,
+    field: &OwnedField,
+    codes: &mut std::slice::Iter<'_, std::rc::Rc<crate::bytecode::FunctionCode>>,
+) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        match field {
+            OwnedField::Dict(d) => {
+                std::ptr::addr_of_mut!((*o).props).write(crate::object::Props::Dict(d.clone()));
+            }
+            OwnedField::NativeData(values) => {
+                if let crate::object::ObjectKind::Native(n) = &mut (*o).kind {
+                    std::ptr::addr_of_mut!(n.data).write(values.clone());
+                } else {
+                    panic!("native data of an object that is not a native function");
+                }
+            }
+            OwnedField::Elements(elements) => {
+                std::ptr::addr_of_mut!((*o).elements).write(elements.clone());
+            }
+            OwnedField::EnvLayout => {}
+            OwnedField::Closure(class) => {
+                let Some(code) = codes.next() else {
+                    panic!("a closure without its code");
+                };
+                if let crate::object::ObjectKind::Function(c) = &mut (*o).kind {
+                    std::ptr::addr_of_mut!(c.code).write(std::rc::Rc::clone(code));
+                    std::ptr::addr_of_mut!(c.class).write(class.clone());
+                } else {
+                    panic!("closure fields of an object that is not a closure");
+                }
+            }
+            OwnedField::Collection(data, set) => {
+                let data = Box::new((**data).clone());
+                let kind = if *set {
+                    crate::object::ObjectKind::Set(data)
+                } else {
+                    crate::object::ObjectKind::Map(data)
+                };
+                std::ptr::addr_of_mut!((*o).kind).write(kind);
+            }
+            OwnedField::BoundArgs(args) => {
+                if let crate::object::ObjectKind::Bound(b) = &mut (*o).kind {
+                    std::ptr::addr_of_mut!(b.args).write(args.clone());
+                } else {
+                    panic!("bound arguments of an object that is not a bound function");
+                }
+            }
+            OwnedField::Promise(state) => {
+                if let crate::object::ObjectKind::Promise(p) = &mut (*o).kind {
+                    std::ptr::addr_of_mut!(p.state).write(state.clone());
+                } else {
+                    panic!("promise state of an object that is not a promise");
+                }
+            }
+            OwnedField::RegExp {
+                source,
+                flags,
+                units,
+                flag_set,
+            } => {
+                // The pattern compiled when the image's realm made it.
+                let pattern = crate::regexp::compile(units, flag_set)
+                    .expect("an image's pattern compiles again");
+                std::ptr::addr_of_mut!((*o).kind).write(crate::object::ObjectKind::RegExp(
+                    Box::new(crate::regexp::RegExpObject {
+                        source: *source,
+                        flags: *flags,
+                        pattern: std::rc::Rc::new(pattern),
+                        flag_set: *flag_set,
+                    }),
+                ));
+            }
+        }
+    }
+}
+
+impl Space {
     /// Sets every adopted cell's kind free, so the space never drops (or traces) their
     /// payloads.
     fn forget_immortal_cells(&mut self) {

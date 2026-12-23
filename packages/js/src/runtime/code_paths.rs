@@ -123,6 +123,17 @@ fn body_of(f: &Rc<FunctionCode>, decoded: &mut Decoded) -> Option<Rc<FunctionCod
     Some(c)
 }
 
+/// The compiled body of the function at `path` in `top`'s tree (the code its calls run, see
+/// [`code_at`]).
+#[must_use]
+pub fn body_at(
+    top: &Rc<FunctionCode>,
+    path: &[u32],
+    decoded: &mut Decoded,
+) -> Option<Rc<FunctionCode>> {
+    body_of(&code_at(top, path, decoded)?, decoded)
+}
+
 /// The function at `path` in `top`'s tree (see the module docs), decoding the bodies on the
 /// way (kept in `decoded`). `None` when the tree has no such function.
 #[must_use]

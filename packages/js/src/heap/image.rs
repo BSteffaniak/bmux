@@ -8,15 +8,20 @@
 //! owned fields fresh (see [`Space::adopt_image`]). Restored cells are old and immortal: never
 //! swept, their children traced by every major collection, their writes seen by the barrier.
 //!
-//! Capture accepts only cells it knows how to copy: anything owning memory outside the cage
-//! other than a dictionary of properties or a native function's captured values (compiled
-//! code, host closures, element buffers, collections, regular expressions, ...) makes it
-//! decline, and the caller builds its realm as before.
+//! Capture accepts only cells it knows how to copy ([`OwnedField`]): dictionary properties,
+//! element buffers, native functions' captured values, closures (their code named by path),
+//! environment layouts, `Map` / `Set` entries, bound arguments, promise reactions, and
+//! regular expressions (compiled again in each copy). Anything else owning memory outside the
+//! cage (host closures, generators, weak containers, buffers, `Intl` objects, iterator state,
+//! errors with a stack, ...) makes it decline, and the caller builds its realm as before;
+//! [`Heap::image_declines`] lists every reason.
 
 use super::space::{
     ExportedRegions, KIND_BIGINT, KIND_ENV, KIND_FREE, KIND_OBJECT, KIND_ROPE, KIND_SLOTS,
     KIND_STR8, KIND_STR16, OwnedField, Space,
 };
+use std::collections::BTreeMap;
+
 use super::{Heap, SpaceOptions};
 use crate::object::{NativeImpl, ObjectKind, Props};
 use crate::value::Gc;
@@ -41,12 +46,23 @@ pub struct HeapImage {
 /// Why a heap was not captured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Declined {
-    /// A sweep is pending, or the heap holds adopted cells itself.
+    /// A sweep is pending.
     Unswept,
     /// A cell owns something capture does not copy (named for diagnostics).
     Cell(&'static str),
     /// The heap's own state (weak references, finalizers, host handles) is not empty.
     State(&'static str),
+}
+
+impl Declined {
+    /// The reason, for diagnostics.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Unswept => "a sweep pending",
+            Self::Cell(why) | Self::State(why) => why,
+        }
+    }
 }
 
 impl HeapImage {
@@ -88,8 +104,55 @@ pub struct Names<'a> {
     pub layout: &'a dyn Fn(&crate::bytecode::EnvLayout) -> Option<Box<[u32]>>,
 }
 
+/// What a capture copies of the cells it scanned (see [`HeapImage`]'s fields).
+#[derive(Default)]
+struct Scan {
+    owned: Vec<(Gc, OwnedField)>,
+    closures: Vec<Box<[u32]>>,
+    layouts: Vec<Box<[u32]>>,
+}
+
+impl Scan {
+    /// Adds what capture copies of live cell `g`, or says why it declines.
+    fn cell(&mut self, heap: &Heap, g: Gc, names: &Names<'_>) -> Result<(), Declined> {
+        match heap.space.kind(g) {
+            KIND_OBJECT => {
+                if let Some(o) = heap.space.object(g) {
+                    owned_fields(heap, g, o, names.code, &mut self.owned, &mut self.closures)?;
+                }
+            }
+            KIND_ENV => {
+                let env = heap.space.env(g).ok_or(Declined::Cell("environment"))?;
+                let super::Env {
+                    slots: _,
+                    parent: _,
+                    layout,
+                    with_object: _,
+                    extra_vars: _,
+                    var_scope: _,
+                    module,
+                } = env;
+                if module.is_some() {
+                    return Err(Declined::Cell("module environment"));
+                }
+                if let Some(layout) = layout {
+                    self.layouts
+                        .push((names.layout)(layout).ok_or(Declined::Cell("environment layout"))?);
+                    self.owned.push((g, OwnedField::EnvLayout));
+                }
+            }
+            // Strings, ropes and slot cells hold plain data and cell handles.
+            KIND_STR8 | KIND_STR16 | KIND_ROPE | KIND_SLOTS | KIND_FREE => {}
+            KIND_BIGINT => return Err(Declined::Cell("BigInt")),
+            _ => return Err(Declined::Cell("cell kind")),
+        }
+        Ok(())
+    }
+}
+
 /// What capture copies of an object's owned fields, or why it declines.
 fn owned_fields(
+    heap: &Heap,
     g: Gc,
     o: &crate::object::Object,
     name_code: &dyn Fn(&crate::bytecode::FunctionCode) -> Option<Box<[u32]>>,
@@ -146,7 +209,99 @@ fn owned_fields(
             out.push((g, OwnedField::Closure(class.clone())));
             Ok(())
         }
-        _ => Err(Declined::Cell("object kind")),
+        other => data_fields(heap, g, other, out),
+    }
+}
+
+/// [`owned_fields`] of the kinds that own data (collections, bound arguments, promise
+/// reactions, regular expressions), or why the others decline.
+fn data_fields(
+    heap: &Heap,
+    g: Gc,
+    kind: &ObjectKind,
+    out: &mut Vec<(Gc, OwnedField)>,
+) -> Result<(), Declined> {
+    match kind {
+        ObjectKind::Map(data) => {
+            out.push((g, OwnedField::Collection(data.clone(), false)));
+            Ok(())
+        }
+        ObjectKind::Set(data) => {
+            out.push((g, OwnedField::Collection(data.clone(), true)));
+            Ok(())
+        }
+        ObjectKind::Bound(b) => {
+            let crate::object::BoundFunction {
+                target: _,
+                this: _,
+                args,
+            } = &**b;
+            if args.capacity() != 0 {
+                out.push((g, OwnedField::BoundArgs(args.clone())));
+            }
+            Ok(())
+        }
+        ObjectKind::Promise(p) => {
+            let crate::object::PromiseData { state, handled: _ } = &**p;
+            // A reaction resuming a coroutine names a generator, which declines on its own.
+            if let crate::object::PromiseState::Pending { fulfill, reject } = state
+                && (fulfill.capacity() != 0 || reject.capacity() != 0)
+            {
+                out.push((g, OwnedField::Promise(state.clone())));
+            }
+            Ok(())
+        }
+        ObjectKind::RegExp(r) => {
+            let crate::regexp::RegExpObject {
+                source,
+                flags,
+                pattern: _,
+                flag_set,
+            } = &**r;
+            out.push((
+                g,
+                OwnedField::RegExp {
+                    source: *source,
+                    flags: *flags,
+                    units: heap.with_units(*source, |u| u.into()),
+                    flag_set: *flag_set,
+                },
+            ));
+            Ok(())
+        }
+        ObjectKind::Error(Some(_)) => Err(Declined::Cell("Error with a stack")),
+        ObjectKind::WeakMap(_)
+        | ObjectKind::WeakSet(_)
+        | ObjectKind::WeakRef(_)
+        | ObjectKind::FinalizationRegistry(_) => Err(Declined::Cell("weak container")),
+        ObjectKind::Generator(_) => Err(Declined::Cell("generator")),
+        ObjectKind::Arguments { .. } => Err(Declined::Cell("arguments object")),
+        ObjectKind::StringIterator(_)
+        | ObjectKind::RegExpStringIterator(_)
+        | ObjectKind::AsyncFromSyncIterator(_)
+        | ObjectKind::IteratorHelper(_)
+        | ObjectKind::ForIn(_) => Err(Declined::Cell("iterator state")),
+        ObjectKind::Intl(_) => Err(Declined::Cell("Intl object")),
+        ObjectKind::Namespace(_) => Err(Declined::Cell("module namespace")),
+        ObjectKind::ArrayBuffer(_) | ObjectKind::TypedArray(_) | ObjectKind::DataView(_) => {
+            Err(Declined::Cell("buffer"))
+        }
+        // Handled by `owned_fields`.
+        ObjectKind::Ordinary
+        | ObjectKind::Host { .. }
+        | ObjectKind::Array { .. }
+        | ObjectKind::Boolean(_)
+        | ObjectKind::Number(_)
+        | ObjectKind::String(_)
+        | ObjectKind::Symbol(_)
+        | ObjectKind::BigInt(_)
+        | ObjectKind::Date(_)
+        | ObjectKind::Proxy(_)
+        | ObjectKind::ArrayIterator { .. }
+        | ObjectKind::MapIterator { .. }
+        | ObjectKind::Error(None)
+        | ObjectKind::Native(_)
+        | ObjectKind::Function(_) => Ok(()),
     }
 }
 
@@ -170,55 +325,47 @@ impl Heap {
         }
         // The copies of owned storage are the image's, not this heap's growth.
         let _unnoted = super::external::unnoted();
-        let mut owned = Vec::new();
-        let mut closures = Vec::new();
-        let mut layouts = Vec::new();
+        let mut scan = Scan::default();
         // Every sweep is finished (checked above): every cell not free is live, and its payload
         // is copied. The cells are checked before any byte is copied.
         for g in self.space.all_cells() {
-            match self.space.kind(g) {
-                KIND_OBJECT => {
-                    if let Some(o) = self.space.object(g) {
-                        owned_fields(g, o, names.code, &mut owned, &mut closures)?;
-                    }
-                }
-                KIND_ENV => {
-                    let env = self.space.env(g).ok_or(Declined::Cell("environment"))?;
-                    let super::Env {
-                        slots: _,
-                        parent: _,
-                        layout,
-                        with_object: _,
-                        extra_vars: _,
-                        var_scope: _,
-                        module,
-                    } = env;
-                    if let Some(layout) = layout {
-                        layouts.push(
-                            (names.layout)(layout).ok_or(Declined::Cell("environment layout"))?,
-                        );
-                        owned.push((g, OwnedField::EnvLayout));
-                    }
-                    if module.is_some() {
-                        return Err(Declined::Cell("module environment"));
-                    }
-                }
-                // Strings, ropes and slot cells hold plain data and cell handles.
-                KIND_STR8 | KIND_STR16 | KIND_ROPE | KIND_SLOTS | KIND_FREE => {}
-                KIND_BIGINT => return Err(Declined::Cell("BigInt")),
-                _ => return Err(Declined::Cell("cell kind")),
-            }
+            scan.cell(self, g, names)?;
         }
         let regions = self.space.export_regions().ok_or(Declined::Unswept)?;
         Ok(HeapImage {
             regions,
-            owned: owned.into_boxed_slice(),
-            closures: closures.into_boxed_slice(),
-            layouts: layouts.into_boxed_slice(),
+            owned: scan.owned.into_boxed_slice(),
+            closures: scan.closures.into_boxed_slice(),
+            layouts: scan.layouts.into_boxed_slice(),
             empty: self.empty.0,
             chars: self.chars.clone().into_boxed_slice(),
             bytes: self.bytes,
         })
+    }
+
+    /// Every reason [`Heap::export_image`] would decline for, with how many cells (or `1` for
+    /// the heap's state) give it: diagnostics for what an image still needs to copy. Empty
+    /// when it would capture. The caller collects first, as for a capture.
+    #[must_use]
+    pub fn image_declines(&self, names: &Names<'_>) -> BTreeMap<&'static str, usize> {
+        let mut out = BTreeMap::new();
+        if !self.host_weak.is_empty() || !self.weak_all.is_empty() || !self.finalized.is_empty() {
+            *out.entry("weak references or finalizers").or_default() += 1;
+        }
+        if !self.pins.is_empty() {
+            *out.entry("pinned cells").or_default() += 1;
+        }
+        if !self.space.exportable() {
+            *out.entry(Declined::Unswept.reason()).or_default() += 1;
+            return out;
+        }
+        let _unnoted = super::external::unnoted();
+        for g in self.space.all_cells() {
+            if let Err(d) = Scan::default().cell(self, g, names) {
+                *out.entry(d.reason()).or_default() += 1;
+            }
+        }
+        out
     }
 
     /// A fresh heap holding a copy of `image`'s cells (immortal, see the module docs), its

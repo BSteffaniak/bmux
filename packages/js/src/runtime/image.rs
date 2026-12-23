@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
-use super::code_paths::{Decoded, code_at, layout_at, script_names};
+use super::code_paths::{Decoded, body_at, code_at, layout_at, script_names};
 use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime, RuntimeOptions};
 use crate::atoms::{AtomBase, Atoms};
 use crate::heap::{Declined, HeapImage};
@@ -33,6 +33,10 @@ use crate::value::Atom;
 /// A script's source and the code-cache bytes it was loaded from.
 type ScriptBytes = (Arc<str>, Arc<[u8]>);
 
+/// A template object by the path of the code that made it (the script's index first) and
+/// the instruction's constant index.
+type Template = (Box<[u32]>, u32, crate::value::Gc);
+
 /// A realm as the process keeps it for copying into later runtimes (see the module docs).
 pub struct RealmImage {
     /// The atom base the image's atom ids are from.
@@ -41,6 +45,10 @@ pub struct RealmImage {
     /// The scripts whose functions the image's closures run: each one's source and the
     /// code-cache bytes it was loaded from (each copy loads them again).
     scripts: Box<[ScriptBytes]>,
+    /// The template objects the scripts made, by the code that made them (its path, the
+    /// script's index first) and the instruction's constant index: each copy caches them for
+    /// its own code at those paths.
+    templates: Box<[Template]>,
     /// Runtime state, cloned into each copy (behind a lock: shapes keep lookup counters).
     state: Mutex<State>,
 }
@@ -155,7 +163,16 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
             layout_at(tops.get(*script as usize)?, at, &mut decoded)
         })
         .collect::<Option<Vec<_>>>();
-    let (Some(codes), Some(layouts)) = (codes, layouts) else {
+    let templates = image
+        .templates
+        .iter()
+        .map(|(path, idx, g)| {
+            let (script, path) = path.split_first()?;
+            let body = body_at(tops.get(*script as usize)?, path, &mut decoded)?;
+            Some(((Runtime::code_key(&body), *idx), *g))
+        })
+        .collect::<Option<BTreeMap<_, _>>>();
+    let (Some(codes), Some(layouts), Some(templates)) = (codes, layouts, templates) else {
         return Err(options);
     };
     let space = crate::heap::SpaceOptions {
@@ -186,6 +203,8 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
     }
     let mut rt = Runtime::with_heap(options, heap, atoms);
     image.apply(&mut rt);
+    rt.template_cache = templates;
+    rt.image_code = tops;
     Ok(rt)
 }
 
@@ -286,6 +305,157 @@ fn declined(base: &Arc<AtomBase>) -> bool {
         .any(|b| std::ptr::eq(b.as_ptr(), Arc::as_ptr(base)))
 }
 
+/// Declines unless `rt` is on `base` and at rest (no running code, jobs, handles or realms
+/// of its own; its scripts' code kept).
+fn check_state(rt: &Runtime, base: &Arc<AtomBase>) -> Result<(), Declined> {
+    match state_declines(rt, base).first() {
+        Some(&why) => Err(Declined::State(why)),
+        None => Ok(()),
+    }
+}
+
+/// Every reason [`check_state`] declines for.
+fn state_declines(rt: &Runtime, base: &Arc<AtomBase>) -> Vec<&'static str> {
+    let checks = [
+        (
+            rt.atoms.base().is_some_and(|b| Arc::ptr_eq(b, base)),
+            "not on the base",
+        ),
+        (
+            rt.realms.len() == 1 && rt.realms[0].is_none(),
+            "realms of its own",
+        ),
+        (rt.frames.is_empty() && rt.stack.is_empty(), "running code"),
+        (rt.jobs.is_empty(), "pending jobs"),
+        (rt.persistent.is_empty(), "persistent handles"),
+        (rt.realm_host_data.is_empty(), "realm host data"),
+        (rt.host_defined.is_empty(), "host-defined values"),
+        (
+            rt.cached_code.iter().all(|c| c.code.is_some()),
+            "cached modules",
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter(|(ok, _)| !ok)
+        .map(|(_, why)| why)
+        .collect()
+}
+
+/// The scripts a capture's closures may run (those loaded from code-cache bytes), and their
+/// functions and environment layouts named by path (see [`super::code_paths`]).
+struct Named {
+    scripts: Vec<ScriptBytes>,
+    tops: Vec<Rc<crate::bytecode::FunctionCode>>,
+    codes: BTreeMap<usize, Box<[u32]>>,
+    layouts: BTreeMap<usize, Box<[u32]>>,
+}
+
+impl Named {
+    fn code(&self, f: &crate::bytecode::FunctionCode) -> Option<Box<[u32]>> {
+        self.codes.get(&std::ptr::from_ref(f).addr()).cloned()
+    }
+
+    fn layout(&self, l: &crate::bytecode::EnvLayout) -> Option<Box<[u32]>> {
+        self.layouts.get(&std::ptr::from_ref(l).addr()).cloned()
+    }
+
+    /// `rt`'s template objects by the path of the body that made them: that body must still
+    /// be the one at its path (cache keys are addresses), holding a template at the index.
+    fn templates(&self, rt: &Runtime) -> Result<Vec<Template>, Declined> {
+        let outside = Declined::Cell("template of code outside the scripts");
+        let mut templates = Vec::with_capacity(rt.template_cache.len());
+        for (&(addr, idx), &g) in &rt.template_cache {
+            let path = self.codes.get(&addr).ok_or(outside)?;
+            let (script, rest) = path.split_first().ok_or(outside)?;
+            let body = self
+                .tops
+                .get(*script as usize)
+                .and_then(|top| body_at(top, rest, &mut Decoded::new()))
+                .filter(|b| Runtime::code_key(b) == addr)
+                .filter(|b| {
+                    matches!(
+                        b.consts.get(idx as usize),
+                        Some(crate::bytecode::Const::Template(_))
+                    )
+                });
+            if body.is_none() {
+                return Err(outside);
+            }
+            templates.push((path.clone(), idx, g));
+        }
+        Ok(templates)
+    }
+}
+
+/// Collects `rt` fully (at rest: cells pinned while it ran are reachable or garbage now)
+/// and names its scripts' functions.
+fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
+    rt.heap.pins.clear();
+    rt.collect_garbage();
+    rt.heap.finish_sweep();
+    let mut named = Named {
+        scripts: Vec::new(),
+        tops: Vec::new(),
+        codes: BTreeMap::new(),
+        layouts: BTreeMap::new(),
+    };
+    // The scripts it loaded, and (a copy of an image) those its realm came with.
+    let loaded = rt.cached_code.iter().filter_map(|c| c.code.as_ref());
+    for code in loaded.chain(&rt.image_code) {
+        let (Some(source), Some(bytes)) = (code.source(), crate::code_cache::bytes_of(code)) else {
+            continue;
+        };
+        let index = u32::try_from(named.scripts.len()).map_err(|_| Declined::State("scripts"))?;
+        let tree = script_names(code);
+        let in_script = |path: &[u32]| std::iter::once(index).chain(path.iter().copied()).collect();
+        for (addr, path) in tree.codes {
+            named.codes.entry(addr).or_insert_with(|| in_script(&path));
+        }
+        for (addr, at) in tree.layouts {
+            named.layouts.entry(addr).or_insert_with(|| in_script(&at));
+        }
+        named.scripts.push((Arc::clone(source), bytes));
+        named.tops.push(Rc::clone(code));
+    }
+    Ok(named)
+}
+
+impl Runtime {
+    /// Every reason [`Runtime::capture_realm_image`] would decline for now, with how many
+    /// cells give it (diagnostics: what an image of this realm still needs to copy). Empty
+    /// when it would capture. Collects, as a capture does.
+    pub fn realm_image_declines(&mut self) -> BTreeMap<&'static str, usize> {
+        let mut out = BTreeMap::new();
+        let Some(base) = self.atoms.base().cloned() else {
+            out.insert("no atom base", 1);
+            return out;
+        };
+        for why in state_declines(self, &base) {
+            out.insert(why, 1);
+        }
+        let named = match collect_and_name(self) {
+            Ok(named) => named,
+            Err(d) => {
+                out.insert(d.reason(), 1);
+                return out;
+            }
+        };
+        if let Err(d) = named.templates(self) {
+            out.insert(d.reason(), 1);
+        }
+        let code = |f: &crate::bytecode::FunctionCode| named.code(f);
+        let layout = |l: &crate::bytecode::EnvLayout| named.layout(l);
+        for (reason, n) in self.heap.image_declines(&crate::heap::Names {
+            code: &code,
+            layout: &layout,
+        }) {
+            *out.entry(reason).or_default() += n;
+        }
+        out
+    }
+}
+
 /// Captures `rt`'s realm (right after it was built); declines, saying why (diagnostics),
 /// when it holds anything an image does not copy.
 fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Declined> {
@@ -296,58 +466,17 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
             return Err(Declined::State("forced by a test"));
         }
     }
-    let on_base = rt.atoms.base().is_some_and(|b| Arc::ptr_eq(b, base));
-    let quiet = rt.realms.len() == 1
-        && rt.realms[0].is_none()
-        && rt.frames.is_empty()
-        && rt.stack.is_empty()
-        && rt.jobs.is_empty()
-        && rt.persistent.is_empty()
-        && rt.realm_host_data.is_empty()
-        && rt.template_cache.is_empty()
-        && rt.host_defined.is_empty()
-        && rt.cached_code.iter().all(|c| c.code.is_some());
-    if !on_base {
-        return Err(Declined::State("not on the base"));
-    }
-    if !quiet {
-        return Err(Declined::State("runtime state"));
-    }
-    let regexp_fast = rt
-        .regexp_fast
-        .image()
-        .ok_or(Declined::State("compiled patterns"))?;
-    // Built and at rest: cells pinned while the realm was made are reachable or garbage now.
-    rt.heap.pins.clear();
-    rt.collect_garbage();
-    rt.heap.finish_sweep();
-    // The scripts closures may run: those loaded from code-cache bytes, by function.
-    let mut scripts = Vec::new();
-    let mut codes: BTreeMap<usize, Box<[u32]>> = BTreeMap::new();
-    let mut layouts: BTreeMap<usize, Box<[u32]>> = BTreeMap::new();
-    for code in rt.cached_code.iter().filter_map(|c| c.code.as_ref()) {
-        let (Some(source), Some(bytes)) = (code.source(), crate::code_cache::bytes_of(code)) else {
-            continue;
-        };
-        let index = u32::try_from(scripts.len()).map_err(|_| Declined::State("scripts"))?;
-        let named = script_names(code);
-        let in_script = |path: &[u32]| std::iter::once(index).chain(path.iter().copied()).collect();
-        for (addr, path) in named.codes {
-            codes.entry(addr).or_insert_with(|| in_script(&path));
-        }
-        for (addr, at) in named.layouts {
-            layouts.entry(addr).or_insert_with(|| in_script(&at));
-        }
-        scripts.push((Arc::clone(source), bytes));
-    }
-    let code =
-        |f: &crate::bytecode::FunctionCode| codes.get(&std::ptr::from_ref(f).addr()).cloned();
-    let layout =
-        |l: &crate::bytecode::EnvLayout| layouts.get(&std::ptr::from_ref(l).addr()).cloned();
+    check_state(rt, base)?;
+    let regexp_fast = rt.regexp_fast.image();
+    let named = collect_and_name(rt)?;
+    let templates = named.templates(rt)?;
+    let code = |f: &crate::bytecode::FunctionCode| named.code(f);
+    let layout = |l: &crate::bytecode::EnvLayout| named.layout(l);
     let heap = rt.heap.export_image(&crate::heap::Names {
         code: &code,
         layout: &layout,
     })?;
+    let scripts = named.scripts;
     let state = State {
         shapes: rt.shapes.clone(),
         intrinsics: rt.intrinsics.clone(),
@@ -366,6 +495,7 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         base: Arc::clone(base),
         heap,
         scripts: scripts.into_boxed_slice(),
+        templates: templates.into_boxed_slice(),
         state: Mutex::new(state),
     })
 }

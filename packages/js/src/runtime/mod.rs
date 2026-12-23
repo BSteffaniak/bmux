@@ -505,6 +505,10 @@ pub struct Runtime {
     /// Code offered to a code cache, offered again on drop when functions in it were compiled
     /// lazily since.
     pub(crate) cached_code: Vec<CachedCode>,
+    /// In a runtime copied from a realm image, its scripts' code (loaded from their bytes):
+    /// kept for the runtime's life, as `cached_code` keeps a script's, since caches name
+    /// code by address (template objects).
+    pub(crate) image_code: Vec<Rc<crate::bytecode::FunctionCode>>,
     /// The sources (their `Rc<str>` addresses) with functions compiled lazily since they were
     /// loaded: only their cached code is offered again on drop.
     pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
@@ -641,6 +645,7 @@ impl Runtime {
             script_code_cache: None,
             compile_hook: None,
             cached_code: Vec::new(),
+            image_code: Vec::new(),
             lazy_compiled_sources: std::collections::BTreeSet::new(),
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),

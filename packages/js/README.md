@@ -465,33 +465,40 @@ runtime state that describes the realm (shapes, intrinsics, global lexical bindi
 builtins, the atoms' string cells, the `RegExp` fast-path state). Later runtimes on that base
 copy the regions into a fresh cage (`Space::adopt_image`), rewrite the raw addresses into the
 old cage (slot vectors, accessor pairs, kind payloads, environment bindings) and write every
-field that owns memory outside the cage fresh (dictionary properties, native functions'
-captured values), never dropping the copied bits; a panic before the last one is written
-forgets the copied cells (a failed restore leaks instead of freeing what is not its own).
-Restored cells are old and immortal: never swept, traced as roots by major collections, their
-writes recorded by the barrier. Capture declines a realm holding anything else that owns
-memory outside the cage (compiled closures, host closures, element buffers, collections,
-regular expressions, `BigInt`s), and its runtime then simply builds its realm as before;
+field that owns memory outside the cage fresh (`OwnedField`: dictionary properties, element
+buffers, native functions' captured values, closures' class elements, `Map` / `Set` entries,
+bound arguments, promise reactions, regular expressions compiled again from source and
+flags), never dropping the copied bits; a panic before the last one is written forgets the
+copied cells (a failed restore leaks instead of freeing what is not its own). Restored cells
+are old and immortal: never swept, traced as roots by major collections, their writes
+recorded by the barrier. Capture declines a realm holding anything else that owns memory
+outside the cage (host closures, generators, weak containers, buffers, `Intl` objects,
+iterator state, errors with a stack, `BigInt`s), and its runtime then simply builds its realm
+as before; `Runtime::realm_image_declines` lists every reason with its count of cells.
 `RuntimeOptions::realm_image = false` turns copying off. A bare realm is some 500 cells (128
 builtin functions, the rest made on first use). Image cells are never freed in a copy: they
 are roots of every major collection (their sizes, outside memory included, count toward its
 live bytes and the heap bound), a `WeakRef` to one never clears, and the image's free cells
 and empty regions stay as they were (their address space is not reused). A capture that
 declines is remembered for its base, so later runtimes on it build their realm without
-trying again; the cells are checked before anything is copied or collected for nothing.
+trying again. The runtime's state is checked before the capture's full collection, its cells
+after it (what they are is only known once garbage is gone) and before any region bytes are
+copied.
 
-Script images (design, being built). A realm can also be captured after scripts ran, when
-their code came from code-cache bytes (`Runtime::capture_realm_image`, then
-`Runtime::from_realm_image`): the web platform's prelude definitions are the case it is for.
-A closure's code is named by its path in the tree of functions its script's bytes load to
-(the constant index at each level, through compiled bodies), not by address, so an image
-never holds code: each copy loads the same bytes (the image keeps them) and points its
-closures at the placeholders at those paths, which decode on their first call as any loaded
-function does. Function bodies the image's cells need compiled (an environment's layout,
-code nothing called yet) are decoded when copying; owned fields grow to element buffers,
-`Map` / `Set` data, class elements and bound arguments; regular expressions recompile from
-source and flags. Capture declines code that is not in the tree (`eval`, `Function`), host
-closures, generators and pending jobs.
+Script images. A realm can also be captured after scripts ran, when their code came from
+code-cache bytes (`Runtime::capture_realm_image`, then `Runtime::from_realm_image`, which
+returns `None` when the bytes do not load to functions that fit): the web platform's prelude
+definitions are the case it is for. A closure's code is named by its path in the tree of
+functions its script's bytes load to (the constant index at each level, through compiled
+bodies, `runtime/code_paths.rs`), not by address, so an image never holds code: each copy
+loads the same bytes (the image keeps them, and the copy keeps the loaded trees for its life)
+and points its closures at the placeholders at those paths, which decode on their first call
+as any loaded function does. Function bodies a path goes through (to an environment's
+layout, or to a closure made inside a body) are decoded when copying, and each image closure
+of such a placeholder is checked then against what the body needs from its environment, as
+its first call would have. Template objects (the per-site cache, keyed by code address) are
+kept by path and cached again for the copy's code. Capture declines code that is not in the
+tree (`eval`, `Function`), host closures, generators and pending jobs.
 
 Paths keep the image independent of where a runtime's code lives, which is what sharing the
 code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it
