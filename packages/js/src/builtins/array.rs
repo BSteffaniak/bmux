@@ -228,25 +228,40 @@ pub fn array_create(rt: &mut Runtime, len: u64, proto: Option<Gc>) -> JsResult<G
 /// array of this realm's `Array.prototype` with no own `constructor`, whose prototype's
 /// `constructor` is the data property `%Array%`, and `%Array%[@@species]` is still the
 /// original getter (which returns `%Array%`).
+///
+/// Where the two properties are is cached by the shapes of `Array.prototype` and `%Array%`
+/// (`Runtime::species_slots`; shape ids are never reused, so a shape names one layout), and
+/// their values are read from those slots each time.
 fn plain_species(rt: &Runtime, orig: Gc) -> bool {
     let i = &rt.intrinsics;
     let o = rt.heap.obj(orig);
     if !matches!(o.kind, ObjectKind::Array { .. })
         || o.proto != Some(i.array_prototype)
-        || o.get_named(&rt.shapes, names::CONSTRUCTOR).is_some()
+        || (o.shape() != Some(crate::shape::ROOT)
+            && o.get_named(&rt.shapes, names::CONSTRUCTOR).is_some())
     {
         return false;
     }
-    let ctor = rt
-        .heap
-        .obj(i.array_prototype)
-        .get_named(&rt.shapes, names::CONSTRUCTOR);
-    if !matches!(&ctor, Some((_, p)) if matches!(&p.slot, Slot::Data(v) if v.as_object() == Some(i.array)))
-    {
+    let (ap, array) = (rt.heap.obj(i.array_prototype), rt.heap.obj(i.array));
+    let (Some(ap_shape), Some(array_shape)) = (ap.shape(), array.shape()) else {
         return false;
-    }
-    let species = rt.heap.obj(i.array).get_named(&rt.shapes, symbols::SPECIES);
-    matches!(species, Some((_, p)) if matches!(p.slot, Slot::Accessor { get: Some(g), .. } if g == i.array_species_getter))
+    };
+    let [cached_ap, ctor_slot, cached_array, species_slot] = rt.species_slots.get();
+    let (ctor_slot, species_slot) = if cached_ap == ap_shape + 1 && cached_array == array_shape + 1
+    {
+        (ctor_slot, species_slot)
+    } else {
+        let (Some((c, _)), Some((s, _))) = (
+            ap.get_named(&rt.shapes, names::CONSTRUCTOR),
+            array.get_named(&rt.shapes, symbols::SPECIES),
+        ) else {
+            return false;
+        };
+        rt.species_slots.set([ap_shape + 1, c, array_shape + 1, s]);
+        (c, s)
+    };
+    ap.data_at(ctor_slot).and_then(|v| v.as_object()) == Some(i.array)
+        && matches!(array.slot_at(species_slot), Some(Slot::Accessor { get: Some(g), .. }) if g == i.array_species_getter)
 }
 
 /// `ArraySpeciesCreate`.

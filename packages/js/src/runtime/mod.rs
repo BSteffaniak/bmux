@@ -462,6 +462,10 @@ pub struct Runtime {
     /// shape whole (see `builtins::object::assign_clone`): source shape + 1, the target's
     /// prototype + 1, prototype epoch.
     pub(crate) assign_clone_cache: [[u32; 3]; 16],
+    /// Where `Array.prototype.constructor` and `%Array%[@@species]` are (see
+    /// `builtins::array::plain_species`): `Array.prototype`'s shape + 1, its slot, `%Array%`'s
+    /// shape + 1, its slot.
+    pub(crate) species_slots: std::cell::Cell<[u32; 4]>,
     /// Stores into `lookup_cache` since it last grew.
     pub(crate) lookup_stores: u32,
     /// Private element slots by shape and private name (see `Runtime::private_lookup`):
@@ -581,6 +585,7 @@ impl Runtime {
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
             assign_clone_cache: [[0; 3]; 16],
+            species_slots: std::cell::Cell::new([0; 4]),
             lookup_stores: 0,
             #[cfg(test)]
             lookup_stats: std::cell::Cell::new((0, 0)),
