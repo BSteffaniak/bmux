@@ -142,12 +142,11 @@ fn hypot(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsRe
 }
 
 fn max(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    // Each argument is converted in order, as the spec's list is built; comparing as they come
+    // is the same result (comparisons run no script) without the list.
     let mut r = f64::NEG_INFINITY;
-    let mut nums = Vec::with_capacity(args.len());
     for a in args {
-        nums.push(rt.to_number(a)?);
-    }
-    for n in nums {
+        let n = rt.to_number(a)?;
         if n.is_nan() {
             r = f64::NAN;
         } else if !r.is_nan() && (n > r || (n == 0.0 && r == 0.0 && n.is_sign_positive())) {
@@ -159,12 +158,10 @@ fn max(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn min(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
+    // As in `max`: converted in order, compared as they come.
     let mut r = f64::INFINITY;
-    let mut nums = Vec::with_capacity(args.len());
     for a in args {
-        nums.push(rt.to_number(a)?);
-    }
-    for n in nums {
+        let n = rt.to_number(a)?;
         if n.is_nan() {
             r = f64::NAN;
         } else if !r.is_nan() && (n < r || (n == 0.0 && r == 0.0 && n.is_sign_negative())) {
