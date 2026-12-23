@@ -38,8 +38,8 @@ use bmux_tui::image::ImagePixelFormat;
 use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
 use bmux_tui::presentation::PresentationState;
 use bmux_tui_components::raster3d::{
-    BackendInfo, CellEncoding, CellOptions, CpuBackend, RenderBackend, RenderError, RenderSpec, Rendered, SceneList, Ticket,
-    Wait,
+    BackendInfo, CellEncoding, CellOptions, CpuBackend, RenderBackend, RenderError, RenderSpec,
+    Rendered, SceneList, Ticket, Wait,
 };
 use racer::look::TimeOfDay;
 use racer::{Options, Racer};
@@ -174,10 +174,40 @@ fn the_racers_frames_are_the_cpus_within_tolerance() {
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// What `AutoBackend` says it picks for `scene` with no settings.
+fn left_alone(scene: &Arc<SceneList>, spec: &RenderSpec) -> String {
+    let mut auto = AutoBackend::new(&Settings::default());
+    for _ in 0..2 {
+        auto.settle(Duration::from_secs(60));
+        auto.render(scene, spec).expect("drawn");
+    }
+    auto.settle(Duration::from_secs(60));
+    auto.report().to_string()
+}
+
 fn summary(mut times: Vec<Duration>) -> String {
     times.sort_unstable();
     let ms = |at: usize| times.get(at).map_or(0.0, |time| time.as_secs_f64() * 1e3);
     format!("min {:7.2}  median {:7.2}", ms(0), ms(times.len() / 2))
+}
+
+/// As [`timed`] once, at 30 frames a second: the CPU's threads and the GPU rest between frames, and
+/// slow their clocks, as with a view that is shown.
+fn paced(scenes: &[Arc<SceneList>], mut frame: impl FnMut(&Arc<SceneList>)) -> Vec<Duration> {
+    let mut next = Instant::now();
+    for scene in &scenes[..1] {
+        frame(scene);
+    }
+    scenes
+        .iter()
+        .map(|scene| {
+            next = (next + FRAME).max(Instant::now());
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            let started = Instant::now();
+            frame(scene);
+            started.elapsed()
+        })
+        .collect()
 }
 
 /// The time of each frame of `rounds` over `scenes`, after one unmeasured.
@@ -217,12 +247,20 @@ fn bench() {
                     cpu.render(scene, &spec).expect("drawn");
                 });
                 println!("  cpu, {threads:2} threads       {}", summary(times));
+                let times = paced(&scenes, |scene| {
+                    cpu.render(scene, &spec).expect("drawn");
+                });
+                println!("    30 a second         {}", summary(times));
             }
             let mut gpu = GpuBackend::new(&context).expect("supported");
             let times = timed(&scenes, 3, |scene| {
                 gpu.render(scene, &spec).expect("drawn");
             });
             println!("  gpu, read back        {}", summary(times));
+            let times = paced(&scenes, |scene| {
+                gpu.render(scene, &spec).expect("drawn");
+            });
+            println!("    30 a second         {}", summary(times));
             let mut renderer = GpuRaster3d::new(&context).expect("supported");
             let mut targets = SceneTargets::new(&context);
             let (mut on_gpu, mut recording) = (Vec::new(), Vec::new());
@@ -253,19 +291,13 @@ fn bench() {
             println!("  gpu, left there       {}", summary(times));
             println!("    of it the caller    {}", summary(recording));
             println!("    GPU timestamps      {}", summary(on_gpu));
-            let mut auto = AutoBackend::new(&Settings::default());
-            for _ in 0..2 {
-                auto.settle(Duration::from_secs(60));
-                auto.render(&scenes[0], &spec).expect("drawn");
-            }
-            auto.settle(Duration::from_secs(60));
-            println!("  by default: {}", auto.report());
+            println!("  by default: {}", left_alone(&scenes[0], &spec));
         }
     }
 }
 
-/// How long cells take: every encoding by day and by night with 1, 4 and 8 samples to a pixel, 24
-/// frames in a row, as a moving view changes. A row each:
+/// How long cells take: every encoding by day and by night with 1, 4 and 8 samples to a pixel, 12
+/// frames in a row, as a moving view changes, at 30 a second. A row each:
 ///
 /// `cells time encoding samples | CPU on 8 threads | GPU, read whole | GPU, changes read | GPU, a
 /// frame late | share of the bytes the changes are`, with min/median ms.
@@ -275,32 +307,30 @@ fn bench_cells() {
     let Some(context) = context() else { return };
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("load {}", load.trim());
-    let rounds = 1;
     for area in [(40, 12), (80, 24), (200, 60), (400, 120)] {
         for (name, time) in [("day", TimeOfDay::Day), ("night", TimeOfDay::Night)] {
             for encoding in CellEncoding::ALL {
                 let area = Rect::new(0, 0, area.0, area.1);
-                let scenes = views(time, area, encoding.density(), |frame| frame > 96);
+                let scenes = views(time, area, encoding.density(), |frame| frame > 108);
                 for samples in [[1, 1], [2, 2], [2, 4]] {
                     let options = CellOptions::new().encoding(encoding);
                     let whole = RenderSpec::new().cells(options).samples(samples);
                     let changes = whole.cells(options.diff_readback(true));
-                    let mut cpu =
-                        CpuBackend::new().threads(NonZeroUsize::new(8).expect("some"));
-                    let on_cpu = timed(&scenes, rounds, |scene| {
+                    let mut cpu = CpuBackend::new().threads(NonZeroUsize::new(8).expect("some"));
+                    let on_cpu = paced(&scenes, |scene| {
                         cpu.render(scene, &whole).expect("drawn");
                     });
                     let mut gpu = GpuBackend::new(&context).expect("supported");
-                    let read_whole = timed(&scenes, rounds, |scene| {
+                    let read_whole = paced(&scenes, |scene| {
                         gpu.render(scene, &whole).expect("drawn");
                     });
                     let whole_bytes = gpu.cell_bytes_read();
-                    let read_changes = timed(&scenes, rounds, |scene| {
+                    let read_changes = paced(&scenes, |scene| {
                         gpu.render(scene, &changes).expect("drawn");
                     });
                     let bytes = gpu.cell_bytes_read() - whole_bytes;
                     let mut before = None;
-                    let late = timed(&scenes, rounds, |scene| {
+                    let late = paced(&scenes, |scene| {
                         let next = gpu.submit(scene, &changes).expect("drawn");
                         if let Some(ticket) = before.replace(next) {
                             gpu.collect(ticket, Wait::Block).expect("drawn");
@@ -318,6 +348,9 @@ fn bench_cells() {
                         short(late),
                         bytes * 100 / whole_bytes,
                     );
+                    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+                    println!("  by default: {}", left_alone(&scenes[0], &whole));
+                    println!("  load {}", load.trim());
                 }
             }
         }

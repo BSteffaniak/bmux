@@ -29,6 +29,11 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// Frames drawn to compare the two, after one of each that is not counted.
 const TRIALS: usize = 5;
 
+/// How long both rest before each: a GPU that rests between frames slows its clock, so one kept
+/// busy looks faster than it is for a view drawn 30 times a second. Turn about, each rests twice
+/// as long.
+const REST: Duration = Duration::from_millis(16);
+
 /// The GPU has to take less than this share of the CPU's time: it is not worth a tie.
 const WORTH: f64 = 0.9;
 
@@ -517,6 +522,7 @@ fn tried(
             .into_iter()
             .enumerate()
         {
+            std::thread::sleep(REST);
             let started = Instant::now();
             backend.render(scene, &spec)?;
             // The first sends meshes and makes buffers.

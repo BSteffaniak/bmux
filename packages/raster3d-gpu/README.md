@@ -13,8 +13,13 @@ one that must not (`bmux_cli`, servers, simulations) keeps `CpuBackend`.
   GPU, checks it and times it on a thread of its own while the CPU draws, draws a
   frame again on the CPU when its device is lost, and tries the GPU again later.
   `AutoBackend::report` says what draws each view, and why.
-- `GpuBackend` always draws on one context and reads the frames back. It gives
-  frames and images; it refuses cells, which are made on the CPU.
+- `GpuProvider` gives `Raster3d::builder().provider(..)` that backend, or, where
+  the program asks for a GPU and lets nothing stand in (`Fallback::Fail`), a
+  checked `GpuBackend` or an error.
+- `GpuBackend` always draws on one context and reads frames, cells and images
+  back. It refuses error diffusion, whose pixels depend on each other in turn.
+- `GpuCells` makes terminal cells of drawn textures in one compute pass, and
+  `CellStream` puts them together from the changes read back.
 - `GpuRaster3d::render_into` records a scene into `SceneTargets`: textures a
   later pass can read, with nothing read back. `SceneTargets::with_samples`
   gives each pixel several samples.
@@ -42,6 +47,22 @@ have the CPU's colour within 2 steps of 255 and its depth within 2 parts in
 for 1 pixel in 1,000 (5 for depths). Of surfaces at one depth, the first drawn
 stays, on both; surfaces in one plane that are not the same triangles need
 `TextureMaterial::DECAL`'s bias.
+
+What is made of the samples is exact: from the same colours and tags, the GPU's
+cells and averaged pixels are `CellEncoder`'s and `CpuBackend`'s, bit for bit.
+
+## Cells
+
+- One pass averages a cell's samples, holds, dithers, fits the pattern and names
+  the colours. A cell is four words: two colours, the pattern, two tags.
+- With `CellOptions::diff_readback`, a frame's readback lists the cells that
+  changed since the frame before, with room for a quarter more than last time;
+  what did not fit is read after it. A first frame, another size, encoding or
+  palette, and a frame with too many changes are read whole.
+- A list builds on the frame before it, so a `CellStream` applies them in the
+  order they were submitted, whatever order they are collected in. A frame given
+  up is still applied if a later one needs it. After an error the next is whole.
+- Tags travel in the cells, so they are always those of the same frame.
 
 ## Tests
 

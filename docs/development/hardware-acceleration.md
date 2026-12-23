@@ -836,14 +836,18 @@ arithmetic, so there are no tiers.
 
 ## HW9: raster3d on the GPU
 
-`packages/raster3d-gpu` (`bmux_raster3d_gpu`) draws everything `CpuBackend` draws, but cells.
+`packages/raster3d-gpu` (`bmux_raster3d_gpu`) draws everything `CpuBackend` draws, and
+makes its cells, but those whose errors are diffused.
 Its README describes the API, the textures it leaves for later passes, and the tolerances.
 `bmux_tui` and `bmux_tui_components` do not depend on it or on wgpu: a program links it and
 hands its backend over.
 
 ```rust
 let settings = config.rendering.settings(Consumer::Raster3d);
-let backend: Box<dyn RenderBackend> = Box::new(AutoBackend::new(&settings));
+let raster = Raster3d::builder()
+    .settings(settings)
+    .provider(GpuProvider::default())
+    .build(&target)?;
 ```
 
 ### How the GPU draws
@@ -864,39 +868,44 @@ let backend: Box<dyn RenderBackend> = Box::new(AutoBackend::new(&settings));
 ### Which draws
 
 With `backend = "auto"`, `AutoBackend` times five frames of each kind of view (stream, size,
-lit or not) on both, readback included, and takes the GPU if it needs less than 90% of the CPU's
-time. It does this once per kind. `"gpu"` takes the GPU for all it can draw, and `"cpu"` never
-looks for one.
+samples, lit or not, encoding, palette) on both, readback included, and takes the GPU if it needs
+less than 90% of the CPU's time. It does this once per kind. Both rest between the frames, as they
+do in a view drawn 30 times a second: an idle GPU slows its clock, and one kept busy looked faster
+than it was in use. `"gpu"` takes the GPU for all it can
+draw, and `"cpu"` never looks for one.
 
 ### How fast the GPU draws
 
-`tests/racer.rs` (`bench`), 12 views of the racer drawn 3 times, on a Ryzen 9 7945HX at a load of
-28, min / median ms that the caller waits for a frame. The Radeon 610M is the CPU's own graphics,
-with 2 compute units. Two runs; the second is shown.
+`tests/racer.rs` (`bench`), 12 views of the racer on a Ryzen 9 7945HX, at a load of 14 (RADV) and 20
+(lavapipe), min / median ms that the caller waits for a frame: frame after frame, and where it
+says so at 30 a second, resting between them. The Radeon 610M is the CPU's own graphics, with 2
+compute units.
 
 | Radeon 610M (RADV) | 1600 x 960, day | night | 3840 x 2160, day | night |
 | --- | ---: | ---: | ---: | ---: |
-| CPU, 8 threads | 3.99 / 4.34 | 5.46 / 6.51 | 13.15 / 15.09 | 21.16 / 23.19 |
-| CPU, 16 threads | 2.87 / 3.74 | 4.64 / 5.44 | 8.93 / 11.16 | 13.60 / 18.15 |
-| GPU, read back | 3.84 / 4.73 | 3.77 / 4.96 | 15.83 / 16.78 | 18.77 / 20.58 |
-| GPU, left there | 2.05 / 2.78 | 3.13 / 3.99 | 9.55 / 10.20 | 12.50 / 13.73 |
-| of that, the caller's work | 0.77 / 1.27 | 0.94 / 1.38 | 1.15 / 1.73 | 1.28 / 2.00 |
-| GPU timestamps | 1.10 / 1.45 | 1.68 / 2.39 | 7.94 / 8.38 | 10.74 / 11.49 |
+| CPU, 8 threads | 3.22 / 3.65 | 5.23 / 6.10 | 9.39 / 11.13 | 14.18 / 16.70 |
+| 30 a second | 2.79 / 3.26 | 4.66 / 5.23 | 8.97 / 10.26 | 13.35 / 17.61 |
+| CPU, 16 threads | 2.22 / 2.62 | 3.52 / 4.20 | 7.32 / 8.04 | 11.10 / 12.95 |
+| 30 a second | 2.00 / 2.21 | 3.11 / 3.38 | 6.14 / 6.44 | 9.91 / 11.19 |
+| GPU, read back | 2.28 / 2.58 | 3.75 / 4.56 | 13.84 / 14.45 | 16.31 / 17.87 |
+| 30 a second | 3.57 / 4.45 | 5.10 / 5.43 | 13.49 / 14.29 | 17.23 / 17.76 |
+| GPU, left there | 1.57 / 1.79 | 2.51 / 2.80 | 8.39 / 8.75 | 11.42 / 12.04 |
+| of that, the caller's work | 0.37 / 0.60 | 0.64 / 0.94 | 0.67 / 1.01 | 0.74 / 1.06 |
+| GPU timestamps | 1.01 / 1.10 | 1.65 / 1.77 | 7.34 / 7.60 | 10.11 / 10.76 |
 
 | lavapipe | 1600 x 960, day | night | 3840 x 2160, day | night |
 | --- | ---: | ---: | ---: | ---: |
-| CPU, 8 threads | 3.74 / 4.40 | 5.44 / 6.19 | 12.42 / 14.43 | 19.36 / 22.37 |
-| GPU, read back | 16.54 / 20.16 | 20.00 / 23.09 | 37.67 / 44.37 | 71.17 / 86.48 |
-| GPU, left there | 11.35 / 13.90 | 17.48 / 21.18 | 32.24 / 44.02 | 64.88 / 81.32 |
+| CPU, 8 threads | 3.70 / 4.24 | 5.63 / 6.32 | 13.84 / 14.91 | 19.56 / 22.26 |
+| GPU, read back | 18.59 / 24.59 | 20.80 / 24.77 | 49.08 / 55.49 | 86.93 / 103.88 |
+| GPU, left there | 12.16 / 14.14 | 18.40 / 22.30 | 39.04 / 43.93 | 76.87 / 88.84 |
 
-- **Where the GPU loses.** Read back, this GPU loses both days to 8 threads by the median (by 9%
-  at 1.5 million pixels, 11% at 4K), and to 16 threads every view but the smaller night. lavapipe
-  loses everywhere, by 3 to 5 times, which is why it has to be asked for.
-- **Reading back** costs this GPU about as much again as drawing at 1.5 million pixels, and 6 ms
-  at 4K. Frames that stay on the GPU beat 8 CPU threads in every view.
-- Left alone, `AutoBackend` took the GPU in every view of three runs but one: the 4K day, where
-  the two are nearly even and the CPU was once measured faster. At a load of 35 the CPU's threads
-  wait for others and the GPU gains: its medians, read back, beat 8 threads in every view.
+- **Read back, the GPU does not win at 30 frames a second**: it loses both days by about 40% and is
+  within 4% of 8 threads by night. Frame after frame it wins the two smaller views. 16 threads beat
+  it at 30 a second in every view.
+- **Left on the GPU**, frames beat 8 CPU threads in every view, frame after frame.
+- lavapipe loses everywhere, by 4 to 6 times, which is why it has to be asked for.
+- Left alone, `AutoBackend` took the CPU for three of the four, and the GPU for the smaller night.
+- With more load the GPU gains, as the CPU's threads wait for others.
 - No discrete GPU was measured: this machine's was faulted.
 
 ### Cells, images and the builder
@@ -948,3 +957,48 @@ on one thread in the first two columns.
 - AVX2 halves the time to encode octants and braille. The others gain little or nothing from it.
 - Small views stay on one thread, so half blocks and quadrants at 200 x 60 gain nothing from
   eight.
+
+### Cells on the GPU
+
+One compute pass makes the cells of all five encodings and all palettes, without a dither or with
+the ordered one, as `CellEncoder` does, bit for bit. Error diffusion stays on the CPU: each pixel
+waits for the one before it. `AutoBackend::report` says so for such a view.
+
+`tests/racer.rs` (`bench_cells`), 12 frames in a row of the racer at 30 a second, median ms the caller
+waits for a frame of cells, **CPU on 8 threads / Radeon 610M / Radeon 610M a frame late** (which
+reads only the changes), at a load of 9 to 15:
+
+| 200 x 60 | day, 1 sample | 4 | 8 | night, 1 sample | 4 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| half-blocks | 1.0 / 2.0 / 1.1 | 1.5 / 2.1 / 0.9 | 1.1 / 2.4 / 0.8 | 1.1 / 2.0 / 0.8 | 1.2 / 2.5 / 0.9 | 1.4 / 2.7 / 0.8 |
+| quadrants | 1.3 / 2.3 / 0.8 | 1.3 / 2.4 / 0.8 | 1.5 / 3.1 / 1.0 | 1.4 / 2.1 / 0.8 | 1.4 / 2.5 / 0.6 | 2.1 / 3.1 / 0.7 |
+| sextants | 1.4 / 2.3 / 0.9 | 1.7 / 2.9 / 1.2 | 2.5 / 3.2 / 1.2 | 1.6 / 2.6 / 0.7 | 1.8 / 2.9 / 0.9 | 2.5 / 3.0 / 0.7 |
+| octants | 1.6 / 3.1 / 1.2 | 2.8 / 3.6 / 1.2 | 4.2 / 4.0 / 1.3 | 1.4 / 2.8 / 0.7 | 2.1 / 3.0 / 0.7 | 2.6 / 3.7 / 0.8 |
+| braille | 2.1 / 3.0 / 1.1 | 2.1 / 3.3 / 1.2 | 2.9 / 3.5 / 0.6 | 1.5 / 3.0 / 0.8 | 2.1 / 3.0 / 0.9 | 3.1 / 3.6 / 0.9 |
+
+| 400 x 120 | day, 1 sample | 4 | 8 | night, 1 sample | 4 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| half-blocks | 1.1 / 2.3 / 1.0 | 1.6 / 2.6 / 1.0 | 2.1 / 3.3 / 0.8 | 1.5 / 2.9 / 1.2 | 2.6 / 3.6 / 1.2 | 3.6 / 3.5 / 0.9 |
+| quadrants | 1.3 / 2.8 / 1.1 | 2.1 / 3.1 / 0.8 | 15.2 / 5.5 / 1.2 | 1.8 / 2.9 / 1.0 | 3.6 / 3.9 / 0.9 | 5.2 / 5.0 / 1.0 |
+| sextants | 2.2 / 3.2 / 1.0 | 3.0 / 4.3 / 1.1 | 4.8 / 5.2 / 1.0 | 2.2 / 3.4 / 1.2 | 4.7 / 4.1 / 0.8 | 8.3 / 5.9 / 1.2 |
+| octants | 1.7 / 3.6 / 1.0 | 3.2 / 4.4 / 0.8 | 4.7 / 6.3 / 1.0 | 3.1 / 4.4 / 1.3 | 6.6 / 5.9 / 1.3 | 11.0 / 7.8 / 1.0 |
+| braille | 1.9 / 3.9 / 0.9 | 4.3 / 5.0 / 1.0 | 6.0 / 6.5 / 1.1 | 2.8 / 4.3 / 1.0 | 6.4 / 5.7 / 1.3 | 11.0 / 8.0 / 0.8 |
+
+- **The crossover** is at 400 x 120 by night with 4 samples or more. Two runs of 120 kinds of view
+  agree that the GPU is faster by a tenth for sextants with 4 and 8 samples, and octants and braille
+  with 8. Quadrants, octants and braille with 4 and quadrants with 8 are about even.
+- **The GPU never won at 40 x 12, 80 x 24 or 200 x 60**, whatever the encoding, the time of day and
+  the samples: it typically takes 1.6 to 1.9 times as long as the CPU. Nor with one sample at any
+  size.
+- **`AutoBackend` keeps the CPU there** because it measures. It picked what the benchmark then found
+  faster in 237 of the 240 cases. There is no rule by size, which another GPU would make wrong.
+- **Frame after frame the GPU looks better than it is.** Without rests it won all 90 kinds up to
+  200 x 60. `AutoBackend`'s trial did the same until this was measured, and chose the GPU where it
+  was slower in use.
+- **lavapipe never won** one of 120 kinds.
+- **Reading only the changes does not pay here**, so `diff_readback` stays off unless asked for. The
+  racer's changes are 29% to 99% of the bytes of whole frames, and on this GPU, which shares the
+  CPU's memory, a frame takes 2% to 4% longer. Whether it pays across a bus was not measured.
+- **A frame late** (`frame_latency(1)`) the caller waits less than for the CPU: 0.7 of it for small
+  views, 0.3 at 400 x 120. `AutoBackend` compares frames wanted at once and does not know that a
+  view is drawn late, so ask for the GPU to have this.
