@@ -61,8 +61,142 @@ pub enum Props {
 /// Dictionary-mode properties in insertion order.
 #[derive(Debug, Clone, Default)]
 pub struct Dict {
-    map: BTreeMap<Atom, usize>,
+    map: DictIndex,
     entries: Vec<Option<(Atom, Slot, Attrs)>>,
+}
+
+/// The key index of a [`Dict`]: entry positions by atom, in an open-addressing table with
+/// linear probing (at most half full). Dictionary-mode objects are the bags of many keys that
+/// keyed reads (`bag[k]`) hit hardest; a `BTreeMap` search over a few hundred keys cost
+/// several times the instructions of a probe here.
+#[derive(Debug, Clone, Default)]
+struct DictIndex {
+    /// `(atom, position)` pairs; an empty slot's position is `u32::MAX`.
+    slots: Box<[(u32, u32)]>,
+    len: usize,
+}
+
+impl DictIndex {
+    const EMPTY: (u32, u32) = (0, u32::MAX);
+
+    /// The home slot of `key` in a table of `cap` slots (a power of two).
+    #[inline]
+    const fn home(key: Atom, cap: usize) -> usize {
+        // Fibonacci hashing: the product's top bits.
+        let h = (key.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        #[allow(clippy::cast_possible_truncation)] // Below `cap`, which is a usize.
+        let i = (h >> (64 - cap.trailing_zeros())) as usize;
+        i
+    }
+
+    #[inline]
+    fn get(&self, key: Atom) -> Option<usize> {
+        let cap = self.slots.len();
+        if cap == 0 {
+            return None;
+        }
+        let mut i = Self::home(key, cap);
+        loop {
+            let (k, pos) = self.slots[i];
+            if pos == u32::MAX {
+                return None;
+            }
+            if k == key.0 {
+                return Some(pos as usize);
+            }
+            i = (i + 1) & (cap - 1);
+        }
+    }
+
+    /// Maps `key` to `pos` (replacing an earlier position).
+    fn insert(&mut self, key: Atom, pos: usize) {
+        if (self.len + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let pos = u32::try_from(pos).unwrap_or(u32::MAX - 1);
+        let cap = self.slots.len();
+        let mut i = Self::home(key, cap);
+        loop {
+            let (k, p) = self.slots[i];
+            if p == u32::MAX {
+                self.slots[i] = (key.0, pos);
+                self.len += 1;
+                return;
+            }
+            if k == key.0 {
+                self.slots[i].1 = pos;
+                return;
+            }
+            i = (i + 1) & (cap - 1);
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self) {
+        let cap = (self.slots.len() * 2).max(8);
+        let old = std::mem::replace(&mut self.slots, vec![Self::EMPTY; cap].into_boxed_slice());
+        crate::heap::external::note_vec::<(u32, u32)>(old.len(), cap);
+        self.len = 0;
+        for &(k, p) in &*old {
+            if p != u32::MAX {
+                self.insert(Atom(k), p as usize);
+            }
+        }
+    }
+
+    /// Removes `key`, returning its position. Backward-shift deletion keeps every probe run
+    /// unbroken, so lookups never need tombstones.
+    fn remove(&mut self, key: Atom) -> Option<usize> {
+        let cap = self.slots.len();
+        if cap == 0 {
+            return None;
+        }
+        let mask = cap - 1;
+        let mut i = Self::home(key, cap);
+        let pos = loop {
+            let (k, p) = self.slots[i];
+            if p == u32::MAX {
+                return None;
+            }
+            if k == key.0 {
+                break p as usize;
+            }
+            i = (i + 1) & mask;
+        };
+        let mut hole = i;
+        let mut j = (i + 1) & mask;
+        loop {
+            let (k, p) = self.slots[j];
+            if p == u32::MAX {
+                break;
+            }
+            // The entry at `j` moves into the hole unless its home lies cyclically within
+            // (hole, j], where it would no longer be reachable from its home.
+            let start = Self::home(Atom(k), cap);
+            if j.wrapping_sub(start) & mask >= j.wrapping_sub(hole) & mask {
+                self.slots[hole] = self.slots[j];
+                hole = j;
+            }
+            j = (j + 1) & mask;
+        }
+        self.slots[hole] = Self::EMPTY;
+        self.len -= 1;
+        Some(pos)
+    }
+
+    fn clear(&mut self) {
+        self.slots.fill(Self::EMPTY);
+        self.len = 0;
+    }
+
+    const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The table's `malloc` bytes.
+    const fn heap_bytes(&self) -> usize {
+        self.slots.len() * std::mem::size_of::<(u32, u32)>()
+    }
 }
 
 impl Dict {
@@ -80,10 +214,10 @@ impl Dict {
     /// The `malloc` bytes of the dictionary (its box, entries and index; see
     /// `heap::external`).
     #[must_use]
-    pub fn heap_bytes(&self) -> usize {
+    pub const fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.entries.capacity() * std::mem::size_of::<Option<(Atom, Slot, Attrs)>>()
-            + self.map.len() * crate::heap::external::btree_entry::<Atom, usize>()
+            + self.map.heap_bytes()
     }
 
     /// Appends an entry, noting the growth (see `heap::external`).
@@ -95,7 +229,6 @@ impl Dict {
             cap,
             self.entries.capacity(),
         );
-        crate::heap::external::note(crate::heap::external::btree_entry::<Atom, usize>());
     }
 
     /// The keys, in insertion order.
@@ -1068,7 +1201,7 @@ impl Object {
                     },
                 )
             }),
-            Props::Dict(d) => d.map.get(&key).and_then(|&i| {
+            Props::Dict(d) => d.map.get(key).and_then(|i| {
                 d.entries[i].as_ref().map(|(_, slot, attrs)| {
                     (
                         u32::try_from(i).unwrap_or(u32::MAX),
@@ -1151,7 +1284,7 @@ impl Object {
         match &mut self.props {
             Props::Shaped(_) => unreachable!("put_dict on a shaped object"),
             Props::Dict(d) => {
-                if let Some(&i) = d.map.get(&key)
+                if let Some(i) = d.map.get(key)
                     && let Some(e) = d.entries[i].as_mut()
                 {
                     if self.meta.is(META_PROTO) && e.2 != attrs {
@@ -1218,7 +1351,7 @@ impl Object {
                 }
             }
             Props::Dict(d) => {
-                if let Some(&i) = d.map.get(&key)
+                if let Some(i) = d.map.get(key)
                     && let Some(e) = d.entries[i].as_mut()
                 {
                     e.1 = slot;
@@ -1246,7 +1379,7 @@ impl Object {
             self.make_dict(shapes);
         }
         if let Props::Dict(d) = &mut self.props
-            && let Some(i) = d.map.remove(&key)
+            && let Some(i) = d.map.remove(key)
         {
             d.entries[i] = None;
             d.compact();
@@ -1465,5 +1598,41 @@ impl Object {
             PropertyKey::Index(i) => self.get_element(i),
             PropertyKey::Atom(a) => self.get_named(shapes, a).map(|(_, p)| p),
         }
+    }
+}
+
+#[cfg(test)]
+mod dict_index_tests {
+    use super::{Atom, BTreeMap, DictIndex};
+
+    #[test]
+    fn matches_a_btree_map_through_inserts_and_removals() {
+        // A deterministic mix of inserts, overwrites and removals over keys that collide in
+        // small tables, checked against a BTreeMap after every step.
+        let mut index = DictIndex::default();
+        let mut model = BTreeMap::new();
+        let mut x = 0x2545_f491_u32;
+        for step in 0..20_000_usize {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let key = Atom(x % 97 * 64);
+            if x.is_multiple_of(3) {
+                assert_eq!(index.remove(key), model.remove(&key), "step {step}");
+            } else {
+                index.insert(key, step);
+                model.insert(key, step);
+            }
+            assert_eq!(index.len(), model.len());
+            if step % 97 == 0 {
+                for k in 0..97 {
+                    let key = Atom(k * 64);
+                    assert_eq!(index.get(key), model.get(&key).copied(), "step {step}");
+                }
+            }
+        }
+        index.clear();
+        assert_eq!(index.len(), 0);
+        assert_eq!(index.get(Atom(0)), None);
     }
 }
