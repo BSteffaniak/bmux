@@ -213,6 +213,17 @@ fn assign_keys(rt: &mut Runtime, target: &Value, from: Gc, keys: &[PropertyKey])
             }
             Slot::Accessor { get: None, .. } => Value::Undefined,
             Slot::LazyPrototype | Slot::LazyBuiltin(_) => rt.materialize_slot(from, k),
+            // A host accessor pair not created yet: create it, then read through its getter.
+            Slot::LazyAccessor(index) => match k {
+                PropertyKey::Atom(atom) => match rt.materialize_accessor(from, atom, index) {
+                    (Some(getter), _) => {
+                        rt.call(&Value::Object(getter), &Value::Object(from), &[])?
+                    }
+                    (None, _) => Value::Undefined,
+                },
+                // Host accessors are only ever defined under names.
+                PropertyKey::Index(_) => Value::Undefined,
+            },
         };
         rt.put_v(target, k, v, true)?;
     }

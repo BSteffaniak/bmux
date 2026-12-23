@@ -144,6 +144,27 @@ fn host_accessors_are_made_on_first_access_and_behave_as_accessors() {
     assert_eq!(rt.display_value(&v), "mine,false,");
 }
 
+/// `Object.assign` from an object whose enumerable host accessor is not made yet reads it
+/// through its getter (and skips a non-enumerable one), as for any accessor.
+#[test]
+fn object_assign_reads_a_lazy_host_accessor_through_its_getter() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_realm_host_data(Rc::new(String::from("main")));
+    let proto = rt.new_object();
+    rt.define_host_accessor(proto, "hidden", id(8), None, false);
+    rt.define_host_accessor(proto, "shown", id(9), None, true);
+    rt.set_global("P", Value::Object(proto));
+    let v = rt
+        .eval_script(
+            "const r = Object.assign({}, P);
+             [Object.keys(r).join('/'), r.shown, 'hidden' in r,
+              typeof Object.getOwnPropertyDescriptor(P, 'shown').get].join()",
+            "assign.js",
+        )
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "shown,main:9::15,false,function");
+}
+
 #[test]
 fn a_lazy_accessor_first_described_is_the_one_later_read() {
     let mut rt = Runtime::new(RuntimeOptions::default());
