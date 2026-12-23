@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use bmux_css::properties::keywords::{Overflow, Position};
-use bmux_css::properties::values::Contain;
 
 use super::{Engine, Hoisted, Input, Sizing, apply_ratio};
 use crate::boxtree::{BoxId, BoxKind};
@@ -20,9 +19,9 @@ pub fn is_containing_block_for(e: &Engine<'_>, cb: BoxId, abs: BoxId) -> bool {
     if !abs_style.is_absolutely_positioned() {
         return false;
     }
-    let reset = &cb_style.reset;
-    let transforms = !reset.transform.is_empty()
-        || cb_style.containment() & (Contain::LAYOUT | Contain::PAINT) != 0;
+    // (The box tree maps positioned boxes into their containing block's frame by the same
+    // rule.)
+    let transforms = crate::boxtree::positions_fixed(cb_style);
     if abs_style.reset.position == Position::Fixed {
         transforms
     } else {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::{
-    ListStylePosition, Overflow, TextWrapMode, WhiteSpaceCollapse, WritingMode,
+    ListStylePosition, Overflow, Position, TextWrapMode, WhiteSpaceCollapse, WritingMode,
 };
 use bmux_css::properties::values::{
     Content, ContentItem, Display, DisplayInside, DisplayInternal, DisplayOutside, ListStyleType,
@@ -349,12 +349,13 @@ impl BoxTree {
             builder.boxes[r.index()].style.inherited.writing_mode
         });
         let none = std::collections::BTreeSet::new();
+        let frames = Frames::uniform(writing_mode);
         let orthogonal =
-            root.is_some_and(|r| split_orthogonal(&mut builder.boxes, r, writing_mode, &none));
+            root.is_some_and(|r| split_orthogonal(&mut builder.boxes, r, frames, &none));
         if let Some(root) = root
             && (orthogonal || writing_mode.is_vertical())
         {
-            map_frames(&mut builder.boxes, root, writing_mode, &none);
+            map_frames(&mut builder.boxes, root, frames, &none);
         }
         Self {
             boxes: builder.boxes,
@@ -1013,36 +1014,47 @@ impl BoxTree {
         self.orthogonal || self.writing_mode.is_vertical()
     }
 
-    /// The writing mode of the frame `id`'s style is mapped to: its nearest orthogonal
-    /// ancestor's, else the root's.
+    /// The writing mode of the frame `id` lays out in, which its style is mapped to: its
+    /// nearest orthogonal ancestor's (else the root's), or for an absolutely positioned box
+    /// the frame its containing block places it in (`Frames`).
     #[must_use]
     pub fn frame_of(&self, id: BoxId) -> WritingMode {
+        if !self.orthogonal {
+            return self.writing_mode;
+        }
+        self.frames_around(id).own(self.get(id))
+    }
+
+    /// The frames boxes lay out in where `id` sits (below its parent).
+    fn frames_around(&self, id: BoxId) -> Frames {
+        let mut ancestors = Vec::new();
         let mut current = self.get(id).parent;
         while let Some(p) = current {
-            let b = self.get(p);
-            if let Some(o) = b.orthogonal {
-                return o.inner;
-            }
-            current = b.parent;
+            ancestors.push(p);
+            current = self.get(p).parent;
         }
-        self.writing_mode
+        let mut frames = Frames::uniform(self.writing_mode);
+        for &ancestor in ancestors.iter().rev() {
+            let b = self.get(ancestor);
+            frames = frames.below(b, frames.own(b));
+        }
+        frames
     }
 
     /// Splits orthogonal flows in, and maps the styles of, the subtree at `id` built anew
     /// (physical styles) under its parent's frame; boxes in `kept` (and their subtrees) are
     /// prepared already.
     pub(crate) fn prepare_subtree(&mut self, id: BoxId, kept: &std::collections::BTreeSet<BoxId>) {
-        let frame = self.frame_of(id);
-        let split = match split_box(&mut self.boxes, id, frame) {
-            Some((inner, mode)) => {
-                split_orthogonal(&mut self.boxes, inner, mode, kept);
-                true
-            }
-            None => split_orthogonal(&mut self.boxes, id, frame, kept),
+        // (Before any orthogonal flow, every frame is the root's.)
+        let frames = if self.orthogonal {
+            self.frames_around(id)
+        } else {
+            Frames::uniform(self.writing_mode)
         };
+        let split = prepare_box(&mut self.boxes, id, frames, kept);
         self.orthogonal |= split;
         if self.maps_frames() {
-            map_frames(&mut self.boxes, id, frame, kept);
+            map_frames(&mut self.boxes, id, frames, kept);
         }
     }
 
@@ -1174,11 +1186,13 @@ fn anonymous_style(parent: &ComputedValues, display: Display) -> ComputedValues 
 /// horizontal frame, or the reverse) into the box, which keeps its node, style and place in
 /// the parent, and an anonymous child of the box's formatting kind holding its contents (CSS
 /// Writing Modes 4 §7.3: an orthogonal flow establishes an independent formatting context).
-/// Styles are still physical. Returns whether any box was split.
+/// Styles are still physical. `frames` are those below `id`. An absolutely positioned box
+/// is orthogonal to the frame its containing block places it in, which may lie outside the
+/// flow it sits in ([`Frames`]). Returns whether any box was split.
 fn split_orthogonal(
     boxes: &mut Vec<LayoutBox>,
     id: BoxId,
-    frame: WritingMode,
+    frames: Frames,
     skip: &std::collections::BTreeSet<BoxId>,
 ) -> bool {
     let mut split = false;
@@ -1187,15 +1201,96 @@ fn split_orthogonal(
         if skip.contains(&child) {
             continue;
         }
-        match split_box(boxes, child, frame) {
-            Some((inner, mode)) => {
-                split_orthogonal(boxes, inner, mode, skip);
-                split = true;
-            }
-            None => split |= split_orthogonal(boxes, child, frame, skip),
-        }
+        split |= prepare_box(boxes, child, frames, skip);
     }
     split
+}
+
+/// Splits `id` (sitting where boxes lay out in `frames`) when it is orthogonal to its
+/// frame, and the orthogonal boxes below it. Returns whether any box was split.
+fn prepare_box(
+    boxes: &mut Vec<LayoutBox>,
+    id: BoxId,
+    frames: Frames,
+    skip: &std::collections::BTreeSet<BoxId>,
+) -> bool {
+    let own = frames.own(&boxes[id.index()]);
+    let split = split_box(boxes, id, own);
+    let below = frames.below(&boxes[id.index()], own);
+    let inner = split.map_or(id, |(inner, _)| inner);
+    split_orthogonal(boxes, inner, below, skip) || split.is_some()
+}
+
+/// The frames boxes lay out in below some box: in-flow boxes in their flow's, absolutely
+/// positioned boxes in the frame their containing block places them in (the frame that
+/// box lays out in itself: an orthogonal box places them in its parent's frame, as their
+/// static positions come out of its contents mapped). They differ only inside orthogonal
+/// flows, for positioned boxes whose containing block lies outside the flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Frames {
+    flow: WritingMode,
+    absolute: WritingMode,
+    fixed: WritingMode,
+}
+
+impl Frames {
+    const fn uniform(mode: WritingMode) -> Self {
+        Self {
+            flow: mode,
+            absolute: mode,
+            fixed: mode,
+        }
+    }
+
+    /// The frame box `b` lays out in.
+    fn own(self, b: &LayoutBox) -> WritingMode {
+        if self.flow == self.absolute && self.flow == self.fixed {
+            return self.flow;
+        }
+        if !b.style.is_absolutely_positioned() {
+            self.flow
+        } else if b.style.reset.position == Position::Fixed {
+            self.fixed
+        } else {
+            self.absolute
+        }
+    }
+
+    /// The frames below box `b`, which lays out in `own`.
+    fn below(self, b: &LayoutBox, own: WritingMode) -> Self {
+        let flow = b.orthogonal.map_or(own, |o| o.inner);
+        if flow == own && self.absolute == own && self.fixed == own {
+            return Self::uniform(own);
+        }
+        let (absolute, fixed) = holds_positioned(b);
+        Self {
+            flow,
+            absolute: if absolute { own } else { self.absolute },
+            fixed: if fixed { own } else { self.fixed },
+        }
+    }
+}
+
+/// Whether box `b` is the containing block of the absolutely positioned and of the fixed
+/// boxes below it (as `engine::positioned::is_containing_block_for` decides, for the boxes
+/// whose layout places positioned boxes).
+fn holds_positioned(b: &LayoutBox) -> (bool, bool) {
+    if !matches!(
+        b.kind,
+        BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell
+    ) {
+        return (false, false);
+    }
+    let fixed = positions_fixed(&b.style);
+    (fixed || b.style.is_positioned(), fixed)
+}
+
+/// Whether a box of `style` holds fixed boxes (a transform, or layout or paint
+/// containment).
+pub(crate) fn positions_fixed(style: &ComputedValues) -> bool {
+    use bmux_css::properties::values::Contain;
+    !style.reset.transform.is_empty()
+        || style.containment() & (Contain::LAYOUT | Contain::PAINT) != 0
 }
 
 /// Splits `id` when its writing mode lays out in another frame than `frame` (orthogonal to
@@ -1291,19 +1386,21 @@ pub(crate) fn contents_style(style: &ComputedValues) -> ComputedValues {
     out
 }
 
-/// Maps every box's style into the logical frame it lays out in: `frame` for `id` and its
-/// descendants, an orthogonal box's own writing mode for its contents.
+/// Maps every box's style into the logical frame it lays out in, from `frames` where `id`
+/// sits: an orthogonal box's own writing mode for its contents, a positioned box's
+/// containing block's frame for it.
 fn map_frames(
     boxes: &mut [LayoutBox],
     id: BoxId,
-    frame: WritingMode,
+    frames: Frames,
     skip: &std::collections::BTreeSet<BoxId>,
 ) {
     let b = &mut boxes[id.index()];
+    let frame = frames.own(b);
+    let inner = frames.below(b, frame);
     if frame.is_vertical() {
         b.style = crate::writing::logical_style(&b.style, frame);
     }
-    let inner = b.orthogonal.map_or(frame, |o| o.inner);
     let children: Vec<BoxId> = b
         .children
         .iter()

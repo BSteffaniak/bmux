@@ -475,3 +475,34 @@ fn splices_make_the_boxes_a_build_makes() {
         );
     }
 }
+
+/// A box that starts or stops holding positioned boxes (a transform) in a document with
+/// orthogonal flows rebuilds: the positioned boxes in an orthogonal flow below it lay out
+/// in the frame of their containing block.
+#[test]
+fn a_new_containing_block_of_a_positioned_box_in_an_orthogonal_flow_rebuilds() {
+    let (mut source, nodes) = markup::parse(
+        r#"<div style="position:relative;width:200px;height:150px"><div style="width:150px;height:120px"><div style="writing-mode:vertical-rl;height:100px;width:50px"><div style="position:absolute;top:3px;left:4px;width:20px;height:8px">a</div></div></div></div>"#,
+    );
+    let measurer = MonospaceMeasurer::ahem();
+    let mut layout = LayoutTree::new(&source);
+    layout.layout(viewport(), &measurer);
+    let parent = source.style(nodes[0]).cloned();
+    for css in [
+        "display:block;width:150px;height:120px;transform:translateX(5px)",
+        "display:block;width:150px;height:120px",
+    ] {
+        let style = style_from_css(parent.as_ref(), css);
+        source.set_style(nodes[1], style.clone());
+        if layout.update_style(nodes[1], &style) == StyleChange::Rebuild {
+            layout.rebuild(&source);
+        }
+        let incremental = layout.layout(viewport(), &measurer);
+        let fresh = LayoutTree::new(&source).layout(viewport(), &measurer);
+        assert_eq!(
+            geometry(&incremental, &source, &nodes),
+            geometry(&fresh, &source, &nodes),
+            "{css}"
+        );
+    }
+}

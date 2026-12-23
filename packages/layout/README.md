@@ -88,7 +88,10 @@ is written for this engine (no Taffy dependency).
      inline-block (§3.1). Table cells can be orthogonal roots (the cell stays a cell, its
      contents a block container), and static positions of absolutely positioned boxes in
      such a flow whose containing block lies outside it are mapped into the parent's frame
-     (the static-position area and its alignment fractions).
+     (the static-position area and its alignment fractions); such a box lays out in its
+     containing block's frame (`boxtree::Frames`: its style mapped there, and split as an
+     orthogonal root of its own when its writing mode differs from that frame's), and a
+     positioned orthogonal box places the positioned boxes it holds in its parent's frame.
    - **Tables** (CSS 2.1 §17): slot grid with colspan / rowspan, header / footer ordering,
      automatic and fixed column widths (column elements, percentages), row heights with
      baseline / middle / bottom alignment, `border-spacing`, collapsed border resolution,
@@ -224,7 +227,8 @@ change does not reach:
   into the box's frame (and an orthogonal box's formatting into its contents' box), and the
   subtree paths (`rebuild_subtrees`, `splice_children`) split and map the boxes they build
   (`BoxTree::prepare_subtree`), leaving kept subtrees as they are; only a change of an
-  orthogonal box itself or of a `writing-mode` falls back to a rebuild.
+  orthogonal box itself, of a `writing-mode`, or of whether a box holds positioned boxes
+  (`position`, a transform, containment: their frame may change) falls back to a rebuild.
 - **Invalidation.** Dropping a box's cached layout (`BoxCache::clear`) bumps its epoch and
   clears its ancestors' caches; each ancestor also notes which child the change came
   through (`engine::groups::ChildLog`), so a container can tell which of its children

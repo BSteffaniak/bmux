@@ -19,7 +19,10 @@
 //! Absolutely positioned descendants whose containing block lies outside the box get their
 //! static positions mapped into the parent's frame: the static-position area is mapped, and
 //! its alignment read along the parent frame's axes (the block start of `vertical-rl`
-//! contents is the right edge, so the box's right edge goes there).
+//! contents is the right edge, so the box's right edge goes there). They lay out in that
+//! frame: the box tree maps their styles to it and splits them as orthogonal roots of their
+//! own when their writing mode differs (`boxtree::Frames`). A positioned box places them
+//! itself, in its parent's frame.
 //!
 //! A table cell can be such a box: it stays a cell in its row, its contents a block
 //! container in their own frame.
@@ -276,19 +279,20 @@ fn layout_parallel(
 /// The box's output of `size` holding its contents' `output`, mapped from their frame into
 /// the parent's.
 fn finish(
-    e: &Engine<'_>,
+    e: &mut Engine<'_>,
     id: BoxId,
     frames: Orthogonal,
     input: &Input,
     size: Size,
     output: Output,
 ) -> Output {
-    let b = e.tree.get(id);
+    let tree = e.tree;
+    let b = tree.get(id);
     let style = &b.style;
     let cb = input.parent;
     let pb = style.padding_border(cb.width);
     let content_origin = Point::new(pb.left, pb.top);
-    let hoisted = output
+    let mut hoisted: Vec<Hoisted> = output
         .hoisted
         .iter()
         .map(|h| rotated(h, output.size, frames).translated(content_origin))
@@ -306,6 +310,16 @@ fn finish(
             offset: content_origin,
             fragment: Arc::new(in_frame),
         });
+        if !hoisted.is_empty() {
+            // A positioned box places what it holds, in its parent's frame (the box tree
+            // maps their styles to it).
+            hoisted = super::positioned::layout_hoisted(
+                e,
+                id,
+                &mut fragment,
+                std::mem::take(&mut hoisted),
+            );
+        }
         fragment.compute_overflow();
         Arc::new(fragment)
     });

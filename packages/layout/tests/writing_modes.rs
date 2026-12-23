@@ -231,3 +231,44 @@ fn a_static_position_in_a_vertical_lr_flow_stays_after_the_child() {
     );
     assert_xywh(doc.xywh(3), (20.0, 0.0, 5.0, 5.0));
 }
+
+/// An absolutely positioned box in an orthogonal flow whose containing block lies outside
+/// the flow is placed and sized in that containing block's frame: its insets and sizes are
+/// physical there.
+#[test]
+fn a_positioned_box_in_an_orthogonal_flow_takes_its_containing_blocks_frame() {
+    let flow = r#"<div style="writing-mode:vertical-rl;height:100px;width:50px">"#;
+    let doc = layout(
+        &format!(
+            r#"<div style="position:relative;width:300px;height:200px">{flow}<div style="position:absolute;top:3px;left:4px;width:20px;height:8px"></div></div></div>"#
+        ),
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (4.0, 3.0, 20.0, 8.0));
+    // Its contents keep its own (vertical) writing mode: it is an orthogonal flow there.
+    let doc = layout(
+        &format!(
+            r#"<div style="position:relative;width:300px;height:200px">{flow}<div style="position:absolute;top:0;left:0;font-size:10px;line-height:10px">aa bb</div></div></div>"#
+        ),
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (0.0, 0.0, 10.0, 50.0));
+    // A horizontal box in the vertical flow lays out horizontally in the horizontal frame.
+    let doc = layout(
+        &format!(
+            r#"<div style="position:relative;width:300px;height:200px">{flow}<div style="writing-mode:horizontal-tb;position:absolute;top:0;left:0;font-size:10px;line-height:10px">aa bb</div></div></div>"#
+        ),
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (0.0, 0.0, 50.0, 10.0));
+}
+
+/// A positioned orthogonal box is the containing block of the positioned boxes in it.
+#[test]
+fn a_positioned_orthogonal_box_holds_its_positioned_boxes() {
+    let doc = layout(
+        r#"<div style="width:300px"><div style="writing-mode:vertical-rl;position:relative;height:100px;width:50px;margin-left:10px"><div style="position:absolute;top:3px;left:4px;width:20px;height:8px"></div></div></div>"#,
+        400.0,
+    );
+    assert_xywh(doc.xywh(2), (14.0, 3.0, 20.0, 8.0));
+}

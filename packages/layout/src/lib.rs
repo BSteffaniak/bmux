@@ -517,7 +517,15 @@ impl LayoutTree {
         }
         let style = &*style;
         let old = self.boxes.get(ids[0]).style.clone();
-        let change = classify_change(&old, style);
+        // A box that starts or stops holding positioned boxes changes the frame they lay
+        // out in, where frames are mapped.
+        let change = if self.boxes.maps_frames()
+            && boxtree::positions_fixed(&old) != boxtree::positions_fixed(style)
+        {
+            StyleChange::Rebuild
+        } else {
+            classify_change(&old, style)
+        };
         self.restyled.push(node);
         match change {
             StyleChange::Rebuild => {
