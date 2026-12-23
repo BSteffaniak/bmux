@@ -258,9 +258,17 @@ async fn event(
     .unwrap_or_else(|_| panic!("no matching {wanted} event"))
 }
 
+/// macOS lets only its own `ps` read another process's memory use, and PATH may
+/// find another; `NixOS` has one only in PATH.
+const PS: &str = if cfg!(target_os = "macos") {
+    "/bin/ps"
+} else {
+    "ps"
+};
+
 /// The server's resident memory in KiB.
 fn resident_kib(pid: u32) -> u64 {
-    let output = std::process::Command::new("ps")
+    let output = std::process::Command::new(PS)
         .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
         .expect("run ps");
@@ -489,7 +497,7 @@ async fn installed_plugins_follow_their_selection() {
 /// The attach client `bmux drive` runs on `session`.
 #[cfg(feature = "bundled-plugin-playbook")]
 fn attach_pid(session: &str) -> u32 {
-    let listed = std::process::Command::new("ps")
+    let listed = std::process::Command::new(PS)
         .args(["-Ao", "pid=,command="])
         .output()
         .expect("list processes");
@@ -718,7 +726,10 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     );
 
     repository.publish(&two).await;
+    // The list is back; close it and wait, or the two keys can read as one.
+    shows("Search plugins");
     press(&["Escape"]);
+    drive.ok(&["wait", "--gone", "Search plugins"], "close the list");
     press(&["ctrl+alt+p"]);
     shows("Update everything");
     pick("Update everything");
