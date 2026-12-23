@@ -58,10 +58,12 @@ var platform = (function (G) {
   const site = (s, ...v) => s;
   function t() { return site`q${0}r`; }
   const firstTemplate = t();
+  const notes = new WeakMap([[tags, "tags"]]);
+  const marked = new WeakSet([Base]);
   const api = Object.freeze({
     next, make, tags, Base, Derived, history: () => log.slice(),
     registry, seen, bound, resolveIt: (v) => resolveIt(v), settled: () => settled, resolved,
-    word, t, firstTemplate,
+    word, t, firstTemplate, notes, marked,
   });
   G.platform = api;
   G.helper = (x) => api.make(tags[x % tags.length]);
@@ -82,8 +84,18 @@ const PROBE: &str = r#"{
   out.push(platform.registry.size, platform.seen.size, platform.bound(3));
   out.push(platform.word.exec("Abc-12")[2], platform.word.lastIndex, "x-1 yy-22".replace(platform.word, "$2"));
   out.push(platform.t() === platform.firstTemplate, platform.firstTemplate.raw.join("_"), Object.isFrozen(platform.firstTemplate));
+  out.push(platform.notes.get(platform.tags), platform.marked.has(platform.Base), platform.marked.has(platform.Derived));
   platform.resolveIt("done");
   out.join("|");
+}"#;
+
+/// Weak collections of the definitions with keys made later: a value lives while its key
+/// does (ephemerons through a map that is an image cell), and dead keys go.
+const WEAK: &str = r#"{
+  for (let i = 0; i < 2000; i++) platform.notes.set({}, { i });
+  globalThis.kept = {};
+  platform.notes.set(kept, { v: 7 });
+  platform.marked.add(kept);
 }"#;
 
 fn run(rt: &mut Runtime, src: &str) -> String {
@@ -138,6 +150,27 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
             ),
             "4|4"
         );
+        let live_cells = |rt: &mut Runtime| {
+            rt.collect_garbage();
+            rt.heap_stats().0
+        };
+        let before = live_cells(&mut copy);
+        run(&mut copy, WEAK);
+        // The 2000 dead keys' entries went (their keys and values with them).
+        let after = live_cells(&mut copy);
+        assert!(after < before + 100, "{before} -> {after}");
+        // The live key's value survived (cells freed by mistake would be reused here).
+        run(
+            &mut copy,
+            "for (let i = 0; i < 20000; i++) globalThis['x' + (i % 64)] = { v: 9, i };",
+        );
+        assert_eq!(
+            run(
+                &mut copy,
+                "platform.notes.get(kept).v + '|' + platform.marked.has(kept) + '|' + platform.notes.get(platform.tags)"
+            ),
+            "7|true|tags"
+        );
     }
     // A copy is captured as any realm: copies of that image start where it was.
     let on_base = || RuntimeOptions {
@@ -164,6 +197,8 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
     .unwrap();
     stressed.set_gc_interval(Some(4096));
     assert_eq!(run(&mut stressed, PROBE), expected);
+    run(&mut stressed, WEAK);
+    assert_eq!(run(&mut stressed, "platform.notes.get(kept).v"), "7");
     // Not on the image's base: no copy.
     assert!(Runtime::from_realm_image(RuntimeOptions::default(), &image).is_none());
 }
@@ -171,8 +206,8 @@ fn copies_of_a_realm_after_its_scripts_behave_as_it_does() {
 #[test]
 fn capture_declines_what_it_does_not_copy() {
     let cache = Rc::new(Cache::default());
-    // A suspended generator (twice) and a weak map: the census names them all.
-    let src = "var m = new Map([[1, 2]]); var w = new WeakMap([[m, 1]]);
+    // A suspended generator (twice) and a weak reference: the census names them all.
+    let src = "var m = new Map([[1, 2]]); var w = new WeakRef(m);
         function* gen() { yield 1; yield 2; } var g = gen(), h = gen(); g.next(); h.next();";
     let mut first = runtime(&cache, None);
     run(&mut first, src);
@@ -183,13 +218,16 @@ fn capture_declines_what_it_does_not_copy() {
     let declines = later.realm_image_declines();
     assert_eq!(declines.get("generator"), Some(&2), "{declines:?}");
     assert_eq!(
-        declines.get("weak references or finalizers"),
+        declines.get("WeakRef or FinalizationRegistry"),
         Some(&1),
         "{declines:?}"
     );
     assert!(later.capture_realm_image().is_err());
     // Nothing changed for the runtime that declined.
-    assert_eq!(run(&mut later, "m.get(1) + g.next().value + w.get(m)"), "5");
+    assert_eq!(
+        run(&mut later, "m.get(1) + g.next().value + w.deref().size"),
+        "5"
+    );
     // Code from `eval` is not in any script's tree.
     let mut evaluated = runtime(&cache, Some(&base));
     run(

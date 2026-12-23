@@ -226,6 +226,33 @@ pub struct ExportedRegions {
     pub copies: Box<[(u32, RegionBytes)]>,
 }
 
+/// The kind of collection an [`OwnedField::Collection`] holds the entries of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collection {
+    /// A Map.
+    Map,
+    /// A Set.
+    Set,
+    /// A `WeakMap`.
+    WeakMap,
+    /// A `WeakSet`.
+    WeakSet,
+}
+
+impl Collection {
+    /// The object kind holding `data` as this collection's entries.
+    #[must_use]
+    pub const fn kind(self, data: Box<crate::object::MapData>) -> crate::object::ObjectKind {
+        use crate::object::ObjectKind;
+        match self {
+            Self::Map => ObjectKind::Map(data),
+            Self::Set => ObjectKind::Set(data),
+            Self::WeakMap => ObjectKind::WeakMap(data),
+            Self::WeakSet => ObjectKind::WeakSet(data),
+        }
+    }
+}
+
 /// A field of an image cell that owns memory outside the cage, written fresh into each
 /// copy ([`Space::adopt_image`]).
 #[derive(Debug, Clone)]
@@ -241,8 +268,8 @@ pub enum OwnedField {
     Closure(Option<Box<crate::object::ClassElements>>),
     /// An environment's layout: the next of the layouts the restore is given.
     EnvLayout,
-    /// A Map's entries (`false`) or a Set's (`true`).
-    Collection(Box<crate::object::MapData>, bool),
+    /// A Map's, Set's, `WeakMap`'s or `WeakSet`'s entries.
+    Collection(Box<crate::object::MapData>, Collection),
     /// A bound function's bound arguments.
     BoundArgs(Vec<crate::value::Value>),
     /// A promise's state (its reaction lists).
@@ -1791,13 +1818,8 @@ unsafe fn write_object_field(
                     panic!("closure fields of an object that is not a closure");
                 }
             }
-            OwnedField::Collection(data, set) => {
-                let data = Box::new((**data).clone());
-                let kind = if *set {
-                    crate::object::ObjectKind::Set(data)
-                } else {
-                    crate::object::ObjectKind::Map(data)
-                };
+            OwnedField::Collection(data, collection) => {
+                let kind = collection.kind(Box::new((**data).clone()));
                 std::ptr::addr_of_mut!((*o).kind).write(kind);
             }
             OwnedField::BoundArgs(args) => {

@@ -10,15 +10,17 @@
 //!
 //! Capture accepts only cells it knows how to copy ([`OwnedField`]): dictionary properties,
 //! element buffers, native functions' captured values, closures (their code named by path),
-//! environment layouts, `Map` / `Set` entries, bound arguments, promise reactions, and
-//! regular expressions (compiled again in each copy). Anything else owning memory outside the
-//! cage (host closures, generators, weak containers, buffers, `Intl` objects, iterator state,
+//! environment layouts, `Map` / `Set` / `WeakMap` / `WeakSet` entries (the weak ones listed
+//! as each copy's weak containers), bound arguments, promise reactions, and regular
+//! expressions (compiled again in each copy). Anything else owning memory outside the cage
+//! (host closures, generators, `WeakRef`s and finalization registries, buffers, `Intl`
+//! objects, iterator state,
 //! errors with a stack, ...) makes it decline, and the caller builds its realm as before;
 //! [`Heap::image_declines`] lists every reason.
 
 use super::space::{
-    ExportedRegions, KIND_BIGINT, KIND_ENV, KIND_FREE, KIND_OBJECT, KIND_ROPE, KIND_SLOTS,
-    KIND_STR8, KIND_STR16, OwnedField, Space,
+    Collection, ExportedRegions, KIND_BIGINT, KIND_ENV, KIND_FREE, KIND_OBJECT, KIND_ROPE,
+    KIND_SLOTS, KIND_STR8, KIND_STR16, OwnedField, Space,
 };
 use std::collections::BTreeMap;
 
@@ -221,15 +223,18 @@ fn data_fields(
     kind: &ObjectKind,
     out: &mut Vec<(Gc, OwnedField)>,
 ) -> Result<(), Declined> {
+    let mut collection = |data: &crate::object::MapData, c| {
+        out.push((g, OwnedField::Collection(Box::new(data.clone()), c)));
+        Ok(())
+    };
     match kind {
-        ObjectKind::Map(data) => {
-            out.push((g, OwnedField::Collection(data.clone(), false)));
-            Ok(())
-        }
-        ObjectKind::Set(data) => {
-            out.push((g, OwnedField::Collection(data.clone(), true)));
-            Ok(())
-        }
+        ObjectKind::Map(data) => collection(data, Collection::Map),
+        ObjectKind::Set(data) => collection(data, Collection::Set),
+        // Weak collections are listed as the heap's weak containers in each copy, so their
+        // entries are traced as ephemerons and cleared as in any heap (keys that are image
+        // cells never die).
+        ObjectKind::WeakMap(data) => collection(data, Collection::WeakMap),
+        ObjectKind::WeakSet(data) => collection(data, Collection::WeakSet),
         ObjectKind::Bound(b) => {
             let crate::object::BoundFunction {
                 target: _,
@@ -270,10 +275,9 @@ fn data_fields(
             Ok(())
         }
         ObjectKind::Error(Some(_)) => Err(Declined::Cell("Error with a stack")),
-        ObjectKind::WeakMap(_)
-        | ObjectKind::WeakSet(_)
-        | ObjectKind::WeakRef(_)
-        | ObjectKind::FinalizationRegistry(_) => Err(Declined::Cell("weak container")),
+        ObjectKind::WeakRef(_) | ObjectKind::FinalizationRegistry(_) => {
+            Err(Declined::Cell("WeakRef or FinalizationRegistry"))
+        }
         ObjectKind::Generator(_) => Err(Declined::Cell("generator")),
         ObjectKind::Arguments { .. } => Err(Declined::Cell("arguments object")),
         ObjectKind::StringIterator(_)
@@ -314,11 +318,8 @@ impl Heap {
     /// * A sweep is pending, or a cell or the heap's state holds something capture does not
     ///   copy.
     pub fn export_image(&self, names: &Names<'_>) -> Result<HeapImage, Declined> {
-        if !self.host_weak.is_empty() || !self.weak_all.is_empty() || !self.finalized.is_empty() {
-            return Err(Declined::State("weak references or finalizers"));
-        }
-        if !self.pins.is_empty() {
-            return Err(Declined::State("pinned cells"));
+        if let Some(&why) = self.state_declines().first() {
+            return Err(Declined::State(why));
         }
         if !self.space.exportable() {
             return Err(Declined::Unswept);
@@ -332,6 +333,17 @@ impl Heap {
             scan.cell(self, g, names)?;
         }
         let regions = self.space.export_regions().ok_or(Declined::Unswept)?;
+        // Every live weak container is a weak collection (the others decline), each with its
+        // entries among `owned`.
+        debug_assert!(self.weak_all.iter().all(|g| {
+            scan.owned.iter().any(|(c, f)| {
+                c == g
+                    && matches!(
+                        f,
+                        OwnedField::Collection(_, Collection::WeakMap | Collection::WeakSet)
+                    )
+            })
+        }));
         Ok(HeapImage {
             regions,
             owned: scan.owned.into_boxed_slice(),
@@ -349,11 +361,8 @@ impl Heap {
     #[must_use]
     pub fn image_declines(&self, names: &Names<'_>) -> BTreeMap<&'static str, usize> {
         let mut out = BTreeMap::new();
-        if !self.host_weak.is_empty() || !self.weak_all.is_empty() || !self.finalized.is_empty() {
-            *out.entry("weak references or finalizers").or_default() += 1;
-        }
-        if !self.pins.is_empty() {
-            *out.entry("pinned cells").or_default() += 1;
+        for why in self.state_declines() {
+            *out.entry(why).or_default() += 1;
         }
         if !self.space.exportable() {
             *out.entry(Declined::Unswept.reason()).or_default() += 1;
@@ -366,6 +375,20 @@ impl Heap {
             }
         }
         out
+    }
+
+    /// Every reason the heap's own state declines a capture for.
+    fn state_declines(&self) -> Vec<&'static str> {
+        let checks = [
+            (self.host_weak.is_empty(), "host weak table"),
+            (self.finalized.is_empty(), "pending finalizers"),
+            (self.pins.is_empty(), "pinned cells"),
+        ];
+        checks
+            .into_iter()
+            .filter(|(ok, _)| !ok)
+            .map(|(_, why)| why)
+            .collect()
     }
 
     /// A fresh heap holding a copy of `image`'s cells (immortal, see the module docs), its
@@ -401,6 +424,18 @@ impl Heap {
         unsafe { space.adopt_image(&image.regions, &image.owned, codes, layouts) };
         let mut heap = Self::with_space(space, crate::string::JsStr(image.empty));
         heap.chars = image.chars.to_vec();
+        // The image's weak collections are this heap's weak containers.
+        heap.weak_all = image
+            .owned
+            .iter()
+            .filter(|(_, f)| {
+                matches!(
+                    f,
+                    OwnedField::Collection(_, Collection::WeakMap | Collection::WeakSet)
+                )
+            })
+            .map(|&(g, _)| g)
+            .collect();
         heap.bytes = image.bytes;
         heap.old_bytes = image.bytes;
         heap.major_limit = image.bytes.max(super::MIN_MAJOR_LIMIT);
