@@ -181,6 +181,19 @@ offers them again when it drops. A process tries at most four captures (one decl
 the definitions hold what images do not copy; `BMUX_JS_IMAGE_DECLINES=1` prints why), skips
 frames' realms, and `BMUX_JS_DEFINITIONS_IMAGE=0` turns images off.
 
+Documents offer the code they compiled to the process's code cache when they close, and a
+long-lived one (a tab may not close for long) also while it lives: once it has run
+`OFFER_AFTER` (10 s) of its own time, at its ticks, whenever it compiled `OFFER_MIN_BYTES`
+(16 KiB) of source since its last offer; a host can ask any time (`WebPlatform::offer_code`,
+`bmux_html`'s `Document::offer_code`). The bytes are written while the document's heap lives,
+which a close's offer avoids: mermaid's offer takes about 12 ms and raises the process's peak by
+about 6 MiB (4 MiB of it the bytes the cache keeps, as after a close), chart.js's about 2 ms and
+0.7 MiB. Documents already open pick the offered bodies up: before compiling from source a
+function whose body the bytes they loaded lack, they ask the cache for the source's latest
+bytes (`CodeCache::latest_shared`, by the cache's shared copy of the source, without hashing
+the text) and decode it from there (`bmux_js`'s `Runtime::offer_compiled_code` and
+`ModuleCodeCache::latest`).
+
 ## Frames
 
 Each `<iframe>` with a browsing context (`WebHost::open_frame`: its `srcdoc`, `about:blank`,

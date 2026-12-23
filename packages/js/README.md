@@ -519,6 +519,17 @@ would). Not carried into copies: pending jobs (capture needs none), the rejectio
 for the host (a copy starts with none), and compiled regular expressions (each copy compiles
 its image's again, eagerly).
 
+Offers while a runtime lives (`runtime/offers.rs`). A runtime offers a script's code again
+when it drops, if functions in it were compiled from source since it loaded.
+`Runtime::offer_compiled_code(min_bytes)` does it while the runtime lives, once that much source
+was compiled since its last offer, and clears the marks, so the drop writes only what is
+compiled after (the bytes are written while the heap lives, so the peak can grow by them). The
+other side: before compiling from source a body its bytes lack, a runtime asks the script's
+cache for later bytes of the source (`ModuleCodeCache::latest`, answered by the cache's shared
+copy of the source; `None` by default, then it compiles) and decodes the body from them: they
+load to the same tree, so the function is found by its path; it must have the placeholder's
+span, and is verified and checked against the closure's environment as any decoded body.
+
 Paths keep the image independent of where a runtime's code lives, which is what sharing the
 code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it
 calls, per document (most of a warm page's `js-lazy-decode` phase, the same for page scripts
