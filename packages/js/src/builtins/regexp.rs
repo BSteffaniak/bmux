@@ -681,8 +681,43 @@ flag_fn!(get_sticky, sticky, "sticky");
 flag_fn!(get_unicode, unicode, "unicode");
 flag_fn!(get_unicode_sets, unicode_sets, "unicodeSets");
 
+/// The `flags` string of a set of flags, in the order `RegExp.prototype.flags` produces.
+fn flags_text(fs: FlagSet) -> ([u8; 8], usize) {
+    let mut out = [0; 8];
+    let mut n = 0;
+    for (on, c) in [
+        (fs.has_indices, b'd'),
+        (fs.global, b'g'),
+        (fs.ignore_case, b'i'),
+        (fs.multiline, b'm'),
+        (fs.dot_all, b's'),
+        (fs.unicode, b'u'),
+        (fs.unicode_sets, b'v'),
+        (fs.sticky, b'y'),
+    ] {
+        if on {
+            out[n] = c;
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// The `flags` string of a `RegExp` whose protocol is unobservable (see [`pristine`]): every
+/// flag getter is the original, which reads the internal flags, so reading them runs nothing
+/// observable.
+fn pristine_flags(rt: &mut Runtime, r: Gc) -> Option<JsStr> {
+    let (_, fs) = pristine(rt, r)?;
+    let (text, n) = flags_text(fs);
+    let text = std::str::from_utf8(&text[..n]).unwrap_or_default();
+    Some(JsStr::from_text(text, &mut rt.heap))
+}
+
 fn get_flags(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "flags")?;
+    if let Some(s) = pristine_flags(rt, r) {
+        return Ok(Value::String(s));
+    }
     let mut out = String::new();
     for (name, c) in [
         ("hasIndices", 'd'),
@@ -751,6 +786,11 @@ fn get_source(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) ->
 }
 
 fn flags_of(rt: &mut Runtime, r: Gc) -> JsResult<JsStr> {
+    // `Get(R, "flags")` on a pristine `RegExp` runs the original getter, whose result the
+    // internal flags give directly.
+    if let Some(s) = pristine_flags(rt, r) {
+        return Ok(s);
+    }
     let f = rt.get(r, names::FLAGS.into())?;
     rt.to_string(&f)
 }

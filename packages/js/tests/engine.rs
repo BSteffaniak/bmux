@@ -1549,3 +1549,26 @@ fn cached_proxy_target_checks_follow_their_targets() {
         "lie,false,lie,TypeError,lie,TypeError,false,TypeError,lie,TypeError,false,TypeError,TypeError",
     );
 }
+
+#[test]
+fn regexp_flags_read_internal_flags_only_while_the_getters_are_original() {
+    // A pristine RegExp's `flags` (and what `match` / `replace` / `split` read through it)
+    // comes from its internal flags; a replaced flag getter or an own `flags` must be seen.
+    check(
+        "var out = [];
+         var re = /a/gimsuy;
+         out.push(re.flags, 'aAa'.match(/a/gi).length, 'xax'.replace(/a/, 'b'));
+         var reads = [];
+         var d = Object.getOwnPropertyDescriptor(RegExp.prototype, 'global');
+         Object.defineProperty(RegExp.prototype, 'global', {
+           get() { reads.push('global'); return d.get.call(this); }, configurable: true
+         });
+         out.push(/a/g.flags, reads.join(), 'aa'.match(/a/g).length, reads.length);
+         Object.defineProperty(RegExp.prototype, 'global', d);
+         var own = /a/g;
+         Object.defineProperty(own, 'flags', { value: '' });
+         out.push('aa'.match(own).length, /a/dy.flags);
+         out.join()",
+        "gimsuy,3,xbx,g,global,2,2,1,dy",
+    );
+}
