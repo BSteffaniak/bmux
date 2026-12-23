@@ -1081,3 +1081,56 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
         BannerInput::Drop
     );
 }
+
+fn native_key(character: &str, phase: KeyPhase, modifiers: Modifiers) -> AttachHostEvent {
+    use bmux_frontend_runtime::input::{
+        InputEvent, KeyEvent as NativeKey, LogicalKey, PhysicalKey,
+    };
+    AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(NativeKey {
+        physical: PhysicalKey::Code(format!("Key{}", character.to_ascii_uppercase())),
+        logical: LogicalKey::Character(character.into()),
+        phase,
+        modifiers,
+        text: Some(character.into()),
+    })))
+}
+
+/// Native (bterm) keys join a plain-key burst as terminal keys do, releases included, so a
+/// press/release stream coalesces into one write; a chord or anything else ends the burst.
+#[test]
+fn native_plain_keys_coalesce_like_terminal_keys() {
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    for (index, (event, expected)) in [
+        (native_key("a", KeyPhase::Press, plain), Some('a')),
+        (native_key("a", KeyPhase::Repeat, plain), Some('a')),
+        (native_key("a", KeyPhase::Release, plain), Some('a')),
+        (native_key("A", KeyPhase::Press, shift), Some('A')),
+        (native_key("a", KeyPhase::Press, ctrl), None),
+        (
+            AttachHostEvent::Terminal(Event::Key(KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            ))),
+            Some('x'),
+        ),
+        (
+            AttachHostEvent::Terminal(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))),
+            None,
+        ),
+        (AttachHostEvent::Native(NativeAttachEvent::Close), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = super::coalesceable_host_key(&event).map(|key| key.code);
+        assert_eq!(key, expected.map(KeyCode::Char), "case {index}");
+    }
+}

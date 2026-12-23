@@ -11,6 +11,7 @@ use super::*;
 use bmux_client::AttachOpenInfo;
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, ErrorResponse, Response, ResponsePayload};
+use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_commands;
 use bmux_test_support::wait::HANG_GUARD;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};

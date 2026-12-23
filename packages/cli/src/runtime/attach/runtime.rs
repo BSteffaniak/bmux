@@ -78,7 +78,6 @@ use bmux_tui_components::key_hint_bar::{KeyHint, KeyHintBarComponent, KeyHintBar
 use bmux_tui_components::modal_frame::{ModalFrame, ModalFrameComponent, ModalSizing};
 use bmux_tui_components::theme::ComponentTheme;
 
-use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_commands;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
@@ -3074,65 +3073,51 @@ fn chunk_may_disable_mouse_protocol(bytes: &[u8]) -> bool {
 /// A poll the server refused (no barrier service) is ignored. One it never answered, or whose
 /// connection failed, goes to the failure policy: this periodic poll is what notices a link that
 /// went silent while the attachment is otherwise idle.
-async fn sync_input_producer_barriers<T: AttachHost + ?Sized>(
-    client: &mut StreamingBmuxClient,
+/// The attachment's host and key reducer as the producer a barrier fences.
+struct AttachBarrierProducer<'a, T: AttachHost + ?Sized> {
+    terminal: &'a mut T,
+    attach_input_processor: &'a mut InputProcessor,
+    keyboard_enhanced: bool,
+}
+
+impl<T: AttachHost + ?Sized> super::producer_barriers::BarrierProducer
+    for AttachBarrierProducer<'_, T>
+{
+    fn fence(&mut self) -> Result<u64> {
+        let generation = self.terminal.fence_private_input()?;
+        // Drop chord/decoder state before acknowledging the application barrier.
+        *self.attach_input_processor = InputProcessor::new(
+            self.attach_input_processor.keymap().clone(),
+            self.keyboard_enhanced,
+        );
+        Ok(generation)
+    }
+
+    fn resume(&mut self, generation: u64) -> Result<()> {
+        self.terminal.resume_private_input(generation)
+    }
+}
+
+/// Apply the input producer barriers a background read found (see `producer_barriers`):
+/// fence or resume this attachment's input, and acknowledge new barriers in the background.
+fn apply_input_producer_barriers<T: AttachHost + ?Sized>(
     terminal: &mut T,
-    producer_fences: &mut BTreeMap<(Uuid, Uuid, u64), u64>,
+    producer_fences: &mut super::producer_barriers::ProducerFences,
     attach_input_processor: &mut InputProcessor,
     keyboard_enhanced: bool,
+    barriers: Vec<bmux_pane_runtime_plugin_api::attach_runtime_commands::InputProducerBarrierV2>,
+    services: Option<&bmux_plugin::AsyncServiceClient>,
 ) -> Result<()> {
-    let barriers = match attach_terminal_commands::client::input_producer_barriers_v2(client).await
-    {
-        Ok(Ok(barriers)) => barriers,
-        Ok(Err(_)) => return Ok(()),
-        Err(error) => {
-            let error = bmux_error::Error::from(error);
-            return match super::ipc_policy::classify_attach_error(&error) {
-                super::ipc_policy::AttachIpcFailure::Transient
-                | super::ipc_policy::AttachIpcFailure::ConnectionLost => Err(error),
-                _ => Ok(()),
-            };
-        }
-    };
-    let current = barriers
-        .iter()
-        .map(|barrier| (barrier.pane_id, barrier.nonce, barrier.generation))
-        .collect::<std::collections::BTreeSet<_>>();
-    for barrier in barriers {
-        let key = (barrier.pane_id, barrier.nonce, barrier.generation);
-        if producer_fences.contains_key(&key) {
-            continue;
-        }
-        let fence: Result<u64> = producer_fences.values().next().copied().map_or_else(
-            || {
-                let generation = terminal.fence_private_input()?;
-                // Drop chord/decoder state before acknowledging the application barrier.
-                *attach_input_processor =
-                    InputProcessor::new(attach_input_processor.keymap().clone(), keyboard_enhanced);
-                Ok(generation)
-            },
-            Ok,
-        );
-        let supported = fence.is_ok();
-        if let Ok(generation) = fence {
-            producer_fences.insert(key, generation);
-        }
-        let _ = attach_terminal_commands::client::acknowledge_input_producer_barrier_v2(
-            client,
-            barrier.pane_id,
-            barrier.nonce,
-            barrier.generation,
-            supported,
-        )
-        .await;
-    }
-    let generation = producer_fences.values().next().copied();
-    producer_fences.retain(|key, _| current.contains(key));
-    if producer_fences.is_empty()
-        && let Some(generation) = generation
-    {
-        terminal.resume_private_input(generation)?;
-    }
+    let acks = super::producer_barriers::apply_barriers(
+        barriers,
+        producer_fences,
+        &mut AttachBarrierProducer {
+            terminal,
+            attach_input_processor,
+            keyboard_enhanced,
+        },
+    )?;
+    super::producer_barriers::send_acks(acks, services);
     Ok(())
 }
 
@@ -3213,7 +3198,7 @@ fn apply_pane_frames(
         );
         view_state.replay_log.applied(&frame.replay_markers);
         if !frame.clipboard_writes.is_empty() {
-            let policy = load_attach_config().unwrap_or_default().clipboard.osc52;
+            let policy = view_state.clipboard_osc52_policy;
             for text in frame.clipboard_writes {
                 pane_clipboard_write(view_state, pane_id, text, policy);
             }
@@ -7457,6 +7442,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         command_state.or_else(|| super::super::plugin_runtime::selected_command_state().ok());
     view_state.mouse.config = attach_config.attach_mouse_config();
     view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
+    view_state.clipboard_osc52_policy = attach_config.clipboard.osc52;
     view_state.local_transport = local_transport;
     view_state
         .prompt
@@ -7734,15 +7720,16 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .publish_state(&bmux_tabs_plugin_api::tabs_list::STATE_KIND, snapshot);
     }
 
-    // Barriers are polled until the server says it tells this client when they change (it
-    // pushes output); then only as a safety net.
-    let mut producer_barrier_tick = switchy_async::time::interval(Duration::from_millis(20));
-    let mut producer_barriers_announced = false;
+    // Input producer barriers are read in the background (see `producer_barriers`): polled
+    // until the server says it tells this client when they change (it pushes output), then
+    // read on its notices, with a slow safety read only while input is fenced.
+    let mut barrier_sync = super::producer_barriers::ProducerBarrierSync::new();
+    let mut catalog_refresh = super::background_call::BackgroundCall::new();
+    let mut owner_refresh = super::background_call::BackgroundCall::new();
     let output_caught_up = terminal.output_caught_up();
     // A frame was due while the host was still taking the last one; render it when it catches up.
     let mut render_deferred = false;
-    producer_barrier_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
-    let mut producer_fences = BTreeMap::<(Uuid, Uuid, u64), u64>::new();
+    let mut producer_fences = super::producer_barriers::ProducerFences::new();
     let mut publication_tick = switchy_async::time::interval(Duration::from_secs(1));
     publication_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     let mut observer_capture_pending = false;
@@ -7788,6 +7775,32 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
+        if std::mem::take(&mut view_state.producer_barriers_changed) {
+            barrier_sync.changed();
+        }
+        // The status catalog is refreshed in the background, so a tab switch's first frame
+        // and the keys typed after it never wait on it.
+        if view_state.catalog_needs_refresh
+            && !catalog_refresh.running()
+            && let Some(services) = view_state.async_services.as_ref()
+        {
+            view_state.catalog_needs_refresh = false;
+            let since = view_state.control_catalog_revision;
+            catalog_refresh.start(services, move |mut services| async move {
+                control_catalog_state::client::snapshot(&mut services, Some(since))
+                    .await
+                    .map_err(|error| error.to_string())
+            });
+        }
+        if !view_state.output_push.panes.is_empty() {
+            barrier_sync.announce();
+        }
+        barrier_sync.start_due(
+            Instant::now(),
+            !producer_fences.is_empty(),
+            view_state.async_services.as_ref(),
+        );
+        let barrier_read_at = barrier_sync.next_read(!producer_fences.is_empty());
         switchy_async::select! {
             biased;
 
@@ -7993,7 +8006,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                     AttachHostEvent::Native(NativeAttachEvent::Accessibility { epoch, attached_id, viewport_generation, revision, semantic_id, action }) => {
                         let expected = bmux_frontend_runtime::presentation::PresentationIdentity { epoch, revision, attached_id, viewport_generation };
-                        if !native_identity_is_current(&view_state, terminal, expected) { continue 'attach_loop; }
+                        // A stale action is dropped; the pass still drains server events.
+                        if !native_identity_is_current(&view_state, terminal, expected) { break 'host_input; }
                         let Some(event) = native_accessibility_event(&mut view_state, &semantic_id, action) else { break 'host_input; };
                         if let Event::Mouse(mouse) = &event
                             && let MouseEventKind::Down(button) = mouse.kind {
@@ -8126,9 +8140,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         match switchy_async::future::FutureExt::now_or_never(
                             terminal.next_event(),
                         ) {
-                            Some(Ok(Some(AttachHostEvent::Terminal(Event::Key(next_key)))))
-                                if is_coalesceable_plain_key(&next_key) =>
-                            {
+                            Some(Ok(Some(next_event))) => {
+                                // Terminal and native (bterm) keys coalesce alike.
+                                let Some(next_key) = coalesceable_host_key(&next_event) else {
+                                    deferred_host_event = Some(next_event);
+                                    break;
+                                };
                                 if let Some(action) = terminal.take_owned_action() {
                                     trailing_owned_action = Some(action);
                                     break;
@@ -8149,14 +8166,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                 {
                                     coalesced_bytes.extend_from_slice(bytes);
                                     perf_window.record_wake(AttachWakeSource::Terminal);
+                                } else if mode_unchanged
+                                    && actions
+                                        .iter()
+                                        .all(|action| matches!(action, AttachEventAction::Ignore))
+                                {
+                                    // A release the pane does not ask for: nothing to send.
+                                    perf_window.record_wake(AttachWakeSource::Terminal);
                                 } else {
                                     trailing_actions = Some(actions);
                                     break;
                                 }
-                            }
-                            Some(Ok(Some(other))) => {
-                                deferred_host_event = Some(other);
-                                break;
                             }
                             Some(Ok(None)) => {
                                 if !coalesced_bytes.is_empty() {
@@ -8320,18 +8340,45 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
                 view_state.background_repaint_pacer.clear_deferred_deadline();
             }
-            _ = producer_barrier_tick.tick() => {
-                let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
-                    sync_input_producer_barriers(
-                        &mut client,
-                        terminal,
-                        &mut producer_fences,
-                        &mut attach_input_processor,
-                        keyboard_enhanced,
-                    )
-                    .await
-                );
+            // A background read of the input producer barriers came back: apply it.
+            catalog = catalog_refresh.finished() => {
+                match catalog {
+                    Ok(Ok(snapshot)) => apply_background_catalog_snapshot(&mut view_state, snapshot),
+                    Ok(Err(error)) => warn!(
+                        attached_context_id = ?view_state.attached_context_id,
+                        attached_session_id = %view_state.attached_id,
+                        "attach.status_catalog.refresh_failed: {error}"
+                    ),
+                    Err(_) => {}
+                }
             }
+            owner = owner_refresh.finished() => {
+                if let Ok(owner) = owner {
+                    super::viewport_owner::refreshed(&mut view_state, owner);
+                }
+            }
+            read = barrier_sync.read_finished() => {
+                if let Some(barriers) = barrier_sync.finish(read, Instant::now()) {
+                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
+                        apply_input_producer_barriers(
+                            terminal,
+                            &mut producer_fences,
+                            &mut attach_input_processor,
+                            keyboard_enhanced,
+                            barriers,
+                            view_state.async_services.as_ref(),
+                        )
+                    );
+                }
+            }
+            // Armed only while a barrier read is due later (see `producer_barriers`); the next
+            // pass starts it.
+            () = async {
+                match barrier_read_at {
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             // Armed only while a resync is pending: bring the view level with
             // the server after a failure (see `ipc_policy`).
             () = async {
@@ -9037,8 +9084,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             retarget_attach_key_input(&mut client, &view_state, &mut attach_input_processor)
                 .await;
             // A view change may move who sizes the session (another
-            // terminal took it, or gave it back).
-            super::viewport_owner::refresh(&mut client, &mut view_state).await;
+            // terminal took it, or gave it back). Read in the background:
+            // it routes no input.
+            super::viewport_owner::refresh_in_background(&view_state, &mut owner_refresh);
             view_state.dirty.layout_needs_refresh = false;
 
             // Scroll mode is derived from the focused pane's own scrollback
@@ -9193,9 +9241,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             )
             .await;
             pane_output_pending = false;
-            if std::mem::take(&mut view_state.catalog_needs_refresh) {
-                refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
-            }
             continue;
         }
 
@@ -9213,22 +9258,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // pane-output IPC on their own.
         // Keep pushed output on the panes output is read for (asks the server only on a change).
         update_output_push(&mut client, &mut view_state, &layout_state.scene).await;
-        if !producer_barriers_announced && !view_state.output_push.panes.is_empty() {
-            producer_barriers_announced = true;
-            producer_barrier_tick = switchy_async::time::interval(Duration::from_secs(1));
-        }
-        if std::mem::take(&mut view_state.producer_barriers_changed) {
-            let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
-                sync_input_producer_barriers(
-                    &mut client,
-                    terminal,
-                    &mut producer_fences,
-                    &mut attach_input_processor,
-                    keyboard_enhanced,
-                )
-                .await
-            );
-        }
         if pane_output_pending
             || view_state.scrollback_replay_pending
             || !view_state.output_push.received.is_empty()
@@ -9449,9 +9478,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             && !background_render_deferred
             && terminal.output_backlogged();
         if !frame_needs_render || background_render_deferred || render_deferred {
-            if !frame_needs_render && std::mem::take(&mut view_state.catalog_needs_refresh) {
-                refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
-            }
             maybe_emit_attach_perf_window(
                 &mut perf_emitter,
                 &mut client,
@@ -9557,9 +9583,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             &mut perf_window,
         )
         .await;
-        if std::mem::take(&mut view_state.catalog_needs_refresh) {
-            refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
-        }
     }
     // A lost connection is reconnected in place when the attachment knows how.
     let Some(reconnect) = reconnect.as_ref().filter(|_| exit_reason == AttachExitReason::ConnectionLost) else {
@@ -9662,9 +9685,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     terminal.set_attached_session_id(view_state.attached_id);
     // What this attachment registered with the old connection: registered
     // again as the loop runs (output push, input barriers), or re-read here.
-    producer_barriers_announced = false;
-    producer_barrier_tick = switchy_async::time::interval(Duration::from_millis(20));
-    producer_barrier_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+    barrier_sync.reset();
+    catalog_refresh.cancel();
+    owner_refresh.cancel();
     unrendered_paint = None;
     render_deferred = false;
     // Theme the new connection's decoration view, as attaching did.
@@ -10118,7 +10141,7 @@ async fn handle_attach_stream_server_event(
                     }
                 }
                 Ok(bmux_sessions_plugin_api::sessions_events::SessionEvent::Renamed { .. }) => {
-                    refresh_attach_status_catalog_best_effort(client, view_state).await;
+                    view_state.catalog_needs_refresh = true;
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -10713,7 +10736,7 @@ async fn handle_context_event_forwarded(
                 .mark_full_frame(AttachDirtySource::SceneChanged);
         }
         ContextEvent::Renamed { .. } => {
-            refresh_attach_status_catalog_best_effort(client, view_state).await;
+            view_state.catalog_needs_refresh = true;
         }
         ContextEvent::Created { .. }
         | ContextEvent::Closed { .. }
@@ -15939,6 +15962,20 @@ pub async fn refresh_attach_status_catalog(
     Ok(())
 }
 
+/// A status catalog read in the background came back: take it unless a newer one was
+/// already taken. A refresh asked for meanwhile still runs.
+fn apply_background_catalog_snapshot(
+    view_state: &mut AttachViewState,
+    snapshot: control_catalog_state::Snapshot,
+) {
+    if snapshot.revision < view_state.control_catalog_revision {
+        return;
+    }
+    let again = view_state.catalog_needs_refresh;
+    apply_control_catalog_snapshot(view_state, snapshot);
+    view_state.catalog_needs_refresh = again;
+}
+
 async fn refresh_attach_status_catalog_best_effort(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
@@ -18729,10 +18766,25 @@ fn can_coalesce_plain_focused_keystrokes(view_state: &mut AttachViewState) -> bo
         && attach_input_hooks_cached(view_state).is_empty()
 }
 
+/// A plain character key (pressed, repeated or released, at most with shift): one that
+/// encodes to the focused pane alone when nothing can intercept it. Releases count, so a
+/// native window's press/release pairs (and kitty release reporting) keep a burst whole.
 fn is_coalesceable_plain_key(key: &KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char(_))
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-        && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+}
+
+/// The plain key a ready host event carries, from a terminal or a native window alike;
+/// `None` for anything else (which then ends a coalesced burst, in order).
+fn coalesceable_host_key(event: &AttachHostEvent) -> Option<KeyEvent> {
+    let key = match event {
+        AttachHostEvent::Terminal(Event::Key(key)) => *key,
+        AttachHostEvent::Native(NativeAttachEvent::Input(
+            bmux_frontend_runtime::input::InputEvent::Key(key),
+        )) => TerminalKeyEvent::from_native(key).and_then(|key| key.to_terminal())?,
+        _ => return None,
+    };
+    is_coalesceable_plain_key(&key).then_some(key)
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -29343,6 +29395,45 @@ mod tests {
             !quiet.prompt.is_busy(),
             "a denied pane and the deny policy never ask"
         );
+    }
+
+    /// A frame's OSC 52 writes follow the policy the attachment loaded (no configuration
+    /// read per frame).
+    #[test]
+    fn pane_frame_clipboard_writes_use_the_attachment_policy() {
+        use bmux_config::ClipboardOsc52Policy;
+        use bmux_terminal_grid::{GridLimits, ReplicaCursor, TerminalGridStream};
+        for (policy, asks) in [
+            (ClipboardOsc52Policy::Ask, true),
+            (ClipboardOsc52Policy::Deny, false),
+        ] {
+            let mut view_state = attach_view_state_with_scrollback_fixture();
+            view_state.clipboard_osc52_policy = policy;
+            let pane_id = view_state
+                .cached_layout_state
+                .as_ref()
+                .map(|layout| layout.focused_pane_id)
+                .expect("focused pane id");
+            view_state.pane_buffers.remove(&pane_id);
+            let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+            source.process(b"hi");
+            let mut encoded = Vec::new();
+            source
+                .grid_mut()
+                .write_frame_since(ReplicaCursor::default(), 0, &mut encoded);
+            let frame = crate::pane_runtime_client::PaneFrameResult {
+                pane_id,
+                sync_update_active: false,
+                sync_updates_ended: 0,
+                encoded,
+                replay_markers: Vec::new(),
+                clipboard_writes: vec!["copied".into()],
+            };
+            let mut needs_render = false;
+            let applied = super::apply_pane_frames(&mut view_state, vec![frame], &mut needs_render);
+            assert_eq!(applied.failed, Vec::<Uuid>::new());
+            assert_eq!(view_state.prompt.is_busy(), asks, "{policy:?}");
+        }
     }
 
     /// Frames bring a pane's replica level with the server's grid: the pane is redrawn, its

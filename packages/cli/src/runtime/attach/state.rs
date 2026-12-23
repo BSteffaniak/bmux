@@ -1135,6 +1135,9 @@ pub struct AttachViewState {
     /// Whether each pane may set the clipboard (OSC 52), as answered under the `ask` policy;
     /// the answer holds while attached.
     pub(super) clipboard_permissions: std::collections::BTreeMap<Uuid, bool>,
+    /// `clipboard.osc52` of the configuration this attachment loaded, so a frame
+    /// carrying OSC 52 writes never reads the configuration from disk.
+    pub(super) clipboard_osc52_policy: bmux_config::ClipboardOsc52Policy,
     /// Opt-in end-to-end latency log for replayed frames.
     pub(super) replay_log: super::replay_log::ReplayLog,
     /// Presents frames on the host through a `bmux_tui` terminal from what the renderer captures.
@@ -1829,6 +1832,7 @@ impl AttachViewState {
             background_repaint_pacer: BackgroundRepaintPacer::default(),
             producer_barriers_changed: false,
             clipboard_permissions: std::collections::BTreeMap::new(),
+            clipboard_osc52_policy: bmux_config::ClipboardOsc52Policy::default(),
             replay_log: super::replay_log::ReplayLog::from_env(),
             presenting: false,
             terminal_presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),

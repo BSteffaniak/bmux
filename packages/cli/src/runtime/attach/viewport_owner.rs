@@ -93,6 +93,46 @@ pub(super) async fn refresh(client: &mut StreamingBmuxClient, view_state: &mut A
     }
 }
 
+/// Who sizes a session, read in the background: the session asked about and the answer.
+pub(super) type OwnerRead = (switchy_uuid::Uuid, Result<ViewportOwnership, String>);
+
+/// [`refresh`] without holding the attach loop: the answer comes back through `call` and is
+/// applied with [`refreshed`]. Keys typed after a focus change need not wait on it. A server
+/// without the interface was found out by the first (direct) refresh, and is not asked.
+pub(super) fn refresh_in_background(
+    view_state: &AttachViewState,
+    call: &mut super::background_call::BackgroundCall<OwnerRead>,
+) {
+    if view_state.viewport_ownership_unsupported || view_state.observation_only {
+        return;
+    }
+    let Some(services) = view_state.async_services.as_ref() else {
+        return;
+    };
+    let session_id = view_state.attached_id;
+    call.start(services, move |mut services| async move {
+        let ownership = current_viewport_owner(&mut services, session_id)
+            .await
+            .map_err(|error| error.to_string());
+        (session_id, ownership)
+    });
+}
+
+/// Apply who sizes the session, as a background [`refresh_in_background`] found; an answer
+/// about a session no longer shown is dropped.
+pub(super) fn refreshed(view_state: &mut AttachViewState, (session_id, ownership): OwnerRead) {
+    if session_id != view_state.attached_id {
+        return;
+    }
+    match ownership {
+        Ok(ownership) => set_ownership(view_state, Some(ownership)),
+        Err(error) => {
+            switchy_log::debug!(%error, "attach.viewport.owner_refresh_failed");
+            set_ownership(view_state, None);
+        }
+    }
+}
+
 /// How long the "now sizes this session" notice shows.
 const OWNER_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -275,6 +315,23 @@ mod tests {
             owner_label: Some("phone".to_string()),
             caller_is_owner,
         }
+    }
+
+    /// A background answer applies to the session it asked about only; a failed one forgets
+    /// the owner, as a direct refresh does.
+    #[test]
+    fn background_answers_apply_to_their_session_only() {
+        let mut view = view(ownership(80, 24, true));
+        refreshed(
+            &mut view,
+            (Uuid::from_u128(5), Ok(ownership(10, 10, false))),
+        );
+        assert_eq!(view.viewport_ownership.as_ref().map(|o| o.cols), Some(80));
+        refreshed(&mut view, (Uuid::nil(), Ok(ownership(100, 30, false))));
+        assert_eq!(view.viewport_ownership.as_ref().map(|o| o.cols), Some(100));
+        refreshed(&mut view, (Uuid::nil(), Err("gone".into())));
+        assert!(view.viewport_ownership.is_none());
+        assert!(!view.viewport_ownership_unsupported);
     }
 
     fn view(ownership: ViewportOwnership) -> AttachViewState {

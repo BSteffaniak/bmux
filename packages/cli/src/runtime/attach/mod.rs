@@ -1,5 +1,6 @@
 pub mod adapters;
 mod attach_plugins;
+mod background_call;
 mod committed_source;
 pub mod connection_banner;
 mod described_uis;
@@ -24,6 +25,7 @@ mod pane_zoom_native;
 mod pane_zoom_receipt;
 mod pointer_shape;
 mod presenter;
+mod producer_barriers;
 mod prompt_search;
 pub mod prompt_ui;
 pub mod provider;
