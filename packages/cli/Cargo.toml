@@ -229,12 +229,9 @@ default = [
 # for the official plugin repository instead (scripts/package-marketplace-plugins.py).
 release = ["default"]
 
-# `default` with only the plugins everyone needs every day, and those that have
-# a part in this program: cluster (attaching to a cluster's workspaces),
-# broadcast (publishing what an attached client shows), playbook (its engine and
-# `bmux drive`), application resurrection (the shell hooks) and the control
-# catalog (read by attached clients and the phone app). `release` becomes this
-# once the official plugin repository offers the others.
+# `default` with only the plugins that panes, tabs and workspaces need, and the
+# marketplace, which installs the others. `release` becomes this once the
+# official plugin repository offers them.
 everyday = [
     "device-seal",
     "web",
@@ -246,30 +243,19 @@ everyday = [
     "image-protocols",
 ]
 everyday-plugins = [
-    "bundled-plugin-application-resurrection",
-    "bundled-plugin-broadcast",
+    # What servers with the decoration plugin draw around panes, installed here
+    # or on another machine.
+    "bundled-visual-adapters",
+    "decoration-renderer",
     "bundled-plugin-cli",
     "bundled-plugin-clients",
-    "bundled-plugin-clipboard",
-    "bundled-plugin-cluster",
-    "bundled-plugin-command-palette",
-    "bundled-plugin-connections",
     "bundled-plugin-contexts",
-    "bundled-plugin-control-catalog",
-    "bundled-plugin-decoration",
-    "bundled-plugin-finder",
     "bundled-plugin-marketplace",
     "bundled-plugin-pane-runtime",
-    "bundled-plugin-permissions",
-    "bundled-plugin-playbook",
-    "bundled-plugin-prompted-actions",
     "bundled-plugin-sessions",
-    "bundled-plugin-snapshot",
     "bundled-plugin-tab-bar",
-    "bundled-plugin-theme",
     "bundled-plugin-windows",
     "bundled-plugin-workspaces",
-    "bundled-visual-adapters",
     "moosicbox_log_runtime/log-bridge",
     "moosicbox_log_runtime/tracing-bridge",
 ]
