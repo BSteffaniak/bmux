@@ -28,22 +28,29 @@ repositories offer. The same from a shell:
 ```bmux-cli
 bmux plugin search
 bmux plugin install <plugin-id>
+bmux plugin install --all-featured
 bmux plugin update
 bmux plugin installed
 bmux plugin rollback <plugin-id>
 bmux plugin remove <plugin-id>
 ```
 
+bmux itself comes with what panes, tabs and workspaces need. Its own repository
+features the plugins most people add, such as saving sessions across restarts:
+the first entry of the list, or `--all-featured`, installs those together.
+
 Plugins are native code: one can do anything you can on the machine it runs on.
 A signature shows who published a plugin, not that it is harmless.
 
 A plugin is installed where it runs. Most run in the bmux server; some have a
-part in the attached client, or only that. When the server is on another machine,
+part in the attached client, or only that. When the server is on another
+machine,
 one question covers both, and your machine installs its part from its own
 repositories, whose keys you approved there: a server cannot install anything on
 your machine.
 
-A running bmux changes a plugin that supports it at once, and otherwise says that
+A running bmux changes a plugin that supports it at once, and otherwise says
+that
 the server has to restart. When a new version does not start, the one before
 runs again. When the old version does not stop, nothing takes its place until
 the restart.
@@ -74,7 +81,8 @@ bmux plugin repository key my-plugins.key
 bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
 ```
 
-A plugin fits only the bmux build it was made with, so publish for each build your
+A plugin fits only the bmux build it was made with, so publish for each build
+your
 users run; `--keep` keeps the plugins for earlier ones.
 
 ## Navigation Map

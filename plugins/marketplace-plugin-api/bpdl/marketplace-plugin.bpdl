@@ -309,7 +309,9 @@ cli-command info "Show a plugin a repository offers" {
 cli-command install "Install plugins" {
     path plugin install;
     execution caller-process;
-    positional 0 plugins: string multiple required value-name "PLUGIN[@VERSION]";
+    positional 0 plugins: string multiple value-name "PLUGIN[@VERSION]";
+    option all-featured: boolean
+        summary "Install the plugins bmux's own repository features that are not installed yet";
     option from: string value-name "REPOSITORY"
         summary "The repository to install from, when several offer the plugin";
     option change-origin: boolean

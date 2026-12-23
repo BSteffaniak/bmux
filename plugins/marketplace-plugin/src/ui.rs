@@ -170,6 +170,10 @@ impl Ui {
             let index = index.parse::<usize>().unwrap_or_default();
             let done = match kind {
                 "update" => self.update().await,
+                "featured" => {
+                    let requests = show::featured_requests(&catalog.plugins);
+                    self.install(requests).await
+                }
                 "repositories" => self.repositories().await,
                 "plugin" => match catalog.plugins.get(index) {
                     Some(plugin) => {
@@ -219,16 +223,20 @@ impl Ui {
                     version: None,
                     change_origin: action == "replace",
                 };
-                let plan = self
-                    .during(
-                        "Working out what that takes...",
-                        self.server.plan_install(vec![request]),
-                    )
-                    .await?;
-                self.carry_out(plan).await
+                self.install(vec![request]).await
             }
             action => self.change(&plugin.plugin_id, action).await,
         }
+    }
+
+    async fn install(&self, requests: Vec<PluginRequest>) -> Step<()> {
+        let plan = self
+            .during(
+                "Working out what that takes...",
+                self.server.plan_install(requests),
+            )
+            .await?;
+        self.carry_out(plan).await
     }
 
     /// An installed plugin that no repository offers.
@@ -576,6 +584,13 @@ fn options(
     if updates > 0 {
         let label = format!("Update everything ({updates})");
         options.push(PromptOption::new("update", label));
+    }
+    let missing = show::missing_featured(offered)
+        .map(|plugin| plugin.name.as_str())
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let label = format!("Install the featured plugins ({})", missing.len());
+        options.push(PromptOption::new("featured", label).detail(missing.join(", ")));
     }
     options.extend(offered.iter().enumerate().map(|(index, plugin)| {
         let state = show::state(plugin);

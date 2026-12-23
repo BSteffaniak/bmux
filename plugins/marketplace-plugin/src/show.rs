@@ -1,8 +1,8 @@
 //! What a person reads before and after a change, the same in every interface.
 
 use bmux_marketplace_plugin_api::marketplace_types::{
-    KeyChange, Listing, Machine, Part, Plan, PlannedPlugin, PluginResult, Repository,
-    RepositoryOffer, ResultKind,
+    KeyChange, Listing, Machine, Part, Plan, PlannedPlugin, PluginRequest, PluginResult,
+    Repository, RepositoryOffer, ResultKind,
 };
 
 /// What installing any plugin means. Never softened for a signed one.
@@ -23,6 +23,28 @@ pub fn size(bytes: u64) -> String {
         unit += 1;
     }
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
+}
+
+/// The featured plugins that could be installed and are not.
+pub fn missing_featured(offered: &[Listing]) -> impl Iterator<Item = &Listing> {
+    offered.iter().filter(|plugin| {
+        plugin.featured
+            && !plugin.bundled
+            && plugin.installed.is_none()
+            && plugin.unavailable.is_none()
+    })
+}
+
+/// What installs [`missing_featured`], from the repository that features them.
+pub fn featured_requests(offered: &[Listing]) -> Vec<PluginRequest> {
+    missing_featured(offered)
+        .map(|plugin| PluginRequest {
+            id: plugin.plugin_id.clone(),
+            repository: Some(plugin.repository.clone()),
+            version: None,
+            change_origin: false,
+        })
+        .collect()
 }
 
 pub fn parts(parts: &[Part]) -> &'static str {
@@ -244,7 +266,66 @@ pub fn result(result: &PluginResult) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use bmux_marketplace_plugin_api::marketplace_types::InstalledVersion;
+
     use super::*;
+
+    fn featured(id: &str) -> Listing {
+        Listing {
+            plugin_id: id.to_owned(),
+            version: "1.0.0".to_owned(),
+            name: id.to_owned(),
+            description: String::new(),
+            publisher: "bmux".to_owned(),
+            repository: "official".to_owned(),
+            repository_name: "bmux".to_owned(),
+            third_party: false,
+            featured: true,
+            capabilities: Vec::new(),
+            optional_capabilities: Vec::new(),
+            dependencies: Vec::new(),
+            live_reload: true,
+            parts: vec![Part::Server],
+            download_bytes: None,
+            unavailable: None,
+            versions: vec!["1.0.0".to_owned()],
+            installed: None,
+            update_available: false,
+            bundled: false,
+        }
+    }
+
+    #[test]
+    fn only_featured_plugins_that_can_be_added_are_installed_together() {
+        let offered = [
+            featured("wanted"),
+            Listing {
+                featured: false,
+                ..featured("ordinary")
+            },
+            Listing {
+                bundled: true,
+                ..featured("bundled")
+            },
+            Listing {
+                unavailable: Some("built for another bmux".to_owned()),
+                ..featured("unavailable")
+            },
+            Listing {
+                installed: Some(InstalledVersion {
+                    version: "0.9.0".to_owned(),
+                    repository: None,
+                    compatible: None,
+                }),
+                ..featured("installed")
+            },
+        ];
+        let requests = featured_requests(&offered);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].id, "wanted");
+        assert_eq!(requests[0].repository.as_deref(), Some("official"));
+        assert!(!requests[0].change_origin);
+    }
 
     #[test]
     fn sizes_read_in_decimal_units() {

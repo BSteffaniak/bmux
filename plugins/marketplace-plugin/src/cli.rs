@@ -275,6 +275,10 @@ async fn carry_out(place: &Place, plan: &Plan, arguments: &[String]) -> Outcome 
 
 pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
     for_a_person(context)?;
+    let all_featured = flag(&context.arguments, "--all-featured", None);
+    if !all_featured {
+        first(&context.arguments, "PLUGIN")?;
+    }
     let place = place(cx, context).await?;
     if !refresh(&place).await? {
         eprintln!("{NO_REPOSITORY}");
@@ -292,10 +296,22 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
         None => None,
     };
     let change_origin = flag(&context.arguments, "--change-origin", None);
-    let plugins = positionals(&context.arguments)
+    let mut plugins = positionals(&context.arguments)
         .into_iter()
         .map(|plugin| requested(plugin, from.as_deref(), change_origin))
-        .collect();
+        .collect::<Vec<_>>();
+    if all_featured {
+        let catalog = place.search("").await.map_err(|error| failure(&error))?;
+        for featured in show::featured_requests(&catalog.plugins) {
+            if plugins.iter().all(|plugin| plugin.id != featured.id) {
+                plugins.push(featured);
+            }
+        }
+        if plugins.is_empty() {
+            println!("No featured plugin is left to install.");
+            return Ok(0);
+        }
+    }
     let plan = place
         .plan_install(plugins)
         .await

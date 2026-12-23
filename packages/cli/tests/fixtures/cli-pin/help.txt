@@ -13344,16 +13344,17 @@ $ bmux plugin install --help
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
 
 Arguments:
-  <PLUGIN[@VERSION]>...  
+  [PLUGIN[@VERSION]]...  
 
 Options:
+      --all-featured                Install the plugins bmux's own repository features that are not installed yet
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --from <REPOSITORY>           The repository to install from, when several offer the plugin
-      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -y, --yes                         Do not ask; you have read what will be installed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -13363,16 +13364,17 @@ $ bmux plugin install -h
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
 
 Arguments:
-  <PLUGIN[@VERSION]>...  
+  [PLUGIN[@VERSION]]...  
 
 Options:
+      --all-featured                Install the plugins bmux's own repository features that are not installed yet
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --from <REPOSITORY>           The repository to install from, when several offer the plugin
-      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -y, --yes                         Do not ask; you have read what will be installed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -13382,16 +13384,17 @@ $ bmux help plugin install
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
 
 Arguments:
-  <PLUGIN[@VERSION]>...  
+  [PLUGIN[@VERSION]]...  
 
 Options:
+      --all-featured                Install the plugins bmux's own repository features that are not installed yet
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --from <REPOSITORY>           The repository to install from, when several offer the plugin
-      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -y, --yes                         Do not ask; you have read what will be installed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
