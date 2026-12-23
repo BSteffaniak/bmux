@@ -27,6 +27,7 @@
 //! `<target>/flavour/{gen,use,lean}`; a plain build uses the regular target directory.
 
 pub mod elf;
+pub mod hot;
 pub mod tools;
 
 use std::fmt;
@@ -440,11 +441,11 @@ pub fn check_speed(bytes: &[u8]) -> Result<String, String> {
 /// # Errors
 ///
 /// * Too few of the hottest functions are found, or they are not at the start of `.text`.
-pub fn check_lean(bytes: &[u8], order: &[(String, usize)]) -> Result<String, String> {
+pub fn check_lean(bytes: &[u8], order: &[(String, u64)]) -> Result<String, String> {
     let elf = elf::Elf::parse(bytes).ok_or("not an ELF executable")?;
     let text = elf.section(".text").ok_or("no .text section")?;
     let functions = elf.functions();
-    let ordered: u64 = order.iter().map(|(_, bytes)| *bytes as u64).sum();
+    let ordered: u64 = order.iter().map(|(_, bytes)| *bytes).sum();
     // Room for alignment padding between the ordered functions and what precedes them.
     let window = text.address + ordered + ordered / 4 + 64 * 1024;
     let top = &order[..order.len().min(256)];
@@ -545,10 +546,11 @@ fn callgrind_order(
     executable: &Path,
     bytes: &[u8],
     log: Log<'_>,
-) -> Result<Vec<(String, usize)>, String> {
-    use bmux_bench::hot_code::{Costs, Functions};
+) -> Result<Vec<(String, u64)>, String> {
+    use hot::{Costs, Functions};
     let valgrind = tools::valgrind()?;
-    let functions = Functions::of_executable(bytes);
+    let elf = elf::Elf::parse(bytes).ok_or("not an ELF executable")?;
+    let functions = Functions::of(&elf);
     if functions.is_empty() {
         return Err("the build has no symbol table".to_string());
     }
@@ -583,11 +585,7 @@ fn callgrind_order(
             costs.add_callgrind(&functions, &text, &object);
         }
     }
-    let order: Vec<(String, usize)> = costs
-        .order(&functions)
-        .into_iter()
-        .map(|(name, _, bytes)| (name.to_string(), bytes))
-        .collect();
+    let order = costs.order(&functions);
     if order.is_empty() {
         return Err("training executed none of the executable's functions".to_string());
     }

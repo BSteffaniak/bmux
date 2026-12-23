@@ -154,13 +154,17 @@ pub fn valgrind() -> Result<PathBuf, String> {
 }
 
 /// Strips every symbol from `exe` in place, as `strip = "symbols"` would have: the toolchain's
-/// `llvm-strip`, or `strip` from `PATH`.
+/// `llvm-strip`, or `llvm-strip` or `strip` from `PATH`.
 ///
 /// # Errors
 ///
 /// * No strip tool runs, or it fails.
 pub fn strip(rustc: &Rustc, exe: &Path) -> Result<(), String> {
-    let tool = sysroot_tool(rustc, "llvm-strip").unwrap_or_else(|| PathBuf::from("strip"));
+    let tool = sysroot_tool(rustc, "llvm-strip")
+        .into_iter()
+        .chain([PathBuf::from("llvm-strip"), PathBuf::from("strip")])
+        .find(|tool| output(tool, &["--version"]).is_some())
+        .ok_or("no llvm-strip or strip")?;
     let status = Command::new(&tool)
         .arg("--strip-all")
         .arg(exe)

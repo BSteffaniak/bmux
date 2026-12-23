@@ -118,7 +118,41 @@ impl<'a> Elf<'a> {
     /// Function symbols (`.symtab`, none when stripped): mangled name to address.
     #[must_use]
     pub fn functions(&self) -> BTreeMap<&'a str, u64> {
-        let mut out = BTreeMap::new();
+        self.function_symbols()
+            .into_iter()
+            .map(|(address, _, name)| (name, address))
+            .collect()
+    }
+
+    /// The lowest loadable segment's address minus its file offset (0 for a
+    /// position-independent executable): subtracted from symbol addresses, it gives the
+    /// addresses callgrind reports.
+    #[must_use]
+    pub fn load_bias(&self) -> u64 {
+        let bytes = self.bytes;
+        let run = || -> Option<u64> {
+            let (phoff, phentsize, phnum) = (
+                u64_at(bytes, 0x20)?,
+                u16_at(bytes, 0x36)?,
+                u16_at(bytes, 0x38)?,
+            );
+            let mut bias: Option<u64> = None;
+            for i in 0..phnum {
+                let ph = phoff + i * phentsize;
+                if u32_at(bytes, ph)? == 1 {
+                    let lowest = u64_at(bytes, ph + 0x10)?.checked_sub(u64_at(bytes, ph + 8)?)?;
+                    bias = Some(bias.map_or(lowest, |b| b.min(lowest)));
+                }
+            }
+            bias
+        };
+        run().unwrap_or(0)
+    }
+
+    /// Function symbols as `(address, size, mangled name)`, by address.
+    #[must_use]
+    pub fn function_symbols(&self) -> Vec<(u64, u64, &'a str)> {
+        let mut out = Vec::new();
         let Some(symtab) = self.section(".symtab") else {
             return out;
         };
@@ -140,9 +174,10 @@ impl<'a> Elf<'a> {
                 continue;
             }
             if let Some(name) = c_string(bytes, strtab.offset + name) {
-                out.insert(name, value);
+                out.push((value, size, name));
             }
         }
+        out.sort_unstable();
         out
     }
 }

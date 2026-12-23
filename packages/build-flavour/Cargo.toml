@@ -15,12 +15,11 @@ name = "bmux-flavour"
 path = "src/main.rs"
 
 [dependencies]
-bmux_bench = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = ["bmux_bench/fail-on-warnings"]
+fail-on-warnings = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

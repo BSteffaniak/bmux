@@ -82,11 +82,19 @@ fn speed_available() -> bool {
     let explicit = std::env::var_os("LLVM_PROFDATA").map(PathBuf::from);
     match tools::profdata(&rustc, explicit.as_deref()) {
         Ok(_) => true,
-        Err(reason) => {
-            eprintln!("speed builds unavailable here: {reason}");
-            false
-        }
+        Err(reason) => unavailable(&format!("speed builds: {reason}")),
     }
+}
+
+/// Skips a test whose tools are missing, unless `BMUX_FLAVOUR_TESTS_REQUIRE` asks for them
+/// (CI).
+fn unavailable(what: &str) -> bool {
+    assert!(
+        std::env::var_os("BMUX_FLAVOUR_TESTS_REQUIRE").is_none(),
+        "unavailable: {what}"
+    );
+    eprintln!("skipped, unavailable here: {what}");
+    false
 }
 
 #[test]
@@ -216,7 +224,7 @@ fn lean_orders_the_hot_functions_first_or_falls_back() {
         .unwrap();
     if tools::valgrind().is_err() || !cfg!(target_os = "linux") {
         assert_eq!(outcome.flavour, Flavour::Plain, "{log:#?}");
-        eprintln!("lean builds unavailable here: {:?}", outcome.fallback);
+        unavailable(&format!("lean builds: {:?}", outcome.fallback));
         return;
     }
     if outcome.flavour == Flavour::Plain
@@ -225,7 +233,7 @@ fn lean_orders_the_hot_functions_first_or_falls_back() {
             .as_deref()
             .is_some_and(|r| r.contains("not lld"))
     {
-        eprintln!("lean builds unavailable here: the linker is not lld");
+        unavailable("lean builds: the linker is not lld");
         return;
     }
     assert_eq!(outcome.flavour, Flavour::Lean, "{log:#?}");
