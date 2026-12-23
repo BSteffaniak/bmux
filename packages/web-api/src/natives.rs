@@ -287,6 +287,23 @@ impl<'a, 'js, R: JsRuntime<'js>> Args<'a, 'js, R> {
         }
     }
 
+    /// Calls `f` with the argument as a string, `None` when absent, `undefined` or `null`
+    /// (lent as by [`Args::with_string`]).
+    ///
+    /// # Errors
+    ///
+    /// * The conversion throws.
+    pub fn with_opt_string<T>(
+        &self,
+        index: usize,
+        f: impl FnOnce(Option<&str>) -> T,
+    ) -> JsResult<T> {
+        match self.present(index) {
+            Some(value) => self.rt.with_str(value, |text| f(Some(text))),
+            None => Ok(f(None)),
+        }
+    }
+
     /// The argument as a string, `None` when absent, `undefined` or `null`.
     ///
     /// # Errors
@@ -1167,12 +1184,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let Some(n) = a.node(0)? else {
             return Ok(None);
         };
-        // The method name is lent rather than copied into a `String` (converted first, as
-        // the arguments after it).
+        // The method name and text are lent rather than copied into `String`s (converted in
+        // argument order).
         a.with_string(1, |method| {
             let args = a.numbers(2)?;
-            let text = a.opt_string(3)?;
-            JsResult::Ok(s.host.canvas_call(n, method, &args, text.as_deref()))
+            a.with_opt_string(3, |text| s.host.canvas_call(n, method, &args, text))
         })?
     });
     native!("canvasSet", |s, rt, a| {
