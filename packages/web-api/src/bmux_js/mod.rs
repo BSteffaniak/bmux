@@ -19,8 +19,11 @@ use bmux_js::value::{PropertyKey, Termination};
 use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
 pub use bmux_js::bytecode::stats as code_stats;
+
+mod image_key;
 /// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
+pub use image_key::ImageKey;
 
 use crate::runtime::{
     BoundFn, BoundState, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
@@ -106,6 +109,34 @@ pub struct BmuxJsEngine {
     /// Where the script profile goes when the engine is dropped
     /// (`BMUX_JS_SCRIPT_PROFILE`, a diagnostics hook for benchmarks).
     profile_out: Option<std::path::PathBuf>,
+    /// The frozen atom base the runtime's atom ids agree with: the one it started from, or
+    /// the one it froze (see [`BmuxJsEngine::image_key`]).
+    atom_base: RefCell<Option<std::sync::Arc<bmux_js::atoms::AtomBase>>>,
+}
+
+/// The local time zone of every engine (UTC; the realm image key holds it).
+const TZ_OFFSET_MINUTES: i32 = 0;
+
+impl BmuxJsEngine {
+    /// The key a realm image of this engine's realm, captured after the prelude's
+    /// definitions, would be captured or restored under (see [`ImageKey`]). `hosts_events`
+    /// is the document's [`crate::WebHost::hosts_events`].
+    #[must_use]
+    pub fn image_key(&self, hosts_events: bool) -> ImageKey {
+        ImageKey {
+            atom_base: self.atom_base.borrow().clone(),
+            prelude: (
+                crate::platform::PRELUDE.as_ptr().addr(),
+                crate::platform::PRELUDE.len(),
+            ),
+            hosts_events,
+            // `JsRuntime::has_wrapper_table`.
+            wrapper_table: true,
+            tz_offset_minutes: TZ_OFFSET_MINUTES,
+            time_zone: None,
+            script_profile: self.profile_out.is_some(),
+        }
+    }
 }
 
 impl Drop for BmuxJsEngine {
@@ -153,10 +184,11 @@ impl JsEngine for BmuxJsEngine {
             max_heap_bytes: Some(usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX)),
             max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
             clock: Some(Box::new(wall_clock)),
-            tz_offset_minutes: 0,
+            tz_offset_minutes: TZ_OFFSET_MINUTES,
             atom_base: ATOM_BASE.get().cloned(),
             ..RuntimeOptions::default()
         }));
+        let atom_base = RefCell::new(ATOM_BASE.get().cloned());
         let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
         let modules = Rc::clone(&loader);
         runtime.set_realm_module_loader(Box::new(move |realm, specifier, referrer| {
@@ -191,6 +223,7 @@ impl JsEngine for BmuxJsEngine {
             deadline,
             loader,
             profile_out,
+            atom_base,
         })
     }
 
@@ -204,8 +237,11 @@ impl JsEngine for BmuxJsEngine {
         static SETUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let setups = SETUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if setups >= 1 && ATOM_BASE.get().is_none() {
-            let base = self.runtime.borrow().freeze_atoms();
-            let _ = ATOM_BASE.set(std::sync::Arc::new(base));
+            let base = std::sync::Arc::new(self.runtime.borrow().freeze_atoms());
+            if ATOM_BASE.set(std::sync::Arc::clone(&base)).is_ok() {
+                // This runtime's atoms are the base's.
+                *self.atom_base.borrow_mut() = Some(base);
+            }
         }
     }
 

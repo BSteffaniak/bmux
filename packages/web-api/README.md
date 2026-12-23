@@ -153,6 +153,18 @@ script implementations and wrapper cache. The prelude's startup defers what page
 `performance.timing` accessors, the encoding label table, the Intl subset on engines with
 Intl) and defines its handler and link accessors natively in one call each.
 
+The prelude runs in two stages. Its definitions (the whole script) set up the platform alike
+for every document of the process and read nothing of the document: the only natives they call
+are engine-wide flags (`hostsEvents`, `wrapperTable`) and the bindings learning the prelude's
+own prototypes and classes. Its attach stage (`__bmux.attach`, which the host calls right
+after) reads what the document decides: the time origin, the navigation timing entry, the URL,
+inherited base and first history entry, `origin`, the host bridges, the eval guard (CSP and
+Trusted Types) and `document`. A per-document realm image captured after the definitions can
+then serve every document whose key (this crate's `bmux_js::ImageKey`) matches: the frozen
+atom base, the prelude, those flags, the time zone and script profiling. Debug builds log the
+natives each stage calls (`probe::native_calls`), and `bmux_html`'s `prelude_stages` test
+checks that the definitions call only those, the same ones for every document.
+
 ## Frames
 
 Each `<iframe>` with a browsing context (`WebHost::open_frame`: its `srcdoc`, `about:blank`,
