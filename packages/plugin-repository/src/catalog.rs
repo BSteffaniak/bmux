@@ -18,7 +18,7 @@ use crate::version;
 /// What the repositories offer, from their last good indexes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
-    /// By plugin id, then repository.
+    /// The featured ones first, then by plugin id and repository.
     pub plugins: Vec<PluginListing>,
     /// Repositories that could not be listed, or whose key changed.
     pub problems: Vec<RepositoryProblem>,
@@ -48,6 +48,8 @@ pub struct PluginListing {
     pub repository_name: String,
     /// Whether the host does not ship the repository.
     pub third_party: bool,
+    /// Whether a repository the host ships recommends it.
+    pub featured: bool,
     pub capabilities: Vec<String>,
     pub optional_capabilities: Vec<String>,
     pub dependencies: Vec<Dependency>,
@@ -176,6 +178,7 @@ impl Inner {
     fn search(&self, words: &[String]) -> Result<Catalog> {
         let installed = discover_installed_plugins(&self.config.install_root)?;
         let mut catalog = Catalog::default();
+        let mut featured = Vec::new();
         for LoadedRepository { info, index } in self.load_repositories()? {
             let change = info.key_change.as_ref().map(ToString::to_string);
             for reason in change.into_iter().chain(info.problem.clone()) {
@@ -185,6 +188,9 @@ impl Inner {
                 });
             }
             let Some(index) = index else { continue };
+            if !info.third_party {
+                featured.extend(index.featured.iter().cloned());
+            }
             let mut by_id: BTreeMap<&str, Vec<&Release>> = BTreeMap::new();
             for release in &index.plugins {
                 by_id.entry(&release.id).or_default().push(release);
@@ -197,9 +203,14 @@ impl Inner {
                 }
             }
         }
-        catalog
-            .plugins
-            .sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
+        // Unfeatured ones, which have no place in the list, come last.
+        let place = |plugin: &PluginListing| {
+            let place = featured.iter().position(|id| *id == plugin.plugin_id);
+            place.filter(|_| plugin.featured).unwrap_or(usize::MAX)
+        };
+        catalog.plugins.sort_by(|left, right| {
+            (place(left), &left.plugin_id).cmp(&(place(right), &right.plugin_id))
+        });
         Ok(catalog)
     }
 
@@ -239,6 +250,7 @@ impl Inner {
             })
             .collect();
         PluginListing {
+            featured: !info.third_party && index.featured.contains(&release.id),
             plugin_id: release.id.clone(),
             version: release.version.clone(),
             name: release.name.clone(),

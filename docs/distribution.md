@@ -126,7 +126,9 @@ stay on offer. `plugin-repository-refresh.yml` signs the index again every
 month, because hosts refuse one older than 90 days.
 
 What published builds contain is `bmux_cli`'s `release` feature;
-`python3 scripts/package-marketplace-plugins.py --list` prints the rest.
+`python3 scripts/package-marketplace-plugins.py --list` prints the rest. Those
+that most people want come first in the marketplace: name them in `featured` in
+`scripts/publish-plugin-release.sh`.
 
 Nothing is published until the signing key exists. To set it up, once:
 

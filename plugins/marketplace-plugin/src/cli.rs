@@ -41,7 +41,7 @@ pub fn options<'a>(arguments: &'a [String], long: &str) -> Vec<&'a str> {
 }
 
 /// Options that take a value.
-const WITH_VALUE: [&str; 10] = [
+const WITH_VALUE: [&str; 11] = [
     "--build",
     "--days",
     "--description",
@@ -52,6 +52,7 @@ const WITH_VALUE: [&str; 10] = [
     "--publisher",
     "--source",
     "--successor",
+    "--featured",
 ];
 
 /// The arguments that are neither a flag nor a flag's value.

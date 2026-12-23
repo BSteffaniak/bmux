@@ -13866,6 +13866,7 @@ Options:
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next
+      --featured <PLUGIN>           Show this plugin first (repeatable); bmux follows it for its own repository only
       --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
       --build <BUILD>               The bmux build the plugins are for (default: this one)
       --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)
@@ -13891,6 +13892,7 @@ Options:
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next
+      --featured <PLUGIN>           Show this plugin first (repeatable); bmux follows it for its own repository only
       --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
       --build <BUILD>               The bmux build the plugins are for (default: this one)
       --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)
@@ -13916,6 +13918,7 @@ Options:
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next
+      --featured <PLUGIN>           Show this plugin first (repeatable); bmux follows it for its own repository only
       --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
       --build <BUILD>               The bmux build the plugins are for (default: this one)
       --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)

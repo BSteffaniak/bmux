@@ -20,6 +20,8 @@ repo="$GITHUB_REPOSITORY"
 release=plugins
 # Plugins stay on offer for this many bmux releases before the current one.
 older_builds=4
+# Shown first in the marketplace: not part of bmux, but most people want them.
+featured=(bmux.snapshot bmux.permissions bmux.clipboard)
 
 site="$(mktemp -d)"
 trap 'rm -rf "$site"' EXIT
@@ -73,6 +75,10 @@ else
   [ -f "$site/index.json" ] || { echo "there is no index to sign again" >&2; exit 1; }
   arguments+=(--keep all)
 fi
+
+for plugin in "${featured[@]}"; do
+  arguments+=(--featured "$plugin")
+done
 
 "$bmux" plugin repository publish "$site" \
   --name "bmux plugins" \

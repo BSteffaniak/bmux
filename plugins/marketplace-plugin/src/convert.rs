@@ -105,6 +105,7 @@ fn listing(plugin: library::PluginListing) -> wire::Listing {
         repository: plugin.repository,
         repository_name: plugin.repository_name,
         third_party: plugin.third_party,
+        featured: plugin.featured,
         capabilities: plugin.capabilities,
         optional_capabilities: plugin.optional_capabilities,
         dependencies: plugin

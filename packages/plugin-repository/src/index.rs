@@ -48,6 +48,10 @@ pub struct Index {
     /// The key that will sign the repository next, when its owner is changing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub successor: Option<PublicKey>,
+    /// Ids of the plugins to show first, in this order. A host follows it only
+    /// for a repository it ships.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub featured: Vec<String>,
     pub plugins: Vec<Release>,
 }
 
@@ -301,6 +305,9 @@ impl Index {
         if self.plugins.len() > MAX_RELEASES {
             return Err(index_error("too many releases"));
         }
+        if self.featured.len() > MAX_ENTRIES || !self.featured.iter().all(|id| is_valid_id(id)) {
+            return Err(index_error("its featured plugins are invalid"));
+        }
         let mut seen = BTreeSet::new();
         for release in &mut self.plugins {
             release.validate()?;
@@ -431,6 +438,7 @@ mod tests {
             issued_at: 1,
             expires_at: 2,
             successor: None,
+            featured: Vec::new(),
             plugins: vec![Release {
                 id: "example.one".into(),
                 version: "1.0.0".into(),

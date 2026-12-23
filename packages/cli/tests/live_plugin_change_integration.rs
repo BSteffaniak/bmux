@@ -622,6 +622,7 @@ impl Repository {
                 revision: None,
                 lifetime: Duration::from_hours(1),
                 successor: None,
+                featured: Vec::new(),
                 keep: bmux_plugin_repository::Keep::Nothing,
                 clock: bmux_plugin_repository::Clock::default(),
             },

@@ -579,12 +579,17 @@ fn options(
     }
     options.extend(offered.iter().enumerate().map(|(index, plugin)| {
         let state = show::state(plugin);
-        let detail = [&state, &plugin.repository_name, &plugin.description]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" - ");
+        let featured = if plugin.featured { "featured" } else { "" };
+        let detail = [
+            featured,
+            &state,
+            &plugin.repository_name,
+            &plugin.description,
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" - ");
         let label = format!("{} {}", plugin.name, plugin.version);
         PromptOption::new(format!("plugin {index}"), &label)
             .detail(detail)

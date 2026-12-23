@@ -93,6 +93,8 @@ interface marketplace-types {
         repository: string,
         repository-name: string,
         third-party: bool,
+        /// Recommended by a repository that bmux ships.
+        featured: bool,
         capabilities: list<string>,
         optional-capabilities: list<string>,
         dependencies: list<dependency>,
@@ -383,6 +385,8 @@ cli-command repository-publish "Write a signed repository of packaged plugins, t
     option key: string multiple value-name "FILE"
         summary "The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY";
     option successor: string value-name "PUBLIC-KEY" summary "Announce the key that signs next";
+    option featured: string multiple value-name "PLUGIN"
+        summary "Show this plugin first (repeatable); bmux follows it for its own repository only";
     option days: string value-name "DAYS"
         summary "How long bmux accepts the index; publish again before that (default 90)";
     option build: string value-name "BUILD"

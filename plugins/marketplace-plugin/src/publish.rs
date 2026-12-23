@@ -88,6 +88,10 @@ fn publishing(arguments: &[String]) -> author::Result<PublishOptions> {
             .map(str::parse::<PublicKey>)
             .transpose()
             .map_err(|_| failed("--successor is not a public key"))?,
+        featured: options(arguments, "--featured")
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         keep: if kept.is_empty() {
             Keep::Nothing
         } else if kept.contains(&"all") {

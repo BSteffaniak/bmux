@@ -121,7 +121,7 @@ plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-input-hooks
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-checkpoint-recovery 16b0c01511346ba50edd6b78898ceb9791a920b7178fc4931cff9d62352e90f5
 plugins/feedback-plugin/bpdl/feedback-plugin.bpdl feedback-commands/v1 dd7d57ee47a56366ce03387c1e4343b208c83f7f165b2bf0d567772f550ae511
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-types 63367fba2eabe8cdfacec7dcb50a5d1c325bb82382c78791274a6d523a4a37ef
-plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1 0632a33cc8a4618cf9f257546b4f92fb3bfee3785975005625a18d6a204eac1e
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1 b2eba470af2687af7cc3aa0f5e141d886a2597ec2824f120555b692f494e9a3c
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-commands/v1 d1067bff4e3581f4b5dd2550c8ccd57809addc7ce8c96d7fff5be4b280d91df2
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70

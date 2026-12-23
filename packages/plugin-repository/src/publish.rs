@@ -46,6 +46,8 @@ pub struct PublishOptions {
     /// The key that will sign next. To change keys, publish with this set, later
     /// sign with both keys, and at last with the new one alone.
     pub successor: Option<PublicKey>,
+    /// Ids of the plugins to show first, in this order.
+    pub featured: Vec<String>,
     /// What to keep offering of the previous index, besides what these sources
     /// replace. Unless it is nothing, one of the keys must have signed that index.
     pub keep: Keep,
@@ -147,6 +149,13 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
     if releases.is_empty() {
         return Err(refuse("there are no plugins to publish"));
     }
+    for id in &options.featured {
+        if !releases.values().any(|release| release.id == *id) {
+            return Err(refuse(format!(
+                "'{id}' is to be featured but is not published"
+            )));
+        }
+    }
 
     let issued_at = options.clock.now();
     let index = Index {
@@ -157,6 +166,7 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
         issued_at,
         expires_at: issued_at.saturating_add(options.lifetime.as_secs()),
         successor: options.successor,
+        featured: options.featured.clone(),
         plugins: releases.into_values().collect(),
     };
     let bytes = sign_index(&index, keys)?;

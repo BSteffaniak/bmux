@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use bmux_plugin_repository::{
     BuiltinRepository, Conflict, Error, INDEX_FILE, Limits, RepositoryLocation, SecretKey,
-    fingerprint, sign_index,
+    fingerprint, publish, sign_index,
 };
 use support::{DAY, Host, NOW, Repository, Server, plugin, request};
 
@@ -292,6 +292,53 @@ async fn built_in_repositories_need_no_approval_and_come_back() {
     config.builtin[0].key = Some(shipped);
     let updated = bmux_plugin_repository::PluginRepositories::new(config);
     assert_eq!(updated.repositories().await.unwrap()[0].key, Some(shipped));
+}
+
+#[switchy_async::test]
+async fn only_a_built_in_repository_can_feature_plugins() {
+    let repository = Repository::new();
+    let mut options =
+        repository.options(&["example.a", "example.b", "example.c"].map(|id| plugin(id, "1.0.0")));
+    options.featured = vec!["example.other".into()];
+    let refused = publish(options.clone(), vec![repository.key.clone()]).await;
+    assert!(matches!(refused, Err(Error::Publish(_))), "{refused:?}");
+    options.featured = vec!["example.c".into(), "example.b".into()];
+    publish(options, vec![repository.key.clone()])
+        .await
+        .unwrap();
+
+    let builtin = BuiltinRepository {
+        location: repository.location(),
+        key: Some(repository.key.public()),
+    };
+    let ours = Host::configured(|config| config.builtin = vec![builtin]);
+    ours.refresh(&repository.id()).await.unwrap();
+    let theirs = Host::with(&repository).await;
+    for (host, expected) in [
+        (
+            ours,
+            [
+                ("example.c", true),
+                ("example.b", true),
+                ("example.a", false),
+            ],
+        ),
+        (
+            theirs,
+            [
+                ("example.a", false),
+                ("example.b", false),
+                ("example.c", false),
+            ],
+        ),
+    ] {
+        let listed = host.catalog().await.unwrap().plugins;
+        let listed = listed
+            .iter()
+            .map(|plugin| (plugin.plugin_id.as_str(), plugin.featured))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, expected);
+    }
 }
 
 #[switchy_async::test]
