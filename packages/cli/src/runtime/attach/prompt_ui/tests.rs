@@ -2218,6 +2218,28 @@ fn multi_toggle_prompt_moves_with_arrow_keys_and_toggles_selection() {
 }
 
 #[test]
+fn a_waiting_prompt_is_shown_when_the_one_before_it_is_withdrawn() {
+    use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+    let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+    let owner = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    owner.mark_active().unwrap();
+    let (port, mut inbox) = bmux_plugin::prompt::PromptPort::channel(owner, 2).unwrap();
+    let withdrawn = port.submit(PromptRequest::text_input("Working")).unwrap();
+    let _waiting = port.submit(PromptRequest::text_input("Question")).unwrap();
+    let mut state = AttachPromptState::default();
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+
+    drop(withdrawn);
+    assert!(state.discard_cancelled_scoped());
+
+    let shown = state.active.as_ref().expect("the waiting prompt is shown");
+    assert_eq!(shown.envelope.request.title, "Question");
+}
+
+#[test]
 fn release_all_fails_every_plugin_prompt_and_releases_its_admission() {
     use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());

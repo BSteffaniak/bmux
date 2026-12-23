@@ -303,6 +303,8 @@ impl AttachPromptState {
         self.queue.clear();
     }
 
+    /// Take down the prompts whose callers gave up on them; the next one that
+    /// waits is shown.
     pub(super) fn discard_cancelled_scoped(&mut self) -> bool {
         let before = self.queue.len();
         self.queue.retain(|envelope| !matches!(&envelope.origin, AttachPromptOrigin::Scoped(prompt) if prompt.cancelled()));
@@ -310,6 +312,7 @@ impl AttachPromptState {
             matches!(&active.envelope.origin, AttachPromptOrigin::Scoped(prompt) if prompt.cancelled()));
         if active_cancelled {
             self.active = None;
+            self.activate_next();
         }
         active_cancelled || self.queue.len() != before
     }
