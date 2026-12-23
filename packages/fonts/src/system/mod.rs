@@ -459,9 +459,11 @@ fn index_tables(path: &Path) -> Option<Vec<u8>> {
             out[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
         }
     }
+    // Tables are read straight into their place (no buffer per table to copy from).
     for (at, offset, length) in tables {
-        let bytes = read_at(u64::from(offset), length as usize)?;
-        out[at..at + bytes.len()].copy_from_slice(&bytes);
+        file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+        file.read_exact(out.get_mut(at..at + length as usize)?)
+            .ok()?;
     }
     Some(out)
 }
@@ -476,7 +478,13 @@ fn read_info(data: &[u8], source: &FontSource) -> Vec<FaceInfo> {
         let Ok(face) = Face::parse(&sfnt, index) else {
             continue;
         };
-        let names = face.names();
+        // Only the names the index keeps are decoded.
+        let names = face.names_with_ids(&[
+            crate::tables::basic::name_id::TYPOGRAPHIC_FAMILY,
+            crate::tables::basic::name_id::FAMILY,
+            crate::tables::basic::name_id::POSTSCRIPT_NAME,
+            crate::tables::basic::name_id::FULL_NAME,
+        ]);
         let mut families: Vec<String> = Vec::new();
         for id in [
             crate::tables::basic::name_id::TYPOGRAPHIC_FAMILY,
@@ -510,8 +518,15 @@ fn read_info(data: &[u8], source: &FontSource) -> Vec<FaceInfo> {
             source: source.clone(),
             index,
             families,
-            postscript_name: face.postscript_name(),
-            full_name: face.name(crate::tables::basic::name_id::FULL_NAME),
+            // From the records decoded above (each `Face::name` call decodes the table again).
+            postscript_name: crate::tables::basic::best_name(
+                &names,
+                crate::tables::basic::name_id::POSTSCRIPT_NAME,
+            ),
+            full_name: crate::tables::basic::best_name(
+                &names,
+                crate::tables::basic::name_id::FULL_NAME,
+            ),
             weight: axis(b"wght").unwrap_or((w, w)),
             stretch: axis(b"wdth").unwrap_or_else(|| (face.stretch(), face.stretch())),
             style,

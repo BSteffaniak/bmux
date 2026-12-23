@@ -604,6 +604,14 @@ impl<'a> Face<'a> {
         self.table(tags::NAME).map(names).unwrap_or_default()
     }
 
+    /// The decodable `name` records with one of the name ids `ids`.
+    #[must_use]
+    pub fn names_with_ids(&self, ids: &[u16]) -> Vec<NameRecord> {
+        self.table(tags::NAME)
+            .map(|data| crate::tables::basic::names_with_ids(data, Some(ids)))
+            .unwrap_or_default()
+    }
+
     /// The best string for `id` from the `name` table.
     #[must_use]
     pub fn name(&self, id: u16) -> Option<String> {

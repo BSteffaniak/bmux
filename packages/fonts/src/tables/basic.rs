@@ -287,6 +287,15 @@ pub struct NameRecord {
 /// Decode all decodable records of a `name` table.
 #[must_use]
 pub fn names(data: &[u8]) -> Vec<NameRecord> {
+    names_with_ids(data, None)
+}
+
+/// Decode the decodable records of a `name` table whose name id is in `ids`.
+///
+/// `None` decodes all of them. Fonts carry long license and description strings in many
+/// languages; reading only a few ids skips decoding those.
+#[must_use]
+pub fn names_with_ids(data: &[u8], ids: Option<&[u16]>) -> Vec<NameRecord> {
     let mut out = Vec::new();
     let mut r = Reader::new(data);
     let (Some(_), Some(count), Some(storage)) = (r.u16(), r.u16(), r.u16()) else {
@@ -298,6 +307,9 @@ pub fn names(data: &[u8]) -> Vec<NameRecord> {
         else {
             break;
         };
+        if ids.is_some_and(|ids| !ids.contains(&name_id)) {
+            continue;
+        }
         let start = usize::from(storage) + usize::from(off);
         let Some(bytes) = crate::reader::slice(data, start, usize::from(len)) else {
             continue;
