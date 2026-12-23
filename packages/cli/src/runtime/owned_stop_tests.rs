@@ -303,6 +303,36 @@ async fn owned_process_exit_remains_observed_after_reaping() {
     assert!(observation.exited().unwrap());
 }
 
+/// A server reaped while its process is opened has exited; that is not a failure to observe it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_reaped_while_it_is_opened_counts_as_exited() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let (target, done) = (AtomicU32::new(0), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let observers: [_; 4] = std::array::from_fn(|_| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let pid = target.load(Ordering::Relaxed);
+                    if pid != 0 {
+                        ProcessObservation::open(pid)?;
+                    }
+                }
+                Ok::<_, bmux_error::Error>(())
+            })
+        });
+        for _ in 0..300 {
+            let mut child = std::process::Command::new("true").spawn().unwrap();
+            target.store(child.id(), Ordering::Relaxed);
+            child.wait().unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        for observer in observers {
+            observer.join().unwrap().unwrap();
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_observation_retains_owned_kqueue() {

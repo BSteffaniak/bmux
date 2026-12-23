@@ -126,16 +126,38 @@ impl ProcessObservation {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::FromRawFd;
-            // SAFETY: pidfd_open accepts an integer PID and zero flags; it does
-            // not dereference any pointers. The returned descriptor is owned.
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-            if fd < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    return Ok(Self { fd: None });
+            let mut attempts = 10;
+            let fd = loop {
+                // SAFETY: pidfd_open accepts an integer PID and zero flags; it does
+                // not dereference any pointers. The returned descriptor is owned.
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+                if fd >= 0 {
+                    break fd;
                 }
-                return Err(error).context("cannot safely observe server identity with pidfd");
-            }
+                let error = std::io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ESRCH) => return Ok(Self { fd: None }),
+                    // A process reaped during the call fails with EINVAL, as does a PID
+                    // that names only a thread: gone only if no such PID is left. A
+                    // zombie is still there, and opens on the next try.
+                    Some(libc::EINVAL)
+                        if matches!(
+                            PathBuf::from(format!("/proc/{pid}")).try_exists(),
+                            Ok(false)
+                        ) =>
+                    {
+                        return Ok(Self { fd: None });
+                    }
+                    Some(libc::EINVAL) if attempts > 1 => {
+                        attempts -= 1;
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    _ => {
+                        return Err(error)
+                            .context("cannot safely observe server identity with pidfd");
+                    }
+                }
+            };
             let fd = i32::try_from(fd).context("invalid pidfd descriptor")?;
             // SAFETY: a successful pidfd_open returns a new owned descriptor.
             Ok(Self {

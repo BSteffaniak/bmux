@@ -270,26 +270,84 @@ fn members(_sid: i32, _deadline: Instant) -> io::Result<BTreeSet<Member>> {
     ))
 }
 
+/// How often an `EINVAL` for a process that still looks alive is tried again.
+#[cfg(target_os = "linux")]
+const PIDFD_ATTEMPTS: usize = 10;
+
+/// A pidfd of process `pid`, or `None` when it is gone.
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: i32) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    open_pidfd_with(|| pidfd_open(pid), || exited(pid))
+}
+
+/// [`open_pidfd`] through `open` and `exited`.
+///
+/// Linux looks the pid up and then checks that it names a process. One reaped in
+/// between fails with `EINVAL`, not `ESRCH`, and so does a pid that names only a
+/// thread. An `EINVAL` therefore means "gone" only once the process is seen to
+/// have exited; while it looks alive the open is tried again, and then reported.
+#[cfg(target_os = "linux")]
+fn open_pidfd_with<T>(
+    mut open: impl FnMut() -> io::Result<T>,
+    mut exited: impl FnMut() -> io::Result<bool>,
+) -> io::Result<Option<T>> {
+    let mut attempt = 1;
+    loop {
+        let error = match open() {
+            Ok(pidfd) => return Ok(Some(pidfd)),
+            Err(error) => error,
+        };
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => return Ok(None),
+            Some(libc::EINVAL) if exited()? => return Ok(None),
+            Some(libc::EINVAL) if attempt < PIDFD_ATTEMPTS => {}
+            _ => return Err(error),
+        }
+        attempt += 1;
+        switchy_thread::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pidfd_open(pid: i32) -> io::Result<std::os::fd::OwnedFd> {
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = i32::try_from(raw).map_err(io::Error::other)?;
+    // SAFETY: pidfd_open returned a fresh descriptor that nothing else owns.
+    Ok(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) })
+}
+
+/// Whether process `pid` is gone, or a zombie on its way out.
+#[cfg(target_os = "linux")]
+fn exited(pid: i32) -> io::Result<bool> {
+    match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(bytes) => Ok(parse_stat(&bytes)?.exited),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn kill(sid: i32, batch: &BTreeSet<Member>) -> io::Result<()> {
     for member in batch {
-        // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
-        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, member.pid, 0) };
-        if raw < 0 {
-            let error = io::Error::last_os_error();
-            match error.raw_os_error() {
-                Some(libc::ESRCH) => continue,
-                // Kernels before 5.3: fall back to the checked group kill.
-                Some(libc::ENOSYS) => {
-                    kill_group_checked(sid, *member)?;
-                    continue;
-                }
-                _ => return Err(error),
+        let pidfd = match open_pidfd(member.pid) {
+            Ok(Some(pidfd)) => pidfd,
+            Ok(None) => continue,
+            // Kernels before 5.3: fall back to the checked group kill.
+            Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {
+                kill_group_checked(sid, *member)?;
+                continue;
             }
-        }
-        let fd = i32::try_from(raw).map_err(io::Error::other)?;
-        // SAFETY: pidfd_open returned a fresh descriptor that nothing else owns.
-        let pidfd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+            Err(error) => return Err(error),
+        };
         // The pidfd now pins this process. Re-check that the pid still names a
         // member of the session: if the scanned process had exited and the pid
         // was reused before the open, the pidfd refers to the newcomer, which
@@ -422,6 +480,85 @@ mod tests {
         assert!(!gone_or_unsignalable(&io::Error::from_raw_os_error(
             libc::EINVAL
         )));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn einval() -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn einval_from_pidfd_open_means_gone_only_once_the_process_exited() {
+        // Reaped while it was opened.
+        assert!(matches!(open_pidfd_with(einval, || Ok(true)), Ok(None)));
+
+        // Alive throughout, such as a pid that names only a thread: reported.
+        let mut attempts = 0;
+        let error = open_pidfd_with(
+            || {
+                attempts += 1;
+                einval()
+            },
+            || Ok(false),
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        assert_eq!(attempts, PIDFD_ATTEMPTS);
+
+        // Alive, then opened after all.
+        let mut failures = 2;
+        let opened = open_pidfd_with(
+            || {
+                if failures == 0 {
+                    return Ok(());
+                }
+                failures -= 1;
+                einval()
+            },
+            || Ok(false),
+        );
+        assert!(matches!(opened, Ok(Some(()))));
+
+        // Any other failure is not looked into.
+        let denied = open_pidfd_with(
+            || io::Result::<()>::Err(io::Error::from_raw_os_error(libc::EMFILE)),
+            || unreachable!("only EINVAL is ambiguous"),
+        );
+        assert_eq!(denied.unwrap_err().raw_os_error(), Some(libc::EMFILE));
+    }
+
+    /// Processes reaped while other threads sweep them. Without the re-check a
+    /// sweep fails here with `EINVAL` on Linux 6.12 within a few processes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn processes_reaped_while_they_are_swept_are_not_failures() {
+        use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+        // No process is in this session, so nothing is ever signalled.
+        const NO_SESSION: i32 = i32::MAX;
+        let (target, done) = (AtomicI32::new(0), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let sweepers: [_; 4] = std::array::from_fn(|_| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let pid = target.load(Ordering::Relaxed);
+                        if pid != 0 {
+                            kill(NO_SESSION, &BTreeSet::from([member(pid)]))?;
+                        }
+                    }
+                    io::Result::Ok(())
+                })
+            });
+            for _ in 0..300 {
+                let mut child = std::process::Command::new("true").spawn().unwrap();
+                target.store(i32::try_from(child.id()).unwrap(), Ordering::Relaxed);
+                child.wait().unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            for sweeper in sweepers {
+                sweeper.join().unwrap().unwrap();
+            }
+        });
     }
 
     #[test]
