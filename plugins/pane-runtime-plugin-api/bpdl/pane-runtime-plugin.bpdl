@@ -1735,6 +1735,90 @@ interface attach-paced-frames-v1 {
     command applied(stream: u64, sequence: u64) -> result<unit, attach-runtime-state.attach-state-error>;
 }
 
+// Images of panes, their bytes apart from their placement. attach-runtime-state's
+// `attach-pane-images` returns both as JSON in one reply, which a large image does not fit; it
+// stays for older clients. A client asks for the bytes of the contents it does not hold, in parts,
+// a few at a time, so that images wait for output and keystrokes and not the other way round.
+//
+// Not advertised yet: no provider implements it.
+@capability(ATTACH_RUNTIME_READ)
+@access(observe)
+interface attach-image-contents-v1 {
+    enum image-protocol { sixel, kitty-graphics, iterm2 }
+
+    // An image's raw protocol bytes. `id` is never given to other bytes within one `epoch`, so a
+    // client that holds it need not fetch it again. `checksum` is the CRC-32 (IEEE) of the
+    // `length` raw bytes: a client that assembled something else fetches the content again.
+    record image-content {
+        id: u64,
+        length: u64,
+        checksum: u32,
+    }
+
+    record pane-image {
+        id: u64,
+        protocol: image-protocol,
+        content: image-content,
+        position_row: u16,
+        position_col: u16,
+        cell_rows: u16,
+        cell_cols: u16,
+        pixel_width: u32,
+        pixel_height: u32,
+    }
+
+    // One pane's changes since the sequence the caller named.
+    record pane-image-delta {
+        pane_id: uuid,
+        added: list<pane-image>,
+        removed: list<u64>,
+        sequence: u64,
+    }
+
+    // `epoch` names the server's run: contents fetched in another one are worthless.
+    record pane-image-deltas {
+        epoch: uuid,
+        deltas: list<pane-image-delta>,
+    }
+
+    enum content-compression { none, zstd, lz4 }
+
+    // Bytes of the content as sent, from the offset asked for; empty at its end. All parts of a
+    // content have the same `compression` and `sent_length`; when they differ from the parts a
+    // client already has, it starts over.
+    record content-part {
+        compression: content-compression,
+        sent_length: u64,
+        data: bytes,
+    }
+
+    variant content-error {
+        not-attached,
+        session-not-found,
+        // No pane of the session shows it any more, or it is of another epoch. The next deltas
+        // say what is shown instead.
+        gone,
+        failed { reason: string },
+    }
+
+    query image-deltas(
+        session_id: uuid,
+        pane_ids: list<uuid>,
+        since_sequences: list<u64>,
+    ) -> result<pane-image-deltas, attach-runtime-state.attach-state-error>;
+
+    // At most `max_bytes` of content `id`, which must belong to a pane of the session, from
+    // `offset` of the bytes as sent. The server bounds `max_bytes` too. It compresses only on
+    // connections that negotiated it.
+    query content-part(
+        session_id: uuid,
+        epoch: uuid,
+        id: u64,
+        offset: u64,
+        max_bytes: u32,
+    ) -> result<content-part, content-error>;
+}
+
 // Frozen scrollback read in bulk: the slices `attach-history-slice-v1` and
 // `attach-main-row-slice-v1` return one per request, many per reply, each
 // distinct style sent once. A large pane's screen or a viewport of history

@@ -9,6 +9,7 @@
 //! - [`attach_runtime_commands`] — per-client attach lifecycle.
 //! - [`attach_runtime_state`] — attach-view queries.
 //! - [`attach_paced_frames_v1`] — frame pushes paced by the client.
+//! - [`attach_image_contents_v1`] — images of panes, their bytes fetched in parts.
 //! - [`pane_runtime_events`] — lifecycle event stream.
 //! - [`pane_runtime_pointer_grid_v3`] — explicitly selected pointer-aware
 //!   snapshot/delta/window and execution presentation representation.
