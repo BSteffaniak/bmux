@@ -133,10 +133,31 @@ pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Opt
     // Linux readiness hashes the kernel's /proc/self/exe handle directly.
     #[cfg(target_os = "linux")]
     {
+        restore_process_name();
         Ok(None)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     bmux_error::bail!("managed executing-image attestation is unsupported on this platform")
+}
+
+/// Name this process after the program it was started as.
+///
+/// A launcher that executes its verified open file (`/proc/self/fd/N`) leaves
+/// the kernel's process name as that descriptor's number, which `ps`, `top` and
+/// `pkill` would show. `argv[0]` still holds the companion's path. The name is
+/// only for people to read, so failing to set it never fails the start.
+#[cfg(target_os = "linux")]
+fn restore_process_name() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let Some(program) = std::env::args_os().next() else {
+        return;
+    };
+    if let Some(name) = std::path::Path::new(&program).file_name() {
+        // Unlike prctl, this names the main thread (the process) from any
+        // thread. The kernel keeps the first 15 bytes.
+        let _ = std::fs::write("/proc/self/comm", name.as_bytes());
+    }
 }
 
 #[cfg(target_os = "macos")]

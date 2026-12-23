@@ -386,3 +386,44 @@ fn claim_path_must_not_be_symlink_or_directory() {
         assert!(StartupOwnership::acquire(&paths).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn process_name_fixture() {
+    if std::env::var_os("BMUX_PROCESS_NAME_TEST").is_none() {
+        return;
+    }
+    let name = || std::fs::read_to_string("/proc/self/comm").unwrap();
+    // Started through a descriptor: the kernel's name is not the program's.
+    assert_ne!(name(), "bmux-companion-\n");
+    // This runs on a test thread, as bootstrap may run on a runtime's.
+    restore_process_name();
+    assert_eq!(name(), "bmux-companion-\n");
+}
+
+/// A companion executed through an open file is still named after its program,
+/// cut to the kernel's 15 bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn companion_started_through_a_descriptor_keeps_its_process_name() {
+    use std::os::{fd::AsRawFd as _, unix::process::CommandExt as _};
+
+    let image = File::open(std::env::current_exe().unwrap()).unwrap();
+    // The child resolves this in its own table, before close-on-exec applies.
+    let output = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
+        .arg0("/opt/bmux/bmux-companion-name")
+        .args([
+            "--exact",
+            "runtime::startup_ownership::tests::process_name_fixture",
+        ])
+        .env("BMUX_PROCESS_NAME_TEST", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
