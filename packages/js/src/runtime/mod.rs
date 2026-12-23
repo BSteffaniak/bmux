@@ -466,6 +466,8 @@ pub struct Runtime {
     /// `builtins::array::plain_species`): `Array.prototype`'s shape + 1, its slot, `%Array%`'s
     /// shape + 1, its slot.
     pub(crate) species_slots: std::cell::Cell<[u32; 4]>,
+    /// The atoms of `"null"`, `"true"` and `"false"` once `ToString` needed them.
+    pub(crate) literal_atoms: [Option<Atom>; 3],
     /// Stores into `lookup_cache` since it last grew.
     pub(crate) lookup_stores: u32,
     /// Private element slots by shape and private name (see `Runtime::private_lookup`):
@@ -586,6 +588,7 @@ impl Runtime {
             instanceof_cache: Default::default(),
             assign_clone_cache: [[0; 3]; 16],
             species_slots: std::cell::Cell::new([0; 4]),
+            literal_atoms: [None; 3],
             lookup_stores: 0,
             #[cfg(test)]
             lookup_stats: std::cell::Cell::new((0, 0)),

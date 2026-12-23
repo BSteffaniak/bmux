@@ -2003,6 +2003,19 @@ impl Runtime {
         s
     }
 
+    /// The shared string of `null`, `true` or `false` (`ToString` results): an atom's string,
+    /// interned on first use (`Runtime::literal_atoms[i]`).
+    fn literal_string(&mut self, i: usize, text: &str) -> JsStr {
+        let a = if let Some(a) = self.literal_atoms[i] {
+            a
+        } else {
+            let a = self.atoms.intern_str(text);
+            self.literal_atoms[i] = Some(a);
+            a
+        };
+        self.atom_string(a)
+    }
+
     /// `ToString`.
     ///
     /// # Errors
@@ -2011,9 +2024,10 @@ impl Runtime {
     pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
         Ok(match v {
             Value::String(s) => *s,
-            Value::Undefined | Value::Empty => JsStr::from_text("undefined", &mut self.heap),
-            Value::Null => JsStr::from_text("null", &mut self.heap),
-            Value::Bool(b) => JsStr::from_text(if *b { "true" } else { "false" }, &mut self.heap),
+            Value::Undefined | Value::Empty => self.atom_string(names::UNDEFINED),
+            Value::Null => self.literal_string(0, "null"),
+            Value::Bool(true) => self.literal_string(1, "true"),
+            Value::Bool(false) => self.literal_string(2, "false"),
             Value::Number(n) => self.number_string(*n),
             Value::BigInt(b) => {
                 JsStr::from_text(b.get(&self.heap).to_string_radix(10), &mut self.heap)
