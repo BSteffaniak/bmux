@@ -260,7 +260,7 @@ async fn event(
 
 /// The server's resident memory in KiB.
 fn resident_kib(pid: u32) -> u64 {
-    let output = std::process::Command::new("/bin/ps")
+    let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
         .expect("run ps");
