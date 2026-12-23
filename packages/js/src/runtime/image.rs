@@ -415,20 +415,21 @@ mod tests {
         assert_eq!(weak.strong_count(), 0);
     }
 
-    /// A frozen base, the runtime that captured the image on it, and a runtime copied from it.
-    fn runtimes() -> (Arc<AtomBase>, Runtime, Runtime) {
+    /// A frozen base, the runtime that captured the image on it, the image, and a runtime
+    /// copied from it. (Tests running at once may hold more bases than the process keeps
+    /// images for: the image is then this one's own.)
+    fn runtimes() -> (Arc<AtomBase>, Runtime, Runtime, Arc<RealmImage>) {
         let base = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
         let on_base = || RuntimeOptions {
             atom_base: Some(Arc::clone(&base)),
             ..RuntimeOptions::default()
         };
-        let built = Runtime::new(on_base());
-        if process_image(&base).is_none() {
-            let mut again = Runtime::new(on_base());
-            panic!("no image: {:?}", capture(&mut again, &base).err());
-        }
-        let copied = Runtime::new(on_base());
-        (base, built, copied)
+        let mut built = Runtime::new(on_base());
+        let image = process_image(&base).unwrap_or_else(|| {
+            Arc::new(capture(&mut built, &base).expect("a bare realm is captured"))
+        });
+        let copied = copy(on_base(), &image);
+        (base, built, copied, image)
     }
 
     fn run(rt: &mut Runtime, src: &str) -> String {
@@ -454,7 +455,7 @@ mod tests {
 
     #[test]
     fn copied_realms_behave_as_built_ones() {
-        let (_base, mut built, mut copied) = runtimes();
+        let (_base, mut built, mut copied, _image) = runtimes();
         let expected = run(&mut built, PROGRAM);
         assert!(!expected.starts_with("<error"), "{expected}");
         assert_eq!(run(&mut copied, PROGRAM), expected);
@@ -481,9 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn copied_prototypes_are_never_freed() {
+        let (_base, _built, mut copied, _image) = runtimes();
+        // Image cells that were prototypes, and one first made a prototype in the copy
+        // (`Math`), through cached reads and collections of both kinds.
+        let src = "{ const o = Object.create(Math); let s = 0;
+            for (let i = 0; i < 50; i++) { s += o.PI > 3 ? 1 : 0; s += [i].map((x) => x).length; }
+            s; }";
+        let math = match copied.eval_script("Math", "t.js") {
+            Ok(v) => v.as_cell().expect("an object"),
+            Err(_) => panic!("Math"),
+        };
+        assert_eq!(copied.heap.immortal_and_listed(math), (true, false));
+        let epoch = copied.shapes.epoch();
+        for _ in 0..3 {
+            assert_eq!(run(&mut copied, src), "100");
+            copied.collect_garbage();
+        }
+        assert_eq!(copied.heap.immortal_and_listed(math), (true, true));
+        // No collection freed a prototype, so none started a new epoch.
+        assert_eq!(copied.shapes.epoch(), epoch);
+    }
+
+    #[test]
     fn copied_realms_dump_as_built_ones() {
         const DUMP: &str = include_str!("../../tests/realm_dump.js");
-        let (_base, mut built, mut copied) = runtimes();
+        let (_base, mut built, mut copied, _image) = runtimes();
         let mut own = Runtime::new(RuntimeOptions::default());
         let expected = run(&mut own, DUMP);
         assert!(expected.lines().count() > 1000, "{expected}");
@@ -493,11 +517,11 @@ mod tests {
 
     #[test]
     fn copied_realms_count_what_realm_objects_hold() {
-        let (base, _built, mut copied) = runtimes();
-        let options = |image: bool| RuntimeOptions {
+        let (base, _built, mut copied, image) = runtimes();
+        let options = |realm_image: bool| RuntimeOptions {
             atom_base: Some(Arc::clone(&base)),
             max_heap_bytes: Some(16 << 20),
-            realm_image: image,
+            realm_image,
             ..RuntimeOptions::default()
         };
         // Live bytes after a major collection count the copied cells as a built realm's.
@@ -513,7 +537,7 @@ mod tests {
         // Growing a realm object (the global object's properties) hits the heap bound in a
         // copy as in a built realm.
         let grow = "for (let i = 0; i < 3e6; i++) globalThis['p' + i] = i; 'grew'";
-        let mut copy = Runtime::new(options(true));
+        let mut copy = super::copy(options(true), &image);
         let in_copy = run(&mut copy, grow);
         assert_eq!(in_copy, run(&mut built, grow));
         assert!(in_copy.starts_with("<error"), "{in_copy}");
@@ -521,22 +545,28 @@ mod tests {
 
     #[test]
     fn a_failed_restore_leaks_instead_of_freeing() {
-        let (base, mut built, _copied) = runtimes();
+        let (base, mut built, _copied, image) = runtimes();
         crate::heap::FAIL_MID_RESTORE.with(|f| f.set(true));
         let failed = std::panic::catch_unwind(|| {
-            Runtime::new(RuntimeOptions {
-                atom_base: Some(Arc::clone(&base)),
-                ..RuntimeOptions::default()
-            })
+            copy(
+                RuntimeOptions {
+                    atom_base: Some(Arc::clone(&base)),
+                    ..RuntimeOptions::default()
+                },
+                &image,
+            )
         });
         crate::heap::FAIL_MID_RESTORE.with(|f| f.set(false));
         assert!(failed.is_err());
         // Nothing the image or the built runtime owns was freed by the failed copy.
         assert_eq!(run(&mut built, "Object.keys({ a: 1, b: 2 }).join()"), "a,b");
-        let mut again = Runtime::new(RuntimeOptions {
-            atom_base: Some(base),
-            ..RuntimeOptions::default()
-        });
+        let mut again = copy(
+            RuntimeOptions {
+                atom_base: Some(base),
+                ..RuntimeOptions::default()
+            },
+            &image,
+        );
         assert_eq!(run(&mut again, "[1, 2].map((x) => x * 2).join()"), "2,4");
     }
 }

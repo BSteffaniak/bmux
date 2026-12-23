@@ -493,6 +493,15 @@ impl Heap {
         true
     }
 
+    /// Whether `g` is an adopted image cell, and whether the heap lists it as a prototype.
+    #[cfg(test)]
+    pub(crate) fn immortal_and_listed(&self, g: Gc) -> (bool, bool) {
+        (
+            self.space.immortal_cells().any(|c| c == g),
+            self.protos.contains(&g),
+        )
+    }
+
     /// Flags `p` as used as a prototype.
     fn mark_proto(&mut self, p: Gc) {
         if let Some(po) = self.space.object_mut(p)
