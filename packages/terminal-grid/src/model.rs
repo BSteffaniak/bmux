@@ -1223,12 +1223,26 @@ impl CompactCells {
             slot.copy_from_slice(&u32::try_from(value).ok()?.to_le_bytes());
             Some(())
         };
+        // One byte a cell, as ASCII is: only the styles need a second look.
+        let bytewise = single && text_len == cells.len();
+        if bytewise {
+            for (byte, cell) in text.iter_mut().zip(cells) {
+                *byte = cell.text().as_bytes()[0];
+            }
+        }
         let (mut offset, mut run, mut wide_cell) = (0_usize, 0_usize, 0_usize);
         current = style;
-        for (index, cell) in cells.iter().enumerate() {
-            let cell_text = cell.text().as_bytes();
-            text[offset..offset + cell_text.len()].copy_from_slice(cell_text);
-            offset += cell_text.len();
+        let again = if bytewise && runs + wide == 0 {
+            &[]
+        } else {
+            cells
+        };
+        for (index, cell) in again.iter().enumerate() {
+            if !bytewise {
+                let cell_text = cell.text().as_bytes();
+                text[offset..offset + cell_text.len()].copy_from_slice(cell_text);
+                offset += cell_text.len();
+            }
             if ends > 0 {
                 put(&mut end_words[index * 4..index * 4 + 4], offset)?;
             }
@@ -5441,6 +5455,85 @@ mod tests {
             }
         }
         assert!(whole > 1000 && open > 1000, "{whole} {open}");
+    }
+
+    /// Compact storage is the documented layout, byte for byte, whichever way it was written.
+    #[test]
+    fn compact_cells_are_laid_out_as_documented() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % 1_000_003).unwrap() % below
+        };
+        // Each round draws from the first few: ASCII only, then more.
+        let texts = [
+            "a",
+            " ",
+            "~",
+            "é",
+            "│",
+            "",
+            "e\u{301}",
+            "界",
+            "👩\u{200d}💻\u{fe0f}\u{301}",
+        ];
+        for round in 0..20_000 {
+            let kinds = [3, 5, 6, 7, texts.len()][round % 5];
+            let styles = 1 + u32::try_from(round / 5 % 3).unwrap();
+            let cells: Vec<Cell> = (0..random(24))
+                .map(|_| {
+                    let text = texts[random(kinds)];
+                    let style = StyleId(u32::try_from(random(3)).unwrap() % styles);
+                    Cell::new(
+                        text,
+                        style,
+                        if text.len() > 3 || text == "界" {
+                            2
+                        } else {
+                            1
+                        },
+                    )
+                })
+                .collect();
+            let text: String = cells.iter().map(Cell::text).collect();
+            let (mut runs, mut wide, mut ends) = (Vec::new(), Vec::new(), Vec::new());
+            let mut end = 0;
+            for (index, cell) in cells.iter().enumerate() {
+                if index > 0 && cells[index - 1].style != cell.style {
+                    runs.extend([u32::try_from(index).unwrap(), cell.style.0]);
+                }
+                if cell.width == 2 {
+                    wide.push(u32::try_from(index).unwrap());
+                }
+                end += cell.text().len();
+                ends.push(u32::try_from(end).unwrap());
+            }
+            if cells.iter().all(|cell| cell.text().chars().count() == 1) {
+                ends.clear();
+            }
+            let mut bytes = text.clone().into_bytes();
+            for word in [&runs, &wide, &ends].into_iter().flatten() {
+                bytes.extend(word.to_le_bytes());
+            }
+            let stored = CompactCells::encode(&cells).unwrap();
+            assert_eq!(&*stored.bytes, bytes, "{cells:?}");
+            assert_eq!(stored.len as usize, cells.len());
+            assert_eq!(stored.text_len as usize, text.len());
+            assert_eq!(
+                stored.style,
+                cells.first().map_or(StyleId(0), |cell| cell.style)
+            );
+            assert_eq!(stored.runs as usize, runs.len() / 2);
+            assert_eq!(stored.wide as usize, wide.len());
+            assert_eq!(stored.ends, !ends.is_empty(), "{cells:?}");
+            assert_eq!(
+                stored.projected as usize,
+                without_trailing_blanks(&cells).len()
+            );
+            assert_eq!(stored.decode(), cells);
+        }
     }
 
     /// Streams leave no trailing blanks in a row; whoever builds one may.
