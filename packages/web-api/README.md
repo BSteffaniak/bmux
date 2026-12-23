@@ -194,6 +194,15 @@ bytes (`CodeCache::latest_shared`, by the cache's shared copy of the source, wit
 the text) and decode it from there (`bmux_js`'s `Runtime::offer_compiled_code` and
 `ModuleCodeCache::latest`).
 
+The cache keeps at most 192 MiB of code and sources, least recently used evicted first; a
+long-lived host bounds it from its memory policy with `bmux_js::set_code_cache_limit`
+(`bmux_html`'s `HtmlEngine::set_script_code_cache_limit`; `0` turns caching off).
+
+`BMUX_JS_GC_STRESS=<bytes>` is a test knob: every document's `bmux_js` runtime collects after
+every that many allocated bytes and protects its heap's uncommitted regions, so a value held
+across an allocation without a root faults at once (as in the test262 runner). Pages run many
+times slower under it; it is read once per process and never meant outside tests.
+
 ## Frames
 
 Each `<iframe>` with a browsing context (`WebHost::open_frame`: its `srcdoc`, `about:blank`,

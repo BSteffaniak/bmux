@@ -40,6 +40,26 @@ struct Inner {
     limit: usize,
 }
 
+impl Inner {
+    /// Evicts the least recently used entries until at most `bytes` remain.
+    fn evict_to(&mut self, bytes: usize) {
+        while self.bytes > bytes {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                self.bytes -= entry.cost();
+                self.by_source.remove(&address(&entry.source));
+            }
+        }
+    }
+}
+
 /// One engine's cache.
 pub struct CodeCache(Mutex<Inner>);
 
@@ -77,6 +97,21 @@ impl CodeCache {
             clock: 0,
             limit,
         }))
+    }
+
+    /// Keeps at most `limit` bytes from now on, evicting the least recently used entries
+    /// over it now.
+    #[cfg(any(feature = "bmux_js", test))]
+    pub fn set_limit(&self, limit: usize) {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.limit = limit;
+        cache.evict_to(limit);
+    }
+
+    /// The most bytes the cache keeps.
+    #[cfg(any(feature = "bmux_js", test))]
+    pub fn limit(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).limit
     }
 
     /// The cached code of `source`.
@@ -120,20 +155,8 @@ impl CodeCache {
         }
         cache.clock += 1;
         let clock = cache.clock;
-        while cache.bytes + cost > cache.limit {
-            let Some(oldest) = cache
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(key, _)| *key)
-            else {
-                break;
-            };
-            if let Some(entry) = cache.entries.remove(&oldest) {
-                cache.bytes -= entry.cost();
-                cache.by_source.remove(&address(&entry.source));
-            }
-        }
+        let keep = cache.limit - cost;
+        cache.evict_to(keep);
         cache.bytes += cost;
         // Code offered again for the same source keeps the stored copy of the source.
         let key = key(source);
@@ -228,6 +251,30 @@ mod tests {
         let before = cache.bytes();
         cache.store(&page(999), vec![0; 400]);
         assert!(cache.bytes() <= before);
+    }
+
+    #[test]
+    fn a_smaller_limit_evicts_down_to_it_and_bounds_later_stores() {
+        let cache = CodeCache::with_limit(64 * 1024);
+        for i in 0..50 {
+            cache.store(&page(i), vec![0; 400]);
+        }
+        assert!(cache.bytes() > 8 * 1024);
+        cache.set_limit(8 * 1024);
+        assert_eq!(cache.limit(), 8 * 1024);
+        assert!(cache.bytes() <= 8 * 1024);
+        // The most recently used stayed.
+        assert!(cache.lookup(&page(49)).is_some());
+        assert!(cache.lookup(&page(0)).is_none());
+        for i in 50..100 {
+            cache.store(&page(i), vec![0; 400]);
+            assert!(cache.bytes() <= 8 * 1024);
+        }
+        // Zero keeps nothing.
+        cache.set_limit(0);
+        assert_eq!(cache.bytes(), 0);
+        cache.store(&page(1), vec![0; 400]);
+        assert!(cache.lookup(&page(1)).is_none());
     }
 
     #[test]

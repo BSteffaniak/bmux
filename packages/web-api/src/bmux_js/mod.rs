@@ -158,6 +158,9 @@ impl BmuxJsEngine {
             clock: Some(Box::new(wall_clock)),
             tz_offset_minutes: TZ_OFFSET_MINUTES,
             atom_base: ATOM_BASE.get().cloned(),
+            // Stress runs return every empty region at each collection and fault on any
+            // stale handle into one.
+            protect_uncommitted_heap: gc_stress().is_some() || cfg!(debug_assertions),
             ..RuntimeOptions::default()
         }
     }
@@ -186,6 +189,9 @@ impl BmuxJsEngine {
         // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
         // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
         runtime.set_rejection_tracking(true);
+        if let Some(bytes) = gc_stress() {
+            runtime.set_gc_interval(Some(bytes));
+        }
         runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
         if defined.is_none() {
             runtime.set_script_code_cache(Some(Rc::new(ModuleCache)));
@@ -1298,11 +1304,41 @@ fn code_cache() -> &'static crate::code_cache::CodeCache {
 }
 
 /// The bytes the process's `bmux_js` code cache holds: code, sources and bookkeeping, as its
-/// bound (192 MiB, least recently used evicted first) counts them (diagnostics and
-/// benchmarks).
+/// bound ([`code_cache_limit`], least recently used evicted first) counts them (diagnostics
+/// and benchmarks).
 #[must_use]
 pub fn code_cache_bytes() -> usize {
     code_cache().bytes()
+}
+
+/// The most bytes the process's `bmux_js` code cache keeps
+/// (192 MiB unless a host set another with [`set_code_cache_limit`]).
+#[must_use]
+pub fn code_cache_limit() -> usize {
+    code_cache().limit()
+}
+
+/// Bounds the process's `bmux_js` code cache to `bytes` (code, sources and bookkeeping).
+///
+/// The least recently used entries over it are evicted now. A long-lived host with many
+/// documents sets it from its memory policy; `0` turns caching off (every document compiles
+/// its scripts).
+pub fn set_code_cache_limit(bytes: usize) {
+    code_cache().set_limit(bytes);
+}
+
+/// `BMUX_JS_GC_STRESS=<bytes>`, read once: a test knob that collects after every that many
+/// allocated bytes in every document's runtime and protects the heap's uncommitted regions,
+/// so a value held across an allocation without a root faults at once. It makes pages many
+/// times slower; never set it outside tests.
+fn gc_stress() -> Option<usize> {
+    static STRESS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *STRESS.get_or_init(|| {
+        std::env::var("BMUX_JS_GC_STRESS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&bytes| bytes > 0)
+    })
 }
 
 /// Evaluates a classic script. The runtime reuses (or fills) the code cache for large sources
