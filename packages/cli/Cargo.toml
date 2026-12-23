@@ -137,6 +137,7 @@ bmux_performance_plugin = { workspace = true, optional = true }
 bmux_permissions_plugin = { workspace = true, optional = true }
 bmux_playbook_plugin = { workspace = true, optional = true }
 bmux_plugin_cli_plugin = { workspace = true, optional = true }
+bmux_marketplace_plugin = { workspace = true, optional = true }
 bmux_ports_plugin = { workspace = true, optional = true }
 bmux_presenter_plugin = { workspace = true, optional = true }
 bmux_prompted_actions_plugin = { workspace = true, optional = true }
@@ -224,6 +225,46 @@ default = [
     "image-protocols",
 ]
 
+# What published builds are made with. A plugin that this leaves out is packaged
+# for the official plugin repository instead (scripts/package-marketplace-plugins.py).
+release = ["default"]
+
+# `default` with only the plugins everyone needs every day. `release` becomes
+# this once the official plugin repository offers the others.
+everyday = [
+    "device-seal",
+    "web",
+    "bundled-fonts",
+    "bracketed-paste",
+    "compression",
+    "everyday-plugins",
+    "kitty-keyboard",
+    "image-protocols",
+]
+everyday-plugins = [
+    "bundled-plugin-cli",
+    "bundled-plugin-clients",
+    "bundled-plugin-clipboard",
+    "bundled-plugin-command-palette",
+    "bundled-plugin-connections",
+    "bundled-plugin-contexts",
+    "bundled-plugin-decoration",
+    "bundled-plugin-finder",
+    "bundled-plugin-marketplace",
+    "bundled-plugin-pane-runtime",
+    "bundled-plugin-permissions",
+    "bundled-plugin-prompted-actions",
+    "bundled-plugin-sessions",
+    "bundled-plugin-snapshot",
+    "bundled-plugin-tab-bar",
+    "bundled-plugin-theme",
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "bundled-visual-adapters",
+    "moosicbox_log_runtime/log-bridge",
+    "moosicbox_log_runtime/tracing-bridge",
+]
+
 # Development features
 fail-on-warnings = [
     "bmux_broadcast_plugin_api/fail-on-warnings",
@@ -253,6 +294,7 @@ fail-on-warnings = [
     "bmux_keybind/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_pane_runtime_plugin?/fail-on-warnings",
+    "bmux_marketplace_plugin?/fail-on-warnings",
     "bmux_ports_plugin?/fail-on-warnings",
     "bmux_permissions_plugin_api/fail-on-warnings",
     "bmux_permissions_plugin?/fail-on-warnings",
@@ -351,6 +393,7 @@ bundled-plugins = [
     "bundled-plugin-contexts",
     "bundled-plugin-control-catalog",
     "bundled-plugin-pane-runtime",
+    "bundled-plugin-marketplace",
     "bundled-plugin-ports",
     "bundled-plugin-performance",
     "bundled-plugin-permissions",
@@ -409,6 +452,7 @@ bundled-plugin-feedback-embedded-bcode = [
     "bundled-plugin-feedback",
 ]
 bundled-plugin-finder = ["dep:bmux_finder_plugin"]
+bundled-plugin-marketplace = ["dep:bmux_marketplace_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
 bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
@@ -483,6 +527,8 @@ image-sixel = [
 [dev-dependencies]
 bmux_cluster_plugin_api     = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
+# The marketplace test publishes a repository to install from.
+bmux_plugin_repository = { workspace = true }
 # The mobile core pairs and attaches against a real host in remote-access tests.
 bmux_mobile_core = { workspace = true }
 # Remote-access acceptance tests drive real terminals and run a loopback relay.

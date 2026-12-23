@@ -5121,6 +5121,7 @@ dependencies = [
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_local_terminal",
+ "bmux_marketplace_plugin",
  "bmux_mobile_core",
  "bmux_pane_runtime_plugin",
  "bmux_pane_runtime_plugin_api",
@@ -5133,6 +5134,7 @@ dependencies = [
  "bmux_playbook_plugin",
  "bmux_plugin",
  "bmux_plugin_cli_plugin",
+ "bmux_plugin_repository",
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
  "bmux_plugin_sdk",
@@ -5808,9 +5810,12 @@ dependencies = [
 name = "bmux_example_live_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_attach_input_protocol",
  "bmux_ipc",
+ "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_ui",
  "serde",
 ]
 
@@ -6144,6 +6149,37 @@ dependencies = [
  "pulldown-cmark",
  "smallvec",
  "url 2.5.9",
+]
+
+[[package]]
+name = "bmux_marketplace_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_marketplace_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_repository",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_ports_discovery",
+ "serde",
+ "serde_json",
+ "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_log 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
+name = "bmux_marketplace_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
 ]
 
 [[package]]

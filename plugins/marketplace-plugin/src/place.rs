@@ -1,0 +1,269 @@
+//! The plugins a person's command or screen works on: those of the server it
+//! is connected to or, without one, those of this machine.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bmux_marketplace_plugin_api::marketplace_types::{
+    Catalog, InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest,
+    PluginResult, Repository, RepositoryOffer,
+};
+use bmux_plugin::AsyncServiceClient;
+use bmux_plugin_sdk::author;
+use bmux_plugin_sdk::{PluginHostServices, TypedDispatchClient, TypedDispatchClientError};
+
+use crate::convert::{describe, other};
+use crate::declaration::provides::{marketplace_commands, marketplace_state};
+use crate::installer::Installer;
+
+/// How often a job on the server is asked about.
+const POLL: Duration = Duration::from_millis(150);
+
+pub type Result<T> = std::result::Result<T, MarketplaceError>;
+
+/// How the server is reached.
+#[derive(Clone)]
+pub enum Route {
+    /// With the command under way, and only until it returns.
+    Command(PluginHostServices),
+    /// Through the attached client, for as long as it is attached.
+    Attached(AsyncServiceClient),
+}
+
+impl TypedDispatchClient for Route {
+    fn requires_service_contracts(&self) -> bool {
+        match self {
+            Self::Command(host) => host.requires_service_contracts(),
+            Self::Attached(route) => route.requires_service_contracts(),
+        }
+    }
+
+    async fn invoke_service_raw(
+        &mut self,
+        capability: &str,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> std::result::Result<Vec<u8>, TypedDispatchClientError> {
+        match self {
+            Self::Command(host) => {
+                host.invoke_service_raw(capability, kind, interface_id, operation, payload)
+                    .await
+            }
+            Self::Attached(route) => {
+                route
+                    .invoke_service_raw(capability, kind, interface_id, operation, payload)
+                    .await
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Place {
+    /// The machine of the server this client is connected to.
+    Server {
+        state: Box<marketplace_state::v1::Client<Route>>,
+        commands: Box<marketplace_commands::v1::Client<Route>>,
+    },
+    /// This machine, with no server to tell.
+    Here(Arc<Installer>),
+}
+
+fn unreachable(error: &author::Error) -> MarketplaceError {
+    other(format!("the bmux server did not answer: {}", error.message))
+}
+
+/// Call the server's service or this machine's installer.
+macro_rules! ask {
+    ($place:expr, $client:ident . $remote:ident ( $($remote_arg:expr),* ), $local:ident ( $($local_arg:expr),* )) => {
+        match $place {
+            Self::Server { $client, .. } => $client
+                .$remote($($remote_arg),*)
+                .await
+                .unwrap_or_else(|error| Err(unreachable(&error))),
+            Self::Here(installer) => installer.$local($($local_arg),*).await,
+        }
+    };
+}
+
+impl Place {
+    #[must_use]
+    pub fn server(route: Route) -> Self {
+        Self::Server {
+            state: Box::new(marketplace_state::v1::Client::remote(route.clone())),
+            commands: Box::new(marketplace_commands::v1::Client::remote(route)),
+        }
+    }
+
+    pub async fn machine(&self) -> Result<Machine> {
+        ask!(self, state.machine(), machine())
+    }
+
+    pub async fn repositories(&self) -> Result<Vec<Repository>> {
+        ask!(self, state.repositories(), repositories())
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Catalog> {
+        ask!(self, state.search(query.to_owned()), search(query))
+    }
+
+    pub async fn installed(&self) -> Result<Vec<InstalledPlugin>> {
+        ask!(self, state.installed(), installed())
+    }
+
+    pub async fn probe(&self, location: &str) -> Result<RepositoryOffer> {
+        ask!(
+            self,
+            commands.probe_repository(location.to_owned()),
+            probe(location)
+        )
+    }
+
+    pub async fn add_repository(&self, location: &str, key: Option<&str>) -> Result<Repository> {
+        ask!(
+            self,
+            commands.add_repository(location.to_owned(), key.map(str::to_owned)),
+            add_repository(location, key)
+        )
+    }
+
+    pub async fn remove_repository(&self, id: &str) -> Result<()> {
+        ask!(
+            self,
+            commands.remove_repository(id.to_owned()),
+            remove_repository(id)
+        )
+    }
+
+    pub async fn approve_key(&self, id: &str, key: &str) -> Result<()> {
+        ask!(
+            self,
+            commands.approve_key(id.to_owned(), key.to_owned()),
+            approve_key(id, key)
+        )
+    }
+
+    pub async fn refresh(&self) -> Result<Vec<Repository>> {
+        ask!(self, commands.refresh(), refresh())
+    }
+
+    pub async fn plan_install(&self, plugins: Vec<PluginRequest>) -> Result<Plan> {
+        ask!(self, commands.plan_install(plugins), plan_install(plugins))
+    }
+
+    /// Plan updating the plugins `named`, or all of them.
+    pub async fn plan_updates(&self, named: Vec<String>) -> Result<Plan> {
+        ask!(self, commands.plan_updates(named), plan_updates(named))
+    }
+
+    /// Carry out a plan, telling `progress` what happens.
+    pub async fn carry_out(
+        &self,
+        token: &str,
+        progress: impl FnMut(&str) + Send,
+    ) -> Result<Vec<PluginResult>> {
+        match self {
+            Self::Server { commands, .. } => {
+                let started = commands.carry_out(token.to_owned()).await;
+                self.follow(started, progress).await
+            }
+            Self::Here(installer) => {
+                let plan = installer.take_plan(token)?;
+                let job = installer.new_job();
+                installer.carry_out(&plan, &job).await;
+                finished(installer.job(job.id()))
+            }
+        }
+    }
+
+    pub async fn remove(
+        &self,
+        id: &str,
+        even_if_needed: bool,
+        progress: impl FnMut(&str) + Send,
+    ) -> Result<Vec<PluginResult>> {
+        match self {
+            Self::Server { commands, .. } => {
+                let started = commands.remove(id.to_owned(), even_if_needed).await;
+                self.follow(started, progress).await
+            }
+            Self::Here(installer) => {
+                installer.check_removal(id, even_if_needed).await?;
+                let job = installer.new_job();
+                installer.remove(id, &job).await;
+                finished(installer.job(job.id()))
+            }
+        }
+    }
+
+    pub async fn roll_back(
+        &self,
+        id: &str,
+        progress: impl FnMut(&str) + Send,
+    ) -> Result<Vec<PluginResult>> {
+        match self {
+            Self::Server { commands, .. } => {
+                let started = commands.roll_back(id.to_owned()).await;
+                self.follow(started, progress).await
+            }
+            Self::Here(installer) => {
+                let job = installer.new_job();
+                installer.roll_back(id, &job).await;
+                finished(installer.job(job.id()))
+            }
+        }
+    }
+
+    async fn follow(
+        &self,
+        started: author::Result<Result<u64>>,
+        mut progress: impl FnMut(&str) + Send,
+    ) -> Result<Vec<PluginResult>> {
+        let id = started.unwrap_or_else(|error| Err(unreachable(&error)))?;
+        let Self::Server { state, .. } = self else {
+            return finished(None);
+        };
+        loop {
+            match state.job(id).await.map_err(|error| unreachable(&error))? {
+                Some(JobState::Working { activity }) => progress(&activity),
+                job => return finished(job),
+            }
+            bmux_plugin_sdk::rt::time::sleep(POLL).await;
+        }
+    }
+}
+
+fn finished(job: Option<JobState>) -> Result<Vec<PluginResult>> {
+    match job {
+        Some(JobState::Done { results }) => Ok(results),
+        Some(JobState::Failed { problem }) => Err(other(problem)),
+        Some(JobState::Working { .. }) | None => Err(other(
+            "what became of the change is unknown; see `bmux plugin installed`",
+        )),
+    }
+}
+
+/// The repository `named` by its id, name or location.
+pub fn find_repository<'a>(repositories: &'a [Repository], named: &str) -> Result<&'a Repository> {
+    let mut found = repositories.iter().filter(|repository| {
+        repository.id == named
+            || repository.location.trim_end_matches('/') == named.trim_end_matches('/')
+            || repository.name.as_deref() == Some(named)
+            || bmux_plugin_repository::RepositoryLocation::parse(named)
+                .is_ok_and(|location| location.id() == repository.id)
+    });
+    match (found.next(), found.next()) {
+        (Some(repository), None) => Ok(repository),
+        (Some(_), Some(_)) => Err(other(format!(
+            "several repositories are named '{named}'; use its id or location"
+        ))),
+        (None, _) => Err(other(format!("no repository '{named}' is configured"))),
+    }
+}
+
+/// An error as an author error, for a command to fail with.
+pub fn failure(error: &MarketplaceError) -> author::Error {
+    author::Error::failed(describe(error))
+}

@@ -6,8 +6,10 @@ packages/plugin-sdk/bpdl/host.bpdl host-lifecycle-types 51eaa797df027ccedf932364
 packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c2d7c53fec12755b849ddb6c7a0860b62f35d093e9ca5
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-types/v1 2cea3c932fc43a7e29d88fc5fb7d3e8a20776a47c84e4a2b4cd0a21f9e95210e
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-state/v1 0a1460808f9ca54082c17140a9412a94d90e91abc3e7f94c6ba090243688903c
+packages/plugin-sdk/bpdl/host.bpdl host-plugin-problems/v1 c79b849ea3f278b57440617436b848e730f7a215757d214074d3ac2664d855e0
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-commands/v1 c1b604356af5c6fe30222cba4fbad3c1f267a6d1d82b37c506009499e2a73bfc
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-events/v1 c426c37db01e7697af43ba6df8f00a89a8b18d15fda9f0ede73afabb1ff3ac3f
+packages/plugin-sdk/bpdl/host.bpdl host-installed-events/v1 428b644c0bcc073e5b6899438104d96f6c5bc87c86125726a36b8413ad522ad2
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-protocol b95c7f9a3cb0d81bb03a8d081079995e79632e1845532f713509d35a3c53f2ab
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-delta c9d8e427b9b958db5a681a8676dac904a1e757d3dd466dbbb0ba4a56ba015380
 packages/tui/bpdl/tui-input.bpdl tui-input eace78463fa8a6bff5bcd54aa9a2c3243e4291144591b3ab9219aaad29bf4490
@@ -118,6 +120,9 @@ plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-events d3f0
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-input-hooks/v3 c368c9a1471ea947842dc45fadfd6fee4cce4ca2e719d31056c57e4b6947e2e2
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-checkpoint-recovery 16b0c01511346ba50edd6b78898ceb9791a920b7178fc4931cff9d62352e90f5
 plugins/feedback-plugin/bpdl/feedback-plugin.bpdl feedback-commands/v1 dd7d57ee47a56366ce03387c1e4343b208c83f7f165b2bf0d567772f550ae511
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-types 63367fba2eabe8cdfacec7dcb50a5d1c325bb82382c78791274a6d523a4a37ef
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1 0632a33cc8a4618cf9f257546b4f92fb3bfee3785975005625a18d6a204eac1e
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-commands/v1 d1067bff4e3581f4b5dd2550c8ccd57809addc7ce8c96d7fff5be4b280d91df2
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-live-presentation-v1 8a848aa432552b7966713ce9528ee9a11caf9e4436f1e671d4a2c34f4c50f303

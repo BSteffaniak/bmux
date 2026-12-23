@@ -1,0 +1,256 @@
+//! The service: the plugins of the machine this server runs on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bmux_marketplace_plugin_api::marketplace_types::{
+    Catalog, InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, Repository,
+    RepositoryOffer,
+};
+use bmux_plugin_sdk::author::{self, Call};
+use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
+use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
+use bmux_plugin_sdk::host_points::{
+    host_plugin_problems, host_plugins_commands, host_plugins_state,
+};
+use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
+
+use crate::MarketplacePlugin;
+use crate::declaration::provides::{marketplace_commands, marketplace_state};
+use crate::installer::{Host, HostFuture, Installer, Job};
+
+/// What the host names itself as when no plugin makes a call.
+const HOST: &str = "bmux.core";
+
+/// How long the host may take to replace a plugin: work under way ends first,
+/// and an operating system may take minutes to check a library it has not seen.
+const CHANGE_TIME: Duration = Duration::from_mins(10);
+
+/// The server this plugin runs in.
+pub struct Server(pub PluginHostServices);
+
+impl Server {
+    async fn call<R: serde::de::DeserializeOwned>(
+        &self,
+        (capability, kind): (&str, ServiceKind),
+        interface: &str,
+        operation: &str,
+        request: &(impl serde::Serialize + Sync),
+        time: Option<Duration>,
+    ) -> Result<R, String> {
+        let payload =
+            bmux_plugin_sdk::encode_service_message(request).map_err(|error| error.to_string())?;
+        let answer = self
+            .0
+            .call_service_async(
+                HostServiceOwnedRequest::new(capability, kind, interface, operation, payload)
+                    .with_timeout(time),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        bmux_plugin_sdk::decode_service_message(&answer).map_err(|error| error.to_string())
+    }
+
+    async fn read<R: serde::de::DeserializeOwned + Default>(
+        &self,
+        interface: &str,
+        operation: &str,
+    ) -> R {
+        self.call(
+            ("bmux.plugins.read", ServiceKind::Query),
+            interface,
+            operation,
+            &(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            switchy_log::warn!(%operation, %error, "the host did not describe its plugins");
+            R::default()
+        })
+    }
+}
+
+impl Host for Server {
+    fn sync<'a>(&'a self, id: &'a str) -> HostFuture<'a, Option<Result<Change, String>>> {
+        Box::pin(async move {
+            Some(
+                self.call(
+                    ("bmux.plugins.manage", ServiceKind::Command),
+                    host_plugins_commands::INTERFACE_ID_STR,
+                    host_plugins_commands::OP_SYNC.as_str(),
+                    &host_plugins_commands::client::SyncRequest {
+                        plugin_id: id.to_owned(),
+                        reload: false,
+                    },
+                    Some(CHANGE_TIME),
+                )
+                .await,
+            )
+        })
+    }
+
+    fn running(&self) -> HostFuture<'_, Vec<RunningPlugin>> {
+        Box::pin(async {
+            self.read(
+                host_plugins_state::INTERFACE_ID_STR,
+                host_plugins_state::OP_RUNNING.as_str(),
+            )
+            .await
+        })
+    }
+
+    fn problems(&self) -> HostFuture<'_, Vec<PluginProblem>> {
+        Box::pin(async {
+            self.read(
+                host_plugin_problems::INTERFACE_ID_STR,
+                host_plugin_problems::OP_PROBLEMS.as_str(),
+            )
+            .await
+        })
+    }
+}
+
+type Answer<T> = author::Result<Result<T, MarketplaceError>>;
+
+/// Refuse a call another plugin makes. A person's own client, and this
+/// plugin's part in it, may ask.
+fn for_a_person(cx: &Call) -> Result<(), MarketplaceError> {
+    match cx.caller_plugin_id() {
+        Some(HOST | crate::PLUGIN_ID) => Ok(()),
+        _ => Err(MarketplaceError::NotAllowed),
+    }
+}
+
+impl MarketplacePlugin {
+    /// Start `work` on a job of its own.
+    fn work<F>(
+        &self,
+        installer: &Arc<Installer>,
+        work: impl FnOnce(Arc<Installer>, Job) -> F,
+    ) -> Result<u64, MarketplaceError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let tasks = self
+            .tasks
+            .get()
+            .ok_or_else(|| crate::convert::other("the server cannot start work"))?;
+        let job = installer.new_job();
+        let id = job.id();
+        drop(tasks.spawn_with_name("change plugins", work(Arc::clone(installer), job)));
+        Ok(id)
+    }
+
+    fn allowed(&self, cx: &Call) -> author::Result<Result<&Arc<Installer>, MarketplaceError>> {
+        if let Err(refusal) = for_a_person(cx) {
+            return Ok(Err(refusal));
+        }
+        self.installer
+            .get()
+            .map(Ok)
+            .ok_or_else(|| author::Error::unavailable("the marketplace is not active"))
+    }
+}
+
+/// The installer, or the refusal as the operation's answer.
+macro_rules! installer {
+    ($self:ident, $cx:ident) => {
+        match $self.allowed($cx)? {
+            Ok(installer) => installer,
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    };
+}
+
+// Contract operations are `async fn` by signature; some have nothing to await.
+#[allow(clippy::unused_async_trait_impl)]
+impl marketplace_state::v1::MarketplaceState for MarketplacePlugin {
+    async fn machine(&self, cx: &Call) -> Answer<Machine> {
+        Ok(installer!(self, cx).machine().await)
+    }
+
+    async fn repositories(&self, cx: &Call) -> Answer<Vec<Repository>> {
+        Ok(installer!(self, cx).repositories().await)
+    }
+
+    async fn search(&self, cx: &Call, query: String) -> Answer<Catalog> {
+        Ok(installer!(self, cx).search(&query).await)
+    }
+
+    async fn installed(&self, cx: &Call) -> Answer<Vec<InstalledPlugin>> {
+        Ok(installer!(self, cx).installed().await)
+    }
+
+    async fn job(&self, cx: &Call, id: u64) -> author::Result<Option<JobState>> {
+        Ok(self
+            .allowed(cx)?
+            .ok()
+            .and_then(|installer| installer.job(id)))
+    }
+}
+
+// As above: a job only starts here.
+#[allow(clippy::unused_async_trait_impl)]
+impl marketplace_commands::v1::MarketplaceCommands for MarketplacePlugin {
+    async fn probe_repository(&self, cx: &Call, location: String) -> Answer<RepositoryOffer> {
+        Ok(installer!(self, cx).probe(&location).await)
+    }
+
+    async fn add_repository(
+        &self,
+        cx: &Call,
+        location: String,
+        key: Option<String>,
+    ) -> Answer<Repository> {
+        Ok(installer!(self, cx)
+            .add_repository(&location, key.as_deref())
+            .await)
+    }
+
+    async fn remove_repository(&self, cx: &Call, id: String) -> Answer<()> {
+        Ok(installer!(self, cx).remove_repository(&id).await)
+    }
+
+    async fn approve_key(&self, cx: &Call, id: String, key: String) -> Answer<()> {
+        Ok(installer!(self, cx).approve_key(&id, &key).await)
+    }
+
+    async fn refresh(&self, cx: &Call) -> Answer<Vec<Repository>> {
+        Ok(installer!(self, cx).refresh().await)
+    }
+
+    async fn plan_install(&self, cx: &Call, plugins: Vec<PluginRequest>) -> Answer<Plan> {
+        Ok(installer!(self, cx).plan_install(plugins).await)
+    }
+
+    async fn plan_updates(&self, cx: &Call, plugins: Vec<String>) -> Answer<Plan> {
+        Ok(installer!(self, cx).plan_updates(plugins).await)
+    }
+
+    async fn carry_out(&self, cx: &Call, token: String) -> Answer<u64> {
+        let installer = installer!(self, cx);
+        Ok(installer.take_plan(&token).and_then(|plan| {
+            self.work(installer, |installer, job| async move {
+                installer.carry_out(&plan, &job).await;
+            })
+        }))
+    }
+
+    async fn remove(&self, cx: &Call, id: String, even_if_needed: bool) -> Answer<u64> {
+        let installer = installer!(self, cx);
+        if let Err(refusal) = installer.check_removal(&id, even_if_needed).await {
+            return Ok(Err(refusal));
+        }
+        Ok(self.work(installer, |installer, job| async move {
+            installer.remove(&id, &job).await;
+        }))
+    }
+
+    async fn roll_back(&self, cx: &Call, id: String) -> Answer<u64> {
+        let installer = installer!(self, cx);
+        Ok(self.work(installer, |installer, job| async move {
+            installer.roll_back(&id, &job).await;
+        }))
+    }
+}

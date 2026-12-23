@@ -1415,6 +1415,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
@@ -1425,7 +1426,6 @@ Commands:
   grant-hot-path-override          Grant scoped hot-path override
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
-  plugin                           
   ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
@@ -1652,6 +1652,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
@@ -1662,7 +1663,6 @@ Commands:
   grant-hot-path-override          Grant scoped hot-path override
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
-  plugin                           
   ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  

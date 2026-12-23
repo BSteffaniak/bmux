@@ -1,0 +1,539 @@
+//! Installing plugins on one machine: the repository library, and a running
+//! server brought in line with what it installed.
+//!
+//! A change is planned first and carried out by the plan's token, so what a
+//! person confirmed is exactly what happens. Carrying one out downloads and
+//! checks everything before anything is selected, and then has the server
+//! start each plugin. One that does not start is taken back: the version
+//! before it is selected again, or none.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bmux_marketplace_plugin_api::marketplace_types::{
+    InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, PluginResult,
+    Repository, RepositoryOffer, ResultKind,
+};
+use bmux_plugin_repository::{
+    Config, InstallPlan, Parts, PlanRequest, PluginRepositories, PublicKey, RepositoryLocation,
+};
+use bmux_plugin_sdk::definition::ComponentRole;
+use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
+use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
+
+use crate::convert::{self, ErrorOf, other};
+
+type Result<T, E = MarketplaceError> = std::result::Result<T, E>;
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Plans waiting to be carried out, and finished jobs waiting to be read.
+const KEPT: usize = 16;
+
+/// The server whose plugins these are.
+pub trait Host: Send + Sync {
+    /// Bring one plugin in line with what is installed. `None` when no server
+    /// runs.
+    fn sync<'a>(&'a self, id: &'a str) -> HostFuture<'a, Option<Result<Change, String>>>;
+    fn running(&self) -> HostFuture<'_, Vec<RunningPlugin>>;
+    fn problems(&self) -> HostFuture<'_, Vec<PluginProblem>>;
+}
+
+/// No server runs: what is installed is used when one starts.
+pub struct NoServer;
+
+impl Host for NoServer {
+    fn sync<'a>(&'a self, _id: &'a str) -> HostFuture<'a, Option<Result<Change, String>>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    fn running(&self) -> HostFuture<'_, Vec<RunningPlugin>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
+    fn problems(&self) -> HostFuture<'_, Vec<PluginProblem>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+}
+
+/// Work under way or finished.
+#[derive(Default)]
+struct Jobs {
+    last: u64,
+    states: BTreeMap<u64, JobState>,
+}
+
+impl Jobs {
+    fn record(&mut self, id: u64, state: JobState) {
+        self.states.insert(id, state);
+        while self.states.len() > KEPT {
+            self.states.pop_first();
+        }
+    }
+}
+
+/// What a job reports to.
+#[derive(Clone)]
+pub struct Job {
+    id: u64,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+impl Job {
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn set(&self, state: JobState) {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(self.id, state);
+    }
+
+    fn working(&self, activity: impl Into<String>) {
+        self.set(JobState::Working {
+            activity: activity.into(),
+        });
+    }
+
+    fn finish(&self, outcome: Result<Vec<PluginResult>>) {
+        self.set(match outcome {
+            Ok(results) => JobState::Done { results },
+            Err(error) => JobState::Failed {
+                problem: convert::describe(&error),
+            },
+        });
+    }
+}
+
+/// Where one machine keeps plugins and what is known of repositories.
+pub struct Places {
+    pub data_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+/// See the [module documentation](self).
+pub struct Installer {
+    repositories: PluginRepositories,
+    host: Arc<dyn Host>,
+    /// Plugins from elsewhere, such as a development folder.
+    present: BTreeMap<String, String>,
+    plans: Mutex<Vec<(String, InstallPlan)>>,
+    jobs: Arc<Mutex<Jobs>>,
+    /// One change at a time.
+    changing: switchy_async::sync::Mutex<()>,
+}
+
+impl Installer {
+    /// The installer for `places`, with the plugins `registered` there.
+    #[must_use]
+    pub fn new(
+        places: &Places,
+        registered: &[bmux_plugin_sdk::RegisteredPluginInfo],
+        host: Arc<dyn Host>,
+    ) -> Self {
+        let root = places.data_dir.join("installed-plugins");
+        let own = places.state_dir.join("plugins").join("marketplace");
+        let mut config = Config::new(
+            own.join("repositories.json"),
+            own.join("indexes"),
+            root.clone(),
+            bmux_plugin::HOST_TARGET,
+            vec![bmux_plugin::HOST_COMPATIBILITY.to_owned()],
+        );
+        config.builtin = crate::official::repositories();
+        config.user_agent = Some("bmux".to_owned());
+        let versions = |bundled: bool| {
+            registered
+                .iter()
+                .filter(|plugin| plugin.bundled_static == bundled)
+                .filter(|plugin| bundled || !is_under(&root, plugin.dynamic_manifest.as_deref()))
+                .map(|plugin| (plugin.id.clone(), plugin.version.clone()))
+                .collect()
+        };
+        config.bundled = versions(true);
+        Self {
+            present: versions(false),
+            repositories: PluginRepositories::new(config),
+            host,
+            plans: Mutex::default(),
+            jobs: Arc::default(),
+            changing: switchy_async::sync::Mutex::new(()),
+        }
+    }
+
+    /// This place, told apart from any other by a file kept in it.
+    pub async fn machine(&self) -> Result<Machine> {
+        let config = self.repositories.config();
+        let file = config.install_root.join(".place");
+        let id = bmux_plugin_sdk::rt::spawn_blocking(move || place_id(&file))
+            .await
+            .map_err(|error| other(error.to_string()))?
+            .map_err(|error| other(error.to_string()))?;
+        Ok(Machine {
+            id,
+            name: bmux_ports_discovery::host_name().unwrap_or_else(|| "this machine".to_owned()),
+            target: config.target.clone(),
+            compatibility: config.compatibility.join(", "),
+        })
+    }
+
+    pub async fn repositories(&self) -> Result<Vec<Repository>> {
+        let infos = self.repositories.repositories().await.map_err(lib)?;
+        Ok(infos.into_iter().map(convert::repository).collect())
+    }
+
+    pub async fn probe(&self, location: &str) -> Result<RepositoryOffer> {
+        let location = RepositoryLocation::parse(location).map_err(lib)?;
+        let probe = self.repositories.probe(location).await.map_err(lib)?;
+        Ok(convert::offer(probe))
+    }
+
+    pub async fn add_repository(&self, location: &str, key: Option<&str>) -> Result<Repository> {
+        let location = RepositoryLocation::parse(location).map_err(lib)?;
+        let key = key.map(parse_key).transpose()?;
+        let info = self.repositories.add(location, key).await.map_err(lib)?;
+        Ok(convert::repository(info))
+    }
+
+    pub async fn remove_repository(&self, id: &str) -> Result<()> {
+        self.repositories.remove_repository(id).await.map_err(lib)
+    }
+
+    pub async fn approve_key(&self, id: &str, key: &str) -> Result<()> {
+        self.repositories
+            .approve_key(id, parse_key(key)?)
+            .await
+            .map_err(lib)?;
+        self.repositories.refresh(id).await.map(|_| ()).map_err(lib)
+    }
+
+    /// Fetch every index again. One that fails keeps its last good index and
+    /// says why.
+    pub async fn refresh(&self) -> Result<Vec<Repository>> {
+        let known = self.repositories.repositories().await.map_err(lib)?;
+        let mut listed = Vec::with_capacity(known.len());
+        for info in known {
+            listed.push(match self.repositories.refresh(&info.id).await {
+                Ok(info) => convert::repository(info),
+                Err(error) => {
+                    let mut old = convert::repository(info);
+                    match lib(error) {
+                        MarketplaceError::KeyChanged { change } => old.key_change = Some(change),
+                        error => old.problem = Some(convert::describe(&error)),
+                    }
+                    old
+                }
+            });
+        }
+        Ok(listed)
+    }
+
+    pub async fn search(
+        &self,
+        query: &str,
+    ) -> Result<bmux_marketplace_plugin_api::marketplace_types::Catalog> {
+        let catalog = self.repositories.search(query).await.map_err(lib)?;
+        Ok(convert::catalog(catalog))
+    }
+
+    pub async fn installed(&self) -> Result<Vec<InstalledPlugin>> {
+        let repositories = self.repositories.repositories().await.map_err(lib)?;
+        let running = self.host.running().await;
+        let problems = self.host.problems().await;
+        let installed = self.repositories.installed().await.map_err(lib)?;
+        Ok(installed
+            .into_iter()
+            .map(|(id, plugin)| {
+                let mut listed = convert::installed(id, plugin, &repositories);
+                listed.running = running
+                    .iter()
+                    .find(|plugin| plugin.id == listed.id && !plugin.bundled)
+                    .map(|plugin| plugin.version.clone());
+                if listed.problem.is_none() {
+                    listed.problem = problems
+                        .iter()
+                        .find(|problem| problem.id == listed.id)
+                        .map(|problem| problem.reason.clone());
+                }
+                listed
+            })
+            .filter(|plugin| plugin.version.is_some() || plugin.problem.is_some())
+            .collect())
+    }
+
+    pub async fn plan_install(&self, plugins: Vec<PluginRequest>) -> Result<Plan> {
+        let request = PlanRequest {
+            plugins: plugins.into_iter().map(convert::request).collect(),
+            present: self.present.clone(),
+            parts: Parts::All,
+        };
+        let plan = self.repositories.plan(request).await.map_err(lib)?;
+        Ok(self.keep_plan(plan))
+    }
+
+    /// Plan installing just the clients' part of `plugins` here, for a server
+    /// on another machine that has the plugins in `there`.
+    pub async fn plan_client_parts(
+        &self,
+        plugins: Vec<PluginRequest>,
+        there: BTreeMap<String, String>,
+    ) -> Result<Plan> {
+        let mut present = there;
+        present.extend(self.present.clone());
+        present.retain(|id, _| plugins.iter().all(|plugin| plugin.id != *id));
+        let request = PlanRequest {
+            plugins: plugins.into_iter().map(convert::request).collect(),
+            present,
+            parts: Parts::Only(ComponentRole::Frontend),
+        };
+        let plan = self.repositories.plan(request).await.map_err(lib)?;
+        Ok(self.keep_plan(plan))
+    }
+
+    /// Whether just the clients' part of `id` is installed here.
+    pub async fn is_client_part(&self, id: &str) -> Result<bool> {
+        let installed = self.repositories.installed().await.map_err(lib)?;
+        Ok(installed
+            .get(id)
+            .and_then(|plugin| plugin.as_ref().ok())
+            .and_then(|plugin| plugin.selection.as_ref()?.current.as_ref())
+            .is_some_and(|current| current.only == Some(ComponentRole::Frontend)))
+    }
+
+    /// Plan updating the plugins `named`, or all that came from a repository.
+    pub async fn plan_updates(&self, named: Vec<String>) -> Result<Plan> {
+        if !named.is_empty() {
+            let installed = self.repositories.installed().await.map_err(lib)?;
+            if let Some(missing) = named.iter().find(|id| !installed.contains_key(*id)) {
+                return Err(other(format!("'{missing}' is not installed")));
+            }
+        }
+        let plan = self
+            .repositories
+            .plan_updates(named, self.present.clone())
+            .await
+            .map_err(lib)?;
+        Ok(self.keep_plan(plan))
+    }
+
+    fn keep_plan(&self, plan: InstallPlan) -> Plan {
+        let token = switchy_uuid::Uuid::new_v4().simple();
+        let shown = convert::plan(token.clone(), &plan);
+        let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        if plans.len() == KEPT {
+            plans.remove(0);
+        }
+        plans.push((token, plan));
+        shown
+    }
+
+    /// Take the plan `token` names; it is good for one use.
+    pub fn take_plan(&self, token: &str) -> Result<InstallPlan> {
+        let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = plans
+            .iter()
+            .position(|(known, _)| known == token)
+            .ok_or(MarketplaceError::OutdatedPlan)?;
+        Ok(plans.remove(at).1)
+    }
+
+    /// A job to report work to.
+    #[must_use]
+    pub fn new_job(&self) -> Job {
+        let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        jobs.last += 1;
+        let job = Job {
+            id: jobs.last,
+            jobs: Arc::clone(&self.jobs),
+        };
+        drop(jobs);
+        job.working("Waiting for other changes to finish");
+        job
+    }
+
+    #[must_use]
+    pub fn job(&self, id: u64) -> Option<JobState> {
+        let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        jobs.states.get(&id).cloned()
+    }
+
+    /// Install `plan`'s plugins and have the server use them.
+    pub async fn carry_out(&self, plan: &InstallPlan, job: &Job) {
+        let _one = self.changing.lock().await;
+        job.finish(self.install(plan, job).await);
+    }
+
+    async fn install(&self, plan: &InstallPlan, job: &Job) -> Result<Vec<PluginResult>> {
+        let names = plan
+            .steps
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        job.working(format!("Downloading and checking {names}"));
+        let staged = self.repositories.stage(plan).await.map_err(lib)?;
+        if let Err(error) = self.repositories.activate(&staged).await {
+            let _ = self.repositories.discard(&staged, Vec::new()).await;
+            return Err(lib(error));
+        }
+        let mut results = Vec::with_capacity(staged.plugins.len());
+        for plugin in &staged.plugins {
+            job.working(format!("Starting {}", plugin.plugin_id));
+            let for_server = plugin
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.component == ComponentRole::Backend);
+            let kind = self
+                .start(&plugin.plugin_id, plugin.replaces.is_some(), for_server)
+                .await;
+            results.push(PluginResult {
+                id: plugin.plugin_id.clone(),
+                version: Some(plugin.version.version.clone()),
+                kind,
+            });
+        }
+        // Versions nothing can go back to any more.
+        if let Err(error) = self.repositories.prune(Vec::new()).await {
+            switchy_log::warn!(%error, "old plugin versions not deleted");
+        }
+        Ok(results)
+    }
+
+    /// Have the server use the selected version of `id`, or take the change
+    /// back.
+    async fn start(&self, id: &str, had_version: bool, for_server: bool) -> ResultKind {
+        let error = match self.host.sync(id).await {
+            None => return ResultKind::Installed,
+            Some(Ok(Change::Started | Change::Replaced)) => return ResultKind::Running,
+            Some(Ok(Change::Unchanged | Change::Stopped)) => {
+                let runs = !for_server
+                    || self
+                        .host
+                        .running()
+                        .await
+                        .iter()
+                        .any(|plugin| plugin.id == id);
+                return if runs {
+                    ResultKind::Running
+                } else {
+                    ResultKind::Installed
+                };
+            }
+            Some(Ok(Change::NeedsRestart { reason })) => {
+                return ResultKind::NeedsRestart { reason };
+            }
+            Some(Ok(Change::RolledBack { error } | Change::Failed { error }) | Err(error)) => error,
+        };
+        let undone = if had_version {
+            self.repositories.rollback(id).await.map(|_| ())
+        } else {
+            self.repositories.remove(id, Vec::new()).await.map(|_| ())
+        };
+        if let Err(problem) = undone {
+            return ResultKind::Failed {
+                error: format!("{error}; going back failed too: {problem}"),
+            };
+        }
+        // Whatever the server had to stop for the attempt runs again.
+        let back = self.host.sync(id).await;
+        match back {
+            Some(Err(problem)) => ResultKind::Failed {
+                error: format!("{error}; the version before it does not run: {problem}"),
+            },
+            Some(Ok(Change::NeedsRestart { reason })) => ResultKind::NeedsRestart { reason },
+            _ if had_version => ResultKind::RolledBack { error },
+            _ => ResultKind::Failed { error },
+        }
+    }
+
+    /// Refuse to remove a plugin others need.
+    pub async fn check_removal(&self, id: &str, even_if_needed: bool) -> Result<()> {
+        if even_if_needed {
+            return Ok(());
+        }
+        let plugins = self.repositories.dependents(id).await.map_err(lib)?;
+        if plugins.is_empty() {
+            Ok(())
+        } else {
+            Err(MarketplaceError::NeededBy { plugins })
+        }
+    }
+
+    pub async fn remove(&self, id: &str, job: &Job) {
+        let _one = self.changing.lock().await;
+        job.working(format!("Removing {id}"));
+        let removed = self.repositories.remove(id, Vec::new()).await.map_err(lib);
+        job.finish(match removed {
+            Err(error) => Err(error),
+            Ok(_) => Ok(vec![PluginResult {
+                id: id.to_owned(),
+                version: None,
+                kind: match self.host.sync(id).await {
+                    Some(Ok(Change::NeedsRestart { reason })) => {
+                        ResultKind::NeedsRestart { reason }
+                    }
+                    Some(Err(error)) => ResultKind::NeedsRestart { reason: error },
+                    _ => ResultKind::Removed,
+                },
+            }]),
+        });
+    }
+
+    pub async fn roll_back(&self, id: &str, job: &Job) {
+        let _one = self.changing.lock().await;
+        job.working(format!("Going back to the previous version of {id}"));
+        let selection = self.repositories.rollback(id).await.map_err(lib);
+        job.finish(match selection {
+            Err(error) => Err(error),
+            Ok(selection) => {
+                let current = selection.current;
+                let for_server = current
+                    .as_ref()
+                    .is_some_and(|current| current.components.backend.is_some());
+                Ok(vec![PluginResult {
+                    id: id.to_owned(),
+                    version: current.map(|current| current.version),
+                    // The version it came from is the one to return to.
+                    kind: self.start(id, true, for_server).await,
+                }])
+            }
+        });
+    }
+}
+
+fn lib(error: bmux_plugin_repository::Error) -> MarketplaceError {
+    ErrorOf::from(error).0
+}
+
+fn parse_key(key: &str) -> Result<PublicKey> {
+    key.parse()
+        .map_err(|_| other("that is not a repository's public key"))
+}
+
+fn is_under(root: &Path, manifest: Option<&str>) -> bool {
+    manifest.is_some_and(|manifest| Path::new(manifest).starts_with(root))
+}
+
+/// The id kept in `file`, made on first use.
+fn place_id(file: &Path) -> std::io::Result<String> {
+    use std::io::Write as _;
+    if let Some(root) = file.parent() {
+        std::fs::create_dir_all(root)?;
+    }
+    let id = switchy_uuid::Uuid::new_v4().simple();
+    match std::fs::File::create_new(file) {
+        Ok(mut created) => {
+            created.write_all(id.as_bytes())?;
+            Ok(id)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read_to_string(file)?.trim().to_owned())
+        }
+        Err(error) => Err(error),
+    }
+}

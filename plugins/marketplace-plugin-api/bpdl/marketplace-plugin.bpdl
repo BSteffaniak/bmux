@@ -1,0 +1,400 @@
+// Typed contract of the marketplace plugin: signed plugin repositories, and
+// installing plugins from them on the machine this service runs on.
+//
+// Plugins are native code with the user's full access. What changes anything
+// here is only ever done for a person: the service refuses other plugins, and
+// a person sees a plan before it is carried out.
+
+plugin bmux.marketplace version 1;
+
+import attach_input = bmux.attach_input;
+
+capability MARKETPLACE_READ = bmux.marketplace.read;
+capability MARKETPLACE_MANAGE = bmux.marketplace.manage;
+
+interface marketplace-types {
+    /// Where plugins are installed.
+    record machine {
+        /// Differs between any two places plugins are installed.
+        id: string,
+        name: string,
+        /// The target triple and host build libraries must be made for.
+        target: string,
+        compatibility: string,
+    }
+
+    /// A repository is signed by another key than the one approved for it.
+    record key-change {
+        repository: string,
+        old-fingerprint: string?,
+        new-key: string,
+        new-fingerprint: string,
+        /// The last index the approved key signed named the new key.
+        endorsed: bool,
+    }
+
+    record repository {
+        id: string,
+        location: string,
+        /// Known once its index was read.
+        name: string?,
+        description: string?,
+        /// Not one that bmux ships with.
+        third-party: bool,
+        /// Of the approved key; none for an unsigned folder.
+        fingerprint: string?,
+        revision: u64?,
+        /// Seconds since the Unix epoch.
+        expires-at: u64?,
+        /// Stops its updates until the new key is approved.
+        key-change: key-change?,
+        problem: string?,
+    }
+
+    /// What a repository says about itself, before it is added.
+    record repository-offer {
+        id: string,
+        location: string,
+        name: string,
+        description: string,
+        /// The key that signed it, to approve; none for an unsigned folder.
+        key: string?,
+        fingerprint: string?,
+        third-party: bool,
+        plugins: u64,
+    }
+
+    /// Where a part of a plugin runs.
+    enum part {
+        /// In the bmux server.
+        server,
+        /// In each attached client.
+        client,
+    }
+
+    record dependency { id: string, version-req: string, required: bool }
+
+    record installed-version {
+        version: string,
+        /// The id of the repository it came from; none when put there by hand.
+        repository: string?,
+        /// Whether it was built for this bmux, when recorded.
+        compatible: bool?,
+    }
+
+    /// One plugin one repository offers.
+    record listing {
+        plugin-id: string,
+        version: string,
+        name: string,
+        description: string,
+        /// Who the repository says published it.
+        publisher: string,
+        repository: string,
+        repository-name: string,
+        third-party: bool,
+        capabilities: list<string>,
+        optional-capabilities: list<string>,
+        dependencies: list<dependency>,
+        /// It can be updated and removed without restarting bmux.
+        live-reload: bool,
+        parts: list<part>,
+        download-bytes: u64?,
+        /// Why it cannot be installed here.
+        unavailable: string?,
+        /// Newest first.
+        versions: list<string>,
+        installed: installed-version?,
+        update-available: bool,
+        /// Shipped with bmux, which nothing may replace.
+        bundled: bool,
+    }
+
+    record repository-problem { repository: string, reason: string }
+
+    record catalog {
+        plugins: list<listing>,
+        problems: list<repository-problem>,
+    }
+
+    record installed-plugin {
+        id: string,
+        /// The selected version; none after it was removed but not deleted.
+        version: string?,
+        previous: string?,
+        repository: string?,
+        repository-name: string?,
+        parts: list<part>,
+        /// The version the server runs now.
+        running: string?,
+        /// Why it does not run, or cannot be read.
+        problem: string?,
+    }
+
+    record plugin-request {
+        id: string,
+        /// Needed only when several repositories offer it.
+        repository: string?,
+        /// This version instead of the newest that fits.
+        version: string?,
+        /// Replace one that came from elsewhere or is damaged.
+        change-origin: bool,
+    }
+
+    record planned-plugin {
+        id: string,
+        version: string,
+        name: string,
+        publisher: string,
+        repository: string,
+        repository-name: string,
+        location: string,
+        third-party: bool,
+        replaces: string?,
+        /// A newer version other plugins' requirements rule out.
+        held-back: string?,
+        /// Asked for, rather than needed by another.
+        requested: bool,
+        capabilities: list<string>,
+        added-capabilities: list<string>,
+        live-reload: bool,
+        parts: list<part>,
+    }
+
+    /// What carrying out a request would do, for a person to confirm.
+    record plan {
+        /// Carries out exactly this plan, once.
+        token: string,
+        steps: list<planned-plugin>,
+        /// Requested plugins that already have the version they would get.
+        unchanged: list<string>,
+        /// Why it cannot be carried out; empty when it can.
+        conflicts: list<string>,
+        download-bytes: u64,
+    }
+
+    /// What became of one plugin.
+    variant result-kind {
+        /// The version runs now.
+        running,
+        /// It is installed and runs when bmux next starts or a client
+        /// attaches; no server runs it.
+        installed,
+        removed,
+        /// The server must restart to use the change.
+        needs-restart { reason: string },
+        /// It did not start; the version before it runs again.
+        rolled-back { error: string },
+        /// It did not start and is not installed.
+        failed { error: string },
+    }
+
+    record plugin-result { id: string, version: string?, kind: result-kind }
+
+    variant job-state {
+        working { activity: string },
+        done { results: list<plugin-result> },
+        failed { problem: string },
+    }
+
+    variant marketplace-error {
+        /// Only a person may do this, not another plugin.
+        not-allowed,
+        /// The plan is unknown, was used, or something changed since.
+        outdated-plan,
+        key-changed { change: key-change },
+        /// Installed plugins that need it.
+        needed-by { plugins: list<string> },
+        other { reason: string },
+    }
+}
+
+@capability(MARKETPLACE_READ)
+@interface-version(1)
+@access(manage)
+interface marketplace-state {
+    query machine() -> result<marketplace-types.machine, marketplace-types.marketplace-error>;
+    query repositories()
+        -> result<list<marketplace-types.repository>, marketplace-types.marketplace-error>;
+    /// The plugins whose id, name or description has every word of `query`;
+    /// all of them for an empty one. Answers from what was last fetched.
+    query search(query: string)
+        -> result<marketplace-types.catalog, marketplace-types.marketplace-error>;
+    query installed()
+        -> result<list<marketplace-types.installed-plugin>, marketplace-types.marketplace-error>;
+    /// How far work started with `marketplace-commands` is.
+    query job(id: u64) -> marketplace-types.job-state?;
+}
+
+@capability(MARKETPLACE_MANAGE)
+@interface-version(1)
+@access(manage)
+interface marketplace-commands {
+    /// Read a repository without adding it.
+    command probe-repository(location: string)
+        -> result<marketplace-types.repository-offer, marketplace-types.marketplace-error>;
+    /// Add a repository, trusting `key` (as probed) for it.
+    command add-repository(location: string, key: string?)
+        -> result<marketplace-types.repository, marketplace-types.marketplace-error>;
+    command remove-repository(id: string)
+        -> result<unit, marketplace-types.marketplace-error>;
+    /// Trust the key a repository changed to.
+    command approve-key(id: string, key: string)
+        -> result<unit, marketplace-types.marketplace-error>;
+    /// Fetch every repository's index again. One that fails keeps its last
+    /// good one and says why.
+    command refresh()
+        -> result<list<marketplace-types.repository>, marketplace-types.marketplace-error>;
+    command plan-install(plugins: list<marketplace-types.plugin-request>)
+        -> result<marketplace-types.plan, marketplace-types.marketplace-error>;
+    /// Plan updating what was installed from a repository: the named plugins,
+    /// or all of them.
+    command plan-updates(plugins: list<string>)
+        -> result<marketplace-types.plan, marketplace-types.marketplace-error>;
+    /// Carry out a plan. Answers with a job to follow.
+    command carry-out(token: string)
+        -> result<u64, marketplace-types.marketplace-error>;
+    /// Remove a plugin; refused while installed plugins need it, unless
+    /// `even-if-needed`. Answers with a job to follow.
+    command remove(id: string, even-if-needed: bool)
+        -> result<u64, marketplace-types.marketplace-error>;
+    /// Go back to the version before the current one.
+    command roll-back(id: string)
+        -> result<u64, marketplace-types.marketplace-error>;
+}
+
+/// What `bmux.marketplace` provides to and requires from the host.
+world marketplace {
+    provide marketplace-state;
+    provide marketplace-commands;
+    require capability bmux.plugins.read;
+    require capability bmux.plugins.manage;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Marketplace";
+    roles backend frontend;
+    execution native-standard;
+}
+
+cli-shared-namespace plugin;
+
+cli-help "plugin repository" { summary "Manage where plugins are installed from"; }
+
+cli-command browse "Browse, install, update and remove plugins" {
+    path plugin browse;
+    execution caller-process;
+    host-instance;
+}
+
+keybinding global "ctrl+alt+p" = browse;
+
+cli-command search "Find plugins in the configured repositories" {
+    path plugin search;
+    execution caller-process;
+    positional 0 query: string multiple value-name "WORDS";
+    option json: boolean summary "Print the plugins as JSON";
+}
+
+cli-command info "Show a plugin a repository offers" {
+    path plugin info;
+    execution caller-process;
+    positional 0 plugin: string required value-name "PLUGIN";
+}
+
+cli-command install "Install plugins" {
+    path plugin install;
+    execution caller-process;
+    positional 0 plugins: string multiple required value-name "PLUGIN[@VERSION]";
+    option from: string value-name "REPOSITORY"
+        summary "The repository to install from, when several offer the plugin";
+    option change-origin: boolean
+        summary "Replace a plugin that was installed from elsewhere or is damaged";
+    option yes: boolean short "y" summary "Do not ask; you have read what will be installed";
+}
+
+cli-command update "Update installed plugins" {
+    path plugin update;
+    execution caller-process;
+    positional 0 plugins: string multiple value-name "PLUGIN";
+    option yes: boolean short "y" summary "Do not ask; you have read what will be installed";
+}
+
+cli-command remove "Remove an installed plugin" {
+    path plugin remove;
+    execution caller-process;
+    positional 0 plugin: string required value-name "PLUGIN";
+    option force: boolean summary "Remove it even when installed plugins need it";
+    option yes: boolean short "y" summary "Do not ask";
+}
+
+cli-command rollback "Go back to the version before the installed one" {
+    path plugin rollback;
+    execution caller-process;
+    positional 0 plugin: string required value-name "PLUGIN";
+}
+
+cli-command installed "List installed plugins" {
+    path plugin installed;
+    execution caller-process;
+    option json: boolean summary "Print the plugins as JSON";
+}
+
+cli-command repository-add "Install plugins from another repository" {
+    path plugin repository add;
+    execution caller-process;
+    positional 0 location: string required value-name "LOCATION"
+        summary "https://..., github:OWNER/REPO or a folder";
+    option key: string value-name "FINGERPRINT"
+        summary "Approve this key without asking; it must be the one that signed the repository";
+}
+
+cli-command repository-list "List the configured repositories" {
+    path plugin repository list;
+    execution caller-process;
+    option json: boolean summary "Print the repositories as JSON";
+}
+
+cli-command repository-remove "Stop using a repository" {
+    path plugin repository remove;
+    execution caller-process;
+    positional 0 repository: string required value-name "REPOSITORY"
+        summary "Its id, name or location";
+}
+
+cli-command repository-key "Create the key that signs a repository of your own" {
+    path plugin repository key;
+    execution caller-process;
+    positional 0 file: string required value-name "FILE" summary "Where to keep the secret key";
+}
+
+cli-command repository-publish "Write a signed repository of packaged plugins, to put on any web server" {
+    path plugin repository publish;
+    execution caller-process;
+    positional 0 output: string required value-name "FOLDER"
+        summary "The repository; an index already there is updated";
+    option source: string multiple value-name "[TARGET=]FOLDER"
+        summary "Plugins that package-plugin.py installed there, built for TARGET (repeatable)";
+    option name: string required value-name "NAME";
+    option description: string value-name "TEXT";
+    option publisher: string required value-name "NAME" summary "Who publishes the plugins";
+    option key: string multiple value-name "FILE"
+        summary "The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY";
+    option successor: string value-name "PUBLIC-KEY" summary "Announce the key that signs next";
+    option days: string value-name "DAYS"
+        summary "How long bmux accepts the index; publish again before that (default 90)";
+    option build: string value-name "BUILD"
+        summary "The bmux build the plugins are for (default: this one)";
+    option keep: string multiple value-name "BUILD"
+        summary "Keep offering what was published for this bmux build, or all of them (repeatable)";
+}
+
+cli-command repository-approve-key "Trust the new key of a repository that changed it" {
+    path plugin repository approve-key;
+    execution caller-process;
+    positional 0 repository: string required value-name "REPOSITORY"
+        summary "Its id, name or location";
+    option key: string value-name "FINGERPRINT" summary "Approve this key without asking";
+}

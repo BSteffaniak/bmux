@@ -4,6 +4,9 @@
 //! differently. The server starts with one, then `host-plugins` moves it to
 //! others while a client stays connected.
 #![cfg(unix)]
+#[cfg(feature = "bundled-plugin-playbook")]
+#[path = "support/drive.rs"]
+mod drive;
 #[path = "support/packaging.rs"]
 mod packaging;
 #[allow(dead_code)] // Reuse isolated paths and binary selection only.
@@ -11,9 +14,10 @@ mod support;
 
 use bmux_client::{BmuxClient, ServerEvent, StreamingBmuxClient};
 use bmux_ipc::InvokeServiceKind;
+use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_plugin_sdk::host_points::{
-    host_plugins_commands, host_plugins_events, host_plugins_state,
+    host_plugin_problems, host_plugins_commands, host_plugins_events, host_plugins_state,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,23 +29,34 @@ const RELOADS: usize = 20;
 /// Package `edition` of the live plugin and keep a copy of its library: every
 /// edition builds to the same path.
 fn package(edition: &str, into: &Path) -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root")
-        .join("examples/live-plugin/Cargo.toml");
-    let built = packaging::package_plugin_component_with_env(
-        &manifest,
-        &format!("live-{edition}"),
-        "backend",
-        &[("BMUX_LIVE_PLUGIN_EDITION", edition)],
-    );
+    let built = build(edition, None);
     let extension = built.extension().expect("library extension");
     let library = into
         .join(format!("live-{edition}"))
         .with_extension(extension);
     std::fs::copy(&built, &library).expect("keep edition");
     library
+}
+
+/// Build `edition`; with an `install_root`, install it there and return its
+/// directory instead of the library.
+fn build(edition: &str, install_root: Option<&Path>) -> PathBuf {
+    build_component(edition, "backend", install_root)
+}
+
+fn build_component(edition: &str, component: &str, install_root: Option<&Path>) -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .join("examples/live-plugin/Cargo.toml");
+    packaging::package_plugin_component_with(
+        &manifest,
+        &format!("live-{edition}"),
+        component,
+        &[("BMUX_LIVE_PLUGIN_EDITION", edition)],
+        install_root,
+    )
 }
 
 /// A server whose config selects the live plugin by one manifest path, whose
@@ -75,12 +90,48 @@ impl Fixture {
     }
 
     async fn connect(&self, name: &str) -> BmuxClient {
-        let endpoint =
-            bmux_ipc::IpcEndpoint::UnixSocket(self.server.runtime_dir.join("server.sock"));
-        BmuxClient::connect(&endpoint, support::HANG_GUARD, name)
-            .await
-            .expect("connect")
+        connect(&self.server, name).await
     }
+}
+
+/// Make the parts of the plugin in `directories` the selected version, or
+/// none.
+fn select(root: &Path, directories: &[PathBuf], compatibility: &str) {
+    let installed = bmux_plugin::discover_installed_artifacts(root).expect("installed artifacts");
+    let mut current: Option<bmux_plugin::SelectedVersion> = None;
+    for directory in directories {
+        let artifact = installed
+            .iter()
+            .find(|artifact| artifact.directory.file_name() == directory.file_name())
+            .expect("installed edition");
+        let name = directory.file_name().expect("artifact name");
+        current
+            .get_or_insert_with(|| bmux_plugin::SelectedVersion {
+                version: artifact.version.clone(),
+                components: bmux_plugin::SelectedComponents::default(),
+                origin: None,
+                compatibility: Some(compatibility.to_string()),
+                only: None,
+            })
+            .components
+            .set(artifact.component, name.to_string_lossy().into_owned());
+    }
+    let selection = bmux_plugin::PluginSelection {
+        format: bmux_plugin::PLUGIN_SELECTION_FORMAT,
+        plugin_id: PLUGIN.to_string(),
+        current,
+        previous: None,
+        staged: None,
+    };
+    let path = root.join(PLUGIN).join(bmux_plugin::PLUGIN_SELECTION_FILE);
+    std::fs::write(path, serde_json::to_vec(&selection).unwrap()).expect("select version");
+}
+
+async fn connect(server: &support::ServerEnv, name: &str) -> BmuxClient {
+    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    BmuxClient::connect(&endpoint, support::HANG_GUARD, name)
+        .await
+        .expect("connect")
 }
 
 async fn invoke<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
@@ -100,6 +151,10 @@ async fn invoke<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
 }
 
 async fn sync(client: &mut BmuxClient, reload: bool) -> Change {
+    try_sync(client, reload).await.expect("sync")
+}
+
+async fn try_sync(client: &mut BmuxClient, reload: bool) -> Result<Change, String> {
     invoke(
         client,
         (
@@ -114,7 +169,21 @@ async fn sync(client: &mut BmuxClient, reload: bool) -> Change {
         },
     )
     .await
-    .expect("sync")
+}
+
+async fn problems(client: &mut BmuxClient) -> Vec<PluginProblem> {
+    invoke(
+        client,
+        (
+            "bmux.plugins.read",
+            InvokeServiceKind::Query,
+            host_plugin_problems::INTERFACE_ID_STR,
+            host_plugin_problems::OP_PROBLEMS.as_str(),
+        ),
+        &(),
+    )
+    .await
+    .expect("plugin problems")
 }
 
 async fn running(client: &mut BmuxClient) -> Vec<RunningPlugin> {
@@ -349,4 +418,387 @@ async fn a_plugin_that_does_not_stop_is_not_replaced() {
     assert!(!running(&mut client).await.is_empty());
     drop(client);
     fixture.server.finish();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installed_plugins_follow_their_selection() {
+    let mut server = support::ServerEnv::new("installed-plugin");
+    let root = server.data_dir.join("installed-plugins");
+    let [one, two, broken] = ["one", "two", "broken"].map(|edition| build(edition, Some(&root)));
+    // Several versions are installed; the selection says which one runs.
+    let select = |directory: Option<&PathBuf>, compatibility: &str| {
+        select(
+            &root,
+            directory.map_or(&[], std::slice::from_ref),
+            compatibility,
+        );
+    };
+    let ours = bmux_plugin::HOST_COMPATIBILITY;
+
+    select(Some(&one), ours);
+    server.start();
+    let mut client = connect(&server, "installed-plugin-test").await;
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+    assert_eq!(sync(&mut client, false).await, Change::Unchanged);
+
+    select(Some(&two), ours);
+    assert_eq!(sync(&mut client, false).await, Change::Replaced);
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+
+    select(None, ours);
+    assert_eq!(sync(&mut client, false).await, Change::Stopped);
+    edition(&mut client).await.expect_err("nothing runs");
+    assert_eq!(problems(&mut client).await, []);
+
+    select(Some(&one), ours);
+    assert_eq!(sync(&mut client, false).await, Change::Started);
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+
+    // A version for another bmux is refused; what runs is not touched.
+    select(Some(&two), "another-build");
+    let refused = try_sync(&mut client, false).await.unwrap_err();
+    assert!(refused.contains("another-build"), "{refused}");
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+
+    // A plugin that does not start never stops the server from starting.
+    select(Some(&broken), ours);
+    let change = sync(&mut client, false).await;
+    assert!(matches!(change, Change::RolledBack { .. }), "{change:?}");
+    drop(client);
+    server.stop();
+    server.start();
+    let mut client = connect(&server, "installed-plugin-test").await;
+    let left_out = problems(&mut client).await;
+    assert!(
+        matches!(&left_out[..], [problem] if problem.id == PLUGIN
+            && problem.reason.contains("does not start")),
+        "{left_out:?}"
+    );
+    assert!(!running(&mut client).await.is_empty());
+
+    // And the person can move to one that does.
+    select(Some(&two), ours);
+    assert_eq!(sync(&mut client, false).await, Change::Started);
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+    assert_eq!(problems(&mut client).await, []);
+
+    drop(client);
+    server.finish();
+}
+
+/// The attach client `bmux drive` runs on `session`.
+#[cfg(feature = "bundled-plugin-playbook")]
+fn attach_pid(session: &str) -> u32 {
+    let listed = std::process::Command::new("/bin/ps")
+        .args(["-Ao", "pid=,command="])
+        .output()
+        .expect("list processes");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|line| line.ends_with(&format!(" attach {session}")) && !line.contains(" drive "))
+        .find_map(|line| line.split_whitespace().next()?.parse().ok())
+        .expect("the attach client's process")
+}
+
+/// A plugin with both parts: the server and an attached client each run
+/// their own, and the client follows what the server changed.
+#[cfg(feature = "bundled-plugin-playbook")]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_client_follows_the_change() {
+    let mut server = support::ServerEnv::new("live-attached");
+    server.isolate_shell_config();
+    let root = server.data_dir.join("installed-plugins");
+    let [one, two, stuck] = ["one", "two", "stuck"].map(|edition| {
+        ["backend", "frontend"].map(|component| build_component(edition, component, Some(&root)))
+    });
+    let ours = bmux_plugin::HOST_COMPATIBILITY;
+    select(&root, &one, ours);
+    server.start();
+    let session = format!("live-{}", server.server_pid().expect("server pid"));
+    support::assert_success(&server.run(&["session", "new", &session]), "create session");
+    support::assert_success(
+        &server.run(&["new-tab", "--session", &session, "--name", "lifeboat"]),
+        "create tab",
+    );
+    let mut client = connect(&server, "live-attached-test").await;
+    let drive = drive::Drive::new();
+    drive.attach(&server, &session, &[("BMUX_TEARDOWN_TIMEOUT_SECS", "2")]);
+    let shows = |text: &str| {
+        drive.ok(
+            &["wait", "--text", text, "--timeout", "60", "--no-screen"],
+            text,
+        );
+    };
+    let gone = |text: &str| {
+        drive.ok(
+            &["wait", "--gone", text, "--timeout", "60", "--no-screen"],
+            text,
+        );
+    };
+    shows("lifeboat");
+    shows("panel one");
+
+    select(&root, &two, ours);
+    assert_eq!(sync(&mut client, false).await, Change::Replaced);
+    shows("panel two");
+    gone("panel one");
+
+    select(&root, &[], ours);
+    assert_eq!(sync(&mut client, false).await, Change::Stopped);
+    gone("panel");
+
+    select(&root, &one, ours);
+    assert_eq!(sync(&mut client, false).await, Change::Started);
+    shows("panel one");
+
+    // Each change keeps one more library image in the client and nothing else.
+    let pid = attach_pid(&session);
+    let before = resident_kib(pid);
+    for _ in 0..RELOADS / 2 {
+        for (edition, text) in [(&two, "panel two"), (&one, "panel one")] {
+            select(&root, edition, ours);
+            assert_eq!(sync(&mut client, false).await, Change::Replaced);
+            shows(text);
+        }
+    }
+    let after = resident_kib(pid);
+    println!(
+        "attached client: {before} KiB, {after} KiB after {RELOADS} changes ({} KiB each)",
+        after.saturating_sub(before) / RELOADS as u64
+    );
+
+    // The rest of the attachment never noticed.
+    drive.ok(
+        &["type", "echo $((6*7))working", "--enter", "--no-screen"],
+        "type",
+    );
+    shows("42working");
+
+    // A frontend that does not let go is not replaced, and the person is told.
+    select(&root, &[one[0].clone(), stuck[1].clone()], ours);
+    assert_eq!(sync(&mut client, true).await, Change::Replaced);
+    shows("panel stuck");
+    select(&root, &two, ours);
+    assert_eq!(sync(&mut client, false).await, Change::Replaced);
+    shows("did not stop: detach and attach again");
+    gone("panel");
+
+    drop(client);
+    drop(drive);
+    server.finish();
+}
+
+/// A signed repository in a folder, offering one edition of the live plugin.
+struct Repository {
+    folder: PathBuf,
+    key: bmux_plugin_repository::SecretKey,
+}
+
+impl Repository {
+    fn new(root: &Path) -> Self {
+        Self {
+            folder: root.join("repository"),
+            key: bmux_plugin_repository::SecretKey::generate(),
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        bmux_plugin_repository::fingerprint(&self.key.public())
+    }
+
+    /// Publish what `packaged` holds in place of what was offered before.
+    async fn publish(&self, packaged: &Path) {
+        bmux_plugin_repository::publish(
+            bmux_plugin_repository::PublishOptions {
+                output: self.folder.clone(),
+                sources: vec![bmux_plugin_repository::PublishSource {
+                    install_root: packaged.to_owned(),
+                    target: bmux_plugin::HOST_TARGET.to_owned(),
+                    compatibility: bmux_plugin::HOST_COMPATIBILITY.to_owned(),
+                }],
+                name: "Test plugins".to_owned(),
+                description: "What this test publishes".to_owned(),
+                publisher: "The test".to_owned(),
+                revision: None,
+                lifetime: Duration::from_hours(1),
+                successor: None,
+                keep: bmux_plugin_repository::Keep::Nothing,
+                clock: bmux_plugin_repository::Clock::default(),
+            },
+            vec![self.key.clone()],
+        )
+        .await
+        .expect("publish");
+    }
+}
+
+/// Both parts of each of `editions`, packaged apart from each other.
+fn packaged<const N: usize>(server: &support::ServerEnv, editions: [&str; N]) -> [PathBuf; N] {
+    editions.map(|edition| {
+        let into = server.root().join("packaged").join(edition);
+        for component in ["backend", "frontend"] {
+            build_component(edition, component, Some(&into));
+        }
+        into
+    })
+}
+
+/// A person adds a repository and installs from it in an attached client whose
+/// machine is not the server's: the panel shows only once both have their part.
+#[cfg(feature = "bundled-plugin-playbook")]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_marketplace_screen_installs_on_both_machines() {
+    let mut server = support::ServerEnv::new("market-ui");
+    server.isolate_shell_config();
+    let [one, two] = packaged(&server, ["one", "two"]);
+    let repository = Repository::new(server.root());
+    repository.publish(&one).await;
+    server.start();
+    let session = format!("market-{}", server.server_pid().expect("server pid"));
+    support::assert_success(&server.run(&["session", "new", &session]), "create session");
+    support::assert_success(
+        &server.run(&["new-tab", "--session", &session, "--name", "lifeboat"]),
+        "create tab",
+    );
+    // Its own directories make the client another machine to bmux.
+    let [elsewhere, state] = ["client-data", "client-state"].map(|name| server.root().join(name));
+    for own in [&elsewhere, &state] {
+        std::fs::create_dir_all(own).expect("create client directory");
+    }
+    let drive = drive::Drive::new();
+    drive.attach(
+        &server,
+        &session,
+        &[
+            ("BMUX_DATA_DIR", &elsewhere.display().to_string()),
+            ("BMUX_STATE_DIR", &state.display().to_string()),
+        ],
+    );
+    let shows = |text: &str| {
+        drive.ok(&["wait", "--text", text, "--timeout", "180"], text);
+    };
+    let press = |keys: &[&str]| {
+        drive.ok(&[&["press", "--no-screen"], keys].concat(), "press");
+    };
+    let enter = |text: &str| {
+        drive.ok(&["type", text, "--enter", "--no-screen"], "type");
+    };
+    let pick = |text: &str| {
+        drive.ok(&["type", text, "--no-screen"], "type");
+        press(&["Enter"]);
+    };
+
+    shows("lifeboat");
+    press(&["ctrl+alt+p"]);
+    shows("0 configured");
+    pick("Repositories");
+    shows("Add a repository");
+    press(&["Enter"]);
+    shows("Its address");
+    enter(&repository.folder.display().to_string());
+    shows(&repository.fingerprint());
+    press(&["y"]);
+    shows("1 configured");
+
+    // One question for both machines, after this one trusts the key too.
+    pick("live");
+    shows("Back");
+    press(&["Enter"]);
+    shows(&repository.fingerprint());
+    press(&["y"]);
+    shows("for this client");
+    press(&["y"]);
+    shows("is in use");
+    press(&["Enter"]);
+    shows("panel one");
+    assert!(
+        elsewhere.join("installed-plugins").join(PLUGIN).is_dir(),
+        "the clients' part is on this machine"
+    );
+
+    repository.publish(&two).await;
+    press(&["Escape"]);
+    press(&["ctrl+alt+p"]);
+    shows("Update everything");
+    pick("Update everything");
+    shows("for this client");
+    press(&["y"]);
+    shows("is in use");
+    press(&["Enter"]);
+    shows("panel two");
+
+    drop(drive);
+    server.finish();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_marketplace_commands_install_update_and_remove() {
+    let mut server = support::ServerEnv::new("marketplace");
+    let [one, two, broken] = packaged(&server, ["one", "two", "broken"]);
+    let repository = Repository::new(server.root());
+    repository.publish(&one).await;
+    let folder = repository.folder.display().to_string();
+    let bmux = |args: &[&str]| {
+        let output = server.run(&[&["plugin"], args].concat());
+        (output.status.success(), support::combined_output(&output))
+    };
+    let good = |args: &[&str]| {
+        let (success, output) = bmux(args);
+        assert!(success, "{args:?}: {output}");
+        output
+    };
+    let refused = |args: &[&str]| {
+        let (success, output) = bmux(args);
+        assert!(!success, "{args:?}: {output}");
+        output
+    };
+
+    // Nothing is trusted without a person or the right fingerprint.
+    let output = refused(&["repository", "add", &folder]);
+    assert!(output.contains(&repository.fingerprint()), "{output}");
+    refused(&["repository", "add", &folder, "--key", "another"]);
+    let key = repository.fingerprint();
+    good(&["repository", "add", &folder, "--key", &key]);
+    assert!(good(&["repository", "list"]).contains(&folder));
+    assert!(good(&["search", "live"]).contains(PLUGIN));
+    assert!(good(&["info", PLUGIN]).contains("The test"));
+
+    // Without a server the files alone change, and only when confirmed.
+    let output = refused(&["install", PLUGIN]);
+    assert!(output.contains("native code"), "{output}");
+    assert!(good(&["installed"]).contains("No plugins are installed"));
+    let output = good(&["install", PLUGIN, "--yes"]);
+    assert!(output.contains("no running server"), "{output}");
+
+    server.start();
+    let mut client = connect(&server, "marketplace-test").await;
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+    let run = |args: &[&str]| {
+        let output = server.run(&[&["plugin"], args].concat());
+        (output.status.success(), support::combined_output(&output))
+    };
+    let (success, output) = run(&["update"]);
+    assert!(success && output.contains("up to date"), "{output}");
+
+    repository.publish(&two).await;
+    let (success, output) = run(&["update", "--yes"]);
+    assert!(success && output.contains("is in use"), "{output}");
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+
+    // A version that does not start leaves the one before it running.
+    repository.publish(&broken).await;
+    let (success, output) = run(&["update", PLUGIN, "--yes"]);
+    assert!(!success && output.contains("runs again"), "{output}");
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+
+    let (success, output) = run(&["remove", PLUGIN, "--yes"]);
+    assert!(success, "{output}");
+    edition(&mut client).await.expect_err("nothing runs");
+    repository.publish(&one).await;
+    let (success, output) = run(&["install", PLUGIN, "--yes"]);
+    assert!(success && output.contains("is in use"), "{output}");
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+
+    drop(client);
+    server.finish();
 }

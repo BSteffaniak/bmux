@@ -67,6 +67,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
@@ -77,7 +78,6 @@ Commands:
   grant-hot-path-override          Grant scoped hot-path override
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
-  plugin                           
   ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
@@ -216,6 +216,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
@@ -226,7 +227,6 @@ Commands:
   grant-hot-path-override          Grant scoped hot-path override
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
-  plugin                           
   ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
@@ -365,6 +365,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
@@ -375,7 +376,6 @@ Commands:
   grant-hot-path-override          Grant scoped hot-path override
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
-  plugin                           
   ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
@@ -13112,6 +13112,1161 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux plugin --help
+exit 0 stdout
+Find, install and check plugins
+
+Usage: bmux plugin [OPTIONS] <COMMAND>
+
+Commands:
+  browse      Browse, install, update and remove plugins
+  search      Find plugins in the configured repositories
+  info        Show a plugin a repository offers
+  install     Install plugins
+  update      Update installed plugins
+  remove      Remove an installed plugin
+  rollback    Go back to the version before the installed one
+  installed   List installed plugins
+  repository  Manage where plugins are installed from
+  list        List discovered plugins
+  run         Run a declared plugin command
+  invoke      Invoke a plugin service operation with JSON via the core command proxy
+  rebuild     Rebuild bundled plugin crates
+  doctor      Validate plugin configuration and readiness
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin -h
+exit 0 stdout
+Find, install and check plugins
+
+Usage: bmux plugin [OPTIONS] <COMMAND>
+
+Commands:
+  browse      Browse, install, update and remove plugins
+  search      Find plugins in the configured repositories
+  info        Show a plugin a repository offers
+  install     Install plugins
+  update      Update installed plugins
+  remove      Remove an installed plugin
+  rollback    Go back to the version before the installed one
+  installed   List installed plugins
+  repository  Manage where plugins are installed from
+  list        List discovered plugins
+  run         Run a declared plugin command
+  invoke      Invoke a plugin service operation with JSON via the core command proxy
+  rebuild     Rebuild bundled plugin crates
+  doctor      Validate plugin configuration and readiness
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin
+exit 0 stdout
+Find, install and check plugins
+
+Usage: bmux plugin [OPTIONS] <COMMAND>
+
+Commands:
+  browse      Browse, install, update and remove plugins
+  search      Find plugins in the configured repositories
+  info        Show a plugin a repository offers
+  install     Install plugins
+  update      Update installed plugins
+  remove      Remove an installed plugin
+  rollback    Go back to the version before the installed one
+  installed   List installed plugins
+  repository  Manage where plugins are installed from
+  list        List discovered plugins
+  run         Run a declared plugin command
+  invoke      Invoke a plugin service operation with JSON via the core command proxy
+  rebuild     Rebuild bundled plugin crates
+  doctor      Validate plugin configuration and readiness
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin browse --help
+exit 0 stdout
+Browse, install, update and remove plugins
+
+Usage: bmux plugin browse [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin browse -h
+exit 0 stdout
+Browse, install, update and remove plugins
+
+Usage: bmux plugin browse [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin browse
+exit 0 stdout
+Browse, install, update and remove plugins
+
+Usage: bmux plugin browse [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin search --help
+exit 0 stdout
+Find plugins in the configured repositories
+
+Usage: bmux plugin search [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin search -h
+exit 0 stdout
+Find plugins in the configured repositories
+
+Usage: bmux plugin search [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin search
+exit 0 stdout
+Find plugins in the configured repositories
+
+Usage: bmux plugin search [OPTIONS] [WORDS]...
+
+Arguments:
+  [WORDS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin info --help
+exit 0 stdout
+Show a plugin a repository offers
+
+Usage: bmux plugin info [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin info -h
+exit 0 stdout
+Show a plugin a repository offers
+
+Usage: bmux plugin info [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin info
+exit 0 stdout
+Show a plugin a repository offers
+
+Usage: bmux plugin info [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin install --help
+exit 0 stdout
+Install plugins
+
+Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+
+Arguments:
+  <PLUGIN[@VERSION]>...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --from <REPOSITORY>           The repository to install from, when several offer the plugin
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin install -h
+exit 0 stdout
+Install plugins
+
+Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+
+Arguments:
+  <PLUGIN[@VERSION]>...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --from <REPOSITORY>           The repository to install from, when several offer the plugin
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin install
+exit 0 stdout
+Install plugins
+
+Usage: bmux plugin install [OPTIONS] <PLUGIN[@VERSION]>...
+
+Arguments:
+  <PLUGIN[@VERSION]>...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --from <REPOSITORY>           The repository to install from, when several offer the plugin
+      --change-origin               Replace a plugin that was installed from elsewhere or is damaged
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin update --help
+exit 0 stdout
+Update installed plugins
+
+Usage: bmux plugin update [OPTIONS] [PLUGIN]...
+
+Arguments:
+  [PLUGIN]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin update -h
+exit 0 stdout
+Update installed plugins
+
+Usage: bmux plugin update [OPTIONS] [PLUGIN]...
+
+Arguments:
+  [PLUGIN]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin update
+exit 0 stdout
+Update installed plugins
+
+Usage: bmux plugin update [OPTIONS] [PLUGIN]...
+
+Arguments:
+  [PLUGIN]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -y, --yes                         Do not ask; you have read what will be installed
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin remove --help
+exit 0 stdout
+Remove an installed plugin
+
+Usage: bmux plugin remove [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --force                       Remove it even when installed plugins need it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+  -y, --yes                         Do not ask
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin remove -h
+exit 0 stdout
+Remove an installed plugin
+
+Usage: bmux plugin remove [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --force                       Remove it even when installed plugins need it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+  -y, --yes                         Do not ask
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin remove
+exit 0 stdout
+Remove an installed plugin
+
+Usage: bmux plugin remove [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --force                       Remove it even when installed plugins need it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+  -y, --yes                         Do not ask
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin rollback --help
+exit 0 stdout
+Go back to the version before the installed one
+
+Usage: bmux plugin rollback [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin rollback -h
+exit 0 stdout
+Go back to the version before the installed one
+
+Usage: bmux plugin rollback [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin rollback
+exit 0 stdout
+Go back to the version before the installed one
+
+Usage: bmux plugin rollback [OPTIONS] <PLUGIN>
+
+Arguments:
+  <PLUGIN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin installed --help
+exit 0 stdout
+List installed plugins
+
+Usage: bmux plugin installed [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin installed -h
+exit 0 stdout
+List installed plugins
+
+Usage: bmux plugin installed [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin installed
+exit 0 stdout
+List installed plugins
+
+Usage: bmux plugin installed [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the plugins as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository --help
+exit 0 stdout
+Manage where plugins are installed from
+
+Usage: bmux plugin repository [OPTIONS] <COMMAND>
+
+Commands:
+  add          Install plugins from another repository
+  list         List the configured repositories
+  remove       Stop using a repository
+  key          Create the key that signs a repository of your own
+  publish      Write a signed repository of packaged plugins, to put on any web server
+  approve-key  Trust the new key of a repository that changed it
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository -h
+exit 0 stdout
+Manage where plugins are installed from
+
+Usage: bmux plugin repository [OPTIONS] <COMMAND>
+
+Commands:
+  add          Install plugins from another repository
+  list         List the configured repositories
+  remove       Stop using a repository
+  key          Create the key that signs a repository of your own
+  publish      Write a signed repository of packaged plugins, to put on any web server
+  approve-key  Trust the new key of a repository that changed it
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository
+exit 0 stdout
+Manage where plugins are installed from
+
+Usage: bmux plugin repository [OPTIONS] <COMMAND>
+
+Commands:
+  add          Install plugins from another repository
+  list         List the configured repositories
+  remove       Stop using a repository
+  key          Create the key that signs a repository of your own
+  publish      Write a signed repository of packaged plugins, to put on any web server
+  approve-key  Trust the new key of a repository that changed it
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository add --help
+exit 0 stdout
+Install plugins from another repository
+
+Usage: bmux plugin repository add [OPTIONS] <LOCATION>
+
+Arguments:
+  <LOCATION>  https://..., github:OWNER/REPO or a folder
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking; it must be the one that signed the repository
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository add -h
+exit 0 stdout
+Install plugins from another repository
+
+Usage: bmux plugin repository add [OPTIONS] <LOCATION>
+
+Arguments:
+  <LOCATION>  https://..., github:OWNER/REPO or a folder
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking; it must be the one that signed the repository
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository add
+exit 0 stdout
+Install plugins from another repository
+
+Usage: bmux plugin repository add [OPTIONS] <LOCATION>
+
+Arguments:
+  <LOCATION>  https://..., github:OWNER/REPO or a folder
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking; it must be the one that signed the repository
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository list --help
+exit 0 stdout
+List the configured repositories
+
+Usage: bmux plugin repository list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the repositories as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository list -h
+exit 0 stdout
+List the configured repositories
+
+Usage: bmux plugin repository list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the repositories as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository list
+exit 0 stdout
+List the configured repositories
+
+Usage: bmux plugin repository list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the repositories as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository remove --help
+exit 0 stdout
+Stop using a repository
+
+Usage: bmux plugin repository remove [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository remove -h
+exit 0 stdout
+Stop using a repository
+
+Usage: bmux plugin repository remove [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository remove
+exit 0 stdout
+Stop using a repository
+
+Usage: bmux plugin repository remove [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository key --help
+exit 0 stdout
+Create the key that signs a repository of your own
+
+Usage: bmux plugin repository key [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Where to keep the secret key
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository key -h
+exit 0 stdout
+Create the key that signs a repository of your own
+
+Usage: bmux plugin repository key [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Where to keep the secret key
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository key
+exit 0 stdout
+Create the key that signs a repository of your own
+
+Usage: bmux plugin repository key [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Where to keep the secret key
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository publish --help
+exit 0 stdout
+Write a signed repository of packaged plugins, to put on any web server
+
+Usage: bmux plugin repository publish [OPTIONS] --name <NAME> --publisher <NAME> <FOLDER>
+
+Arguments:
+  <FOLDER>  The repository; an index already there is updated
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
+      --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --description <TEXT>          
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --publisher <NAME>            Who publishes the plugins
+      --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
+      --successor <PUBLIC-KEY>      Announce the key that signs next
+      --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
+      --build <BUILD>               The bmux build the plugins are for (default: this one)
+      --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository publish -h
+exit 0 stdout
+Write a signed repository of packaged plugins, to put on any web server
+
+Usage: bmux plugin repository publish [OPTIONS] --name <NAME> --publisher <NAME> <FOLDER>
+
+Arguments:
+  <FOLDER>  The repository; an index already there is updated
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
+      --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --description <TEXT>          
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --publisher <NAME>            Who publishes the plugins
+      --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
+      --successor <PUBLIC-KEY>      Announce the key that signs next
+      --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
+      --build <BUILD>               The bmux build the plugins are for (default: this one)
+      --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository publish
+exit 0 stdout
+Write a signed repository of packaged plugins, to put on any web server
+
+Usage: bmux plugin repository publish [OPTIONS] --name <NAME> --publisher <NAME> <FOLDER>
+
+Arguments:
+  <FOLDER>  The repository; an index already there is updated
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
+      --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --description <TEXT>          
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --publisher <NAME>            Who publishes the plugins
+      --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
+      --successor <PUBLIC-KEY>      Announce the key that signs next
+      --days <DAYS>                 How long bmux accepts the index; publish again before that (default 90)
+      --build <BUILD>               The bmux build the plugins are for (default: this one)
+      --keep <BUILD>                Keep offering what was published for this bmux build, or all of them (repeatable)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository approve-key --help
+exit 0 stdout
+Trust the new key of a repository that changed it
+
+Usage: bmux plugin repository approve-key [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin repository approve-key -h
+exit 0 stdout
+Trust the new key of a repository that changed it
+
+Usage: bmux plugin repository approve-key [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin repository approve-key
+exit 0 stdout
+Trust the new key of a repository that changed it
+
+Usage: bmux plugin repository approve-key [OPTIONS] <REPOSITORY>
+
+Arguments:
+  <REPOSITORY>  Its id, name or location
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <FINGERPRINT>           Approve this key without asking
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin list --help
+exit 0 stdout
+List discovered plugins
+
+Usage: bmux plugin list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --compact                     Print one concise line per plugin
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --enabled-only                List only enabled plugins
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --capability <capability>     Filter by required or provided capability
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin list -h
+exit 0 stdout
+List discovered plugins
+
+Usage: bmux plugin list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --compact                     Print one concise line per plugin
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --enabled-only                List only enabled plugins
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --capability <capability>     Filter by required or provided capability
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin list
+exit 0 stdout
+List discovered plugins
+
+Usage: bmux plugin list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --compact                     Print one concise line per plugin
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --enabled-only                List only enabled plugins
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --capability <capability>     Filter by required or provided capability
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin run --help
+exit 0 stdout
+Run a declared plugin command
+
+Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
+
+Arguments:
+  <PLUGIN>   
+  <COMMAND>  
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin run -h
+exit 0 stdout
+Run a declared plugin command
+
+Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
+
+Arguments:
+  <PLUGIN>   
+  <COMMAND>  
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin run
+exit 0 stdout
+Run a declared plugin command
+
+Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
+
+Arguments:
+  <PLUGIN>   
+  <COMMAND>  
+  [ARGS]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin invoke --help
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin invoke -h
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin invoke
+exit 0 stdout
+Invoke a plugin service operation with JSON via the core command proxy
+
+Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
+
+Arguments:
+  <PLUGIN>     
+  <INTERFACE>  Interface id, e.g. counter-notes/v1
+  <OPERATION>  
+  [JSON]       JSON request (default null)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --payload-file <PATH>         Read the JSON request from a file
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin rebuild --help
+exit 0 stdout
+Rebuild bundled plugin crates
+
+Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
+
+Arguments:
+  [SELECTOR]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --release                     
+      --list                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --changed                     
+      --merge-base                  
+      --dry-run                     
+      --against-master              
+      --base <REF>                  
+      --all-workspace-plugins       
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin rebuild -h
+exit 0 stdout
+Rebuild bundled plugin crates
+
+Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
+
+Arguments:
+  [SELECTOR]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --release                     
+      --list                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --changed                     
+      --merge-base                  
+      --dry-run                     
+      --against-master              
+      --base <REF>                  
+      --all-workspace-plugins       
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin rebuild
+exit 0 stdout
+Rebuild bundled plugin crates
+
+Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
+
+Arguments:
+  [SELECTOR]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --release                     
+      --list                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --changed                     
+      --merge-base                  
+      --dry-run                     
+      --against-master              
+      --base <REF>                  
+      --all-workspace-plugins       
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin doctor --help
+exit 0 stdout
+Validate plugin configuration and readiness
+
+Usage: bmux plugin doctor [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --strict                      
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --summary-only                Print the summary without individual findings
+      --severity <severity>         Filter findings by error, warning, or info
+      --code <code>                 Filter findings by diagnostic code substring
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux plugin doctor -h
+exit 0 stdout
+Validate plugin configuration and readiness
+
+Usage: bmux plugin doctor [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --strict                      
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --summary-only                Print the summary without individual findings
+      --severity <severity>         Filter findings by error, warning, or info
+      --code <code>                 Filter findings by diagnostic code substring
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help plugin doctor
+exit 0 stdout
+Validate plugin configuration and readiness
+
+Usage: bmux plugin doctor [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -j, --json                        
+      --strict                      
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --summary-only                Print the summary without individual findings
+      --severity <severity>         Filter findings by error, warning, or info
+      --code <code>                 Filter findings by diagnostic code substring
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux claim-viewport --help
 exit 0 stdout
 Size the attached session to this terminal
@@ -13988,354 +15143,6 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
   -j, --json                        
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin --help
-exit 0 stdout
-Usage: bmux plugin [OPTIONS] [COMMAND]
-
-Commands:
-  list     List discovered plugins
-  run      Run a declared plugin command
-  invoke   Invoke a plugin service operation with JSON via the core command proxy
-  rebuild  Rebuild bundled plugin crates
-  doctor   Validate plugin configuration and readiness
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin -h
-exit 0 stdout
-Usage: bmux plugin [OPTIONS] [COMMAND]
-
-Commands:
-  list     List discovered plugins
-  run      Run a declared plugin command
-  invoke   Invoke a plugin service operation with JSON via the core command proxy
-  rebuild  Rebuild bundled plugin crates
-  doctor   Validate plugin configuration and readiness
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin
-exit 0 stdout
-Usage: bmux plugin [OPTIONS] [COMMAND]
-
-Commands:
-  list     List discovered plugins
-  run      Run a declared plugin command
-  invoke   Invoke a plugin service operation with JSON via the core command proxy
-  rebuild  Rebuild bundled plugin crates
-  doctor   Validate plugin configuration and readiness
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin list --help
-exit 0 stdout
-List discovered plugins
-
-Usage: bmux plugin list [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --compact                     Print one concise line per plugin
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --enabled-only                List only enabled plugins
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --capability <capability>     Filter by required or provided capability
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin list -h
-exit 0 stdout
-List discovered plugins
-
-Usage: bmux plugin list [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --compact                     Print one concise line per plugin
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --enabled-only                List only enabled plugins
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --capability <capability>     Filter by required or provided capability
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin list
-exit 0 stdout
-List discovered plugins
-
-Usage: bmux plugin list [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --compact                     Print one concise line per plugin
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --enabled-only                List only enabled plugins
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --capability <capability>     Filter by required or provided capability
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin run --help
-exit 0 stdout
-Run a declared plugin command
-
-Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
-
-Arguments:
-  <PLUGIN>   
-  <COMMAND>  
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin run -h
-exit 0 stdout
-Run a declared plugin command
-
-Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
-
-Arguments:
-  <PLUGIN>   
-  <COMMAND>  
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin run
-exit 0 stdout
-Run a declared plugin command
-
-Usage: bmux plugin run [OPTIONS] <PLUGIN> <COMMAND> [ARGS]...
-
-Arguments:
-  <PLUGIN>   
-  <COMMAND>  
-  [ARGS]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin invoke --help
-exit 0 stdout
-Invoke a plugin service operation with JSON via the core command proxy
-
-Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
-
-Arguments:
-  <PLUGIN>     
-  <INTERFACE>  Interface id, e.g. counter-notes/v1
-  <OPERATION>  
-  [JSON]       JSON request (default null)
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --payload-file <PATH>         Read the JSON request from a file
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin invoke -h
-exit 0 stdout
-Invoke a plugin service operation with JSON via the core command proxy
-
-Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
-
-Arguments:
-  <PLUGIN>     
-  <INTERFACE>  Interface id, e.g. counter-notes/v1
-  <OPERATION>  
-  [JSON]       JSON request (default null)
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --payload-file <PATH>         Read the JSON request from a file
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin invoke
-exit 0 stdout
-Invoke a plugin service operation with JSON via the core command proxy
-
-Usage: bmux plugin invoke [OPTIONS] <PLUGIN> <INTERFACE> <OPERATION> [JSON]
-
-Arguments:
-  <PLUGIN>     
-  <INTERFACE>  Interface id, e.g. counter-notes/v1
-  <OPERATION>  
-  [JSON]       JSON request (default null)
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --payload-file <PATH>         Read the JSON request from a file
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin rebuild --help
-exit 0 stdout
-Rebuild bundled plugin crates
-
-Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
-
-Arguments:
-  [SELECTOR]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --release                     
-      --list                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --json                        
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --changed                     
-      --merge-base                  
-      --dry-run                     
-      --against-master              
-      --base <REF>                  
-      --all-workspace-plugins       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin rebuild -h
-exit 0 stdout
-Rebuild bundled plugin crates
-
-Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
-
-Arguments:
-  [SELECTOR]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --release                     
-      --list                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --json                        
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --changed                     
-      --merge-base                  
-      --dry-run                     
-      --against-master              
-      --base <REF>                  
-      --all-workspace-plugins       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin rebuild
-exit 0 stdout
-Rebuild bundled plugin crates
-
-Usage: bmux plugin rebuild [OPTIONS] [SELECTOR]...
-
-Arguments:
-  [SELECTOR]...  
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --release                     
-      --list                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --json                        
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --changed                     
-      --merge-base                  
-      --dry-run                     
-      --against-master              
-      --base <REF>                  
-      --all-workspace-plugins       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin doctor --help
-exit 0 stdout
-Validate plugin configuration and readiness
-
-Usage: bmux plugin doctor [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --strict                      
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --summary-only                Print the summary without individual findings
-      --severity <severity>         Filter findings by error, warning, or info
-      --code <code>                 Filter findings by diagnostic code substring
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux plugin doctor -h
-exit 0 stdout
-Validate plugin configuration and readiness
-
-Usage: bmux plugin doctor [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --strict                      
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --summary-only                Print the summary without individual findings
-      --severity <severity>         Filter findings by error, warning, or info
-      --code <code>                 Filter findings by diagnostic code substring
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help plugin doctor
-exit 0 stdout
-Validate plugin configuration and readiness
-
-Usage: bmux plugin doctor [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --strict                      
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --summary-only                Print the summary without individual findings
-      --severity <severity>         Filter findings by error, warning, or info
-      --code <code>                 Filter findings by diagnostic code substring
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

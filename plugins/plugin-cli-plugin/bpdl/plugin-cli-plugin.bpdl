@@ -18,7 +18,10 @@ component {
 cli-shared-namespace diagnostics;
 cli-shared-namespace keymap;
 cli-shared-namespace logs;
+cli-shared-namespace plugin;
 cli-shared-namespace terminal;
+
+cli-help "plugin" { summary "Find, install and check plugins"; }
 
 cli-command list "List discovered plugins" {
     path plugin list;

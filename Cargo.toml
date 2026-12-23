@@ -167,6 +167,8 @@ members = [
     "plugins/cluster-plugin-client",
     "plugins/connections-plugin",
     "plugins/connections-plugin-api",
+    "plugins/marketplace-plugin",
+    "plugins/marketplace-plugin-api",
     "plugins/ports-plugin",
     "plugins/ports-plugin-api",
     "plugins/command-palette-plugin",
@@ -386,6 +388,8 @@ bmux_ports_cli = { version = "0.0.1-alpha.5", default-features = false, path = "
 bmux_ports_discovery = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ports-discovery" }
 bmux_ports_gateway = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ports-gateway" }
 bmux_ports_model = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ports-model" }
+bmux_marketplace_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/marketplace-plugin" }
+bmux_marketplace_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/marketplace-plugin-api" }
 bmux_ports_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/ports-plugin" }
 bmux_ports_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/ports-plugin-api" }
 bmux_ports_tls = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ports-tls" }

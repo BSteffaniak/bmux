@@ -1,0 +1,557 @@
+//! `bmux plugin search|install|update|...`, run by a person in their terminal.
+
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::sync::Arc;
+
+use bmux_marketplace_plugin_api::marketplace_types::{Plan, PluginRequest, PluginResult};
+use bmux_plugin_sdk::author::{self, Call};
+use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
+
+use crate::installer::{Installer, NoServer, Places};
+use crate::place::{Place, Route, failure, find_repository};
+use crate::show;
+
+type Outcome = author::Result<i32>;
+
+fn flag(arguments: &[String], long: &str, short: Option<&str>) -> bool {
+    arguments
+        .iter()
+        .any(|argument| argument == long || short.is_some_and(|short| argument == short))
+}
+
+pub fn option<'a>(arguments: &'a [String], long: &str) -> Option<&'a str> {
+    options(arguments, long).into_iter().next()
+}
+
+/// Every value given for `long`, as `--long value` or `--long=value`.
+pub fn options<'a>(arguments: &'a [String], long: &str) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    let mut iter = arguments.iter();
+    while let Some(argument) = iter.next() {
+        if argument == long {
+            found.extend(iter.next().map(String::as_str));
+        } else if let Some(value) = argument
+            .strip_prefix(long)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            found.push(value);
+        }
+    }
+    found
+}
+
+/// Options that take a value.
+const WITH_VALUE: [&str; 10] = [
+    "--build",
+    "--days",
+    "--description",
+    "--from",
+    "--keep",
+    "--key",
+    "--name",
+    "--publisher",
+    "--source",
+    "--successor",
+];
+
+/// The arguments that are neither a flag nor a flag's value.
+fn positionals(arguments: &[String]) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut iter = arguments.iter();
+    while let Some(argument) = iter.next() {
+        if WITH_VALUE.contains(&argument.as_str()) {
+            iter.next();
+        } else if !argument.starts_with('-') {
+            found.push(argument.as_str());
+        }
+    }
+    found
+}
+
+pub fn first<'a>(arguments: &'a [String], what: &str) -> author::Result<&'a str> {
+    positionals(arguments)
+        .first()
+        .copied()
+        .ok_or_else(|| author::Error::failed(format!("{what} is missing")))
+}
+
+/// Whose plugins to work on: the server's, or this machine's without one.
+async fn place(cx: &Call, context: &NativeCommandContext) -> author::Result<Place> {
+    let host = cx.require_host("the marketplace")?.clone();
+    let server = Place::server(Route::Command(host));
+    if server.machine().await.is_ok() {
+        return Ok(server);
+    }
+    let places = Places {
+        data_dir: context.connection.data_dir.clone().into(),
+        state_dir: context.connection.state_dir.clone().into(),
+    };
+    eprintln!("No bmux server runs; working on the plugins of this machine.");
+    Ok(Place::Here(Arc::new(Installer::new(
+        &places,
+        &context.registered_plugins,
+        Arc::new(NoServer),
+    ))))
+}
+
+/// Refuse what did not come from a person's own command line: another plugin
+/// can run a plugin's commands too.
+fn for_a_person(context: &NativeCommandContext) -> author::Result<()> {
+    if context.invocation_source == NativeCommandInvocationSource::LocalProcess {
+        Ok(())
+    } else {
+        Err(author::Error::failed(
+            "run this yourself in a terminal: nothing else may change which plugins are installed",
+        ))
+    }
+}
+
+/// Ask a question a person answers with y, or fail when none can.
+fn confirm(question: &str) -> author::Result<bool> {
+    let input = std::io::stdin();
+    if !input.is_terminal() {
+        return Err(author::Error::failed(
+            "nobody is here to confirm; run it in a terminal, or add --yes once you have read this",
+        ));
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    input
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|error| author::Error::failed(error.to_string()))?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn print_json(value: &impl serde::Serialize) -> Outcome {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|error| author::Error::failed(error.to_string()))?;
+    println!("{json}");
+    Ok(0)
+}
+
+fn report(results: &[PluginResult]) -> i32 {
+    let mut code = 0;
+    for result in results {
+        let (text, good) = show::result(result);
+        if good {
+            println!("{text}");
+        } else {
+            eprintln!("{text}");
+            code = 1;
+        }
+    }
+    code
+}
+
+/// Tell each new activity once.
+fn progress() -> impl FnMut(&str) + Send {
+    let mut last = String::new();
+    move |activity: &str| {
+        if activity != last {
+            eprintln!("{activity}...");
+            activity.clone_into(&mut last);
+        }
+    }
+}
+
+/// Fetch the indexes, saying what kept one from being fetched.
+async fn refresh(place: &Place) -> author::Result<bool> {
+    let repositories = place.refresh().await.map_err(|error| failure(&error))?;
+    for repository in &repositories {
+        let name = repository.name.as_deref().unwrap_or(&repository.location);
+        if let Some(change) = &repository.key_change {
+            eprintln!(
+                "{name} is now signed by another key ({}). Nothing is installed or updated from \
+                 it until you run `bmux plugin repository approve-key {}`.",
+                change.new_fingerprint, repository.id
+            );
+        } else if let Some(problem) = &repository.problem {
+            eprintln!("{name}: {problem}");
+        }
+    }
+    Ok(!repositories.is_empty())
+}
+
+const NO_REPOSITORY: &str =
+    "No repository is configured. Add one with `bmux plugin repository add LOCATION`.";
+
+pub async fn search(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    let place = place(cx, context).await?;
+    let any = refresh(&place).await?;
+    let query = positionals(&context.arguments).join(" ");
+    let catalog = place
+        .search(&query)
+        .await
+        .map_err(|error| failure(&error))?;
+    if flag(&context.arguments, "--json", None) {
+        return print_json(&catalog.plugins);
+    }
+    if catalog.plugins.is_empty() {
+        println!("{}", if any { "Nothing found." } else { NO_REPOSITORY });
+        return Ok(0);
+    }
+    for plugin in &catalog.plugins {
+        let state = show::state(plugin);
+        let state = if state.is_empty() {
+            state
+        } else {
+            format!("  [{state}]")
+        };
+        println!(
+            "{} {}  {}{state}",
+            plugin.plugin_id, plugin.version, plugin.repository_name
+        );
+        println!("    {}", plugin.description);
+    }
+    Ok(0)
+}
+
+pub async fn info(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    let id = first(&context.arguments, "PLUGIN")?;
+    let place = place(cx, context).await?;
+    refresh(&place).await?;
+    let catalog = place.search("").await.map_err(|error| failure(&error))?;
+    let offers = catalog
+        .plugins
+        .iter()
+        .filter(|plugin| plugin.plugin_id == id)
+        .collect::<Vec<_>>();
+    if offers.is_empty() {
+        eprintln!("No repository offers '{id}'.");
+        return Ok(1);
+    }
+    for plugin in offers {
+        println!("{} ({})", plugin.name, plugin.plugin_id);
+        for line in show::details(plugin) {
+            println!("  {line}");
+        }
+    }
+    println!("{}", show::NATIVE_CODE);
+    println!("{}", show::SIGNATURE);
+    Ok(0)
+}
+
+/// `PLUGIN` or `PLUGIN@VERSION`.
+fn requested(text: &str, repository: Option<&str>, change_origin: bool) -> PluginRequest {
+    let (id, version) = text
+        .split_once('@')
+        .map_or((text, None), |(id, version)| (id, Some(version.to_owned())));
+    PluginRequest {
+        id: id.to_owned(),
+        repository: repository.map(str::to_owned),
+        version,
+        change_origin,
+    }
+}
+
+/// Show `plan`, have it confirmed and carry it out.
+async fn carry_out(place: &Place, plan: &Plan, arguments: &[String]) -> Outcome {
+    let machine = place.machine().await.map_err(|error| failure(&error))?;
+    for line in show::plans((plan, &machine), None) {
+        println!("{line}");
+    }
+    if !plan.conflicts.is_empty() {
+        return Ok(1);
+    }
+    if plan.steps.is_empty() {
+        return Ok(0);
+    }
+    if !flag(arguments, "--yes", Some("-y")) && !confirm("Install?")? {
+        println!("Nothing was changed.");
+        return Ok(1);
+    }
+    let results = place
+        .carry_out(&plan.token, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    Ok(report(&results))
+}
+
+pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let place = place(cx, context).await?;
+    if !refresh(&place).await? {
+        eprintln!("{NO_REPOSITORY}");
+        return Ok(1);
+    }
+    let from = match option(&context.arguments, "--from") {
+        Some(named) => {
+            let repositories = place
+                .repositories()
+                .await
+                .map_err(|error| failure(&error))?;
+            let found = find_repository(&repositories, named).map_err(|error| failure(&error))?;
+            Some(found.id.clone())
+        }
+        None => None,
+    };
+    let change_origin = flag(&context.arguments, "--change-origin", None);
+    let plugins = positionals(&context.arguments)
+        .into_iter()
+        .map(|plugin| requested(plugin, from.as_deref(), change_origin))
+        .collect();
+    let plan = place
+        .plan_install(plugins)
+        .await
+        .map_err(|error| failure(&error))?;
+    carry_out(&place, &plan, &context.arguments).await
+}
+
+pub async fn update(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let place = place(cx, context).await?;
+    refresh(&place).await?;
+    let named = positionals(&context.arguments)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let plan = place
+        .plan_updates(named)
+        .await
+        .map_err(|error| failure(&error))?;
+    if plan.steps.is_empty() && plan.conflicts.is_empty() {
+        println!("Everything is up to date.");
+        return Ok(0);
+    }
+    carry_out(&place, &plan, &context.arguments).await
+}
+
+pub async fn remove(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let id = first(&context.arguments, "PLUGIN")?;
+    let place = place(cx, context).await?;
+    let machine = place.machine().await.map_err(|error| failure(&error))?;
+    let question = format!("Remove {id} from {}?", machine.name);
+    if !flag(&context.arguments, "--yes", Some("-y")) && !confirm(&question)? {
+        println!("Nothing was changed.");
+        return Ok(1);
+    }
+    let force = flag(&context.arguments, "--force", None);
+    let results = place
+        .remove(id, force, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    Ok(report(&results))
+}
+
+pub async fn rollback(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let id = first(&context.arguments, "PLUGIN")?;
+    let place = place(cx, context).await?;
+    let results = place
+        .roll_back(id, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    Ok(report(&results))
+}
+
+pub async fn installed(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    let place = place(cx, context).await?;
+    let plugins = place.installed().await.map_err(|error| failure(&error))?;
+    if flag(&context.arguments, "--json", None) {
+        return print_json(&plugins);
+    }
+    if plugins.is_empty() {
+        println!("No plugins are installed besides those that are part of bmux.");
+    }
+    for plugin in &plugins {
+        let version = plugin.version.as_deref().unwrap_or("?");
+        let from = plugin.repository_name.as_deref().map_or_else(
+            || match &plugin.repository {
+                Some(_) => "from a repository that was removed".to_owned(),
+                None => "put there by hand".to_owned(),
+            },
+            |name| format!("from {name}"),
+        );
+        println!("{} {version}  {from}", plugin.id);
+        match (&plugin.running, &plugin.version) {
+            (Some(running), Some(selected)) if running != selected => {
+                println!("    {running} still runs; restart the bmux server to use {selected}");
+            }
+            _ => {}
+        }
+        if let Some(problem) = &plugin.problem {
+            println!("    {problem}");
+        }
+    }
+    Ok(0)
+}
+
+pub async fn repository_add(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let location = first(&context.arguments, "LOCATION")?;
+    // A folder is named from where the person is, not from where the server is.
+    let absolute = std::path::absolute(location)
+        .ok()
+        .filter(|path| path.is_dir())
+        .map(|path| path.to_string_lossy().into_owned());
+    let location = absolute.as_deref().unwrap_or(location);
+    let place = place(cx, context).await?;
+    let offer = place
+        .probe(location)
+        .await
+        .map_err(|error| failure(&error))?;
+    for line in show::offer(&offer) {
+        println!("{line}");
+    }
+    match option(&context.arguments, "--key") {
+        Some(expected) if offer.fingerprint.as_deref() == Some(expected) => {}
+        Some(expected) => {
+            return Err(author::Error::failed(format!(
+                "it is not signed by {expected}; nothing was added"
+            )));
+        }
+        None => {
+            let question = if offer.key.is_some() {
+                "Trust this key and add the repository?"
+            } else {
+                "Add the repository?"
+            };
+            if !confirm(question)? {
+                println!("Nothing was changed.");
+                return Ok(1);
+            }
+        }
+    }
+    // The key goes back as it was shown: had the repository changed hands since,
+    // adding it fails.
+    let added = place
+        .add_repository(&offer.location, offer.key.as_deref())
+        .await
+        .map_err(|error| failure(&error))?;
+    println!("Added {}.", added.name.unwrap_or(added.location));
+    Ok(0)
+}
+
+pub async fn repository_list(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    let place = place(cx, context).await?;
+    let repositories = place
+        .repositories()
+        .await
+        .map_err(|error| failure(&error))?;
+    if flag(&context.arguments, "--json", None) {
+        return print_json(&repositories);
+    }
+    if repositories.is_empty() {
+        println!("{NO_REPOSITORY}");
+    }
+    for repository in &repositories {
+        println!(
+            "{}  {}{}",
+            repository.id,
+            repository.name.as_deref().unwrap_or("not read yet"),
+            if repository.third_party {
+                ""
+            } else {
+                "  (bmux's own)"
+            }
+        );
+        println!("    {}", repository.location);
+        println!(
+            "    {}",
+            repository.fingerprint.as_ref().map_or_else(
+                || "not signed".to_owned(),
+                |fingerprint| format!("signed by {fingerprint}")
+            )
+        );
+        if let Some(change) = &repository.key_change {
+            println!(
+                "    now signed by {}: approve that key to go on",
+                change.new_fingerprint
+            );
+        }
+        if let Some(problem) = &repository.problem {
+            println!("    {problem}");
+        }
+    }
+    Ok(0)
+}
+
+pub async fn repository_remove(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let named = first(&context.arguments, "REPOSITORY")?;
+    let place = place(cx, context).await?;
+    let repositories = place
+        .repositories()
+        .await
+        .map_err(|error| failure(&error))?;
+    let found = find_repository(&repositories, named).map_err(|error| failure(&error))?;
+    place
+        .remove_repository(&found.id)
+        .await
+        .map_err(|error| failure(&error))?;
+    println!("Removed it. Plugins installed from it stay, without updates.");
+    Ok(0)
+}
+
+pub async fn repository_approve_key(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    let named = first(&context.arguments, "REPOSITORY")?;
+    let place = place(cx, context).await?;
+    let repositories = place.refresh().await.map_err(|error| failure(&error))?;
+    let found = find_repository(&repositories, named).map_err(|error| failure(&error))?;
+    let Some(change) = &found.key_change else {
+        println!("Its key has not changed.");
+        return Ok(0);
+    };
+    for line in show::key_change(found, change) {
+        println!("{line}");
+    }
+    match option(&context.arguments, "--key") {
+        Some(expected) if expected == change.new_fingerprint => {}
+        Some(expected) => {
+            return Err(author::Error::failed(format!(
+                "the new key is not {expected}; nothing was changed"
+            )));
+        }
+        None if confirm("Trust the new key?")? => {}
+        None => {
+            println!("Nothing was changed.");
+            return Ok(1);
+        }
+    }
+    place
+        .approve_key(&found.id, &change.new_key)
+        .await
+        .map_err(|error| failure(&error))?;
+    println!("The new key is trusted.");
+    Ok(0)
+}
+
+pub async fn repository_key(_: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    crate::publish::key(&context.arguments)
+}
+
+pub async fn repository_publish(_: &Call, context: &NativeCommandContext) -> Outcome {
+    for_a_person(context)?;
+    crate::publish::publish(&context.arguments).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn arguments_are_told_apart() {
+        let given = arguments("a.b --from repo c.d@1.0.0 --yes");
+        assert_eq!(positionals(&given), ["a.b", "c.d@1.0.0"]);
+        assert_eq!(option(&given, "--from"), Some("repo"));
+        assert_eq!(option(&arguments("--key=ab-cd x"), "--key"), Some("ab-cd"));
+        assert!(flag(&given, "--yes", Some("-y")) && !flag(&given, "--force", None));
+        let request = requested("c.d@1.0.0", None, false);
+        assert_eq!(
+            (request.id.as_str(), request.version.as_deref()),
+            ("c.d", Some("1.0.0"))
+        );
+    }
+}
