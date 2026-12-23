@@ -114,6 +114,35 @@ The installers do not check the signature yet: they are rendered by
 `clippier dist`, which would verify `SHA256SUMS.minisig` against an embedded
 public key once one is published.
 
+### Plugin repository
+
+Plugins that published builds do not contain are offered by a plugin
+repository, the assets of this project's GitHub release `plugins`
+(`github:BSteffaniak/bmux` for `bmux plugin repository add`). A published
+bmux loads only plugins made for its own build, so `release.yml` packages them
+with every release, for each target except musl, and signs and uploads the
+index with the bmux it just published. Plugins for the four releases before
+stay on offer. `plugin-repository-refresh.yml` signs the index again every
+month, because hosts refuse one older than 90 days.
+
+What published builds contain is `bmux_cli`'s `release` feature;
+`python3 scripts/package-marketplace-plugins.py --list` prints the rest.
+
+Nothing is published until the signing key exists. To set it up, once:
+
+```sh
+bmux plugin repository key bmux-plugins.key   # prints the public key
+gh secret set BMUX_PLUGIN_SIGNING_KEY < bmux-plugins.key
+```
+
+Keep the file offline, and put the public key in
+`plugins/marketplace-plugin/src/official.rs`: that builds the repository into
+bmux, which then trusts it without asking.
+
+To change the key, publish with `--successor NEW-PUBLIC-KEY` for a while, then
+with both keys, and then with the new one. Hosts ask the person before they
+trust a new key, and say whether the old one announced it.
+
 ### Explicit installation and slots
 
 `cargo xtask stage` and `cargo xtask install` remain for local builds:

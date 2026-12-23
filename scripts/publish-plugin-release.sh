@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Publish the official plugin repository: the assets of one GitHub release,
+# which bmux knows as github:OWNER/REPO.
+#
+#   publish-plugin-release.sh BMUX [PACKAGED]
+#
+# BMUX is the published bmux executable the plugins are for. PACKAGED holds one
+# directory per target triple, each the install root that
+# package-marketplace-plugins.py filled there. Without it the index is only
+# signed again, which has to happen before it expires.
+#
+# Needs gh (GH_TOKEN), jq and a git checkout with tags. GITHUB_REPOSITORY names
+# the repository and BMUX_PLUGIN_SIGNING_KEY holds the signing key, which only
+# bmux reads.
+set -euo pipefail
+
+bmux="$1"
+packaged="${2:-}"
+repo="$GITHUB_REPOSITORY"
+release=plugins
+# Plugins stay on offer for this many bmux releases before the current one.
+older_builds=4
+
+site="$(mktemp -d)"
+trap 'rm -rf "$site"' EXIT
+
+if ! gh release view "$release" --repo "$repo" >/dev/null 2>&1; then
+  # Told apart from a failed request, which must not start an empty repository.
+  status="$(gh api "repos/$repo/releases/tags/$release" --silent 2>&1 || true)"
+  case "$status" in
+  *"HTTP 404"*) ;;
+  *)
+    echo "cannot tell whether the release '$release' exists: $status" >&2
+    exit 1
+    ;;
+  esac
+  gh release create "$release" --repo "$repo" --latest=false --title "bmux plugins" \
+    --notes "The files of bmux's plugin repository. Install plugins with \`bmux plugin install\`."
+fi
+
+assets="$(gh release view "$release" --repo "$repo" --json assets --jq '.assets[].name')"
+if grep -qx index.json <<<"$assets"; then
+  gh release download "$release" --repo "$repo" --pattern index.json --dir "$site"
+fi
+
+files_of_index() {
+  jq -r '.payload | fromjson | .plugins[].artifacts[].file' "$1" | sort -u
+}
+
+arguments=()
+if [ -n "$packaged" ]; then
+  # Anything the previous index did not name is left over from older releases.
+  if [ -f "$site/index.json" ]; then
+    named="$(files_of_index "$site/index.json")"
+    while read -r asset; do
+      if [ -n "$asset" ] && [ "$asset" != index.json ] && ! grep -qxF "$asset" <<<"$named"; then
+        gh release delete-asset "$release" "$asset" --repo "$repo" --yes
+      fi
+    done <<<"$assets"
+  fi
+  for root in "$packaged"/*/; do
+    arguments+=(--source "$(basename "$root")=${root%/}")
+  done
+  while read -r tag; do
+    [ -n "$tag" ] || continue
+    commit="$(git rev-list -n1 "$tag")"
+    version="$(git show "$tag:Cargo.toml" | python3 -c \
+      'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')"
+    arguments+=(--keep "$version+$commit")
+  done < <(gh release list --repo "$repo" --exclude-drafts --limit 50 --json tagName \
+    --jq '.[].tagName | select(startswith("v"))' | head -n "$((older_builds + 1))")
+else
+  [ -f "$site/index.json" ] || { echo "there is no index to sign again" >&2; exit 1; }
+  arguments+=(--keep all)
+fi
+
+"$bmux" plugin repository publish "$site" \
+  --name "bmux plugins" \
+  --description "The plugins made with bmux" \
+  --publisher "The bmux project" \
+  "${arguments[@]}"
+
+# The index names the libraries, so it goes last.
+libraries=()
+for file in "$site"/*; do
+  [ "$(basename "$file")" = index.json ] || libraries+=("$file")
+done
+if [ "${#libraries[@]}" -gt 0 ]; then
+  gh release upload "$release" "${libraries[@]}" --repo "$repo" --clobber
+fi
+gh release upload "$release" "$site/index.json" --repo "$repo" --clobber

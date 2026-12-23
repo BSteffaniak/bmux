@@ -1,0 +1,43 @@
+name: Refresh the plugin repository
+
+# The repository's index expires, so that nobody can hold hosts back on an old
+# one unnoticed. This signs it again between releases.
+on:
+  schedule:
+    - cron: "17 5 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-distribution
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      CONFIGURED: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.CONFIGURED == 'true'
+      - name: Get the newest published bmux
+        if: env.CONFIGURED == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release list --exclude-drafts --limit 50 --json tagName --jq '[.[].tagName | select(startswith("v"))][0]')"
+          mkdir bmux
+          gh release download "$tag" --pattern "bmux-*-x86_64-unknown-linux-gnu.tar.gz" --output bmux.tar.gz
+          tar -xzf bmux.tar.gz -C bmux
+      - name: Sign the index again
+        if: env.CONFIGURED == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BMUX_PLUGIN_SIGNING_KEY: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY }}
+        run: scripts/publish-plugin-release.sh "$(find "$PWD/bmux" -type f -name bmux)"

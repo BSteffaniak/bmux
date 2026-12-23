@@ -19,6 +19,64 @@ bmux plugin run <plugin-id> --help
 bmux plugin run <plugin-id> <command> --help
 ```
 
+## Installing Plugins
+
+In an attached bmux, `ctrl+alt+p` (or "Browse, install, update and remove
+plugins" in the command palette) opens the plugins that the configured
+repositories offer. The same from a shell:
+
+```bmux-cli
+bmux plugin search
+bmux plugin install <plugin-id>
+bmux plugin update
+bmux plugin installed
+bmux plugin rollback <plugin-id>
+bmux plugin remove <plugin-id>
+```
+
+Plugins are native code: one can do anything you can on the machine it runs on.
+A signature shows who published a plugin, not that it is harmless.
+
+A plugin is installed where it runs. Most run in the bmux server; some have a
+part in the attached client, or only that. When the server is on another machine,
+one question covers both, and your machine installs its part from its own
+repositories, whose keys you approved there: a server cannot install anything on
+your machine.
+
+A running bmux changes a plugin that supports it at once, and otherwise says that
+the server has to restart. When a new version does not start, the one before
+runs again. When the old version does not stop, nothing takes its place until
+the restart.
+
+### Repositories
+
+A repository is a folder with a signed index, on any web server, in a GitHub
+release or on a disk:
+
+```bmux-cli
+bmux plugin repository add https://plugins.example.com
+bmux plugin repository add github:OWNER/REPO
+bmux plugin repository list
+```
+
+Adding one shows the fingerprint of its key: compare it with one its owner gave
+you some other way. bmux refuses an index that is unsigned (except in a local
+folder), signed by another key, expired or older than the last one it saw. A
+repository whose key changed gives nothing more until you approve the new key.
+An installed plugin takes updates only from the repository it came from.
+
+To run your own, install packaged plugins into a folder with
+`scripts/package-plugin.py --install-root`, then sign and write the repository,
+and upload its files, `index.json` last:
+
+```bmux-cli
+bmux plugin repository key my-plugins.key
+bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
+```
+
+A plugin fits only the bmux build it was made with, so publish for each build your
+users run; `--keep` keeps the plugins for earlier ones.
+
 ## Navigation Map
 
 - Triage playbook (failure diagnosis and report artifacts):

@@ -75,7 +75,11 @@ jobs:
       publish: github,npm,repos
       rust-toolchain: ${{ needs.rust-version.outputs.version }}
       extra-rust-targets: wasm32-unknown-unknown
-      build-env: BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
+      build-args: --no-default-features --features release
+      # Published plugins are loaded only by the build they were made for.
+      build-env: |
+        BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
+        BMUX_BUILD_ID=${{ github.sha }}
       packages-prefix: /
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -201,6 +205,92 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-metadata.outputs.tag }}
         run: scripts/android-release-qr.sh "$TAG"
+
+  # The plugins that published builds do not contain, for the official plugin
+  # repository. Nothing happens until its key is configured (secret
+  # BMUX_PLUGIN_SIGNING_KEY; see docs/distribution.md).
+  plugin-repository:
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - id: check
+        env:
+          CONFIGURED: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY != '' }}
+        run: echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
+
+  package-plugins:
+    name: Package plugins (${{ matrix.target }})
+    needs: [rust-version, plugin-repository]
+    if: needs.plugin-repository.outputs.configured == 'true'
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      BMUX_BUILD_ID: ${{ github.sha }}
+    steps:
+      - name: Preserve line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the Rust toolchain
+        shell: bash
+        env:
+          TOOLCHAIN: ${{ needs.rust-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup default "$TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+      - name: Package
+        shell: bash
+        run: python3 -B scripts/package-marketplace-plugins.py --install-root "packaged/${{ matrix.target }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugins-${{ matrix.target }}
+          path: packaged
+          if-no-files-found: error
+
+  # Signs and uploads the repository with the bmux this release published. The
+  # signing key is only in the step that publishes.
+  publish-plugins:
+    name: Publish the plugin repository
+    needs: [dist, package-plugins, release-metadata]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "plugins-*"
+          path: packaged
+          merge-multiple: true
+      - name: Get the published bmux
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: |
+          mkdir bmux
+          gh release download "$TAG" --pattern "bmux-*-x86_64-unknown-linux-gnu.tar.gz" --output bmux.tar.gz
+          tar -xzf bmux.tar.gz -C bmux
+          test -x "$(find bmux -type f -name bmux)"
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BMUX_PLUGIN_SIGNING_KEY: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY }}
+        run: scripts/publish-plugin-release.sh "$(find "$PWD/bmux" -type f -name bmux)" "$PWD/packaged"
 
   # Signs the release's SHA256SUMS with minisign, once a key is configured
   # (secret BMUX_MINISIGN_SECRET_KEY, optionally BMUX_MINISIGN_PASSWORD; see
