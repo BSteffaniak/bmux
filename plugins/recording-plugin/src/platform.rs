@@ -20,8 +20,8 @@ mod storage;
 #[path = "platform/windows_security.rs"]
 mod windows_security;
 pub(crate) use native::{
-    StopEvents, caller_environment, executable, lower_export_thread_priority, prepare_export_child,
-    render_driver, vaapi_devices,
+    StopEvents, caller_environment, executable, lower_export_thread_priority, nvidia_possible,
+    prepare_export_child, render_driver, vaapi_devices,
 };
 pub(crate) use storage::{
     create_new, create_private_directory, open_append, private_directory, publish,

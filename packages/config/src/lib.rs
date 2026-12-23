@@ -2108,7 +2108,8 @@ pub struct RecordingExportConfig {
     /// encoder bmux knows, hardware first.
     pub video_encoders: Vec<String>,
     /// Video encoders never to run, named like `video_encoders`. An excluded
-    /// encoder is not even tried out.
+    /// encoder is not even tried out. GPUs in `rendering.exclude_adapters` are
+    /// not used to encode either.
     pub video_encoders_exclude: Vec<String>,
     /// `sharp` keeps text exact: full colour resolution where the encoder has
     /// it, which some players refuse. `compatible` plays everywhere.

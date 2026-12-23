@@ -11,7 +11,7 @@
 //! `BMUX_EXPORT_BENCH_SECONDS` shortens the recording for quick runs, and
 //! `BMUX_EXPORT_BENCH_OUT` keeps the file at that path; an `.mp4` or `.webm`
 //! path exports a video, with the encoders `BMUX_EXPORT_BENCH_ENCODERS` names
-//! (comma-separated). `BMUX_EXPORT_BENCH_THREADS` sets the worker count.
+//! (comma-separated; CPU encoders by default). `BMUX_EXPORT_BENCH_THREADS` sets the worker count.
 
 use super::{display_track_path, export_recording, named_format};
 use bmux_recording_plugin_api::{RecordingExportFormat, RecordingExportSettings};
@@ -262,9 +262,13 @@ fn export_benchmark() {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
+        // Never a GPU nobody asked for.
         video_encoders: std::env::var("BMUX_EXPORT_BENCH_ENCODERS")
-            .map(|value| value.split(',').map(str::to_string).collect())
-            .unwrap_or_default(),
+            .as_deref()
+            .unwrap_or("software")
+            .split(',')
+            .map(str::to_string)
+            .collect(),
         ..RecordingExportSettings::default()
     };
     let rss_before = peak_rss_bytes();

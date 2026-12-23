@@ -246,6 +246,11 @@ video_encoders_exclude = ["nvenc"]
 video_quality = "sharp"
 ```
 
+GPUs that `rendering.exclude_adapters` names (such as `["nvidia"]`) do not
+encode either. bmux cannot look up an index or a model without opening the GPU:
+an index there turns every hardware encoder off, and a model needs its maker's
+word beside it (`rtx 4070`, not `4070`).
+
 `video_encoders_exclude = ["hardware"]` encodes on the CPU only. The encoders
 are `av1_nvenc`, `hevc_nvenc`, `h264_nvenc`, `av1_vaapi`, `hevc_vaapi`,
 `h264_vaapi`, `vp9_vaapi`, `hevc_videotoolbox`, `h264_videotoolbox`, `libsvtav1`,
@@ -260,7 +265,9 @@ there.
 
 When no allowed encoder works, bmux writes a GIF beside where the video would
 have been, says why in the log, and reports the GIF's path. An encoder that
-fails midway fails the export and leaves no partial file.
+fails midway fails the export and leaves no partial file. One that hangs in its
+trial (a failed GPU can do that) is given up after ten seconds, and its GPU is
+not tried again for an hour.
 
 CLI overrides for a single invocation:
 

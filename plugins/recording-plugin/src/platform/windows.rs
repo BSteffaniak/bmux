@@ -77,6 +77,11 @@ pub(crate) fn prepare_export_child(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
 }
 
+/// Whether NVENC could exist here; ffmpeg finds out.
+pub(crate) const fn nvidia_possible() -> bool {
+    true
+}
+
 /// VAAPI is a Linux interface.
 pub(crate) const fn vaapi_devices() -> Vec<std::path::PathBuf> {
     Vec::new()

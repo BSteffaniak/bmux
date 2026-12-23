@@ -84,7 +84,21 @@ pub fn rolling_auto_start(
     Ok(effective_rolling_enabled)
 }
 
-fn export_settings(config: &RecordingExportConfig) -> RecordingExportSettings {
+/// GPUs renderers may not use, which exports then do not encode on either: the
+/// configured ones unless the environment says otherwise.
+fn excluded_gpus(configured: &[String], get: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    get("BMUX_RENDER_EXCLUDE_ADAPTERS")
+        .filter(|value| !value.trim().is_empty())
+        .map_or_else(
+            || configured.to_vec(),
+            |value| value.split(',').map(|one| one.trim().to_string()).collect(),
+        )
+}
+
+fn export_settings(
+    config: &RecordingExportConfig,
+    gpus_exclude: Vec<String>,
+) -> RecordingExportSettings {
     RecordingExportSettings {
         format: match config.format {
             RecordingExportFormatSetting::Auto => RecordingExportFormat::Auto,
@@ -95,6 +109,7 @@ fn export_settings(config: &RecordingExportConfig) -> RecordingExportSettings {
         threads: config.threads,
         video_encoders: config.video_encoders.clone(),
         video_encoders_exclude: config.video_encoders_exclude.clone(),
+        gpus_exclude,
         video_quality: match config.video_quality {
             RecordingExportVideoQuality::Sharp => RecordingVideoQuality::Sharp,
             RecordingExportVideoQuality::Compatible => RecordingVideoQuality::Compatible,
@@ -125,7 +140,12 @@ pub fn recording_plugin_config(
         auto_export_dir,
         auto_export_fps: config.recording.export.fps.max(1),
         auto_export_scale_percent: config.recording.export.scale_percent.max(1),
-        export: export_settings(&config.recording.export),
+        export: export_settings(
+            &config.recording.export,
+            excluded_gpus(&config.rendering.exclude_adapters, |name| {
+                std::env::var(name).ok()
+            }),
+        ),
         startup_recording,
     }
 }
@@ -147,6 +167,27 @@ mod tests {
         };
         assert!(rolling_auto_start(false, None, &options, &settings).unwrap());
         assert!(!rolling_auto_start(true, Some(false), &options, &settings).unwrap());
+    }
+
+    #[test]
+    fn exports_leave_alone_the_gpus_renderers_do() {
+        let configured = ["nvidia".to_string()];
+        assert_eq!(excluded_gpus(&configured, |_| None), ["nvidia"]);
+        let environment = |name: &str| {
+            assert_eq!(name, "BMUX_RENDER_EXCLUDE_ADAPTERS");
+            Some("rtx 4070, software".to_string())
+        };
+        assert_eq!(
+            excluded_gpus(&configured, environment),
+            ["rtx 4070", "software"]
+        );
+        let mut config = BmuxConfig::default();
+        config.rendering.exclude_adapters = configured.to_vec();
+        let settings = export_settings(
+            &config.recording.export,
+            excluded_gpus(&config.rendering.exclude_adapters, |_| None),
+        );
+        assert_eq!(settings.gpus_exclude, ["nvidia"]);
     }
 
     #[test]

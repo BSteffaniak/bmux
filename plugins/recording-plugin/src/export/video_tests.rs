@@ -4,6 +4,11 @@ use crate::export::export_recording;
 use bmux_recording_plugin_api::RecordingExportFormat;
 use switchy_uuid::Uuid;
 
+thread_local! {
+    /// Stands in for a child stuck in a driver, which a kill does not end.
+    pub(super) static KILL_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A directory removed at the end.
 struct Scratch(PathBuf);
 
@@ -96,12 +101,53 @@ fn encoders_are_chosen_ordered_and_excluded_by_name_or_group() {
     assert!(refusal.to_string().contains("allows no mp4 encoder"));
 }
 
+#[test]
+fn excluded_gpus_do_not_encode_either() {
+    let excluded =
+        |selector: &str, family, driver| gpu_excluded(&strings(&[selector]), family, driver);
+    for selector in [
+        "nvidia",
+        "NVIDIA GeForce RTX 4070",
+        "rtx 4070",
+        "discrete",
+        // Numbers are indexes, and which GPU has one is not known here.
+        "0",
+        "4070",
+    ] {
+        assert!(excluded(selector, Family::Nvenc, None), "{selector}");
+    }
+    for selector in [
+        "radeon",
+        "amd discrete",
+        "software",
+        "auto",
+        "",
+        "gl nvidia",
+    ] {
+        assert!(!excluded(selector, Family::Nvenc, None), "{selector}");
+    }
+    for selector in ["AMD Radeon 780M", "amdgpu", "integrated", "1"] {
+        assert!(
+            excluded(selector, Family::Vaapi, Some("amdgpu")),
+            "{selector}"
+        );
+    }
+    for selector in ["nvidia", "intel", "nvidia discrete", "gl radeon"] {
+        assert!(
+            !excluded(selector, Family::Vaapi, Some("amdgpu")),
+            "{selector}"
+        );
+    }
+    assert!(excluded("intel arc", Family::Vaapi, Some("xe")));
+    assert!(!excluded("0", Family::Software, None));
+}
+
 /// Stand-ins for ffmpeg, so its failures can be staged.
 #[cfg(unix)]
 mod staged {
     use super::*;
 
-    const LIST: &str = r#"case "$*" in *-encoders*) echo " V..... libx264 H.264"; exit 0;; esac
+    const LIST: &str = r#"case "$*" in *-encoders*) printf ' V..... libsvtav1 AV1\n V..... libx264 H.264\n'; exit 0;; esac
 for output; do :; done
 "#;
 
@@ -201,6 +247,97 @@ for output; do :; done
         }
     }
 
+    /// Lists two CPU encoders. `libsvtav1` runs `stuck`, `libx264` works.
+    fn one_stuck(scratch: &Scratch, stuck: &str) -> PathBuf {
+        script(
+            scratch,
+            &format!(
+                r#"case "$*" in
+*framecrc*) printf '#tb\n0,0\n0,1\n'; exit 0;;
+*libsvtav1*) echo $$ >> "$0.pids"; {stuck} ;;
+esac
+cat > "$output""#
+            ),
+        )
+    }
+
+    fn end_leftovers(scratch: &Scratch) {
+        let pids = std::fs::read_to_string(scratch.0.join("ffmpeg.pids")).unwrap();
+        for pid in pids.lines() {
+            // SAFETY: a process this test started, still a child or already
+            // gone and not waited for, so the number is not reused.
+            unsafe {
+                libc::kill(pid.parse().unwrap(), libc::SIGKILL);
+            }
+        }
+    }
+
+    fn goes_on_after(stuck: &str, kill_fails: bool) {
+        let scratch = Scratch::new();
+        let settings = RecordingExportSettings {
+            ffmpeg: Some(one_stuck(&scratch, stuck)),
+            video_encoders: strings(&["software"]),
+            ..RecordingExportSettings::default()
+        };
+        let shape = Shape {
+            width: 64,
+            height: 64,
+            fps: 10,
+        };
+        KILL_FAILS.set(kill_fails);
+        let started = Instant::now();
+        let chosen = select_within(
+            &settings,
+            Container::Mp4,
+            shape,
+            &scratch.0.join("out.mp4"),
+            Duration::from_secs(2),
+        );
+        let took = started.elapsed();
+        KILL_FAILS.set(false);
+        end_leftovers(&scratch);
+        assert_eq!(chosen.unwrap().encoder(), "libx264");
+        // The timeout, and a moment for each of the ends that do not come.
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(is_stuck(
+            settings.ffmpeg.as_deref().unwrap(),
+            Family::Software,
+            None
+        ));
+        // Remembered: the second export does not wait.
+        let started = Instant::now();
+        let output = scratch.0.join("again.mp4");
+        select(&settings, Container::Mp4, shape, &output).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(1900));
+    }
+
+    #[test]
+    fn an_encoder_that_ignores_sigterm_and_never_exits_is_passed_over() {
+        goes_on_after("trap '' TERM HUP INT; while :; do sleep 1; done", false);
+    }
+
+    #[test]
+    fn an_encoder_that_not_even_a_kill_ends_is_passed_over() {
+        goes_on_after("trap '' TERM HUP INT; while :; do sleep 1; done", true);
+    }
+
+    #[test]
+    fn a_process_keeping_the_pipes_of_a_killed_encoder_is_passed_over() {
+        goes_on_after(
+            r#"(trap '' TERM; exec sleep 600) <&0 & echo $! >> "$0.pids"; wait"#,
+            false,
+        );
+    }
+
+    #[test]
+    fn a_hung_listing_does_not_hold_up_the_export() {
+        let scratch = Scratch::new();
+        let mut command = Command::new(script(&scratch, "trap '' TERM; exec sleep 600"));
+        command.stdin(Stdio::null());
+        let error = output_within(command, Duration::from_millis(300)).unwrap_err();
+        assert!(error.downcast_ref::<Stuck>().is_some(), "{error:#}");
+    }
+
     #[test]
     fn cancelling_ends_the_encoder_and_leaves_no_file() {
         let scratch = Scratch::new();
@@ -287,16 +424,19 @@ fn probe(path: &Path) -> Probed {
 }
 
 /// With ffmpeg on `PATH`, every encoder that works here exports the whole
-/// recording at the right size. NVENC is left out: opening a faulted GPU can
-/// hang the machine's driver. `BMUX_TEST_NVENC=1` includes it.
+/// recording at the right size. Only CPU encoders run unless
+/// `BMUX_TEST_HARDWARE_ENCODERS` names others (`vaapi`, or a comma-separated
+/// list): opening a faulted GPU can hang the machine's driver.
 #[test]
 fn working_encoders_export_every_sample_at_the_right_size() {
     let mut settings = RecordingExportSettings {
-        video_encoders_exclude: strings(&["nvenc"]),
+        video_encoders: strings(&["software"]),
         ..RecordingExportSettings::default()
     };
-    if std::env::var("BMUX_TEST_NVENC").is_ok_and(|value| value == "1") {
-        settings.video_encoders_exclude.clear();
+    if let Ok(hardware) = std::env::var("BMUX_TEST_HARDWARE_ENCODERS") {
+        settings
+            .video_encoders
+            .extend(hardware.split(',').map(str::to_string));
     }
     let Ok(listed) = listed_encoders(&program(&settings)) else {
         eprintln!("skipped: no ffmpeg on PATH");

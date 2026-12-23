@@ -342,6 +342,8 @@ pub struct RecordingExportSettings {
     pub video_encoders: Vec<String>,
     /// Video encoders never to run, named like `video_encoders`.
     pub video_encoders_exclude: Vec<String>,
+    /// GPUs never to encode on, as `rendering.exclude_adapters` writes them.
+    pub gpus_exclude: Vec<String>,
     pub video_quality: RecordingVideoQuality,
     /// The render node VAAPI encoders open; `None` finds one.
     pub vaapi_device: Option<std::path::PathBuf>,

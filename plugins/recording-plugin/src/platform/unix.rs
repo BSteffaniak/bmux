@@ -131,6 +131,22 @@ pub(crate) fn vaapi_devices() -> Vec<std::path::PathBuf> {
     devices
 }
 
+/// Whether NVENC could exist here: an NVIDIA GPU has NVIDIA's kernel driver, or
+/// this is WSL, which shows no PCI devices. Reads directory names in sysfs, so
+/// the GPU is not woken or opened. `true` says nothing about its health.
+pub(crate) fn nvidia_possible() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    std::path::Path::new("/dev/dxg").exists()
+        || std::fs::read_dir("/sys/bus/pci/drivers/nvidia").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                // Bound devices are named by address, such as `0000:01:00.0`.
+                entry.file_name().to_string_lossy().contains(':')
+            })
+        })
+}
+
 /// The kernel driver behind a render node, from sysfs: the device itself is
 /// not opened.
 pub(crate) fn render_driver(device: &std::path::Path) -> Option<String> {

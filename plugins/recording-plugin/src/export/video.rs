@@ -5,6 +5,12 @@
 //! run (a GPU may be missing, faulted, or lack the codec), so every candidate
 //! first encodes two frames of the export's own size, under a timeout, which
 //! are then decoded. The first one that passes is used.
+//!
+//! Nothing short of opening a GPU tells a failed one from a working one: a
+//! faulted NVIDIA GPU still has its driver, a normal power state and link in
+//! sysfs. A process stuck in such a driver may survive being killed, so no
+//! wait on a child or its pipes is unbounded: a stuck one is left behind, and
+//! its GPU is not tried again for a while.
 
 use bmux_error::{Context, Result};
 use bmux_recording_plugin_api::{RecordingExportSettings, RecordingVideoQuality};
@@ -16,7 +22,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 use switchy_thread::sync::{Arc, Mutex, PoisonError, mpsc};
-use switchy_thread::thread::{Builder, JoinHandle, sleep};
+use switchy_thread::thread::{Builder, sleep};
 
 /// A trial encode of two frames: long enough to open a GPU on a busy machine,
 /// short enough that a hung driver does not hold up the export for long.
@@ -27,6 +33,8 @@ const STALL_TIMEOUT: Duration = Duration::from_mins(2);
 const FINISH_TIMEOUT: Duration = Duration::from_mins(10);
 /// How long a refused encoder stays refused before it is tried again.
 const REFUSED_FOR: Duration = Duration::from_hours(1);
+/// How long a pipe may stay open once ffmpeg is gone.
+const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// Frames on their way to ffmpeg.
 const BUFFERS: usize = 3;
 /// How much of what ffmpeg wrote to stderr an error quotes.
@@ -336,6 +344,36 @@ static TRIED: Mutex<Option<HashMap<Recipe, Option<Refusal>>>> = Mutex::new(None)
 /// When an encoder was refused, and why.
 type Refusal = (Instant, String);
 
+/// GPUs a trial got stuck on, by program, family and device, and when.
+static STUCK: Mutex<Vec<StuckGpu>> = Mutex::new(Vec::new());
+
+type StuckGpu = (PathBuf, Family, Option<PathBuf>, Instant);
+
+fn is_stuck(program: &Path, family: Family, device: Option<&Path>) -> bool {
+    STUCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(by, of, on, when)| {
+            by == program
+                && *of == family
+                && on.as_deref() == device
+                && when.elapsed() < REFUSED_FOR
+        })
+}
+
+/// An encoder that stopped responding, rather than one that said no.
+#[derive(Debug)]
+struct Stuck(String);
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Stuck {}
+
 /// The first allowed encoder that works here, for frames of `shape`; trial
 /// files go next to `output`. The error says what was tried.
 pub(super) fn select(
@@ -343,6 +381,16 @@ pub(super) fn select(
     container: Container,
     shape: Shape,
     output: &Path,
+) -> Result<Recipe> {
+    select_within(settings, container, shape, output, TRIAL_TIMEOUT)
+}
+
+fn select_within(
+    settings: &RecordingExportSettings,
+    container: Container,
+    shape: Shape,
+    output: &Path,
+    timeout: Duration,
 ) -> Result<Recipe> {
     let candidates = candidates(settings, container);
     if candidates.is_empty() {
@@ -358,6 +406,10 @@ pub(super) fn select(
             refusals.push(format!("{}: not in this ffmpeg", encoder.name));
             continue;
         }
+        if encoder.family == Family::Nvenc && !crate::platform::nvidia_possible() {
+            refusals.push(format!("{}: no NVIDIA GPU", encoder.name));
+            continue;
+        }
         let devices = match (encoder.family, &settings.vaapi_device) {
             (Family::Vaapi, Some(device)) => vec![Some(device.clone())],
             (Family::Vaapi, None) => crate::platform::vaapi_devices()
@@ -370,8 +422,22 @@ pub(super) fn select(
             refusals.push(format!("{}: no VAAPI device", encoder.name));
         }
         for device in devices {
+            let driver = device.as_deref().and_then(crate::platform::render_driver);
+            if gpu_excluded(&settings.gpus_exclude, encoder.family, driver.as_deref()) {
+                refusals.push(format!(
+                    "{}: its GPU may be one rendering.exclude_adapters names",
+                    encoder.name
+                ));
+                continue;
+            }
+            if encoder.family != Family::Software
+                && is_stuck(&program(settings), encoder.family, device.as_deref())
+            {
+                refusals.push(format!("{}: its GPU got stuck before", encoder.name));
+                continue;
+            }
             let recipe = Recipe::new(settings, encoder, device, container, shape);
-            match try_recipe(&recipe, output) {
+            match try_recipe(&recipe, encoder.family, output, timeout) {
                 Ok(()) => return Ok(recipe),
                 Err(reason) => refusals.push(format!("{}: {reason}", encoder.name)),
             }
@@ -380,7 +446,12 @@ pub(super) fn select(
     bmux_error::bail!("no video encoder works here ({})", refusals.join("; "))
 }
 
-fn try_recipe(recipe: &Recipe, output: &Path) -> Result<(), String> {
+fn try_recipe(
+    recipe: &Recipe,
+    family: Family,
+    output: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
     let known = TRIED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -392,7 +463,15 @@ fn try_recipe(recipe: &Recipe, output: &Path) -> Result<(), String> {
         Some(Some((when, reason))) if when.elapsed() < REFUSED_FOR => return Err(reason),
         _ => {}
     }
-    let result = trial(recipe, output, TRIAL_TIMEOUT).map_err(|error| {
+    let result = trial(recipe, output, timeout).map_err(|error| {
+        if error.downcast_ref::<Stuck>().is_some() {
+            STUCK.lock().unwrap_or_else(PoisonError::into_inner).push((
+                recipe.program.clone(),
+                family,
+                recipe.device.clone(),
+                Instant::now(),
+            ));
+        }
         // One line: it joins the other candidates' reasons.
         format!("{error:#}").replace('\n', " / ")
     });
@@ -443,22 +522,77 @@ fn decoded_frames(program: &Path, video: &Path, timeout: Duration) -> Result<usi
         .arg(video)
         // One line a frame, besides comments.
         .args(["-map", "0:v", "-f", "framecrc", "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stdin(Stdio::null());
     crate::platform::prepare_export_child(&mut command);
-    let mut child = OwnedChild(command.spawn().context("cannot run ffmpeg to decode")?);
-    let mut lines = child.0.stdout.take().context("ffmpeg has no output")?;
-    // Two frames' lines fit in the pipe, so waiting first cannot block it.
-    if child.wait_until(Instant::now() + timeout).is_none() {
-        bmux_error::bail!("decoding did not finish within {} s", timeout.as_secs());
-    }
-    let mut text = String::new();
-    lines.read_to_string(&mut text)?;
-    Ok(text
+    Ok(output_within(command, timeout)?
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .count())
+}
+
+/// Whether the GPU selectors rule out the GPU behind `family`: `driver` is the
+/// kernel driver of a VAAPI device.
+///
+/// Learning a GPU's index or model name would mean opening it. So a selector
+/// that may mean this GPU rules it out: an index always, a model number with
+/// its vendor's words. One that names a graphics API is about that API.
+fn gpu_excluded(selectors: &[String], family: Family, driver: Option<&str>) -> bool {
+    const APIS: [&str; 4] = ["vulkan", "metal", "dx12", "gl"];
+    const NVIDIA: [&str; 9] = [
+        "nvidia", "geforce", "rtx", "gtx", "quadro", "tesla", "titan", "nouveau", "discrete",
+    ];
+    const AMD: [&str; 9] = [
+        "amd",
+        "ati",
+        "radeon",
+        "radv",
+        "radeonsi",
+        "amdgpu",
+        "rx",
+        "discrete",
+        "integrated",
+    ];
+    const INTEL: [&str; 10] = [
+        "intel",
+        "arc",
+        "iris",
+        "uhd",
+        "hd",
+        "xe",
+        "i915",
+        "anv",
+        "discrete",
+        "integrated",
+    ];
+    let words_of: &[&str] = match (family, driver) {
+        (Family::Software, _) => return false,
+        (Family::Nvenc, _) | (_, Some("nvidia" | "nouveau")) => &NVIDIA,
+        (_, Some("amdgpu" | "radeon")) => &AMD,
+        (_, Some("i915" | "xe")) => &INTEL,
+        // Apple's encoder is not one of the GPUs' own.
+        (Family::VideoToolbox, _) => &["apple"],
+        (Family::Vaapi, _) => &["integrated", "discrete"],
+    };
+    let known = |word: &str| NVIDIA.contains(&word) || AMD.contains(&word) || INTEL.contains(&word);
+    selectors.iter().any(|selector| {
+        let selector = selector.trim().to_lowercase();
+        if selector.is_empty() || selector == "auto" {
+            return false;
+        }
+        if selector.parse::<usize>().is_ok() {
+            return true;
+        }
+        let words: Vec<&str> = selector.split_whitespace().collect();
+        if words.iter().any(|word| APIS.contains(word)) {
+            return false;
+        }
+        // Every word known from a vendor must fit this one; at least one does.
+        // The rest (model names) cannot be checked.
+        words.iter().any(|word| words_of.contains(word))
+            && words
+                .iter()
+                .all(|word| words_of.contains(word) || !known(word))
+    })
 }
 
 /// Encoder names compiled into `program`.
@@ -468,16 +602,8 @@ fn listed_encoders(program: &Path) -> Result<Vec<String>> {
         .args(["-hide_banner", "-loglevel", "error", "-encoders"])
         .stdin(Stdio::null());
     crate::platform::prepare_export_child(&mut command);
-    let output = command
-        .output()
-        .with_context(|| format!("cannot run {}", program.display()))?;
-    bmux_error::ensure!(
-        output.status.success(),
-        "{} -encoders failed: {}",
-        program.display(),
-        output.status
-    );
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let listing = output_within(command, TRIAL_TIMEOUT)?;
+    Ok(listing
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -485,6 +611,49 @@ fn listed_encoders(program: &Path) -> Result<Vec<String>> {
             words.next().map(str::to_string)
         })
         .collect())
+}
+
+/// What a successful `command` prints; an error if it takes longer.
+fn output_within(mut command: Command, timeout: Duration) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    let mut child = OwnedChild(
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("cannot run {}", command.get_program().display()))?,
+    );
+    let mut output = child.0.stdout.take().context("ffmpeg has no output")?;
+    let text = read_apart(move || {
+        let mut bytes = Vec::new();
+        let _ = output.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })?;
+    let late = || {
+        Stuck(format!(
+            "ffmpeg did not finish within {} s",
+            timeout.as_secs()
+        ))
+    };
+    let Some(status) = child.wait_until(deadline) else {
+        return Err(late().into());
+    };
+    bmux_error::ensure!(status.success(), "ffmpeg failed: {status}");
+    text.recv_timeout(PIPE_GRACE).map_err(|_| late().into())
+}
+
+/// Read a pipe on a thread of its own, which nobody waits for: something may
+/// hold the pipe open after the child is gone.
+fn read_apart(read: impl FnOnce() -> String + Send + 'static) -> Result<mpsc::Receiver<String>> {
+    let (said, text) = mpsc::channel();
+    Builder::new()
+        .name("export-ffmpeg-log".into())
+        .spawn(move || {
+            // Nobody listens once the export went on.
+            let _ = said.send(read());
+        })
+        .context("failed starting the ffmpeg output reader")?;
+    Ok(text)
 }
 
 #[derive(Clone, Copy)]
@@ -540,7 +709,13 @@ impl OwnedChild {
     /// Kill it. A child stuck in a driver may not go; it is not waited for
     /// longer than a moment.
     fn kill(&mut self) -> Option<ExitStatus> {
-        let _ = self.0.kill();
+        #[cfg(test)]
+        let kill = !tests::KILL_FAILS.get();
+        #[cfg(not(test))]
+        let kill = true;
+        if kill {
+            let _ = self.0.kill();
+        }
         self.wait_until(Instant::now() + Duration::from_secs(2))
     }
 }
@@ -567,8 +742,7 @@ pub(super) struct VideoEncoder {
     free: mpsc::Receiver<Vec<u8>>,
     /// Frames written, to tell a slow encoder from a stuck one.
     written: Arc<AtomicU64>,
-    writer: Option<JoinHandle<()>>,
-    diagnostics: Option<JoinHandle<String>>,
+    diagnostics: mpsc::Receiver<String>,
     /// The frame showing since the given frame number.
     current: Option<(Vec<u8>, u64)>,
     partial: Option<PartialFile>,
@@ -605,10 +779,7 @@ impl VideoEncoder {
         );
         let input = child.0.stdin.take().context("ffmpeg has no input")?;
         let mut errors = child.0.stderr.take().context("ffmpeg has no stderr")?;
-        let diagnostics = Builder::new()
-            .name("export-ffmpeg-log".into())
-            .spawn(move || last_text(&mut errors))
-            .context("failed starting the ffmpeg log reader")?;
+        let diagnostics = read_apart(move || last_text(&mut errors))?;
         let (frames, incoming) = mpsc::channel::<Shown>();
         let (done, free) = mpsc::channel();
         for _ in 0..BUFFERS {
@@ -617,7 +788,7 @@ impl VideoEncoder {
         }
         let written = Arc::new(AtomicU64::new(0));
         let progress = Arc::clone(&written);
-        let writer = Builder::new()
+        Builder::new()
             .name("export-ffmpeg-input".into())
             .spawn(move || {
                 crate::platform::lower_export_thread_priority();
@@ -629,8 +800,7 @@ impl VideoEncoder {
             child,
             free,
             written,
-            writer: Some(writer),
-            diagnostics: Some(diagnostics),
+            diagnostics,
             current: None,
             partial: Some(partial),
             output: output.to_path_buf(),
@@ -675,11 +845,12 @@ impl VideoEncoder {
             Some(_) => Err(self.failure()),
             None => {
                 self.child.kill();
-                bmux_error::bail!(
+                Err(Stuck(format!(
                     "{} did not finish within {} s",
                     self.encoder,
                     self.limits.finish.as_secs()
-                )
+                ))
+                .into())
             }
         }
     }
@@ -707,11 +878,12 @@ impl VideoEncoder {
                     let written = self.written.load(Ordering::Relaxed);
                     if written == seen {
                         self.child.kill();
-                        bmux_error::bail!(
+                        return Err(Stuck(format!(
                             "{} took no frame for {} s",
                             self.encoder,
                             self.limits.stall.as_secs()
-                        );
+                        ))
+                        .into());
                     }
                     seen = written;
                 }
@@ -727,8 +899,7 @@ impl VideoEncoder {
             .wait_until(Instant::now() + Duration::from_secs(5))
             .or_else(|| self.child.kill());
         let said = status
-            .and_then(|_| self.diagnostics.take())
-            .and_then(|reader| reader.join().ok())
+            .and_then(|_| self.diagnostics.recv_timeout(PIPE_GRACE).ok())
             .unwrap_or_default();
         let status =
             status.map_or_else(|| "still running".to_string(), |status| status.to_string());
@@ -742,17 +913,17 @@ impl VideoEncoder {
 
 impl Drop for VideoEncoder {
     fn drop(&mut self) {
-        // The writer waits for frames or for ffmpeg to take one; ending both
-        // ends it. Killing first keeps a cancelled export from finishing.
+        // The writer waits for frames, or for ffmpeg to take one. Ending both
+        // ends it; killing first keeps a cancelled export from finishing.
         self.frames = None;
         let ended = matches!(self.child.0.try_wait(), Ok(Some(_))) || self.child.kill().is_some();
         if ended {
-            if let Some(writer) = self.writer.take() {
-                let _ = writer.join();
-            }
-            if let Some(reader) = self.diagnostics.take() {
-                let _ = reader.join();
-            }
+            // Until it hangs up. Should something else hold the pipe open, it is
+            // left behind.
+            let deadline = Instant::now() + PIPE_GRACE;
+            while let Some(left) = deadline.checked_duration_since(Instant::now())
+                && self.free.recv_timeout(left).is_ok()
+            {}
         }
     }
 }
