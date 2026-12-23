@@ -1,14 +1,16 @@
 //! The saved-host transport connector (D1): `--target <alias>` for an alias in
 //! this client's known hosts opens a `BmuxClient` on a stream of the shared
 //! QUIC connection to that host.
-use crate::cli::CLIENT_PROFILE;
+use crate::CLIENT_PROFILE;
 use crate::config::RemoteSettings;
-use crate::identity::DeviceKey;
-use crate::known_hosts::{KnownHost, KnownHosts, host_key_changed};
-use crate::transport::manager::{ClientTransport, ConnectionManager, HostRoute, Refused, refused};
 use bmux_client::{BmuxClient, ClientError, TransportConnectFuture, TransportConnector};
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
 use bmux_error::{Context, Result};
+use bmux_remote_transport::identity::DeviceKey;
+use bmux_remote_transport::known_hosts::{KnownHost, KnownHosts, host_key_changed};
+use bmux_remote_transport::transport::manager::{
+    ClientTransport, ConnectionManager, HostRoute, Refused, refused,
+};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -21,6 +23,7 @@ pub struct SavedHostConnector {
 }
 
 impl SavedHostConnector {
+    #[must_use]
     pub const fn new(paths: bmux_config::ConfigPaths) -> Self {
         Self { paths }
     }
@@ -34,6 +37,7 @@ impl SavedHostConnector {
     }
 
     /// Whether this client has a known-hosts record at all.
+    #[must_use]
     pub fn has_saved_hosts(&self) -> bool {
         self.known_hosts_file().is_file()
     }
@@ -97,7 +101,7 @@ impl SavedHostConnector {
             addrs: known.addrs.clone(),
             relay: known.relay.clone(),
         };
-        let (stream, path) = crate::transport::open_stream(&manager, &route, CONNECT_TIMEOUT)
+        let (stream, path) = open_stream(&manager, &route, CONNECT_TIMEOUT)
             .await
             .map_err(|error| explain(alias, error))?;
         let client = match BmuxClient::connect_with_bridge_stream(
@@ -135,7 +139,21 @@ impl SavedHostConnector {
     }
 }
 
+/// One new bmux stream to `route`, plus the path in use.
+pub async fn open_stream(
+    manager: &ConnectionManager,
+    route: &HostRoute,
+    timeout: Duration,
+) -> Result<(bmux_ipc::transport::ErasedIpcStream, &'static str)> {
+    let (stream, path) = manager.open_stream(route, timeout).await?;
+    Ok((
+        bmux_ipc::transport::ErasedIpcStream::new(Box::new(stream)),
+        path,
+    ))
+}
+
 /// Turn a dial failure into a distinct, actionable message.
+#[must_use]
 pub fn explain(alias: &str, error: bmux_error::Error) -> bmux_error::Error {
     let text = format!("{error:#}");
     if text.contains("invalid peer certificate") {
@@ -172,7 +190,8 @@ pub fn client_transport(paths: &bmux_config::ConfigPaths) -> Result<ClientTransp
 
 impl TransportConnector for SavedHostConnector {
     fn supports(&self, target: &str) -> bool {
-        crate::storage::valid_component(target) && matches!(self.saved(target), Ok(Some(_)))
+        bmux_remote_transport::storage::valid_component(target)
+            && matches!(self.saved(target), Ok(Some(_)))
     }
 
     fn connect<'a>(

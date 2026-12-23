@@ -42,7 +42,7 @@ mod device_seal_broker;
 mod diagnostics_layer;
 mod dispatch;
 mod doctor_cli;
-#[cfg(feature = "bundled-plugin-connections")]
+#[cfg(feature = "saved-hosts")]
 mod kiosk_cli;
 mod logs_cli;
 mod logs_watch;

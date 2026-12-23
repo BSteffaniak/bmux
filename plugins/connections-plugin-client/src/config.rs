@@ -107,15 +107,17 @@ impl Default for RemoteSettings {
 
 impl RemoteSettings {
     /// Resolve declarative policy before persisted owner preferences.
-    pub(crate) fn ingress_enabled(&self, preference: Option<bool>) -> bool {
+    #[must_use]
+    pub fn ingress_enabled(&self, preference: Option<bool>) -> bool {
         self.allow_full_runtime_ingress != Some(false)
             && preference.unwrap_or_else(|| self.allow_full_runtime_ingress == Some(true))
     }
 
-    pub(crate) fn startup_enabled(&self, preference: Option<bool>) -> bool {
+    #[must_use]
+    pub fn startup_enabled(&self, preference: Option<bool>) -> bool {
         self.ingress_enabled(preference) && preference.unwrap_or(self.auto_start)
     }
-    pub(crate) fn load(value: Option<&bmux_toml::Value>) -> Result<Self> {
+    pub fn load(value: Option<&bmux_toml::Value>) -> Result<Self> {
         if let Some(relay) = value
             .and_then(|value| value.get("remote"))
             .and_then(|remote| remote.get("relay"))
@@ -162,14 +164,13 @@ impl RemoteSettings {
             // must differ from the primary's (one connection per endpoint id
             // per relay).
             for text in urls.iter().chain(standby) {
-                let url: url::Url = text
-                    .parse()
+                let url = switchy_url::Url::parse(text)
                     .map_err(|_| bmux_error::err!("invalid custom relay URL"))?;
                 if text.len() > 2048
                     || !relay_scheme_allowed(&url)
-                    || url.host_str().is_none()
+                    || url.hostname().is_empty()
                     || !url.username().is_empty()
-                    || url.password().is_some()
+                    || !url.password().is_empty()
                     || url.query().is_some()
                     || url.fragment().is_some()
                     || url.path() != "/"
@@ -188,12 +189,12 @@ impl RemoteSettings {
 }
 
 /// HTTPS everywhere; plain HTTP only for a loopback IP literal (a local test relay).
-fn relay_scheme_allowed(url: &url::Url) -> bool {
+fn relay_scheme_allowed(url: &switchy_url::Url) -> bool {
     match url.scheme() {
         "https" => true,
         "http" => match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(switchy_url::HostRef::Ipv4(ip)) => std::net::Ipv4Addr::from(ip).is_loopback(),
+            Some(switchy_url::HostRef::Ipv6(ip)) => std::net::Ipv6Addr::from(ip).is_loopback(),
             _ => false,
         },
         _ => false,
@@ -299,13 +300,17 @@ mod tests {
             ("disabled", "disabled"),
         ] {
             let settings = load(&format!("[remote.relay]\nmode = '{mode}'")).unwrap();
-            assert_eq!(crate::relay::name(&settings.relay), name, "{mode}");
+            assert_eq!(
+                bmux_remote_transport::relay::name(&settings.relay),
+                name,
+                "{mode}"
+            );
         }
         let custom = load(
             "[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://b.example']",
         )
         .unwrap();
-        assert_eq!(crate::relay::name(&custom.relay), "custom");
+        assert_eq!(bmux_remote_transport::relay::name(&custom.relay), "custom");
         assert_eq!(
             custom.relay,
             RelayPolicy::Custom {
@@ -314,7 +319,7 @@ mod tests {
             }
         );
         assert_eq!(
-            crate::relay::name(&RemoteSettings::load(None).unwrap().relay),
+            bmux_remote_transport::relay::name(&RemoteSettings::load(None).unwrap().relay),
             "auto"
         );
     }

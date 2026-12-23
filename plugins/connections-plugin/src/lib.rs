@@ -24,8 +24,6 @@ pub mod declaration {
 }
 
 mod cli;
-mod config;
-mod connector;
 mod forward;
 mod host;
 mod invoke;
@@ -39,11 +37,11 @@ mod shares;
 mod transport;
 mod tunnels;
 
+// Programs without this plugin built in connect to saved hosts too.
+use bmux_connections_plugin_client::{config, connector, kiosk_attach::KioskAttachPort};
 // Identity, trust, pairing and the connecting side of the transport are
 // shared with every other user of remote access.
 use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, relay, storage, trust};
-
-pub use cli::kiosk::KioskAttachPort;
 
 use bmux_connections_plugin_api::{
     connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_links,
@@ -54,23 +52,11 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_plugin_sdk::prelude::*;
 use std::sync::{Arc, RwLock};
 
-/// Write text to the selected client clipboard.
-pub type ClipboardPort = Arc<dyn Fn(&str) -> bmux_error::Result<()> + Send + Sync>;
-
-/// Resources of one standalone CLI invocation; never installed in a server.
-#[derive(Clone)]
-pub struct ClientHost {
-    pub paths: bmux_config::ConfigPaths,
-    pub config: bmux_config::BmuxConfig,
-    pub runtime_name: String,
-    pub copy: ClipboardPort,
-    pub kiosk_attach: KioskAttachPort,
-}
-
 /// The connections plugin. In a server it hosts remote access (when
 /// enabled); in a standalone CLI invocation it runs client and host commands.
 pub struct ConnectionsInstance {
-    client: Option<ClientHost>,
+    /// Offered by a CLI to the instances of its own commands only.
+    terminal: RwLock<Option<KioskAttachPort>>,
     host: RwLock<Option<Arc<host::Host>>>,
     /// The config paths: the activation's, or the invoking CLI's.
     paths: RwLock<Option<bmux_config::ConfigPaths>>,
@@ -79,12 +65,11 @@ pub struct ConnectionsInstance {
 }
 
 impl ConnectionsInstance {
-    fn new(client: Option<ClientHost>) -> Self {
-        let paths = client.as_ref().map(|client| client.paths.clone());
+    const fn new() -> Self {
         Self {
-            client,
+            terminal: RwLock::new(None),
             host: RwLock::new(None),
-            paths: RwLock::new(paths),
+            paths: RwLock::new(None),
             shares: RwLock::new(None),
         }
     }
@@ -154,19 +139,25 @@ impl ConnectionsInstance {
         cli::require_local_process(&context).map_err(failed)?;
         let name = context.command.as_str();
         if let Some(leaf) = name.strip_prefix("kiosk-") {
-            let client = self.client.as_ref().ok_or_else(|| {
-                PluginCommandError::failed("kiosk commands run from a local terminal")
-            })?;
-            let (leaf, arguments, attach) = (
-                leaf.to_owned(),
-                context.arguments.clone(),
-                client.kiosk_attach.clone(),
-            );
-            return cli::blocking(move || Ok(cli::kiosk::run(&leaf, &arguments, &attach, None)))
+            let terminal = self
+                .terminal
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .ok_or_else(|| {
+                    PluginCommandError::failed("kiosk commands run from a local terminal")
+                })?;
+            let (leaf, arguments) = (leaf.to_owned(), context.arguments.clone());
+            let done = cli::blocking(move || Ok(cli::kiosk::run(&leaf, &arguments)))
                 .await
                 .map_err(failed)??
-                .map(i32::from)
-                .map_err(failed);
+                .map_err(failed)?;
+            return match done {
+                cli::kiosk::Done::Exit(code) => Ok(i32::from(code)),
+                cli::kiosk::Done::Attach(grant) => {
+                    terminal.attach(grant).await.map(i32::from).map_err(failed)
+                }
+            };
         }
         let result = match name {
             "connect" => cli::client::connect(&context).await,
@@ -241,15 +232,20 @@ impl Plugin for ConnectionsInstance {
     /// In a server, host remote access when configured; a standalone CLI
     /// instance never owns host identity or listeners.
     async fn activate(&self, cx: &mut Activation) -> Result<(), PluginCommandError> {
-        if self.client.is_some() {
-            return Ok(());
-        }
+        let terminal = KioskAttachPort::take(cx.capabilities());
         let context = cx.native_with_capabilities();
         *self
             .paths
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(cli::paths_from(&context.connection));
+        if terminal.is_some() {
+            *self
+                .terminal
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = terminal;
+            return Ok(());
+        }
         let services = cx.host().ok();
         if let Some(services) = &services {
             *self
@@ -281,29 +277,8 @@ impl Plugin for ConnectionsInstance {
 // The one definition both bundling and generated dynamic packaging use.
 bmux_plugin_sdk::plugin!(
     ConnectionsInstance,
-    create = |_| Ok(ConnectionsInstance::new(None))
+    create = |_| Ok(ConnectionsInstance::new())
 );
-
-/// Bind standalone commands to this CLI invocation, not a server runtime.
-/// # Panics
-/// Panics if the embedded plugin manifest is invalid.
-#[must_use]
-pub fn standalone_definition(client: ClientHost) -> bmux_plugin_sdk::definition::PluginDefinition {
-    bmux_plugin_sdk::author::definition::<ConnectionsInstance>(
-        crate::declaration::PLUGIN_MANIFEST,
-        crate::declaration::SERVICE_CONTRACTS,
-        move |_| Ok(ConnectionsInstance::new(Some(client.clone()))),
-    )
-    .expect("embedded connections declaration must be valid")
-}
-
-/// The saved-host transport connector for `--target <alias>`.
-#[must_use]
-pub fn client_transport_connector(
-    paths: &bmux_config::ConfigPaths,
-) -> Arc<dyn bmux_client::TransportConnector> {
-    Arc::new(connector::SavedHostConnector::new(paths.clone()))
-}
 
 #[cfg(test)]
 mod canonical_metadata_tests {

@@ -17,8 +17,7 @@ use bmux_error::{Result, bail, ensure};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
 use std::io::{BufRead, IsTerminal, Read, Write};
 
-/// The client profile whose device key and saved hosts commands use.
-pub const CLIENT_PROFILE: &str = "default";
+pub use bmux_connections_plugin_client::CLIENT_PROFILE;
 
 /// Client and host commands run only in the invoking local process.
 pub fn require_local_process(context: &NativeCommandContext) -> Result<()> {

@@ -151,6 +151,7 @@ pub fn run_kiosk_revoke_token(token_id: &str) -> Result<u8> {
 }
 
 /// Data released only after the token check and consumption write succeed.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct AuthorizedAttach {
     pub target: Option<String>,
     pub allow_detach: bool,

@@ -193,7 +193,7 @@ async fn echo_once(
     manager: &ConnectionManager,
     fixture: &mut Fixture,
 ) -> Arc<StreamAdmissionBinding> {
-    let (mut stream, path) = crate::transport::open_stream(manager, &route(fixture), HANG_GUARD)
+    let (mut stream, path) = crate::connector::open_stream(manager, &route(fixture), HANG_GUARD)
         .await
         .unwrap();
     assert_eq!(path, "direct");
@@ -434,7 +434,7 @@ async fn a_changed_host_key_is_reported_as_such() {
         let manager = device();
         let mut wrong = route(&fixture);
         wrong.host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate().public();
-        let error = crate::transport::open_stream(&manager, &wrong, HANG_GUARD)
+        let error = crate::connector::open_stream(&manager, &wrong, HANG_GUARD)
             .await
             .unwrap_err();
         let explained = crate::connector::explain("desk", error).to_string();
@@ -507,7 +507,7 @@ async fn open_and_send(
     manager: &ConnectionManager,
     fixture: &Fixture,
 ) -> bmux_ipc::transport::ErasedIpcStream {
-    let (mut stream, _) = crate::transport::open_stream(manager, &route(fixture), HANG_GUARD)
+    let (mut stream, _) = crate::connector::open_stream(manager, &route(fixture), HANG_GUARD)
         .await
         .unwrap();
     let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
@@ -539,7 +539,7 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         }
         let waiting = tokio::time::timeout(Duration::from_secs(1), async {
             let (mut stream, _) =
-                crate::transport::open_stream(&first, &route(&fixture), HANG_GUARD)
+                crate::connector::open_stream(&first, &route(&fixture), HANG_GUARD)
                     .await
                     .unwrap();
             let envelope =
@@ -648,7 +648,7 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
             assert!(refusal(connection).unwrap().contains("revoked"));
         }
         for manager in [&first, &second] {
-            let error = crate::transport::open_stream(manager, &route(&fixture), HANG_GUARD)
+            let error = crate::connector::open_stream(manager, &route(&fixture), HANG_GUARD)
                 .await
                 .unwrap_err();
             let refused = error
@@ -669,7 +669,7 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
     host_scope(async move {
         let fixture = hosting();
         let manager = device();
-        let error = crate::transport::open_stream(&manager, &route(&fixture), HANG_GUARD)
+        let error = crate::connector::open_stream(&manager, &route(&fixture), HANG_GUARD)
             .await
             .unwrap_err();
         let refused = error
@@ -1126,7 +1126,7 @@ async fn a_linked_device_streams_over_a_link_until_revoked() {
             link.close_code(),
             Some(u64::from(crate::transport::close::REVOKED))
         );
-        let error = crate::transport::open_stream(&manager, &route(&fixture), HANG_GUARD)
+        let error = crate::connector::open_stream(&manager, &route(&fixture), HANG_GUARD)
             .await
             .map(|_| ())
             .unwrap_err();

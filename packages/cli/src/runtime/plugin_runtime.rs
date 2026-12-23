@@ -315,9 +315,9 @@ fn register_bundled_definition(
 }
 
 /// Register the client-side adapters of the enabled bundled plugins.
-fn install_static_bundled_client_adapters(enabled: &[String], paths: &ConfigPaths) {
+fn install_static_bundled_client_adapters(enabled: &[String]) {
     for plugin_id in enabled {
-        install_bundled_client_adapter(plugin_id, paths);
+        install_bundled_client_adapter(plugin_id);
     }
 }
 
@@ -325,15 +325,7 @@ fn install_static_bundled_client_adapters(enabled: &[String], paths: &ConfigPath
 /// without a client adapter, or not compiled into this build, are ignored.
 // Every adapter is feature-gated; with none compiled in, the body is empty.
 #[allow(unused_variables, clippy::missing_const_for_fn)]
-fn install_bundled_client_adapter(plugin_id: &str, paths: &ConfigPaths) {
-    #[cfg(feature = "bundled-plugin-connections")]
-    if plugin_id == "bmux.connections" {
-        // Saved hosts become `--target` names; the connector owns their syntax.
-        crate::connection::register_plugin_transport_connector(
-            plugin_id,
-            bmux_connections_plugin::client_transport_connector(paths),
-        );
-    }
+fn install_bundled_client_adapter(plugin_id: &str) {
     #[cfg(feature = "bundled-plugin-pane-runtime")]
     if plugin_id == "bmux.pane_runtime" {
         crate::runtime::attach::provider::register_plugin_provider(
@@ -1145,7 +1137,23 @@ pub(super) fn install_enabled_client_adapters(
         .into_iter()
         .filter(|id| registry.get(id).is_some_and(|plugin| plugin.bundled_static))
         .collect::<Vec<_>>();
-    install_static_bundled_client_adapters(&bundled_enabled, paths);
+    install_static_bundled_client_adapters(&bundled_enabled);
+    // Saved hosts become `--target` names. What this program and the plugin
+    // share is the file of saved hosts, so an installed plugin does as well.
+    #[cfg(feature = "saved-hosts")]
+    if effective_enabled_plugins(config, registry)
+        .iter()
+        .any(|id| id == "bmux.connections" && registry.get(id).is_some())
+    {
+        crate::connection::register_plugin_transport_connector(
+            "bmux.connections",
+            Arc::new(
+                bmux_connections_plugin_client::connector::SavedHostConnector::new(paths.clone()),
+            ),
+        );
+    }
+    #[cfg(not(feature = "saved-hosts"))]
+    let _ = paths;
 }
 
 /// The attach companions for the plugins `config` enables.
@@ -3540,35 +3548,18 @@ fn sessions_terminal(state: &RuntimeCommandState) -> Arc<bmux_plugin::Activation
     })
 }
 
-#[cfg(feature = "bundled-plugin-connections")]
-fn connections_definition(
-    state: &RuntimeCommandState,
-) -> bmux_plugin_sdk::definition::PluginDefinition {
-    let clipboard_state = state.clone();
-    // `connect <host> [session]` forwards to the core `attach` command with
-    // `--target <host>` (see `attach_selected`); the plugin needs no attach port.
-    bmux_connections_plugin::standalone_definition(bmux_connections_plugin::ClientHost {
-        paths: state.paths.clone(),
-        config: state.config.clone(),
-        runtime_name: super::active_runtime_name(),
-        copy: Arc::new(move |text| {
-            let _selected = SelectedCommandStateGuard::enter(&clipboard_state);
-            super::attach::runtime::copy_text_with_clipboard_plugin(text).map_err(|e| {
-                bmux_error::Error::msg(super::attach::runtime::format_clipboard_service_error(&e))
-            })
-        }),
-        kiosk_attach: Arc::new(|grant| {
-            block_on_command(super::kiosk_cli::attach_authorized(grant))
-        }),
-    })
-}
-
 /// Offer `loaded` the host ports of this standalone invocation, in either
-/// packaging mode: the sessions plugin's terminal commands run on this
-/// process's terminal.
+/// packaging mode: the sessions plugin's terminal commands and the
+/// connections plugin's kiosk attach run on this process's terminal.
 fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin) -> Result<()> {
     if loaded.declaration.id.as_str() == "bmux.sessions" {
         loaded.bind_activation_binder(sessions_terminal(state))?;
+    }
+    #[cfg(feature = "saved-hosts")]
+    if loaded.declaration.id.as_str() == "bmux.connections" {
+        loaded.bind_activation_binder(bmux_connections_plugin_client::kiosk_attach::binder(
+            Arc::new(|grant| block_on_command(super::kiosk_cli::attach_authorized(grant))),
+        ))?;
     }
     Ok(())
 }
@@ -3616,8 +3607,6 @@ fn standalone_provider_definitions(
             super::sandbox_cli::run_sandbox_cleanup,
         ),
     );
-    #[cfg(feature = "bundled-plugin-connections")]
-    definitions.insert("bmux.connections".into(), connections_definition(state));
     // Capture the selected invocation's configuration now. Lifecycle polling may
     // run on another thread; factories must not consult command-state TLS.
     #[cfg(feature = "bundled-plugin-recording")]

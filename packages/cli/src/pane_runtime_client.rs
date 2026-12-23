@@ -5614,14 +5614,14 @@ pub trait BmuxPaneRuntimeClientExt {
 
     fn detach(&mut self) -> impl Future<Output = ClientResult<()>> + Send;
 
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     fn set_attach_policy(
         &mut self,
         allow_detach: bool,
     ) -> impl Future<Output = ClientResult<()>> + Send;
 
     /// Restrict this connection for its lifetime (see `restrict-client`).
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     fn restrict_client(
         &mut self,
         deny_input: bool,
@@ -5833,7 +5833,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
         }
     }
 
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     async fn set_attach_policy(&mut self, allow_detach: bool) -> ClientResult<()> {
         match AttachCommands::client::set_client_attach_policy(self, allow_detach).await {
             Ok(Ok(_)) => Ok(()),
@@ -5842,7 +5842,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
         }
     }
 
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
         match bmux_pane_runtime_plugin_api::attach_client_restrictions_v1::client::restrict_client(
             self,
@@ -6441,7 +6441,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
         }
     }
 
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     async fn set_attach_policy(&mut self, allow_detach: bool) -> ClientResult<()> {
         match AttachCommands::client::set_client_attach_policy(self, allow_detach).await {
             Ok(Ok(_)) => Ok(()),
@@ -6450,7 +6450,7 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
         }
     }
 
-    #[cfg(feature = "bundled-plugin-connections")]
+    #[cfg(feature = "saved-hosts")]
     async fn restrict_client(&mut self, deny_input: bool, pin_session: bool) -> ClientResult<()> {
         match bmux_pane_runtime_plugin_api::attach_client_restrictions_v1::client::restrict_client(
             self,

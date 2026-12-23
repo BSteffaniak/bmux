@@ -18,6 +18,7 @@ bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_admin = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
+bmux_connections_plugin_client = { workspace = true }
 bmux_error = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_permissions_plugin_api = { workspace = true }
@@ -42,7 +43,6 @@ switchy_connect = { workspace = true, features = ["forward", "serde"] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
-url = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -54,6 +54,7 @@ fail-on-warnings = [
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_connections_plugin_client/fail-on-warnings",
     "bmux_ports_gateway/fail-on-warnings",
     "bmux_ports_model/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",

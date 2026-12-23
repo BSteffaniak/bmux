@@ -5101,6 +5101,7 @@ dependencies = [
  "bmux_connections_admin",
  "bmux_connections_plugin",
  "bmux_connections_plugin_api",
+ "bmux_connections_plugin_client",
  "bmux_context_state",
  "bmux_contexts_plugin",
  "bmux_contexts_plugin_api",
@@ -5499,6 +5500,7 @@ dependencies = [
  "bmux_config",
  "bmux_connections_admin",
  "bmux_connections_plugin_api",
+ "bmux_connections_plugin_client",
  "bmux_error",
  "bmux_ipc",
  "bmux_permissions_plugin_api",
@@ -5524,7 +5526,6 @@ dependencies = [
  "switchy_p2p",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "tokio",
- "url 2.5.9",
  "windows-sys 0.61.2",
 ]
 
@@ -5539,6 +5540,25 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_uuid 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
+name = "bmux_connections_plugin_client"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_client",
+ "bmux_config",
+ "bmux_connections_admin",
+ "bmux_connections_plugin_api",
+ "bmux_error",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
+ "bmux_remote_transport",
+ "bmux_toml",
+ "serde",
+ "switchy_url",
 ]
 
 [[package]]

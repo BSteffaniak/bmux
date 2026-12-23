@@ -1,0 +1,44 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Client side of the bmux connections plugin: saved hosts and kiosk attach"
+edition     = { workspace = true }
+keywords    = ["bmux", "client", "connections", "plugin"]
+license     = { workspace = true }
+name        = "bmux_connections_plugin_client"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_client                 = { workspace = true }
+bmux_config                 = { workspace = true }
+bmux_connections_admin      = { workspace = true }
+bmux_connections_plugin_api = { workspace = true }
+bmux_error                  = { workspace = true }
+bmux_ipc                    = { workspace = true }
+bmux_plugin                 = { workspace = true }
+bmux_plugin_runtime         = { workspace = true }
+bmux_plugin_sdk             = { workspace = true, features = ["quic"] }
+bmux_remote_transport       = { workspace = true }
+bmux_toml                   = { workspace = true }
+serde                       = { workspace = true, features = ["derive", "std"] }
+switchy_url                 = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "bmux_client/fail-on-warnings",
+    "bmux_config/fail-on-warnings",
+    "bmux_connections_admin/fail-on-warnings",
+    "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_runtime/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_remote_transport/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
+    "switchy_url/fail-on-warnings",
+]

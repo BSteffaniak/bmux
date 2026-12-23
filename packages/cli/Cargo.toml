@@ -19,6 +19,7 @@ bmux_bench = { workspace = true, optional = true }
 # The `bmux` executable's global allocator (src/main.rs).
 bmux_bench_cli = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
+bmux_connections_plugin_client = { workspace = true, optional = true }
 bmux_frontend_runtime = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 mimalloc = { workspace = true }
@@ -247,6 +248,7 @@ everyday-plugins = [
     # or on another machine.
     "bundled-visual-adapters",
     "decoration-renderer",
+    "saved-hosts",
     "bundled-plugin-cli",
     "bundled-plugin-clients",
     "bundled-plugin-contexts",
@@ -336,6 +338,7 @@ fail-on-warnings = [
     "bmux_recording_bootstrap/fail-on-warnings",
     "bmux_recording_bridge/fail-on-warnings",
     "bmux_connections_admin?/fail-on-warnings",
+    "bmux_connections_plugin_client?/fail-on-warnings",
     "bmux_recording_plugin_api/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_replay_marker/fail-on-warnings",
@@ -429,10 +432,7 @@ bundled-plugin-cluster = [
     "dep:bmux_cluster_plugin_client",
 ]
 bundled-plugin-command-palette = ["dep:bmux_command_palette_plugin"]
-bundled-plugin-connections = [
-    "dep:bmux_connections_plugin",
-    "dep:bmux_connections_admin",
-]
+bundled-plugin-connections = ["dep:bmux_connections_plugin", "saved-hosts"]
 bundled-plugin-contexts = ["dep:bmux_contexts_plugin"]
 bundled-plugin-control-catalog = ["dep:bmux_control_catalog_plugin"]
 bundled-plugin-decoration = [
@@ -470,6 +470,13 @@ bundled-visual-adapters   = ["dep:bmux_visual_adapters_plugin_renderer"]
 # Draws the scenes a server's decoration plugin sends, however that plugin was
 # installed.
 decoration-renderer = ["dep:bmux_decoration_plugin_renderer"]
+
+# Connects to the hosts the connections plugin saved, however that plugin was
+# installed, and attaches for its kiosk command.
+saved-hosts = [
+    "dep:bmux_connections_admin",
+    "dep:bmux_connections_plugin_client",
+]
 
 # Optional features
 bundled-fonts = ["bmux_recording_plugin?/bundled-fonts"]
