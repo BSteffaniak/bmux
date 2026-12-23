@@ -732,8 +732,9 @@ jobs:
                 # instrumented package artifacts (bmux_cli's: a hundred linked test binaries) and
                 # coverage profiles stayed behind; nothing reads them, and bmux_cli's filled a
                 # hosted Linux runner's disk by the fourth. Drop them, keeping the dependencies.
+                # The matrix's package name lacks its `bmux_` prefix, so cargo is asked for the package.
                 cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov clean --profraw-only
-                cargo{{if matrix.package.nightly}} +nightly{{endif}} clean --package {{matrix.package.name}} --target-dir "$(cargo metadata --format-version=1 --no-deps | jq -r .target_directory)/llvm-cov-target"
+                cargo{{if matrix.package.nightly}} +nightly{{endif}} clean --package "$(cargo pkgid)" --target-dir "$(cargo metadata --format-version=1 --no-deps | jq -r .target_directory)/llvm-cov-target"
                 exit $status
               label: "Tests"
               strategy: "sequential"
