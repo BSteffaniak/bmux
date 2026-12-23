@@ -232,10 +232,27 @@ impl Runtime {
     )]
     fn exec(&mut self, entry: usize) -> JsResult<Val> {
         self.sync_realm();
-        let mut fi = self.frames.len() - 1;
-        let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
-        let mut base = self.frames[fi].base;
-        let mut next = self.frames[fi].pc;
+        // The running frame (the top one): read from the frame stack (in memory) rather than
+        // kept in a local the giant loop would carry and spill.
+        macro_rules! top {
+            () => {
+                (*{
+                    let n = self.frames.len() - 1;
+                    &self.frames[n]
+                })
+            };
+        }
+        macro_rules! top_mut {
+            () => {
+                (*{
+                    let n = self.frames.len() - 1;
+                    &mut self.frames[n]
+                })
+            };
+        }
+        let mut code: Rc<FunctionCode> = top!().code.clone();
+        let mut base = top!().base;
+        let mut next = top!().pc;
         // The current function's instruction bytes. SAFETY: `code` holds the function, so the
         // bytes live as long as `code` keeps its value, and `reload!` replaces both together;
         // a frame's code is compiled (`running_code`).
@@ -264,15 +281,14 @@ impl Runtime {
         }
         macro_rules! reload {
             () => {{
-                fi = self.frames.len() - 1;
-                if self.frames[fi].realm != self.realm {
-                    self.switch_realm(self.frames[fi].realm);
+                if top!().realm != self.realm {
+                    self.switch_realm(top!().realm);
                 }
-                code = self.frames[fi].code.clone();
+                code = top!().code.clone();
                 // SAFETY: as above.
                 bytes = unsafe { &*std::ptr::from_ref::<[u8]>(code.running_code()) };
-                base = self.frames[fi].base;
-                next = self.frames[fi].pc;
+                base = top!().base;
+                next = top!().pc;
                 sync_regs!();
                 // A call, return or throw is a checkpoint (a return charges its frame's run).
                 charge!(1);
@@ -358,7 +374,7 @@ impl Runtime {
                         if spent < self.check_left && !self.gc_due_fast() {
                             self.check_left -= spent;
                         } else {
-                            self.frames[fi].pc = t;
+                            top_mut!().pc = t;
                             self.checkpoint_due(spent)?;
                         }
                     }
@@ -367,10 +383,10 @@ impl Runtime {
             }
             macro_rules! slow {
                 ($instr:expr) => {{
-                    self.frames[fi].pc = next;
+                    top_mut!().pc = next;
                     match self.exec_slow($instr, pc, entry)? {
                         Flow::Next => {
-                            next = self.frames[fi].pc;
+                            next = top!().pc;
                             sync_regs!();
                             // A backward move on the slow path (a jump, a loop's next
                             // iteration, a handler) is a checkpoint too.
@@ -452,7 +468,7 @@ impl Runtime {
                     match $o {
                     op::Checkpoint => {
                         next = $at + 1;
-                        self.frames[fi].pc = next;
+                        top_mut!().pc = next;
                         charge!(CHECKPOINT_STEPS);
                     }
                     op::Mov => {
@@ -514,14 +530,14 @@ impl Runtime {
                         let Instr::LoadThis { dst } = dec!($W, $at, op::LoadThis) else {
                             unreachable!()
                         };
-                        let v = self.frames[fi].this.clone();
+                        let v = top!().this.clone();
                         set_r!(dst, v);
                     }
                     op::GetEnv => {
                         let Instr::GetEnv { dst, depth, slot } = dec!($W, $at, op::GetEnv) else {
                             unreachable!()
                         };
-                        let e = self.get_env(self.frames[fi].env, depth);
+                        let e = self.get_env(top!().env, depth);
                         let v = self.heap.env(e).slots[slot as usize].clone();
                         set_r!(dst, v);
                     }
@@ -529,7 +545,7 @@ impl Runtime {
                         let Instr::SetEnv { depth, slot, src } = dec!($W, $at, op::SetEnv) else {
                             unreachable!()
                         };
-                        let e = self.get_env(self.frames[fi].env, depth);
+                        let e = self.get_env(top!().env, depth);
                         let v = r!(src).clone();
                         let env = self.heap.env_mut_storing(e, &v);
                             env.slots[slot as usize] = v;
@@ -726,7 +742,7 @@ impl Runtime {
                         let Instr::GetThisProp { dst, ic, .. } = i else {
                             unreachable!()
                         };
-                        if let Some(g) = self.frames[fi].this.as_object() {
+                        if let Some(g) = top!().this.as_object() {
                             let o = self.heap.obj(g);
                             let e = code.feedback.prop(ic);
                             if o.shape().map(|s| s + 1) == Some(e.shape) {
@@ -898,7 +914,7 @@ impl Runtime {
                             && !c.code.is_class_constructor
                         {
                             let t = r!(this).clone();
-                            self.frames[fi].pc = next;
+                            top_mut!().pc = next;
                             self.push_closure_frame_from_stack(
                                 g,
                                 t,
@@ -928,7 +944,7 @@ impl Runtime {
                             _ => slow!(i),
                         };
                         if forwards {
-                            self.frames[fi].pc = next;
+                            top_mut!().pc = next;
                             let this_value = r!(this).clone();
                             if let Some((target, this_arg, from, count, list)) = self.forwarded_call(
                                 g,
@@ -960,7 +976,7 @@ impl Runtime {
                         let Some(imp) = native else {
                             slow!(i);
                         };
-                        self.frames[fi].pc = next;
+                        top_mut!().pc = next;
                         let t = r!(this).get();
                         let v = self.call_native_from_stack(
                             &imp,
@@ -978,11 +994,11 @@ impl Runtime {
                         let Instr::Return { src } = i else {
                             unreachable!()
                         };
-                        let frame = &self.frames[fi];
+                        let frame = &top!();
                         if let Ret::Reg(ret) = frame.ret
                             && !frame.construct
                             && frame.async_promise.is_none()
-                            && fi >= entry
+                            && self.frames.len() > entry
                             && !self.gc_due_fast()
                         {
                             let v = r!(src).clone();
@@ -1035,7 +1051,7 @@ impl Runtime {
                             else {
                                 unreachable!()
                             };
-                            let e = self.get_env(self.frames[fi].env, depth);
+                            let e = self.get_env(top!().env, depth);
                             let v = self.heap.env(e).slots[slot as usize].clone();
                             set_r!(dst, v);
                         }
@@ -1044,7 +1060,7 @@ impl Runtime {
                             else {
                                 unreachable!()
                             };
-                            let e = self.get_env(self.frames[fi].env, depth);
+                            let e = self.get_env(top!().env, depth);
                             let v = r!(src).clone();
                             let env = self.heap.env_mut_storing(e, &v);
                             env.slots[slot as usize] = v;
