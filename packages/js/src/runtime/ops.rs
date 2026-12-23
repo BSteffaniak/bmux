@@ -220,7 +220,8 @@ impl Runtime {
     /// A key's value form (string or symbol).
     pub(crate) fn key_to_value(&mut self, key: PropertyKey) -> Value {
         match key {
-            PropertyKey::Index(i) => Value::String(JsStr::from_text(i.to_string(), &mut self.heap)),
+            // An index's canonical string is its number's (spelled into the cell, and cached).
+            PropertyKey::Index(i) => Value::String(self.number_string(f64::from(i))),
             PropertyKey::Atom(a) => {
                 if self.atoms.is_symbol(a) {
                     Value::Symbol(a)
@@ -1195,6 +1196,9 @@ impl Runtime {
             return Ok(false);
         }
         // Fast path: receiver is the object, own writable data property, ordinary storage.
+        // `absent`: the lookup found no own property of that name (an addition need not look
+        // again).
+        let mut absent = false;
         if let Value::Object(r) = receiver
             && *r == g
         {
@@ -1204,7 +1208,9 @@ impl Runtime {
                     ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_),
                     PropertyKey::Atom(a),
                 ) => {
-                    if let Some((i, p)) = o.get_named(&self.shapes, a)
+                    let own = o.get_named(&self.shapes, a);
+                    absent = own.is_none();
+                    if let Some((i, p)) = own
                         && p.attrs & ACCESSOR == 0
                     {
                         if p.attrs & WRITABLE == 0 {
@@ -1212,6 +1218,14 @@ impl Runtime {
                         }
                         if o.shape().is_some() {
                             o.set_slot_at(i, Val::from(v));
+                            return Ok(true);
+                        }
+                        // A dictionary-mode object's own writable data property: stored in
+                        // place (no descriptor, no redefinition).
+                        if matches!(p.slot, Slot::Data(_))
+                            && let Some((slot, _)) = o.dict_entry_mut(i, a)
+                        {
+                            *slot = Slot::Data(Val::from(v));
                             return Ok(true);
                         }
                     }
@@ -1229,7 +1243,7 @@ impl Runtime {
         }
         if let (Value::Object(r), PropertyKey::Atom(a)) = (receiver, key)
             && *r == g
-            && self.try_add_named(g, a, &v)
+            && self.try_add_named(g, a, &v, absent)
         {
             return Ok(true);
         }
@@ -1244,7 +1258,8 @@ impl Runtime {
     /// (`Runtime::set_cached`, the entries the interpreter's polymorphic set sites use): a
     /// transition recorded for the object's shape, prototype and the name in the current
     /// prototype epoch means the name is new to the shape and no prototype has it.
-    fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value) -> bool {
+    /// `absent` says the caller already found that `g` has no own property `a`.
+    fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value, absent: bool) -> bool {
         let o = self.heap.obj(g);
         if !o.extensible()
             || !matches!(
@@ -1269,7 +1284,7 @@ impl Runtime {
             return true;
         }
         let o = self.heap.obj(g);
-        if o.get_named(&self.shapes, a).is_some() {
+        if !absent && o.get_named(&self.shapes, a).is_some() {
             return false;
         }
         let proto = o.proto;
