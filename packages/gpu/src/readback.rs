@@ -260,6 +260,15 @@ impl<const N: usize> ReadbackRing<N> {
         }
     }
 
+    /// Whether [`Self::take`] would have an answer for `ticket`, as far as the device has said
+    /// when it was last polled. This does not poll it.
+    #[must_use]
+    pub fn arrived(&self, ticket: &Ticket) -> bool {
+        self.slots.get(ticket.slot).is_none_or(|slot| {
+            slot.serial != ticket.serial || slot.mapped.load(Ordering::Acquire) != PENDING
+        })
+    }
+
     /// Reads the result if it is there, without waiting: `Ok(Err(ticket))` gives the ticket
     /// back when it is not there yet.
     ///

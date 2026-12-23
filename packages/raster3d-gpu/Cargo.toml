@@ -1,0 +1,33 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics"]
+description = "Draws bmux_tui_components' raster3d scenes on the GPU, and picks GPU or CPU"
+edition     = { workspace = true }
+keywords    = ["bmux", "gpu", "raster3d", "wgpu"]
+license     = { workspace = true }
+name        = "bmux_raster3d_gpu"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_color          = { workspace = true }
+bmux_cpu_dispatch   = { workspace = true }
+bmux_gpu            = { workspace = true }
+bmux_render_policy  = { workspace = true }
+bmux_tui            = { workspace = true }
+bmux_tui_components = { workspace = true, features = ["raster3d"] }
+bytemuck            = { workspace = true }
+switchy_async       = { workspace = true, features = ["owned-driver"] }
+switchy_log         = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_color/fail-on-warnings",
+    "bmux_cpu_dispatch/fail-on-warnings",
+    "bmux_gpu/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+    "bmux_tui_components/fail-on-warnings",
+]

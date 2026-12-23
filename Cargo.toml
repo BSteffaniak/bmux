@@ -150,6 +150,7 @@ members = [
     "packages/gif",
     "packages/gpu",
     "packages/gpu-probe",
+    "packages/raster3d-gpu",
     "packages/css",
     "packages/text",
     "packages/dom",
@@ -422,6 +423,7 @@ bmux_presenter_plugin_api = { version = "0.0.1-alpha.5", default-features = fals
 bmux_presenter_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/presenter-runtime" }
 bmux_pty = { version = "0.0.1-alpha.5", default-features = false, path = "packages/pty" }
 bmux_raster = { version = "0.0.1-alpha.5", default-features = false, path = "packages/raster" }
+bmux_raster3d_gpu = { version = "0.0.1-alpha.5", default-features = false, path = "packages/raster3d-gpu" }
 bmux_recording_bridge = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-bridge" }
 bmux_recording_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-protocol" }
 bmux_recording_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-runtime" }
