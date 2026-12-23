@@ -77,6 +77,8 @@ world presenter {
 // Local playback owns its provider; managed playback checks the selected host.
 component {
     name "bmux Presenter";
+    description "Present Markdown slide decks in the terminal or a browser";
+    live-reload;
     roles backend frontend;
     execution native-fast;
     native-abi "1.1";

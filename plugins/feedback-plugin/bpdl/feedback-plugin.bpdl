@@ -46,6 +46,7 @@ world feedback {
     require recording.recording-state;
     require recording.recording-commands;
     require tabbar.notifications;
+    require plugin bmux.recording ">=0.0.1-alpha.0";
 
     provide feature bmux.feedback;
 }
@@ -54,6 +55,8 @@ world feedback {
 
 component {
     name "bmux Feedback";
+    description "Send feedback about what is on screen to a coding agent";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

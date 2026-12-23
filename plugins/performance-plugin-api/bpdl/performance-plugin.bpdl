@@ -226,6 +226,8 @@ world performance {
 
 component {
     name "bmux Performance";
+    description "Measure how bmux itself performs";
+    live-reload;
     roles backend;
     execution native-fast;
 }

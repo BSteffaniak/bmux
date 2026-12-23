@@ -382,6 +382,8 @@ world recording {
 
 component {
     name "bmux Recording";
+    description "Record sessions and programs, and export them as GIFs or text";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

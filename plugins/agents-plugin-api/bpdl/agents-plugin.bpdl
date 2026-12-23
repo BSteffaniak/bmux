@@ -79,6 +79,8 @@ world agents {
 
 component {
     name "bmux Agents";
+    description "See which panes run coding agents and what each is doing";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

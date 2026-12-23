@@ -198,6 +198,8 @@ world ports {
 
 component {
     name "bmux Ports";
+    description "Reach apps running in panes by name instead of port";
+    live-reload;
     roles backend;
     execution native-standard;
 }

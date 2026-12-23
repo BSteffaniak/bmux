@@ -24,6 +24,8 @@ world sidebar {
 // After the prefix, like the tabs plugin's tab bindings.
 component {
     name "bmux Sidebar";
+    description "A sidebar that lists sessions and tabs";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }
