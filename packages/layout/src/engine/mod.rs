@@ -224,6 +224,7 @@ enum Garbage {
     Lines(Arc<inline::CachedLines>),
     Flows(Vec<Arc<block::ChildFlow>>),
     Runs(groups::Runs),
+    Breaks(crate::fragmentation::BreakMemo),
 }
 
 impl Trash {
@@ -242,6 +243,12 @@ impl Trash {
     pub(crate) fn flows(&mut self, flows: Vec<Arc<block::ChildFlow>>) {
         if !flows.is_empty() {
             self.items.push(Garbage::Flows(flows));
+        }
+    }
+
+    pub(crate) fn breaks(&mut self, memo: crate::fragmentation::BreakMemo) {
+        if !memo.is_empty() {
+            self.items.push(Garbage::Breaks(memo));
         }
     }
 
@@ -290,6 +297,9 @@ pub struct BoxCache {
     /// size (`columns` is the one of the output last returned: a cached output brings its
     /// own back, and fragmentation finds a fragment's own by its size, see [`Kept`]).
     kept_columns: Vec<(CacheKey, Size, Arc<crate::fragmentation::ColumnFlow>)>,
+    /// A multi-column container's column content's break points, per top-level box (kept
+    /// when the box is invalidated, for the boxes that did not change).
+    pub breaks: crate::fragmentation::BreakMemo,
 }
 
 impl BoxCache {

@@ -234,7 +234,20 @@ change does not reach:
   flow in the same containing block (`engine::block::Flow`): a child whose cache epoch is
   unchanged and that neither saw nor placed floats, starting and ending outside a
   provisional position with the same pending margins, is replayed (its fragments moved to
-  where it starts now) instead of laid out.
+  where it starts now) instead of laid out. A record notes the lowest position its float
+  queries asked about (a query for the lowest float bottom, as a nested spanner's position
+  makes, and lines reused from the line cache count too) and the highest float ceiling its
+  lines asked for, which a replay raises the ceiling to wherever it starts.
+- **Multi-column.** A container whose children are one column set flows them with
+  `layout_flow_children` (records, groups, line cache, in its own cache), so a change lays
+  out what changed; groups are looked through before fragmentation
+  (`fragmentation::ungrouped`). Its column content's break points and flow index are
+  collected per top-level box relative to its top (`fragmentation::analyze`) and kept
+  (`fragmentation::BreakMemo`): a box the relayout kept (the same fragment) brings its
+  points again, moved. A kept multi-column output brings back the column content kept
+  with it (`BoxCache` keeps one per cached output; fragmentation finds a fragment's own by
+  its size). `tests/multicol_relayout.rs` compares relayouts after random changes with
+  fresh layouts (`BMUX_LAYOUT_RANDOM_DOCUMENTS` to stress it).
 - **Wide containers.** A block container with at least `FlowGroups::min_children` children
   (256 by default) flows them in runs of about `FlowGroups::size` (16) whose boundaries
   depend only on the children's box ids, so inserting or removing a child changes one run;
@@ -266,7 +279,9 @@ every purpose but their offsets, which are relative to the group. Code that walk
   (`Fragment::is_group`; `Fragment::ungrouped_children` looks through them). Groups appear
   only among the in-flow children of block containers flowed by
   `engine::block::layout_flow_children`, nested in each other (one level per level of
-  runs), and never in multi-column, flex, grid, table or inline content.
+  runs), and never in the output of multi-column, flex, grid, table or inline content
+  (a multi-column container flows its children with groups but fragments them looked
+  through).
 - In the `FragmentTree`, `FlatFragment::parent` skips groups (the container), while
   `FlatFragment::children` lists the groups themselves (walk through them);
   `FragmentTree::holder` gives the fragment whose child list holds an index (the innermost

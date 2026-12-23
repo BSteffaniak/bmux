@@ -615,8 +615,28 @@ fn children(fragment: &Fragment) -> Ungrouped<'_> {
     }
 }
 
+/// `items` with the group fragments among them replaced by what they hold (at any depth),
+/// in order: the content's top-level boxes, as break points, the flow index and cutting
+/// take them.
+#[must_use]
+pub fn ungrouped(items: Vec<(Point, Arc<Fragment>)>) -> Vec<(Point, Arc<Fragment>)> {
+    if !items.iter().any(|(_, f)| f.is_group()) {
+        return items;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (at, fragment) in items {
+        if fragment.is_group() {
+            out.extend(children(&fragment).map(|(offset, child)| (at + offset, Arc::clone(child))));
+        } else {
+            out.push((at, fragment));
+        }
+    }
+    out
+}
+
 /// [`children`]: a walk of a fragment's children through groups that allocates only for
 /// groups.
+#[derive(Clone)]
 struct Ungrouped<'f> {
     current: std::slice::Iter<'f, Child>,
     /// The offset of the fragment holding `current` from the walked fragment.
@@ -749,30 +769,38 @@ fn edge(
     out
 }
 
+/// An in-flow sibling: its offset, fragment and break values.
+type Sibling<'a> = (Point, &'a Arc<Fragment>, BoxBreaks);
+
 /// A row of in-flow siblings whose block ranges overlap.
-struct Row<'a> {
+struct Row<'s, 'a> {
     top: f32,
     bottom: f32,
     /// Where its content ends: its bottom, or its items' overflow past it.
     reach: f32,
-    items: Vec<(Point, &'a Arc<Fragment>, BoxBreaks)>,
+    items: &'s [Sibling<'a>],
 }
 
-/// The in-flow `items` (block offsets from `y`) grouped into rows of overlapping block
-/// ranges, in block order, with their boxes' break values.
-fn rows_of<'a>(
-    items: Vec<(Point, &'a Arc<Fragment>)>,
-    y: f32,
+/// The in-flow `items` (block offsets from some `y`) with their boxes' break values, in
+/// block order ([`rows_of`] groups them).
+fn in_flow_siblings<'a>(
+    items: impl Iterator<Item = (Point, &'a Arc<Fragment>)>,
     info: &dyn BreakInfo,
-) -> Vec<Row<'a>> {
+) -> Vec<Sibling<'a>> {
     let mut sorted: Vec<_> = items
-        .into_iter()
         .filter(|(_, f)| in_flow(f))
         .map(|(offset, f)| (offset, f, box_breaks(info, f)))
         .collect();
-    sorted.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-    let mut rows: Vec<Row<'a>> = Vec::new();
-    for (offset, fragment, breaks) in sorted {
+    sort_nearly(&mut sorted, |sibling| sibling.0.y);
+    sorted
+}
+
+/// The `sorted` siblings (block offsets from `y`, [`in_flow_siblings`]) grouped into rows
+/// of overlapping block ranges.
+fn rows_of<'s, 'a>(sorted: &'s [Sibling<'a>], y: f32) -> Vec<Row<'s, 'a>> {
+    let mut rows: Vec<Row<'s, 'a>> = Vec::new();
+    let mut first = 0;
+    for (index, (offset, fragment, _)) in sorted.iter().enumerate() {
         let top = y + offset.y;
         let bottom = top + fragment.size.height;
         let reach = bottom.max(top + fragment.overflow.bottom());
@@ -780,14 +808,17 @@ fn rows_of<'a>(
             Some(row) if top < row.bottom - EPSILON => {
                 row.bottom = row.bottom.max(bottom);
                 row.reach = row.reach.max(reach);
-                row.items.push((offset, fragment, breaks));
+                row.items = &sorted[first..=index];
             }
-            _ => rows.push(Row {
-                top,
-                bottom,
-                reach,
-                items: vec![(offset, fragment, breaks)],
-            }),
+            _ => {
+                first = index;
+                rows.push(Row {
+                    top,
+                    bottom,
+                    reach,
+                    items: &sorted[index..=index],
+                });
+            }
         }
     }
     rows
@@ -809,13 +840,135 @@ struct Holder<'a> {
     class_c: bool,
 }
 
-struct Collector<'a> {
+/// What one top-level box of some content brings to its break points and flow index,
+/// relative to its top ([`analyze`]): the same box (the same fragment) brings the same
+/// wherever it sits.
+#[derive(Debug, Clone)]
+struct ItemBreaks {
+    fragment: Arc<Fragment>,
+    /// The named page it was collected in.
+    page: Option<Arc<str>>,
+    /// The break points inside it, its straddle ranges and multi-column ranges
+    /// ([`index_ranges`]): spans of its memo's [`BreakMemo::points`], `ranges` and
+    /// `multicols`.
+    points: Span,
+    ranges: Span,
+    multicols: Span,
+    /// What its first and last children say about the breaks at its edges ([`edge`]).
+    start: (Option<Forced>, bool),
+    end: (Option<Forced>, bool),
+}
+
+/// A part of a vector: its start and length.
+#[derive(Debug, Clone, Copy)]
+struct Span(u32, u32);
+
+impl Span {
+    /// The part of a vector from `from` to its end.
+    fn from<T>(items: &[T], from: usize) -> Self {
+        let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Self(at(from), at(items.len() - from))
+    }
+
+    fn of<T>(self, items: &[T]) -> &[T] {
+        let start = self.0 as usize;
+        &items[start..start + self.1 as usize]
+    }
+}
+
+/// The break points and flow index parts of the top-level boxes of some content, kept from
+/// one [`analyze`] of it for the next (a relayout that changed a few of them).
+#[derive(Debug, Clone, Default)]
+pub struct BreakMemo {
+    items: Vec<ItemBreaks>,
+    /// What the items hold, relative to their tops.
+    points: Vec<BreakPoint>,
+    ranges: Vec<(Range, Adds)>,
+    multicols: Vec<(f32, f32)>,
+}
+
+impl BreakMemo {
+    /// Whether it holds nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// An earlier [`BreakMemo`] being reused by [`analyze`] calls (in content order), and the
+/// one they make.
+#[derive(Debug)]
+pub struct Reuse<'m> {
+    old: &'m BreakMemo,
+    /// The next old entry to look at.
+    cursor: usize,
+    made: BreakMemo,
+}
+
+impl<'m> Reuse<'m> {
+    #[must_use]
+    pub fn new(old: &'m BreakMemo) -> Self {
+        Self {
+            old,
+            cursor: 0,
+            made: BreakMemo::default(),
+        }
+    }
+
+    /// The memo of the content analyzed.
+    #[must_use]
+    pub fn finish(self) -> BreakMemo {
+        self.made
+    }
+
+    /// Copies the old entry of `fragment` collected in `page`, among the next few, into the
+    /// memo made; its index there.
+    fn reuse(&mut self, fragment: &Arc<Fragment>, page: Option<&Arc<str>>) -> Option<usize> {
+        let rest = self.old.items.get(self.cursor..)?;
+        let skip = rest
+            .iter()
+            .take(REUSE_AHEAD)
+            .position(|m| Arc::ptr_eq(&m.fragment, fragment) && m.page.as_ref() == page)?;
+        self.cursor += skip + 1;
+        let old = &rest[skip];
+        let made = &mut self.made;
+        let from = made.points.len();
+        made.points
+            .extend_from_slice(old.points.of(&self.old.points));
+        let points = Span::from(&made.points, from);
+        let from = made.ranges.len();
+        made.ranges
+            .extend_from_slice(old.ranges.of(&self.old.ranges));
+        let ranges = Span::from(&made.ranges, from);
+        let from = made.multicols.len();
+        made.multicols
+            .extend_from_slice(old.multicols.of(&self.old.multicols));
+        let multicols = Span::from(&made.multicols, from);
+        made.items.push(ItemBreaks {
+            points,
+            ranges,
+            multicols,
+            ..old.clone()
+        });
+        Some(made.items.len() - 1)
+    }
+}
+
+/// How many old entries past the last reused one [`Reuse`] looks at for a box (boxes
+/// inserted or removed in between).
+const REUSE_AHEAD: usize = 8;
+
+struct Collector<'a, 'm> {
     info: &'a dyn BreakInfo,
     kind: Fragmentainer,
     out: Vec<BreakPoint>,
+    /// With [`analyze`]: the memo, and the flow index ranges of the top-level boxes.
+    memo: Option<&'a mut Reuse<'m>>,
+    ranges: Vec<(Range, Adds)>,
+    multicols: Vec<(f32, f32)>,
 }
 
-impl Collector<'_> {
+impl Collector<'_, '_> {
     fn push(
         &mut self,
         (end, y): (f32, f32),
@@ -835,9 +988,153 @@ impl Collector<'_> {
         });
     }
 
+    /// What top-level box `fragment` (in named page `page`) brings, in the memo made: the
+    /// old memo's entry when it is the same box, else collected relative to its top. Its
+    /// index there.
+    fn item_breaks(
+        &mut self,
+        fragment: &Arc<Fragment>,
+        page: Option<&Arc<str>>,
+        breaks: &BoxBreaks,
+    ) -> usize {
+        let memo = self.memo.as_mut().expect("analyzing");
+        if let Some(found) = memo.reuse(fragment, page) {
+            return found;
+        }
+        // Collected straight into the memo's points.
+        let mut points = std::mem::take(&mut memo.made.points);
+        let at = points.len();
+        std::mem::swap(&mut self.out, &mut points);
+        self.inside(fragment, 0.0, false, page, breaks);
+        std::mem::swap(&mut self.out, &mut points);
+        let info = self.info;
+        let start = edge(fragment, info, self.kind, Edge::Start);
+        let end = edge(fragment, info, self.kind, Edge::End);
+        let made = &mut self.memo.as_mut().expect("analyzing").made;
+        made.points = points;
+        let points = Span::from(&made.points, at);
+        let (at, at_multicols) = (made.ranges.len(), made.multicols.len());
+        index_ranges(
+            fragment,
+            0.0,
+            Range::ALL,
+            info,
+            &mut made.ranges,
+            &mut made.multicols,
+        );
+        let ranges = Span::from(&made.ranges, at);
+        let multicols = Span::from(&made.multicols, at_multicols);
+        made.items.push(ItemBreaks {
+            fragment: Arc::clone(fragment),
+            page: page.cloned(),
+            points,
+            ranges,
+            multicols,
+            start,
+            end,
+        });
+        made.items.len() - 1
+    }
+
+    /// What the top-level boxes of an [`analyze`]d content bring, row by row (from
+    /// `starts[row]`): their indices in the memo made.
+    fn top_level_items(
+        &mut self,
+        rows: &[Row<'_, '_>],
+        page_of: impl Fn(&Row<'_, '_>) -> Option<Arc<str>>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let mut memos = Vec::with_capacity(rows.iter().map(|row| row.items.len()).sum());
+        let mut starts = Vec::with_capacity(rows.len());
+        for row in rows {
+            starts.push(memos.len());
+            let row_page = page_of(row);
+            for (_, fragment, breaks) in row.items {
+                memos.push(self.item_breaks(fragment, row_page.as_ref(), breaks));
+            }
+        }
+        (memos, starts)
+    }
+
+    /// The memo made's entry `index`.
+    fn made(&self, index: usize) -> &ItemBreaks {
+        &self.memo.as_ref().expect("analyzing").made.items[index]
+    }
+
+    /// What the break before row `index` of `rows` is asked: the forced break and whether
+    /// one is avoided, by `break-before` values of its boxes and `break-after` values of
+    /// the previous row's, and what their edges propagate (from `memo_of` a top-level box's
+    /// entry in the memo made when there is one).
+    fn before_row(
+        &self,
+        rows: &[Row<'_, '_>],
+        index: usize,
+        memo_of: &dyn Fn(usize, usize) -> Option<usize>,
+    ) -> (Option<Forced>, bool) {
+        let mut forced = None;
+        let mut avoided = false;
+        for (item, (_, fragment, breaks)) in rows[index].items.iter().enumerate() {
+            let (f, a) = between(breaks.before, self.kind);
+            forced = forced.or(f);
+            // `avoid` on a first child propagates to its parent's edge (§3.1; a forced value
+            // there is the child's own break point, pushed inside).
+            let inner_avoid = memo_of(index, item).map_or_else(
+                || edge(fragment, self.info, self.kind, Edge::Start).1,
+                |m| self.made(m).start.1,
+            );
+            avoided |= a || inner_avoid;
+        }
+        if index > 0 {
+            for (item, (_, fragment, breaks)) in rows[index - 1].items.iter().enumerate() {
+                let (f, a) = between(breaks.after, self.kind);
+                // `break-after` on a last child propagates to its parent (§3.1).
+                let (inner, inner_avoid) = memo_of(index - 1, item).map_or_else(
+                    || edge(fragment, self.info, self.kind, Edge::End),
+                    |m| self.made(m).end,
+                );
+                forced = forced.or(f).or(inner);
+                avoided |= a || inner_avoid;
+            }
+        }
+        (forced, avoided)
+    }
+
+    /// Adds what top-level box `index` of the memo made brings, at block offset `y`.
+    fn place(&mut self, index: usize, y: f32) {
+        let made = &self.memo.as_ref().expect("analyzing").made;
+        let item = &made.items[index];
+        self.out
+            .extend(item.points.of(&made.points).iter().map(|point| BreakPoint {
+                y: point.y + y,
+                end: point.end + y,
+                ..point.clone()
+            }));
+        self.ranges
+            .extend(item.ranges.of(&made.ranges).iter().map(|&(range, adds)| {
+                (
+                    Range {
+                        lo: range.lo + y,
+                        hi: range.hi + y,
+                        ..range
+                    },
+                    adds,
+                )
+            }));
+        self.multicols.extend(
+            item.multicols
+                .of(&made.multicols)
+                .iter()
+                .map(|&(top, bottom)| (top + y, bottom + y)),
+        );
+    }
+
     /// The break points among `items` (block offsets from `y`) inside `holder`, and inside
     /// them.
-    fn siblings(&mut self, items: Vec<(Point, &Arc<Fragment>)>, y: f32, holder: &Holder<'_>) {
+    fn siblings<'f>(
+        &mut self,
+        items: impl Iterator<Item = (Point, &'f Arc<Fragment>)> + Clone,
+        y: f32,
+        holder: &Holder<'_>,
+    ) {
         let Holder {
             avoid,
             page,
@@ -848,46 +1145,39 @@ impl Collector<'_> {
         // Floats are flows beside the siblings: their own break points are break points too
         // (content beside them that a break there would cut goes on in the next
         // fragmentainer, see `Carry`).
-        let floats: Vec<(Point, &Arc<Fragment>)> = items
-            .iter()
-            .filter(|(_, f)| f.flags.float)
-            .copied()
-            .collect();
-        let rows = rows_of(items, y, self.info);
+        let floats: Vec<(Point, &Arc<Fragment>)> =
+            items.clone().filter(|(_, f)| f.flags.float).collect();
+        let siblings = in_flow_siblings(items, self.info);
+        let rows = rows_of(&siblings, y);
         let line_count = rows
             .iter()
             .filter(|row| matches!(row.items[0].1.kind, FragmentKind::Line { .. }))
             .count();
         let mut line_index = 0;
         let mut previous_page = page.cloned();
-        for (index, row) in rows.iter().enumerate() {
-            let mut forced = None;
-            let mut avoided = avoid;
-            let mut margin: f32 = 0.0;
-            let row_page = row
-                .items
+        let page_of = |row: &Row<'_, '_>| {
+            row.items
                 .iter()
                 .find_map(|(_, _, b)| b.page.clone())
-                .or_else(|| page.cloned());
-            for (_, fragment, breaks) in &row.items {
-                let (f, a) = between(breaks.before, self.kind);
-                forced = forced.or(f);
-                // `avoid` on a first child propagates to its parent's edge (§3.1; a forced
-                // value there is the child's own break point, pushed inside).
-                avoided |= a || edge(fragment, self.info, self.kind, Edge::Start).1;
-                margin = margin.max(fragment.margin.top);
-            }
-            if index > 0 {
-                for (_, fragment, breaks) in &rows[index - 1].items {
-                    let (f, a) = between(breaks.after, self.kind);
-                    // `break-after` on a last child propagates to its parent (§3.1).
-                    let (inner, inner_avoid) = edge(fragment, self.info, self.kind, Edge::End);
-                    forced = forced.or(f).or(inner);
-                    avoided |= a || inner_avoid;
-                }
-                if self.kind == Fragmentainer::Page && row_page != previous_page {
-                    forced = forced.or(Some(Forced::Next));
-                }
+                .or_else(|| page.cloned())
+        };
+        let (memos, starts) = if top_level && self.memo.is_some() {
+            self.top_level_items(&rows, page_of)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let memo_of = |row: usize, item: usize| starts.get(row).map(|&start| memos[start + item]);
+        for (index, row) in rows.iter().enumerate() {
+            let row_page = page_of(row);
+            let (mut forced, avoided) = self.before_row(&rows, index, &memo_of);
+            let avoided = avoided || avoid;
+            let margin = row
+                .items
+                .iter()
+                .map(|(_, fragment, _)| fragment.margin.top)
+                .fold(0.0, f32::max);
+            if index > 0 && self.kind == Fragmentainer::Page && row_page != previous_page {
+                forced = forced.or(Some(Forced::Next));
             }
             let is_line = matches!(row.items[0].1.kind, FragmentKind::Line { .. });
             let penalty = if avoided {
@@ -922,8 +1212,12 @@ impl Collector<'_> {
             if is_line {
                 line_index += 1;
             }
-            for (offset, fragment, breaks) in &row.items {
-                self.inside(fragment, y + offset.y, avoid, row_page.as_ref(), breaks);
+            for (item, (offset, fragment, breaks)) in row.items.iter().enumerate() {
+                if let Some(m) = memo_of(index, item) {
+                    self.place(m, y + offset.y);
+                } else {
+                    self.inside(fragment, y + offset.y, avoid, row_page.as_ref(), breaks);
+                }
             }
             previous_page = row_page;
         }
@@ -998,9 +1292,8 @@ impl Collector<'_> {
             }
             return;
         }
-        let kids: Vec<_> = children(fragment).collect();
         self.siblings(
-            kids,
+            children(fragment),
             y,
             &Holder {
                 avoid,
@@ -1027,20 +1320,98 @@ pub fn break_points(
         info,
         kind,
         out: Vec::new(),
+        memo: None,
+        ranges: Vec::new(),
+        multicols: Vec::new(),
     };
-    collector.siblings(
-        items.iter().map(|(p, f)| (*p, f)).collect(),
-        0.0,
-        &Holder {
-            avoid: false,
-            page: None,
-            lines: (1, 1),
-            top_level: true,
-            class_c: false,
-        },
-    );
-    let mut points = collector.out;
-    points.sort_by(|a, b| a.y.total_cmp(&b.y));
+    collector.top_level(items);
+    merge_points(collector.out)
+}
+
+/// [`break_points`] and [`FlowIndex::new`] of `items`, reusing what `memo` kept.
+///
+/// What each top-level box brings is collected relative to its top, and reused from `memo`
+/// when it is the same box (the same fragment, from a relayout that kept it).
+#[must_use]
+pub fn analyze(
+    items: &[(Point, Arc<Fragment>)],
+    info: &dyn BreakInfo,
+    kind: Fragmentainer,
+    memo: &mut Reuse<'_>,
+) -> (Vec<BreakPoint>, FlowIndex) {
+    let mut collector = Collector {
+        info,
+        kind,
+        out: Vec::new(),
+        memo: Some(memo),
+        ranges: Vec::new(),
+        multicols: Vec::new(),
+    };
+    collector.top_level(items);
+    let Collector {
+        out,
+        mut ranges,
+        mut multicols,
+        ..
+    } = collector;
+    // Top-level boxes out of the flow (and floats) are indexed where they are.
+    for (origin, fragment) in items {
+        if !in_flow(fragment) {
+            index_ranges(
+                fragment,
+                origin.y,
+                Range::ALL,
+                info,
+                &mut ranges,
+                &mut multicols,
+            );
+        }
+    }
+    let points = merge_points(out);
+    let index = FlowIndex::from_ranges(ranges, multicols, &points);
+    (points, index)
+}
+
+impl Collector<'_, '_> {
+    /// The break points of `items`, the content's top level.
+    fn top_level(&mut self, items: &[(Point, Arc<Fragment>)]) {
+        self.siblings(
+            items.iter().map(|(p, f)| (*p, f)),
+            0.0,
+            &Holder {
+                avoid: false,
+                page: None,
+                lines: (1, 1),
+                top_level: true,
+                class_c: false,
+            },
+        );
+    }
+}
+
+/// Sorts `items` by `key`, stably, in linear time when they are nearly sorted already (as
+/// collected content is: in content order, with a few out of place, some by a rounding
+/// error after being moved), else as `sort_by` does.
+fn sort_nearly<T>(items: &mut [T], key: impl Fn(&T) -> f32) {
+    // An insertion sort while it moves few items.
+    let mut budget = 4 * items.len() + 16;
+    for at in 1..items.len() {
+        let mut to = at;
+        while to > 0 && key(&items[to - 1]).total_cmp(&key(&items[to])) == Ordering::Greater {
+            if budget == 0 {
+                items.sort_by(|a, b| key(a).total_cmp(&key(b)));
+                return;
+            }
+            budget -= 1;
+            items.swap(to - 1, to);
+            to -= 1;
+        }
+    }
+}
+
+/// Collected break `points` sorted, those at one offset merged.
+fn merge_points(mut points: Vec<BreakPoint>) -> Vec<BreakPoint> {
+    sort_nearly(&mut points, |point| point.y);
     let mut merged: Vec<BreakPoint> = Vec::with_capacity(points.len());
     for point in points {
         match merged.last_mut() {
@@ -1224,7 +1595,7 @@ struct Ends {
 
 impl Ends {
     fn new(mut ends: Vec<(f32, Adds)>) -> Self {
-        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sort_nearly(&mut ends, |end| end.0);
         let mut sums = Vec::with_capacity(ends.len() + 1);
         let mut sum = [0.0; 3];
         sums.push(sum);
@@ -1251,6 +1622,74 @@ impl Ends {
     }
 }
 
+/// The ranges of offsets where `f` (at `top`, inside straddling boxes allowing `range`) and
+/// the boxes inside it add to a break, and the ranges of the multi-column containers in it
+/// whose columns are planned again ([`FlowIndex`]).
+fn index_ranges(
+    f: &Fragment,
+    top: f32,
+    range: Range,
+    info: &dyn BreakInfo,
+    out: &mut Vec<(Range, Adds)>,
+    multicols: &mut Vec<(f32, f32)>,
+) {
+    let own = range.straddling(top, top + f.size.height);
+    if !breakable(f, info) {
+        if !own.is_empty() {
+            out.push((own, [0.0, 0.0, 1.0]));
+        }
+        return;
+    }
+    let (reach_top, reach_bottom) = reach(f, top);
+    let range = range.straddling(reach_top, reach_bottom);
+    if range.is_empty() {
+        return;
+    }
+    if box_breaks(info, f).clone && !own.is_empty() {
+        out.push((
+            own,
+            [
+                f64::from(f.border.bottom + f.padding.bottom),
+                f64::from(f.border.top + f.padding.top),
+                0.0,
+            ],
+        ));
+    }
+    if let Some(flow) = column_flow(f, info) {
+        // Its columns are planned again in each fragmentainer: nothing in them is
+        // monolithic at an offset of the outer content. Its spanners are boxes like any
+        // other.
+        let content_top = top + content_offset(f);
+        multicols.push((content_top, reach_bottom));
+        for (at, spanner) in flow.spanners() {
+            index_ranges(spanner, content_top + at.y, range, info, out, multicols);
+        }
+        return;
+    }
+    for (offset, child) in children(f) {
+        let child_top = top + offset.y;
+        let height = f64::from(child.size.height);
+        match box_breaks(info, child).table_part {
+            // A header above the break repeats after it; a footer below it repeats before
+            // it. Otherwise they are boxes like any other.
+            TablePart::Header => {
+                let part = own.above(child_top + child.size.height - EPSILON, false);
+                if !part.is_empty() {
+                    out.push((part, [0.0, height, 0.0]));
+                }
+            }
+            TablePart::Footer => {
+                let part = own.below(child_top + EPSILON, false);
+                if !part.is_empty() {
+                    out.push((part, [height, 0.0, 0.0]));
+                }
+            }
+            TablePart::None => {}
+        }
+        index_ranges(child, child_top, range, info, out, multicols);
+    }
+}
+
 /// An index of content to fragment, built once ([`FlowIndex::new`]).
 ///
 /// Each query a fragmentainer's planning makes costs `O(log n)` instead of a walk of the content: what
@@ -1273,6 +1712,9 @@ pub struct FlowIndex {
     /// content is planned again per fragmentainer ([`ColumnFlow`]): a break in one may leave
     /// it going on.
     multicols: Vec<(f32, f32)>,
+    /// Whether any range adds space at a break (decorations, repeated table parts): else
+    /// only monolithic boxes straddle offsets.
+    extras: bool,
 }
 
 impl FlowIndex {
@@ -1283,76 +1725,10 @@ impl FlowIndex {
         info: &dyn BreakInfo,
         points: &[BreakPoint],
     ) -> Self {
-        /// The ranges of offsets where `f` (at `top`, inside straddling boxes allowing
-        /// `range`) and the boxes inside it add to a break.
-        fn collect(
-            f: &Fragment,
-            top: f32,
-            range: Range,
-            info: &dyn BreakInfo,
-            out: &mut Vec<(Range, Adds)>,
-            multicols: &mut Vec<(f32, f32)>,
-        ) {
-            let own = range.straddling(top, top + f.size.height);
-            if !breakable(f, info) {
-                if !own.is_empty() {
-                    out.push((own, [0.0, 0.0, 1.0]));
-                }
-                return;
-            }
-            let (reach_top, reach_bottom) = reach(f, top);
-            let range = range.straddling(reach_top, reach_bottom);
-            if range.is_empty() {
-                return;
-            }
-            if box_breaks(info, f).clone && !own.is_empty() {
-                out.push((
-                    own,
-                    [
-                        f64::from(f.border.bottom + f.padding.bottom),
-                        f64::from(f.border.top + f.padding.top),
-                        0.0,
-                    ],
-                ));
-            }
-            if let Some(flow) = column_flow(f, info) {
-                // Its columns are planned again in each fragmentainer: nothing in them is
-                // monolithic at an offset of the outer content. Its spanners are boxes like
-                // any other.
-                let content_top = top + content_offset(f);
-                multicols.push((content_top, reach_bottom));
-                for (at, spanner) in flow.spanners() {
-                    collect(spanner, content_top + at.y, range, info, out, multicols);
-                }
-                return;
-            }
-            for (offset, child) in children(f) {
-                let child_top = top + offset.y;
-                let height = f64::from(child.size.height);
-                match box_breaks(info, child).table_part {
-                    // A header above the break repeats after it; a footer below it repeats
-                    // before it. Otherwise they are boxes like any other.
-                    TablePart::Header => {
-                        let part = own.above(child_top + child.size.height - EPSILON, false);
-                        if !part.is_empty() {
-                            out.push((part, [0.0, height, 0.0]));
-                        }
-                    }
-                    TablePart::Footer => {
-                        let part = own.below(child_top + EPSILON, false);
-                        if !part.is_empty() {
-                            out.push((part, [height, 0.0, 0.0]));
-                        }
-                    }
-                    TablePart::None => {}
-                }
-                collect(child, child_top, range, info, out, multicols);
-            }
-        }
         let mut ranges = Vec::new();
         let mut multicols = Vec::new();
         for (origin, fragment) in items {
-            collect(
+            index_ranges(
                 fragment,
                 origin.y,
                 Range::ALL,
@@ -1361,8 +1737,21 @@ impl FlowIndex {
                 &mut multicols,
             );
         }
+        Self::from_ranges(ranges, multicols, points)
+    }
+
+    /// The index of the straddle `ranges` and multi-column ranges of some content, with its
+    /// break `points`.
+    fn from_ranges(
+        ranges: Vec<(Range, Adds)>,
+        multicols: Vec<(f32, f32)>,
+        points: &[BreakPoint],
+    ) -> Self {
         let mut lo = [Vec::new(), Vec::new()];
         let mut hi = [Vec::new(), Vec::new()];
+        let extras = ranges
+            .iter()
+            .any(|(_, adds)| adds[0] != 0.0 || adds[1] != 0.0);
         for (range, adds) in ranges {
             lo[usize::from(!range.lo_open)].push((range.lo, adds));
             hi[usize::from(!range.hi_open)].push((range.hi, adds));
@@ -1382,6 +1771,7 @@ impl FlowIndex {
                 .map(|(index, _)| index)
                 .collect(),
             multicols,
+            extras,
         }
     }
 
@@ -1414,6 +1804,9 @@ impl FlowIndex {
     #[allow(clippy::cast_possible_truncation)]
     // Sums of f32 values.
     pub fn extra(&self, y: f32) -> (f32, f32) {
+        if !self.extras {
+            return (0.0, 0.0);
+        }
         let adds = self.adds(y);
         (adds[0].max(0.0) as f32, adds[1].max(0.0) as f32)
     }
@@ -2705,5 +3098,101 @@ mod tests {
             }
         }
         assert!(extras > 100 && monoliths > 100, "{extras} {monoliths}");
+    }
+
+    /// `analyze` gives what `break_points` and `FlowIndex::new` give, with nothing to reuse
+    /// and with every top-level box reused (moved, too).
+    #[test]
+    fn analyzed_content_breaks_as_collected_content_does() {
+        let mut rng = Rng(0x0a7a_1e5e);
+        let mut reused = 0;
+        for _ in 0..60 {
+            let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+            for _ in 0..=rng.below(4) {
+                block(&mut rng, 1, &mut markup);
+            }
+            markup.push_str("</div>");
+            let (source, _) = crate::markup::parse(&markup);
+            let mut layout = crate::LayoutTree::new(&source);
+            let document = layout.layout_logical(
+                Size::new(
+                    AvailableSpace::Definite(100.0),
+                    AvailableSpace::Definite(100.0),
+                ),
+                &crate::text::MonospaceMeasurer::ahem(),
+            );
+            let info = &layout.boxes;
+            // The top-level boxes: the wrapper's children, laid out where they are.
+            let wrapper = &document.children[0];
+            let top = wrapper.offset;
+            let items: Vec<_> = children(&wrapper.fragment)
+                .map(|(at, f)| (top + at, Arc::clone(f)))
+                .collect();
+            let points = break_points(&items, info, Fragmentainer::Column);
+            let index = FlowIndex::new(&items, info, &points);
+            let empty = BreakMemo::default();
+            let mut first = Reuse::new(&empty);
+            let fresh = analyze(&items, info, Fragmentainer::Column, &mut first);
+            let memo = first.finish();
+            // The same boxes, moved down by 7px.
+            let moved: Vec<_> = items
+                .iter()
+                .map(|(at, f)| (Point::new(at.x, at.y + 7.0), Arc::clone(f)))
+                .collect();
+            let mut again = Reuse::new(&memo);
+            let replayed = analyze(&moved, info, Fragmentainer::Column, &mut again);
+            reused += again.cursor;
+            let close = |a: &[BreakPoint], b: &[BreakPoint], dy: f32| {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| {
+                        (a.y + dy - b.y).abs() < 1e-3
+                            && (a.end + dy - b.end).abs() < 1e-3
+                            && BreakPoint {
+                                y: 0.0,
+                                end: 0.0,
+                                ..a.clone()
+                            } == BreakPoint {
+                                y: 0.0,
+                                end: 0.0,
+                                ..b.clone()
+                            }
+                    })
+            };
+            assert!(close(&points, &fresh.0, 0.0), "{markup}");
+            assert!(close(&points, &replayed.0, 7.0), "{markup}");
+            let end = content_end(&items);
+            for y in points
+                .iter()
+                .flat_map(|p| [p.y, p.end])
+                .chain([0.0, end / 2.0])
+            {
+                for y in [y - 0.005, y, y + 0.02] {
+                    let want = (index.extra(y), index.monolithic(y));
+                    for (got, dy) in [(&fresh.1, 0.0), (&replayed.1, 7.0)] {
+                        let (extra, monolithic) = (got.extra(y + dy), got.monolithic(y + dy));
+                        assert!(
+                            (extra.0 - want.0.0).abs() < 1e-3
+                                && (extra.1 - want.0.1).abs() < 1e-3
+                                && monolithic == want.1,
+                            "at {y} (+{dy}): {extra:?} {monolithic}, want {want:?}\n{markup}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(fresh.1.multicols.len(), index.multicols.len());
+            for side in 0..2 {
+                assert_eq!(
+                    fresh.1.lo[side].at.len(),
+                    index.lo[side].at.len(),
+                    "{markup}"
+                );
+                assert_eq!(
+                    fresh.1.hi[side].at.len(),
+                    index.hi[side].at.len(),
+                    "{markup}"
+                );
+            }
+        }
+        assert!(reused > 60, "{reused}");
     }
 }

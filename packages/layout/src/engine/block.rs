@@ -389,7 +389,7 @@ pub struct Flow {
     /// The margins pending when it started.
     pub(super) margin_in: CollapsedMargin,
     /// What it added to the flow output, at `pos`.
-    pub(super) entries: Vec<(Point, Arc<Fragment>)>,
+    pub(super) entries: Entries,
     pub(super) hoisted: Vec<Hoisted>,
     pub(super) first_baseline: Option<f32>,
     pub(super) last_baseline: Option<f32>,
@@ -400,6 +400,29 @@ pub struct Flow {
     pub(super) ceiling: Option<f32>,
     /// The lowest position its float queries asked about.
     pub(super) probe: f32,
+}
+
+/// The fragments a [`Flow`] added: most often one (a child's own), kept without a vector.
+#[derive(Debug)]
+pub(super) enum Entries {
+    One((Point, Arc<Fragment>)),
+    Many(Vec<(Point, Arc<Fragment>)>),
+}
+
+impl Entries {
+    fn new(entries: &[(Point, Arc<Fragment>)]) -> Self {
+        match entries {
+            [one] => Self::One(one.clone()),
+            many => Self::Many(many.to_vec()),
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> &[(Point, Arc<Fragment>)] {
+        match self {
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many,
+        }
+    }
 }
 
 /// The [`Flow`] of one child, valid while the child's cache epoch stays the same.
@@ -540,6 +563,7 @@ pub(super) fn replay_flow(
     out.children.extend(
         record
             .entries
+            .as_slice()
             .iter()
             .map(|(point, fragment)| (Point::new(point.x, moved(point.y)), Arc::clone(fragment))),
     );
@@ -621,7 +645,7 @@ impl FlowStart {
         recordable.then(|| Flow {
             pos: self.pos,
             margin_in: self.margin,
-            entries: out.children[children..].to_vec(),
+            entries: Entries::new(&out.children[children..]),
             hoisted: out.hoisted[hoisted..].to_vec(),
             first_baseline: out.first_baseline,
             last_baseline: out.last_baseline,

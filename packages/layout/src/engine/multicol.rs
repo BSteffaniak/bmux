@@ -17,7 +17,7 @@ use std::sync::Arc;
 use bmux_css::properties::keywords::{ColumnFill, ColumnSpan};
 use bmux_css::properties::values::Gap;
 
-use super::block::{Bfc, FlowCb, FlowOut, layout_flow_child, layout_spanner};
+use super::block::{Bfc, FlowCb, FlowOut, layout_flow_child, layout_flow_children, layout_spanner};
 use super::{Engine, Hoisted, inline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::Fragment;
@@ -135,18 +135,18 @@ struct SetFlow {
 /// Fragments a column set's content `items` (laid out to `total`) over the columns, with the
 /// static positions of the absolutely positioned boxes in it (`hoisted`) moved into the
 /// columns holding them. `only`: it is the container's only column set (`column-fill: auto`
-/// applies).
+/// applies). The break points of boxes the last layout had too come from `memo`.
 fn fill(
     cols: &Columns,
-    items: Vec<(Point, Arc<Fragment>)>,
-    total: f32,
+    (items, total): (Vec<(Point, Arc<Fragment>)>, f32),
     info: &dyn fragmentation::BreakInfo,
     only: bool,
     hoisted: Vec<Hoisted>,
+    memo: &mut fragmentation::Reuse<'_>,
 ) -> (ColumnSet, SetFlow) {
     let end = total.max(fragmentation::content_end(&items));
-    let points = fragmentation::break_points(&items, info, fragmentation::Fragmentainer::Column);
-    let index = fragmentation::FlowIndex::new(&items, info, &points);
+    let (points, index) =
+        fragmentation::analyze(&items, info, fragmentation::Fragmentainer::Column, memo);
     let content = fragmentation::Content {
         items: &items,
         info,
@@ -315,6 +315,9 @@ pub fn layout_multicol(
     let mut out = FlowOut::default();
     let mut rules = Vec::new();
     let mut top = 0.0;
+    // The break points of the column content's boxes the last layout had too are reused.
+    let old_breaks = std::mem::take(&mut e.cache[id.index()].breaks);
+    let mut memo = fragmentation::Reuse::new(&old_breaks);
     for segment in segments {
         match segment {
             Segment::Spanner(child) => {
@@ -326,16 +329,26 @@ pub fn layout_multicol(
                 // Column content is fragmented: multi-column containers inside it keep their
                 // own column content for this one's fragmentation.
                 let outer = std::mem::replace(&mut e.fragmenting, true);
+                // Columns are filled from the whole content: it never stops early.
+                let progressive = std::mem::replace(&mut e.progressive, false);
                 if b.inline_content {
                     inline::layout_inline_content(e, id, &mut bfc, column_cb, &mut part);
+                } else if single_segment {
+                    // All the children: flowed as a block container's are, with their
+                    // records (and groups) kept in the container's cache, so a change lays
+                    // out what changed and replays the rest.
+                    layout_flow_children(e, id, &mut bfc, column_cb, &mut part);
                 } else {
                     for child in children {
                         layout_flow_child(e, child, &mut bfc, column_cb, &mut part);
                     }
                 }
+                e.progressive = progressive;
                 e.fragmenting = outer;
                 let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
-                let items = std::mem::take(&mut part.children);
+                // Fragmentation cuts the content's top-level boxes: groups (of a wide
+                // container's children) are looked through.
+                let items = fragmentation::ungrouped(std::mem::take(&mut part.children));
                 // Spanners deeper in the content end column sets where they sit.
                 let mut spanners = Vec::new();
                 if part
@@ -359,11 +372,11 @@ pub fn layout_multicol(
                 if spanners.is_empty() {
                     sets.push(fill(
                         &cols,
-                        items,
-                        total,
+                        (items, total),
                         &info,
                         single_segment,
                         std::mem::take(&mut part.hoisted),
+                        &mut memo,
                     ));
                 } else {
                     let end = total.max(fragmentation::content_end(&items));
@@ -386,7 +399,14 @@ pub fn layout_multicol(
                             .into_iter()
                             .map(|h| h.translated(Point::new(0.0, -from)))
                             .collect();
-                        sets.push(fill(&cols, set_items, to - from, &info, false, here));
+                        sets.push(fill(
+                            &cols,
+                            (set_items, to - from),
+                            &info,
+                            false,
+                            here,
+                            &mut memo,
+                        ));
                         from = to;
                     }
                 }
@@ -429,6 +449,8 @@ pub fn layout_multicol(
             }
         }
     }
+    e.cache[id.index()].breaks = memo.finish();
+    e.trash.breaks(old_breaks);
     if keep {
         // The last set balances as `column-fill` says when nothing follows it.
         if let Some(fragmentation::ColumnPart::Set(set)) = parts.last_mut() {
