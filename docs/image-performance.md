@@ -120,7 +120,9 @@ Everything is whole numbers, so the bytes are the same on every system.
 - **Size.** More registers mean shorter runs. 256 for pictures of more colours
   (`SixelOptions::approximated`) are worth about 1 dB on the pictures below and 3
   on a gradient, for 7 to 57% more bytes. Runs go on over pixels that another
-  register writes later, which saves 15 to 25% without changing a pixel.
+  register writes later. That changes no pixel and saves 15 to 25% of what these
+  palettes would write without it; against the fixed cube the size depends on the
+  picture, as below.
 - **Dithering** is off unless asked for (`SixelDither`). Error diffusion makes
   still areas shimmer; the ordered pattern mostly stays still.
 - **Terminals with fewer registers.** Nothing here asks the terminal how many it
@@ -191,6 +193,12 @@ terminal. Over a slow link ask for 16 registers: the size is about the old cube'
 (39 and 231 KiB), and it still looks better (34.6 against 24.8 dB). The benchmark
 `image/sixel/moving-photo` watches the size of such pictures.
 
+At 30 new pictures a second of 1280 x 720 as noisy as the test picture, that is
+17 MB a second instead of 5.5 (572,342 and 183,769 bytes a picture). For a slow
+link set fewer colours for the view: 16 registers write 187,145 bytes, 5.6 MB a
+second. On gradients, though, 16 look worse than the old cube (21.1 against 24.8
+dB at 1280 x 720).
+
 The number is set, the first that says one:
 
 1. for one image, by its key: `ImageKey::with_colors(Some(16))`, or for a 3D view
@@ -204,6 +212,48 @@ An image that has at most 256 colours keeps them all in either case;
 
 Quantizing on the GPU is not worth it: choosing the palette takes 1 to 6 ms of a
 racer frame, and the pixels must come back to be written as text anyway.
+
+### What one encode costs
+
+Minimum / median of one thread of a Ryzen 9 7945HX in a release build, at a load
+of about 20: 100 encodes at 320 x 320 and 25 at 1280 x 720, the palettes taking
+turns. Cycles are the thread's own in user space. Each picture is encoded alone,
+with no earlier palette to keep.
+
+| Picture | Colours | ms | million cycles | bytes | PSNR, dB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| gradient, 320 x 320 | fixed cube (before) | 0.56 / 0.60 | 1.94 / 2.00 | 20,619 | 24.9 |
+| gradient, 320 x 320 | 128 registers (default) | 5.82 / 6.24 | 15.67 / 16.33 | 17,759 | 30.9 |
+| gradient, 320 x 320 | 16 registers | 4.06 / 4.40 | 9.65 / 10.09 | 5,339 | 21.6 |
+| gradient, 1280 x 720 | fixed cube (before) | 4.45 / 4.69 | 15.17 / 15.88 | 119,275 | 24.8 |
+| gradient, 1280 x 720 | 128 registers (default) | 21.25 / 22.63 | 70.80 / 72.58 | 133,142 | 30.6 |
+| gradient, 1280 x 720 | 16 registers | 15.58 / 16.69 | 52.37 / 53.44 | 40,910 | 21.1 |
+| test picture, 1280 x 720 | fixed cube (before) | 4.29 / 4.46 | 14.85 / 15.23 | 183,769 | 24.9 |
+| test picture, 1280 x 720 | 128 registers (default) | 27.69 / 28.63 | 94.90 / 97.56 | 572,342 | 40.8 |
+| test picture, 1280 x 720 | 16 registers | 18.07 / 18.94 | 62.70 / 64.07 | 187,145 | 34.6 |
+
+**An animation pays this for every new picture.** The palette often stays the
+same, but every pixel is counted to know that. Of a moving frame at 128
+registers, in ms (the search was timed on its own, so the last two columns are
+approximate):
+
+| Picture | fixed cube, whole | 128 registers, whole | choosing | colour search | the rest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| gradient, 320 x 320 | 0.6 | 4.6 | 1.4 | 2.6 | 0.6 |
+| gradient, 1280 x 720 | 4.5 | 21.3 | 7.1 | 8.1 | 6.0 |
+| test picture, 1280 x 720 | 4.4 | 29.0 | 7.2 | 6.2 | 15.6 |
+| racer, day, 1600 x 960 | 5.9 | 10.4 | 4.2 | 1.1 | 5.1 |
+| racer, night, 1600 x 960 | 6.1 | 10.8 | 4.4 | 1.1 | 5.3 |
+
+Possible later work, both estimates:
+
+- **A cheaper check for 256 colours or fewer**, with the same output: perhaps 2 ms
+  of the racer's 10.5. That the check takes this time is a guess from the code, so
+  profile it first.
+- **Counting every fourth pixel** when choosing: about 3.5 ms at 1280 x 720. It could
+  miss small areas of a new colour, so the quality needs measuring.
+
+Not building a new palette to compare with the last would save only about 0.5 ms.
 
 ## Read-only transport/base64 audit
 
