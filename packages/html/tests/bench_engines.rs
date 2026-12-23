@@ -21,6 +21,10 @@
 //! # was live, what the process kept, code loaded or compiled, the anonymous resident set
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
 //!     --turn-memory-child react-todomvc [--nth 4]
+//! # several documents of one page open at once, each on its own thread (not a gate): wall
+//! # time, cycles and instructions to open them, the resident set with all of them open
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
+//!     --documents-child react-todomvc [--count 4]
 //! # a profile of one workload grouped by subsystem (needs perf and symbols)
 //! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
@@ -1028,6 +1032,73 @@ mod gates {
         }
     }
 
+    /// `--documents-child`: after three turns of `name` (the process's steady state), `count`
+    /// documents of it opened at once, each loaded and settled on a thread of its own (not a
+    /// gate): the wall time to open them all, the process's anonymous resident set with all of
+    /// them open (and its growth), and the cycles and instructions of the whole (counted once
+    /// they closed).
+    pub fn documents_child(name: &str, count: usize) {
+        println!("ENGINE {ENGINE}");
+        for _ in 0..3 {
+            let _ = turn(name);
+        }
+        let threads_before = threads();
+        let cycles = bmux_bench::instructions::CycleCounter::inherited();
+        let instructions = bmux_bench::instructions::InstructionCounter::inherited();
+        let read = || {
+            (
+                cycles
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::CycleCounter::read),
+                instructions
+                    .as_ref()
+                    .map_or(0, bmux_bench::instructions::InstructionCounter::read),
+            )
+        };
+        let (c0, i0) = read();
+        let anon = metrics::status_kib("RssAnon");
+        let start = Instant::now();
+        let documents: Vec<bmux_html::Document> = std::thread::scope(|scope| {
+            let opening: Vec<_> = (0..count)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let document = turn_document(name);
+                        let viewport = Viewport::new(80, 40);
+                        let _ = document.layout(viewport);
+                        let mut clock = 0;
+                        frameworks::settle(&document, &mut clock);
+                        let _ = document.layout(viewport);
+                        document
+                    })
+                })
+                .collect();
+            opening
+                .into_iter()
+                .map(|t| t.join().expect("a document opened"))
+                .collect()
+        });
+        let wall = start.elapsed();
+        let open = metrics::status_kib("RssAnon");
+        drop(documents);
+        let waiting = Instant::now();
+        while threads() > threads_before {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(600),
+                "the documents' threads have not ended"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (c1, i1) = read();
+        println!(
+            "DOCUMENTS {count} wall-ms {:.2} Mcycles {:.1} Minstr {:.1} rss-anon-KiB {open} \
+             (+{} over {anon})",
+            wall.as_secs_f64() * 1e3,
+            c1.saturating_sub(c0) as f64 / 1e6,
+            i1.saturating_sub(i0) as f64 / 1e6,
+            open.saturating_sub(anon)
+        );
+    }
+
     /// `--phases`: each page's `nth` turn (`--nth`, the warm second by default) split by
     /// phase, medians of `runs` fresh processes per engine (interleaved with `other`'s, as in
     /// `--turns`).
@@ -1132,6 +1203,10 @@ fn main() {
         }
         if let Some(at) = args.iter().position(|a| a == "--phases-child") {
             gates::phases_child(&args[at + 1], number("--nth").unwrap_or(2));
+            return;
+        }
+        if let Some(at) = args.iter().position(|a| a == "--documents-child") {
+            gates::documents_child(&args[at + 1], number("--count").unwrap_or(4));
             return;
         }
         if let Some(at) = args.iter().position(|a| a == "--turn-memory-child") {
