@@ -2041,7 +2041,11 @@ mod tests {
             data: (0..160 * 160 * 4)
                 .map(|at| {
                     state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    if at % 4 == 3 { 255 } else { (state >> 24) as u8 }
+                    if at % 4 == 3 {
+                        255
+                    } else {
+                        (state >> 24) as u8
+                    }
                 })
                 .collect(),
         };
@@ -2078,10 +2082,17 @@ mod tests {
             let kept: usize = payloads()
                 .map(|payload| {
                     payload.raw.as_ref().map_or(0, Vec::capacity)
-                        + payload.pixels.as_ref().map_or(0, |pixels| pixels.data.capacity())
+                        + payload
+                            .pixels
+                            .as_ref()
+                            .map_or(0, |pixels| pixels.data.capacity())
                 })
                 .sum();
-            assert!(kept <= budget.used() + budget.used() / 16, "{kept} for {}", budget.used());
+            assert!(
+                kept <= budget.used() + budget.used() / 16,
+                "{kept} for {}",
+                budget.used()
+            );
         }
         // Scrolled out of view, only the history's originals are left.
         assert_eq!(budget.used(), 2 * pixels.data.len());
