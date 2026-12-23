@@ -22,6 +22,7 @@ filter = """
 binary(both_modes) | binary(~dylib)
 | binary(native_plugin_identity_integration)
 | binary(interactive_recording_integration)
+| (binary(recording_process_integration) & test(a_dynamic_recording_plugin))
 """
 slow-timeout = { period = "60s", terminate-after = 40, grace-period = "10s" }
 
