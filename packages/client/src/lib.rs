@@ -1385,8 +1385,8 @@ impl StreamingBmuxClient {
         } = queues;
         // Events read while the consumer's queue was full, in order.
         let mut held = std::collections::VecDeque::new();
-        // The read in progress, kept across turns of the loop (a frame read is not
-        // cancellation safe): it is set aside, never dropped, while reading waits.
+        // The read in progress owns the reader, so it is kept across turns of the loop: set
+        // aside, never dropped, while reading waits.
         let mut reading = Box::pin(read_one_envelope(reader));
         loop {
             forward_held_events(&event_tx, &mut held);

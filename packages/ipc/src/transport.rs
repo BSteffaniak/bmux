@@ -9,21 +9,22 @@ mod platform;
 #[path = "transport/windows.rs"]
 mod platform;
 
+#[path = "transport/frame_reader.rs"]
+mod frame_reader;
+
 #[path = "security_policy.rs"]
 mod security_policy;
 pub use security_policy::{IdentityPolicy, SymlinkPolicy, UnixSecurityPolicy};
 
-use crate::frame::{
-    FrameDecodeError, FrameEncodeError, MAX_COMPRESSED_FRAME_SIZE, MAX_FRAME_PAYLOAD_SIZE,
-    decode_compressed_payload, decode_envelope_payload, encode_frame, encode_frame_compressed,
-};
+use crate::frame::{FrameDecodeError, FrameEncodeError, encode_frame, encode_frame_compressed};
 use crate::{Envelope, IpcEndpoint};
+use frame_reader::FrameReader;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
-use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use switchy_error_derive::Error;
 
 #[cfg(windows)]
@@ -60,6 +61,7 @@ enum ListenerInner {
 #[derive(Debug)]
 pub struct LocalIpcStream {
     inner: StreamInner,
+    reader: FrameReader,
 }
 
 /// Trait alias for erased async duplex streams used by framed IPC wrappers.
@@ -77,13 +79,19 @@ pub type HoldBackReporter = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Framed IPC stream backed by an erased async duplex transport.
 pub struct ErasedIpcStream {
-    inner: Box<dyn AsyncReadWrite>,
+    inner: ErasedInner,
+    reader: FrameReader,
     /// The transport's [`HoldBackReporter`], when it takes reports.
     hold_back: Option<HoldBackReporter>,
     /// Optional frame compression codec (Layer 2).
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
-    /// Whether to expect the compressed frame format on reads.
-    compressed_frames: bool,
+}
+
+/// The transport under an [`ErasedIpcStream`]. A local one is kept as itself, so that its halves
+/// need no lock between them.
+enum ErasedInner {
+    Local(StreamInner),
+    Dyn(Box<dyn AsyncReadWrite>),
 }
 
 impl std::fmt::Debug for ErasedIpcStream {
@@ -100,6 +108,27 @@ enum StreamInner {
     WindowsServer(NamedPipeServer),
     #[cfg(windows)]
     WindowsClient(NamedPipeClient),
+}
+
+/// The halves of a local stream: on Unix two handles to one socket, which read and write it
+/// without a lock between them. A named pipe has no such split.
+#[cfg(unix)]
+type LocalReadHalf = switchy_async::net::unix::OwnedReadHalf;
+#[cfg(unix)]
+type LocalWriteHalf = switchy_async::net::unix::OwnedWriteHalf;
+#[cfg(windows)]
+type LocalReadHalf = switchy_async::io::ReadHalf<StreamInner>;
+#[cfg(windows)]
+type LocalWriteHalf = switchy_async::io::WriteHalf<StreamInner>;
+
+enum ErasedReadHalf {
+    Local(LocalReadHalf),
+    Dyn(switchy_async::io::ReadHalf<Box<dyn AsyncReadWrite>>),
+}
+
+enum ErasedWriteHalf {
+    Local(LocalWriteHalf),
+    Dyn(switchy_async::io::WriteHalf<Box<dyn AsyncReadWrite>>),
 }
 
 /// Errors returned by local IPC transport operations.
@@ -219,9 +248,7 @@ impl LocalIpcListener {
                     switchy_async::task::yield_now().await;
                     continue;
                 }
-                return Ok(LocalIpcStream {
-                    inner: StreamInner::Unix(stream),
-                });
+                return Ok(LocalIpcStream::new(StreamInner::Unix(stream)));
             },
             #[cfg(windows)]
             ListenerInner::WindowsNamedPipe { pipe_name, pending } => {
@@ -233,9 +260,7 @@ impl LocalIpcListener {
                     let next = platform::create_server(pipe_name, false)?;
                     std::mem::replace(&mut *pending, next)
                 };
-                Ok(LocalIpcStream {
-                    inner: StreamInner::WindowsServer(server),
-                })
+                Ok(LocalIpcStream::new(StreamInner::WindowsServer(server)))
             }
         }
     }
@@ -243,7 +268,7 @@ impl LocalIpcListener {
 
 /// Write half of a split [`LocalIpcStream`].
 pub struct IpcStreamWriter {
-    inner: switchy_async::io::WriteHalf<LocalIpcStream>,
+    inner: LocalWriteHalf,
     /// Optional frame compression codec, activated after capability negotiation.
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
 }
@@ -256,7 +281,7 @@ impl std::fmt::Debug for IpcStreamWriter {
 
 /// Write half of a split [`ErasedIpcStream`].
 pub struct ErasedIpcStreamWriter {
-    inner: switchy_async::io::WriteHalf<Box<dyn AsyncReadWrite>>,
+    inner: ErasedWriteHalf,
     /// Optional frame compression codec, activated after capability negotiation.
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
 }
@@ -269,10 +294,8 @@ impl std::fmt::Debug for ErasedIpcStreamWriter {
 
 /// Read half of a split [`LocalIpcStream`].
 pub struct IpcStreamReader {
-    inner: switchy_async::io::ReadHalf<LocalIpcStream>,
-    /// Whether to expect the compressed frame format (1-byte compression id
-    /// prefix).  Activated after capability negotiation.
-    compressed_frames: bool,
+    inner: LocalReadHalf,
+    reader: FrameReader,
 }
 
 impl std::fmt::Debug for IpcStreamReader {
@@ -283,10 +306,8 @@ impl std::fmt::Debug for IpcStreamReader {
 
 /// Read half of a split [`ErasedIpcStream`].
 pub struct ErasedIpcStreamReader {
-    inner: switchy_async::io::ReadHalf<Box<dyn AsyncReadWrite>>,
-    /// Whether to expect the compressed frame format (1-byte compression id
-    /// prefix). Activated after capability negotiation.
-    compressed_frames: bool,
+    inner: ErasedReadHalf,
+    reader: FrameReader,
 }
 
 /// Per-frame client/server send attribution in microseconds.
@@ -425,6 +446,9 @@ impl IpcStreamReader {
     /// Uses compressed frame format if compression was enabled via
     /// [`enable_frame_compression`](Self::enable_frame_compression).
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
@@ -436,22 +460,21 @@ impl IpcStreamReader {
 
     /// Receive a framed envelope and return socket/decode timing.
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        if self.compressed_frames {
-            read_frame_compressed_with_timing(&mut self.inner).await
-        } else {
-            read_frame_with_timing(&mut self.inner).await
-        }
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Enable compressed frame format for all subsequent `recv_envelope` calls.
     pub const fn enable_frame_compression(&mut self) {
-        self.compressed_frames = true;
+        self.reader.enable_compression();
     }
 }
 
@@ -461,6 +484,9 @@ impl ErasedIpcStreamReader {
     /// Uses compressed frame format if compression was enabled via
     /// [`enable_frame_compression`](Self::enable_frame_compression).
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
@@ -472,26 +498,32 @@ impl ErasedIpcStreamReader {
 
     /// Receive a framed envelope and return socket/decode timing.
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        if self.compressed_frames {
-            read_frame_compressed_with_timing(&mut self.inner).await
-        } else {
-            read_frame_with_timing(&mut self.inner).await
-        }
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Enable compressed frame format for all subsequent `recv_envelope` calls.
     pub const fn enable_frame_compression(&mut self) {
-        self.compressed_frames = true;
+        self.reader.enable_compression();
     }
 }
 
 impl LocalIpcStream {
+    fn new(inner: StreamInner) -> Self {
+        Self {
+            inner,
+            reader: FrameReader::default(),
+        }
+    }
+
     /// Split this stream into independent read and write halves.
     ///
     /// This allows concurrent reading and writing on the same underlying
@@ -499,11 +531,11 @@ impl LocalIpcStream {
     /// request/response traffic.
     #[must_use]
     pub fn into_split(self) -> (IpcStreamReader, IpcStreamWriter) {
-        let (read_half, write_half) = switchy_async::io::split(self);
+        let (read_half, write_half) = self.inner.into_split();
         (
             IpcStreamReader {
                 inner: read_half,
-                compressed_frames: false,
+                reader: self.reader,
             },
             IpcStreamWriter {
                 inner: write_half,
@@ -557,14 +589,7 @@ impl LocalIpcStream {
         let frame = encode_frame(envelope)?;
         let frame_encode_us = encode_started.elapsed().as_micros();
         let write_started = Instant::now();
-        match &mut self.inner {
-            #[cfg(unix)]
-            StreamInner::Unix(stream) => write_frame(stream, &frame).await?,
-            #[cfg(windows)]
-            StreamInner::WindowsServer(stream) => write_frame(stream, &frame).await?,
-            #[cfg(windows)]
-            StreamInner::WindowsClient(stream) => write_frame(stream, &frame).await?,
-        }
+        write_frame(&mut self.inner, &frame).await?;
         Ok(IpcWriteTiming {
             frame_encode_us,
             socket_write_us: write_started.elapsed().as_micros(),
@@ -572,6 +597,9 @@ impl LocalIpcStream {
     }
 
     /// Receive a single framed envelope.
+    ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
     ///
     /// # Errors
     ///
@@ -584,26 +612,28 @@ impl LocalIpcStream {
 
     /// Receive a framed envelope and return socket/decode timing.
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        match &mut self.inner {
-            #[cfg(unix)]
-            StreamInner::Unix(stream) => read_frame_with_timing(stream).await,
-            #[cfg(windows)]
-            StreamInner::WindowsServer(stream) => read_frame_with_timing(stream).await,
-            #[cfg(windows)]
-            StreamInner::WindowsClient(stream) => read_frame_with_timing(stream).await,
-        }
+        self.reader.recv(&mut self.inner).await
     }
 }
 
 impl From<LocalIpcStream> for ErasedIpcStream {
     fn from(stream: LocalIpcStream) -> Self {
-        Self::new(Box::new(stream))
+        Self {
+            inner: ErasedInner::Local(stream.inner),
+            // With whatever it read ahead.
+            reader: stream.reader,
+            hold_back: None,
+            frame_codec: None,
+        }
     }
 }
 
@@ -611,10 +641,10 @@ impl ErasedIpcStream {
     #[must_use]
     pub fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
         Self {
-            inner,
+            inner: ErasedInner::Dyn(inner),
+            reader: FrameReader::default(),
             hold_back: None,
             frame_codec: None,
-            compressed_frames: false,
         }
     }
 
@@ -672,6 +702,9 @@ impl ErasedIpcStream {
     /// Uses compressed frame format if decompression was enabled via
     /// [`enable_frame_decompression`](Self::enable_frame_decompression).
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
@@ -683,17 +716,16 @@ impl ErasedIpcStream {
 
     /// Receive a framed envelope and return socket/decode timing.
     ///
+    /// Cancellation safe: dropping the future loses no bytes, and the next call goes on with
+    /// the same frame.
+    ///
     /// # Errors
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        if self.compressed_frames {
-            read_frame_compressed_with_timing(&mut self.inner).await
-        } else {
-            read_frame_with_timing(&mut self.inner).await
-        }
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Enable frame-level compression for all subsequent sends.
@@ -706,17 +738,26 @@ impl ErasedIpcStream {
 
     /// Enable compressed frame format for all subsequent receives.
     pub const fn enable_frame_decompression(&mut self) {
-        self.compressed_frames = true;
+        self.reader.enable_compression();
     }
 
     /// Split this stream into independent read and write halves.
     #[must_use]
     pub fn into_split(self) -> (ErasedIpcStreamReader, ErasedIpcStreamWriter) {
-        let (read_half, write_half) = switchy_async::io::split(self.inner);
+        let (read_half, write_half) = match self.inner {
+            ErasedInner::Local(stream) => {
+                let (read, write) = stream.into_split();
+                (ErasedReadHalf::Local(read), ErasedWriteHalf::Local(write))
+            }
+            ErasedInner::Dyn(stream) => {
+                let (read, write) = switchy_async::io::split(stream);
+                (ErasedReadHalf::Dyn(read), ErasedWriteHalf::Dyn(write))
+            }
+        };
         (
             ErasedIpcStreamReader {
                 inner: read_half,
-                compressed_frames: self.compressed_frames,
+                reader: self.reader,
             },
             ErasedIpcStreamWriter {
                 inner: write_half,
@@ -741,14 +782,12 @@ impl AsyncRead for LocalIpcStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        match &mut self.get_mut().inner {
-            #[cfg(unix)]
-            StreamInner::Unix(s) => Pin::new(s).poll_read(cx, buf),
-            #[cfg(windows)]
-            StreamInner::WindowsServer(s) => Pin::new(s).poll_read(cx, buf),
-            #[cfg(windows)]
-            StreamInner::WindowsClient(s) => Pin::new(s).poll_read(cx, buf),
+        let this = self.get_mut();
+        // Bytes read ahead of the last received envelope come before the socket's.
+        if this.reader.read_buffered(buf)? {
+            return Poll::Ready(Ok(()));
         }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
     }
 }
 
@@ -758,38 +797,102 @@ impl AsyncWrite for LocalIpcStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match &mut self.get_mut().inner {
-            #[cfg(unix)]
-            StreamInner::Unix(s) => Pin::new(s).poll_write(cx, buf),
-            #[cfg(windows)]
-            StreamInner::WindowsServer(s) => Pin::new(s).poll_write(cx, buf),
-            #[cfg(windows)]
-            StreamInner::WindowsClient(s) => Pin::new(s).poll_write(cx, buf),
-        }
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match &mut self.get_mut().inner {
-            #[cfg(unix)]
-            StreamInner::Unix(s) => Pin::new(s).poll_flush(cx),
-            #[cfg(windows)]
-            StreamInner::WindowsServer(s) => Pin::new(s).poll_flush(cx),
-            #[cfg(windows)]
-            StreamInner::WindowsClient(s) => Pin::new(s).poll_flush(cx),
-        }
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match &mut self.get_mut().inner {
-            #[cfg(unix)]
-            StreamInner::Unix(s) => Pin::new(s).poll_shutdown(cx),
-            #[cfg(windows)]
-            StreamInner::WindowsServer(s) => Pin::new(s).poll_shutdown(cx),
-            #[cfg(windows)]
-            StreamInner::WindowsClient(s) => Pin::new(s).poll_shutdown(cx),
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+impl StreamInner {
+    /// Two halves for concurrent reading and writing.
+    ///
+    /// On Unix, dropping the write half ends the peer's reads, whether or not the read half
+    /// lives on.
+    fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
+        #[cfg(unix)]
+        {
+            let Self::Unix(stream) = self;
+            stream.into_split()
+        }
+        #[cfg(windows)]
+        {
+            switchy_async::io::split(self)
         }
     }
 }
+
+/// `AsyncRead` for an enum of streams, by its variants.
+macro_rules! delegate_read {
+    ($name:ident { $($(#[$attr:meta])* $variant:ident),+ $(,)? }) => {
+        impl AsyncRead for $name {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                match self.get_mut() {
+                    $($(#[$attr])* Self::$variant(stream) => Pin::new(stream).poll_read(cx, buf),)+
+                }
+            }
+        }
+    };
+}
+
+/// `AsyncWrite` for an enum of streams, by its variants.
+macro_rules! delegate_write {
+    ($name:ident { $($(#[$attr:meta])* $variant:ident),+ $(,)? }) => {
+        impl AsyncWrite for $name {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                match self.get_mut() {
+                    $($(#[$attr])* Self::$variant(stream) => Pin::new(stream).poll_write(cx, buf),)+
+                }
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                match self.get_mut() {
+                    $($(#[$attr])* Self::$variant(stream) => Pin::new(stream).poll_flush(cx),)+
+                }
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                match self.get_mut() {
+                    $($(#[$attr])* Self::$variant(stream) => Pin::new(stream).poll_shutdown(cx),)+
+                }
+            }
+        }
+    };
+}
+
+delegate_read!(StreamInner {
+    #[cfg(unix)]
+    Unix,
+    #[cfg(windows)]
+    WindowsServer,
+    #[cfg(windows)]
+    WindowsClient,
+});
+delegate_write!(StreamInner {
+    #[cfg(unix)]
+    Unix,
+    #[cfg(windows)]
+    WindowsServer,
+    #[cfg(windows)]
+    WindowsClient,
+});
+delegate_read!(ErasedInner { Local, Dyn });
+delegate_write!(ErasedInner { Local, Dyn });
+delegate_read!(ErasedReadHalf { Local, Dyn });
+delegate_write!(ErasedWriteHalf { Local, Dyn });
 
 async fn write_frame<T>(stream: &mut T, frame: &[u8]) -> Result<(), IpcTransportError>
 where
@@ -798,67 +901,6 @@ where
     stream.write_all(frame).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Refuse a frame length read from the peer before any buffer is sized by it.
-const fn check_frame_len(actual: usize, max: usize) -> Result<(), FrameDecodeError> {
-    if actual > max {
-        return Err(FrameDecodeError::PayloadTooLarge { actual, max });
-    }
-    Ok(())
-}
-
-async fn read_frame_with_timing<T>(
-    stream: &mut T,
-) -> Result<(Envelope, IpcReadTiming), IpcTransportError>
-where
-    T: AsyncRead + Unpin,
-{
-    let mut len_bytes = [0_u8; 4];
-    let read_started = Instant::now();
-    stream.read_exact(&mut len_bytes).await?;
-    let payload_len = u32::from_le_bytes(len_bytes) as usize;
-    // The length is untrusted: refuse it before allocating for it.
-    check_frame_len(payload_len, MAX_FRAME_PAYLOAD_SIZE)?;
-    let mut payload = vec![0_u8; payload_len];
-    stream.read_exact(&mut payload).await?;
-    let socket_read_us = read_started.elapsed().as_micros();
-    let decode_started = Instant::now();
-    let envelope = decode_envelope_payload(&payload)?;
-    Ok((
-        envelope,
-        IpcReadTiming {
-            socket_read_us,
-            frame_decode_us: decode_started.elapsed().as_micros(),
-        },
-    ))
-}
-
-/// Read one frame using the compressed frame format (1-byte compression id
-/// prefix after the length).
-async fn read_frame_compressed_with_timing<T>(
-    stream: &mut T,
-) -> Result<(Envelope, IpcReadTiming), IpcTransportError>
-where
-    T: AsyncRead + Unpin,
-{
-    let mut len_bytes = [0_u8; 4];
-    let read_started = Instant::now();
-    stream.read_exact(&mut len_bytes).await?;
-    let total_len = u32::from_le_bytes(len_bytes) as usize;
-    check_frame_len(total_len, MAX_COMPRESSED_FRAME_SIZE)?;
-    let mut body = vec![0_u8; total_len];
-    stream.read_exact(&mut body).await?;
-    let socket_read_us = read_started.elapsed().as_micros();
-    let decode_started = Instant::now();
-    let envelope = decode_compressed_payload(&body)?;
-    Ok((
-        envelope,
-        IpcReadTiming {
-            socket_read_us,
-            frame_decode_us: decode_started.elapsed().as_micros(),
-        },
-    ))
 }
 
 #[cfg(all(test, unix))]
@@ -1078,6 +1120,118 @@ mod tests {
             0o755
         );
         std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn connected_pair() -> (PrivateTestDir, LocalIpcStream, LocalIpcStream) {
+        let directory = PrivateTestDir::new();
+        let endpoint = IpcEndpoint::unix_socket(directory.0.join("ipc.sock"));
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let client = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        (directory, client, accepted)
+    }
+
+    #[cfg(unix)]
+    fn numbered(id: u64, payload_len: usize) -> Envelope {
+        let byte = u8::try_from(id % 251).unwrap();
+        Envelope::new(id, EnvelopeKind::Event, vec![byte; payload_len])
+    }
+
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn frames_read_ahead_before_a_split_are_received_after_it() {
+        for erased in [false, true] {
+            let (_directory, mut client, mut accepted) = connected_pair().await;
+            for id in 0..3 {
+                client.send_envelope(&numbered(id, 10)).await.unwrap();
+            }
+            // Reads all three.
+            assert_eq!(accepted.recv_envelope().await.unwrap(), numbered(0, 10));
+            if erased {
+                let mut accepted = super::ErasedIpcStream::from(accepted);
+                assert_eq!(accepted.recv_envelope().await.unwrap(), numbered(1, 10));
+                let (mut reader, _writer) = accepted.into_split();
+                assert_eq!(reader.recv_envelope().await.unwrap(), numbered(2, 10));
+            } else {
+                let (mut reader, _writer) = accepted.into_split();
+                assert_eq!(reader.recv_envelope().await.unwrap(), numbered(1, 10));
+                assert_eq!(reader.recv_envelope().await.unwrap(), numbered(2, 10));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn raw_reads_after_an_envelope_start_where_it_ended() {
+        use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (_directory, mut client, mut accepted) = connected_pair().await;
+        client.send_envelope(&numbered(1, 10)).await.unwrap();
+        client.write_all(b"raw").await.unwrap();
+        assert_eq!(accepted.recv_envelope().await.unwrap(), numbered(1, 10));
+        let mut raw = [0; 3];
+        accepted.read_exact(&mut raw).await.unwrap();
+        assert_eq!(&raw, b"raw");
+    }
+
+    /// Receiving under a short timeout, over a socket whose peer writes in small and torn
+    /// pieces, both ways at once: every envelope arrives once, in order.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receives_dropped_by_timeouts_lose_nothing_on_a_split_stream() {
+        use std::time::Duration;
+        use switchy_async::io::AsyncWriteExt as _;
+
+        const FRAMES: u64 = 60;
+        // Small, larger than the read buffer, and larger than the socket's.
+        fn sized(id: u64) -> Envelope {
+            numbered(id, [20, 100_000, 700_000][usize::try_from(id % 3).unwrap()])
+        }
+        let (_directory, client, accepted) = connected_pair().await;
+        let (mut client_reader, mut client_writer) = client.into_split();
+        let (mut reader, mut writer) = super::ErasedIpcStream::from(accepted).into_split();
+        let torn = switchy_async::task::spawn(async move {
+            for id in 0..FRAMES {
+                let frame = crate::frame::encode_frame(&sized(id)).unwrap();
+                for piece in frame.chunks(37_000) {
+                    client_writer.inner.write_all(piece).await.unwrap();
+                    switchy_async::time::sleep(Duration::from_micros(200)).await;
+                }
+            }
+            client_writer
+        });
+        let echoes = switchy_async::task::spawn(async move {
+            for id in 0..FRAMES {
+                assert_eq!(
+                    client_reader.recv_envelope().await.unwrap(),
+                    numbered(id, 50)
+                );
+            }
+        });
+        let mut dropped = 0;
+        for id in 0..FRAMES {
+            let received = loop {
+                match switchy_async::time::timeout(
+                    Duration::from_micros(300),
+                    reader.recv_envelope(),
+                )
+                .await
+                {
+                    Ok(received) => break received.unwrap(),
+                    Err(_) => dropped += 1,
+                }
+            };
+            assert!(received == sized(id), "envelope {id}");
+            writer.send_envelope(&numbered(id, 50)).await.unwrap();
+        }
+        assert!(dropped > 0, "no receive was dropped part way");
+        drop(torn.await.unwrap());
+        echoes.await.unwrap();
+        // The peer dropped its write half: the stream ends here.
+        assert!(matches!(
+            reader.recv_envelope().await,
+            Err(IpcTransportError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[cfg(unix)]

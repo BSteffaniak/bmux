@@ -35,9 +35,7 @@ fn connect_now(
     if let IpcEndpoint::WindowsNamedPipe(pipe_name) = endpoint {
         let stream = ClientOptions::new().open(pipe_name)?;
         bmux_named_pipe::verify_owned_by_current_user(stream.as_handle())?;
-        return Ok(LocalIpcStream {
-            inner: StreamInner::WindowsClient(stream),
-        });
+        return Ok(LocalIpcStream::new(StreamInner::WindowsClient(stream)));
     }
     Err(IpcTransportError::UnsupportedEndpoint)
 }

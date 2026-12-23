@@ -3744,8 +3744,8 @@ async fn handle_connection(
         supports_service_contract_v2,
     };
     let mut lanes = ConnectionLanes::default();
-    // Reads run in a task of their own: a frame read is not cancel-safe, and
-    // the loop also waits for the requests it runs.
+    // Reads run in a task of their own, so the next request is read while the
+    // loop waits for the requests it runs.
     let (envelope_tx, mut envelope_rx) = mpsc::channel(1);
     let reader_task = switchy_async::task::spawn(read_request_envelopes(reader, envelope_tx));
     let _reader_abort = AbortOnDrop(reader_task.abort_handle());

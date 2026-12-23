@@ -11,9 +11,7 @@ pub(super) async fn connect(
         let stream =
             switchy_async::net::UnixStream::connect(bmux_socket_path::address(path)?).await?;
         unix_security::verify_peer_with_policy(&stream, peer)?;
-        return Ok(LocalIpcStream {
-            inner: StreamInner::Unix(stream),
-        });
+        return Ok(LocalIpcStream::new(StreamInner::Unix(stream)));
     }
     Err(IpcTransportError::UnsupportedEndpoint)
 }
