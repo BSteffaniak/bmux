@@ -3905,9 +3905,15 @@ impl TerminalGrid {
     }
 
     /// Move a row leaving the screen into history. Its cells are taken (the row keeps its
-    /// storage, to be reused) and join the logical line they belong to; a line completed is
-    /// copied out at its exact size, and the pending buffer keeps its storage too.
+    /// storage, to be reused) and join the logical line they belong to. A row that is a whole line
+    /// is copied out of the row itself; any other line gathers in the pending buffer, which keeps
+    /// its storage too, and is copied out at its exact size once complete.
     fn push_history_row(&mut self, row: &mut PhysicalRow) {
+        #[cfg(test)]
+        if tests::PUSH_CELL_BY_CELL.get() {
+            self.push_history_row_cell_by_cell(row);
+            return;
+        }
         self.log_pending_change();
         let wrapped = row.wrapped();
         let start = self.pending_history_cells.len();
@@ -3918,16 +3924,21 @@ impl TerminalGrid {
         } else {
             0
         };
-        self.pending_history_cells.extend(
-            row.cells
-                .drain(..)
-                .filter(|cell| !cell.is_wide_continuation()),
-        );
-        self.pending_history_cells
-            .extend(std::iter::repeat_n(Cell::blank(StyleId::DEFAULT), padding));
+        row.cells.retain(|cell| !cell.is_wide_continuation());
         // Kept nowhere, a row leaving the screen is final even within an unfinished line, so
         // its text goes at once: an endless line is never held, nor rendered again.
-        if self.limits.scrollback_rows == 0 && self.evicted_text.is_some() {
+        let handed_over = self.limits.scrollback_rows == 0 && self.evicted_text.is_some();
+        if !wrapped && start == 0 && !handed_over {
+            let line = LogicalLine::from_slice(without_trailing_blanks(&row.cells));
+            row.cells.clear();
+            self.push_history_line(line);
+            return;
+        }
+        // Moved in one block: cells moved one by one stall on their own bytes.
+        self.pending_history_cells.append(&mut row.cells);
+        self.pending_history_cells
+            .extend(std::iter::repeat_n(Cell::blank(StyleId::DEFAULT), padding));
+        if handed_over {
             self.history_truncated = true;
             let cells = self.pending_history_cells.split_off(start);
             self.hand_over_line(&cells, !wrapped);
@@ -3940,13 +3951,8 @@ impl TerminalGrid {
             self.history_bytes = self
                 .history_bytes
                 .saturating_sub(history_cells_bytes(&self.pending_history_cells));
-            let end = self
-                .pending_history_cells
-                .iter()
-                .rposition(|cell| !cell.is_discardable_blank())
-                .map_or(0, |last| last + 1);
-            self.pending_history_cells.truncate(end);
-            let line = LogicalLine::from_slice(&self.pending_history_cells[..end]);
+            let line =
+                LogicalLine::from_slice(without_trailing_blanks(&self.pending_history_cells));
             self.pending_history_cells.clear();
             self.push_history_line(line);
         }
@@ -5141,6 +5147,15 @@ fn trim_trailing_blank_cells(mut cells: Vec<Cell>) -> Vec<Cell> {
     cells
 }
 
+/// `cells` up to the last one that shows something.
+fn without_trailing_blanks(cells: &[Cell]) -> &[Cell] {
+    let end = cells
+        .iter()
+        .rposition(|cell| !cell.is_discardable_blank())
+        .map_or(0, |last| last + 1);
+    &cells[..end]
+}
+
 fn projected_row_count(cells: &[Cell], width: usize) -> usize {
     projected_logical_line_row_count(cells, width)
 }
@@ -5232,6 +5247,242 @@ fn parse_extended_color(params: &[i64]) -> Option<(Color, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Have [`TerminalGrid::push_history_row`] take the path the tests compare it with.
+        pub(super) static PUSH_CELL_BY_CELL: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    impl TerminalGrid {
+        /// [`Self::push_history_row`] with every row gathered in the pending buffer, a cell at a
+        /// time.
+        pub(super) fn push_history_row_cell_by_cell(&mut self, row: &mut PhysicalRow) {
+            self.log_pending_change();
+            let wrapped = row.wrapped();
+            let start = self.pending_history_cells.len();
+            // Padding is only needed for a soft-wrapped row, written up to the edge: its unstored
+            // tail is spaces that belong to the line ([`row_logical_cells`] of the row).
+            let padding = if wrapped {
+                self.width.saturating_sub(row.cells.len())
+            } else {
+                0
+            };
+            self.pending_history_cells.extend(
+                row.cells
+                    .drain(..)
+                    .filter(|cell| !cell.is_wide_continuation()),
+            );
+            self.pending_history_cells
+                .extend(std::iter::repeat_n(Cell::blank(StyleId::DEFAULT), padding));
+            // Kept nowhere, a row leaving the screen is final even within an unfinished line, so
+            // its text goes at once: an endless line is never held, nor rendered again.
+            if self.limits.scrollback_rows == 0 && self.evicted_text.is_some() {
+                self.history_truncated = true;
+                let cells = self.pending_history_cells.split_off(start);
+                self.hand_over_line(&cells, !wrapped);
+                return;
+            }
+            self.history_bytes = self
+                .history_bytes
+                .saturating_add(history_cells_bytes(&self.pending_history_cells[start..]));
+            if !wrapped {
+                self.history_bytes = self
+                    .history_bytes
+                    .saturating_sub(history_cells_bytes(&self.pending_history_cells));
+                let end = self
+                    .pending_history_cells
+                    .iter()
+                    .rposition(|cell| !cell.is_discardable_blank())
+                    .map_or(0, |last| last + 1);
+                self.pending_history_cells.truncate(end);
+                let line = LogicalLine::from_slice(&self.pending_history_cells[..end]);
+                self.pending_history_cells.clear();
+                self.push_history_line(line);
+            }
+        }
+    }
+
+    /// Everything history holds, how it is stored and what it is charged.
+    fn assert_same_history(fast: &TerminalGrid, reference: &TerminalGrid, at: &str) {
+        assert_eq!(
+            fast.main_history.len(),
+            reference.main_history.len(),
+            "{at}"
+        );
+        for (line, expected) in fast.main_history.iter().zip(&reference.main_history) {
+            match (&line.cells, &expected.cells) {
+                (LineCells::Compact(line), LineCells::Compact(expected)) => {
+                    let parts = |cells: &CompactCells| {
+                        let CompactCells {
+                            bytes,
+                            len,
+                            text_len,
+                            style,
+                            runs,
+                            wide,
+                            ends,
+                            projected,
+                        } = cells.clone();
+                        (bytes, len, text_len, style, runs, wide, ends, projected)
+                    };
+                    assert_eq!(parts(line), parts(expected), "{at}");
+                }
+                (LineCells::Cells(line), LineCells::Cells(expected)) => {
+                    assert_eq!(line, expected, "{at}");
+                }
+                _ => panic!("one line is compact, the other not: {at}"),
+            }
+            assert_eq!(line.history_bytes(), expected.history_bytes(), "{at}");
+            assert_eq!(
+                line.cells.allocated_bytes(),
+                expected.cells.allocated_bytes(),
+                "{at}"
+            );
+            assert_eq!(
+                line.projected_row_count(fast.width),
+                crate::reflow::projected_logical_line_row_count(&expected.cells(), fast.width),
+                "{at}"
+            );
+        }
+        assert_eq!(fast.history_bytes, reference.history_bytes, "{at}");
+        assert_eq!(
+            fast.pending_history_cells, reference.pending_history_cells,
+            "{at}"
+        );
+        assert_eq!(fast.history_truncated, reference.history_truncated, "{at}");
+        assert_eq!(fast.evicted_text, reference.evicted_text, "{at}");
+        assert_eq!(
+            fast.history_projected_row_count(),
+            reference.history_projected_row_count(),
+            "{at}"
+        );
+        assert_eq!(fast.total_scrolled_rows, reference.total_scrolled_rows);
+        for (row, expected) in fast.main_rows.iter().zip(&reference.main_rows) {
+            assert_eq!(row.cells, expected.cells, "{at}");
+            assert_eq!(row.wrapped, expected.wrapped, "{at}");
+        }
+    }
+
+    /// Rows leaving the screen are stored and charged exactly as when every one is gathered a cell
+    /// at a time: whole lines, wrapped ones, wide cells at the edge, marks, styles and trailing
+    /// blanks, with resizes in between.
+    #[test]
+    fn rows_enter_history_as_cell_by_cell() {
+        const PIECES: [&str; 22] = [
+            "plain words ",
+            "a",
+            "a line longer than any of the widths these screens have ",
+            "界",
+            "端末の描画",
+            "e\u{301}",
+            "👩\u{200d}💻",
+            "x\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}\u{309}",
+            "│─┼",
+            "   ",
+            "\x1b[1;31m",
+            "\x1b[44m",
+            "\x1b[0m",
+            "\x1b[K",
+            "\x1b[44m   \x1b[0m",
+            "\x1b[7m \x1b[27m  ",
+            "\r\n",
+            "\r\n",
+            "\r\n\r\n",
+            "\x1b[3;1H",
+            "\x1b[2J",
+            "\t",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % 1_000_003).unwrap() % below
+        };
+        let (mut whole, mut open) = (0, 0);
+        for round in 0..300 {
+            let limits = GridLimits {
+                scrollback_rows: [0, 3, 1000][round % 3],
+            };
+            let mut width = 1 + random(12);
+            let mut grids = [(); 2].map(|()| {
+                let width = u16::try_from(width).unwrap();
+                crate::TerminalGridStream::new(width, 3, limits).unwrap()
+            });
+            if round % 2 == 0 {
+                for grid in &mut grids {
+                    grid.grid_mut().collect_evicted_text(true);
+                }
+            }
+            for step in 0..60 {
+                let resize = random(12) == 0;
+                if resize {
+                    width = 1 + random(12);
+                }
+                let height = u16::try_from(1 + random(4)).unwrap();
+                let piece = PIECES[random(PIECES.len())];
+                for (index, grid) in grids.iter_mut().enumerate() {
+                    PUSH_CELL_BY_CELL.set(index == 1);
+                    if resize {
+                        grid.resize(u16::try_from(width).unwrap(), height).unwrap();
+                    }
+                    grid.process(piece.as_bytes());
+                }
+                PUSH_CELL_BY_CELL.set(false);
+                let [fast, reference] = grids.each_ref().map(crate::TerminalGridStream::grid);
+                assert_same_history(fast, reference, &format!("{round} {step} {piece:?}"));
+                whole += usize::from(fast.pending_history_cells.is_empty());
+                open += usize::from(!fast.pending_history_cells.is_empty());
+            }
+        }
+        assert!(whole > 1000 && open > 1000, "{whole} {open}");
+    }
+
+    /// Streams leave no trailing blanks in a row; whoever builds one may.
+    #[test]
+    fn built_rows_enter_history_as_cell_by_cell() {
+        let red = StyleId(3);
+        let rows = [
+            vec![],
+            vec![Cell::blank(StyleId::DEFAULT); 4],
+            vec![Cell::from_char('a', red, 1), Cell::blank(StyleId::DEFAULT)],
+            vec![Cell::from_char('a', red, 1), Cell::blank(red)],
+            vec![
+                Cell::from_char('界', red, 2),
+                Cell::spacer(red),
+                Cell::blank(StyleId::DEFAULT),
+                Cell::blank(StyleId::DEFAULT),
+            ],
+        ];
+        for scrollback_rows in [0, 1, 10] {
+            for collect in [false, true] {
+                // Every row, ended or not, after every other.
+                for order in 0..rows.len() * rows.len() * 4 {
+                    let grids = [false, true].map(|cell_by_cell| {
+                        let mut grid =
+                            TerminalGrid::new(4, 2, GridLimits { scrollback_rows }).unwrap();
+                        grid.collect_evicted_text(collect);
+                        PUSH_CELL_BY_CELL.set(cell_by_cell);
+                        for (index, wrapped) in [
+                            (order / 4 % rows.len(), order % 2 == 1),
+                            (order / 4 / rows.len(), order / 2 % 2 == 1),
+                            (2, false),
+                        ] {
+                            let mut row = PhysicalRow::new();
+                            row.cells.clone_from(&rows[index]);
+                            row.set_wrapped(wrapped);
+                            grid.push_history_row(&mut row);
+                            assert_eq!(row.cells, []);
+                        }
+                        PUSH_CELL_BY_CELL.set(false);
+                        grid
+                    });
+                    assert_same_history(&grids[0], &grids[1], &format!("{order}"));
+                }
+            }
+        }
+    }
 
     /// Whether a character joins the cluster before it is decided as segmenting the two together
     /// decides it, for every character after a cluster of each kind.
