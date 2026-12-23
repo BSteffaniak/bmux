@@ -3,6 +3,7 @@
 mod call;
 pub mod diagnostics;
 mod eval;
+mod image;
 mod interp;
 mod module;
 pub(crate) mod ops;
@@ -48,6 +49,9 @@ pub struct RuntimeOptions {
     /// A frozen atom table to start from ([`Runtime::freeze_atoms`] of an earlier runtime of
     /// this process), so the names it already has keep their ids and cost no allocation.
     pub atom_base: Option<std::sync::Arc<crate::atoms::AtomBase>>,
+    /// On an atom base, copy the realm from the process's realm image for that base (made
+    /// by the first runtime on it) instead of building it (on by default).
+    pub realm_image: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -61,6 +65,7 @@ impl Default for RuntimeOptions {
             protect_uncommitted_heap: cfg!(debug_assertions),
             time_zone: None,
             atom_base: None,
+            realm_image: true,
         }
     }
 }
@@ -183,7 +188,7 @@ pub(crate) const LOOKUP_CACHE_START: usize = 1 << 8;
 
 /// Global lexical bindings by name, each at a stable index (bindings are never removed), so
 /// inline caches can refer to them by index.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct GlobalLexTable {
     index: BTreeMap<Atom, u32>,
     slots: Vec<GlobalLex>,
@@ -534,19 +539,45 @@ pub const MAX_STRING_UNITS: usize = 1 << 30;
 
 impl Runtime {
     /// Creates a runtime with a fresh realm.
+    ///
+    /// A runtime on a frozen atom base ([`RuntimeOptions::atom_base`]) copies its realm from
+    /// the process's realm image for that base when there is one, instead of building it, and
+    /// the first such runtime captures one (see [`RuntimeOptions::realm_image`]).
     #[must_use]
     pub fn new(options: RuntimeOptions) -> Self {
+        let space = crate::heap::SpaceOptions {
+            protect_uncommitted: options.protect_uncommitted_heap,
+            ..crate::heap::SpaceOptions::default()
+        };
+        let on_base = options
+            .realm_image
+            .then(|| options.atom_base.clone())
+            .flatten();
+        let image = on_base.as_ref().and_then(image::process_image);
+        if let Some(image) = image {
+            let heap = Heap::from_image(space, image.heap());
+            let mut rt = Self::with_heap(options, heap);
+            image.apply(&mut rt);
+            return rt;
+        }
+        let mut rt = Self::with_heap(options, Heap::new(space));
+        realm::init(&mut rt);
+        if let Some(base) = on_base {
+            image::offer(&mut rt, &base);
+        }
+        rt
+    }
+
+    /// A runtime over `heap`, before its realm is made (or copied in).
+    fn with_heap(options: RuntimeOptions, heap: Heap) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
         let mut atoms = options
             .atom_base
             .clone()
             .map_or_else(Atoms::new, Atoms::with_base);
         let typeof_atoms = ops::TYPEOF_NAMES.map(|name| atoms.intern_str(name));
-        let mut rt = Self {
-            heap: Heap::new(crate::heap::SpaceOptions {
-                protect_uncommitted: options.protect_uncommitted_heap,
-                ..crate::heap::SpaceOptions::default()
-            }),
+        Self {
+            heap,
             atoms,
             shapes: Shapes::new(),
             intrinsics: Intrinsics::default(),
@@ -628,9 +659,7 @@ impl Runtime {
             deadline: Rc::default(),
             source_index: Vec::new(),
             rejections: diagnostics::RejectionTracker::default(),
-        };
-        realm::init(&mut rt);
-        rt
+        }
     }
 
     // ----- allocation -----

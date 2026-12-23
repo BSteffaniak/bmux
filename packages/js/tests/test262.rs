@@ -9,10 +9,12 @@
 //! cargo test -p bmux_js --test test262 -- --parse-only       # syntax / early errors only
 //! BMUX_JS_GC_STRESS=16384 cargo test -p bmux_js --release --test test262 -- --all
 //! BMUX_JS_TEST262_WHY=1 cargo test -p bmux_js --test test262 -- --filter built-ins/JSON  # errors
+//! BMUX_JS_REALM_IMAGE=1 cargo test -p bmux_js --release --test test262 -- --all  # copied realms
 //! ```
 //!
 //! `BMUX_JS_GC_STRESS=<bytes>` collects after every that many allocated bytes, which turns
-//! missing GC roots into failures.
+//! missing GC roots into failures. `BMUX_JS_REALM_IMAGE=1` runs every test on a frozen atom
+//! base, so (but for the first) in a realm copied from the process's realm image.
 //!
 //! The run fails when a test listed in `tests/test262-baseline.txt` no longer passes, so the
 //! baseline only ever lists tests that really pass.
@@ -236,6 +238,18 @@ fn run_parse_only(src: &str, meta: &Meta, strict: bool) -> bool {
     }
 }
 
+/// With `BMUX_JS_REALM_IMAGE`, the process's frozen atom base (so realms are copied from the
+/// realm image the first runtime on it captures).
+fn realm_image_base() -> Option<std::sync::Arc<bmux_js::atoms::AtomBase>> {
+    static BASE: std::sync::OnceLock<Option<std::sync::Arc<bmux_js::atoms::AtomBase>>> =
+        std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        std::env::var_os("BMUX_JS_REALM_IMAGE")
+            .map(|_| std::sync::Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms()))
+    })
+    .clone()
+}
+
 fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &str) -> bool {
     let module = meta.flags.contains("module");
     let is_async = meta.flags.contains("async");
@@ -255,6 +269,7 @@ fn run_engine(src: &str, meta: &Meta, strict: bool, harness: &Harness, path: &st
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
         })),
+        atom_base: realm_image_base(),
         ..RuntimeOptions::default()
     });
     if let Some(bytes) = stress {

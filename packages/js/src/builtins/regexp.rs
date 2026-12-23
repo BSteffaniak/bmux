@@ -19,6 +19,14 @@ use crate::value::{Gc, JsResult, PropertyKey, Val, Value};
 /// prototype is the intrinsic `RegExp.prototype` with its original methods and getters, and a
 /// `RegExp` constructor with its original `@@species` getter. Nothing a script can see differs
 /// then.
+/// [`RegExpFast`] without its compiled-pattern cache (a realm image's).
+#[derive(Debug, Clone, Copy)]
+pub struct RegExpFastImage {
+    instance_shape: Option<ShapeId>,
+    proto: [Option<(PropertyKey, Gc)>; GETTERS + 2],
+    species: Option<Gc>,
+}
+
 #[derive(Debug, Default)]
 pub struct RegExpFast {
     /// The shape of a fresh `RegExp` object (only `lastIndex`, at slot 0).
@@ -34,6 +42,26 @@ pub struct RegExpFast {
 }
 
 impl RegExpFast {
+    /// The fast-path state without the compiled-pattern cache, as a realm image keeps it;
+    /// `None` once patterns were compiled (their automata stay with their runtime).
+    pub(crate) fn image(&self) -> Option<RegExpFastImage> {
+        self.compiled.is_empty().then_some(RegExpFastImage {
+            instance_shape: self.instance_shape,
+            proto: self.proto,
+            species: self.species,
+        })
+    }
+
+    /// The fast-path state a realm image kept, with an empty compiled-pattern cache.
+    pub(crate) const fn from_image(image: &RegExpFastImage) -> Self {
+        Self {
+            instance_shape: image.instance_shape,
+            proto: image.proto,
+            species: image.species,
+            compiled: std::collections::BTreeMap::new(),
+        }
+    }
+
     /// Swaps the compiled-pattern caches (they stay with the runtime when realms switch).
     pub(crate) const fn swap_compiled(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.compiled, &mut other.compiled);

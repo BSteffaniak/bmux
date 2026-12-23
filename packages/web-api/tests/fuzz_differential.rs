@@ -1056,9 +1056,8 @@ fn atom_base() -> std::sync::Arc<bmux_js::atoms::AtomBase> {
 enum Realm {
     /// Built from scratch, on the runtime's own atom table: the first document of a process.
     Fresh,
-    /// Built on the frozen atom base: a later document. (With a realm image this becomes
-    /// the restored realm: `Runtime::new_from_image` in place of `Runtime::new` and the
-    /// definitions, which the image already ran.)
+    /// On the frozen atom base: a later document. The first such runtime builds its realm
+    /// and captures the process's realm image; the others copy their realm from it.
     Later,
 }
 
@@ -1144,13 +1143,9 @@ fn realm_dump(realm: Realm) -> String {
     }
 }
 
-/// `--mode two-document`: each program runs as a process's first document would (a fresh
-/// realm on its own atom table, compiling it) and as later documents do (on the frozen atom
-/// base; the first of them offering its code to the process's cache, the second running the
-/// cached code). All three must agree, and the realms must dump alike first. A realm image
-/// plugs in as the later documents' realm.
-fn two_document_main(a: &Args) {
-    let (fresh, later) = (realm_dump(Realm::Fresh), realm_dump(Realm::Later));
+/// Fails the run, keeping both dumps, unless a later document's realm dumps as a first
+/// document's.
+fn compare_realms(fresh: &str, later: &str, a: &Args) {
     if fresh != later {
         let at = fresh
             .lines()
@@ -1158,14 +1153,28 @@ fn two_document_main(a: &Args) {
             .position(|(x, y)| x != y)
             .unwrap_or_else(|| fresh.lines().count().min(later.lines().count()));
         let _ = std::fs::create_dir_all(&a.out);
-        let _ = std::fs::write(a.out.join("realm-fresh.txt"), &fresh);
-        let _ = std::fs::write(a.out.join("realm-later.txt"), &later);
+        let _ = std::fs::write(a.out.join("realm-fresh.txt"), fresh);
+        let _ = std::fs::write(a.out.join("realm-later.txt"), later);
         panic!(
             "the realms differ at line {at}: {:?} / {:?} (dumps in {})",
             fresh.lines().nth(at),
             later.lines().nth(at),
             a.out.display()
         );
+    }
+}
+
+/// `--mode two-document`: each program runs as a process's first document would (a fresh
+/// realm on its own atom table, compiling it) and as later documents do (on the frozen atom
+/// base, their realm copied from the process's realm image; the first of them offering its
+/// code to the process's cache, the second running the cached code). All three must agree,
+/// and the realms must dump alike first.
+fn two_document_main(a: &Args) {
+    // The first later document builds its realm (and captures the image), the second copies
+    // it: both must dump as a first document's does.
+    let fresh = realm_dump(Realm::Fresh);
+    for later in [realm_dump(Realm::Later), realm_dump(Realm::Later)] {
+        compare_realms(&fresh, &later, a);
     }
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
     let limit = a

@@ -179,12 +179,13 @@ cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_diff
 
 `--mode two-document` runs each program as a process's first document would (a fresh realm
 on its own atom table, compiling the program) and as later documents do (on the frozen atom
-base, the first offering its code to a shared code cache and the second running the cached
-code), after a fixed definitions script standing in for the web platform's prelude. All three
-results must agree, and first a canonical dump of everything reachable from the global object
-(prototypes, extensibility, every own property's attributes and value, objects named by the
-first path that reaches them) must be the same for both kinds of realm. A realm image (track
-J5) plugs in as the later documents' realm.
+base, their realm copied from the process's realm image, the first offering its code to a
+shared code cache and the second running the cached code), after a fixed definitions script
+standing in for the web platform's prelude. All three results must agree, and first a
+canonical dump of everything reachable from the global object (`tests/realm_dump.js`:
+prototypes, extensibility, every own property's attributes and value, objects named by the
+first path that reaches them) must be the same for a first document's realm, the realm the
+image was captured from and a copied one.
 
 ```sh
 cargo test --release -p bmux_web_api --features quickjs,bmux_js --test fuzz_differential -- \
@@ -453,6 +454,26 @@ lead to their targets), handing the function to the path-by-path scope analysis 
 backward jump reaches an instruction nothing led to before or the chains disagree. Names stay
 per runtime (only the prelude's would all be frozen-base atoms), so page scripts share their
 code too.
+
+### Realm images (Track J5)
+
+The first runtime on a frozen atom base (`RuntimeOptions::atom_base`) builds its realm and
+captures it as the process's realm image for that base (`runtime/image.rs`): after a full
+collection with its sweep finished, the heap's regions are kept as they are, at the same region
+indices so cell handles need no rewriting (`heap/image.rs`, `Space::export_regions`), with the
+runtime state that describes the realm (shapes, intrinsics, global lexical bindings, lazy
+builtins, the atoms' string cells, the `RegExp` fast-path state). Later runtimes on that base
+copy the regions into a fresh cage (`Space::adopt_image`), rewrite the raw addresses into the
+old cage (slot vectors, accessor pairs, kind payloads, environment bindings) and write every
+field that owns memory outside the cage fresh (dictionary properties, native functions'
+captured values), never dropping the copied bits; a panic before the last one is written
+forgets the copied cells (a failed restore leaks instead of freeing what is not its own).
+Restored cells are old and immortal: never swept, traced as roots by major collections, their
+writes recorded by the barrier. Capture declines a realm holding anything else that owns
+memory outside the cage (compiled closures, host closures, element buffers, collections,
+regular expressions, `BigInt`s), and its runtime then simply builds its realm as before;
+`RuntimeOptions::realm_image = false` turns copying off. A bare realm is some 500 cells (128
+builtin functions, the rest made on first use).
 
 ## Bytecode (Track J2)
 

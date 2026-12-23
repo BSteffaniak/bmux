@@ -40,6 +40,7 @@ const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
 /// Lookups that walk a larger shape before it builds its table.
 const TABLE_AFTER_WALKS: u8 = 4;
 
+#[derive(Clone)]
 struct Shape {
     parent: ShapeId,
     key: Atom,
@@ -60,6 +61,7 @@ struct Shape {
 /// A shape's outgoing transitions. Most shapes have at most one (objects built the same way
 /// form chains), so a single transition is stored inline instead of in a map node.
 #[allow(clippy::box_collection)] // Boxed so the common variants stay 16 bytes.
+#[derive(Clone)]
 enum Transitions {
     None,
     One(Atom, Attrs, ShapeId),
@@ -104,6 +106,7 @@ impl Transitions {
 }
 
 /// The shape tree.
+#[derive(Clone)]
 pub struct Shapes {
     shapes: Vec<Shape>,
     /// The prototype epoch (see [`Shapes::bump_epoch`]).

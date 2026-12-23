@@ -677,6 +677,28 @@ impl Atoms {
         self.cells[i] = cell.raw();
     }
 
+    /// The table of atom string cells, by atom (raw handles, 0 for none), as a realm image
+    /// keeps it.
+    pub(crate) fn cell_table(&self) -> &[u32] {
+        &self.cells
+    }
+
+    /// Starts the table of atom string cells as a realm image kept it (its cells are the
+    /// image's).
+    pub(crate) fn set_cell_table(&mut self, cells: &[u32]) {
+        self.cells = cells.to_vec();
+    }
+
+    /// Whether this table holds atoms of its own besides its base's.
+    pub(crate) const fn has_own_atoms(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// The base this table started from.
+    pub(crate) const fn base(&self) -> Option<&std::sync::Arc<AtomBase>> {
+        self.base.as_ref()
+    }
+
     /// Every atom string cell (collection roots).
     pub fn cells(&self) -> impl Iterator<Item = crate::value::Gc> + '_ {
         self.cells
