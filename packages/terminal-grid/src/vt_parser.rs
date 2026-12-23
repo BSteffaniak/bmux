@@ -197,6 +197,13 @@ pub(crate) trait Perform {
             self.print(char::from(byte));
         }
     }
+    /// Print a run of text without control characters (C0, DEL and C1), each character as
+    /// [`Self::print`] would.
+    fn print_text(&mut self, text: &str) {
+        for character in text.chars() {
+            self.print(character);
+        }
+    }
     fn execute(&mut self, _byte: u8) {}
     fn hook(&mut self, _params: &Params, _intermediates: &[u8], _ignore: bool, _action: char) {}
     fn put(&mut self, _byte: u8) {}
@@ -241,6 +248,55 @@ enum State {
     Stream(StreamedString),
     /// An ESC inside a streamed string: ST if `\` follows, else the string is cancelled.
     StreamEscape(StreamedString),
+}
+
+/// The part of a chunk checked to be valid UTF-8 so far, so that each byte is checked once however
+/// many runs of text it holds.
+#[derive(Default)]
+struct Decoded<'a> {
+    start: usize,
+    text: &'a str,
+}
+
+impl<'a> Decoded<'a> {
+    /// Print the run of text that begins with the character of more than one byte at `index`.
+    /// Returns the bytes taken: none if there is no whole valid one. Out of line, to keep the loop
+    /// over escapes and ASCII small.
+    #[inline(never)]
+    fn print_run<P: Perform>(&mut self, performer: &mut P, bytes: &'a [u8], index: usize) -> usize {
+        let text = self.printable_run(bytes, index);
+        if !text.is_empty() {
+            performer.print_text(text);
+        }
+        text.len()
+    }
+
+    /// The text from `index` of `bytes` up to the next control character (C0, DEL or C1), invalid
+    /// UTF-8 or character cut off by the chunk's end. `index` must not be inside a character.
+    fn printable_run(&mut self, bytes: &'a [u8], index: usize) -> &'a str {
+        let known = |decoded: &Self| {
+            let text = decoded.text.get(index.checked_sub(decoded.start)?..)?;
+            (!text.is_empty()).then_some(text)
+        };
+        let text = known(self).unwrap_or_else(|| {
+            let rest = &bytes[index..];
+            self.start = index;
+            self.text = std::str::from_utf8(rest).unwrap_or_else(|error| {
+                std::str::from_utf8(&rest[..error.valid_up_to()]).unwrap_or_default()
+            });
+            self.text
+        });
+        let mut end = 0;
+        let encoded = text.as_bytes();
+        while let Some(&byte) = encoded.get(end) {
+            // U+0080 to U+009F are encoded as C2 and themselves.
+            if byte < 0x20 || byte == 0x7f || (byte == 0xc2 && encoded[end + 1] < 0xa0) {
+                break;
+            }
+            end += 1;
+        }
+        &text[..end]
+    }
 }
 
 pub(crate) struct Parser<const OSC_RAW_BUF_SIZE: usize = 1024> {
@@ -381,6 +437,7 @@ impl<const N: usize> Parser<N> {
         }
         if P::OBSERVES_TEXT {
             let mut index = offset;
+            let mut decoded = Decoded::default();
             while index < bytes.len() {
                 let run = match self.state {
                     // Printable ASCII in text is printed byte by byte with no state change: hand
@@ -392,8 +449,12 @@ impl<const N: usize> Parser<N> {
                             .unwrap_or(bytes.len() - index);
                         if run > 0 {
                             performer.print_ascii(&bytes[index..index + run]);
+                            run
+                        } else if bytes[index] >= 0xc2 {
+                            decoded.print_run(performer, bytes, index)
+                        } else {
+                            0
                         }
-                        run
                     }
                     State::CsiStart | State::CsiNumbers | State::DcsStart | State::DcsNumbers => {
                         self.parameter_run(&bytes[index..])

@@ -896,6 +896,62 @@ fn runs_parse_exactly_as_every_byte_does() {
     }
 }
 
+/// Runs of text make exactly the callbacks parsing every byte makes, replacement characters
+/// included: over random text of every encoded length with C1 controls, DEL, invalid and cut-off
+/// UTF-8 and escapes among it, and strings whose terminators split a character.
+#[test]
+fn text_runs_parse_exactly_as_every_byte_does() {
+    const TOKENS: &[&[u8]] = &[
+        "端末の描画".as_bytes(),
+        "│├─┼┘".as_bytes(),
+        "déjà ".as_bytes(),
+        "👩\u{200d}💻".as_bytes(),
+        "e\u{301}".as_bytes(),
+        "ascii ".as_bytes(),
+        "\u{80}\u{85}\u{9f}\u{a0}".as_bytes(),
+        b"\xc2",
+        b"\xc2\x1b[m",
+        b"\xe7\xab",
+        b"\xf0\x9f\x92",
+        b"\xc0\xaf\xe0\x80\xaf\xed\xa0\x80\xf4\x90\x80\x80\xff",
+        b"\x80\x9c\xbf",
+        b"\x7f",
+        b"\r\n",
+        b"\x18",
+        b"\x1b[1;31m",
+        b"\x1b",
+        "\x1b]0;端\x07".as_bytes(),
+        // 0x9C, which ends the string, is the second byte of this character.
+        "\x1bPq圜界".as_bytes(),
+        "\x1b\\".as_bytes(),
+    ];
+    let mut seed = 0x0bad_cafe_u32;
+    let mut next = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % bound
+    };
+    for round in 0..60 {
+        let mut stream = Vec::new();
+        for _ in 0..200 {
+            // Text most of the time, then anything.
+            let tokens = if next(3) == 0 { TOKENS.len() } else { 6 };
+            stream.extend_from_slice(TOKENS[next(tokens)]);
+            if next(12) == 0 {
+                stream.push(u8::try_from(next(256)).unwrap());
+            }
+        }
+        for chunk in [1, 2, 3, 4, 5, 7, 31, 256, stream.len()] {
+            assert_eq!(
+                trace_runs(&stream, chunk, false),
+                trace_runs(&stream, chunk, true),
+                "round {round}, chunk size {chunk}"
+            );
+        }
+    }
+}
+
 fn every_split(bytes: &[u8]) {
     let expected = trace(bytes, bytes.len());
     assert_eq!(trace(bytes, 1), expected, "bytewise {bytes:02x?}");

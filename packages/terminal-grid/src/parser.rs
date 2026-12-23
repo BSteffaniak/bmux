@@ -972,6 +972,20 @@ impl<O: SequenceObserver> Perform for GridPerformer<'_, O> {
         self.observer.operation(self.grid);
     }
 
+    fn print_text(&mut self, text: &str) {
+        if self.grid.characters.translates() {
+            for character in text.chars() {
+                self.print(character);
+            }
+            return;
+        }
+        if let Some(last) = text.chars().next_back() {
+            self.grid.characters.last = Some(last);
+        }
+        self.grid.print_text(text);
+        self.observer.operation(self.grid);
+    }
+
     fn execute(&mut self, byte: u8) {
         match byte {
             b'\n' | 0x0b | 0x0c => self.grid.linefeed(),
@@ -1670,24 +1684,185 @@ mod tests {
     fn printing_ascii_runs_matches_printing_each_character() {
         let stream = mixed_stream(4000);
         for chunk_size in [1, 5, 13, 97, 4096] {
-            let limits = GridLimits {
-                scrollback_rows: 20,
-            };
-            let mut runs = TerminalGridStream::new(13, 5, limits).unwrap();
-            let mut characters = TerminalGridStream::new(13, 5, limits).unwrap();
-            for (index, chunk) in stream.chunks(chunk_size).enumerate() {
-                runs.process(chunk);
-                process_per_character(&mut characters, chunk);
-                let (a, b) = (runs.grid(), characters.grid());
-                let at = format!("chunk size {chunk_size}, chunk {index}");
-                let rows = a.height() + a.history_line_count();
-                assert_eq!(a.snapshot(0, rows), b.snapshot(0, rows), "{at}");
-                // Rows cell for cell too: snapshots drop trailing blanks.
-                assert_eq!(a.viewport_rows(), b.viewport_rows(), "{at}");
-                assert_eq!(a.cursor(), b.cursor(), "{at}");
-                assert_eq!(a.revision(), b.revision(), "{at}");
-                assert_eq!(a.content_revision(), b.content_revision(), "{at}");
-                assert_eq!(a.characters, b.characters, "{at}");
+            matches_printing_each_character((13, 5), &stream, chunk_size, "mixed");
+        }
+    }
+
+    /// Grids fed `stream` in chunks, one as [`TerminalGridStream::process`] does and one a
+    /// character at a time, are the same after every chunk.
+    fn matches_printing_each_character(
+        (width, height): (u16, u16),
+        stream: &[u8],
+        chunk_size: usize,
+        name: &str,
+    ) {
+        let limits = GridLimits {
+            scrollback_rows: 20,
+        };
+        let mut runs = TerminalGridStream::new(width, height, limits).unwrap();
+        let mut characters = TerminalGridStream::new(width, height, limits).unwrap();
+        for (index, chunk) in stream.chunks(chunk_size).enumerate() {
+            runs.process(chunk);
+            process_per_character(&mut characters, chunk);
+            let at = format!("{name}, chunk size {chunk_size}, chunk {index}");
+            assert_same(&mut runs, &mut characters, &at);
+        }
+    }
+
+    fn assert_same(runs: &mut TerminalGridStream, characters: &mut TerminalGridStream, at: &str) {
+        let (a, b) = (runs.grid(), characters.grid());
+        let rows = a.height() + a.history_line_count();
+        assert_eq!(a.snapshot(0, rows), b.snapshot(0, rows), "{at}");
+        // Rows cell for cell too: snapshots drop trailing blanks.
+        assert_eq!(a.viewport_rows(), b.viewport_rows(), "{at}");
+        assert_eq!(a.cursor(), b.cursor(), "{at}");
+        assert_eq!(a.revision(), b.revision(), "{at}");
+        assert_eq!(a.content_revision(), b.content_revision(), "{at}");
+        assert_eq!(a.characters, b.characters, "{at}");
+        // What a renderer would redraw.
+        assert_eq!(
+            format!("{:?}", runs.grid_mut().take_viewport_changes()),
+            format!("{:?}", characters.grid_mut().take_viewport_changes()),
+            "{at}"
+        );
+    }
+
+    /// Text whose characters join across a boundary: each a base and what may follow it.
+    const JOINING: &[&str] = &[
+        "e\u{301}\u{302}x",
+        "界\u{301}界",
+        "👩\u{200d}💻👩\u{200d}👩\u{200d}👧",
+        "❤\u{fe0f}❤x",
+        "👍\u{1f3fd}👍",
+        "🇳🇱🇧🇪🇩",
+        "1\u{fe0f}\u{20e3}2",
+        // Conjoining jamo, alone and after whole syllables.
+        "\u{1100}\u{1161}\u{11a8}가\u{11a8}각\u{11a8}가각",
+        // Conjuncts, with and without a joiner.
+        "क\u{94d}ष\u{94d}\u{200d}क क\u{93c}\u{94d}तका",
+        "ក\u{17d2}ខ",
+        // A linker that is a letter otherwise.
+        "\u{1cf5}क\u{1cf5}\u{301}ष",
+        // Prepended marks, before letters and before nothing that can take them.
+        "\u{600}1\u{600}界\u{110bd}\u{11083}x",
+        "\u{301}\u{200d}\u{fe0f}",
+        // Characters of no width of their own.
+        "a\u{ad}b\u{200b}c\u{2060}d\u{115f}\u{3164}e",
+        "ﷺa\u{a0}\u{3000}b",
+    ];
+
+    /// Characters that join (marks, joiners, variation selectors, regional indicators, jamo,
+    /// conjuncts, prepended marks) join as printing each does wherever the input is split, at
+    /// every column of a narrow screen, before and after text written in runs.
+    #[test]
+    fn joining_characters_match_at_every_split() {
+        for text in JOINING {
+            for lead in 0..5 {
+                for around in ["", "界", "│", "é", "각", "क", "😀", "a", "\u{600}"] {
+                    let text = format!("{}{around}{text}{around}{text}", " .".repeat(lead));
+                    let bytes = text.as_bytes();
+                    for split in 1..bytes.len() {
+                        let limits = GridLimits {
+                            scrollback_rows: 20,
+                        };
+                        let mut runs = TerminalGridStream::new(5, 3, limits).unwrap();
+                        let mut characters = TerminalGridStream::new(5, 3, limits).unwrap();
+                        for part in [&bytes[..split], &bytes[split..]] {
+                            runs.process(part);
+                            process_per_character(&mut characters, part);
+                        }
+                        let at = format!("{text:?} split at {split}");
+                        assert_same(&mut runs, &mut characters, &at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every character prints in a run as it does alone: after itself, and between others.
+    #[test]
+    fn every_character_matches_in_a_run() {
+        let limits = GridLimits { scrollback_rows: 0 };
+        let mut runs = TerminalGridStream::new(40, 40, limits).unwrap();
+        let mut characters = TerminalGridStream::new(40, 40, limits).unwrap();
+        let mut all = '\0'..=char::MAX;
+        loop {
+            let batch: Vec<char> = all.by_ref().take(64).collect();
+            let Some(first) = batch.first() else { break };
+            let mut text = String::from("\x1b[2J\x1b[H");
+            for &ch in &batch {
+                text.extend(['é', ch, ch, '界', ch, 'a', ch, 'क', ch, '각']);
+            }
+            runs.process(text.as_bytes());
+            process_per_character(&mut characters, text.as_bytes());
+            let (a, b) = (runs.grid(), characters.grid());
+            let at = format!("from {first:?}");
+            assert_eq!(a.viewport_rows(), b.viewport_rows(), "{at}");
+            assert_eq!(a.cursor(), b.cursor(), "{at}");
+            assert_eq!(a.revision(), b.revision(), "{at}");
+        }
+    }
+
+    /// Random text in many scripts with controls, moves, erases, styles, modes and invalid UTF-8
+    /// among it leaves the grid as printing each character does, for grids down to one column.
+    #[test]
+    fn printing_text_runs_matches_printing_each_character() {
+        const PIECES: &[&str] = &[
+            "端末の描画性能",
+            "│├──┼┘",
+            "déjà vu ",
+            "한국어 ",
+            "ascii words ",
+            "  ",
+            "\u{a0}\u{3000}",
+            "\r\n",
+            "\x1b[2;5H",
+            "\x1b[1;1H",
+            "\x1b[3;12H",
+            "\x1b[K",
+            "\x1b[1K",
+            "\x1b[3X",
+            "\x1b[2P",
+            "\x1b[2@",
+            "\x1b[41m",
+            "\x1b[0m",
+            "\x1b[4h",
+            "\x1b[4l",
+            "\x1b[?7l",
+            "\x1b[?7h",
+            "\x1b(0",
+            "\x1b(B",
+            "\x1b[3b",
+            "\x08\x7f\t",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+        ];
+        let mut seed = 0x5eed_1234_u32;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % bound
+        };
+        for round in 0..12 {
+            let mut stream = Vec::new();
+            for _ in 0..150 {
+                match next(8) {
+                    0..=3 => stream.extend_from_slice(PIECES[next(7)].as_bytes()),
+                    4 | 5 => stream.extend_from_slice(PIECES[next(PIECES.len())].as_bytes()),
+                    6 => stream.extend_from_slice(JOINING[next(JOINING.len())].as_bytes()),
+                    _ => stream.push(u8::try_from(0x80 + next(0x80)).unwrap()),
+                }
+            }
+            for size in [(1, 3), (2, 2), (3, 4), (13, 5), (80, 4)] {
+                for chunk_size in [1, 2, 3, 5, 64, stream.len()] {
+                    matches_printing_each_character(
+                        size,
+                        &stream,
+                        chunk_size,
+                        &format!("round {round}, {size:?}"),
+                    );
+                }
             }
         }
     }

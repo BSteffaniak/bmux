@@ -1,5 +1,6 @@
 use crate::properties::lookup;
 
+const OTHER: u8 = 0;
 const CR: u8 = 1;
 const LF: u8 = 2;
 const CONTROL: u8 = 3;
@@ -87,6 +88,15 @@ fn joined(left: u8, right: u8, prefix: &str, at: usize, ri: &mut RiRun) -> bool 
         (RI, RI) => ri.odd_prefix(prefix, at),                             // GB12/13
         _ => false,                                                        // GB999
     }
+}
+
+/// See [`crate::stands_apart`]: the classes no rule of [`joined`] joins among themselves. GB9c looks
+/// at `InCB` too, which some characters of no other class have; and past marks, as GB11 does, but
+/// never past a character that stands apart.
+#[inline]
+pub(super) fn stands_apart(ch: char) -> bool {
+    let properties = lookup(ch);
+    matches!(gcb(properties), OTHER | LV | LVT) && !matches!(incb(properties), INCB_EXTEND | LINKER)
 }
 
 pub(super) fn first_len(text: &str) -> Option<usize> {

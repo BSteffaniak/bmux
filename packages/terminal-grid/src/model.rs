@@ -451,10 +451,10 @@ impl CellText {
         {
             return Self::ascii(byte);
         }
-        let mut stored = Self::empty();
-        let mut buffer = [0; 4];
-        stored.push_str(ch.encode_utf8(&mut buffer));
-        stored
+        let mut bytes = [0; INLINE_CELL_TEXT];
+        // At most four bytes, so the length always fits.
+        let len = u8::try_from(ch.encode_utf8(&mut bytes).len()).unwrap_or(0);
+        Self::Inline { len, bytes }
     }
 
     /// `text`, inline when it fits, otherwise keeping its allocation.
@@ -635,6 +635,46 @@ impl Cell {
     }
 }
 
+/// What [`PhysicalRow::write_text`] wrote.
+struct Written {
+    /// The column after the last cell.
+    end: usize,
+    bytes: usize,
+    characters: u64,
+}
+
+/// The columns of a character that fills its own cell whatever such character comes before or
+/// after it: one that stands apart ([`bmux_unicode_segmentation::stands_apart`]) and is not of zero
+/// width. Any other must be joined to the cell before it, or dropped, by
+/// [`TerminalGrid::print_char`].
+#[inline]
+fn lone_width(ch: char) -> Option<u8> {
+    if matches!(ch, ' '..='~') {
+        return Some(1);
+    }
+    if !bmux_unicode_segmentation::stands_apart(ch) {
+        return None;
+    }
+    match bmux_cell_geometry::scalar_width(ch) {
+        0 => None,
+        1 => Some(1),
+        _ => Some(2),
+    }
+}
+
+/// Whether `ch` continues the cluster `text` ends with. Neither is copied when both characters at
+/// the boundary stand apart, as nearly all do.
+fn joins(text: &str, ch: char) -> bool {
+    let apart = bmux_unicode_segmentation::stands_apart;
+    if apart(ch) && text.chars().next_back().is_some_and(apart) {
+        return false;
+    }
+    let mut joined = String::with_capacity(text.len() + ch.len_utf8());
+    joined.push_str(text);
+    joined.push(ch);
+    bmux_unicode_segmentation::graphemes(&joined).count() == 1
+}
+
 /// One physical terminal row. `wrapped` means this row soft-wraps into the next
 /// row and therefore belongs to the same logical line during resize reflow.
 #[derive(Debug, Clone)]
@@ -805,6 +845,71 @@ impl PhysicalRow {
             *cell = Cell::with_text(CellText::ascii(byte), style, 1);
         }
         self.trim_trailing_blanks();
+    }
+
+    /// Write the characters `text` begins with that have a [`lone_width`] and fit in `width`
+    /// columns from `col`, as clearing the cells of each in turn and writing it do (see
+    /// [`Self::write_ascii`]).
+    fn write_text(&mut self, col: usize, text: &str, style: StyleId, width: usize) -> Written {
+        self.mark_changed();
+        let mut written = Written {
+            end: col,
+            bytes: 0,
+            characters: 0,
+        };
+        for ch in text.chars() {
+            let Some(columns) = lone_width(ch) else { break };
+            let next = written.end + usize::from(columns);
+            if next > width {
+                break;
+            }
+            if written.characters == 0 {
+                if col > 0 && self.cells.get(col).is_some_and(Cell::is_wide_continuation) {
+                    self.cells[col - 1] = Cell::blank(style);
+                }
+                if self.cells.len() < col {
+                    self.cells
+                        .resize_with(col, || Cell::blank(StyleId::DEFAULT));
+                }
+            }
+            self.put(
+                written.end,
+                Cell::with_text(CellText::from_char(ch), style, columns),
+                width,
+            );
+            if columns == 2 {
+                self.put(written.end + 1, Cell::spacer(style), width);
+            }
+            written.end = next;
+            written.bytes += ch.len_utf8();
+            written.characters += 1;
+        }
+        if written.characters > 0 {
+            if self
+                .cells
+                .get(written.end)
+                .is_some_and(Cell::is_wide_continuation)
+            {
+                self.cells[written.end] = Cell::blank(style);
+            }
+            self.trim_trailing_blanks();
+        }
+        written
+    }
+
+    /// Write one cell of a run, at most one past the end. A row that must grow reserves the
+    /// terminal's `width` at once.
+    #[inline]
+    fn put(&mut self, col: usize, cell: Cell, width: usize) {
+        if let Some(target) = self.cells.get_mut(col) {
+            *target = cell;
+            return;
+        }
+        if self.cells.len() == self.cells.capacity() {
+            self.cells
+                .reserve_exact(width.max(col + 1) - self.cells.len());
+        }
+        self.cells.push(cell);
     }
 
     pub(crate) fn set_cell(&mut self, col: usize, cell: Cell) {
@@ -2228,14 +2333,7 @@ impl TerminalGrid {
                 }
                 return;
             }
-            let style = match self.interned_style {
-                Some((style, id)) if style == self.current_style => id,
-                _ => {
-                    let id = self.intern_style(self.current_style);
-                    self.interned_style = Some((self.current_style, id));
-                    id
-                }
-            };
+            let style = self.printing_style();
             let count = text.len().min(self.width - col);
             let (row, width) = (self.cursor_absolute_row(), self.width);
             self.active_row_mut(row)
@@ -2255,6 +2353,66 @@ impl TerminalGrid {
         }
     }
 
+    /// Print a run of text without controls (translated already): exactly what printing each
+    /// character with [`Self::print_char`] does, a row segment at a time. Characters that may join
+    /// their neighbours, insert mode and disabled autowrap take the per-character path.
+    pub(crate) fn print_text(&mut self, mut text: &str) {
+        if self.terminal_state.insert_mode || !self.autowrap || self.width < 2 {
+            for ch in text.chars() {
+                self.print_char(ch);
+            }
+            return;
+        }
+        // Whether what the cursor follows is known to end in a character that stands apart, so
+        // that another one cannot join it. What was there before this run is not known.
+        let mut apart = false;
+        while let Some(ch) = text.chars().next() {
+            let lone = lone_width(ch);
+            if !(apart || ch.is_ascii()) || lone.is_none() || self.cursor.col >= self.width {
+                self.print_char(ch);
+                apart = lone.is_some();
+                text = &text[ch.len_utf8()..];
+                continue;
+            }
+            apart = true;
+            if self.pending_wrap {
+                self.pending_wrap = false;
+                self.mark_current_row_wrapped();
+                self.cursor.col = 0;
+                self.linefeed();
+            }
+            let style = self.printing_style();
+            let (row, col, width) = (self.cursor_absolute_row(), self.cursor.col, self.width);
+            let written = self.active_row_mut(row).write_text(col, text, style, width);
+            if written.characters == 0 {
+                // A wide character does not fit in the last column.
+                self.active_row_mut(row).clear_range(col, width, style);
+                self.mark_current_row_wrapped();
+                self.cursor.col = 0;
+                self.linefeed();
+                continue;
+            }
+            self.pending_wrap = written.end >= width;
+            self.cursor.col = written.end.min(width - 1);
+            // One revision per character, as printing them one by one counts.
+            self.content_revision = self.content_revision.saturating_add(written.characters);
+            self.revision = self.revision.saturating_add(written.characters);
+            text = &text[written.bytes..];
+        }
+    }
+
+    /// The palette's index of the style text is printed in.
+    fn printing_style(&mut self) -> StyleId {
+        match self.interned_style {
+            Some((style, id)) if style == self.current_style => id,
+            _ => {
+                let id = self.intern_style(self.current_style);
+                self.interned_style = Some((self.current_style, id));
+                id
+            }
+        }
+    }
+
     fn print_grapheme(&mut self, text: CellText, char_width: usize) {
         if self.autowrap && self.pending_wrap {
             self.pending_wrap = false;
@@ -2262,14 +2420,7 @@ impl TerminalGrid {
             self.cursor.col = 0;
             self.linefeed();
         }
-        let style = match self.interned_style {
-            Some((style, id)) if style == self.current_style => id,
-            _ => {
-                let id = self.intern_style(self.current_style);
-                self.interned_style = Some((self.current_style, id));
-                id
-            }
-        };
+        let style = self.printing_style();
         if self.autowrap && self.cursor.col + char_width > self.width {
             let row = self.cursor_absolute_row();
             let col = self.cursor.col;
@@ -4457,11 +4608,12 @@ impl TerminalGrid {
         if col < width && col >= target.cells().len() {
             // Rows do not store trailing blanks, but a mark after one joins it as it would a
             // stored space (xterm).
+            if !joins(" ", ch) {
+                return false;
+            }
             let mut text = String::from(' ');
             text.push(ch);
-            if bmux_unicode_segmentation::graphemes(&text).count() != 1
-                || bmux_cell_geometry::grapheme_width(&text) != 1
-            {
+            if bmux_cell_geometry::grapheme_width(&text) != 1 {
                 return false;
             }
             target.set_cell(col, Cell::new(text, StyleId::DEFAULT, 1));
@@ -4477,11 +4629,11 @@ impl TerminalGrid {
             cell.text.push(ch);
             return true;
         }
-        let mut text = cell.text().to_owned();
-        text.push(ch);
-        if bmux_unicode_segmentation::graphemes(&text).count() != 1 {
+        if !joins(cell.text(), ch) {
             return false;
         }
+        let mut text = cell.text().to_owned();
+        text.push(ch);
         let width = bmux_cell_geometry::grapheme_width(&text).max(1);
         if width == old_width {
             cell.text = CellText::from_string(text);
@@ -5080,6 +5232,31 @@ fn parse_extended_color(params: &[i64]) -> Option<(Color, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a character joins the cluster before it is decided as segmenting the two together
+    /// decides it, for every character after a cluster of each kind.
+    #[test]
+    fn joining_matches_segmenting_the_whole_cluster() {
+        for cluster in [
+            "",
+            "a",
+            "가",
+            "\u{1100}",
+            "e\u{301}",
+            "क\u{94d}",
+            "👩\u{200d}",
+            "🇳",
+            "\u{600}",
+            "\u{1cf5}",
+        ] {
+            for ch in '\0'..=char::MAX {
+                let mut text = cluster.to_owned();
+                text.push(ch);
+                let one = bmux_unicode_segmentation::graphemes(&text).count() == 1;
+                assert_eq!(joins(cluster, ch), one, "{cluster:?} {ch:?}");
+            }
+        }
+    }
 
     /// A history line stored compactly decodes to exactly the cells it was given: graphemes of
     /// any length, wide cells, style runs, empty text; a line compact storage cannot hold (a wide
