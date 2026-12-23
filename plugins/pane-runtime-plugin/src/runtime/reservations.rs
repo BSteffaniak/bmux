@@ -279,7 +279,7 @@ fn open_scoped_store(
                 .truncate(false),
         );
         let owner = options.open(lock_path).map_err(failed)?;
-        owner.try_lock().map_err(|error| {
+        let owner = OwnerLock::try_new(owner).map_err(|error| {
             failed(format!(
                 "managed execution target already has a writer: {error}"
             ))
@@ -429,10 +429,32 @@ pub(crate) fn idle_blocker(host: &crate::runtime::PaneRuntimeHost) -> Option<Str
     }).unwrap_or_else(|error| Some(format!("execution authority cannot prove idle safety: {error:?}")))
 }
 
+/// The exclusive lock on a target's `owner.lock`, released when its store is dropped.
+///
+/// Released explicitly: the lock belongs to the open file, and a child this process is
+/// starting shares that until it executes. Closing alone would refuse the target to its next
+/// owner for as long. No child is given the lock on purpose.
+struct OwnerLock(switchy_fs::sync::File);
+
+impl OwnerLock {
+    /// Lock `file`, without waiting.
+    fn try_new(file: switchy_fs::sync::File) -> std::io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // On failure, closing the file still releases it.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct ReservationStore {
     root: PathBuf,
     // An OS lock, not a PID receipt: another live writer cannot open this target.
-    owner_lock: Option<switchy_fs::sync::File>,
+    owner_lock: Option<OwnerLock>,
 }
 impl ReservationStore {
     pub(super) fn open(root: &Path) -> Result<Self, RecoveryError> {
@@ -693,6 +715,26 @@ mod tests {
                 .unwrap();
             assert!(ReservationStore::open(alias_root.path()).is_ok());
         }
+    }
+
+    #[test]
+    #[cfg(not(feature = "simulator"))]
+    fn a_copy_of_the_open_lock_does_not_outlive_its_owner() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let scope = super::super::managed_scope::Scope {
+            target: "a".repeat(64),
+            identity: "{}".into(),
+        };
+        drop(open_scoped_store(root.path(), Some(&scope)).unwrap());
+        let file = std::fs::File::open(root.path().join("owner.lock")).unwrap();
+        // What a child holds between fork and exec: the same open file.
+        let inherited = file.try_clone().unwrap();
+        let mut owner = ReservationStore::open(root.path()).unwrap();
+        owner.owner_lock = Some(OwnerLock::try_new(file.into()).unwrap());
+        assert!(open_scoped_store(root.path(), Some(&scope)).is_err());
+        drop(owner);
+        assert!(open_scoped_store(root.path(), Some(&scope)).is_ok());
+        drop(inherited);
     }
 
     #[test]
