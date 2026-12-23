@@ -860,11 +860,11 @@ mod tests {
         assert_eq!(run(&mut one, "leaf() + a(2)()"), "23");
         assert_eq!(run(&mut two, "a(5)() + leaf()"), "26");
         // The image keeps the code for the next copy once every copy closed.
-        let tree = shared(&one);
+        let code = shared(&one);
         drop((one, two));
-        let mut three = Runtime::from_realm_image(options(), &image).expect("a copy");
-        assert!(Arc::ptr_eq(&tree, &shared(&three)));
-        assert_eq!(run(&mut three, "leaf()"), "11");
+        let mut later = Runtime::from_realm_image(options(), &image).expect("a copy");
+        assert!(Arc::ptr_eq(&code, &shared(&later)));
+        assert_eq!(run(&mut later, "leaf()"), "11");
     }
 
     #[test]

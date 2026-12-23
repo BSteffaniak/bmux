@@ -473,6 +473,42 @@ backward jump reaches an instruction nothing led to before or the chains disagre
 per runtime (only the prelude's would all be frozen-base atoms), so page scripts share their
 code too.
 
+### Shared code trees
+
+Compiled code is shared by every runtime of the process that can run it. `bytecode::Code` is
+immutable and `Send + Sync`: its constants (strings are `Arc`s whose remembered atom is tagged
+with the runtime that stored it, so another runtime's entry is a miss; ids are never reused),
+its nested functions and placeholders, and the bodies decoded for them. What a runtime keeps of
+its own is in `FunctionCode`, its instance of a `Code`, which closures and frames hold through
+`Rc` (calls never touch an atomic count): inline caches, slack tracking, the body it compiled
+or decoded for a placeholder, and its instances of the functions nested in the code (made on
+first use, so every closure of one function shares its caches). The fields calls read
+(registers, flags, the instructions and names) are copied into the instance, one load from a
+frame's code.
+
+A placeholder's body in code-cache bytes is decoded once per process (`LazyCode::decode`):
+runtimes on any thread that race decode it each, the first stored is kept, and no lock is held
+while decoding, so a failed (or panicking) decode leaves the slot empty. Each runtime still
+checks its first closure's environments against what the body needs. A body compiled from
+source holds the compiling runtime's atoms and stays its own.
+
+A load of shared bytes runs the tree an earlier load of the same buffer made, while that tree
+lives, when its names intern to the same atom ids: ids below the frozen atom base mean the same
+in every runtime, and ids after it match when the runtime interned the same texts in the same
+order, as copies of a realm image do and as documents of the same page usually do
+(`code_cache::shared_tree_loads` counts them). Other loads decode a tree of their own. Realm
+images keep the code their latest copy loaded, so a copy made after earlier documents closed
+skips decoding the prelude's bodies.
+
+Measured (`bench_engines --phases --nth 5`, the second copy of the definitions image, and
+`--documents-child`, documents open at once): a steady-state blank document went from 12.5 M
+to 9.2 M instructions (react 37.0 to 33.8, preact 18.5 to 15.1, vue 51.4 to 48.6, router 34.9
+to 31.7); 20 documents open at once grew the resident set by 33 MiB instead of 41 (blank), 51
+instead of 64 (react) and 468 instead of 597 (mermaid, QuickJS 785). The cost is an instance
+per function a runtime instantiates: on a cold page (nothing to share) 0.1–0.5% more
+instructions and 2–5% more allocator calls (mermaid +5%: 16 K instances, most of them
+placeholders of functions never called).
+
 ### Realm images (Track J5)
 
 The first runtime on a frozen atom base (`RuntimeOptions::atom_base`) builds its realm and
@@ -548,13 +584,11 @@ copy of the source; `None` by default, then it compiles) and decodes the body fr
 load to the same tree, so the function is found by its path; it must have the placeholder's
 span, and is verified and checked against the closure's environment as any decoded body.
 
-Paths keep the image independent of where a runtime's code lives, which is what sharing the
-code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it
-calls, per document (most of a warm page's `js-lazy-decode` phase, the same for page scripts
-an image cannot hold since they read their document). The follow-up (J2): code trees shared
-by every runtime of the process (`Arc` instead of `Rc`, with feedback, quickened state and
-slack already kept outside `FunctionCode`), so a body decoded once serves all documents and
-a path resolves to the shared function instead of a per-runtime copy.
+Paths keep the image independent of where a runtime's code lives. Copies share their scripts'
+code (see "Shared code trees"): a path resolves to the copy's instance of the shared function,
+and a body one copy decoded serves the next. Page scripts an image cannot hold (they read their
+document) are shared between documents open at once; keeping their trees between documents is
+the code cache's (next step).
 
 ## Bytecode (Track J2)
 

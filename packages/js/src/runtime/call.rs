@@ -433,6 +433,9 @@ impl Runtime {
             ObjectKind::Function(c) => (c.code.clone(), c.env, c.realm),
             _ => return self.type_error("not a bytecode function"),
         };
+        if !code.is_placeholder {
+            return Ok((code, env, realm));
+        }
         let Some(lazy) = &code.lazy else {
             return Ok((code, env, realm));
         };
@@ -557,7 +560,7 @@ impl Runtime {
         construct: bool,
     ) -> JsResult<()> {
         let (code, env, realm) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env, c.realm),
+            ObjectKind::Function(c) if !c.code.is_placeholder => (c.code.clone(), c.env, c.realm),
             _ => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {
@@ -659,7 +662,7 @@ impl Runtime {
         ret: Ret,
     ) -> JsResult<()> {
         let (code, env, realm) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if c.code.lazy.is_none() => (c.code.clone(), c.env, c.realm),
+            ObjectKind::Function(c) if !c.code.is_placeholder => (c.code.clone(), c.env, c.realm),
             _ => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {

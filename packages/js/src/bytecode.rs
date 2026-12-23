@@ -1961,6 +1961,8 @@ pub struct FunctionCode {
     pub is_class_constructor: bool,
     /// See [`Code::is_derived`].
     pub is_derived: bool,
+    /// Whether the code is a placeholder ([`Code::lazy`] is `Some`).
+    pub is_placeholder: bool,
     /// Inline caches, allocated once the function is warm.
     pub feedback: Feedback,
     /// Slack tracking for the objects this function makes as a constructor.
@@ -1998,6 +2000,7 @@ impl FunctionCode {
             this_mode: code.this_mode,
             is_class_constructor: code.is_class_constructor,
             is_derived: code.is_derived,
+            is_placeholder: code.lazy.is_some(),
             code,
             slack: Slack::default(),
             compiled: OnceCell::new(),
