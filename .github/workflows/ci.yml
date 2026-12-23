@@ -358,6 +358,34 @@ jobs:
           path: ${{ runner.temp }}/render-metrics
           if-no-files-found: warn
 
+  # Release build flavours (packages/build-flavour): speed and lean builds of small programs,
+  # and the fallbacks to plain for a foreign, broken or mismatched profile. The release
+  # workflow's builds depend on them.
+  build-flavours:
+    name: Release build flavours
+    runs-on: ubuntu-latest
+    needs: [rust-version, determine-affected-packages]
+    if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-14
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+          components: llvm-tools
+
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+
+      - name: Flavour builds and their fallbacks
+        shell: bash
+        env:
+          # Fail instead of skipping when llvm-profdata or valgrind is missing.
+          BMUX_FLAVOUR_TESTS_REQUIRE: "1"
+        run: cargo test --locked -p bmux_build_flavour
+
   pty-simulation:
     name: PTY Simulation
     runs-on: ubuntu-latest

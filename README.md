@@ -44,6 +44,14 @@ plain `cargo build --release -p bmux_cli -p bmux_gpu_probe`). Use the built
 binary's full path, or add its directory to `PATH` before using the examples
 below.
 
+Published builds are the `speed` release flavour: profile-guided, trained on a few
+headless playbooks. `scripts/build-flavour.sh [--flavour speed|lean|plain] bmux` builds a
+flavour locally (`lean`: hot-code ordering for a smaller resident executable, Linux;
+`plain`: an ordinary release build), as do the Nix packages `bmux` (speed), `bmux-lean` and
+`bmux-plain` (`nix build .#bmux-lean`; the published `release` feature set). A flavour that
+cannot be made falls back to plain with a warning; `bmux --version` and `bmux doctor` name
+what a build became. See [packages/build-flavour](packages/build-flavour/README.md).
+
 ## Current CLI Workflow
 
 Running without a subcommand starts or reuses a local server, creates a session

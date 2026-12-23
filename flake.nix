@@ -116,11 +116,11 @@
           extensions = [ "llvm-tools-preview" ];
         };
         # Just llvm-profdata and llvm-cov of `llvmTools` (rustc's own LLVM), on the dev shell's
-        # PATH without its cargo and rustc: profile-guided builds (scripts/pgo.sh) merge their
-        # training profiles with it.
+        # PATH without its cargo and rustc: `speed` release builds (scripts/build-flavour.sh)
+        # merge their training profiles with it; llvm-strip strips `lean` builds.
         llvmProfileTools = pkgs.runCommand "llvm-profile-tools" { } ''
           mkdir -p $out/bin
-          for tool in llvm-profdata llvm-cov; do
+          for tool in llvm-profdata llvm-cov llvm-strip; do
             ln -s ${llvmTools}/lib/rustlib/*/bin/$tool $out/bin/$tool
           done
         '';
@@ -236,6 +236,8 @@
                   libxcursor
                   libxi
                   libxrandr
+                  # Callgrind, for `lean` release builds' training (scripts/build-flavour.sh).
+                  valgrind
                 ]
               )
               ++ extraInputs;
@@ -321,10 +323,57 @@
               fi
             '';
           };
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
+        # The bmux CLI as a release build flavour (scripts/build-flavour.sh): `speed`
+        # (profile-guided, trained on headless playbooks), `lean` (hot-code ordering; Linux) or
+        # `plain`. A flavour that cannot be made falls back to plain with a warning in the
+        # build log; `bmux --version` names what the build became. Features: the published
+        # `release` set.
+        mkBmux =
+          flavour:
+          rustPlatform.buildRustPackage {
+            pname = "bmux";
+            version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+            src = ./.;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              allowBuiltinFetchGit = true;
+            };
+            nativeBuildInputs = [
+              llvmProfileTools
+              pkgs.pkg-config
+              pkgs.git
+            ]
+            ++ pkgs.lib.optionals (flavour == "lean" && pkgs.stdenv.hostPlatform.isLinux) [
+              pkgs.valgrind
+            ];
+            buildInputs = [ pkgs.openssl ];
+            buildPhase = ''
+              runHook preBuild
+              export HOME="$TMPDIR"
+              scripts/build-flavour.sh --flavour ${flavour} --install "$TMPDIR/bmux" bmux
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 "$TMPDIR/bmux" "$out/bin/bmux"
+              runHook postInstall
+            '';
+            doCheck = false;
+            meta.mainProgram = "bmux";
+          };
       in
       {
         packages.rust-toolchain = rustToolchain;
         packages.llvm-tools = llvmTools;
+        packages.bmux = mkBmux "speed";
+        packages.bmux-speed = mkBmux "speed";
+        packages.bmux-lean = mkBmux "lean";
+        packages.bmux-plain = mkBmux "plain";
+        packages.default = mkBmux "speed";
         # Native non-Nix CI can consume this value instead of floating rustup stable.
         rustVersion = rustToolchain.version;
         devShells = {

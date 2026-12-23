@@ -65,9 +65,9 @@ jobs:
     needs: [rust-version, release-metadata]
     # Pinned: this workflow receives the release secrets. Keep clippier-ref equal to
     # the commit in `uses:` when bumping either (Dependabot updates only `uses:`).
-    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@588e3332e3aec24ac9b9757c7d31a555cfb8212f # master as of 2026-12-22
+    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@55874e713c73a97d236c650d16d9f848d593436c # master as of 2026-12-23
     with:
-      clippier-ref: 588e3332e3aec24ac9b9757c7d31a555cfb8212f
+      clippier-ref: 55874e713c73a97d236c650d16d9f848d593436c
       product: bmux
       tag: ${{ needs.release-metadata.outputs.tag }}
       channel: ${{ needs.release-metadata.outputs.channel }}
@@ -80,6 +80,21 @@ jobs:
       build-env: |
         BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
         BMUX_BUILD_ID=${{ github.sha }}
+      # Published builds are the `speed` flavour (profile-guided; scripts/build-flavour.sh):
+      # each runner trains a profile with the same cargo arguments as the build, and the
+      # release fails if it cannot be trained or the build did not apply it (checked on
+      # Linux, where the hot text is visible). Windows and musl builds stay plain.
+      rust-components: llvm-tools
+      pre-build: |
+        case "$TARGET" in
+          x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | *-apple-darwin)
+            scripts/build-flavour.sh --profile-only --strict --target "$TARGET" bmux >> "$GITHUB_ENV" ;;
+          *) echo "BMUX_BUILD_FLAVOUR=plain" >> "$GITHUB_ENV" ;;
+        esac
+      post-build: |
+        case "$TARGET" in
+          *-linux-gnu) target/debug/bmux-flavour check speed "target/$TARGET/release/bmux" ;;
+        esac
       packages-prefix: /
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
