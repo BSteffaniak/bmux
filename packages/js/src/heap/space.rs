@@ -212,6 +212,34 @@ pub enum AdoptRegion {
     },
 }
 
+/// A space's regions as a realm image keeps them ([`Space::export_regions`]).
+#[derive(Debug)]
+pub struct ExportedRegions {
+    /// The exporting space's cage base: the copied cells' raw addresses point into it.
+    pub base: usize,
+    /// Every region in order, as [`Space::adopt_regions`] takes them.
+    pub regions: Box<[AdoptRegion]>,
+    /// The regions holding cells: their index and bytes (from the region's start).
+    pub copies: Box<[(u32, Box<[u8]>)]>,
+}
+
+/// A field of an image cell that owns memory outside the cage, written fresh into each
+/// copy ([`Space::adopt_image`]).
+#[derive(Debug, Clone)]
+pub enum OwnedField {
+    /// An object's dictionary-mode properties.
+    Dict(Box<crate::object::Dict>),
+    /// A native function's captured values.
+    NativeData(Vec<crate::value::Value>),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the next [`Space::adopt_image`] panic after copying and relocating the cells,
+    /// before their owned fields are written (unwind-safety tests).
+    pub static FAIL_MID_RESTORE: Cell<bool> = const { Cell::new(false) };
+}
+
 /// A cell as the tracer sees it (see [`Space::traced`]).
 pub enum Traced<'a> {
     /// An object.
@@ -1495,9 +1523,182 @@ impl Space {
         let cells: Vec<Gc> = (0..state.regions.len())
             .filter(|&i| state.regions[i].immortal && state.regions[i].used != Use::Interior)
             .flat_map(|i| state.boundaries(i))
+            // Free cells an image kept in its regions (never reused) are skipped.
+            // SAFETY: an adopted region's boundaries are initialized headers.
+            .filter(|&g| unsafe { self.header(g).as_ref().kind } != KIND_FREE)
             .collect();
         drop(state);
         cells.into_iter()
+    }
+
+    /// The space's regions as a realm image keeps them (see [`Space::adopt_regions`]): each
+    /// region's description, and the bytes of the regions holding cells (region index, bytes
+    /// from the region's start to its last cell's end), with every live cell's header flagged
+    /// `SURVIVED | IMMORTAL` (marks and barrier bits cleared, size kept). Free cells are copied
+    /// as they are; an adopting space never reuses them. `None` while a sweep is pending, or
+    /// when the space itself holds adopted cells.
+    #[must_use]
+    pub fn export_regions(&self) -> Option<ExportedRegions> {
+        let state = self.state.borrow();
+        let pending =
+            state.unswept.iter().any(|u| !u.is_empty()) || !state.unswept_large.is_empty();
+        if pending || state.regions.iter().any(|r| r.immortal || r.unswept) {
+            return None;
+        }
+        let mut regions = Vec::with_capacity(state.regions.len());
+        let mut copies = Vec::new();
+        let mut index = 0;
+        while index < state.regions.len() {
+            let region = state.regions[index];
+            let (description, len, span) = match (region.state, region.used) {
+                (RegionState::Active, Use::Class(_)) => (
+                    AdoptRegion::Class {
+                        cell_bytes: region.cell_bytes,
+                        bump: region.bump,
+                        live: region.live,
+                    },
+                    region.bump as usize,
+                    1,
+                ),
+                (RegionState::Active, Use::Large(span)) => (
+                    AdoptRegion::Large {
+                        regions: span,
+                        cell_bytes: region.cell_bytes,
+                    },
+                    FIRST_CELL + region.cell_bytes as usize,
+                    span as usize,
+                ),
+                _ => (AdoptRegion::Empty, 0, 1),
+            };
+            regions.push(description);
+            if len > 0 {
+                // SAFETY: an active region's bytes up to its bump are committed and its cells'
+                // headers initialized (invariants 1–3); nothing writes them while `state` is
+                // borrowed.
+                let mut bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        self.base.as_ptr().add(index * REGION_BYTES).cast_const(),
+                        len,
+                    )
+                }
+                .to_vec();
+                #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+                for g in state.boundaries(index) {
+                    let at = g.raw() as usize * GRANULE - index * REGION_BYTES;
+                    let kind = u32::from_ne_bytes(bytes[at..at + 4].try_into().ok()?);
+                    if kind == KIND_FREE {
+                        continue;
+                    }
+                    let flags = u32::from_ne_bytes(bytes[at + 4..at + 8].try_into().ok()?);
+                    let kept = flags & !((1 << SIZE_SHIFT) - 1);
+                    bytes[at + 4..at + 8]
+                        .copy_from_slice(&(kept | SURVIVED | IMMORTAL).to_ne_bytes());
+                }
+                #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
+                copies.push((index as u32, bytes.into_boxed_slice()));
+            }
+            index += span;
+        }
+        Some(ExportedRegions {
+            base: self.base.as_ptr() as usize,
+            regions: regions.into_boxed_slice(),
+            copies: copies.into_boxed_slice(),
+        })
+    }
+
+    /// Takes over a realm image's regions ([`Space::export_regions`]) in this fresh space:
+    /// copies their bytes in at the same region indices, rewrites the copied cells' raw
+    /// addresses into the exporting cage to this one ([`Space::relocate_cell`]), and writes
+    /// each owned field in `owned` fresh, without dropping the copied bits. The cells are
+    /// immortal (see [`Space::adopt_regions`]).
+    ///
+    /// Until the last owned field is written, copied cells still name the exporter's
+    /// allocations. If anything panics before then, the copied cells are forgotten (their
+    /// kinds set free, so nothing drops their payloads): a failed restore leaks, it never
+    /// frees what is not its own.
+    ///
+    /// # Safety
+    ///
+    /// `image` must come from [`Space::export_regions`] in this process, and `owned` must
+    /// list every field of its live cells that owns memory outside the cage: every other
+    /// payload byte must be plain data, a cell handle or an address into the exporting cage.
+    pub unsafe fn adopt_image(&mut self, image: &ExportedRegions, owned: &[(Gc, OwnedField)]) {
+        /// Forgets the adopted cells unless disarmed.
+        struct Forget<'a>(&'a mut Space, bool);
+        impl Drop for Forget<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.forget_immortal_cells();
+                }
+            }
+        }
+        self.adopt_regions(&image.regions);
+        let mut guard = Forget(self, false);
+        let space = &mut *guard.0;
+        let base = space.base.as_ptr();
+        let extent = space.state.get_mut().regions.len() * REGION_BYTES;
+        for (index, bytes) in &image.copies {
+            let at = *index as usize * REGION_BYTES;
+            assert!(at + bytes.len() <= extent, "image bytes inside its regions");
+            // SAFETY: `adopt_regions` committed the region (its bytes fit, checked above), and
+            // nothing else refers to the fresh space's memory yet.
+            unsafe {
+                base.add(at)
+                    .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+        }
+        let (old, new) = (image.base, base as usize);
+        let map = move |a: usize| {
+            if (old..old + extent).contains(&a) {
+                a - old + new
+            } else {
+                a
+            }
+        };
+        for g in space.immortal_cells() {
+            // SAFETY: the copied cells are live at their new place, and `map` sends every
+            // address into the exporting cage to the same offset in this one (the caller's
+            // contract: those are the only raw addresses in the payloads).
+            unsafe { space.relocate_cell(g, &map) };
+        }
+        #[cfg(test)]
+        assert!(
+            !FAIL_MID_RESTORE.with(Cell::get),
+            "a failure injected in the middle of a restore"
+        );
+        for (g, field) in owned {
+            let Some(o) = space.object_mut(*g) else {
+                panic!("an owned field of a cell that is not an object");
+            };
+            let o: *mut Object = o;
+            // SAFETY: `o` is an adopted object whose field holds copied bits aliasing the
+            // exporter's allocation: it is overwritten without being read or dropped.
+            unsafe {
+                match field {
+                    OwnedField::Dict(d) => {
+                        std::ptr::addr_of_mut!((*o).props)
+                            .write(crate::object::Props::Dict(d.clone()));
+                    }
+                    OwnedField::NativeData(values) => {
+                        if let crate::object::ObjectKind::Native(n) = &mut (*o).kind {
+                            std::ptr::addr_of_mut!(n.data).write(values.clone());
+                        } else {
+                            panic!("native data of an object that is not a native function");
+                        }
+                    }
+                }
+            }
+        }
+        guard.1 = true;
+    }
+
+    /// Sets every adopted cell's kind free, so the space never drops (or traces) their
+    /// payloads.
+    fn forget_immortal_cells(&mut self) {
+        for g in self.immortal_cells() {
+            // SAFETY: an adopted cell's initialized header; its kind is the first field.
+            unsafe { set_kind(self.header(g), KIND_FREE) };
+        }
     }
 
     /// The cage's first byte (cell `g` lives at `base + g * 8`).

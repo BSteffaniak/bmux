@@ -10,6 +10,7 @@
 
 mod elements;
 pub(crate) mod external;
+mod image;
 mod slots;
 mod space;
 mod strings;
@@ -20,6 +21,9 @@ use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
+pub use image::{Declined, HeapImage};
+#[cfg(test)]
+pub(crate) use space::FAIL_MID_RESTORE;
 use space::Space;
 use space::Traced;
 pub use space::{AdoptRegion, SpaceOptions, StrUnits};
@@ -241,6 +245,11 @@ impl Heap {
     pub fn new(options: SpaceOptions) -> Self {
         let space = Space::new(options);
         let empty = crate::string::JsStr(space.alloc_str16(&[]));
+        Self::with_space(space, empty)
+    }
+
+    /// A heap over `space`, with `empty` its empty string.
+    fn with_space(space: Space, empty: crate::string::JsStr) -> Self {
         Self {
             space,
             empty,
@@ -793,6 +802,11 @@ impl Heap {
                 _ => {}
             }
         }
+    }
+
+    /// Finishes the lazy sweep of the last collection now (every dead cell freed).
+    pub(crate) fn finish_sweep(&mut self) {
+        self.freed_before += self.space.finish_sweep();
     }
 
     /// Starts a collection, before any root is marked: finishes the previous lazy sweep (so
