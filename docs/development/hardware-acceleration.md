@@ -550,3 +550,49 @@ Tests and the export benchmark use CPU encoders only.
 
 Still open: a recording queue that never holds up the display, with one `fsync`
 per batch of events.
+
+## HW1: the raster3d CPU path
+
+`bmux_tui_components::raster3d` draws 3D scenes. `Rasterizer` draws at once into a
+`FrameBuffer`; everything that may be drawn by something else goes through a recorded scene.
+
+### Recorded scenes and backends
+
+| Type | What it is |
+| --- | --- |
+| `Recorder` | Records a frame with `Rasterizer`'s methods, and what happens on the way out: `background`, `speed_lines`, `grade` |
+| `MeshRef`, `TextureRef` | A shared mesh or texture with an `AssetKey { id, version }`; `update` changes it and its version |
+| `SceneList` | A recorded frame: view, environment, ordered `Draw`s, lights, `Finish`. Plain data in an `Arc` |
+| `RenderSpec` | What to make of it: `frame()`, `cells(CellOptions)`, `image(format)`, in a `stream` |
+| `RenderBackend` | `info`, `supports`, `submit` (gives a `Ticket`), `collect` (`Wait::Block` or `Wait::Poll`), `render` (both) |
+| `Rendered` | The outputs asked for and the statistics |
+| `CpuBackend` | The reference |
+
+The contract is in the module's documentation (Backends). Why it is shaped this way:
+
+- **A scene is data, not calls.** A backend can sort it into tiles, upload it, draw it on
+  another thread, or draw it a second time: a frame whose device was lost is drawn again on the
+  CPU from the same `Arc`.
+- **Assets have a version, not a dirty flag.** Any number of backends can cache an asset without
+  telling each other when they have seen a change. Two clones that change separately never
+  share a version.
+- **The finish is parameters, not a closure.** The racer's sky, speed lines and high-contrast
+  palette were a closure per pixel, which no GPU can run and no kernel can vectorize.
+- **Cells carry tags.** Routing a pointer needs the tag under a cell and nothing else, so a GPU
+  reads back cells and no pixels.
+- **`stream`.** Holding colours and sending only what changed depend on the frame before. With
+  two views a frame, each has its own history.
+- **Buffers come back by themselves.** Outputs are `Arc`s the backend keeps a clone of; once the
+  caller's are gone it draws into them again.
+
+What the GPU backend and the builder add, and where each goes without changing a caller:
+
+| Addition | Where |
+| --- | --- |
+| Quadrants, sextants, octants, braille | `CellEncoding` variants with their `density` and `symbol`; a `RasterCell`'s `pattern` has 8 bits, enough for 2 x 4. The scene's view has the encoding's density |
+| Kitty, sixel and layers shared with a native presenter | a `RenderSpec` field and a `Rendered` method each |
+| Supersampling | a `RenderSpec` field: samples per view pixel. The view, and all sizes in pixels, keep the output's density, so the same scene is drawn with or without |
+| Palettes and dithering | `Palette` variants and `CellOptions` fields, `ColorGrade` for tables |
+| Reading back only changed cells | inside the backend, per `stream`; `Rendered::cells` stays the whole frame |
+| Frames in flight | `submit` now and `collect(.., Wait::Poll)` in a later frame; at least 8 may wait |
+| Choosing a backend, falling back | above the trait (`supports`, `RenderError::DeviceLost`), with the scene still at hand. The names `Raster3d`, `Backend` and `Output` are free for it |

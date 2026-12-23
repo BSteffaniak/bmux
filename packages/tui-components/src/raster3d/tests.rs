@@ -299,7 +299,7 @@ fn points_behind_the_camera_never_draw() {
         frame
             .color
             .iter()
-            .all(|pixel| *pixel == Environment::DEFAULT.sky)
+            .all(|pixel| *pixel == super::frame::pack(Environment::DEFAULT.sky))
     );
     // A triangle with two corners behind the eye and one in front, below the eye: clipped at
     // the near plane, never wrapped around through infinity into the upper half.
@@ -1111,8 +1111,20 @@ fn a_buffer_becomes_an_image_of_its_pixels() {
         other => panic!("{other:?}"),
     };
     let plain = pixel_bytes(&frame.image_payload());
-    let sky = Rgb::new(1, 2, 3);
-    let graded = pixel_bytes(&frame.image_payload_with(|row| (row % 2 == 0).then_some(sky)));
+    let sky = SkyGradient {
+        horizon: Rgb::new(1, 2, 3),
+        zenith: Rgb::new(200, 100, 50),
+        horizon_row: 15.0,
+        rise: 12.0,
+        stars: None,
+    };
+    let mut recorder = Recorder::new();
+    recorder.begin(&view, &environment);
+    recorder.draw(&unit_box(RED).into(), &Instance::IDENTITY);
+    recorder.background(Background::Gradient(sky));
+    let spec = RenderSpec::new().image(bmux_tui::image::ImagePixelFormat::Rgb8);
+    let drawn = CpuBackend::new().render(&recorder.finish(), &spec);
+    let graded = pixel_bytes(drawn.expect("drawn").image().expect("an image"));
     assert_eq!(plain.len(), 30 * 20 * 3);
     let mut drawn = 0;
     for y in 0..20_u16 {
@@ -1120,8 +1132,8 @@ fn a_buffer_becomes_an_image_of_its_pixels() {
             let at = (usize::from(y) * 30 + usize::from(x)) * 3;
             let color = frame.pixel(x, y).expect("a pixel");
             assert_eq!(plain[at..at + 3], [color.r, color.g, color.b]);
-            let expected = if frame.depth(x, y).is_none() && y % 2 == 0 {
-                sky
+            let expected = if frame.depth(x, y).is_none() {
+                sky.row(y)
             } else {
                 color
             };

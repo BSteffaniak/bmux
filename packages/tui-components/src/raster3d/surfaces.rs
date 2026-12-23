@@ -9,9 +9,12 @@ use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::picture::Picture;
 
+use super::asset::TextureRef;
 use super::frame::{FrameBuffer, PaintOptions};
 use super::mesh::Shading;
+use super::output::CellTags;
 use super::raster::Rasterizer;
+use super::scene::Recorder;
 use super::texture::{Texture, TextureMaterial, TextureOptions, TexturedQuad};
 use super::view::{Environment, View};
 use crate::world::{PlacedSurface, SurfaceId, World, WorldInput, WorldLayout, WorldRouting};
@@ -112,7 +115,7 @@ pub struct SurfaceRasterStats {
 struct Entry {
     picture: Picture,
     options: TextureOptions,
-    texture: Texture,
+    texture: TextureRef,
     /// The surface's tag in the last draw, or `None` when it was not drawn.
     tag: Option<u32>,
 }
@@ -275,6 +278,34 @@ impl SurfaceRaster {
         world: &World<'_>,
         layout: &WorldLayout,
     ) {
+        self.submit(cx, world, layout, |quad, texture, material, tag| {
+            raster.draw_textured(frame, view, environment, quad, texture, material, tag);
+        });
+    }
+
+    /// [`Self::draw`] into a recorded scene: record every surface `layout` places as a textured
+    /// quad. Then paint and route with what a backend draws from it
+    /// ([`Rendered::cells`](super::Rendered::cells)).
+    pub fn record(
+        &mut self,
+        cx: &mut PaintCx<'_, '_>,
+        recorder: &mut Recorder,
+        world: &World<'_>,
+        layout: &WorldLayout,
+    ) {
+        self.submit(cx, world, layout, |quad, texture, material, tag| {
+            recorder.draw_textured(quad, texture, material, tag);
+        });
+    }
+
+    /// Bring the textures up to date and give each surface's quad to `submit`.
+    fn submit(
+        &mut self,
+        cx: &mut PaintCx<'_, '_>,
+        world: &World<'_>,
+        layout: &WorldLayout,
+        mut submit: impl FnMut(&TexturedQuad, &TextureRef, &TextureMaterial, u32),
+    ) {
         self.stats = SurfaceRasterStats::default();
         for entry in self.entries.values_mut() {
             entry.tag = None;
@@ -299,7 +330,9 @@ impl SurfaceRaster {
                     entry
                 }
                 Some(entry) => {
-                    entry.texture.rasterize_picture(&picture, &style.texture);
+                    entry
+                        .texture
+                        .update(|texture| texture.rasterize_picture(&picture, &style.texture));
                     entry.picture = picture;
                     entry.options = style.texture;
                     self.stats.textures_built += 1;
@@ -308,7 +341,7 @@ impl SurfaceRaster {
                 None => {
                     self.stats.textures_built += 1;
                     self.entries.entry(placed.id).or_insert(Entry {
-                        texture: Texture::from_picture(&picture, &style.texture),
+                        texture: Texture::from_picture(&picture, &style.texture).into(),
                         picture,
                         options: style.texture,
                         tag: None,
@@ -318,15 +351,7 @@ impl SurfaceRaster {
             entry.tag = Some(tag);
             let quad = TexturedQuad::placed(surface.placement(), surface.size(), world.aspect());
             let material = style.material.two_sided(surface.two_sided);
-            raster.draw_textured(
-                frame,
-                view,
-                environment,
-                &quad,
-                &entry.texture,
-                &material,
-                tag,
-            );
+            submit(&quad, &entry.texture, &material, tag);
             self.stats.surfaces += 1;
         }
         self.entries.retain(|_, entry| entry.tag.is_some());
@@ -355,7 +380,7 @@ impl SurfaceRaster {
     pub fn paint_text(
         &mut self,
         cx: &mut PaintCx<'_, '_>,
-        frame: &FrameBuffer,
+        frame: &impl CellTags,
         layout: &WorldLayout,
     ) {
         let viewport = layout.viewport();
@@ -434,7 +459,7 @@ impl SurfaceRaster {
     pub fn surface_at<'l>(
         &self,
         layout: &'l WorldLayout,
-        frame: &FrameBuffer,
+        frame: &impl CellTags,
         point: Point,
     ) -> Option<(&'l PlacedSurface, Point)> {
         let viewport = layout.viewport();
@@ -442,8 +467,7 @@ impl SurfaceRaster {
             return None;
         }
         let (x, row) = (point.x - viewport.x, point.y - viewport.y);
-        let upper = row.checked_mul(2)?;
-        let mut tags = [frame.tag(x, upper)?, frame.tag(x, upper + 1)?];
+        let mut tags = frame.cell_tags(x, row)?;
         if tags[0] == tags[1] {
             tags[1] = 0;
         }
@@ -463,7 +487,7 @@ impl SurfaceRaster {
         event: &Event,
         world: &World<'_>,
         layout: &WorldLayout,
-        frame: &FrameBuffer,
+        frame: &impl CellTags,
     ) -> WorldRouting {
         input.route_with(event, world, layout, |point| {
             self.surface_at(layout, frame, point)
@@ -471,12 +495,9 @@ impl SurfaceRaster {
     }
 }
 
-/// Whether both pixels of viewport-local cell `(x, row)` were written by the quad tagged `tag`.
-fn owns(frame: &FrameBuffer, tag: u32, x: u16, row: u16) -> bool {
-    let Some(upper) = row.checked_mul(2) else {
-        return false;
-    };
-    frame.tag(x, upper) == Some(tag) && frame.tag(x, upper + 1) == Some(tag)
+/// Whether both halves of viewport-local cell `(x, row)` were written by the quad tagged `tag`.
+fn owns(frame: &impl CellTags, tag: u32, x: u16, row: u16) -> bool {
+    frame.cell_tags(x, row) == Some([tag; 2])
 }
 
 /// Whether `placed` is seen nearly cell for cell (see [`TextMode::Legible`]).

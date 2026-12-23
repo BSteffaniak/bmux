@@ -34,7 +34,7 @@ use super::hud::{self, HudColors, HudInfo, HudLayout, RaceHud, Tone};
 use super::keymap::{Action, Keymap};
 use super::look::{self, Access, TimeOfDay};
 use super::minimap::{MapFrame, Minimap};
-use super::scene3d::{CarDraw, Extras, FrameInput, Scene3d, ScenePaint, paint_for};
+use super::scene3d::{CarDraw, Extras, FrameInput, Scene3d, Showing, paint_for};
 use crate::game::car::{CarId, Controls, Role};
 use crate::game::city::CityConfig;
 use crate::game::collision::ImpactTarget;
@@ -280,6 +280,11 @@ impl Racer {
         racer
     }
 
+    /// Keep each frame's pixels for [`Scene3d::frame`] and [`Scene3d::pixel_frame`].
+    pub const fn keep_frames(&mut self) {
+        self.scene.keep_frames();
+    }
+
     /// The options.
     #[must_use]
     pub const fn options(&self) -> Options {
@@ -423,7 +428,9 @@ impl Racer {
         self.world = World::new(self.options.world_config());
         let route = self.world.race().map(|race| &race.route);
         self.sites = boards::sites(self.world.city(), route, self.world.player().pos);
-        self.scene = Scene3d::new(self.world.city(), route, &self.sites);
+        let mut scene = Scene3d::new(self.world.city(), route, &self.sites);
+        scene.take_over(&mut self.scene);
+        self.scene = scene;
         self.map = Minimap::new(self.world.city(), route);
         self.effects = Effects::new(self.options.seed, self.options.access.reduced_motion);
         self.history.clear();
@@ -891,29 +898,19 @@ impl Racer {
                 effects: Some(&self.effects),
                 boards: Some((&board_world, &layout)),
             };
-            self.scene.render(cx, &input);
-            if let Some(density) = density {
-                // The same scene (lights, particles, billboards and all) at the density.
-                self.scene.render_pixels(cx, &input, density);
-            }
+            let showing = Showing {
+                options,
+                hold: self.options.hold,
+                speed_lines,
+                density,
+            };
+            self.scene.draw(cx, &input, &showing);
             let rendered = timed.then(Instant::now);
-            self.scene.paint(
-                cx,
-                i32::from(area.x),
-                i64::from(area.y),
-                ScenePaint {
-                    options,
-                    hold: self.options.hold,
-                    speed_lines,
-                    boards: Some(&layout),
-                },
-            );
-            if density.is_some() {
-                cx.push_image(FrameBuffer::image(
-                    ImageKey::new(VIEW_IMAGE),
-                    self.scene.image(),
-                    area,
-                ));
+            let (x, y) = (i32::from(area.x), i64::from(area.y));
+            self.scene.paint(cx, x, y, Some(&layout));
+            if let Some(image) = self.scene.image() {
+                let key = ImageKey::new(VIEW_IMAGE);
+                cx.push_image(FrameBuffer::image(key, image.clone(), area));
                 // A billboard seen cell for cell was painted as text: the image would cover
                 // it with the board's texels, so it shows the cells there.
                 for &run in self.scene.surfaces().text_runs() {

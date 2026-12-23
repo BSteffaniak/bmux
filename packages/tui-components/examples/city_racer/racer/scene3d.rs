@@ -20,13 +20,14 @@
 
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
-use bmux_tui::image::ImagePayload;
+use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
-use bmux_tui::style::Style;
 use bmux_tui_components::raster3d::{
-    ColorHold, Environment, Fog, FrameBuffer, Instance, Material, Mesh, PaintOptions, PointLight,
-    RasterStats, Rasterizer, Shading, Sprite, Streak, SurfaceRaster, SurfaceStyle, TextMode,
-    Texture, TextureMaterial, TexturedQuad, Transform, UniformGrid, View,
+    Background, CellOptions, ColorGrade, CpuBackend, Fog, FrameBuffer, Instance, Material, Mesh,
+    MeshRef, PaintOptions, PointLight, RasterStats, Recorder, RenderBackend, RenderError,
+    RenderSpec, Rendered, Shading, SkyGradient, SpeedLines, Sprite, Stars, Streak, SurfaceRaster,
+    SurfaceStyle, TextMode, Texture, TextureMaterial, TextureRef, TexturedQuad, Ticket, Transform,
+    UniformGrid, View, Wait,
 };
 use bmux_tui_components::world::{Camera, Vec3, World, WorldLayout};
 
@@ -163,15 +164,15 @@ struct Static {
 #[derive(Debug, Clone)]
 struct CarModel {
     size: [u64; 3],
-    body: Mesh,
+    body: MeshRef,
     /// The body as one box, for afar.
-    far: Mesh,
-    lights: Mesh,
-    brake_lights: Mesh,
+    far: MeshRef,
+    lights: MeshRef,
+    brake_lights: MeshRef,
     /// The player's roof stripes.
-    stripes: Mesh,
+    stripes: MeshRef,
     /// A rival's roof beacon.
-    beacon: Mesh,
+    beacon: MeshRef,
 }
 
 /// Counts of the last frame.
@@ -197,78 +198,67 @@ pub struct FrameCounts {
     pub raster: RasterStats,
 }
 
-/// The sky of the last frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SkyPaint {
-    horizon: Rgb,
-    zenith: Rgb,
-    stars: f64,
-    /// Pixels per radian of turn and the camera's heading, so stars stay put as it turns.
-    focal: f64,
-    heading: f64,
-}
-
 /// The 3D scene: meshes, the grid, and the reused buffers.
 pub struct Scene3d {
-    meshes: Vec<Mesh>,
+    meshes: Vec<MeshRef>,
     statics: Vec<Static>,
     grid: UniformGrid,
-    ground: Mesh,
-    signal_pole: Mesh,
-    signal_heads: [Mesh; 3],
-    lamp_head: Mesh,
+    ground: MeshRef,
+    signal_pole: MeshRef,
+    signal_heads: [MeshRef; 3],
+    lamp_head: MeshRef,
     intersections: Vec<(Vec2, Vec<Dir>)>,
     half_road: f64,
     models: Vec<CarModel>,
-    wheel: Mesh,
-    gates: Vec<Mesh>,
-    skid: Texture,
-    raster: Rasterizer,
+    wheel: MeshRef,
+    gates: Vec<MeshRef>,
+    skid: TextureRef,
+    recorder: Recorder,
+    backend: Box<dyn RenderBackend>,
     surfaces: SurfaceRaster,
-    frame: FrameBuffer,
     visible: Vec<u32>,
     order: Vec<(f64, u32)>,
     lamps: Vec<(f64, Vec3)>,
     lights: Vec<PointLight>,
     sprites: Vec<Sprite>,
     strokes: Vec<Streak>,
-    horizon: f64,
-    sky: SkyPaint,
     access: Access,
     /// The time of the last frame (s), for the speed lines.
     time: f64,
-    /// How strongly the last paint streaked the view (0 to 1), for the image too.
-    streaks: f64,
-    counts: FrameCounts,
+    /// Whether [`Self::frame`] and [`Self::pixel_frame`] are kept.
+    keep_frames: bool,
+    /// The last frame as the cells show it.
+    cells: DrawnView,
     /// The same frame at a pixel presenter's density, when one was drawn.
-    pixels: PixelFrame,
-    /// What each cell showed last, for [`ScenePaint::hold`].
-    hold: ColorHold,
+    pixels: DrawnView,
 }
 
-/// A frame drawn at more than two pixels per cell, shown as an image by a pixel presenter.
+/// One view of the last frame.
 #[derive(Debug, Clone, Default)]
-struct PixelFrame {
-    frame: FrameBuffer,
-    horizon: f64,
-    sky: Option<SkyPaint>,
-    density: [u16; 2],
+struct DrawnView {
+    rendered: Rendered,
     counts: FrameCounts,
 }
 
-/// How [`Scene3d::paint`] paints the last frame's cells.
-#[derive(Clone, Copy)]
-pub struct ScenePaint<'a> {
-    /// The palette and the quantization.
+/// How [`Scene3d::draw`] shows a frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Showing {
+    /// The cells' palette and quantization (after the lighting, the speed lines and the
+    /// high-contrast palette).
     pub options: PaintOptions,
     /// Keep a cell's colours while its pixels move less than this per channel (`0`: off; see
-    /// [`ColorHold`]).
+    /// `raster3d::ColorHold`).
     pub hold: u8,
     /// How strongly speed lines streak the edges of the view (0 to 1).
     pub speed_lines: f64,
-    /// The billboards' layout: their cells seen cell for cell are painted as text.
-    pub boards: Option<&'a WorldLayout>,
+    /// Also draw the frame at this many pixels per cell, as an image in exact colours
+    /// ([`Scene3d::image`]).
+    pub density: Option<[u16; 2]>,
 }
+
+/// The streams of the two views a frame may be drawn as.
+const CELL_STREAM: u32 = 0;
+const PIXEL_STREAM: u32 = 1;
 
 impl Scene3d {
     /// Build the meshes of `city` (the gates of `route`, the gantries of the billboards at
@@ -321,7 +311,7 @@ impl Scene3d {
                 .checkpoints
                 .iter()
                 .enumerate()
-                .map(|(index, gate)| gate_mesh(gate.gate(), index == 0))
+                .map(|(index, gate)| gate_mesh(gate.gate(), index == 0).into())
                 .collect()
         });
         // Skid marks fade from dark rubber to the road's colour as they age (one texel per
@@ -331,17 +321,17 @@ impl Scene3d {
         });
 
         Self {
-            meshes,
+            meshes: meshes.into_iter().map(MeshRef::new).collect(),
             statics,
             grid,
-            ground: ground_mesh,
-            signal_pole: signal_pole_mesh(),
+            ground: ground_mesh.into(),
+            signal_pole: signal_pole_mesh().into(),
             signal_heads: [
-                signal_head_mesh(Signal::Red),
-                signal_head_mesh(Signal::Amber),
-                signal_head_mesh(Signal::Green),
+                signal_head_mesh(Signal::Red).into(),
+                signal_head_mesh(Signal::Amber).into(),
+                signal_head_mesh(Signal::Green).into(),
             ],
-            lamp_head: lamp_head_mesh(),
+            lamp_head: lamp_head_mesh().into(),
             intersections: city
                 .intersections
                 .iter()
@@ -349,33 +339,24 @@ impl Scene3d {
                 .collect(),
             half_road: city.road_width * 0.5,
             models: Vec::new(),
-            wheel: wheel_mesh(),
+            wheel: wheel_mesh().into(),
             gates,
-            skid,
-            raster: Rasterizer::new(),
+            skid: skid.into(),
+            recorder: Recorder::new(),
+            backend: Box::new(CpuBackend::new()),
             surfaces: SurfaceRaster::new()
                 .with_style(SurfaceStyle::DEFAULT.text(TextMode::Legible { tolerance: 0.35 })),
-            frame: FrameBuffer::new(),
             visible: Vec::new(),
             order: Vec::new(),
             lamps: Vec::new(),
             lights: Vec::new(),
             sprites: Vec::new(),
             strokes: Vec::new(),
-            horizon: 0.0,
-            sky: SkyPaint {
-                horizon: DAY.horizon,
-                zenith: DAY.zenith,
-                stars: 0.0,
-                focal: 1.0,
-                heading: 0.0,
-            },
             access: Access::default(),
             time: 0.0,
-            streaks: 0.0,
-            counts: FrameCounts::default(),
-            pixels: PixelFrame::default(),
-            hold: ColorHold::new(0),
+            keep_frames: false,
+            cells: DrawnView::default(),
+            pixels: DrawnView::default(),
         }
     }
 
@@ -394,16 +375,27 @@ impl Scene3d {
             .sum()
     }
 
+    /// Draw with what `other` draws with, its buffers included, and keep frames as it does.
+    pub fn take_over(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.backend, &mut other.backend);
+        self.keep_frames = other.keep_frames;
+    }
+
+    /// Keep what the next frames drew, for [`Self::frame`] and [`Self::pixel_frame`].
+    pub const fn keep_frames(&mut self) {
+        self.keep_frames = true;
+    }
+
     /// The last frame's counts.
     #[must_use]
     pub const fn counts(&self) -> FrameCounts {
-        self.counts
+        self.cells.counts
     }
 
-    /// The last frame's pixels.
+    /// The last frame's pixels, two per cell ([`Self::keep_frames`]).
     #[must_use]
-    pub const fn frame(&self) -> &FrameBuffer {
-        &self.frame
+    pub fn frame(&self) -> Option<&FrameBuffer> {
+        self.cells.rendered.frame().map(|frame| &**frame)
     }
 
     /// What the billboards' raster did in the last frame.
@@ -418,72 +410,71 @@ impl Scene3d {
         self.pixels.counts
     }
 
-    /// The last pixel frame's pixels.
+    /// The last pixel frame's pixels ([`Self::keep_frames`]).
     #[must_use]
-    pub const fn pixel_frame(&self) -> &FrameBuffer {
-        &self.pixels.frame
+    pub fn pixel_frame(&self) -> Option<&FrameBuffer> {
+        self.pixels.rendered.frame().map(|frame| &**frame)
+    }
+
+    /// The last pixel frame as an image, in exact colours: the same scene, sky and speed lines
+    /// as the cells ([`Showing::density`]).
+    #[must_use]
+    pub const fn image(&self) -> Option<&ImagePayload> {
+        self.pixels.rendered.image()
     }
 
     /// Draw a frame of `input` (in a paint, which records the billboards' pictures through
-    /// `cx`), two pixels per cell for half-block cells. A camera without a view (degenerate)
-    /// leaves the sky.
-    pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, input: &FrameInput<'_>) {
-        self.render_at(cx, input, [1, 2]);
+    /// `cx`) as half-block cells for [`Self::paint`], and with a [`Showing::density`] again as
+    /// an image for [`Self::image`]: what a pixel presenter shows over the cells, with the same
+    /// lights, particles, rain and billboards.
+    pub fn draw(&mut self, cx: &mut PaintCx<'_, '_>, input: &FrameInput<'_>, showing: &Showing) {
+        // Let the last frame's buffers go, to draw into them again.
+        self.cells.rendered = Rendered::default();
+        self.pixels.rendered = Rendered::default();
+        let mut spec = RenderSpec::new();
+        spec.frame = self.keep_frames;
+        let mut submit = |scene: &mut Self, density: [u16; 2], spec: &RenderSpec| {
+            let counts = scene.record(cx, input, density, showing.speed_lines);
+            (counts, scene.backend.submit(&scene.recorder.finish(), spec))
+        };
+        let cells = CellOptions::new().paint(showing.options).hold(showing.hold);
+        let cells = submit(self, [1, 2], &spec.stream(CELL_STREAM).cells(cells));
+        // The billboards' raster tags its surfaces by their order in the layout, the same in
+        // both draws, so the cells' text still finds its surfaces in the half-block frame.
+        let spec = spec.stream(PIXEL_STREAM).image(ImagePixelFormat::Rgba8);
+        let pixels = showing.density.map(|density| submit(self, density, &spec));
+        self.cells = self.collect(cells);
+        self.pixels = pixels.map_or_else(DrawnView::default, |pixels| self.collect(pixels));
     }
 
-    /// Draw the same frame at `density` pixels per cell into the pixel frame, which
-    /// [`Self::image`] shows: what a pixel presenter shows over the cells of [`Self::render`],
-    /// with the same lights, particles, rain and billboards.
-    pub fn render_pixels(
+    /// The view recorded with `counts` and submitted for `ticket`; nothing if it was not drawn.
+    fn collect(
+        &mut self,
+        (counts, ticket): (FrameCounts, Result<Ticket, RenderError>),
+    ) -> DrawnView {
+        let rendered = ticket
+            .and_then(|ticket| self.backend.collect(ticket, Wait::Block))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        DrawnView {
+            counts: FrameCounts {
+                raster: rendered.stats(),
+                ..counts
+            },
+            rendered,
+        }
+    }
+
+    /// Record `input` at `density` pixels per cell, its edges streaked by `speed_lines`. A
+    /// camera without a view (degenerate) leaves the sky.
+    fn record(
         &mut self,
         cx: &mut PaintCx<'_, '_>,
         input: &FrameInput<'_>,
         density: [u16; 2],
-    ) {
-        // Draw through the same code into the other buffer: swap it in, draw, swap it back.
-        // The billboards' raster tags its surfaces by their order in the layout, the same in
-        // both draws, so the cells' text still finds its surfaces in the half-block frame.
-        std::mem::swap(&mut self.frame, &mut self.pixels.frame);
-        let (horizon, sky, counts) = (self.horizon, self.sky, self.counts);
-        self.render_at(cx, input, density);
-        self.pixels.density = density;
-        self.pixels.horizon = std::mem::replace(&mut self.horizon, horizon);
-        self.pixels.sky = Some(std::mem::replace(&mut self.sky, sky));
-        self.pixels.counts = std::mem::replace(&mut self.counts, counts);
-        std::mem::swap(&mut self.frame, &mut self.pixels.frame);
-    }
-
-    /// The pixel frame as an image, in exact colours: its sky the gradient (and stars) the
-    /// cells paint, streaked and in the palette's contrast as the last [`Self::paint`]
-    /// painted the cells.
-    #[must_use]
-    pub fn image(&self) -> ImagePayload {
-        let frame = &self.pixels.frame;
-        let size = frame.pixels();
-        let shade = Shade::new(
-            &self.pixels.sky.unwrap_or(self.sky),
-            self.pixels.horizon,
-            size,
-            self.pixels.density,
-            self.streaks,
-            self.time,
-            self.access.high_contrast,
-        );
-        if !shade.touches_scene() && shade.sky.stars <= 0.0 {
-            // Nothing but the sky's gradient to add.
-            return frame.image_payload_with(|row| Some(shade.sky(row)));
-        }
-        // The sky's colour per row once, and the scene's pixels as they are unless the speed
-        // lines or the palette touch them.
-        let skies: Vec<Rgb> = (0..size.height).map(|y| shade.sky(y)).collect();
-        let touches = shade.touches_scene();
-        frame.image_payload_shaded(|x, y, scene| match scene {
-            Some(color) if !touches => color,
-            _ => shade.color(scene, skies[usize::from(y)], x, y),
-        })
-    }
-
-    fn render_at(&mut self, cx: &mut PaintCx<'_, '_>, input: &FrameInput<'_>, density: [u16; 2]) {
+        speed_lines: f64,
+    ) -> FrameCounts {
         let look = input.look;
         let environment = look.environment();
         let camera = input.camera;
@@ -493,36 +484,40 @@ impl Scene3d {
         #[allow(clippy::cast_precision_loss)]
         let time = (input.tick as f64 + input.alpha) / 60.0;
         self.time = time;
-        self.sky = SkyPaint {
-            horizon: look.horizon,
-            zenith: look.zenith,
-            stars: look.stars,
-            focal: 1.0,
-            heading: 0.0,
-        };
-        let Some(view) = View::with_density(camera, cells, 2.0, density) else {
-            let pixels = Size::new(
-                cells.width.saturating_mul(density[0]),
-                cells.height.saturating_mul(density[1]),
-            );
-            self.frame.resize_pixels(pixels);
-            self.frame.clear(look.horizon);
-            self.horizon = f64::from(pixels.height);
-            self.counts = FrameCounts::default();
-            return;
+        let view = View::with_density(camera, cells, 2.0, density);
+        if let Some(view) = &view {
+            self.recorder.begin(view, &environment);
+        } else {
+            self.recorder.begin_blank(cells, density, &environment);
+        }
+        self.recorder.background(Background::Gradient(sky(
+            look,
+            camera,
+            view.as_ref(),
+            cells,
+            density,
+        )));
+        self.recorder.speed_lines(Some(SpeedLines {
+            color: Rgb::new(236, 240, 248),
+            strength: speed_lines.clamp(0.0, 1.0),
+            phase: time,
+        }));
+        self.recorder
+            .grade(input.access.high_contrast.then(high_contrast_grade));
+        let Some(view) = view else {
+            return FrameCounts::default();
         };
         let lights_on = look.lights_on();
-        self.raster.begin(&mut self.frame, &view, &environment);
         let eye = camera.eye;
         let far_from = far_distance(&view, look);
-        let far = self.draw_statics(input, far_from, &view, &environment);
+        let far = self.draw_statics(input, far_from, &view);
         self.lights.clear();
         self.sprites.clear();
         self.strokes.clear();
-        self.draw_cars(input, &view, &environment);
+        self.draw_cars(input, &view);
         let mut skids = 0;
         if let Some(effects) = input.effects {
-            skids = self.draw_skids(effects, input.tick, eye, &view, &environment);
+            skids = self.draw_skids(effects, input.tick, eye);
             // How many of this view's pixel rows make one of the half-block view's.
             let pixel = (f64::from(density[1]) / 2.0).max(1.0);
             effects.draw(
@@ -540,39 +535,26 @@ impl Scene3d {
             self.rain(look, input, &view);
         }
         for sprite in &self.sprites {
-            self.raster
-                .draw_sprite(&mut self.frame, &view, &environment, sprite);
+            self.recorder.draw_sprite(sprite);
         }
         for streak in &self.strokes {
-            self.raster
-                .draw_streak(&mut self.frame, &view, &environment, streak);
+            self.recorder.draw_streak(streak);
         }
         let boards = if let Some((world, layout)) = input.boards {
-            self.submit_billboards(cx, &view, &environment, world, layout);
+            // Into the same depth buffer after the opaque scene, so buildings and cars hide them
+            // and they hide what is behind.
+            self.surfaces.record(cx, &mut self.recorder, world, layout);
             usize::try_from(self.surfaces.stats().surfaces).unwrap_or(0)
         } else {
             0
         };
         // The ground last: everything above it has already claimed its pixels.
-        self.raster.draw(
-            &mut self.frame,
-            &view,
-            &environment,
-            &self.ground,
-            &Instance::IDENTITY,
-        );
+        self.recorder.draw(&self.ground, &Instance::IDENTITY);
         if lights_on && look.lamps > 0.02 {
             self.lamp_lights(look);
         }
-        self.raster
-            .light(&mut self.frame, &view, &environment, &self.lights);
-        self.raster.finish(&mut self.frame, &environment);
-        let flat = camera.target - camera.eye;
-        let flat = Vec3::new(flat.x, 0.0, flat.z);
-        self.horizon = horizon_row(&view, flat);
-        self.sky.focal = view.lens().fx;
-        self.sky.heading = libm::atan2(flat.x, flat.z);
-        self.counts = FrameCounts {
+        self.recorder.light(&self.lights);
+        FrameCounts {
             statics: self.visible.len(),
             far,
             cars: input.cars.len(),
@@ -581,12 +563,12 @@ impl Scene3d {
             streaks: self.strokes.len(),
             skids,
             boards,
-            raster: self.raster.stats(),
-        };
+            raster: RasterStats::default(),
+        }
     }
 
     /// The cars (those within the fog), their headlights, the ghost and the next gate.
-    fn draw_cars(&mut self, input: &FrameInput<'_>, view: &View, environment: &Environment) {
+    fn draw_cars(&mut self, input: &FrameInput<'_>, view: &View) {
         let look = input.look;
         let eye = input.camera.eye;
         // Car detail moves out as the far meshes' threshold does in a denser view (measured
@@ -595,23 +577,17 @@ impl Scene3d {
         for car in input.cars {
             // Past the fog's end a car would be all fog colour against the sky's gradient.
             if (ground(car.pose.pos, 0.0) - eye).length() < look.view_distance {
-                self.draw_car(car, eye, detail, look, view, environment);
+                self.draw_car(car, eye, detail, look);
             }
         }
         if look.lights_on() && look.headlights > 0.02 {
             self.headlights(input.cars, eye, look);
         }
         if let Some(ghost) = input.extras.ghost {
-            self.draw_ghost(ghost, view, environment);
+            self.draw_ghost(ghost);
         }
         if let Some(gate) = input.extras.next_gate.and_then(|gate| self.gates.get(gate)) {
-            self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                gate,
-                &Instance::IDENTITY,
-            );
+            self.recorder.draw(gate, &Instance::IDENTITY);
         }
     }
 
@@ -632,13 +608,7 @@ impl Scene3d {
     /// the lights on) their lit windows and lamp heads; the lamps that may light the frame are
     /// gathered on the way. Items whose centre lies past `far_from` draw their far mesh (and
     /// far glow); how many did.
-    fn draw_statics(
-        &mut self,
-        input: &FrameInput<'_>,
-        far_from: f64,
-        view: &View,
-        environment: &Environment,
-    ) -> usize {
+    fn draw_statics(&mut self, input: &FrameInput<'_>, far_from: f64, view: &View) -> usize {
         let look = input.look;
         let lights_on = look.lights_on();
         self.grid.query(view, look.view_distance, &mut self.visible);
@@ -664,74 +634,27 @@ impl Scene3d {
                 (item.mesh, item.glow)
             };
             far += usize::from(afar);
-            self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &self.meshes[mesh],
-                &item.instance,
-            );
+            self.recorder.draw(&self.meshes[mesh], &item.instance);
             if lights_on {
                 if let Some(mesh) = lit.filter(|_| look.windows > 0.02) {
-                    self.raster.draw(
-                        &mut self.frame,
-                        view,
-                        environment,
-                        &self.meshes[mesh],
-                        &glow,
-                    );
+                    self.recorder.draw(&self.meshes[mesh], &glow);
                 }
                 if let Some(head) = item.lamp.filter(|_| look.lamps > 0.02) {
-                    self.raster.draw(
-                        &mut self.frame,
-                        view,
-                        environment,
-                        &self.lamp_head,
-                        &item.instance,
-                    );
+                    self.recorder.draw(&self.lamp_head, &item.instance);
                     if distance < LAMP_LIGHT_DISTANCE {
                         self.lamps.push((distance, head));
                     }
                 }
             }
             if let Some(crossing) = item.signals {
-                self.draw_signals(input.city, crossing, input.tick, view, environment);
+                self.draw_signals(input.city, crossing, input.tick);
             }
         }
         far
     }
 
-    /// The billboards (signs and screens on gantries across the road, the `raster3d` R2 surfaces):
-    /// submitted into the same depth buffer after the opaque scene and before the fog, so
-    /// buildings and cars hide them and they hide what is behind.
-    fn submit_billboards(
-        &mut self,
-        cx: &mut PaintCx<'_, '_>,
-        view: &View,
-        environment: &Environment,
-        world: &World<'_>,
-        layout: &WorldLayout,
-    ) {
-        self.surfaces.draw(
-            cx,
-            &mut self.raster,
-            &mut self.frame,
-            view,
-            environment,
-            world,
-            layout,
-        );
-    }
-
     /// Skid marks within reach of `eye`, fading with their age at `tick`; how many were drawn.
-    fn draw_skids(
-        &mut self,
-        effects: &Effects,
-        tick: u64,
-        eye: Vec3,
-        view: &View,
-        environment: &Environment,
-    ) -> usize {
+    fn draw_skids(&mut self, effects: &Effects, tick: u64, eye: Vec3) -> usize {
         let material = TextureMaterial::DECAL.two_sided(true);
         let mut drawn = 0;
         for skid in effects.skids() {
@@ -748,15 +671,8 @@ impl Scene3d {
             let v = (age * 15.0).floor().mul_add(1.0 / 16.0, 1.0 / 32.0);
             let mut quad = TexturedQuad::new([from - side, to - side, to + side, from + side]);
             quad.uv = [[0.5, v]; 4];
-            self.raster.draw_textured(
-                &mut self.frame,
-                view,
-                environment,
-                &quad,
-                &self.skid,
-                &material,
-                SKID_TAG,
-            );
+            self.recorder
+                .draw_textured(&quad, &self.skid, &material, SKID_TAG);
             drawn += 1;
         }
         drawn
@@ -810,14 +726,7 @@ impl Scene3d {
         }
     }
 
-    fn draw_signals(
-        &mut self,
-        city: &City,
-        crossing: u32,
-        tick: u64,
-        view: &View,
-        environment: &Environment,
-    ) {
+    fn draw_signals(&mut self, city: &City, crossing: u32, tick: u64) {
         let Some((center, approaches)) = self.intersections.get(index(crossing)) else {
             return;
         };
@@ -827,25 +736,13 @@ impl Scene3d {
             let right = -along.perp();
             let pos = *center - along * offset + right * offset;
             let instance = Instance::new(Transform::at(ground(pos, 0.0)).affine());
-            self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &self.signal_pole,
-                &instance,
-            );
+            self.recorder.draw(&self.signal_pole, &instance);
             let head = match city.signal(crossing, dir, tick) {
                 Signal::Red => 0,
                 Signal::Amber => 1,
                 Signal::Green => 2,
             };
-            self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &self.signal_heads[head],
-                &instance,
-            );
+            self.recorder.draw(&self.signal_heads[head], &instance);
         }
     }
 
@@ -856,26 +753,18 @@ impl Scene3d {
         }
         self.models.push(CarModel {
             size: key,
-            body: car_body(size),
-            far: car_box(size),
-            lights: car_lights(size, false),
-            brake_lights: car_lights(size, true),
-            stripes: car_stripes(size),
-            beacon: car_beacon(size),
+            body: car_body(size).into(),
+            far: car_box(size).into(),
+            lights: car_lights(size, false).into(),
+            brake_lights: car_lights(size, true).into(),
+            stripes: car_stripes(size).into(),
+            beacon: car_beacon(size).into(),
         });
         self.models.len() - 1
     }
 
     /// Draw `car` seen from `eye`, its detail thresholds `detail` times their distances.
-    fn draw_car(
-        &mut self,
-        car: &CarDraw,
-        eye: Vec3,
-        detail: f64,
-        look: &Look,
-        view: &View,
-        environment: &Environment,
-    ) {
+    fn draw_car(&mut self, car: &CarDraw, eye: Vec3, detail: f64, look: &Look) {
         let model = self.model(car.size);
         let yaw = heading_yaw(car.pose.heading);
         let damage = car.damage.clamp(0.0, 1.0);
@@ -898,25 +787,12 @@ impl Scene3d {
         let distance = (ground(car.pose.pos, 0.0) - eye).length();
         let boxed = distance > CAR_BOX_DISTANCE * detail;
         let mesh = if boxed { &models.far } else { &models.body };
-        self.raster
-            .draw(&mut self.frame, view, environment, mesh, &instance);
+        self.recorder.draw(mesh, &instance);
         // The player's stripes and a rival's beacon tell them apart by shape, not only by
         // colour (and from far away: the beacon stays on a car drawn as a box).
         match car.role {
-            Role::Player if !boxed => self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &models.stripes,
-                &Instance::new(body),
-            ),
-            Role::Rival(_) => self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &models.beacon,
-                &Instance::new(body),
-            ),
+            Role::Player if !boxed => self.recorder.draw(&models.stripes, &Instance::new(body)),
+            Role::Rival(_) => self.recorder.draw(&models.beacon, &Instance::new(body)),
             Role::Player | Role::Traffic => {}
         }
         if distance > CAR_DETAIL_DISTANCE * detail {
@@ -927,13 +803,7 @@ impl Scene3d {
         } else {
             &models.lights
         };
-        self.raster.draw(
-            &mut self.frame,
-            view,
-            environment,
-            lights,
-            &Instance::new(body),
-        );
+        self.recorder.draw(lights, &Instance::new(body));
         let [length, width, height] = car.size;
         let forward = Vec2::from_angle(car.pose.heading);
         let right = -forward.perp();
@@ -961,13 +831,7 @@ impl Scene3d {
             let wheel = Transform::at(ground(pos, WHEEL_RADIUS))
                 .rotated(yaw + steer, 0.0, std::f64::consts::FRAC_PI_2)
                 .affine();
-            self.raster.draw(
-                &mut self.frame,
-                view,
-                environment,
-                &self.wheel,
-                &Instance::new(wheel),
-            );
+            self.recorder.draw(&self.wheel, &Instance::new(wheel));
         }
     }
 
@@ -997,179 +861,75 @@ impl Scene3d {
         }
     }
 
-    fn draw_ghost(&mut self, ghost: Pose, view: &View, environment: &Environment) {
+    fn draw_ghost(&mut self, ghost: Pose) {
         let model = self.model(GHOST_SIZE);
         let yaw = heading_yaw(ghost.heading);
         let instance = Instance::new(Transform::at(ground(ghost.pos, 0.0)).yawed(yaw).affine())
             .tinted(Rgb::new(170, 220, 255));
         // A screen door: every other pixel or so, so the road and cars show through it.
-        self.raster.draw_dithered(
-            &mut self.frame,
-            view,
-            environment,
-            &self.models[model].body,
-            &instance,
-            0.45,
-        );
+        self.recorder
+            .draw_dithered(&self.models[model].body, &instance, 0.45);
     }
 
-    /// Paint the last frame with its top-left cell at local `(x, y)`: half blocks, two pixels
-    /// per cell, the sky a gradient from the horizon up (with stars at night), under
-    /// `paint.options` (after the lighting, the speed lines and the high-contrast palette);
-    /// `paint.speed_lines` (0 to 1) streaks the edges of the view; with a `paint.hold`
-    /// threshold, a cell whose pixels moved less than that keeps what it showed (see
-    /// [`ColorHold`]). Then, with `paint.boards`, the cells of billboards seen cell for cell,
-    /// as text.
-    pub fn paint(&mut self, cx: &mut PaintCx<'_, '_>, x: i32, y: i64, paint: ScenePaint<'_>) {
-        let ScenePaint {
-            options,
-            hold,
-            speed_lines,
-            boards,
-        } = paint;
-        let cells = self.frame.cells();
-        if self.hold.threshold() != hold {
-            self.hold = ColorHold::new(hold);
-        }
-        self.hold.resize(cells);
-        self.streaks = speed_lines.clamp(0.0, 1.0);
-        let shade = Shade::new(
-            &self.sky,
-            self.horizon,
-            self.frame.pixels(),
-            [1, 2],
-            self.streaks,
-            self.time,
-            self.access.high_contrast,
-        );
-        for row in 0..cells.height {
-            let (upper_y, lower_y) = (row * 2, row * 2 + 1);
-            let sky_upper = shade.sky(upper_y);
-            let sky_lower = shade.sky(lower_y);
-            for column in 0..cells.width {
-                let pixel = |py: u16, sky_color: Rgb| {
-                    let scene = self
-                        .frame
-                        .depth(column, py)
-                        .and_then(|_| self.frame.pixel(column, py));
-                    shade.color(scene, sky_color, column, py)
-                };
-                let mut shown = [pixel(upper_y, sky_upper), pixel(lower_y, sky_lower)];
-                if hold > 0 {
-                    shown = self.hold.hold(column, row, shown);
-                }
-                let upper = options.color(shown[0], column, upper_y);
-                let lower = options.color(shown[1], column, lower_y);
-                let (symbol, style) = if upper == lower {
-                    (" ", Style::new().bg(lower))
-                } else {
-                    ("▀", Style::new().fg(upper).bg(lower))
-                };
-                cx.replace_cell(
-                    x.saturating_add(i32::from(column)),
-                    y.saturating_add(i64::from(row)),
-                    symbol,
-                    style,
-                );
-            }
-        }
-        if let Some(layout) = boards {
-            self.surfaces.paint_text(cx, &self.frame, layout);
-        }
-    }
-}
-
-/// How a frame's pixels become what is shown: the sky's gradient and stars where nothing was
-/// drawn, then the speed lines and the high-contrast palette. The same for the half-block
-/// cells and the full-resolution image, so both show the same view.
-struct Shade {
-    sky: SkyPaint,
-    horizon: f64,
-    size: [f64; 2],
-    /// Pixels per cell.
-    density: [u16; 2],
-    /// Where the stars' columns start, in half-block columns, for the camera's heading.
-    shift: i64,
-    streaks: f64,
-    phase: f64,
-    contrast: bool,
-}
-
-impl Shade {
-    fn new(
-        sky: &SkyPaint,
-        horizon: f64,
-        size: Size,
-        density: [u16; 2],
-        streaks: f64,
-        phase: f64,
-        contrast: bool,
-    ) -> Self {
-        // The column a star at a fixed heading lands on shifts by the turn times the focal
-        // length; rounding makes it whole. The heading (`atan2(x, z)`) grows as the camera
-        // turns left, which carries the stars right: a star drawn from sky column `x + shift`
-        // moves right as `shift` falls. A heading of a few radians times a focal length of a
-        // few hundred pixels.
-        #[allow(clippy::cast_possible_truncation)]
-        let shift = (-sky.heading * sky.focal / f64::from(density[0].max(1))).round() as i64;
-        Self {
-            sky: *sky,
-            horizon,
-            size: [f64::from(size.width.max(1)), f64::from(size.height.max(1))],
-            density: [density[0].max(1), (density[1] / 2).max(1)],
-            shift,
-            streaks,
-            phase,
-            contrast,
-        }
-    }
-
-    /// Whether anything but the sky changes what a pixel shows (speed lines, the
-    /// high-contrast palette).
-    fn touches_scene(&self) -> bool {
-        self.streaks > 0.0 || self.contrast
-    }
-
-    /// The sky at pixel row `y`.
-    fn sky(&self, y: u16) -> Rgb {
-        sky(&self.sky, self.horizon, f64::from(y), self.size[1])
-    }
-
-    /// What pixel `(x, y)` shows: `scene` where something was drawn, else `sky_color` (row
-    /// `y`'s) with the stars, then streaked and in the palette's contrast. Stars are the size
-    /// of a half block's pixel at any density.
-    fn color(&self, scene: Option<Rgb>, sky_color: Rgb, x: u16, y: u16) -> Rgb {
-        let star_pixel = f64::from(self.density[1]);
-        let mut color = match scene {
-            Some(color) => color,
-            None if self.sky.stars > 0.0
-                && f64::from(y) < star_pixel.mul_add(-3.0, self.horizon) =>
-            {
-                star(
-                    sky_color,
-                    i64::from(x / self.density[0]) + self.shift,
-                    y / self.density[1],
-                    self.sky.stars,
-                )
-            }
-            None => sky_color,
+    /// Paint the last frame's cells with the top-left one at local `(x, y)`. Then, with `boards`
+    /// (the billboards' layout), the cells of billboards seen cell for cell, as text.
+    pub fn paint(
+        &mut self,
+        cx: &mut PaintCx<'_, '_>,
+        x: i32,
+        y: i64,
+        boards: Option<&WorldLayout>,
+    ) {
+        let Some(cells) = self.cells.rendered.cells() else {
+            return;
         };
-        if self.streaks > 0.0 {
-            color = streak(
-                color,
-                f64::from(x),
-                f64::from(y),
-                self.size[0],
-                self.size[1],
-                self.streaks,
-                self.phase,
-            );
+        cells.paint(cx, x, y);
+        if let Some(layout) = boards {
+            self.surfaces.paint_text(cx, &**cells, layout);
         }
-        if self.contrast {
-            color = high_contrast(color);
-        }
-        color
     }
+}
+
+/// The sky behind a frame at `density` pixels per cell: the horizon colour at and below the
+/// horizon, toward the zenith colour over most of the rows above it, with stars at night. The
+/// stars are the size of a half block's pixel at any density and stay put as the camera turns.
+fn sky(
+    look: &Look,
+    camera: &Camera,
+    view: Option<&View>,
+    cells: Size,
+    density: [u16; 2],
+) -> SkyGradient {
+    let rows = f64::from(cells.height.saturating_mul(density[1]));
+    let flat = camera.target - camera.eye;
+    let flat = Vec3::new(flat.x, 0.0, flat.z);
+    let (horizon_row, turn) = view.map_or((rows, 0.0), |view| {
+        let heading = libm::atan2(flat.x, flat.z);
+        (horizon_row(view, flat), heading * view.lens().fx)
+    });
+    // The column a star at a fixed heading lands on shifts by the turn times the focal length;
+    // rounding makes it whole. The heading (`atan2(x, z)`) grows as the camera turns left,
+    // which carries the stars right: a star drawn from sky column `x + shift` moves right as
+    // `shift` falls. A heading of a few radians times a focal length of a few hundred pixels.
+    #[allow(clippy::cast_possible_truncation)]
+    let shift = (-turn / f64::from(density[0].max(1))).round() as i64;
+    SkyGradient {
+        horizon: look.horizon,
+        zenith: look.zenith,
+        horizon_row,
+        rise: rows.max(1.0) * 0.8,
+        stars: (look.stars > 0.0).then_some(Stars {
+            color: Rgb::new(236, 240, 255),
+            amount: look.stars,
+            size: [density[0].max(1), (density[1] / 2).max(1)],
+            shift,
+        }),
+    }
+}
+
+/// The high-contrast palette.
+fn high_contrast_grade() -> ColorGrade {
+    ColorGrade::from_fn(|value| high_contrast(Rgb::new(value, value, value)).r)
 }
 
 /// The least size particles keep, in this view's pixels, for `pixel` of them per half-block
@@ -1209,58 +969,6 @@ fn grey(level: f64) -> Rgb {
 /// `from` moved `t` of the way to `to`.
 fn darken_toward(from: Rgb, to: Rgb, t: f64) -> Rgb {
     mix(from, to, t)
-}
-
-/// The sky at pixel row `y`: the horizon colour at and below the horizon, toward the zenith
-/// colour over most of the rows above it.
-fn sky(paint: &SkyPaint, horizon: f64, y: f64, pixels: f64) -> Rgb {
-    let t = ((horizon - y) / (pixels * 0.8)).clamp(0.0, 1.0);
-    mix(paint.horizon, paint.zenith, t)
-}
-
-/// A star (or the sky) at sky column `x` (shifted with the camera's heading) and pixel row `y`.
-fn star(sky: Rgb, x: i64, y: u16, amount: f64) -> Rgb {
-    let bits = hash(x.cast_unsigned() ^ (u64::from(y) << 40) ^ 0x5354_4152);
-    if !bits.is_multiple_of(149) {
-        return sky;
-    }
-    let brightness = f64::from(u8::try_from((bits >> 8) & 0xFF).unwrap_or(0)) / 255.0;
-    mix(
-        sky,
-        Rgb::new(236, 240, 255),
-        amount * brightness.mul_add(0.6, 0.4),
-    )
-}
-
-/// Speed lines: faint streaks radiating from the middle of the view, near its edges.
-fn streak(color: Rgb, x: f64, y: f64, width: f64, height: f64, strength: f64, phase: f64) -> Rgb {
-    let (dx, dy) = ((x + 0.5) / width - 0.5, (y + 0.5) / height - 0.5);
-    let squared = dx.mul_add(dx, dy * dy);
-    // Inside the ring (a radius of 0.72 is 0.36 from the middle), without a square root.
-    if squared < 0.36 * 0.36 {
-        return color;
-    }
-    let radius = libm::sqrt(squared) * 2.0;
-    if radius < 0.72 {
-        return color;
-    }
-    let angle = libm::atan2(dy, dx);
-    // A ray index around the circle: one of 56.
-    #[allow(clippy::cast_possible_truncation)]
-    let ray = ((angle / std::f64::consts::TAU + 0.5) * 56.0).floor() as i64;
-    let bits = hash(ray.cast_unsigned() ^ 0x0053_5045_4544);
-    if !bits.is_multiple_of(3) {
-        return color;
-    }
-    let offset = f64::from(u8::try_from((bits >> 8) & 0xFF).unwrap_or(0)) / 255.0;
-    let along = radius
-        .mul_add(5.0, (-phase).mul_add(2.0, -offset))
-        .rem_euclid(1.0);
-    if along > 0.45 {
-        return color;
-    }
-    let amount = strength * ((radius - 0.72) / 0.5).min(1.0) * 0.35;
-    mix(color, Rgb::new(236, 240, 248), amount)
 }
 
 /// Add a static item of `mesh` (and `far`, its mesh from afar) unless it is empty; the item

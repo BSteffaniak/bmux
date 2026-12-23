@@ -4,7 +4,7 @@
 
 use bmux_color::Rgb;
 
-use super::frame::FrameBuffer;
+use super::frame::{FrameBuffer, pack, unpack};
 use super::raster::{Rasterizer, screen_door};
 use super::view::{Environment, View};
 use crate::world::Vec3;
@@ -292,7 +292,7 @@ impl Rasterizer {
         sprite: &Sprite,
     ) {
         if frame.pixels() != view.pixels() {
-            frame.resize(view.cells());
+            frame.resize_pixels(view.pixels());
             frame.clear(environment.sky);
         }
         let [right, up, depth] = view.to_camera(sprite.center);
@@ -359,7 +359,7 @@ impl Rasterizer {
                 }
                 *stored = inverse;
                 if let Some(pixel) = frame.color.get_mut(index) {
-                    *pixel = sprite.color;
+                    *pixel = pack(sprite.color);
                 }
                 if let Some(tag) = frame.tags.get_mut(index) {
                     *tag = sprite.tag;
@@ -383,7 +383,7 @@ impl Rasterizer {
         streak: &Streak,
     ) {
         if frame.pixels() != view.pixels() {
-            frame.resize(view.cells());
+            frame.resize_pixels(view.pixels());
             frame.clear(environment.sky);
         }
         let Some((tail, head)) = streak_ends(view, streak) else {
@@ -450,7 +450,7 @@ impl Rasterizer {
                         let byte = value.round().clamp(0.0, 255.0) as u8;
                         byte
                     };
-                    *pixel = Rgb::new(channel(0), channel(1), channel(2));
+                    *pixel = pack(Rgb::new(channel(0), channel(1), channel(2)));
                 }
                 if let Some(tag) = frame.tags.get_mut(index) {
                     *tag = streak.tag;
@@ -777,7 +777,7 @@ fn light_tile(
             if z <= 0.0 || sum.iter().all(|value| *value <= 0.0) {
                 continue;
             }
-            *pixel = brightened(*pixel, &sum, ambient);
+            *pixel = pack(brightened(unpack(*pixel), &sum, ambient));
         }
     }
 }
@@ -984,7 +984,7 @@ pub(super) fn light_naive(
         if inverse <= 0.0 || sum.iter().all(|value| *value <= 0.0) {
             continue;
         }
-        *pixel = brightened(*pixel, sum, ambient);
+        *pixel = pack(brightened(unpack(*pixel), sum, ambient));
     }
 }
 

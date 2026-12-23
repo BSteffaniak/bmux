@@ -56,6 +56,17 @@ pub enum ImagePixelFormat {
     Rgba8,
 }
 
+impl ImagePixelFormat {
+    /// Bytes per pixel.
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgb8 => 3,
+            Self::Rgba8 => 4,
+        }
+    }
+}
+
 /// Protocol-neutral image payload.
 ///
 /// The bytes are shared: a producer that contributes the same image every frame (and the scene

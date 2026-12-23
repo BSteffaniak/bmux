@@ -306,6 +306,24 @@ impl Scene {
         raster.light(frame, view, environment, &self.lights);
         raster.finish(frame, environment);
     }
+
+    /// Record this scene.
+    pub(super) fn record(&self, recorder: &mut Recorder) {
+        recorder.begin(&self.view, &self.environment);
+        for draw in &self.draws {
+            match draw {
+                Draw::Mesh(mesh, instance, coverage) => {
+                    recorder.draw_dithered(&mesh.clone().into(), instance, *coverage);
+                }
+                Draw::Quad(quad, texture, material, tag) => {
+                    recorder.draw_textured(quad, &texture.clone().into(), material, *tag);
+                }
+                Draw::Sprite(sprite) => recorder.draw_sprite(sprite),
+                Draw::Streak(streak) => recorder.draw_streak(streak),
+            }
+        }
+        recorder.light(&self.lights);
+    }
 }
 
 /// The sizes the scenes are drawn at: half blocks, odd sizes, dense pixels.
@@ -367,5 +385,25 @@ fn seeded_scenes_keep_the_digests_of_the_reference() {
             fold(hash, &frame, raster.stats())
         })
     });
+    assert_eq!(digests, GOLDEN, "{digests:#018x?}");
+}
+
+/// The digests of the seeded scenes recorded and drawn by `backend`.
+pub(super) fn backend_digests(backend: &mut dyn RenderBackend) -> [u64; 4] {
+    let mut recorder = Recorder::new();
+    SIZES.map(|(cells, density)| {
+        (0..SEEDS).fold(0xcbf2_9ce4_8422_2325, |hash, seed| {
+            scene(seed, cells, density).record(&mut recorder);
+            let drawn = backend
+                .render(&recorder.finish(), &RenderSpec::new().frame())
+                .expect("drawn");
+            fold(hash, drawn.frame().expect("asked for"), drawn.stats())
+        })
+    })
+}
+
+#[test]
+fn recorded_scenes_keep_the_digests_of_the_reference() {
+    let digests = backend_digests(&mut CpuBackend::new());
     assert_eq!(digests, GOLDEN, "{digests:#018x?}");
 }

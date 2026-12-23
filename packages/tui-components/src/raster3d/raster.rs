@@ -2,7 +2,7 @@
 
 use bmux_color::Rgb;
 
-use super::frame::FrameBuffer;
+use super::frame::{FrameBuffer, pack, unpack};
 use super::mesh::{Material, Mesh, Shading, Triangle};
 use super::texture::{Texture, TextureMaterial, TexturedQuad, Wrap};
 use super::transform::{Affine, transform_normal};
@@ -232,6 +232,11 @@ impl Rasterizer {
     pub fn begin(&mut self, frame: &mut FrameBuffer, view: &View, environment: &Environment) {
         frame.resize_pixels(view.pixels());
         frame.clear(environment.sky);
+        self.stats = RasterStats::default();
+    }
+
+    /// Reset the statistics alone, for a frame with nothing to draw.
+    pub(super) fn reset_stats(&mut self) {
         self.stats = RasterStats::default();
     }
 
@@ -718,7 +723,7 @@ fn fill_textured(
             f64::from(texel.b) * fill.factor[2],
         ]);
         if let Some(pixel) = frame_color.get_mut(index) {
-            *pixel = color;
+            *pixel = pack(color);
         }
         if let Some(pixel_tag) = frame_tags.get_mut(index) {
             *pixel_tag = fill.tag;
@@ -743,12 +748,13 @@ fn apply_fog(frame: &mut FrameBuffer, environment: &Environment) {
         if amount <= 0.0 {
             continue;
         }
-        let base = [color.r, color.g, color.b].map(f64::from);
+        let base = unpack(*color);
+        let base = [base.r, base.g, base.b].map(f64::from);
         let mut mixed = [0.0; 3];
         for ((out, base), sky) in mixed.iter_mut().zip(base).zip(sky) {
             *out = (sky - base).mul_add(amount, base);
         }
-        *color = to_rgb(mixed);
+        *color = pack(to_rgb(mixed));
     }
 }
 
@@ -1048,7 +1054,7 @@ fn fill_kept(
             }))
         });
         if let Some(pixel) = frame_color.get_mut(index) {
-            *pixel = color;
+            *pixel = pack(color);
         }
         if let Some(tag) = frame_tags.get_mut(index) {
             *tag = 0;

@@ -21,6 +21,9 @@
 //! - [`Rasterizer`]: caller-owned scratch. [`Rasterizer::begin`] clears a [`FrameBuffer`],
 //!   [`Rasterizer::draw`] culls an instance by its bounding sphere and fills its triangles with
 //!   a depth test, [`Rasterizer::finish`] applies fog once per pixel.
+//! - [`Recorder`] and [`RenderBackend`]: the same draws recorded into a [`SceneList`] and drawn
+//!   by whatever draws best, [`CpuBackend`] being the reference: as cells ([`CellFrame`]), an
+//!   image, or a [`FrameBuffer`]. See [Backends](#backends).
 //! - [`FrameBuffer::paint`] writes the buffer as cells through the normal paint path, under a
 //!   [`Palette`] (true colour, or the xterm 256 colours with optional ordered dithering). A HUD
 //!   is any component painted after it, over the same area.
@@ -63,6 +66,31 @@
 //! // Then, in a paint: frame.paint(cx, 0, 0, &PaintOptions::default());
 //! ```
 //!
+//! # Backends
+//!
+//! A [`Recorder`] has [`Rasterizer`]'s draws, takes meshes and textures as [`MeshRef`]s and
+//! [`TextureRef`]s, and gives a [`SceneList`]: data that a [`RenderBackend`] draws, now or
+//! while the caller goes on. The contract, which every backend and caller may rely on:
+//!
+//! - **One meaning.** [`SceneList`] says what a scene looks like. [`CpuBackend`] is its
+//!   reference: the bits of [`Rasterizer`], [`FrameBuffer::paint`] and
+//!   [`FrameBuffer::image_payload`], on every machine. Other backends may round differently.
+//! - **Nothing dropped.** A backend draws all of a scene or refuses it. [`Draw`] is matched
+//!   without a wildcard, so a new kind of draw does not compile until every backend draws it.
+//! - **Submit, then collect.** [`RenderBackend::submit`] may return before anything is drawn,
+//!   and [`Wait::Poll`] asks without waiting. The scene stays the caller's (an [`Arc`]), so one
+//!   that a lost device never finished is drawn again by another backend.
+//! - **Identity.** Equal [`AssetKey`]s mean equal content, so a backend may keep what it made
+//!   of a mesh or a texture from frame to frame.
+//! - **Outputs.** A [`RenderSpec`] asks for any of them; what was not asked for is not made.
+//!   Cells carry their tags, so pointers are routed ([`CellTags`]) without reading pixels back.
+//! - **Room to grow.** [`RenderSpec`], [`CellOptions`], [`CellEncoding`], [`Background`],
+//!   [`Finish`], [`RenderError`] and [`BackendInfo`] are `non_exhaustive`, and [`Rendered`] is
+//!   read through methods: outputs, encodings and settings are added without changing callers.
+//!   A backend answers [`RenderError::Unsupported`] to what it does not know.
+//!
+//! [`Arc`]: std::sync::Arc
+//!
 //! # Pixels
 //!
 //! A viewport of `w × h` cells is `w × 2h` pixels. Cell `(x, y)` is painted as `▀` with the
@@ -85,26 +113,42 @@
 //! coverage and fixed iteration orders: the same scene gives the same buffer
 //! ([`FrameBuffer::digest`]) on every system.
 
+mod asset;
+mod backend;
+mod cpu;
 mod effects;
+mod finish;
 mod frame;
 mod grid;
 mod mesh;
+mod output;
 mod raster;
+mod scene;
 mod surfaces;
 mod texture;
 mod transform;
 mod view;
 
+pub use asset::{Asset, AssetKey, MeshRef, TextureRef};
+pub use backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
+pub use cpu::CpuBackend;
 pub use effects::{LIGHT_TILE, PointLight, Spot, Sprite, Streak};
+pub use finish::{Background, ColorGrade, Finish, SkyGradient, SpeedLines, Stars};
 pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
+pub use output::{
+    CellEncoding, CellFrame, CellOptions, CellTags, RasterCell, RenderSpec, Rendered,
+};
 pub use raster::{Instance, PreparedMesh, RasterStats, Rasterizer};
+pub use scene::{Draw, MeshDraw, QuadDraw, Recorder, SceneList};
 pub use surfaces::{SurfaceRaster, SurfaceRasterStats, SurfaceStyle, TextMode};
 pub use texture::{TEXT_INK, Texture, TextureMaterial, TextureOptions, TexturedQuad, Wrap};
 pub use transform::{Affine, Transform};
 pub use view::{DirectionalLight, Environment, Fog, GUARD_BAND, View};
 
+#[cfg(test)]
+mod backend_tests;
 #[cfg(test)]
 mod effect_tests;
 #[cfg(test)]

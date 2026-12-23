@@ -42,7 +42,7 @@ use racer::camera::{CHASE_FOV, CameraMode, Pose, flat, ground, heading_yaw};
 use racer::keymap::{Action, Keymap};
 use racer::look::{Access, TimeOfDay};
 use racer::minimap;
-use racer::scene3d::{Extras, FrameInput, Scene3d};
+use racer::scene3d::{Extras, FrameInput, Scene3d, Showing};
 use racer::{Options, Racer};
 
 /// One frame of the fixed clock: three 60 Hz steps.
@@ -57,7 +57,8 @@ struct Game {
 }
 
 impl Game {
-    fn new(racer: Racer) -> Self {
+    fn new(mut racer: Racer) -> Self {
+        racer.keep_frames();
         let mut game = Self {
             racer,
             now: Instant::now(),
@@ -146,16 +147,20 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
     let drawn = prepare(&mut game.racer, pixels);
     assert_eq!(drawn.buffer(), cells.buffer(), "the cells do not change");
     let [dx, dy] = racer::app::PIXEL_DENSITY;
-    let expected = game.racer.scene().image();
+    let expected = game.racer.scene().image().expect("an image").clone();
     assert_eq!(
-        game.racer.scene().pixel_frame().pixels(),
+        game.racer
+            .scene()
+            .pixel_frame()
+            .expect("a kept frame")
+            .pixels(),
         bmux_tui::geometry::Size::new(AREA.width * dx, AREA.height * dy)
     );
     // The image shows the scene the cells show: each half-block pixel matches the pixels of
     // the dense frame around the same point, in what was drawn there (its depth) and its colour.
     let (depth, colour, _) = mismatches(
-        game.racer.scene().frame(),
-        game.racer.scene().pixel_frame(),
+        game.racer.scene().frame().expect("a kept frame"),
+        game.racer.scene().pixel_frame().expect("a kept frame"),
         [dx, dy],
     );
     // About 0.1% differ (edges a pixel apart); without the cars in the dense view, 9%.
@@ -176,7 +181,7 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
             ImagePayload::Pixels {
                 width: 800,
                 height: 480,
-                format: ImagePixelFormat::Rgb8,
+                format: ImagePixelFormat::Rgba8,
                 ..
             }
         ));
@@ -296,8 +301,8 @@ fn drawn_frames_keep_the_digests_of_the_reference() {
         let scene = game.racer.scene();
         (
             name,
-            scene.frame().digest(),
-            scene.pixel_frame().digest(),
+            scene.frame().expect("a kept frame").digest(),
+            scene.pixel_frame().expect("a kept frame").digest(),
             shown,
         )
     });
@@ -401,8 +406,8 @@ fn pixel_presenters_get_the_lights_particles_and_boards() {
         assert_eq!(dense.skids, half.skids, "{name}: skid marks");
         assert_eq!(dense.boards, half.boards, "{name}: billboards");
         let (depth, colour, averaged) = mismatches(
-            scene.frame(),
-            scene.pixel_frame(),
+            scene.frame().expect("a kept frame"),
+            scene.pixel_frame().expect("a kept frame"),
             racer::app::PIXEL_DENSITY,
         );
         eprintln!("{name}: depth {depth:.4} colour {colour:.4} averaged {averaged:.4}");
@@ -988,6 +993,7 @@ fn traffic_drives_on_the_right_of_the_drivers_view() {
         .racer
         .scene()
         .frame()
+        .expect("a kept frame")
         .depth(x as u16, y as u16)
         .expect("something drawn there");
     assert!(
@@ -1787,7 +1793,7 @@ fn racer_images() {
 /// image of the view it stages to `path`.
 fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
     use bmux_tui::damage::Damage;
-    use bmux_tui::image::ImagePayload;
+    use bmux_tui::image::{ImagePayload, ImagePixelFormat};
     use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
     use bmux_tui::presentation::PresentationState;
 
@@ -1797,16 +1803,21 @@ fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
     let prepared = state
         .prepare(Damage::Full, |cx| racer.render(cx, area))
         .expect("a frame");
-    if let ImagePayload::Pixels {
+    if let Some(ImagePayload::Pixels {
         bytes,
         width,
         height,
-        ..
-    } = game.racer.scene().image()
+        format: ImagePixelFormat::Rgba8,
+    }) = game.racer.scene().image()
     {
         // Where the image is occluded by legible board text, the cells show.
-        let width = usize::try_from(width).expect("small");
-        let mut rgb = bytes.to_vec();
+        let width = usize::try_from(*width).expect("small");
+        let mut rgb: Vec<u8> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[red, green, blue, _]| [red, green, blue])
+            .collect();
         let [dx, dy] = racer::app::PIXEL_DENSITY;
         images::paint_cells_over(
             &mut rgb,
@@ -1815,7 +1826,7 @@ fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
             game.racer.scene().surfaces().text_runs(),
             [usize::from(dx), usize::from(dy)],
         );
-        images::write_rgb_png(width, usize::try_from(height).expect("small"), &rgb, path);
+        images::write_rgb_png(width, usize::try_from(*height).expect("small"), &rgb, path);
     }
 }
 
@@ -1901,6 +1912,7 @@ fn the_ghost_is_a_screen_door() {
             .clip(racer::camera::NEAR, racer::camera::FAR);
     let look = racer::look::look(TimeOfDay::Day, 0);
     let mut scene = Scene3d::new(city, None, &[]);
+    scene.keep_frames();
     let mut draw = |ghost: Option<Pose>| {
         let mut buffer = Buffer::empty(AREA);
         let mut frame = Frame::new(&mut buffer);
@@ -1920,8 +1932,8 @@ fn the_ghost_is_a_screen_door() {
             effects: None,
             boards: None,
         };
-        scene.render(&mut PaintCx::new(&mut frame), &input);
-        scene.frame().clone()
+        scene.draw(&mut PaintCx::new(&mut frame), &input, &Showing::default());
+        scene.frame().expect("a kept frame").clone()
     };
     let (empty, ghosted) = (draw(None), draw(Some(pose)));
     let size = ghosted.pixels();

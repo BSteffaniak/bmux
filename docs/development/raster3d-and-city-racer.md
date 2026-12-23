@@ -123,12 +123,24 @@ camera and vectors):
   rasterized, and pixels written.
 - **Output.** `FrameBuffer::paint(cx, x, y, &options)` paints the buffer with its top-left
   cell at local `(x, y)` (`paint_held` through a `ColorHold`); `FrameBuffer::cell` gives one
-  cell's glyph and style. `FrameBuffer::image_payload` (or `image_payload_with`, colouring
-  uncovered pixels by row) is the buffer as RGB pixels and `FrameBuffer::image` the image
+  cell's glyph and style. `FrameBuffer::image_payload` is the buffer as RGB pixels and
+  `FrameBuffer::image` the image
   contribution showing it over an area of cells; `FrameBuffer::resize_pixels` sizes a buffer
   for a view of any density.
   `FrameBuffer::pixel`, `depth` and `digest` read it back (for tests and for picking: the depth
   under a cell is what a pointer hits). `xterm_256` is the palette's arithmetic quantizer.
+- **Recorded scenes.** `Recorder` has the same draws (`draw`, `draw_dithered`,
+  `draw_textured`, `draw_sprite`, `draw_streak`, `light`) without the frame, view and
+  environment, which `Recorder::begin(&view, &environment)` takes once; meshes and textures are
+  shared as `MeshRef` and `TextureRef`. `Recorder::finish` gives an `Arc<SceneList>` that a
+  `RenderBackend` draws: `backend.render(&scene, &spec)`, or `submit` and `collect` to draw
+  several at once. `RenderSpec` asks for any of `frame()` (a `FrameBuffer`),
+  `cells(CellOptions)` (a `CellFrame`, painted with `CellFrame::paint`) and `image(format)`
+  (an `ImagePayload` for `FrameBuffer::image`). `CpuBackend` is the reference: the bits of
+  `Rasterizer`, `FrameBuffer::paint` and `image_payload`. On the way into cells or an image a
+  scene may have a `Background` (a sky gradient with stars), `SpeedLines` and a `ColorGrade`
+  (a table per channel). The contract is in the module's documentation (Backends) and the
+  design in [Hardware acceleration](hardware-acceleration.md#hw1-the-raster3d-cpu-path).
 - **Textures.** `Texture` is a grid of texels, each a colour or transparent:
   `Texture::from_fn` (a procedural pattern), `Texture::from_picture` /
   `rasterize_picture` (a picture's cells, two texels per cell; see
@@ -142,7 +154,7 @@ camera and vectors):
   draws one, writing `tag` into each pixel it shows (`FrameBuffer::tag`; meshes and the sky
   write `0`).
 - **World surfaces.** `SurfaceRaster` (caller-owned) draws a `world::World`'s surfaces into the
-  buffer as textured quads (`draw`), paints the buffer with optional text cells (`paint`,
+  buffer as textured quads (`draw`, or `record` into a `Recorder`), paints the buffer with optional text cells (`paint`,
   `SurfaceStyle`, `TextMode`; `paint_text` paints only the text cells, over a buffer the
   caller painted its own way), and routes pointer input through the depth buffer
   (`surface_at`, `route`, over `world::WorldInput::route_with`).
@@ -503,7 +515,8 @@ digest).
   nothing covers are painted as a sky gradient from the horizon (found by projecting a far
   point straight ahead) to a zenith blue, so the fog meets the sky without a seam. The frame
   buffer, the rasterizer's scratch and the grid's output are reused every frame.
-- **Hook for R2**: `Scene3d::submit_billboards` is called after the opaque scene and before
+- **Hook for R2**: the billboards are submitted (`SurfaceRaster::record`) after the opaque
+  scene and before
   the fog, where billboards are drawn into the same depth buffer (since R6: see
   [R6 results](#r6-results)).
 - **Time** (`app.rs`): the runtime's frame timer hands in instants; each frame adds the time
@@ -564,10 +577,10 @@ writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB
 ## R5 results
 
 - **Pixel path** (`raster3d`, the racer, bterm): `View::with_density`,
-  `FrameBuffer::resize_pixels`, `image_payload`, `image_payload_with` and `image`, as described
+  `FrameBuffer::resize_pixels`, `image_payload` and `image`, as described
   in [Full resolution on pixel presenters (R5)](#full-resolution-on-pixel-presenters-r5). The
   racer's `Options::pixel_density` (8 × 16 by default; `--cells` clears it) is used whenever the
-  frame's presenter draws pictures: `Scene3d::render_pixels` draws the frame again at that
+  frame's presenter draws pictures: `Scene3d::draw` draws the frame again at that
   density into a second buffer, its sky the same gradient, and the HUD, minimap, banners, stats
   line, key help and menus record the rectangles they cover so the image is occluded there.
   `bterm_native_renderer`'s `city_racer_window` example plays the game in a bterm window: its
@@ -723,7 +736,7 @@ R6 polishes the example and adds three generic pieces to `raster3d`
   drawn as sprites interpolated between steps; at most 900 particles and 700 skid marks.
 - **Billboards** (`boards.rs`): four gantries over the race route (past straight gates,
   away from the start line; in free roam over the roads nearest the start) carry world
-  surfaces of live components, drawn through the scene's `submit_billboards` hook into the
+  surfaces of live components, drawn at that point into the
   depth buffer: the race order (a double-size position and a table of racers with their
   cars' colours), laps (the lap, the best lap and a `bar_chart` of lap times), speed (the
   speed, a progress bar and a `sparkline` of recent speeds), or free roam's clock. Their
@@ -763,12 +776,13 @@ debris. Evidence:
 
 R6 was built beside R5 and rebased onto it; where the two meet:
 
-- **The full-resolution view draws everything the cells do.** `Scene3d::render_pixels` draws
+- **The full-resolution view draws everything the cells do.** `Scene3d::draw` draws
   the same `FrameInput` at the density: the time of day, point lights, sprites (particles,
   tail lights, rain), skid marks, the ghost's screen door and the billboards (the same
   `SurfaceRaster`, whose tags follow the layout's order, so the cells' legible text still
   finds its surfaces in the half-block frame). The stars, the speed lines and the
-  high-contrast palette are applied to the image as to the cells (`Shade`), the stars the
+  high-contrast palette are applied to the image as to the cells (the recorded scene's
+  `Finish`), the stars the
   size and place of a half-block pixel. At two pixels per cell a rain streak is three drops
   at least a pixel each; at a pixel presenter's density that is a few dots, so there a streak
   is a line of drops two pixels wide.
@@ -874,7 +888,7 @@ where they should be text, and the standings board could not be read from the ch
   visits only those, with the same edge values, so the same pixels are covered (the R1
   fill-rule tests and every digest unchanged). Thin and slanted triangles, which are most of
   a city seen at 8 × 16 pixels per cell, no longer pay for their empty halves.
-- **The image's shading** (`FrameBuffer::image_payload_shaded`). The racer's image read each
+- **The image's shading** (now the recorded scene's `Finish`). The racer's image read each
   pixel through `FrameBuffer::depth` (a division) and `pixel`; it now takes the pixels a
   row at a time, the sky's colour per row once, and passes the scene's pixels through as
   they are unless the speed lines or the high-contrast palette touch them.

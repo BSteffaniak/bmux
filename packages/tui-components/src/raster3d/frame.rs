@@ -9,6 +9,20 @@ use bmux_tui::image::{
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::{Color, Style};
 
+/// `color` as the buffer holds it: a `u32` whose bytes from the lowest are red, green, blue and
+/// `255`, an opaque RGBA pixel's.
+#[inline]
+pub(super) const fn pack(color: Rgb) -> u32 {
+    u32::from_le_bytes([color.r, color.g, color.b, u8::MAX])
+}
+
+/// The colour [`pack`] packed.
+#[inline]
+pub(super) const fn unpack(color: u32) -> Rgb {
+    let [r, g, b, _] = color.to_le_bytes();
+    Rgb::new(r, g, b)
+}
+
 /// Colours and depths at pixel resolution: `width` pixels per row and two pixel rows per cell
 /// row.
 ///
@@ -21,7 +35,8 @@ use bmux_tui::style::{Color, Style};
 pub struct FrameBuffer {
     width: u16,
     height: u16,
-    pub(super) color: Vec<Rgb>,
+    /// Packed: see [`pack`].
+    pub(super) color: Vec<u32>,
     pub(super) depth: Vec<f64>,
     pub(super) tags: Vec<u32>,
 }
@@ -65,7 +80,7 @@ impl FrameBuffer {
         self.width = width;
         self.height = height;
         let count = usize::from(width) * usize::from(height);
-        self.color.resize(count, Rgb::BLACK);
+        self.color.resize(count, pack(Rgb::BLACK));
         self.depth.resize(count, 0.0);
         self.tags.resize(count, 0);
     }
@@ -84,7 +99,7 @@ impl FrameBuffer {
 
     /// Fill every pixel with `sky` and clear the depth and the tags.
     pub fn clear(&mut self, sky: Rgb) {
-        self.color.fill(sky);
+        self.color.fill(pack(sky));
         self.depth.fill(0.0);
         self.tags.fill(0);
     }
@@ -98,7 +113,7 @@ impl FrameBuffer {
     #[must_use]
     pub fn pixel(&self, x: u16, y: u16) -> Option<Rgb> {
         self.index(x, y)
-            .and_then(|index| self.color.get(index).copied())
+            .and_then(|index| self.color.get(index).copied().map(unpack))
     }
 
     /// The view depth of pixel `(x, y)`, or `None` where nothing was drawn (or outside).
@@ -113,6 +128,32 @@ impl FrameBuffer {
     #[must_use]
     pub fn tag(&self, x: u16, y: u16) -> Option<u32> {
         self.tags.get(self.index(x, y)?).copied()
+    }
+
+    /// Make the buffer `pixels` large and give everything it holds, row by row, for a backend
+    /// that draws elsewhere to fill: the colours (each `u32`'s bytes, from the lowest, are red,
+    /// green, blue and `255`), the depths (`1 / z`, `0` where nothing is drawn) and the tags.
+    /// What they hold before is unspecified.
+    pub fn buffers_mut(&mut self, pixels: Size) -> (&mut [u32], &mut [f64], &mut [u32]) {
+        self.resize_pixels(pixels);
+        (&mut self.color, &mut self.depth, &mut self.tags)
+    }
+
+    /// The colours (packed) and depths of row `y`; empty outside.
+    pub(super) fn row(&self, y: u16) -> (&[u32], &[f64]) {
+        let width = usize::from(self.width);
+        let start = usize::from(y) * width;
+        (
+            self.color.get(start..start + width).unwrap_or_default(),
+            self.depth.get(start..start + width).unwrap_or_default(),
+        )
+    }
+
+    /// The tags of row `y`; empty outside.
+    pub(super) fn row_tags(&self, y: u16) -> &[u32] {
+        let width = usize::from(self.width);
+        let start = usize::from(y) * width;
+        self.tags.get(start..start + width).unwrap_or_default()
     }
 
     /// FNV-1a over the size and every pixel's colour and depth bits: equal buffers have equal
@@ -131,7 +172,8 @@ impl FrameBuffer {
         {
             feed(byte);
         }
-        for (color, depth) in self.color.iter().zip(&self.depth) {
+        for (&color, depth) in self.color.iter().zip(&self.depth) {
+            let color = unpack(color);
             feed(color.r);
             feed(color.g);
             feed(color.b);
@@ -212,66 +254,19 @@ impl FrameBuffer {
     }
 
     /// The pixels as an image (three bytes per pixel, red, green and blue, rows top to bottom),
-    /// for a presenter that shows images at pixel resolution: see [`Self::image`].
+    /// for a presenter that shows images at pixel resolution: see [`Self::image`]. A
+    /// [`RenderBackend`](super::RenderBackend) gives a finished one without a copy of its own.
     #[must_use]
     pub fn image_payload(&self) -> ImagePayload {
-        self.image_payload_with(|_| None)
-    }
-
-    /// [`Self::image_payload`] with the pixels nothing covered (the sky) coloured by
-    /// `uncovered(row)` where it gives a colour (a gradient behind the scene).
-    #[must_use]
-    pub fn image_payload_with(
-        &self,
-        mut uncovered: impl FnMut(u16) -> Option<Rgb>,
-    ) -> ImagePayload {
-        let mut bytes = Vec::with_capacity(self.color.len() * 3);
-        let width = usize::from(self.width);
-        for row in 0..self.height {
-            let start = usize::from(row) * width;
-            let sky = uncovered(row);
-            for (color, depth) in self.color[start..start + width]
+        ImagePayload::Pixels {
+            bytes: self
+                .color
                 .iter()
-                .zip(&self.depth[start..start + width])
-            {
-                let color = match sky {
-                    Some(sky) if *depth <= 0.0 => sky,
-                    _ => *color,
-                };
-                bytes.extend_from_slice(&[color.r, color.g, color.b]);
-            }
-        }
-        ImagePayload::Pixels {
-            bytes: bytes.into(),
-            width: u32::from(self.width),
-            height: u32::from(self.height),
-            format: ImagePixelFormat::Rgb8,
-        }
-    }
-
-    /// [`Self::image_payload`] with every pixel passed through `shade(x, y, scene)`, where
-    /// `scene` is its colour, or `None` where nothing covered it (the sky): for an image
-    /// shaded per pixel (stars, a palette) without reading the buffer pixel by pixel.
-    #[must_use]
-    pub fn image_payload_shaded(
-        &self,
-        mut shade: impl FnMut(u16, u16, Option<Rgb>) -> Rgb,
-    ) -> ImagePayload {
-        let mut bytes = Vec::with_capacity(self.color.len() * 3);
-        let width = usize::from(self.width);
-        for row in 0..self.height {
-            let start = usize::from(row) * width;
-            for (x, (color, depth)) in (0..self.width).zip(
-                self.color[start..start + width]
-                    .iter()
-                    .zip(&self.depth[start..start + width]),
-            ) {
-                let color = shade(x, row, (*depth > 0.0).then_some(*color));
-                bytes.extend_from_slice(&[color.r, color.g, color.b]);
-            }
-        }
-        ImagePayload::Pixels {
-            bytes: bytes.into(),
+                .flat_map(|&color| {
+                    let color = unpack(color);
+                    [color.r, color.g, color.b]
+                })
+                .collect(),
             width: u32::from(self.width),
             height: u32::from(self.height),
             format: ImagePixelFormat::Rgb8,
