@@ -149,19 +149,30 @@ pub mod symbols {
 ///
 /// Made by [`Atoms::freeze`] and used by [`Atoms::with_base`]: its atoms have the same ids
 /// everywhere, so code interning the same names finds them without allocating. Immutable and
-/// shared across threads.
+/// shared across threads. Compact: every text is a range of one buffer, and the string atoms
+/// are found through one open-addressed table of ids.
 pub struct AtomBase {
     entries: Box<[BaseEntry]>,
-    /// String atoms by content (hashed like [`Atoms`]'s own map).
-    map: std::collections::HashMap<Box<[u16]>, Atom, UnitsHashBuilder>,
+    /// The texts of the string atoms and symbol descriptions.
+    units: Box<[u16]>,
+    /// String atoms by content: ids plus one (0 for an empty slot), a power-of-two length
+    /// at least twice their count, probed linearly from the text's hash.
+    slots: Box<[u32]>,
     registry: BTreeMap<Box<[u16]>, Atom>,
 }
 
+/// A range of [`AtomBase::units`].
+#[derive(Clone, Copy)]
+struct Text {
+    start: u32,
+    len: u32,
+}
+
 enum BaseEntry {
-    Str(Box<[u16]>),
+    Str(Text),
     Free,
     Sym {
-        description: Option<Box<[u16]>>,
+        description: Option<Text>,
         registered: bool,
     },
 }
@@ -177,6 +188,76 @@ impl AtomBase {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    fn text(&self, t: Text) -> &[u16] {
+        self.units
+            .get(t.start as usize..t.start as usize + t.len as usize)
+            .unwrap_or(&[])
+    }
+
+    /// The text of string atom `i`.
+    fn string(&self, i: usize) -> Option<&[u16]> {
+        match self.entries.get(i)? {
+            BaseEntry::Str(t) => Some(self.text(*t)),
+            _ => None,
+        }
+    }
+
+    fn slot_of(units: &[u16], slots: usize) -> usize {
+        use std::hash::BuildHasher;
+        #[allow(clippy::cast_possible_truncation)] // Masked to the table.
+        let h = UnitsHashBuilder::default().hash_one(units) as usize;
+        h & (slots - 1)
+    }
+
+    /// The string atom whose text is `units`.
+    fn find(&self, units: &[u16]) -> Option<Atom> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = Self::slot_of(units, self.slots.len());
+        loop {
+            let id = self.slots[i].checked_sub(1)?;
+            if self.string(id as usize) == Some(units) {
+                return Some(Atom(id));
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// A base of `entries` over `units`, indexing its string atoms.
+    fn new(entries: Vec<BaseEntry>, units: Vec<u16>, registry: BTreeMap<Box<[u16]>, Atom>) -> Self {
+        let strings = entries
+            .iter()
+            .filter(|e| matches!(e, BaseEntry::Str(_)))
+            .count();
+        let mut base = Self {
+            entries: entries.into_boxed_slice(),
+            units: units.into_boxed_slice(),
+            slots: Box::default(),
+            registry,
+        };
+        if strings == 0 {
+            return base;
+        }
+        let len = (strings * 2).next_power_of_two();
+        let mut slots = vec![0u32; len];
+        for (id, e) in base.entries.iter().enumerate() {
+            let BaseEntry::Str(t) = e else {
+                continue;
+            };
+            let text = base.text(*t);
+            let mut i = Self::slot_of(text, len);
+            // Each text once (a table never interns one twice), so no duplicates to skip.
+            while slots[i] != 0 {
+                i = (i + 1) & (len - 1);
+            }
+            slots[i] = u32::try_from(id + 1).unwrap_or(u32::MAX);
+        }
+        base.slots = slots.into_boxed_slice();
+        base
     }
 }
 
@@ -323,7 +404,7 @@ impl Atoms {
                     description,
                     registered,
                 } => Entry::Sym {
-                    description: description.as_deref().map(ConstStr::from_slice),
+                    description: description.map(|t| ConstStr::from_slice(base.text(t))),
                     registered: *registered,
                 },
             })
@@ -343,54 +424,52 @@ impl Atoms {
     /// are left out (their ids stay unused).
     #[must_use]
     pub fn freeze(&self) -> AtomBase {
-        let mut map = std::collections::HashMap::default();
+        let mut units: Vec<u16> = Vec::new();
+        let mut keep = |text: &[u16]| {
+            let start = u32::try_from(units.len()).unwrap_or(u32::MAX);
+            units.extend_from_slice(text);
+            Text {
+                start,
+                len: u32::try_from(text.len()).unwrap_or(0),
+            }
+        };
         let entries = self
             .entries
             .iter()
             .enumerate()
-            .map(|(i, e)| {
-                let atom = Atom(u32::try_from(i).unwrap_or(u32::MAX));
-                let text: Option<Box<[u16]>> = match e {
-                    Entry::Str(s) if !self.collectable[i] => Some(s.units().into()),
-                    Entry::Base(_) => self.base.as_ref().and_then(|b| match &b.entries[i] {
-                        BaseEntry::Str(units) => Some(units.clone()),
-                        _ => None,
-                    }),
-                    Entry::Sym {
-                        description,
-                        registered,
-                    } => {
-                        return BaseEntry::Sym {
-                            description: description.as_ref().map(|d| d.units().into()),
-                            registered: *registered,
-                        };
-                    }
-                    _ => None,
-                };
-                text.map_or(BaseEntry::Free, |units| {
-                    map.insert(units.clone(), atom);
-                    BaseEntry::Str(units)
-                })
+            .map(|(i, e)| match e {
+                Entry::Str(s) if !self.collectable[i] => BaseEntry::Str(keep(s.units())),
+                Entry::Base(_) => self
+                    .base
+                    .as_ref()
+                    .and_then(|b| b.string(i))
+                    .map_or(BaseEntry::Free, |text| BaseEntry::Str(keep(text))),
+                Entry::Sym {
+                    description,
+                    registered,
+                } => BaseEntry::Sym {
+                    description: description.as_ref().map(|d| keep(d.units())),
+                    registered: *registered,
+                },
+                _ => BaseEntry::Free,
             })
             .collect();
-        AtomBase {
-            entries,
-            map,
-            registry: self.registry.clone(),
-        }
+        AtomBase::new(entries, units, self.registry.clone())
     }
 
     /// The base's atom for `units`, if it has one.
     fn in_base(&self, units: &[u16]) -> Option<Atom> {
-        self.base.as_ref().and_then(|b| b.map.get(units).copied())
+        self.base.as_ref().and_then(|b| b.find(units))
     }
 
     /// The string of base atom `a`.
     fn base_string(&self, a: Atom) -> ConstStr {
-        match self.base.as_ref().and_then(|b| b.entries.get(a.0 as usize)) {
-            Some(BaseEntry::Str(units)) => ConstStr::from_slice(units),
-            _ => ConstStr::from_slice(&[]),
-        }
+        ConstStr::from_slice(
+            self.base
+                .as_ref()
+                .and_then(|b| b.string(a.0 as usize))
+                .unwrap_or(&[]),
+        )
     }
 
     /// Interns UTF-16 text as a string atom.
