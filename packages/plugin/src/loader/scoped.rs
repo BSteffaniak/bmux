@@ -779,14 +779,10 @@ impl DefinitionArtifact {
             .as_ref()
             .is_some_and(|(_, selected_role)| *selected_role != role)
             || !self.metadata.roles.contains(&role)
-            || self
-                .metadata
-                .required_capabilities
-                .iter()
-                .any(|capability| !available_capabilities.contains(capability))
         {
-            return Err(failure("component role or required capability unavailable"));
+            return Err(failure("component role unavailable"));
         }
+        self.require_capabilities(available_capabilities)?;
         let scope = InstanceScope::new(runtime);
         // Plug-rt grants the instance exactly the host IO its plugin declared.
         let host_io = match &self.backend {
@@ -876,6 +872,24 @@ impl DefinitionArtifact {
             .map_err(|_| failure("execution state poisoned"))?
             .retained = Some(execution.clone());
         Ok(execution)
+    }
+
+    /// Refuse to run without the capabilities the plugin requires.
+    fn require_capabilities(&self, available: &[String]) -> Result<()> {
+        let missing = self
+            .metadata
+            .required_capabilities
+            .iter()
+            .filter(|capability| !available.contains(capability))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(failure(format!(
+                "it needs {}, which no running plugin provides",
+                missing.join(", ")
+            )));
+        }
+        Ok(())
     }
 }
 
