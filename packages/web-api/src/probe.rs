@@ -82,3 +82,76 @@ pub fn phase(phase: Phase) -> Guard {
     }
     Guard(hook.map(|hook| (hook, phase)))
 }
+
+/// The stage of setting up a document's platform a native call belongs to (debug builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// The prelude's definitions: everything every document of the process sets up alike,
+    /// which a realm image may capture once. Natives called here must not read the document.
+    Definitions,
+    /// The prelude's per-document attach stage (`__bmux.attach`): the document's URL, base,
+    /// origin, frames and `document` object.
+    Attach,
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The stage under way on this thread (documents set up on the thread that runs them).
+    static STAGE: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+}
+
+/// The natives called since the last document's definitions stage began, on any thread
+/// (hosts may run a page's scripts on a thread of their own).
+#[cfg(debug_assertions)]
+static NATIVE_CALLS: std::sync::Mutex<Vec<(Stage, &'static str)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(debug_assertions)]
+fn calls() -> std::sync::MutexGuard<'static, Vec<(Stage, &'static str)>> {
+    NATIVE_CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Records a call of the native `name` when a stage is under way (debug builds; a no-op in
+/// release builds).
+#[inline]
+pub(crate) fn native_called(name: &'static str) {
+    #[cfg(debug_assertions)]
+    if let Some(stage) = STAGE.with(std::cell::Cell::get) {
+        calls().push((stage, name));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = name;
+}
+
+/// Runs `body` as `stage` of setting up a document's platform: native calls are recorded for
+/// [`native_calls`] (debug builds). A definitions stage that is not nested in another stage
+/// (a frame's set up while its parent attaches) starts a new log.
+pub(crate) fn in_stage<T>(stage: Stage, body: impl FnOnce() -> T) -> T {
+    #[cfg(debug_assertions)]
+    {
+        let outer = STAGE.with(|s| s.replace(Some(stage)));
+        if stage == Stage::Definitions && outer.is_none() {
+            calls().clear();
+        }
+        let result = body();
+        STAGE.with(|s| s.set(outer));
+        result
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = stage;
+        body()
+    }
+}
+
+/// The natives the last document set up called, in order, with the stage of each call.
+///
+/// The definitions stage's must not depend on the document. Debug builds only, for a test of
+/// the prelude's definitions / attach split; documents set up concurrently share the log.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn native_calls() -> Vec<(Stage, &'static str)> {
+    calls().clone()
+}

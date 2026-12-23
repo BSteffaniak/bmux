@@ -273,11 +273,7 @@ pub fn open<'js, R: JsRuntime<'js>>(
         return Ok(None);
     };
     let child = new_state(parent, document, realm, element);
-    let installed = in_realm(rt, realm, || -> JsResult<()> {
-        natives::install(rt, &child)?;
-        rt.eval_script(platform::PRELUDE, "bmux:prelude.js")
-            .map(|_| ())
-    });
+    let installed = in_realm(rt, realm, || platform::install_platform(rt, &child));
     if let Err(error) = installed {
         let text = platform::exception_text(rt, error);
         parent
@@ -525,6 +521,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 let owned = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
                     crate::runtime::JsError::Message("a native has no document state".into())
                 })?;
+                crate::probe::native_called($name);
                 let $s = &owned;
                 let _ = &$call;
                 $body

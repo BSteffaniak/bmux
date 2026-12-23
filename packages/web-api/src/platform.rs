@@ -586,6 +586,25 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
     Ok(object)
 }
 
+/// Installs the web platform in the current realm for the document of `state`: the natives,
+/// then the prelude's definitions (what every document of the process sets up alike), then
+/// its attach stage (`__bmux.attach`: what this document's URL, origin, frames and `document`
+/// object decide).
+///
+/// # Errors
+///
+/// * A native cannot be created, or the prelude throws.
+pub fn install_platform<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    natives::install(rt, state)?;
+    let _prelude = crate::probe::phase(crate::probe::Phase::Prelude);
+    crate::probe::in_stage(crate::probe::Stage::Definitions, || {
+        rt.eval_script(PRELUDE, "bmux:prelude.js").map(|_| ())
+    })?;
+    crate::probe::in_stage(crate::probe::Stage::Attach, || {
+        engine_call(rt, "attach", Vec::new()).map(|_| ())
+    })
+}
+
 pub fn engine_call<'js, R: JsRuntime<'js>>(
     rt: &R,
     name: &str,
@@ -647,11 +666,7 @@ impl<E: JsEngine> WebPlatform<E> {
         });
         state.frame.frames.register(&state);
         engine.enter(|rt| -> Result<(), String> {
-            natives::install(rt, &state).map_err(|error| exception_text(rt, error))?;
-            let _prelude = crate::probe::phase(crate::probe::Phase::Prelude);
-            rt.eval_script(PRELUDE, "bmux:prelude.js")
-                .map(|_| ())
-                .map_err(|error| exception_text(rt, error))
+            install_platform(rt, &state).map_err(|error| exception_text(rt, error))
         })?;
         engine.setup_done();
         Ok(Self {

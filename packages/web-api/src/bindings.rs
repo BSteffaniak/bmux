@@ -879,6 +879,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of($bs)?;
+                crate::probe::native_called($name);
                 #[allow(clippy::redundant_closure_call)]
                 // The closure lets a body `return` early.
                 let value = (|| $body)();
@@ -894,6 +895,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of(state)?;
+                crate::probe::native_called($name);
                 let _ = &$s;
                 #[allow(clippy::redundant_closure_call)]
                 // The closure lets a body `return` early.
@@ -912,6 +914,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of(state)?;
+                crate::probe::native_called($name);
                 let node = this_node($rt, &$call);
                 let Some($node) = node.filter(|_| !($slow && $s.bindings.slow.get())) else {
                     return script($rt, $name, $call);

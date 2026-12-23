@@ -2991,7 +2991,9 @@
   // ---------- performance (High Resolution Time, Performance Timeline, User Timing) ----------
   // Document time is the time origin's clock: the navigation starts at 0, and the fetch of
   // the document itself is not measured (its timing fields equal the time origin).
-  const timeOrigin = Date.now();
+  // The time origin is the document's: taken when it attaches.
+  const nativeDateNow = Date.now;
+  let timeOrigin = 0;
   Date.now = () => timeOrigin + now;
   const ENTRY_TYPES = Object.freeze(["mark", "measure", "navigation", "paint", "resource"]);
   const timeline = []; // buffered entries in insertion order
@@ -3033,11 +3035,10 @@
     requestStart: startTime, responseStart: end, responseEnd: end, transferSize: size, encodedBodySize: size,
     decodedBodySize: size, responseStatus: 200, renderBlockingStatus: "non-blocking", serverTiming: [],
   });
-  const navigationEntry = entry(PerformanceNavigationTiming, Object.assign(resourceFields(locationHrefAtStart(), "navigation", 0, 0, 0), {
+  // The document's navigation entry, the timeline's first (made when it attaches).
+  const navigationEntry = () => entry(PerformanceNavigationTiming, Object.assign(resourceFields(H.resolve(""), "navigation", 0, 0, 0), {
     entryType: "navigation", type: "navigate", redirectCount: 0, unloadEventStart: 0, unloadEventEnd: 0, activationStart: 0,
   }));
-  function locationHrefAtStart() { return H.resolve(""); }
-  timeline.push(navigationEntry);
   function addEntry(e) {
     timeline.push(e);
     queuePerformanceEntry(e);
@@ -3247,12 +3248,13 @@
   // navigations (and traversal past this document's entries) belong to the
   // host; same-document ones (fragments, pushState) happen here and are
   // reported to the host as URL changes.
-  let locationHref = H.documentUrl();
+  // The document's URL and first entry are set when it attaches.
+  let locationHref = "";
   // The document base URL: the document URL, except in a `srcdoc` / `about:blank` frame,
   // whose base is its parent's.
-  const inheritedBase = H.inheritedBase();
+  let inheritedBase = null;
   const baseHref = () => inheritedBase === null ? locationHref : inheritedBase;
-  const entries = [{ url: locationHref, state: null }];
+  const entries = [];
   let entryIndex = 0;
   const URL_PUSH = 0, URL_REPLACE = 1, URL_TRAVERSE = 2;
 
@@ -3476,7 +3478,7 @@
   Object.defineProperty(G, "frames", { configurable: true, get: () => framesView });
   G.name = "";
   G.isSecureContext = true;
-  G.origin = H.frameOrigin();
+  G.origin = ""; // the document's, when it attaches
 
   function computedStyle(el, pseudo) {
     const id = el && el[ID];
@@ -4847,20 +4849,23 @@
   };
   G.CustomElementRegistry = function CustomElementRegistry() { throw new TypeError("Illegal constructor"); };
 
-  // Host bridge objects, configured by the host (see HostBridge).
-  for (const entry of H.bridges()) {
-    const global = entry[0];
-    const methods = entry.slice(1);
-    const api = {};
-    for (const m of methods) {
-      api[m] = function (value) {
-        const payload = value === undefined ? "null" : JSON.stringify(value);
-        const reply = H.bridge(global, m, payload === undefined ? "null" : payload);
-        return reply === undefined || reply === null ? undefined : JSON.parse(reply);
-      };
+  // Host bridge objects, configured by the host (see HostBridge), defined when the document
+  // attaches.
+  function defineBridges() {
+    for (const entry of H.bridges()) {
+      const global = entry[0];
+      const methods = entry.slice(1);
+      const api = {};
+      for (const m of methods) {
+        api[m] = function (value) {
+          const payload = value === undefined ? "null" : JSON.stringify(value);
+          const reply = H.bridge(global, m, payload === undefined ? "null" : payload);
+          return reply === undefined || reply === null ? undefined : JSON.parse(reply);
+        };
+      }
+      Object.freeze(api);
+      Object.defineProperty(G, global, { value: api, enumerable: true, configurable: false, writable: false });
     }
-    Object.freeze(api);
-    Object.defineProperty(G, global, { value: api, enumerable: true, configurable: false, writable: false });
   }
 
   Object.assign(G, {
@@ -4900,9 +4905,8 @@
     Object.defineProperty(G, name, { value: securityClasses[name], writable: true, configurable: true });
   }
   Object.defineProperty(G, "SecurityPolicyViolationEvent", { value: SecurityPolicyViolationEvent, writable: true, configurable: true });
-  refreshEvalGuard();
 
-  G.document = wrap(H.document());
+  G.document = null; // the document's wrapper, when it attaches
   Object.defineProperty(G, "event", { value: undefined, writable: true });
 
   // ---------- unhandled promise rejections ----------
@@ -5021,7 +5025,30 @@
   }
 
   scripts.fireHosted = fireHostedScript;
+
+  // ---------- attaching the document ----------
+  // Everything above defines the platform alike for every document of the process (a realm
+  // image may capture it once) and reads nothing of the document. What the document decides
+  // is read here, once: the host calls `attach` right after the definitions (or after
+  // restoring them). In the order the definitions used to read them.
+  let attached = false;
+  function attach() {
+    if (attached) return;
+    attached = true;
+    timeOrigin = nativeDateNow();
+    timeline.unshift(navigationEntry());
+    locationHref = H.documentUrl();
+    inheritedBase = H.inheritedBase();
+    entries.push({ url: locationHref, state: null });
+    G.origin = H.frameOrigin();
+    defineBridges();
+    refreshEvalGuard();
+    // Made as before the bindings were installed (the script path).
+    G.document = wrapScript(H.document());
+  }
+
   const engine = {
+    attach,
     scripts,
     repinRemoved,
     wrap,

@@ -472,6 +472,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 let $rc = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
                     crate::runtime::JsError::Message("a native has no document state".into())
                 })?;
+                crate::probe::native_called($name);
                 let $s: &State = &$rc;
                 let _ = $s;
                 let $a = Args::new($rt, &call);
@@ -492,6 +493,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 let $s = state.downcast_ref::<State>().ok_or_else(|| {
                     crate::runtime::JsError::Message("a native has no document state".into())
                 })?;
+                crate::probe::native_called($name);
                 let $a = Args::new($rt, &call);
                 let _ = &$s;
                 let _ = &$a;
