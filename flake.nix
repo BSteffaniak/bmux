@@ -115,6 +115,15 @@
         llvmTools = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
+        # Just llvm-profdata and llvm-cov of `llvmTools` (rustc's own LLVM), on the dev shell's
+        # PATH without its cargo and rustc: profile-guided builds (scripts/pgo.sh) merge their
+        # training profiles with it.
+        llvmProfileTools = pkgs.runCommand "llvm-profile-tools" { } ''
+          mkdir -p $out/bin
+          for tool in llvm-profdata llvm-cov; do
+            ln -s ${llvmTools}/lib/rustlib/*/bin/$tool $out/bin/$tool
+          done
+        '';
         # The same Rust release with an aarch64 Linux target, for `nix develop .#aarch64` on
         # x86-64 Linux: tests of aarch64 SIMD kernels run under QEMU's user-mode emulation. A
         # toolchain of its own, for the reason above; static musl binaries, linked with Rust's
@@ -197,6 +206,7 @@
               with pkgs;
               [
                 rustToolchain
+                llvmProfileTools
                 cargo-deny
                 cargoNextest
                 rust-analyzer
