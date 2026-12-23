@@ -489,7 +489,7 @@ async fn installed_plugins_follow_their_selection() {
 /// The attach client `bmux drive` runs on `session`.
 #[cfg(feature = "bundled-plugin-playbook")]
 fn attach_pid(session: &str) -> u32 {
-    let listed = std::process::Command::new("/bin/ps")
+    let listed = std::process::Command::new("ps")
         .args(["-Ao", "pid=,command="])
         .output()
         .expect("list processes");
