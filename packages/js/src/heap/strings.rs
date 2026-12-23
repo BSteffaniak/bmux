@@ -343,17 +343,6 @@ impl Heap {
         }
     }
 
-    /// The handles a rope refers to (its parts, or its flat copy), for tracing.
-    pub(crate) fn rope_children(&self, g: Gc, refs: &mut Vec<Gc>) {
-        if let Some(StrCell::Rope(rope)) = self.space.string(g) {
-            for raw in [rope.left.get(), rope.right.get(), rope.flat.get()] {
-                if raw != 0 {
-                    refs.push(Gc::from_raw(raw));
-                }
-            }
-        }
-    }
-
     /// Whether two strings have the same code units.
     #[must_use]
     pub fn str_eq(&self, a: JsStr, b: JsStr) -> bool {

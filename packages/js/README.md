@@ -413,8 +413,8 @@ return every empty region at each collection, so a stale handle into a freed reg
 When the system refuses 32 GiB of address space (32-bit targets, address-space limits) the cage
 shrinks by fourths to as little as 64 MiB; without virtual memory (WebAssembly) it is 256 MiB
 allocated up front. A heap that comes within an eighth of its cage collects and, if still that
-full, stops the script with the heap-limit termination. A collection runs once as many bytes
-were allocated as survived the previous one (at least 1 MiB). Survivors' slot and element
+full, stops the script with the heap-limit termination. Collections are paced by the
+generational rules below (a young generation of at least 256 KiB). Survivors' slot and element
 vectors are shrunk to fit during the sweep once they have survived a collection before (a young
 survivor is often still growing, or about to die; the header's second flag bit records it).
 
@@ -883,10 +883,15 @@ since the last collection (free lists are per region, so other regions' chains s
 frees only young unmarked cells; young survivors become old. Weak processing in a minor
 collection counts old cells as live and covers every weak container (a registry, since old
 `WeakRef`s and `WeakMap`s may hold young referents), lane 4's host weak table and the
-private-element side table. Pacing: a minor collection every 1/8 of the old size (1–8 MiB),
-scaled up to 16x while most of the young generation survives (then minor collections only move
-marking forward); a major collection once as many bytes were allocated since the last one as it
-left live. GC-stress runs alternate (every fourth collection is major) and verify after each
+private-element side table. Pacing: a minor collection every 1/8 of the old size (256 KiB–8
+MiB), scaled up to 16x while most of the young generation survives (then minor collections only
+move marking forward; a major collection with no minor one since halves the scale, which only
+minor collections measure), never past the next major collection's allocation limit; a major
+collection once as many bytes were allocated since the last one as it left live (at least 768
+KiB; the cycle before a major collection no longer counts toward the next one). A React-hooks
+style script whose renders' objects die young (2–3% of each young generation survives) then
+runs two minor collections per major one and peaks near its live size plus 256 KiB. GC-stress
+runs alternate (every fourth collection is major) and verify after each
 minor collection that no live cell points at a dead young cell (`verify_generations`): removing
 the barrier makes test262 under `BMUX_JS_GC_STRESS` fail at once. Mermaid's pauses: median
 0.25–0.44 ms, max 1.9–3.5 ms (from 1.2 / 3.7–4.3). Instructions: +0.2 to +2.9% (the barrier's

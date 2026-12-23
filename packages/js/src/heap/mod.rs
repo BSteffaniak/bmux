@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use space::Space;
+use space::Traced;
 pub use space::{AdoptRegion, SpaceOptions, StrUnits};
 
 use crate::object::{
@@ -65,7 +66,8 @@ impl Env {
 /// The heap.
 pub struct Heap {
     space: Space,
-    worklist: Vec<Gc>,
+    /// The current collection's marking state.
+    marker: Marker,
     /// The empty string (one shared cell, always live).
     empty: crate::string::JsStr,
     /// The one-unit ASCII strings, made on first use and always live (raw handles, 0 for
@@ -77,10 +79,6 @@ pub struct Heap {
     /// interpreter truncates the list to its activation's base at each safe point (where every
     /// live value is in a register), and a top-level host call clears it.
     pub(crate) pins: Vec<Gc>,
-    /// Estimated bytes of the cells marked so far in this collection.
-    live_bytes: usize,
-    /// Cells marked so far in this collection.
-    marked: usize,
     /// Cells the last finished lazy sweep freed.
     freed_before: usize,
     /// UTF-16 copies of one-byte strings read through `Heap::units`, by raw handle (dropped at
@@ -111,9 +109,6 @@ pub struct Heap {
     /// A fixed collection interval in allocated bytes (GC stress testing); `None` adapts to
     /// the live size.
     pub gc_interval: Option<usize>,
-    /// The current collection is a minor one: it marks only young cells (old ones are live)
-    /// and traces old cells only through the remembered set.
-    minor: bool,
     /// Old cells the write barrier recorded since the last collection.
     remembered: Vec<Gc>,
     /// Old ropes flattened since the last collection (they now point at a young flat
@@ -188,14 +183,22 @@ pub const MAX_INLINE_SLOTS: usize = 16;
 /// once as many bytes were allocated as survived (the heap at most doubles between
 /// collections), so peak memory tracks the live size while a collection costs at most one
 /// mark per allocated byte.
-const MIN_GC_THRESHOLD: usize = 1 << 20;
+const MIN_GC_THRESHOLD: usize = 1 << 18;
 
 /// Young bytes allocated between collections (a minor collection traces what survived of
-/// them plus the remembered old cells).
-const YOUNG_BYTES: usize = 1 << 20;
+/// them plus the remembered old cells). Small: a script whose young objects mostly die (React
+/// style renders) then peaks near its live size, and minor collections cost what survives.
+const YOUNG_BYTES: usize = 1 << 18;
 
-/// The least old-generation size a major collection waits for.
-const MIN_MAJOR_LIMIT: usize = 1 << 20;
+/// The most young bytes between collections before scaling: a big heap with a high survival
+/// rate (splay) pays for each minor collection in cache misses, so it keeps them rare.
+const MAX_YOUNG_BYTES: usize = 8 << 20;
+
+/// The least allocation volume a major collection waits for (its limit is the live size the
+/// last one found, at least this). Under the 1 MiB it was, a script whose live size is a few
+/// hundred KiB peaks lower; under about 768 KiB, its major collections (each a trace of the
+/// whole live heap) cost more than the gate allows (React-style hooks).
+const MIN_MAJOR_LIMIT: usize = 3 << 18;
 
 /// The bytes a sparse element holds (see [`external`]).
 pub const SPARSE_ENTRY: usize = external::btree_entry::<u32, (Slot, crate::shape::Attrs)>();
@@ -234,8 +237,7 @@ impl Heap {
             empty,
             chars: Vec::new(),
             pins: Vec::new(),
-            live_bytes: 0,
-            marked: 0,
+            marker: Marker::default(),
             freed_before: 0,
             weak_seen: Vec::new(),
             widened: std::cell::RefCell::default(),
@@ -243,14 +245,12 @@ impl Heap {
             host_weak: BTreeMap::new(),
             freed_host_keys: Vec::new(),
             pin_objects: false,
-            worklist: Vec::new(),
             finalized: Vec::new(),
             gc_interval: None,
             bytes: 0,
             allocated_since_gc: 0,
             gc_threshold: MIN_GC_THRESHOLD,
             collections: 0,
-            minor: false,
             remembered: Vec::new(),
             remembered_ropes: std::cell::RefCell::default(),
             weak_all: Vec::new(),
@@ -637,21 +637,9 @@ impl Heap {
     // ----- marking -----
 
     /// Marks a handle as reachable.
+    #[inline]
     pub fn mark(&mut self, g: Gc) {
-        // A minor collection does not trace into old cells (they are live).
-        if self.minor && self.space.is_old(g) {
-            return;
-        }
-        if self.space.mark(g) {
-            match self.space.kind(g) {
-                // Leaves: account for them now instead of a trip through the worklist.
-                space::KIND_STR16 | space::KIND_STR8 | space::KIND_BIGINT | space::KIND_SLOTS => {
-                    self.live_bytes += self.space.cell_bytes(g);
-                    self.marked += 1;
-                }
-                _ => self.worklist.push(g),
-            }
-        }
+        self.marker.mark(&self.space, g);
     }
 
     /// Marks a value's referent.
@@ -673,230 +661,22 @@ impl Heap {
         self.space.is_live(g)
     }
 
-    fn trace_slot(refs: &mut Vec<Gc>, s: &Slot) {
-        match s {
-            Slot::Data(v) => refs.extend(v.as_cell()),
-            Slot::LazyPrototype | Slot::LazyBuiltin(_) | Slot::LazyAccessor(_) => {}
-            Slot::Accessor { get, set } => {
-                refs.extend(get.iter().copied());
-                refs.extend(set.iter().copied());
-            }
-        }
-    }
-
-    fn push_value(refs: &mut Vec<Gc>, v: &Value) {
-        refs.extend(v.as_cell());
-    }
-
-    fn trace_generator(refs: &mut Vec<Gc>, g: &GeneratorData) {
-        if let Some(f) = &g.frame {
-            refs.extend(f.regs.iter().filter_map(crate::value::Val::as_cell));
-            refs.extend(f.env.iter().copied());
-            refs.extend(f.this.as_cell());
-            refs.extend(f.callee.iter().copied());
-            refs.extend(f.new_target.as_cell());
-        }
-        refs.extend(g.promise.iter().copied());
-        for r in &g.queue {
-            Self::push_value(refs, &r.value);
-            refs.push(r.promise);
-        }
-    }
-
-    fn trace_map(refs: &mut Vec<Gc>, m: &MapData) {
-        for (k, v) in m.entries.iter().flatten() {
-            Self::push_value(refs, k);
-            Self::push_value(refs, v);
-        }
-    }
-
-    #[allow(clippy::too_many_lines)] // One arm per object kind.
-    /// Pushes the cells `g` refers to; returns its estimated size (for collection pacing).
-    fn children(&self, g: Gc, refs: &mut Vec<Gc>) -> usize {
-        if let Some(e) = self.space.env(g) {
-            refs.extend(e.slots.iter().filter_map(crate::value::Val::as_cell));
-            refs.extend(e.parent.iter().copied());
-            refs.extend(e.with_object.iter().copied());
-            refs.extend(e.extra_vars.iter().copied());
-            return self.space.cell_bytes(g);
-        }
-        let Some(o) = self.space.object(g) else {
-            self.rope_children(g, refs);
-            return self.space.cell_bytes(g);
-        };
-        {
-            refs.extend(o.proto.iter().copied());
-            match &o.props {
-                Props::Shaped(slots) => {
-                    if let Some(p) = slots.cell_payload() {
-                        refs.push(self.space.cell_of_payload(p.cast()));
-                    }
-                    for &s in slots.as_slice() {
-                        if let Some(v) = s.as_data() {
-                            refs.extend(v.as_cell());
-                        } else if let Some(pair) = s.pair() {
-                            // The pair cell is a leaf: its functions are traced here.
-                            refs.push(self.space.cell_of_payload(pair));
-                            Self::trace_slot(refs, &s.unpack());
-                        }
-                    }
-                }
-                Props::Dict(d) => {
-                    for s in d.slots() {
-                        Self::trace_slot(refs, s);
-                    }
-                }
-            }
-            match o.elements.view() {
-                ElemsRef::Dense(v) => {
-                    v.for_each_cell(|g| refs.push(g));
-                }
-                ElemsRef::Sparse(m) => {
-                    for (s, _) in m.values() {
-                        Self::trace_slot(refs, s);
-                    }
-                }
-            }
-            match &o.kind {
-                ObjectKind::Function(c) => {
-                    refs.extend(c.env.iter().copied());
-                    refs.extend(c.home.iter().copied());
-                    for fr in c.fields() {
-                        Self::push_value(refs, &fr.key);
-                        refs.extend(fr.init.iter().copied());
-                    }
-                    for (_, p) in c.private_methods() {
-                        match p {
-                            PrivateElement::Field(v) => Self::push_value(refs, v),
-                            PrivateElement::Method(m) => refs.push(*m),
-                            PrivateElement::Accessor { get, set } => {
-                                refs.extend(get.iter().copied());
-                                refs.extend(set.iter().copied());
-                            }
-                        }
-                    }
-                }
-                ObjectKind::Native(n) => {
-                    for v in &n.data {
-                        Self::push_value(refs, v);
-                    }
-                }
-                ObjectKind::Bound(b) => {
-                    refs.push(b.target);
-                    Self::push_value(refs, &b.this);
-                    for v in &b.args {
-                        Self::push_value(refs, v);
-                    }
-                }
-                ObjectKind::Map(m) | ObjectKind::Set(m) => Self::trace_map(refs, m),
-                ObjectKind::Promise(p) => {
-                    if let PromiseState::Pending { fulfill, reject } = &p.state {
-                        for r in fulfill.iter().chain(reject) {
-                            if let Some((a, b, c)) = &r.capability {
-                                Self::push_value(refs, a);
-                                Self::push_value(refs, b);
-                                Self::push_value(refs, c);
-                            }
-                            match &r.handler {
-                                ReactionHandler::Callable(Some(v)) => Self::push_value(refs, v),
-                                ReactionHandler::Callable(None) => {}
-                                ReactionHandler::Resume { coroutine, .. } => {
-                                    refs.push(*coroutine);
-                                }
-                            }
-                        }
-                    } else if let PromiseState::Fulfilled(v) | PromiseState::Rejected(v) = &p.state
-                    {
-                        Self::push_value(refs, v);
-                    }
-                }
-                ObjectKind::Proxy(p) => {
-                    refs.extend(p.target.iter().copied());
-                    refs.extend(p.handler.iter().copied());
-                }
-                ObjectKind::Generator(gd) => Self::trace_generator(refs, gd),
-                ObjectKind::Arguments { env, .. } => refs.extend(env.iter().copied()),
-                ObjectKind::ArrayIterator { target, .. }
-                | ObjectKind::MapIterator { target, .. } => {
-                    refs.extend(target.iter().copied());
-                }
-                ObjectKind::RegExpStringIterator(r) => {
-                    Self::push_value(refs, &r.regexp);
-                    refs.push(r.string.0);
-                }
-                ObjectKind::AsyncFromSyncIterator(p) => {
-                    Self::push_value(refs, &p.0);
-                    Self::push_value(refs, &p.1);
-                }
-                ObjectKind::Intl(i) => {
-                    for v in i.values() {
-                        Self::push_value(refs, v);
-                    }
-                }
-                ObjectKind::IteratorHelper(h) => {
-                    Self::push_value(refs, &h.iterated.0);
-                    Self::push_value(refs, &h.iterated.1);
-                    Self::push_value(refs, &h.func);
-                    if let Some((i, n)) = &h.inner {
-                        Self::push_value(refs, i);
-                        Self::push_value(refs, n);
-                    }
-                }
-                ObjectKind::ForIn(f) => {
-                    refs.extend(f.object.iter().copied());
-                }
-                ObjectKind::Namespace(ns) => {
-                    refs.extend(ns.env.iter().copied());
-                    for (_, v) in &ns.bindings {
-                        if let crate::module::NsBinding::Value(v) = v {
-                            Self::push_value(refs, v);
-                        }
-                    }
-                }
-                ObjectKind::FinalizationRegistry(r) => {
-                    Self::push_value(refs, &r.cleanup);
-                    for (_, held, _) in &r.cells {
-                        Self::push_value(refs, held);
-                    }
-                }
-                // Weak collections are traced as ephemerons in `finish_collection`.
-                ObjectKind::WeakRef(_)
-                | ObjectKind::WeakMap(_)
-                | ObjectKind::WeakSet(_)
-                | ObjectKind::Ordinary
-                | ObjectKind::Host { .. }
-                | ObjectKind::Array { .. }
-                | ObjectKind::Error(_)
-                | ObjectKind::Boolean(_)
-                | ObjectKind::Number(_)
-                | ObjectKind::Symbol(_)
-                | ObjectKind::Date(_)
-                | ObjectKind::ArrayBuffer(_) => {}
-                ObjectKind::String(s) => refs.push(s.0),
-                ObjectKind::BigInt(b) => refs.push(b.0),
-                ObjectKind::StringIterator(it) => refs.extend(it.0.map(|s| s.0)),
-                ObjectKind::RegExp(r) => {
-                    refs.push(r.source.0);
-                    refs.push(r.flags.0);
-                }
-                ObjectKind::TypedArray(t) => refs.push(t.buffer),
-                ObjectKind::DataView(v) => refs.push(v.buffer),
-            }
-        }
-        self.space.cell_bytes(g) + external_size(o)
-    }
-
-    /// Processes the mark worklist.
+    /// Processes the mark worklist: each queued cell's children are marked straight from the
+    /// cell (no intermediate list), leaves counted on the spot.
     pub fn trace(&mut self) {
-        let mut refs = Vec::with_capacity(64);
-        while let Some(g) = self.worklist.pop() {
-            refs.clear();
-            self.live_bytes += self.children(g, &mut refs);
-            self.marked += 1;
-            for &r in &refs {
-                self.mark(r);
-            }
+        let Self { space, marker, .. } = self;
+        while let Some(g) = marker.worklist.pop() {
+            let bytes = children(space, g, &mut Marking { space, marker });
+            marker.live_bytes += bytes;
+            marker.marked += 1;
         }
+    }
+
+    /// Marks the children of `g` (which stays as it is: old in a minor collection, immortal
+    /// in a major one).
+    fn mark_children(&mut self, g: Gc) {
+        let Self { space, marker, .. } = self;
+        children(space, g, &mut Marking { space, marker });
     }
 
     /// The embedder's weak entry for `key`.
@@ -1001,7 +781,7 @@ impl Heap {
         self.widened.get_mut().clear();
         self.widened_bytes.set(0);
         self.freed_before = self.space.finish_sweep();
-        self.minor = minor;
+        self.marker.minor = minor;
         self.space.set_minor(minor);
         // Keep a quarter of the live size (at least 4 MiB) of empty regions committed for
         // reuse; return the rest. Stress runs return everything, so a stale handle into a freed
@@ -1012,8 +792,8 @@ impl Heap {
             (self.bytes / 4).max(RETAIN_MIN)
         };
         self.space.trim(retain);
-        self.live_bytes = 0;
-        self.marked = 0;
+        self.marker.live_bytes = 0;
+        self.marker.marked = 0;
         self.weak_seen.clear();
     }
 
@@ -1029,7 +809,7 @@ impl Heap {
         for i in 0..self.pins.len() {
             self.mark(self.pins[i]);
         }
-        if self.minor {
+        if self.marker.minor {
             self.mark_remembered();
         } else {
             self.mark_immortal_children();
@@ -1074,8 +854,9 @@ impl Heap {
         }
         self.remembered_ropes.get_mut().clear();
         // The sweep is lazy (see `Space::begin_sweep`): the pause ends here.
-        let live_bytes = self.live_bytes;
-        self.space.begin_sweep(self.marked, self.minor);
+        let live_bytes = self.marker.live_bytes;
+        let minor = self.marker.minor;
+        self.space.begin_sweep(self.marker.marked, minor);
         let freed = self.freed_before;
         let young_allocated = self.allocated_since_gc();
         // A major collection measured every survivor's outside storage again
@@ -1083,7 +864,7 @@ impl Heap {
         // stays counted with the old generation (young cells' growth then counts twice until
         // the next major collection, which keeps the bound conservative).
         let external = external::take();
-        if self.minor {
+        if minor {
             self.old_bytes += live_bytes + external;
             // Most of the young generation surviving means minor collections only move work
             // forward (every survivor is traced again by the next major one): collect the
@@ -1096,17 +877,32 @@ impl Heap {
         } else {
             self.old_bytes = live_bytes;
             self.major_limit = live_bytes.max(MIN_MAJOR_LIMIT);
+            // Only minor collections measure young survival: when none ran since the last
+            // major collection, a raised scale would never come down again, so the major
+            // collection relaxes it.
+            if self.allocated_since_major == 0 {
+                self.young_scale = (self.young_scale / 2).max(1);
+            }
             self.allocated_since_major = 0;
             self.major_collections += 1;
         }
         self.bytes = self.old_bytes;
-        self.allocated_since_major += young_allocated;
+        if minor {
+            self.allocated_since_major += young_allocated;
+        }
         self.allocated_since_gc = 0;
         self.space.take_allocated();
-        // The young generation grows with the old one (an eighth of it, 1–8 MiB): a big heap's
-        // collections each cost its roots and remembered cells, so they come less often.
+        // The young generation grows with the old one (an eighth of it, 256 KiB–8 MiB): a big
+        // heap's collections each cost its roots and remembered cells, so they come less
+        // often. It never runs past the allocation that makes the next major collection due,
+        // so a scaled-up young generation cannot postpone it.
+        let to_major = self
+            .major_limit
+            .saturating_sub(self.allocated_since_major)
+            .max(YOUNG_BYTES);
         self.gc_threshold = self.gc_interval.unwrap_or_else(|| {
-            (self.old_bytes / 8).clamp(YOUNG_BYTES, 8 * YOUNG_BYTES) * self.young_scale
+            ((self.old_bytes / 8).clamp(YOUNG_BYTES, MAX_YOUNG_BYTES) * self.young_scale)
+                .min(to_major)
         });
         self.collections += 1;
         freed
@@ -1181,37 +977,23 @@ impl Heap {
     /// point at young ones, so their children are marked (the old cells themselves stay
     /// unmarked: they are live).
     fn mark_remembered(&mut self) {
-        let mut refs = Vec::new();
         let remembered = std::mem::take(&mut self.remembered);
         for &g in &remembered {
-            refs.clear();
-            self.children(g, &mut refs);
-            for &r in &refs {
-                self.mark(r);
-            }
+            self.mark_children(g);
         }
         self.remembered = remembered;
         let ropes = std::mem::take(self.remembered_ropes.get_mut());
         for &g in &ropes {
-            refs.clear();
-            self.rope_children(g, &mut refs);
-            for &r in &refs {
-                self.mark(r);
-            }
+            self.mark_children(g);
         }
     }
 
     /// A major collection's extra roots: immortal (adopted image) cells are never marked,
     /// so their children are marked here.
     fn mark_immortal_children(&mut self) {
-        let mut refs = Vec::new();
         for g in self.space.immortal_cells() {
             if self.space.is_live(g) {
-                refs.clear();
-                self.children(g, &mut refs);
-                for &r in &refs {
-                    self.mark(r);
-                }
+                self.mark_children(g);
             }
         }
     }
@@ -1245,7 +1027,7 @@ impl Heap {
                 continue;
             }
             refs.clear();
-            self.children(g, &mut refs);
+            children(&self.space, g, &mut refs);
             for &r in &refs {
                 assert!(
                     self.space.is_live(r),
@@ -1257,4 +1039,316 @@ impl Heap {
             }
         }
     }
+}
+
+/// A collection's marking state, apart from the space so the tracer can borrow a cell while it
+/// marks the cell's children (see [`Space::mark_shared`]).
+#[derive(Default)]
+struct Marker {
+    /// Marked cells whose children are not marked yet.
+    worklist: Vec<Gc>,
+    /// Estimated bytes of the cells marked so far in this collection.
+    live_bytes: usize,
+    /// Cells marked so far in this collection.
+    marked: usize,
+    /// The current collection is a minor one: old cells are live and not traced.
+    minor: bool,
+}
+
+impl Marker {
+    /// Marks `g`: a leaf (string, `BigInt`, slots cell) is counted now, any other cell queued
+    /// for its children.
+    #[inline(always)] // Measured: called once per traced edge; out of line it costs a frame each.
+    #[allow(clippy::inline_always)]
+    fn mark(&mut self, space: &Space, g: Gc) {
+        match space.mark_shared(g, self.minor) {
+            space::KIND_FREE => {}
+            space::KIND_STR16 | space::KIND_STR8 | space::KIND_BIGINT | space::KIND_SLOTS => {
+                self.live_bytes += space.cell_bytes(g);
+                self.marked += 1;
+            }
+            _ => self.worklist.push(g),
+        }
+    }
+}
+
+/// What the tracer does with each edge it finds (a trait rather than a closure, so marking's
+/// small body is inlined at every edge).
+trait Edge {
+    /// Handles an edge to `g`.
+    fn edge(&mut self, g: Gc);
+}
+
+/// Marking through a collection's edges.
+struct Marking<'a> {
+    space: &'a Space,
+    marker: &'a mut Marker,
+}
+
+impl Edge for Marking<'_> {
+    #[inline(always)] // Measured: one call per traced edge, otherwise out of line.
+    #[allow(clippy::inline_always)]
+    fn edge(&mut self, g: Gc) {
+        self.marker.mark(self.space, g);
+    }
+}
+
+/// Collecting edges (heap checks).
+impl Edge for Vec<Gc> {
+    fn edge(&mut self, g: Gc) {
+        self.push(g);
+    }
+}
+
+/// Calls `f` with the cell an optional handle names.
+#[inline]
+fn visit_opt(f: &mut impl Edge, g: Option<Gc>) {
+    if let Some(g) = g {
+        f.edge(g);
+    }
+}
+
+/// Calls `f` with a value's cell, if it has one.
+#[inline]
+fn visit_value(f: &mut impl Edge, v: &Value) {
+    if let Some(g) = v.as_cell() {
+        f.edge(g);
+    }
+}
+
+fn visit_slot(f: &mut impl Edge, s: &Slot) {
+    match s {
+        Slot::Data(v) => visit_opt(f, v.as_cell()),
+        Slot::LazyPrototype | Slot::LazyBuiltin(_) | Slot::LazyAccessor(_) => {}
+        Slot::Accessor { get, set } => {
+            visit_opt(f, *get);
+            visit_opt(f, *set);
+        }
+    }
+}
+
+fn visit_generator(f: &mut impl Edge, g: &GeneratorData) {
+    if let Some(fr) = &g.frame {
+        for v in &fr.regs {
+            visit_opt(f, v.as_cell());
+        }
+        visit_opt(f, fr.env);
+        visit_opt(f, fr.this.as_cell());
+        visit_opt(f, fr.callee);
+        visit_opt(f, fr.new_target.as_cell());
+    }
+    visit_opt(f, g.promise);
+    for r in &g.queue {
+        visit_value(f, &r.value);
+        f.edge(r.promise);
+    }
+}
+
+fn visit_map(f: &mut impl Edge, m: &MapData) {
+    for (k, v) in m.entries.iter().flatten() {
+        visit_value(f, k);
+        visit_value(f, v);
+    }
+}
+
+/// Calls `f` with each cell `g` refers to; returns `g`'s estimated size (cell plus outside
+/// storage, for collection pacing).
+#[inline]
+fn children(space: &Space, g: Gc, f: &mut impl Edge) -> usize {
+    let (cell, bytes) = space.traced(g);
+    match cell {
+        Traced::Object(o) => {
+            let external = object_children(space, o, f);
+            debug_assert_eq!(external, external_size(o), "the tracer's outside storage");
+            bytes + external
+        }
+        Traced::Env(e) => {
+            for v in e.slots.iter() {
+                visit_opt(f, v.as_cell());
+            }
+            visit_opt(f, e.parent);
+            visit_opt(f, e.with_object);
+            visit_opt(f, e.extra_vars);
+            bytes
+        }
+        Traced::Rope(rope) => {
+            for raw in [rope.left.get(), rope.right.get(), rope.flat.get()] {
+                if raw != 0 {
+                    f.edge(Gc::from_raw(raw));
+                }
+            }
+            bytes
+        }
+        Traced::Leaf => bytes,
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One arm per object kind.
+/// Calls `f` with each cell object `o` refers to; returns the `malloc` memory it owns outside
+/// its cell (what [`external_size`] estimates, measured on the same pass).
+#[inline]
+fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
+    visit_opt(f, o.proto);
+    let mut external = 0;
+    match &o.props {
+        Props::Shaped(slots) => {
+            if let Some(p) = slots.cell_payload() {
+                f.edge(space.cell_of_payload(p.cast()));
+            }
+            for &s in slots.as_slice() {
+                if let Some(v) = s.as_data() {
+                    visit_opt(f, v.as_cell());
+                } else if let Some(pair) = s.pair() {
+                    // The pair cell is a leaf: its functions are traced here.
+                    f.edge(space.cell_of_payload(pair));
+                    visit_slot(f, &s.unpack());
+                }
+            }
+        }
+        Props::Dict(d) => {
+            external += d.heap_bytes();
+            for s in d.slots() {
+                visit_slot(f, s);
+            }
+        }
+    }
+    if !o.elements.is_unallocated() {
+        match o.elements.view() {
+            ElemsRef::Dense(v) => {
+                external += v.heap_bytes();
+                v.for_each_cell(|g| f.edge(g));
+            }
+            ElemsRef::Sparse(m) => {
+                external += std::mem::size_of::<Sparse>() + m.len() * SPARSE_ENTRY;
+                for (s, _) in m.values() {
+                    visit_slot(f, s);
+                }
+            }
+        }
+    }
+    match &o.kind {
+        ObjectKind::Function(c) => {
+            visit_opt(f, c.env);
+            visit_opt(f, c.home);
+            for fr in c.fields() {
+                visit_value(f, &fr.key);
+                visit_opt(f, fr.init);
+            }
+            for (_, p) in c.private_methods() {
+                match p {
+                    PrivateElement::Field(v) => visit_value(f, v),
+                    PrivateElement::Method(m) => f.edge(*m),
+                    PrivateElement::Accessor { get, set } => {
+                        visit_opt(f, *get);
+                        visit_opt(f, *set);
+                    }
+                }
+            }
+        }
+        ObjectKind::Native(n) => {
+            for v in &n.data {
+                visit_value(f, v);
+            }
+        }
+        ObjectKind::Bound(b) => {
+            f.edge(b.target);
+            visit_value(f, &b.this);
+            for v in &b.args {
+                visit_value(f, v);
+            }
+        }
+        ObjectKind::Map(m) | ObjectKind::Set(m) => {
+            external += m.heap_bytes();
+            visit_map(f, m);
+        }
+        ObjectKind::Promise(p) => {
+            if let PromiseState::Pending { fulfill, reject } = &p.state {
+                for r in fulfill.iter().chain(reject) {
+                    if let Some((a, b, c)) = &r.capability {
+                        visit_value(f, a);
+                        visit_value(f, b);
+                        visit_value(f, c);
+                    }
+                    match &r.handler {
+                        ReactionHandler::Callable(Some(v)) => visit_value(f, v),
+                        ReactionHandler::Callable(None) => {}
+                        ReactionHandler::Resume { coroutine, .. } => f.edge(*coroutine),
+                    }
+                }
+            } else if let PromiseState::Fulfilled(v) | PromiseState::Rejected(v) = &p.state {
+                visit_value(f, v);
+            }
+        }
+        ObjectKind::Proxy(p) => {
+            visit_opt(f, p.target);
+            visit_opt(f, p.handler);
+        }
+        ObjectKind::Generator(gd) => {
+            external += gd.frame.as_ref().map_or(0, |fr| fr.regs.len() * 16 + 128);
+            visit_generator(f, gd);
+        }
+        ObjectKind::Arguments { env, .. } => visit_opt(f, *env),
+        ObjectKind::ArrayIterator { target, .. } | ObjectKind::MapIterator { target, .. } => {
+            visit_opt(f, *target);
+        }
+        ObjectKind::RegExpStringIterator(r) => {
+            visit_value(f, &r.regexp);
+            f.edge(r.string.0);
+        }
+        ObjectKind::AsyncFromSyncIterator(p) => {
+            visit_value(f, &p.0);
+            visit_value(f, &p.1);
+        }
+        ObjectKind::Intl(i) => {
+            for v in i.values() {
+                visit_value(f, v);
+            }
+        }
+        ObjectKind::IteratorHelper(h) => {
+            visit_value(f, &h.iterated.0);
+            visit_value(f, &h.iterated.1);
+            visit_value(f, &h.func);
+            if let Some((i, n)) = &h.inner {
+                visit_value(f, i);
+                visit_value(f, n);
+            }
+        }
+        ObjectKind::ForIn(fi) => visit_opt(f, fi.object),
+        ObjectKind::Namespace(ns) => {
+            visit_opt(f, ns.env);
+            for (_, v) in &ns.bindings {
+                if let crate::module::NsBinding::Value(v) = v {
+                    visit_value(f, v);
+                }
+            }
+        }
+        ObjectKind::FinalizationRegistry(r) => {
+            visit_value(f, &r.cleanup);
+            for (_, held, _) in &r.cells {
+                visit_value(f, held);
+            }
+        }
+        // Weak collections are traced as ephemerons in `finish_collection`.
+        ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => external += m.heap_bytes(),
+        ObjectKind::ArrayBuffer(b) => external += b.bytes.len(),
+        ObjectKind::WeakRef(_)
+        | ObjectKind::Ordinary
+        | ObjectKind::Host { .. }
+        | ObjectKind::Array { .. }
+        | ObjectKind::Error(_)
+        | ObjectKind::Boolean(_)
+        | ObjectKind::Number(_)
+        | ObjectKind::Symbol(_)
+        | ObjectKind::Date(_) => {}
+        ObjectKind::String(s) => f.edge(s.0),
+        ObjectKind::BigInt(b) => f.edge(b.0),
+        ObjectKind::StringIterator(it) => visit_opt(f, it.0.map(|s| s.0)),
+        ObjectKind::RegExp(r) => {
+            f.edge(r.source.0);
+            f.edge(r.flags.0);
+        }
+        ObjectKind::TypedArray(t) => f.edge(t.buffer),
+        ObjectKind::DataView(v) => f.edge(v.buffer),
+    }
+    external
 }

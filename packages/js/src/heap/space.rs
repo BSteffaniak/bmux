@@ -212,6 +212,18 @@ pub enum AdoptRegion {
     },
 }
 
+/// A cell as the tracer sees it (see [`Space::traced`]).
+pub enum Traced<'a> {
+    /// An object.
+    Object(&'a Object),
+    /// An environment.
+    Env(&'a Env),
+    /// A rope.
+    Rope(&'a RopeCell),
+    /// A cell without children (flat string, `BigInt`, slots cell, free).
+    Leaf,
+}
+
 /// A string cell's representation.
 pub enum StrCell<'a> {
     /// Flat code units.
@@ -605,6 +617,7 @@ impl State {
             }
         };
         let region = &mut self.regions[index as usize];
+        debug_assert!(!region.unswept, "bumping out of an unswept region");
         let offset = region.bump as usize;
         region.bump += cell_bytes;
         region.live += 1;
@@ -1336,16 +1349,65 @@ impl Space {
     }
 
     /// Marks the live cell `g` names; returns whether it was not marked before.
+    #[cfg(test)]
+    pub const fn mark(&self, g: Gc) -> bool {
+        self.mark_shared(g, false) != KIND_FREE
+    }
+
+    /// The collector's mark: marks the live cell `g` names unless it is marked already,
+    /// immortal, or (with `skip_old`, in a minor collection) old; returns its kind when it was
+    /// marked now, [`KIND_FREE`] otherwise. One header read.
+    ///
+    /// It takes `&self` so the marker can mark a cell's children while it borrows the cell:
+    /// it writes only the header, which no reference into the space covers (payload
+    /// references start past it, and header references never outlive the call making them).
     #[inline]
-    #[allow(clippy::needless_pass_by_ref_mut)] // Writes cell memory: needs the exclusive borrow.
-    pub const fn mark(&mut self, g: Gc) -> bool {
-        // SAFETY: a readable, initialized header (invariants 1–3); `&mut self` is exclusive.
-        let h = unsafe { self.header(g).as_mut() };
-        if h.kind == KIND_FREE || h.flags & (MARK | IMMORTAL) != 0 {
-            return false;
+    pub const fn mark_shared(&self, g: Gc, skip_old: bool) -> u32 {
+        let header = self.header(g).as_ptr();
+        let stop = if skip_old {
+            MARK | IMMORTAL | SURVIVED
+        } else {
+            MARK | IMMORTAL
+        };
+        // SAFETY: a readable, initialized header (invariants 1–3), read and written through the
+        // cage's raw pointer while no reference to it exists (see above).
+        unsafe {
+            let kind = (*header).kind;
+            let flags = (*header).flags;
+            if kind == KIND_FREE || flags & stop != 0 {
+                return KIND_FREE;
+            }
+            (*header).flags = flags | MARK;
+            kind
         }
-        h.flags |= MARK;
-        true
+    }
+
+    /// The cell `g` names as the tracer sees it, with its size in bytes: one header read.
+    #[inline]
+    pub fn traced(&self, g: Gc) -> (Traced<'_>, usize) {
+        let header = self.header(g);
+        // SAFETY: a readable, initialized header (invariants 1–3); a payload of the kind the
+        // header names follows it, borrowed for as long as `self` (as for `object`).
+        unsafe {
+            let (kind, flags) = {
+                let h = header.as_ref();
+                (h.kind, h.flags)
+            };
+            let granules = flags >> SIZE_SHIFT;
+            let bytes = if granules != 0 {
+                granules as usize * GRANULE
+            } else {
+                self.cell_bytes(g)
+            };
+            let payload = header.cast::<u8>().add(HEADER);
+            let cell = match kind {
+                KIND_OBJECT => Traced::Object(payload.cast::<Object>().as_ref()),
+                KIND_ENV => Traced::Env(payload.cast::<Env>().as_ref()),
+                KIND_ROPE => Traced::Rope(payload.cast::<RopeCell>().as_ref()),
+                _ => Traced::Leaf,
+            };
+            (cell, bytes)
+        }
     }
 
     /// Takes over regions whose cells were copied in from elsewhere (a realm image), in
@@ -1519,9 +1581,11 @@ impl Space {
     pub fn begin_sweep(&mut self, live_cells: usize, minor: bool) {
         let state = self.state.get_mut();
         state.minor = minor;
+        // Bump regions stay: `alloc_cell` bumps only once its class has no unswept region
+        // left, so a bump region is swept before cells are bumped out of it again, and its
+        // untouched tail is not abandoned for a fresh region after every collection.
         if !minor {
             state.alloc_region = [None; CLASSES.len()];
-            state.bump_region = [None; CLASSES.len()];
             for list in &mut state.free_regions {
                 list.clear();
             }
@@ -1547,12 +1611,9 @@ impl Space {
             match region.used {
                 Use::Class(class) => {
                     let class = class as usize;
-                    // Nothing may be allocated into a region before it is swept.
+                    // Nothing may be allocated from a region's free cells before it is swept.
                     if state.alloc_region[class] == Some(r) {
                         state.alloc_region[class] = None;
-                    }
-                    if state.bump_region[class] == Some(r) {
-                        state.bump_region[class] = None;
                     }
                     state.unswept[class].push(r);
                 }
@@ -1664,7 +1725,7 @@ mod tests {
     //! Safe-wrapper tests, small enough for Miri (`cargo miri test -p bmux_js heap::space`,
     //! where the cage is the `Heap` backend).
 
-    use super::{CLASS_OF_GRANULES, CLASSES, GRANULE, REGION_BYTES, Space, SpaceOptions};
+    use super::{CLASS_OF_GRANULES, CLASSES, GRANULE, REGION_BYTES, Space, SpaceOptions, State};
     use crate::heap::Env;
     use crate::object::{Object, ObjectKind};
     use crate::value::Val;
@@ -1742,6 +1803,31 @@ mod tests {
         let again = space.alloc_env(env(), 2, |_| Val::number(1.0));
         assert!(lose.contains(&again), "a freed cell is reused");
         assert_eq!(space.env(again).unwrap().slots.len(), 2);
+    }
+
+    #[test]
+    fn collections_keep_bumping_the_same_region() {
+        let mut space = space();
+        let first = space.alloc_env(env(), 1, |_| Val::number(1.0));
+        let committed = space.committed_bytes();
+        for minor in [false, true, false] {
+            // Everything stays live: no free cell, so the next cell comes from the bump region.
+            for g in space.all_cells() {
+                if space.env(g).is_some() {
+                    space.mark(g);
+                }
+            }
+            space.set_minor(minor);
+            space.begin_sweep(space.live_cells(), minor);
+            let next = space.alloc_env(env(), 1, |_| Val::number(1.0));
+            assert_eq!(
+                State::region_index(next),
+                State::region_index(first),
+                "a collection does not abandon the bump region's untouched tail"
+            );
+            space.finish_sweep();
+        }
+        assert_eq!(space.committed_bytes(), committed, "no region was added");
     }
 
     #[test]
