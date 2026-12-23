@@ -949,6 +949,33 @@ Left out, as API cleanliness of low measured value: builtins taking `&[Val]` ins
 few instructions per argument; native calls are 0.8% of a cold react run), and pre-interned
 `Atom` names in the embedding API (the DOM bridge is under 0.1% of a cold react run).
 
+Chart.js's runtime paths (from callgrind on its page turns): `Object.assign` copied about
+112 K properties a turn through descriptors and the full `[[Set]]` (the prelude's canvas
+`save()` copies the 24-property state), and `ArraySpeciesCreate` read `constructor` and
+`@@species` and called `new Array(len)` for every `map` / `slice`. Now:
+
+- `Object.assign` onto an empty ordinary object from a shaped ordinary source whose
+  properties are all default-attribute string-keyed data properties takes the source's
+  shape and a copy of its slots (the target's prototype chain is checked once per source
+  shape, target prototype and prototype epoch); other ordinary sources are read from their
+  storage without descriptors.
+- `[[Set]]` additions to shaped objects that are not prototypes use and fill the shared
+  set cache's transitions (the entries the interpreter's polymorphic set sites use).
+- `ArraySpeciesCreate` on an array of this realm's `Array.prototype` with no own
+  `constructor`, while `Array.prototype.constructor` is `%Array%` and `%Array%[@@species]`
+  the original getter, is `ArrayCreate` with no lookups or call.
+- `Object.prototype.toString` returns atoms' shared strings; `HasOwnProperty` reads ordinary
+  storage directly.
+- The web bridge: `array_items` reads index keys (it built and interned a decimal string per
+  element), `array_numbers` reads an array of numbers from its dense storage at once,
+  `with_str` lends short ASCII strings through a stack copy, and ASCII one-byte strings
+  convert to Rust text as one block.
+
+chart.js's J0 cold run: -15.3% instructions, -27.8% allocator calls; other pages -0.2 to
+-0.7%. In-loop getters from inline-cache misses are lane 7's (interpreter); Proxy `get`
+traps keep the call through `Runtime::call`, since their invariant check runs after the trap
+returns.
+
 ## Switch gate status
 
 Measured on the development machine (32 cores shared with other jobs, so absolute times vary by
