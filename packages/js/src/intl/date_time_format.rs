@@ -842,7 +842,7 @@ impl DateTimeFormat {
                 .map(|s| data.dates.date[idx(s)].to_string());
             let tp = time_style
                 .as_deref()
-                .map(|s| apply_hour_cycle(data.dates.time[idx(s)], hc));
+                .map(|s| apply_hour_cycle(data.dates.time[idx(s)].get(), hc));
             match (dp, tp) {
                 (Some(d), Some(t)) => data.dates.date_time
                     [idx(date_style.as_deref().unwrap_or("short"))]
@@ -1126,7 +1126,7 @@ impl DateTimeFormat {
             'm' => "m",
             _ => return None,
         };
-        let pat = entry.1.iter().find(|(f, _)| *f == key).map(|(_, p)| *p)?;
+        let pat = entry.1.find(key)?;
         let adjusted = adjust(pat, &want);
         Some(if self.hour_cycle.is_some() {
             apply_hour_cycle(&adjusted, self.hour_cycle.unwrap_or("h12"))
@@ -1217,7 +1217,7 @@ impl DateTimeFormat {
         let fallback = if d.interval_fallback.is_empty() {
             "{0} – {1}"
         } else {
-            d.interval_fallback
+            d.interval_fallback.get()
         };
         let mut out = Vec::new();
         let mut rest = fallback;

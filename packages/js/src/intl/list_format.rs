@@ -32,7 +32,9 @@ impl ListFormat {
             .iter()
             .find(|(k, _)| *k == key)
             .or_else(|| data.lists.iter().find(|(k, _)| *k == kind))
-            .map_or(["{0}, {1}", "{0}, {1}", "{0}, {1}", "{0}, {1}"], |x| x.1);
+            .map_or(["{0}, {1}", "{0}, {1}", "{0}, {1}", "{0}, {1}"], |x| {
+                x.1.map(super::data::Str::get)
+            });
         let element = |s: &String| ("element".to_string(), s.clone());
         match items.len() {
             0 => Vec::new(),

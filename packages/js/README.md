@@ -123,8 +123,12 @@ do not appear, and there are no async stack traces (`at async ...`).
 
 **Locale data** comes from CLDR 49.0.0 (cldr-json) through a Rust generator,
 `tools/generate_intl.rs` (`BMUX_JS_CLDR_DIR=... cargo test -p bmux_js --test generate_intl --
---ignored`), into `intl/data`: `en` is always built in (about 80 KB of source), the
+--ignored`), into `intl/data`: `en` is always built in (about 110 KB of source), the
 `intl-locales` feature adds ar, de, es, fr, hi, it, ja, ko, nl, pl, pt, ru, sv, tr and zh.
+Each generated file keeps every string once in one text (`TEXT`) and its pair lists in one
+table (`PAIRS`); the locale tables hold 4-byte `Str` and `PairList` positions into them, not
+`&str`s or slices, so they need no load-time relocations (4.3 K fewer, 72 KiB less of the
+executable dirtied at load).
 
 **Time zones** (`intl/tz.rs`): offset zones, `UTC` and `Etc/GMT±N` are built in; the
 `intl-tzdb` feature adds every IANA zone and link from the tz database (2026f), compiled by

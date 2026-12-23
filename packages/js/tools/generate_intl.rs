@@ -249,20 +249,108 @@ fn load(dir: &Path, rel: &str) -> Json {
 
 // ----- output helpers -----
 
+/// The strings and pair lists of the locale file being generated: every string of its tables
+/// sits once in `text`, and the tables hold packed `Str`s and `PairList`s into it (see
+/// `intl::data`), so they cost no load-time relocation per string.
+#[derive(Default)]
+struct Pool {
+    /// `Str`'s text-selector bit for this file.
+    other: u32,
+    text: String,
+    strings: BTreeMap<String, u32>,
+    pairs: Vec<(u32, u32)>,
+    lists: BTreeMap<Vec<(u32, u32)>, u32>,
+}
+
+thread_local! {
+    static POOL: std::cell::RefCell<Pool> = std::cell::RefCell::new(Pool::default());
+}
+
+/// Starts a new file's pool (`other`: the `intl-locales` text).
+fn begin_pool(other: bool) {
+    POOL.with(|p| {
+        *p.borrow_mut() = Pool {
+            other: if other { 1 << 31 } else { 0 },
+            ..Pool::default()
+        };
+    });
+}
+
+/// The packed `Str` of `s`.
+fn str_raw(s: &str) -> u32 {
+    POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some(&raw) = p.strings.get(s) {
+            return raw;
+        }
+        let start = u32::try_from(p.text.len()).unwrap();
+        let len = u32::try_from(s.len()).unwrap();
+        assert!(len < 1 << 10, "a locale string under 1 KiB: {s:?}");
+        assert!(start < 1 << 21, "the locale text under 2 MiB");
+        let raw = p.other | start << 10 | len;
+        p.text.push_str(s);
+        p.strings.insert(s.to_string(), raw);
+        raw
+    })
+}
+
+/// A string as generated code (`s(raw)`).
 fn q(s: &str) -> String {
-    format!("{s:?}")
+    format!("s({})", str_raw(s))
+}
+
+/// A list of string pairs as generated code (`p(raw)`).
+fn pair_list(v: &[(&str, &str)]) -> String {
+    let pairs: Vec<(u32, u32)> = v.iter().map(|(a, b)| (str_raw(a), str_raw(b))).collect();
+    let raw = POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some(&raw) = p.lists.get(&pairs) {
+            return raw;
+        }
+        let start = u32::try_from(p.pairs.len()).unwrap();
+        let len = u32::try_from(pairs.len()).unwrap();
+        assert!(len < 1 << 7, "a pair list under 128 pairs");
+        assert!(start < 1 << 24, "the pair table under 2^24 pairs");
+        let raw = p.other | start << 7 | len;
+        p.pairs.extend_from_slice(&pairs);
+        p.lists.insert(pairs, raw);
+        raw
+    });
+    format!("p({raw})")
+}
+
+/// The file's text and pair table, and the constructors its tables use.
+fn pool_rs() -> String {
+    POOL.with(|p| {
+        let p = p.borrow();
+        let mut s = String::new();
+        writeln!(s, "const fn s(raw: u32) -> Str {{ Str::new(raw) }}").unwrap();
+        writeln!(
+            s,
+            "const fn p(raw: u32) -> PairList {{ PairList::new(raw) }}\n"
+        )
+        .unwrap();
+        writeln!(s, "/// Every string of this file's tables.").unwrap();
+        writeln!(s, "pub static TEXT: &str = {:?};\n", p.text).unwrap();
+        writeln!(s, "/// Every pair list of this file's tables.").unwrap();
+        write!(s, "pub static PAIRS: [(Str, Str); {}] = [", p.pairs.len()).unwrap();
+        for (a, b) in &p.pairs {
+            write!(s, "(s({a}), s({b})), ").unwrap();
+        }
+        writeln!(s, "];").unwrap();
+        s
+    })
 }
 
 fn plural(j: &Json, prefix: &str) -> String {
-    let mut out = String::from("&[");
+    let mut v = Vec::new();
     for cat in ["zero", "one", "two", "few", "many", "other"] {
-        let v = j.get(&format!("{prefix}{cat}"));
-        if !v.s().is_empty() {
-            write!(out, "({}, {}), ", q(cat), q(v.s())).unwrap();
+        let text = j.get(&format!("{prefix}{cat}")).s();
+        if !text.is_empty() {
+            v.push((cat, text));
         }
     }
-    out.push(']');
-    out
+    pair_list(&v)
 }
 
 fn compact(j: &Json) -> String {
@@ -431,21 +519,22 @@ fn locale_rs(dir: &Path, loc: &str, rules: &(Json, Json), day_rules: &Json) -> S
     .unwrap();
     // Plural rules.
     let rule_list = |j: &Json| {
-        let mut out = String::from("&[");
+        let mut v = Vec::new();
         let r = j.get(loc);
-        let mut other = String::new();
-        for (k, v) in r.entries() {
+        let mut other = false;
+        for (k, rule) in r.entries() {
             let cat = k.trim_start_matches("pluralRule-count-");
-            let cond = v.s().split('@').next().unwrap_or("").trim();
+            let cond = rule.s().split('@').next().unwrap_or("").trim();
             if cat == "other" {
-                other = format!("({}, \"\")", q(cat));
+                other = true;
             } else {
-                write!(out, "({}, {}), ", q(cat), q(cond)).unwrap();
+                v.push((cat, cond));
             }
         }
-        out.push_str(&other);
-        out.push(']');
-        out
+        if other {
+            v.push(("other", ""));
+        }
+        pair_list(&v)
     };
     writeln!(s, "    cardinal: {},", rule_list(&rules.0)).unwrap();
     writeln!(s, "    ordinal: {},", rule_list(&rules.1)).unwrap();
@@ -544,11 +633,12 @@ fn locale_rs(dir: &Path, loc: &str, rules: &(Json, Json), day_rules: &Json) -> S
         if sk.starts_with("interval") || sk.contains("-alt-") {
             continue;
         }
-        write!(s, "({}, &[", q(sk)).unwrap();
-        for (f, p) in fields.entries() {
-            write!(s, "({}, {}), ", q(f), q(p.s())).unwrap();
-        }
-        write!(s, "]), ").unwrap();
+        let v: Vec<(&str, &str)> = fields
+            .entries()
+            .iter()
+            .map(|(f, p)| (f.as_str(), p.s()))
+            .collect();
+        write!(s, "({}, {}), ", q(sk), pair_list(&v)).unwrap();
     }
     writeln!(s, "],").unwrap();
     writeln!(
@@ -624,7 +714,7 @@ const HEADER: &str = "// @generated by tools/generate_intl.rs from CLDR 49.0.0 (
 fn pairs(name: &str, v: &[(String, String)]) -> String {
     let mut s = format!("pub static {name}: super::Pairs = super::Pairs::new(\n    concat!(\n");
     for (a, b) in v {
-        writeln!(s, "        {}, {},", q(a), q(b)).unwrap();
+        writeln!(s, "        {a:?}, {b:?},").unwrap();
     }
     s.push_str("    ),\n    &[\n");
     let mut end = 0;
@@ -773,13 +863,12 @@ fn generate_intl_data() {
     let days = load(&dir, "supplemental/dayPeriods.json");
     let day_rules = days.path(&["supplemental", "dayPeriodRuleSet"]).clone();
     let prelude = format!(
-        "{HEADER}use super::{{Currency, DateData, LocaleData, NumberData, RelativeField, Unit, UnitWidth}};\n\n"
+        "{HEADER}#![allow(clippy::unreadable_literal)] // Packed string and pair-list positions.\n\nuse super::{{Currency, DateData, LocaleData, NumberData, PairList, RelativeField, Str, Unit, UnitWidth}};\n\n"
     );
-    std::fs::write(
-        out.join("en.rs"),
-        format!("{prelude}{}", locale_rs(&dir, "en", &rules, &day_rules)),
-    )
-    .unwrap();
+    begin_pool(false);
+    let en = locale_rs(&dir, "en", &rules, &day_rules);
+    std::fs::write(out.join("en.rs"), format!("{prelude}{en}\n{}", pool_rs())).unwrap();
+    begin_pool(true);
     let mut all = String::from(&prelude);
     let mut list = String::from(
         "/// Every built-in locale, sorted by tag.\npub static ALL: &[&LocaleData] = &[",
@@ -800,6 +889,8 @@ fn generate_intl_data() {
     }
     list.push_str("];\n");
     all.push_str(&list);
+    all.push('\n');
+    all.push_str(&pool_rs());
     std::fs::write(out.join("locales.rs"), all).unwrap();
     std::fs::write(out.join("supplemental.rs"), supplemental_rs(&dir)).unwrap();
 }

@@ -570,7 +570,7 @@ impl NumberFormat {
         }
     }
 
-    fn compact_patterns(&self) -> &'static [(u8, &'static str, &'static str)] {
+    fn compact_patterns(&self) -> &'static [(u8, super::data::Str, super::data::Str)] {
         let n = &self.data().numbers;
         if self.compact_display == "long" && self.style != "currency" {
             n.compact_long
@@ -667,7 +667,7 @@ impl NumberFormat {
                                     .iter()
                                     .find(|p| p.0 == power && p.1 == "other")
                             })
-                            .map(|p| p.2);
+                            .map(|p| p.2.get());
                     }
                     _ => {}
                 }
@@ -703,7 +703,7 @@ impl NumberFormat {
                 self.unit_parts(&mut parts, number, plural);
             }
             "percent" => {
-                let (pre, post) = pattern_affixes(sym.percent_pattern);
+                let (pre, post) = pattern_affixes(sym.percent_pattern.get());
                 if let Some(s) = sign {
                     parts.push(sign_part(sym, s));
                 }
@@ -810,7 +810,7 @@ impl NumberFormat {
         // An accounting pattern without a negative subpattern shows a minus sign.
         let accounting = accounting && n.accounting_pattern.contains(';');
         // The letter variant applies when a letter of the symbol touches the number.
-        let (std_pre, _) = pattern_affixes(n.currency_pattern);
+        let (std_pre, _) = pattern_affixes(n.currency_pattern.get());
         let before = std_pre.contains('¤');
         let touching = if before { alpha_end } else { alpha_start };
         let pattern = match (accounting, touching) {
@@ -818,7 +818,8 @@ impl NumberFormat {
             (true, true) => n.accounting_alpha_pattern,
             (false, false) => n.currency_pattern,
             (false, true) => n.currency_alpha_pattern,
-        };
+        }
+        .get();
         let sub = if accounting {
             pattern.split(';').nth(1).unwrap_or(pattern)
         } else {
@@ -889,7 +890,7 @@ impl NumberFormat {
     /// Integer (grouped), decimal and fraction parts of formatted digits.
     fn number_parts(&self, d: &Digits) -> Vec<(String, String)> {
         let sym = &self.data().numbers;
-        let (primary, secondary) = grouping_sizes(sym.decimal_pattern);
+        let (primary, secondary) = grouping_sizes(sym.decimal_pattern.get());
         let min_group = match self.use_grouping {
             "" => usize::MAX,
             "always" => 1,

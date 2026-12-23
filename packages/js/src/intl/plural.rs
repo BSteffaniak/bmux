@@ -102,8 +102,8 @@ pub fn category_with_exponent(
     e: u32,
 ) -> &'static str {
     let o = operands(int, frac, e);
-    for (cat, rule) in rules {
-        if *cat == "other" || condition(rule, o) {
+    for (cat, rule) in rules.iter() {
+        if cat == "other" || condition(rule, o) {
             return cat;
         }
     }
@@ -258,7 +258,7 @@ fn resolved_options(
     let pr = this_pr(rt, this, "Intl.PluralRules.prototype.resolvedOptions")?;
     let cats: Vec<Value> = ["zero", "one", "two", "few", "many", "other"]
         .iter()
-        .filter(|c| pr.rules().iter().any(|(k, _)| k == *c))
+        .filter(|c| pr.rules().iter().any(|(k, _)| k == **c))
         .map(|c| sv(rt, c))
         .collect();
     let cats = Value::Object(rt.new_array(cats));
