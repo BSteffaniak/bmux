@@ -24,6 +24,10 @@ use crate::value::Gc;
 pub struct HeapImage {
     regions: ExportedRegions,
     owned: Box<[(Gc, OwnedField)]>,
+    /// The code of each closure in `owned` (in order), as the capture named it.
+    closures: Box<[Box<[u32]>]>,
+    /// The layout of each environment in `owned` (in order), as the capture named it.
+    layouts: Box<[Box<[u32]>]>,
     /// The heap's empty string and single-character string caches (cell handles).
     empty: Gc,
     chars: Box<[u32]>,
@@ -43,6 +47,20 @@ pub enum Declined {
 }
 
 impl HeapImage {
+    /// How the capture named each closure's code, in the order [`Heap::from_image`] takes
+    /// the codes.
+    #[must_use]
+    pub fn closure_codes(&self) -> &[Box<[u32]>] {
+        &self.closures
+    }
+
+    /// How the capture named each environment's layout, in the order [`Heap::from_image`]
+    /// takes the layouts.
+    #[must_use]
+    pub fn env_layouts(&self) -> &[Box<[u32]>] {
+        &self.layouts
+    }
+
     /// The bytes of cell memory the image copies into each heap.
     #[must_use]
     pub fn copied_bytes(&self) -> usize {
@@ -50,17 +68,28 @@ impl HeapImage {
     }
 }
 
+/// How a capture names a closure's code and an environment's layout (`None`: one it cannot
+/// name, which declines).
+pub struct Names<'a> {
+    /// A closure's code.
+    pub code: &'a dyn Fn(&crate::bytecode::FunctionCode) -> Option<Box<[u32]>>,
+    /// An environment's layout.
+    pub layout: &'a dyn Fn(&crate::bytecode::EnvLayout) -> Option<Box<[u32]>>,
+}
+
 /// What capture copies of an object's owned fields, or why it declines.
 fn owned_fields(
     g: Gc,
     o: &crate::object::Object,
+    name_code: &dyn Fn(&crate::bytecode::FunctionCode) -> Option<Box<[u32]>>,
     out: &mut Vec<(Gc, OwnedField)>,
+    closures: &mut Vec<Box<[u32]>>,
 ) -> Result<(), Declined> {
     if let Props::Dict(d) = &o.props {
         out.push((g, OwnedField::Dict(d.clone())));
     }
     if !o.elements.is_unallocated() {
-        return Err(Declined::Cell("elements"));
+        out.push((g, OwnedField::Elements(o.elements.clone())));
     }
     match &o.kind {
         ObjectKind::Ordinary
@@ -85,7 +114,12 @@ fn owned_fields(
             }
             Ok(())
         }
-        ObjectKind::Function(_) => Err(Declined::Cell("closure")),
+        ObjectKind::Function(c) => {
+            let path = name_code(&c.code).ok_or(Declined::Cell("code outside the scripts"))?;
+            closures.push(path);
+            out.push((g, OwnedField::Closure(c.class.clone())));
+            Ok(())
+        }
         _ => Err(Declined::Cell("object kind")),
     }
 }
@@ -98,7 +132,7 @@ impl Heap {
     ///
     /// * A sweep is pending, or a cell or the heap's state holds something capture does not
     ///   copy.
-    pub fn export_image(&self) -> Result<HeapImage, Declined> {
+    pub fn export_image(&self, names: &Names<'_>) -> Result<HeapImage, Declined> {
         if !self.host_weak.is_empty() || !self.weak_all.is_empty() || !self.finalized.is_empty() {
             return Err(Declined::State("weak references or finalizers"));
         }
@@ -107,19 +141,27 @@ impl Heap {
         }
         let regions = self.space.export_regions().ok_or(Declined::Unswept)?;
         let mut owned = Vec::new();
+        let mut closures = Vec::new();
+        let mut layouts = Vec::new();
         // Every sweep is finished (`export_regions` checked): every cell not free is live, and
         // its payload is copied.
         for g in self.space.all_cells() {
             match self.space.kind(g) {
                 KIND_OBJECT => {
                     if let Some(o) = self.space.object(g) {
-                        owned_fields(g, o, &mut owned)?;
+                        owned_fields(g, o, names.code, &mut owned, &mut closures)?;
                     }
                 }
                 KIND_ENV => {
                     let env = self.space.env(g).ok_or(Declined::Cell("environment"))?;
-                    if env.layout.is_some() {
-                        return Err(Declined::Cell("environment layout"));
+                    if let Some(layout) = &env.layout {
+                        layouts.push(
+                            (names.layout)(layout).ok_or(Declined::Cell("environment layout"))?,
+                        );
+                        owned.push((g, OwnedField::EnvLayout));
+                    }
+                    if env.module.is_some() {
+                        return Err(Declined::Cell("module environment"));
                     }
                 }
                 KIND_BIGINT => return Err(Declined::Cell("BigInt")),
@@ -130,20 +172,43 @@ impl Heap {
         Ok(HeapImage {
             regions,
             owned: owned.into_boxed_slice(),
+            closures: closures.into_boxed_slice(),
+            layouts: layouts.into_boxed_slice(),
             empty: self.empty.0,
             chars: self.chars.clone().into_boxed_slice(),
             bytes: self.bytes,
         })
     }
 
-    /// A fresh heap holding a copy of `image`'s cells (immortal, see the module docs).
+    /// A fresh heap holding a copy of `image`'s cells (immortal, see the module docs), its
+    /// closures given `codes` (one per [`HeapImage::closure_codes`], in order).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `codes` and `layouts` do not give every closure its code and every
+    /// environment its layout.
     #[must_use]
-    pub fn from_image(options: SpaceOptions, image: &HeapImage) -> Self {
+    pub fn from_image(
+        options: SpaceOptions,
+        image: &HeapImage,
+        codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
+        layouts: &[std::rc::Rc<crate::bytecode::EnvLayout>],
+    ) -> Self {
+        assert_eq!(
+            codes.len(),
+            image.closures.len(),
+            "a code for every closure"
+        );
+        assert_eq!(
+            layouts.len(),
+            image.layouts.len(),
+            "a layout for every environment"
+        );
         let mut space = Space::new(options);
         // SAFETY: `image` came from `export_regions` in this process, and `owned` lists every
         // owned field of its live cells: `export_image` declines any cell with another (see
         // `owned_fields`).
-        unsafe { space.adopt_image(&image.regions, &image.owned) };
+        unsafe { space.adopt_image(&image.regions, &image.owned, codes, layouts) };
         let mut heap = Self::with_space(space, crate::string::JsStr(image.empty));
         heap.chars = image.chars.to_vec();
         heap.bytes = image.bytes;

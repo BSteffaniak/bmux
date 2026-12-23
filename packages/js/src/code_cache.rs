@@ -600,6 +600,22 @@ fn finish(
     (w.out, w.checked)
 }
 
+/// The code-cache bytes `f`'s tree was loaded from (any of its functions left in them names
+/// the load), if it was.
+pub(crate) fn bytes_of(f: &FunctionCode) -> Option<Arc<[u8]>> {
+    if let Some(l) = &f.lazy {
+        if let Some(body) = &l.cached {
+            return Some(Arc::clone(&body.origin.blob));
+        }
+        return l.compiled.get().and_then(|c| bytes_of(c));
+    }
+    f.consts.iter().find_map(|c| match c {
+        Const::Function(g) => bytes_of(g),
+        Const::Class(c) => bytes_of(&c.constructor),
+        _ => None,
+    })
+}
+
 /// The first undecoded placeholder in `f`'s tree of functions.
 fn first_cached(f: &FunctionCode) -> Option<&CachedBody> {
     if let Some(l) = &f.lazy {

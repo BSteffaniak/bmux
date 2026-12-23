@@ -231,6 +231,13 @@ pub enum OwnedField {
     Dict(Box<crate::object::Dict>),
     /// A native function's captured values.
     NativeData(Vec<crate::value::Value>),
+    /// An object's elements.
+    Elements(crate::heap::Elements),
+    /// A closure's class elements; its code is the next of the codes the restore is given
+    /// (see [`Space::adopt_image`]).
+    Closure(Option<Box<crate::object::ClassElements>>),
+    /// An environment's layout: the next of the layouts the restore is given.
+    EnvLayout,
 }
 
 #[cfg(test)]
@@ -1622,7 +1629,13 @@ impl Space {
     /// `image` must come from [`Space::export_regions`] in this process, and `owned` must
     /// list every field of its live cells that owns memory outside the cage: every other
     /// payload byte must be plain data, a cell handle or an address into the exporting cage.
-    pub unsafe fn adopt_image(&mut self, image: &ExportedRegions, owned: &[(Gc, OwnedField)]) {
+    pub unsafe fn adopt_image(
+        &mut self,
+        image: &ExportedRegions,
+        owned: &[(Gc, OwnedField)],
+        codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
+        layouts: &[std::rc::Rc<crate::bytecode::EnvLayout>],
+    ) {
         /// Forgets the adopted cells unless disarmed.
         struct Forget<'a>(&'a mut Space, bool);
         impl Drop for Forget<'_> {
@@ -1666,7 +1679,24 @@ impl Space {
             !FAIL_MID_RESTORE.with(Cell::get),
             "a failure injected in the middle of a restore"
         );
+        let mut codes = codes.iter();
+        let mut layouts = layouts.iter();
         for (g, field) in owned {
+            if matches!(field, OwnedField::EnvLayout) {
+                let Some(layout) = layouts.next() else {
+                    panic!("an environment without its layout");
+                };
+                let Some(e) = space.env_mut(*g) else {
+                    panic!("a layout of a cell that is not an environment");
+                };
+                let e: *mut crate::heap::Env = e;
+                // SAFETY: `e` is an adopted environment whose layout holds copied bits naming
+                // the exporter's `Rc`: overwritten without being read or dropped.
+                unsafe {
+                    std::ptr::addr_of_mut!((*e).layout).write(Some(std::rc::Rc::clone(layout)));
+                }
+                continue;
+            }
             let Some(o) = space.object_mut(*g) else {
                 panic!("an owned field of a cell that is not an object");
             };
@@ -1684,6 +1714,21 @@ impl Space {
                             std::ptr::addr_of_mut!(n.data).write(values.clone());
                         } else {
                             panic!("native data of an object that is not a native function");
+                        }
+                    }
+                    OwnedField::Elements(elements) => {
+                        std::ptr::addr_of_mut!((*o).elements).write(elements.clone());
+                    }
+                    OwnedField::EnvLayout => {}
+                    OwnedField::Closure(class) => {
+                        let Some(code) = codes.next() else {
+                            panic!("a closure without its code");
+                        };
+                        if let crate::object::ObjectKind::Function(c) = &mut (*o).kind {
+                            std::ptr::addr_of_mut!(c.code).write(std::rc::Rc::clone(code));
+                            std::ptr::addr_of_mut!(c.class).write(class.clone());
+                        } else {
+                            panic!("closure fields of an object that is not a closure");
                         }
                     }
                 }

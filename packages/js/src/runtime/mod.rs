@@ -1,9 +1,10 @@
 //! The runtime: heap, VM state, intrinsics and the embedding API.
 
 mod call;
+pub(crate) mod code_paths;
 pub mod diagnostics;
 mod eval;
-mod image;
+pub(crate) mod image;
 mod interp;
 mod module;
 pub(crate) mod ops;
@@ -25,6 +26,7 @@ use crate::shape::Shapes;
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Value};
 
+pub use image::RealmImage;
 pub use realm::{Intrinsics, Realm};
 
 /// Runtime configuration.
@@ -555,12 +557,13 @@ impl Runtime {
             .flatten();
         let image = on_base.as_ref().and_then(image::process_image);
         if let Some(image) = image {
-            let heap = Heap::from_image(space, image.heap());
-            let mut rt = Self::with_heap(options, heap);
-            image.apply(&mut rt);
-            return rt;
+            return image::copy(options, &image);
         }
-        let mut rt = Self::with_heap(options, Heap::new(space));
+        let atoms = options
+            .atom_base
+            .clone()
+            .map_or_else(Atoms::new, Atoms::with_base);
+        let mut rt = Self::with_heap(options, Heap::new(space), atoms);
         realm::init(&mut rt);
         if let Some(base) = on_base {
             image::offer(&mut rt, &base);
@@ -568,13 +571,9 @@ impl Runtime {
         rt
     }
 
-    /// A runtime over `heap`, before its realm is made (or copied in).
-    fn with_heap(options: RuntimeOptions, heap: Heap) -> Self {
+    /// A runtime over `heap` and `atoms`, before its realm is made (or copied in).
+    fn with_heap(options: RuntimeOptions, heap: Heap, mut atoms: Atoms) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
-        let mut atoms = options
-            .atom_base
-            .clone()
-            .map_or_else(Atoms::new, Atoms::with_base);
         let typeof_atoms = ops::TYPEOF_NAMES.map(|name| atoms.intern_str(name));
         Self {
             heap,

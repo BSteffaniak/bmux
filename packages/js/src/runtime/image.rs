@@ -5,26 +5,40 @@
 //! and offers it: after a full collection, its heap ([`crate::heap::HeapImage`]) and the
 //! runtime state describing the realm (shapes, intrinsics, global lexical bindings, lazy
 //! builtins, the atoms' string cells, the `RegExp` fast-path state) are kept for the
-//! process. Later runtimes on the same base copy them in. The image names atoms by id, so it
-//! needs the base's ids: a runtime with atoms of its own after building its realm does not
-//! offer one. Caches (lookups, `instanceof`, number strings, compiled patterns) start empty
-//! in each copy, as they do in a built realm.
+//! process. Later runtimes on the same base copy them in. The image names atoms by id: the
+//! base's, then the realm's own (kept with it and given the same ids in each copy). Caches
+//! (lookups, `instanceof`, number strings, compiled patterns) start empty in each copy, as
+//! they do in a built realm.
+//!
+//! [`Runtime::capture_realm_image`] captures a realm after its scripts ran, when their code
+//! came from code-cache bytes: closures and environment layouts are named by their place in
+//! the tree the bytes load to ([`super::code_paths`]), and each copy loads the same bytes and
+//! points them at its own functions.
 //!
 //! [`RuntimeOptions::atom_base`]: super::RuntimeOptions::atom_base
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime};
-use crate::atoms::AtomBase;
+use std::collections::BTreeMap;
+
+use super::code_paths::{code_at, layout_at, script_names};
+use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime, RuntimeOptions};
+use crate::atoms::{AtomBase, Atoms};
 use crate::heap::{Declined, HeapImage};
 use crate::shape::Shapes;
 use crate::value::Atom;
+
+/// A script's source and the code-cache bytes it was loaded from.
+type ScriptBytes = (Arc<str>, Arc<[u8]>);
 
 /// A realm as the process keeps it for copying into later runtimes (see the module docs).
 pub struct RealmImage {
     /// The atom base the image's atom ids are from.
     base: Arc<AtomBase>,
     heap: HeapImage,
+    /// The scripts whose functions the image's closures run: each one's source and the
+    /// code-cache bytes it was loaded from (each copy loads them again).
+    scripts: Box<[ScriptBytes]>,
     /// Runtime state, cloned into each copy (behind a lock: shapes keep lookup counters).
     state: Mutex<State>,
 }
@@ -41,18 +55,30 @@ struct State {
     closure_shapes: [u32; 2],
     typeof_atoms: [Atom; 8],
     atom_cells: Vec<u32>,
+    /// The atoms the realm made after its base's (private names, new names), by id.
+    own_atoms: Vec<crate::atoms::OwnAtom>,
     regexp_fast: crate::builtins::regexp::RegExpFastImage,
 }
 
+impl std::fmt::Debug for RealmImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealmImage")
+            .field("copied_bytes", &self.heap.copied_bytes())
+            .field("scripts", &self.scripts.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl RealmImage {
-    /// The image's heap.
-    pub const fn heap(&self) -> &HeapImage {
-        &self.heap
+    /// The bytes of cells each copy of the image starts with.
+    #[must_use]
+    pub fn copied_bytes(&self) -> usize {
+        self.heap.copied_bytes()
     }
 
     /// Gives `rt`, made over a heap copied from this image ([`crate::heap::Heap::from_image`])
     /// on the image's atom base, the realm's runtime state.
-    pub fn apply(&self, rt: &mut Runtime) {
+    fn apply(&self, rt: &mut Runtime) {
         debug_assert!(rt.atoms.base().is_some_and(|b| Arc::ptr_eq(b, &self.base)));
         let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         rt.shapes = s.shapes.clone();
@@ -88,6 +114,104 @@ pub fn process_image(base: &Arc<AtomBase>) -> Option<Arc<RealmImage>> {
         .cloned()
 }
 
+/// A runtime with its realm copied from `image` (on `image`'s base, which `options` must
+/// name); the options back when the image's scripts do not load again.
+fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, RuntimeOptions> {
+    let mut atoms = Atoms::with_base(Arc::clone(&image.base));
+    // The realm's own atoms first, with the ids its cells name them by (the scripts' names
+    // among them).
+    atoms.push_own_image(
+        &image
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .own_atoms,
+    );
+    let mut tops = Vec::with_capacity(image.scripts.len());
+    for (source, bytes) in &image.scripts {
+        match crate::code_cache::deserialize_shared(bytes, &mut atoms, source) {
+            Some(top) => tops.push(top),
+            None => return Err(options),
+        }
+    }
+    let codes = image
+        .heap
+        .closure_codes()
+        .iter()
+        .map(|path| {
+            let (script, path) = path.split_first()?;
+            code_at(tops.get(*script as usize)?, path)
+        })
+        .collect::<Option<Vec<_>>>();
+    let layouts = image
+        .heap
+        .env_layouts()
+        .iter()
+        .map(|at| {
+            let (script, at) = at.split_first()?;
+            layout_at(tops.get(*script as usize)?, at)
+        })
+        .collect::<Option<Vec<_>>>();
+    let (Some(codes), Some(layouts)) = (codes, layouts) else {
+        return Err(options);
+    };
+    let space = crate::heap::SpaceOptions {
+        protect_uncommitted: options.protect_uncommitted_heap,
+        ..crate::heap::SpaceOptions::default()
+    };
+    let heap = crate::heap::Heap::from_image(space, &image.heap, &codes, &layouts);
+    let mut rt = Runtime::with_heap(options, heap, atoms);
+    image.apply(&mut rt);
+    Ok(rt)
+}
+
+/// A runtime with its realm copied from `image`, else (its scripts' bytes do not load again,
+/// which only damaged bytes do) built as without an image.
+pub fn copy(options: RuntimeOptions, image: &RealmImage) -> Runtime {
+    copied(options, image).unwrap_or_else(|options| {
+        Runtime::new(RuntimeOptions {
+            realm_image: false,
+            ..options
+        })
+    })
+}
+
+impl Runtime {
+    /// Captures this runtime's realm, after its scripts ran, as an image later runtimes on the
+    /// same atom base copy instead of building their realm and running the scripts again
+    /// ([`Runtime::from_realm_image`]).
+    ///
+    /// The runtime must be at rest (no running code, jobs or persistent handles), on a frozen
+    /// atom base, its scripts loaded from code-cache bytes. Capture
+    /// collects first.
+    ///
+    /// # Errors
+    ///
+    /// * Declined: the runtime holds something an image does not copy (named for
+    ///   diagnostics), and nothing was captured.
+    pub fn capture_realm_image(&mut self) -> Result<Arc<RealmImage>, Declined> {
+        let base = self
+            .atoms
+            .base()
+            .cloned()
+            .ok_or(Declined::State("no atom base"))?;
+        capture(self, &base).map(Arc::new)
+    }
+
+    /// A runtime whose realm is a copy of `image` ([`Runtime::capture_realm_image`]): its
+    /// cells, its state, and its scripts' functions (loaded from the same code-cache bytes,
+    /// their bodies decoded on first call). `None` unless `options` names the image's atom
+    /// base.
+    #[must_use]
+    pub fn from_realm_image(options: RuntimeOptions, image: &Arc<RealmImage>) -> Option<Self> {
+        let same = options
+            .atom_base
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &image.base));
+        same.then(|| copy(options, image))
+    }
+}
+
 /// Offers `rt`'s freshly built realm on `base` as the process's image for it, unless the
 /// process has one (or keeps as many as it will).
 pub fn offer(rt: &mut Runtime, base: &Arc<AtomBase>) {
@@ -118,12 +242,9 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         && rt.realm_host_data.is_empty()
         && rt.template_cache.is_empty()
         && rt.host_defined.is_empty()
-        && rt.cached_code.is_empty();
+        && rt.cached_code.iter().all(|c| c.code.is_some());
     if !on_base {
         return Err(Declined::State("not on the base"));
-    }
-    if rt.atoms.has_own_atoms() {
-        return Err(Declined::State("atoms of its own"));
     }
     if !quiet {
         return Err(Declined::State("runtime state"));
@@ -136,7 +257,33 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
     rt.heap.pins.clear();
     rt.collect_garbage();
     rt.heap.finish_sweep();
-    let heap = rt.heap.export_image()?;
+    // The scripts closures may run: those loaded from code-cache bytes, by function.
+    let mut scripts = Vec::new();
+    let mut codes: BTreeMap<usize, Box<[u32]>> = BTreeMap::new();
+    let mut layouts: BTreeMap<usize, Box<[u32]>> = BTreeMap::new();
+    for code in rt.cached_code.iter().filter_map(|c| c.code.as_ref()) {
+        let (Some(source), Some(bytes)) = (code.source(), crate::code_cache::bytes_of(code)) else {
+            continue;
+        };
+        let index = u32::try_from(scripts.len()).map_err(|_| Declined::State("scripts"))?;
+        let named = script_names(code);
+        let in_script = |path: &[u32]| std::iter::once(index).chain(path.iter().copied()).collect();
+        for (addr, path) in named.codes {
+            codes.entry(addr).or_insert_with(|| in_script(&path));
+        }
+        for (addr, at) in named.layouts {
+            layouts.entry(addr).or_insert_with(|| in_script(&at));
+        }
+        scripts.push((Arc::clone(source), bytes));
+    }
+    let code =
+        |f: &crate::bytecode::FunctionCode| codes.get(&std::ptr::from_ref(f).addr()).cloned();
+    let layout =
+        |l: &crate::bytecode::EnvLayout| layouts.get(&std::ptr::from_ref(l).addr()).cloned();
+    let heap = rt.heap.export_image(&crate::heap::Names {
+        code: &code,
+        layout: &layout,
+    })?;
     let state = State {
         shapes: rt.shapes.clone(),
         intrinsics: rt.intrinsics.clone(),
@@ -148,11 +295,13 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         closure_shapes: rt.closure_shapes,
         typeof_atoms: rt.typeof_atoms,
         atom_cells: rt.atoms.cell_table().to_vec(),
+        own_atoms: rt.atoms.own_image(),
         regexp_fast,
     };
     Ok(RealmImage {
         base: Arc::clone(base),
         heap,
+        scripts: scripts.into_boxed_slice(),
         state: Mutex::new(state),
     })
 }

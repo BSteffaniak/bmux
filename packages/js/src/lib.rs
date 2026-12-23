@@ -31,7 +31,7 @@ pub mod value;
 
 pub use runtime::{
     CompileHook, CompileKind, CompileRequest, DynamicKind, JsError, ModuleCodeCache, Persistent,
-    Realm, Runtime, RuntimeOptions,
+    Realm, RealmImage, Runtime, RuntimeOptions,
 };
 pub use string::{ConstStr, JsBigInt, JsStr};
 pub use unicode::UNICODE_VERSION;

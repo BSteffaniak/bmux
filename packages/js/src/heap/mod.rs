@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
-pub use image::{Declined, HeapImage};
+pub use image::{Declined, HeapImage, Names};
 #[cfg(test)]
 pub(crate) use space::FAIL_MID_RESTORE;
 use space::Space;

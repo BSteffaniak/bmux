@@ -232,6 +232,23 @@ impl AtomBase {
     }
 }
 
+/// An atom of a table's own, as a realm image keeps it ([`Atoms::own_image`]).
+#[derive(Debug, Clone)]
+pub(crate) enum OwnAtom {
+    /// A string atom.
+    Str {
+        units: Box<[u16]>,
+        collectable: bool,
+    },
+    /// A symbol.
+    Sym {
+        description: Option<Box<[u16]>>,
+        registered: bool,
+    },
+    /// A collected atom (its id is never reused).
+    Free,
+}
+
 /// The atom table.
 pub struct Atoms {
     /// This table's own atoms, after the base's ids (`entries[j]` is atom `base_len + j`).
@@ -689,9 +706,61 @@ impl Atoms {
         self.cells = cells.to_vec();
     }
 
-    /// Whether this table holds atoms of its own besides its base's.
-    pub(crate) const fn has_own_atoms(&self) -> bool {
-        !self.entries.is_empty()
+    /// This table's own atoms (after its base's), as a realm image keeps them: their texts as
+    /// plain code units, so the image is shared across threads.
+    pub(crate) fn own_image(&self) -> Vec<OwnAtom> {
+        self.entries
+            .iter()
+            .zip(&self.collectable)
+            .map(|(e, &collectable)| match e {
+                Entry::Str(s) => OwnAtom::Str {
+                    units: s.units().into(),
+                    collectable,
+                },
+                Entry::Sym {
+                    description,
+                    registered,
+                } => OwnAtom::Sym {
+                    description: description.as_ref().map(|d| d.units().into()),
+                    registered: *registered,
+                },
+                Entry::Free => OwnAtom::Free,
+            })
+            .collect()
+    }
+
+    /// Adds a realm image's own atoms ([`Atoms::own_image`]) to this table, which has none of
+    /// its own yet, so they get the ids they had.
+    pub(crate) fn push_own_image(&mut self, own: &[OwnAtom]) {
+        debug_assert!(
+            self.entries.is_empty(),
+            "a table with none of its own atoms"
+        );
+        for a in own {
+            match a {
+                OwnAtom::Str { units, collectable } => {
+                    self.push_str(ConstStr::from_slice(units), units_hash(units), *collectable);
+                }
+                OwnAtom::Sym {
+                    description,
+                    registered,
+                } => {
+                    let atom = Atom(self.next_id());
+                    self.entries.push(Entry::Sym {
+                        description: description.as_deref().map(ConstStr::from_slice),
+                        registered: *registered,
+                    });
+                    self.collectable.push(false);
+                    if *registered && let Some(key) = description {
+                        self.registry.insert(key.clone(), atom);
+                    }
+                }
+                OwnAtom::Free => {
+                    self.entries.push(Entry::Free);
+                    self.collectable.push(false);
+                }
+            }
+        }
     }
 
     /// The base this table started from.
