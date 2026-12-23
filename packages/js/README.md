@@ -886,7 +886,8 @@ collection counts old cells as live and covers every weak container (a registry,
 private-element side table. Pacing: a minor collection every 1/8 of the old size (256 KiB–8
 MiB), scaled up to 16x while most of the young generation survives (then minor collections only
 move marking forward; a major collection with no minor one since halves the scale, which only
-minor collections measure), never past the next major collection's allocation limit; a major
+minor collections measure, unless the last minor one found most of its young generation alive),
+never past the next major collection's allocation limit; a major
 collection once as many bytes were allocated since the last one as it left live (at least 768
 KiB; the cycle before a major collection no longer counts toward the next one). A React-hooks
 style script whose renders' objects die young (2–3% of each young generation survives) then

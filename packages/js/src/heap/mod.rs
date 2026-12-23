@@ -126,6 +126,8 @@ pub struct Heap {
     allocated_since_major: usize,
     /// Multiplies the young generation's size while most of it survives (1–16).
     young_scale: usize,
+    /// The last minor collection found most of its young generation alive.
+    young_survives: bool,
     /// Major collections performed.
     pub major_collections: u64,
 }
@@ -258,6 +260,7 @@ impl Heap {
             major_limit: MIN_MAJOR_LIMIT,
             allocated_since_major: 0,
             young_scale: 1,
+            young_survives: false,
             major_collections: 0,
         }
     }
@@ -869,7 +872,8 @@ impl Heap {
             // Most of the young generation surviving means minor collections only move work
             // forward (every survivor is traced again by the next major one): collect the
             // young generation less often until survival drops.
-            if live_bytes * 2 > young_allocated {
+            self.young_survives = live_bytes * 2 > young_allocated;
+            if self.young_survives {
                 self.young_scale = (self.young_scale * 2).min(16);
             } else if live_bytes * 5 < young_allocated {
                 self.young_scale = (self.young_scale / 2).max(1);
@@ -879,8 +883,10 @@ impl Heap {
             self.major_limit = live_bytes.max(MIN_MAJOR_LIMIT);
             // Only minor collections measure young survival: when none ran since the last
             // major collection, a raised scale would never come down again, so the major
-            // collection relaxes it.
-            if self.allocated_since_major == 0 {
+            // collection relaxes it, unless the last minor collection found most of its young
+            // generation alive (then relaxing only brings back a minor collection that marks
+            // what the next major collection marks again: splay).
+            if self.allocated_since_major == 0 && !self.young_survives {
                 self.young_scale = (self.young_scale / 2).max(1);
             }
             self.allocated_since_major = 0;
