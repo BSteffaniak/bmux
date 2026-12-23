@@ -120,7 +120,7 @@ fn inline_font_sizes_beat_the_user_agent_sheet() {
     );
 }
 
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod scripted {
     use super::*;
 

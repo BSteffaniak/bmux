@@ -14,7 +14,7 @@
 // Each backend uses part of this: SVG text alone does not measure, layout alone does not
 // fall back per character.
 #![cfg_attr(
-    not(all(feature = "quickjs", feature = "svg-raster")),
+    not(all(any(feature = "bmux_js", feature = "quickjs"), feature = "svg-raster")),
     allow(dead_code)
 )]
 
@@ -151,11 +151,11 @@ impl bmux_svg::FontResolver for SvgFonts {
 }
 
 /// `bmux_canvas` text through the page fonts.
-#[cfg(feature = "canvas")]
+#[cfg(all(feature = "canvas", any(feature = "bmux_js", feature = "quickjs")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CanvasFonts;
 
-#[cfg(feature = "canvas")]
+#[cfg(all(feature = "canvas", any(feature = "bmux_js", feature = "quickjs")))]
 impl CanvasFonts {
     fn query(font: &bmux_canvas::text::Font) -> FontQuery {
         use bmux_canvas::text::Family as CanvasFamily;
@@ -179,7 +179,7 @@ impl CanvasFonts {
     }
 }
 
-#[cfg(feature = "canvas")]
+#[cfg(all(feature = "canvas", any(feature = "bmux_js", feature = "quickjs")))]
 impl bmux_canvas::text::FontProvider for CanvasFonts {
     fn resolve(&self, font: &bmux_canvas::text::Font) -> Option<bmux_canvas::text::FontData> {
         let face = page_fonts().select(&Self::query(font));

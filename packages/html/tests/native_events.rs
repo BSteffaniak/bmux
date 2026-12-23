@@ -2,7 +2,7 @@
 //! events and script events, with capture / target / bubble, shadow retargeting, passive
 //! defaults and `once`.
 
-#![cfg(all(feature = "native", feature = "quickjs"))]
+#![cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{CellPoint, InputEvent, PagePolicy, Viewport};

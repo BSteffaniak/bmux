@@ -118,7 +118,7 @@ impl Hosted {
         if !std::mem::take(&mut self.scripts_pending) {
             return;
         }
-        #[cfg(feature = "quickjs")]
+        #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         let _scripts = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Scripts);
         if let Some(viewport) = viewport {
             self.script(|engine| engine.laid_out(viewport));
@@ -128,7 +128,7 @@ impl Hosted {
     }
 
     /// Report an engine diagnostic to the console.
-    #[cfg(feature = "quickjs")]
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     pub(crate) fn log_error(&mut self, text: &str) {
         self.log(ConsoleLevel::Error, text.to_string());
     }
@@ -407,7 +407,7 @@ impl Document {
     /// * The engine has crashed.
     pub fn tick(&self, now: Duration) -> Result<Dirty, HtmlError> {
         self.with_page(move |hosted| {
-            #[cfg(feature = "quickjs")]
+            #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
             let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
             let page = hosted.page.borrow_mut().tick(now);
             let scripted = hosted
@@ -1070,7 +1070,7 @@ fn run_worker(
     crash: &Mutex<Option<String>>,
 ) {
     let created = {
-        #[cfg(feature = "quickjs")]
+        #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         let _create = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::DocumentCreate);
         catch_unwind(AssertUnwindSafe(factory))
     };
@@ -1110,7 +1110,7 @@ fn run_worker(
             let _ = catch_unwind(AssertUnwindSafe(move || drop(broken)));
         }
     }
-    #[cfg(feature = "quickjs")]
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     let _teardown = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Teardown);
     drop(hosted);
 }

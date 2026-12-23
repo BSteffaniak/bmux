@@ -2,7 +2,7 @@
 //! slots laid out in the flat tree, and shadow-scoped styles (`<style>` in the shadow
 //! tree, adopted sheets, `:host`, `:host()`, `:host-context()`, `::slotted()`, `::part()`).
 
-#![cfg(all(feature = "native", feature = "quickjs"))]
+#![cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 
 use std::collections::BTreeMap;
 

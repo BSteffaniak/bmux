@@ -2,7 +2,10 @@
 //! headers reach a host transport, CORS filters what scripts see, and CSP `connect-src`
 //! (from a `<meta>` element) blocks requests.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
+#![cfg(all(
+    any(feature = "bmux_js", feature = "quickjs"),
+    any(feature = "simulator", feature = "native")
+))]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

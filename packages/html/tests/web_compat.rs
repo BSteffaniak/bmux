@@ -5,7 +5,10 @@
 //! `PerformanceObserver`), page visibility, `crypto`, and a fetch-and-swap SPA router of the
 //! HyperChad kind, including the real HyperChad runtime.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
+#![cfg(all(
+    any(feature = "bmux_js", feature = "quickjs"),
+    any(feature = "simulator", feature = "native")
+))]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -1,7 +1,10 @@
 //! CSP string compilation (`'unsafe-eval'`, HostEnsureCanCompileStrings), violation event
 //! targets and source positions, and Trusted Types, on both script engines.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
+#![cfg(all(
+    any(feature = "bmux_js", feature = "quickjs"),
+    any(feature = "simulator", feature = "native")
+))]
 
 use std::time::Duration;
 

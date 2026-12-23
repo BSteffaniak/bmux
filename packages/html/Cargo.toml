@@ -32,8 +32,8 @@ bmux_text        = { workspace = true, optional = true }
 # Scoped threads for parallel layout (simulated under switchy_thread's simulator).
 switchy_thread = { workspace = true, optional = true, features = ["std"] }
 
-# quickjs
-bmux_web_api = { workspace = true, optional = true, features = ["quickjs"] }
+# scripts (the engine is `bmux_js` or `quickjs`, which enable only their own)
+bmux_web_api = { workspace = true, optional = true }
 
 # canvas
 bmux_canvas = { workspace = true, optional = true }
@@ -42,7 +42,7 @@ bmux_canvas = { workspace = true, optional = true }
 harness           = false
 name              = "bench_engines"
 path              = "tests/bench_engines.rs"
-required-features = ["native", "quickjs"]
+required-features = ["native", "scripts"]
 
 [[test]]
 harness           = false
@@ -96,20 +96,25 @@ native = [
     "dep:bmux_text",
     "dep:switchy_thread",
 ]
-# Page scripts on the owned bmux_js engine instead of QuickJS (same web platform).
-bmux_js = ["bmux_web_api?/bmux_js", "quickjs"]
+# Page scripts on the owned bmux_js engine. With `quickjs` too, bmux_js runs them (QuickJS is
+# then linked for comparisons only).
+bmux_js = ["bmux_web_api/bmux_js", "scripts"]
 # `bench_engines --peak-sites` call stacks: the bench installs the site-recording allocator
 # (other builds keep the plain counting one, whose instruction counts the gates compare).
 peak-sites = []
 # Script profiles for `bench_engines --scripts`.
 script-profile = ["bmux_js", "bmux_web_api?/script-profile"]
-# Page scripts on QuickJS, bound to the seam traits (any backend).
-quickjs = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_raster", "dep:bmux_web_api"]
+# Page scripts on QuickJS (unless `bmux_js` is on too), bound to the seam traits (any backend).
+quickjs = ["bmux_web_api/quickjs", "scripts"]
+# The script host both engines share: the web platform (bmux_web_api), page fonts and
+# rasters. It runs nothing on its own; `bmux_js` and `quickjs` each enable it with their engine.
+scripts = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_raster", "dep:bmux_web_api"]
 serde   = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []
-# Scripted <canvas> (Canvas 2D) drawn with bmux_canvas.
-canvas = ["dep:bmux_canvas", "quickjs"]
+# Scripted <canvas> (Canvas 2D) drawn with bmux_canvas, on whichever engine is enabled
+# (`bmux_js` or `quickjs`; without one no script draws).
+canvas = ["dep:bmux_canvas", "scripts"]
 
 # Never part of a simulation run.
 [package.metadata.switchy.simulation]

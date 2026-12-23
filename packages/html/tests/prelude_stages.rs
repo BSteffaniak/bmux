@@ -5,7 +5,7 @@
 
 #![cfg(all(
     debug_assertions,
-    feature = "quickjs",
+    any(feature = "bmux_js", feature = "quickjs"),
     any(feature = "simulator", feature = "native")
 ))]
 

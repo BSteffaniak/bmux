@@ -14,18 +14,23 @@ Backends:
 
 Optional parts:
 
-* `quickjs`: page scripts through `bmux_web_api`, bound only to the seam
-  traits, so they run on any backend (the suites run them on the simulator and
-  native). Events, forms, timers, observers, `fetch` / `XMLHttpRequest`,
-  `localStorage`, and host bridge objects (`HtmlEngine::with_bridge`), with a
-  heap bound and a CPU budget per turn (`ResourceLimits`). QuickJS is the
-  interim JavaScript engine.
-* `bmux_js`: page scripts on the owned `bmux_js` engine instead of QuickJS (the
-  same `bmux_web_api` platform); implies `quickjs`.
+* `bmux_js`: page scripts on the owned `bmux_js` engine, through
+  `bmux_web_api`, bound only to the seam traits, so they run on any backend
+  (the suites run them on the simulator and native). Events, forms, timers,
+  observers, `fetch` / `XMLHttpRequest`, `localStorage`, and host bridge objects
+  (`HtmlEngine::with_bridge`), with a heap bound and a CPU budget per turn
+  (`ResourceLimits`). `HtmlEngine::set_script_code_cache_limit` bounds the
+  process's compiled-script cache (192 MiB by default).
+* `quickjs`: the same page scripts on QuickJS, the interim engine kept for
+  comparisons. Each engine feature enables only its own engine: with both,
+  scripts run on `bmux_js` and QuickJS is linked for comparisons only
+  (`HtmlEngine::script_engine` says which runs).
+* `scripts`: the script host both engines share; `bmux_js` and `quickjs` enable
+  it, and on its own it runs nothing.
 * `svg-raster`: inline SVG and SVG images drawn by `bmux_svg` as raster
   islands; implies `native` (the backend that rasterizes them).
-* `canvas`: scripted `<canvas>` (Canvas 2D) drawn by `bmux_canvas`; implies
-  `quickjs`.
+* `canvas`: scripted `<canvas>` (Canvas 2D) drawn by `bmux_canvas`, on
+  whichever engine is enabled (it enables none itself).
 
 Raster images (PNG, JPEG, GIF, BMP, WebP) decode through `bmux_raster`.
 

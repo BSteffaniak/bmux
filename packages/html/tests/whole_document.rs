@@ -3,7 +3,7 @@
 //! `content-visibility: auto` contents off it. Every query over the whole document must
 //! still answer as it does on the same page laid out whole.
 
-#![cfg(all(feature = "native", feature = "quickjs"))]
+#![cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 
 use std::fmt::Write as _;
 

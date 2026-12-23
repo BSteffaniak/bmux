@@ -577,7 +577,7 @@ fn real_pages_lay_out_quickly() {
 }
 
 /// The docs page with its own scripts (`HyperChad`'s runtime and the live page module).
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod scripted {
     use std::sync::Arc;
     use std::time::{Duration, Instant};

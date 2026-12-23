@@ -1200,7 +1200,7 @@ impl AssetLoader {
 
 /// A [`ScriptRequest`] from its parts as a script binding received them (`mode` and
 /// `credentials` as their IDL strings; unknown values take `fetch()`'s defaults).
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 #[must_use]
 pub fn script_request(
     method: &str,

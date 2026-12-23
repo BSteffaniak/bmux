@@ -3,7 +3,10 @@
 //! model, the history API and location, `URL`, encoding, custom elements,
 //! fetch and XHR with abort, and message channels.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
+#![cfg(all(
+    any(feature = "bmux_js", feature = "quickjs"),
+    any(feature = "simulator", feature = "native")
+))]
 
 use std::sync::Arc;
 use std::time::Duration;

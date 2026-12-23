@@ -156,7 +156,7 @@ mod tests {
     /// Text is painted as wide as script measurement says, whatever face this machine
     /// matches: the ink of a run of letters spans its measured advance (less side
     /// bearings).
-    #[cfg(feature = "quickjs")]
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     #[test]
     fn painted_text_spans_its_measured_width() {
         for family in ["serif", "sans-serif", "monospace"] {

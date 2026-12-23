@@ -626,7 +626,7 @@ fn scrolling_repaints_without_laying_out() {
     }
 }
 
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod scripts {
     use super::{VIEWPORT, container, docs_page, element, inside, run, wheel};
     use bmux_html::HtmlEngine;

@@ -19,6 +19,7 @@ bmux_tui           = { workspace = true }
 # Consumer tests run against the simulator; golden tests and the examples use
 # the native engine (the interactive example runs scripts and reads terminal input).
 bmux_html = { workspace = true, features = [
+    "bmux_js",
     "canvas",
     "native",
     "simulator",

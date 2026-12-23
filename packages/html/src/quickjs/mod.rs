@@ -31,10 +31,10 @@ use crate::seams::{
 };
 
 /// The engine page scripts run on: the owned `bmux_js` with the `bmux_js`
-/// feature, `QuickJS` otherwise.
+/// feature (even when `quickjs` is on too), `QuickJS` with `quickjs` alone.
 #[cfg(feature = "bmux_js")]
 type Engine = bmux_web_api::bmux_js::BmuxJsEngine;
-#[cfg(not(feature = "bmux_js"))]
+#[cfg(all(feature = "quickjs", not(feature = "bmux_js")))]
 type Engine = bmux_web_api::quickjs::QuickJsEngine;
 
 /// Console messages kept for [`ScriptEngine::take_console`] between drains.

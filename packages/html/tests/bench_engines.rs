@@ -46,11 +46,11 @@
 
 #![allow(dead_code)] // The gate modules' test-only helpers.
 
-#[cfg(all(feature = "native", feature = "quickjs"))]
+#[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 #[path = "../../web-api/tests/bench/metrics.rs"]
 mod metrics;
 
-#[cfg(all(feature = "native", feature = "quickjs"))]
+#[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 #[path = "../../web-api/tests/bench/peak_sites.rs"]
 mod peak_sites;
 
@@ -65,16 +65,16 @@ static ALLOCATOR: bmux_bench::allocations::CountingAllocator =
 static ALLOCATOR: bmux_bench::allocation_sites::SiteAllocator =
     bmux_bench::allocation_sites::SiteAllocator;
 
-#[cfg(all(feature = "native", feature = "quickjs"))]
+#[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 #[path = "frameworks.rs"]
 #[allow(unused_imports)]
 mod frameworks;
-#[cfg(all(feature = "native", feature = "quickjs"))]
+#[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 #[path = "libraries.rs"]
 #[allow(unused_imports)]
 mod libraries;
 
-#[cfg(all(feature = "native", feature = "quickjs"))]
+#[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 mod gates {
     use std::process::Command;
     use std::sync::Arc;
@@ -1063,7 +1063,7 @@ mod gates {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(all(feature = "native", feature = "quickjs"))]
+    #[cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
     {
         let number = |flag: &str| {
             args.iter()

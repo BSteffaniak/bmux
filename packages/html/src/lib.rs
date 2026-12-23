@@ -70,19 +70,24 @@ pub mod snapshot;
 mod streaming;
 mod svg_markup;
 
-#[cfg(feature = "canvas")]
+#[cfg(all(feature = "canvas", any(feature = "bmux_js", feature = "quickjs")))]
 mod canvas;
-#[cfg(any(feature = "native", feature = "svg-raster", feature = "quickjs"))]
+#[cfg(any(
+    feature = "native",
+    feature = "svg-raster",
+    feature = "bmux_js",
+    feature = "quickjs"
+))]
 mod fonts;
 #[cfg(feature = "native")]
 mod native;
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod quickjs;
 #[cfg(feature = "simulator")]
 pub mod simulator;
 #[cfg(feature = "svg-raster")]
 mod svg_raster;
-#[cfg(feature = "quickjs")]
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod text_metrics;
 
 use std::sync::Arc;
@@ -210,7 +215,37 @@ impl HtmlEngine {
     /// Whether this build can run page scripts.
     #[must_use]
     pub const fn scripts_supported() -> bool {
-        cfg!(feature = "quickjs")
+        cfg!(any(feature = "bmux_js", feature = "quickjs"))
+    }
+
+    /// The engine page scripts run on in this build: `"bmux_js"` (with the `bmux_js`
+    /// feature, even when `quickjs` is on too), `"quickjs"`, or `None` without scripts.
+    #[must_use]
+    pub const fn script_engine() -> Option<&'static str> {
+        if cfg!(feature = "bmux_js") {
+            Some("bmux_js")
+        } else if cfg!(feature = "quickjs") {
+            Some("quickjs")
+        } else {
+            None
+        }
+    }
+
+    /// Bounds the process's cache of compiled page scripts to `bytes` (code and sources).
+    ///
+    /// Every document of the process shares the cache; the least recently used entries over
+    /// the bound are evicted now. The default is 192 MiB; `0` turns the cache off. Only
+    /// `bmux_js` has a settable cache: on `QuickJS`, or without scripts, this does nothing.
+    #[cfg(feature = "bmux_js")]
+    pub fn set_script_code_cache_limit(bytes: usize) {
+        bmux_web_api::bmux_js::set_code_cache_limit(bytes);
+    }
+
+    /// Bounds the process's cache of compiled page scripts: this build has no `bmux_js`, so
+    /// it does nothing (see the `bmux_js` build's documentation).
+    #[cfg(not(feature = "bmux_js"))]
+    pub const fn set_script_code_cache_limit(bytes: usize) {
+        let _ = bytes;
     }
 
     /// Parse `source` as an HTML document whose relative references resolve
@@ -270,7 +305,7 @@ impl HtmlEngine {
                         Some(Box::new(simulator::SimulatorRasterizer)),
                         assets,
                     );
-                    #[cfg(feature = "quickjs")]
+                    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                     let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
                         move |source: &str, assets: AssetLoader| {
                             let page =
@@ -280,7 +315,7 @@ impl HtmlEngine {
                             page
                         },
                     ));
-                    #[cfg(not(feature = "quickjs"))]
+                    #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
                     let frames = None;
                     start_scripts(&mut hosted, hooks, frames);
                     Ok(hosted)
@@ -288,12 +323,13 @@ impl HtmlEngine {
             }
             #[cfg(feature = "native")]
             Backend::Native => Document::host("native", move || {
-                let scripting = cfg!(feature = "quickjs") && assets.runs_scripts();
+                let scripting =
+                    cfg!(any(feature = "bmux_js", feature = "quickjs")) && assets.runs_scripts();
                 let page = native::NativePage::load(&source, assets.clone(), scripting);
                 let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                 let mut hosted =
                     document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
-                #[cfg(feature = "quickjs")]
+                #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                 let frames: Option<quickjs::FramePages> =
                     Some(std::rc::Rc::new(|source: &str, assets: AssetLoader| {
                         // Parsed to the end: the web platform runs the frame's scripts.
@@ -303,7 +339,7 @@ impl HtmlEngine {
                         let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                         page
                     }));
-                #[cfg(not(feature = "quickjs"))]
+                #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
                 let frames = None;
                 start_scripts(&mut hosted, hooks, frames);
                 if hosted.script.is_none() {
@@ -364,8 +400,8 @@ impl HtmlEngine {
 fn start_scripts(
     hosted: &mut document::Hosted,
     hooks: ScriptHooks,
-    #[cfg(feature = "quickjs")] frames: Option<quickjs::FramePages>,
-    #[cfg(not(feature = "quickjs"))] _frames: Option<()>,
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))] frames: Option<quickjs::FramePages>,
+    #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))] _frames: Option<()>,
 ) {
     apply_document_metadata(
         &*hosted.page.borrow(),
@@ -373,7 +409,7 @@ fn start_scripts(
         MetadataUntil::FirstScript,
     );
     hosted.hooks = hooks;
-    #[cfg(feature = "quickjs")]
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     if hosted.assets.runs_scripts() {
         match quickjs::QuickJs::new(
             std::rc::Rc::clone(&hosted.page),
@@ -392,7 +428,10 @@ fn start_scripts(
 
 /// How far [`apply_document_metadata`] reads the document, in tree order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(all(feature = "native", feature = "quickjs")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "native", any(feature = "bmux_js", feature = "quickjs"))),
+    allow(dead_code)
+)]
 pub(crate) enum MetadataUntil {
     /// Everything parsed (or inserted) so far.
     End,

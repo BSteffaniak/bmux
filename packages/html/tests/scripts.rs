@@ -3,7 +3,10 @@
 //! observers, storage, network policy, resource bounds, and garbage
 //! collection of detached nodes.
 
-#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "native")))]
+#![cfg(all(
+    any(feature = "bmux_js", feature = "quickjs"),
+    any(feature = "simulator", feature = "native")
+))]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
