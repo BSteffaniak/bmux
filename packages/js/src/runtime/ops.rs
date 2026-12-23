@@ -1975,14 +1975,14 @@ impl Runtime {
             return *s;
         }
         let s = if n.fract() == 0.0 && n.abs() < 1e15 {
-            // Integers (the common case) are spelled straight into the cell.
-            let mut buf = [0u16; 17];
+            // Integers (the common case) are spelled as ASCII straight into a one-byte cell.
+            let mut buf = [0u8; 17];
             let mut at = buf.len();
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // |n| < 10^15.
             let mut m = n.abs() as u64;
             loop {
                 at -= 1;
-                buf[at] = u16::from(b'0') + u16::try_from(m % 10).unwrap_or(0);
+                buf[at] = b'0' + u8::try_from(m % 10).unwrap_or(0);
                 m /= 10;
                 if m == 0 {
                     break;
@@ -1990,9 +1990,9 @@ impl Runtime {
             }
             if n < 0.0 {
                 at -= 1;
-                buf[at] = u16::from(b'-');
+                buf[at] = b'-';
             }
-            self.heap.alloc_str(&buf[at..])
+            JsStr(self.heap.alloc_ascii(&buf[at..]))
         } else {
             JsStr::from_text(crate::number::number_to_string(n), &mut self.heap)
         };
