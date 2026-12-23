@@ -215,16 +215,24 @@ impl Runtime {
 /// Offers `rt`'s freshly built realm on `base` as the process's image for it, unless the
 /// process has one (or keeps as many as it will).
 pub fn offer(rt: &mut Runtime, base: &Arc<AtomBase>) {
-    let has = |images: &[Arc<RealmImage>]| {
+    let has = |images: &mut Vec<Arc<RealmImage>>| {
+        // An image whose base only it holds can never be looked up again (a lookup names
+        // the base): its place goes to this one.
+        images.retain(|i| Arc::strong_count(&i.base) > 1);
         images.len() >= MAX_IMAGES || images.iter().any(|i| Arc::ptr_eq(&i.base, base))
     };
-    if has(&images()) || declined(base) {
+    // A test forcing a decline gets its capture whether or not the process has room.
+    #[cfg(test)]
+    let forced = tests::FORCE_DECLINE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let forced = false;
+    if (!forced && has(&mut images())) || declined(base) {
         return;
     }
     match capture(rt, base) {
         Ok(image) => {
             let mut images = images();
-            if !has(&images) {
+            if !has(&mut images) {
                 images.push(Arc::new(image));
             }
         }
@@ -252,6 +260,13 @@ fn declined(base: &Arc<AtomBase>) -> bool {
 /// Captures `rt`'s realm (right after it was built); declines, saying why (diagnostics),
 /// when it holds anything an image does not copy.
 fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Declined> {
+    #[cfg(test)]
+    {
+        tests::CAPTURES.with(|c| c.set(c.get() + 1));
+        if tests::FORCE_DECLINE.with(std::cell::Cell::get) {
+            return Err(Declined::State("forced by a test"));
+        }
+    }
     let on_base = rt.atoms.base().is_some_and(|b| Arc::ptr_eq(b, base));
     let quiet = rt.realms.len() == 1
         && rt.realms[0].is_none()
@@ -330,6 +345,75 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
 mod tests {
     use super::*;
     use crate::runtime::RuntimeOptions;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Captures attempted on this thread.
+        pub(super) static CAPTURES: Cell<usize> = const { Cell::new(0) };
+        /// Makes every capture on this thread decline.
+        pub(super) static FORCE_DECLINE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_declined_capture_is_remembered_for_its_base() {
+        let base = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        let on_base = || RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            ..RuntimeOptions::default()
+        };
+        FORCE_DECLINE.with(|f| f.set(true));
+        let start = CAPTURES.with(Cell::get);
+        let mut first = Runtime::new(on_base());
+        FORCE_DECLINE.with(|f| f.set(false));
+        assert_eq!(
+            CAPTURES.with(Cell::get),
+            start + 1,
+            "the first runtime offers"
+        );
+        assert!(process_image(&base).is_none());
+        // Later runtimes on the base build their realm without trying again.
+        let mut later: Vec<Runtime> = (0..3).map(|_| Runtime::new(on_base())).collect();
+        assert_eq!(CAPTURES.with(Cell::get), start + 1, "no retry");
+        assert!(process_image(&base).is_none());
+        assert!(declined(&base));
+        assert_eq!(run(&mut first, "[1, 2].map((x) => x + 1).join()"), "2,3");
+        assert_eq!(
+            run(&mut later[2], "typeof Intl + Math.max(1, 2)"),
+            "object2"
+        );
+        // A base that is gone frees its entry (the weak handle here keeps its address from
+        // being reused until then).
+        let weak = Arc::downgrade(&base);
+        drop((first, later, base));
+        assert_eq!(weak.strong_count(), 0);
+        let other = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        assert!(!declined(&other));
+        assert!(
+            !DECLINED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|b| b.ptr_eq(&weak))
+        );
+    }
+
+    #[test]
+    fn an_image_nothing_can_look_up_makes_room() {
+        let base = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        drop(Runtime::new(RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            ..RuntimeOptions::default()
+        }));
+        let weak = Arc::downgrade(&base);
+        drop(base);
+        // The next offer drops the image (only it held the base).
+        let other = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        let _rt = Runtime::new(RuntimeOptions {
+            atom_base: Some(Arc::clone(&other)),
+            ..RuntimeOptions::default()
+        });
+        assert_eq!(weak.strong_count(), 0);
+    }
 
     /// A frozen base, the runtime that captured the image on it, and a runtime copied from it.
     fn runtimes() -> (Arc<AtomBase>, Runtime, Runtime) {
