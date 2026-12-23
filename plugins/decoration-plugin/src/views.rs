@@ -78,6 +78,30 @@ impl Default for ViewRegistry {
 }
 
 impl ViewRegistry {
+    /// Tells every open view's engine to look again at who is watching.
+    pub(super) fn viewers_changed_notifier(&self) -> impl Fn() + Send + Sync + 'static {
+        let entries = Arc::downgrade(&self.entries);
+        move || {
+            let Some(entries) = entries.upgrade() else {
+                return;
+            };
+            let open = entries
+                .lock()
+                .map(|entries| entries.values().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for entry in open {
+                let state = match entry.lock() {
+                    Ok(entry) if !entry.closed => entry.state.clone(),
+                    _ => continue,
+                };
+                let _ = crate::send_engine_fire_and_forget(
+                    &state,
+                    DecorationEngineCommand::ViewersChanged,
+                );
+            }
+        }
+    }
+
     /// Bind the activation's scene host, used to reach the host wire sink.
     pub(super) fn bind_host(&self, host: Option<Arc<SceneHost>>) {
         if let Ok(mut slot) = self.host.lock() {
@@ -286,6 +310,7 @@ impl ViewRegistry {
                     events: Mutex::new(shared.events()),
                     scene_host: Mutex::new(shared.scene_host()),
                     scene_revisions: Arc::clone(&shared.runtime.scene_revisions),
+                    watching: Arc::clone(&shared.runtime.watching),
                     ..DecorationRuntime::default()
                 }),
             };

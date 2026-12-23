@@ -36,9 +36,23 @@ pub struct FollowState {
     pub attach_detach_allowed: BTreeMap<ClientId, bool>,
     /// Clients whose terminal reported losing focus and has not regained it.
     pub unfocused_terminals: BTreeSet<ClientId>,
+    /// Clients whose view reported itself hidden (covered, minimized or
+    /// suspended) and has not shown again.
+    pub hidden_views: BTreeSet<ClientId>,
+    /// The watched and unwatched attached clients as last published
+    /// (`clients-watching-v1`); none before the first publication.
+    published_watching: Option<Watching>,
     /// Selected-target changes not yet handed to the selection reconciler,
     /// in the order they were made.
     changes: Vec<SelectionChange>,
+}
+
+/// The attached clients someone is looking at, and those nobody is: each in
+/// client order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watching {
+    pub watched: Vec<Uuid>,
+    pub unwatched: Vec<Uuid>,
 }
 
 /// A client's selected context and session.
@@ -108,6 +122,7 @@ impl FollowState {
         self.attached_stream_sessions.remove(&client_id);
         self.attach_detach_allowed.remove(&client_id);
         self.unfocused_terminals.remove(&client_id);
+        self.hidden_views.remove(&client_id);
         self.follows.remove(&client_id);
 
         #[allow(clippy::needless_collect)]
@@ -297,6 +312,35 @@ impl FollowState {
         if self.connected_clients.contains(&client_id) {
             self.attached_stream_sessions.insert(client_id, session_id);
         }
+    }
+
+    /// Which attached clients someone is looking at: an attached client is
+    /// watched while its view is visible and its terminal has focus.
+    #[must_use]
+    pub fn watching(&self) -> Watching {
+        let mut watching = Watching::default();
+        for client in &self.connected_clients {
+            if self.attached_stream_session(*client).is_none() {
+                continue;
+            }
+            if self.hidden_views.contains(client) || self.unfocused_terminals.contains(client) {
+                watching.unwatched.push(client.0);
+            } else {
+                watching.watched.push(client.0);
+            }
+        }
+        watching
+    }
+
+    /// What [`Self::watching`] answers now, when it differs from what was
+    /// last taken here (always, the first time): what to publish next.
+    pub fn take_watching_change(&mut self) -> Option<Watching> {
+        let watching = self.watching();
+        if self.published_watching.as_ref() == Some(&watching) {
+            return None;
+        }
+        self.published_watching = Some(watching.clone());
+        Some(watching)
     }
 
     /// Whether the client currently permits detach. Defaults to `true`

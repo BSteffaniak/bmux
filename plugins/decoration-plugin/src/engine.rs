@@ -96,6 +96,9 @@ pub(crate) enum DecorationEngineCommand {
     PublishInitialScene {
         reply: switchy_async::sync::oneshot::Sender<()>,
     },
+    /// Who is watching the clients changed: look again whether anyone looks
+    /// at what this engine decorates.
+    ViewersChanged,
     #[cfg(test)]
     WithState {
         f: Box<dyn FnOnce(&mut State) + Send>,
@@ -213,6 +216,7 @@ impl DecorationEngine {
                 scene_host: shared.scene_host(),
                 scene_revisions: std::sync::Arc::clone(&shared.runtime.scene_revisions),
                 hook_scope: shared.runtime.hook_scope,
+                unwatched: !shared.watched(),
                 ..State::default()
             },
             shared,
@@ -491,6 +495,8 @@ impl DecorationEngine {
                 self.publish_read_model();
                 let _ = reply.send(());
             }
+            // The loop re-arms (or parks) the animation timer from this.
+            DecorationEngineCommand::ViewersChanged => self.state.unwatched = !self.shared.watched(),
             #[cfg(test)]
             DecorationEngineCommand::WithState { f, reply } => {
                 f(&mut self.state);

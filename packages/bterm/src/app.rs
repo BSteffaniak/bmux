@@ -2509,6 +2509,9 @@ impl AttachWorker for BmuxWorker {
             PlatformEvent::Focused(focused) => Some(NativeAttachEvent::Input(
                 bmux_frontend_runtime::input::InputEvent::Focus(focused),
             )),
+            PlatformEvent::Occluded(occluded) => {
+                Some(NativeAttachEvent::Visibility { visible: !occluded })
+            }
             PlatformEvent::Suspended => Some(NativeAttachEvent::Suspend {
                 viewport_generation: viewport.generation,
             }),

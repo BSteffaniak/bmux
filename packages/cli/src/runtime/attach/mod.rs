@@ -45,4 +45,5 @@ pub mod state;
 mod terminal_outputs;
 mod theme_tokens;
 mod tui_surface;
+mod view_visibility;
 mod viewport_owner;

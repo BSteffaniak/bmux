@@ -1193,6 +1193,9 @@ pub struct AttachViewState {
     /// Whether this terminal has focus (focus reporting; assumed until told
     /// otherwise). Resizing a focused terminal takes the session's size.
     pub(super) terminal_focused: bool,
+    /// Whether this client's view can be seen at all (a native window's occlusion and
+    /// suspension), and what the server was last told of it.
+    pub(super) view_visibility: super::view_visibility::ViewVisibility,
     /// Who sizes the attached session, as last asked; `None` before asking,
     /// or when the server does not say.
     pub(super) viewport_ownership: Option<crate::pane_runtime_client::ViewportOwnership>,
@@ -1889,6 +1892,7 @@ impl AttachViewState {
             viewport_guard: None,
             client_label: None,
             terminal_focused: true,
+            view_visibility: super::view_visibility::ViewVisibility::default(),
             viewport_ownership: None,
             viewport_ownership_unsupported: false,
             presentation: bmux_tui::presentation::PresentationState::new(

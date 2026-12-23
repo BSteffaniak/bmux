@@ -105,6 +105,9 @@ pub enum PlatformEvent {
     Resized(WindowMetrics),
     RedrawRequested,
     Focused(bool),
+    /// The window was covered or minimized (`true`), or shows again, where the platform says
+    /// (macOS, X11, Web, iOS; not Wayland or Windows).
+    Occluded(bool),
     CloseRequested,
     /// A native clipboard paste command (OS action or platform shortcut).
     PasteRequested,
@@ -591,6 +594,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
         let event = match event {
             WindowEvent::CloseRequested => PlatformEvent::CloseRequested,
             WindowEvent::Focused(focused) => PlatformEvent::Focused(focused),
+            WindowEvent::Occluded(occluded) => PlatformEvent::Occluded(occluded),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 PlatformEvent::Resized(metrics(window))
             }

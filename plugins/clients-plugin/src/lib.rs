@@ -50,6 +50,7 @@ use bmux_clients_plugin_api::clients_presence_state_v1::Presence;
 use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
+use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_plugin::{EventBus, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
@@ -65,6 +66,7 @@ use declaration::provides::{
     clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
     clients_selection_clear_v1, clients_selection_commands_v1 as selection_commands,
     clients_selection_state_v1, clients_session_removal_v1, clients_state,
+    clients_view_visibility_v1,
 };
 use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -159,6 +161,24 @@ impl ClientEvents {
     fn emit(&self, event: ClientEvent) {
         if let Some(bus) = &self.bus {
             let _ = bus.emit(&clients_events::EVENT_KIND, event);
+        }
+    }
+
+    /// Publish who is watching (`clients-watching-v1`) when a change made
+    /// under `state`'s write guard changed it. Published under that guard,
+    /// so publications keep the order of the changes.
+    fn publish_watching(&self, state: &mut FollowState) {
+        let Some(bus) = &self.bus else {
+            return;
+        };
+        if let Some(watching) = state.take_watching_change() {
+            let _ = bus.publish_state(
+                &clients_watching_v1::STATE_KIND,
+                Watching {
+                    watched: watching.watched,
+                    unwatched: watching.unwatched,
+                },
+            );
         }
     }
 }
@@ -315,6 +335,7 @@ impl FollowStateAdapter {
         self.inner.write().map_or(fallback, |mut guard| {
             let value = f(&mut guard);
             let _queued = self.events.hand_off(&mut guard);
+            self.events.publish_watching(&mut guard);
             drop(guard);
             value
         })
@@ -709,6 +730,7 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_selection_clear_v1::v1::ClientsSelectionClearV1>()
             .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
             .provide::<dyn clients_presence_commands_v1::v1::ClientsPresenceCommandsV1>()
+            .provide::<dyn clients_view_visibility_v1::v1::ClientsViewVisibilityV1>()
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
@@ -768,6 +790,14 @@ impl Plugin for ClientsPlugin {
 
         if let Some(bus) = &self.events().bus {
             bus.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
+            // No client is attached yet.
+            bus.register_state_channel::<Watching>(
+                clients_watching_v1::STATE_KIND,
+                Watching {
+                    watched: Vec::new(),
+                    unwatched: Vec::new(),
+                },
+            );
             if let (Some(tasks), Ok(host)) = (cx.tasks(), cx.host()) {
                 spawn_follow_observer(tasks, Arc::clone(bus), self.events(), host)?;
             }
@@ -1079,6 +1109,19 @@ impl clients_presence_commands_v1::v1::ClientsPresenceCommandsV1 for ClientsPlug
     }
 }
 
+// Generated provider methods are `async fn` by signature; this body changes
+// plugin-owned state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_view_visibility_v1::v1::ClientsViewVisibilityV1 for ClientsPlugin {
+    async fn set_view_visible(
+        &self,
+        cx: &Call,
+        visible: bool,
+    ) -> author::Result<Result<(), PresenceError>> {
+        Ok(set_view_visible(&self.events(), cx.caller_client_id(), visible))
+    }
+}
+
 // Hand-declared commands (`plugin.toml`), run on this instance. They do not
 // rely on holding the command's callback entry.
 impl declaration::Commands for ClientsPlugin {
@@ -1135,6 +1178,30 @@ fn set_terminal_focus(
     } else if state.connected_clients.contains(&client) {
         state.unfocused_terminals.insert(client);
     }
+    events.publish_watching(&mut state);
+    drop(state);
+    Ok(())
+}
+
+/// Record whether the calling client's view can be seen at all.
+fn set_view_visible(
+    events: &ClientEvents,
+    client: Option<Uuid>,
+    visible: bool,
+) -> Result<(), PresenceError> {
+    let client = ClientId(client.ok_or(PresenceError::NoCurrentClient)?);
+    let state = events.state.clone().ok_or_else(|| PresenceError::Failed {
+        reason: "clients state unavailable".into(),
+    })?;
+    let mut state = state.write().map_err(|_| PresenceError::Failed {
+        reason: "clients state poisoned".into(),
+    })?;
+    if visible {
+        state.hidden_views.remove(&client);
+    } else if state.connected_clients.contains(&client) {
+        state.hidden_views.insert(client);
+    }
+    events.publish_watching(&mut state);
     drop(state);
     Ok(())
 }
@@ -2056,6 +2123,66 @@ mod presence_tests {
         assert!(state.read().unwrap().unfocused_terminals.is_empty());
         assert_eq!(
             set_terminal_focus(&events, None, false),
+            Err(PresenceError::NoCurrentClient)
+        );
+    }
+
+    /// An attached client is watched while its view is visible and its
+    /// terminal has focus; who is watching is published as it changes,
+    /// through every path that changes it.
+    #[test]
+    fn watching_is_published_as_views_hide_lose_focus_and_detach() {
+        let (a, b, command) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let bus = Arc::new(EventBus::new());
+        bus.register_state_channel::<Watching>(
+            clients_watching_v1::STATE_KIND,
+            Watching {
+                watched: Vec::new(),
+                unwatched: Vec::new(),
+            },
+        );
+        let (_, published) = bus
+            .subscribe_state::<Watching>(&clients_watching_v1::STATE_KIND)
+            .unwrap();
+        let state = Arc::new(RwLock::new(FollowState::default()));
+        let events = ClientEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state)));
+        let adapter = FollowStateAdapter {
+            inner: Arc::clone(&state),
+            events: events.clone(),
+            snapshot_changes: None,
+        };
+        let current = || {
+            let watching = published.borrow();
+            (watching.watched.clone(), watching.unwatched.clone())
+        };
+        for client in [a, b, command] {
+            adapter.connect_client(ClientId(client));
+        }
+        assert_eq!(current(), (vec![], vec![]), "nobody attached yet");
+        adapter.set_attached_stream_session(ClientId(a), Some(SessionId(a)));
+        adapter.set_attached_stream_session(ClientId(b), Some(SessionId(b)));
+        assert_eq!(current(), (vec![a, b], vec![]));
+
+        set_view_visible(&events, Some(a), false).unwrap();
+        assert_eq!(current(), (vec![b], vec![a]));
+        set_terminal_focus(&events, Some(b), false).unwrap();
+        assert_eq!(current(), (vec![], vec![a, b]));
+        set_terminal_focus(&events, Some(a), false).unwrap();
+        set_view_visible(&events, Some(a), true).unwrap();
+        assert_eq!(current(), (vec![], vec![a, b]), "visible but unfocused");
+        set_terminal_focus(&events, Some(a), true).unwrap();
+        assert_eq!(current(), (vec![a], vec![b]));
+
+        // A client that is not attached is neither, whatever it reports.
+        set_view_visible(&events, Some(command), false).unwrap();
+        assert_eq!(current(), (vec![a], vec![b]));
+        adapter.set_attached_stream_session(ClientId(a), None);
+        assert_eq!(current(), (vec![], vec![b]));
+        let _ = adapter.disconnect_client(ClientId(b));
+        assert_eq!(current(), (vec![], vec![]));
+        assert!(state.read().unwrap().hidden_views.len() <= 1);
+        assert_eq!(
+            set_view_visible(&events, None, false),
             Err(PresenceError::NoCurrentClient)
         );
     }

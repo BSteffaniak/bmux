@@ -493,6 +493,11 @@ pub enum NativeAttachEvent {
     Suspend {
         viewport_generation: u64,
     },
+    /// The window was covered or minimized (`visible: false`), or shows again: whether anyone
+    /// can see this view, for work done only for people to see (such as animation ticks).
+    Visibility {
+        visible: bool,
+    },
     Accessibility {
         epoch: Uuid,
         attached_id: Uuid,
@@ -1503,6 +1508,7 @@ async fn native_attach_input(
         // be mapped using a successful presentation before entering the reducer.
         NativeAttachEvent::Input(_)
         | NativeAttachEvent::Suspend { .. }
+        | NativeAttachEvent::Visibility { .. }
         | NativeAttachEvent::PointerAt { .. }
         | NativeAttachEvent::SetPaneZoom { .. }
         | NativeAttachEvent::SetPaneZoomTracked { .. }
@@ -7965,6 +7971,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     AttachHostEvent::Native(
                         NativeAttachEvent::RetryPresentation { .. }
                             | NativeAttachEvent::Suspend { .. }
+                            | NativeAttachEvent::Visibility { .. }
                             | NativeAttachEvent::Close
                     )
                 ) {
@@ -8111,10 +8118,20 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         if let Some(observer) = &mut view_state.observer {
                             observer.set_prepared_viewport_generation(viewport_generation)?;
                         }
+                        view_state.view_visibility.set_suspended(true);
+                        report_view_visibility(&mut client, &mut view_state).await;
+                        break 'host_input;
+                    }
+                    AttachHostEvent::Native(NativeAttachEvent::Visibility { visible }) => {
+                        view_state.view_visibility.set_occluded(!visible);
+                        report_view_visibility(&mut client, &mut view_state).await;
                         break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::Resize { columns, rows, viewport_generation }) => {
                         if Some(viewport_generation) != terminal.viewport_generation() { break 'host_input; }
+                        // A surface is back: a suspended view shows again.
+                        view_state.view_visibility.set_suspended(false);
+                        report_view_visibility(&mut client, &mut view_state).await;
                         terminal.native_resize(columns, rows, viewport_generation)?;
                         clear_native_preedit(&mut view_state);
                         if let Some(observer) = &mut view_state.observer {
@@ -9886,6 +9903,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         view_state.clipboard_sync_state = super::state::ClipboardSyncState::default();
     }
     view_state.local_transport = local_transport;
+    // The new connection counts this client's view visible and its terminal focused until
+    // told otherwise: tell it what is not so.
+    view_state.view_visibility.reconnected();
+    report_view_visibility(&mut client, &mut view_state).await;
+    if !view_state.terminal_focused {
+        report_terminal_focus(&mut client, false).await;
+    }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
     terminal.set_attached_session_id(view_state.attached_id);
@@ -18424,6 +18448,32 @@ async fn report_terminal_focus(client: &mut StreamingBmuxClient, focused: bool) 
         .await
     {
         switchy_log::debug!(%error, "terminal focus not reported");
+    }
+}
+
+/// Tell the server whether this client's view can be seen at all, when that changed since it
+/// was last told. Best effort, like [`report_terminal_focus`]: a server without the clients
+/// plugin's visibility interface keeps counting the view visible.
+async fn report_view_visibility(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+    use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
+    let Some(visible) = view_state.view_visibility.take_report() else {
+        return;
+    };
+    let Ok(payload) = bmux_plugin_sdk::encode_service_message(&SetViewVisibleRequest { visible })
+    else {
+        return;
+    };
+    if let Err(error) = client
+        .invoke_service_raw(
+            "bmux.clients.write",
+            InvokeServiceKind::Command,
+            "clients-view-visibility-v1",
+            "set-view-visible",
+            payload,
+        )
+        .await
+    {
+        switchy_log::debug!(%error, "view visibility not reported");
     }
 }
 

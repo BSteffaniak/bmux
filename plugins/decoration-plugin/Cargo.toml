@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 arc-swap = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
+bmux_clients_plugin_api = { workspace = true }
 bmux_config_composition = { workspace = true }
 bmux_decoration_plugin_api = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
@@ -82,6 +83,7 @@ fail-on-warnings = [
     "bmux_decoration_plugin_api/fail-on-warnings",
     "bmux_scene_protocol/fail-on-warnings",
     "bmux_attach_layout_protocol/fail-on-warnings",
+    "bmux_clients_plugin_api/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
