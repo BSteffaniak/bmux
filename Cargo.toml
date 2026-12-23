@@ -269,6 +269,20 @@ inherits      = "release"
 lto           = "fat"
 opt-level     = "s"
 
+# Speed instead of size where it measurably pays: drawing a frame and shaping
+# its text, applying the host's output and decoding its messages.
+[profile.mobile.package.bmux_codec]
+opt-level = 3
+
+[profile.mobile.package.bmux_terminal_grid]
+opt-level = 3
+
+[profile.mobile.package.bterm_native_renderer]
+opt-level = 3
+
+[profile.mobile.package.swash]
+opt-level = 3
+
 [profile.fast]
 inherits  = "dev"
 opt-level = 0

@@ -431,6 +431,60 @@ to 7.8 s (minimums). Measured with a small frontend running the real launch path
 (`managed-connect`'s code) against real `bmux` companions, with the real `bterm`
 executable in the bundle as a payload; release is five runs, debug four.
 
+### Android hot crates
+
+The Android core is optimized for size (`[profile.mobile]`, `opt-level = "s"`).
+Four crates are built at `opt-level = 3` instead: `bterm_native_renderer`,
+`swash`, `bmux_terminal_grid` and `bmux_codec`. Each candidate was measured alone, on
+x86-64 Linux with the same profile (fat LTO), changing only its level.
+
+Frames of `headless_render_bench` on lavapipe, `full-repaint` and `scroll`, all
+three sizes, 20 frames each. Exact user-mode instructions of the whole process,
+lavapipe included, which repeat to 0.02%:
+
+| At level 3                          | Repaint         | Scroll          |
+| ----------------------------------- | --------------- | --------------- |
+| None                                | 393.1 G         | 389.3 G         |
+| `bterm_native_renderer`             | 315.7 G (-20%)  | 313.0 G (-20%)  |
+| All six planned                     | 315.7 G (-20%)  | 313.0 G (-20%)  |
+| `bterm_native_renderer` and `swash` | 299.7 G (-24%)  | 297.3 G (-24%)  |
+| Everything                          | 298.8 G (-24%)  | 296.3 G (-24%)  |
+
+Cycles were noisy on this loaded machine. With the renderer at level 3 they fell
+by about 15% (smallest of two runs).
+
+`swash` was not one of the planned candidates; the profile showed that it does
+the text shaping. On top of the renderer it saves 5% of the instructions. Over six
+alternating rounds, repaint took fewer cycles in every round (median 4.5% fewer);
+for scroll the gain is unclear (median 2% fewer, no gain in two rounds). It adds
+134 KB to the benchmark's binary.
+
+The other crates kept: `bmux_terminal_grid` parses with 9% fewer instructions
+and 10% to 17% fewer cycles (`bench_parser`), and `bmux_codec` decodes a
+synthetic frame 6% to 14% faster (minimums, noisy).
+
+Left at `"s"`:
+
+- `bmux_fonts` and `bmux_raster`: no gain in frame time. The renderer shapes and
+  rasterizes text with `swash`, not with them.
+- `bmux_image`: 4% fewer instructions (`image_pipeline`), cycles within noise.
+- `zeno` and `skrifa`: no gain on top of the renderer and `swash`.
+
+The cost to the phone's arm64 build, from the Android workflow's signed build with
+and without the four settings (one run each, same base commit):
+
+| | All at `"s"` | Four crates at 3 |
+| --- | --- | --- |
+| Signed APK | 98.38 MB | 98.52 MB (+147 KB) |
+| Peak RAM and swap in use on the runner | 16.0 GB | 15.6 GB |
+
+The link nearly fills the runner (16 GB and 3 GB of swap) either way.
+
+Not measured: frame times in the app. The plan asked for them on an emulator, but
+an emulator draws in software, so they would say little about a phone, and none was
+run on a phone. The gains above are from x86-64 benchmarks; on arm64 only size and
+build memory were measured.
+
 ## HW6: recording export
 
 A GIF export draws and compresses frames on a pool of worker threads that lives
