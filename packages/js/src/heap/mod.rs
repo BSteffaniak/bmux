@@ -493,6 +493,12 @@ impl Heap {
         true
     }
 
+    /// The young generation's scale (see `young_scale`).
+    #[cfg(test)]
+    pub(crate) const fn young_scale(&self) -> usize {
+        self.young_scale
+    }
+
     /// Whether `g` is an adopted image cell, and whether the heap lists it as a prototype.
     #[cfg(test)]
     pub(crate) fn immortal_and_listed(&self, g: Gc) -> (bool, bool) {
@@ -944,10 +950,17 @@ impl Heap {
         }
         self.allocated_since_gc = 0;
         self.space.take_allocated();
-        // The young generation grows with the old one (an eighth of it, 256 KiB–8 MiB): a big
-        // heap's collections each cost its roots and remembered cells, so they come less
-        // often. It never runs past the allocation that makes the next major collection due,
-        // so a scaled-up young generation cannot postpone it.
+        self.pace_young();
+        self.collections += 1;
+        freed
+    }
+
+    /// Sets the allocation that makes the next collection due. The young generation grows
+    /// with the old one (an eighth of it, 256 KiB–8 MiB): a big heap's collections each cost
+    /// its roots and remembered cells, so they come less often. It never runs past the
+    /// allocation that makes the next major collection due, so a scaled-up young generation
+    /// cannot postpone it.
+    fn pace_young(&mut self) {
         let to_major = self
             .major_limit
             .saturating_sub(self.allocated_since_major)
@@ -956,8 +969,6 @@ impl Heap {
             ((self.old_bytes / 8).clamp(YOUNG_BYTES, MAX_YOUNG_BYTES) * self.young_scale)
                 .min(to_major)
         });
-        self.collections += 1;
-        freed
     }
 
     /// [`Heap::obj_mut`] for a borrow that stores only `v` (and plain data): the barrier is

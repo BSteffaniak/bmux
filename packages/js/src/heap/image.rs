@@ -42,6 +42,9 @@ pub struct HeapImage {
     chars: Box<[u32]>,
     /// The live bytes the heap counted (cells and their `malloc` memory).
     bytes: usize,
+    /// The heap's young-generation pacing (its scale and whether most of it survived): a copy
+    /// collects as often as the realm it copies, not as a fresh heap would.
+    young: (usize, bool),
 }
 
 /// Why a heap was not captured.
@@ -351,6 +354,7 @@ impl Heap {
             empty: self.empty.0,
             chars: self.chars.clone().into_boxed_slice(),
             bytes: self.bytes,
+            young: (self.young_scale, self.young_survives),
         })
     }
 
@@ -433,6 +437,8 @@ impl Heap {
         heap.bytes = image.bytes;
         heap.old_bytes = image.bytes;
         heap.major_limit = image.bytes.max(super::MIN_MAJOR_LIMIT);
+        (heap.young_scale, heap.young_survives) = image.young;
+        heap.pace_young();
         heap
     }
 }

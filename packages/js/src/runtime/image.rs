@@ -846,6 +846,32 @@ mod tests {
     }
 
     #[test]
+    fn copies_collect_as_often_as_the_realm_they_copy() {
+        let base = Arc::new(Runtime::new(RuntimeOptions::default()).freeze_atoms());
+        let mut rt = Runtime::new(RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            realm_image: false,
+            ..RuntimeOptions::default()
+        });
+        // Young generations that mostly survive scale it up.
+        run(
+            &mut rt,
+            "globalThis.kept = []; for (let i = 0; i < 200000; i++) kept.push({ i, s: 'x' + i }); 0",
+        );
+        let image = capture(&mut rt, &base).expect("captured");
+        assert!(rt.heap.young_scale() > 1, "{}", rt.heap.young_scale());
+        let copied = copy(
+            RuntimeOptions {
+                atom_base: Some(base),
+                ..RuntimeOptions::default()
+            },
+            &image,
+        );
+        assert_eq!(copied.heap.young_scale(), rt.heap.young_scale());
+        assert_eq!(copied.heap.gc_threshold, rt.heap.gc_threshold);
+    }
+
+    #[test]
     fn copied_prototypes_are_never_freed() {
         let (_base, _built, mut copied, _image) = runtimes();
         // Image cells that were prototypes, and one first made a prototype in the copy
