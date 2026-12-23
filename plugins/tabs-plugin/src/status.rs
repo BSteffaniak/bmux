@@ -541,14 +541,24 @@ impl StatusBoard {
     pub fn changed_bells(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabBells>> {
         let bells = tabs
             .iter()
-            .map(|tab| TabBells {
-                tab_id: tab.tab_id,
-                bells: tab
-                    .panes
-                    .iter()
-                    .filter_map(|pane| self.seen.get(&pane.id))
-                    .map(|signals| signals.bells)
-                    .sum(),
+            .map(|tab| {
+                let seen = || {
+                    tab.panes
+                        .iter()
+                        .filter_map(|pane| self.seen.get(&pane.id))
+                };
+                // An agent's notifications are the agents plugin's to alert for.
+                let notifying = || {
+                    seen().filter(|signals| !self.agents.contains_key(&signals.pane_id))
+                };
+                TabBells {
+                    tab_id: tab.tab_id,
+                    bells: seen().map(|signals| signals.bells).sum(),
+                    notifications: notifying().map(|signals| signals.notifications).sum(),
+                    last_notification: notifying()
+                        .filter(|signals| signals.notifications > 0)
+                        .find_map(|signals| signals.last_notification.clone()),
+                }
             })
             .collect::<Vec<_>>();
         if self.published_bells.as_ref() == Some(&bells) {

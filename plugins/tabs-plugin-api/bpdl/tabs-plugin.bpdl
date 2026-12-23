@@ -843,13 +843,19 @@ interface tabs-status {
     @state events tab-status-snapshot;
 }
 
-// How many times each tab's panes have rung the bell, counted from what the
-// pane runtime retains, so a client notices every bell, including those it
-// missed seeing happen. A count that goes down belongs to a restarted program.
+// How many times each tab's panes have rung the bell (and sent notifications),
+// counted from what the pane runtime retains, so a client notices every bell,
+// including those it missed seeing happen. A count that goes down belongs to a
+// restarted program.
 interface tabs-bells {
     record tab-bells {
         tab-id: uuid,
         bells: u64,
+        // Desktop notifications (OSC 9, 777, 99) the tab's panes have sent,
+        // counted the same way, with the latest one's text. Panes a coding
+        // agent runs in are left out: the agents plugin alerts for those.
+        notifications: u64,
+        last-notification: string?,
     }
 
     record tab-bells-snapshot {
