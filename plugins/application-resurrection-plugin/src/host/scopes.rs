@@ -9,6 +9,12 @@ use switchy_uuid::Uuid;
 
 pub(super) const PROTOCOL: &str = "bmux-shell-invocation/1";
 
+/// How long a callback waits for its shell to get the terminal. The shell
+/// shows no prompt until the callback is answered, so unlike an application's
+/// handshake this wait is short: a handover takes milliseconds, and a shell
+/// refused here registers at its next prompt.
+const TERMINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(super) struct NestedShell {
     identity: Identity,
     parent: Uuid,
@@ -114,17 +120,59 @@ fn handle_ready(
     {
         return Err("shell executable identity mismatch".into());
     }
-    let foreground = u32::try_from(callback.foreground)
-        .ok()
-        .and_then(|pid| process::ancestor(pid, shell.identity.pid).ok());
-    if callback.session != shell.session
-        || callback.terminal != shell.terminal
-        || callback.group <= 0
-        || (callback.group != callback.foreground && foreground.is_none())
-    {
+    let epoch = entry.state.lock().map_err(|error| error.to_string())?.epoch;
+    let owned = await_terminal(
+        callback,
+        shell,
+        process::inspect,
+        |pid| process::ancestor(pid, shell.identity.pid).is_ok(),
+        std::time::Instant::now() + TERMINAL_WAIT,
+        &|| process::current(shell.identity) && super::command_current(entry, epoch),
+    )?;
+    if !owned {
         return Err("callback does not belong to shell terminal".into());
     }
     advance(entry, shell, boundary)
+}
+
+/// Whether the terminal's foreground belongs to `shell`: `callback` itself, or
+/// a process below the shell.
+///
+/// The shell that started this one hands it the terminal some time after the
+/// fork, and on a loaded host its first prompt callback can come before that.
+/// Wait for the handoff as [`process::foreground_child`] does, for as long as
+/// `command_current` holds, but only until `deadline`. No lock is held, and
+/// `advance` checks the shell and its owner again afterwards.
+fn await_terminal(
+    mut callback: process::Process,
+    shell: process::Process,
+    mut reread: impl FnMut(u32) -> Result<process::Process, String>,
+    below_shell: impl Fn(u32) -> bool,
+    deadline: std::time::Instant,
+    command_current: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    let identity = callback.identity;
+    loop {
+        // Session and terminal are set at the fork; no wait changes them.
+        if callback.identity != identity
+            || callback.session != shell.session
+            || callback.terminal != shell.terminal
+            || callback.group <= 0
+        {
+            return Ok(false);
+        }
+        if callback.group == callback.foreground
+            || u32::try_from(callback.foreground).is_ok_and(&below_shell)
+        {
+            return Ok(true);
+        }
+        if !command_current() || std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        // No event announces the handoff; poll it.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        callback = reread(identity.pid)?;
+    }
 }
 
 fn advance(
@@ -463,6 +511,104 @@ mod tests {
         }
     }
 
+    /// A shell's first callback can come before its parent hands it the
+    /// terminal; it is waited for, and only while the command is current.
+    #[test]
+    fn callback_waits_for_its_shell_to_get_the_terminal() {
+        let shell = process::Process {
+            identity: process::own().unwrap(),
+            parent: 10,
+            group: 20,
+            session: 10,
+            terminal: 34818,
+            foreground: 10,
+        };
+        let callback = process::Process { group: 30, ..shell };
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        let mut reads = 0;
+        let handed = await_terminal(
+            callback,
+            shell,
+            |_| {
+                reads += 1;
+                Ok(process::Process {
+                    foreground: if reads == 3 { 20 } else { 10 },
+                    ..callback
+                })
+            },
+            |pid| pid == 20,
+            far,
+            &|| true,
+        );
+        assert_eq!(handed, Ok(true));
+        assert_eq!(reads, 3);
+
+        let checks = std::cell::Cell::new(0);
+        let ended = await_terminal(callback, shell, |_| Ok(callback), |_| false, far, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() < 3
+        });
+        assert_eq!(ended, Ok(false));
+        assert_eq!(checks.get(), 3);
+
+        // A process that never gets the terminal is refused at the deadline.
+        let late = await_terminal(
+            callback,
+            shell,
+            |_| Ok(callback),
+            |_| false,
+            std::time::Instant::now(),
+            &|| true,
+        );
+        assert_eq!(late, Ok(false));
+
+        // A different process under the same PID is not the callback, even
+        // with the terminal.
+        let mut child = child();
+        let other = process::inspect(child.0.id()).unwrap().identity;
+        child.0.kill().unwrap();
+        let replaced = await_terminal(
+            callback,
+            shell,
+            |_| {
+                Ok(process::Process {
+                    identity: other,
+                    foreground: callback.group,
+                    ..callback
+                })
+            },
+            |pid| pid == 30,
+            far,
+            &|| true,
+        );
+        assert_eq!(replaced, Ok(false));
+        // One that is gone is an error, never an answer.
+        let gone = await_terminal(
+            callback,
+            shell,
+            |_| Err("gone".into()),
+            |_| false,
+            far,
+            &|| true,
+        );
+        assert_eq!(gone, Err("gone".to_owned()));
+
+        // Another terminal is refused at once.
+        let elsewhere = process::Process {
+            terminal: 1,
+            ..callback
+        };
+        let refused = await_terminal(
+            elsewhere,
+            shell,
+            |_| unreachable!("no wait"),
+            |_| true,
+            far,
+            &|| true,
+        );
+        assert_eq!(refused, Ok(false));
+    }
+
     #[test]
     fn root_executable_alias_is_acknowledged_without_activating_command() {
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -573,6 +719,58 @@ mod tests {
         let durable = super::super::load_checkpoint(&entry.file).unwrap().unwrap();
         assert_eq!(durable.commands[0].text, "second");
         assert!(durable.commands[0].checkpoint.descriptor.is_none());
+    }
+
+    /// A refused callback leaves no trace: the shell registers at its next
+    /// prompt, and a recreated one is offered its command then.
+    #[test]
+    fn a_shell_refused_without_the_terminal_registers_at_its_next_prompt() {
+        use std::os::unix::process::CommandExt as _;
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let host = Host::new(directory.path().to_owned()).unwrap();
+        let key = Uuid::new_v4().to_string();
+        // A group of its own never has the terminal, whatever runs the tests.
+        let child = ChildGuard(
+            ProcessCommand::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let shell = process::inspect(child.0.id()).unwrap();
+        let executable = process::executable(child.0.id()).unwrap();
+        for restoring in [false, true] {
+            let endpoint = host.prepare(&key, restoring, true, restoring).unwrap();
+            host.bind(&key, &endpoint, std::process::id()).unwrap();
+            host.boundary(&key, &endpoint, true).unwrap();
+            host.boundary(&key, &endpoint, false).unwrap();
+            let entry = host.entry(&key, &endpoint).unwrap();
+            let mut request = boundary("prompt", "");
+            request.shell_pid = child.0.id();
+            request.shell = executable.to_string_lossy().into_owned();
+            assert_eq!(
+                handle_ready(&entry, child.0.id(), shell.identity, request).unwrap_err(),
+                "callback does not belong to shell terminal"
+            );
+            assert!(entry.state.lock().unwrap().nested.is_empty());
+            // The command typed at that prompt has no scope, but breaks nothing.
+            assert_eq!(
+                advance(&entry, shell, boundary("start", "missed")).unwrap_err(),
+                "shell scope must begin at a prompt"
+            );
+
+            advance(&entry, shell, boundary("location", "")).unwrap();
+            advance(&entry, shell, boundary("prompt", "")).unwrap();
+            assert_eq!(
+                host.take_replay(&key, &endpoint).unwrap().as_deref(),
+                restoring.then_some("application")
+            );
+            advance(&entry, shell, boundary("start", "application")).unwrap();
+            assert_eq!(
+                entry.state.lock().unwrap().execution.committed.commands[0].text,
+                "application"
+            );
+        }
     }
 
     #[test]
