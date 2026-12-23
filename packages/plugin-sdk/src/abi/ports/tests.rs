@@ -995,18 +995,30 @@ fn emit_status_maps_consumer_refusal_to_a_call_error_and_failure_to_the_port() {
     unsafe extern "C" fn unsupported(_: u64, _: *const u8, _: usize, _: *mut u64) -> AbiStatus {
         UNSUPPORTED
     }
+    unsafe extern "C" fn cancelled(_: u64, _: *const u8, _: usize) -> AbiStatus {
+        super::super::CANCELLED
+    }
     // A guest-wide contract, never selected in an invocation ports table.
     assert_eq!(
         CAP_STREAM_REFUSAL_V1 & (SCOPED_CAPABILITIES | super::super::CAP_HOST_WAKE_V1),
         0
     );
     // (ports version, emit status, emission succeeds, port's terminal drain)
-    let cases: [(u32, Emit, bool, Result<(), AbiStatus>); 5] = [
+    let cases: [(u32, Emit, bool, Result<(), AbiStatus>); 7] = [
         (PORTS_VERSION_V3, delivered, true, Ok(())),
         // A consumer refusal fails the emission; the port stays healthy.
         (PORTS_VERSION_V3, refused, false, Ok(())),
         // A genuine delivery failure is sticky, never inferred as delivered.
         (PORTS_VERSION_V3, failed, false, Err(FAILED)),
+        // The host saw the cancellation before this side did: the provider's terminal
+        // response still stands.
+        (PORTS_VERSION_V3, cancelled, false, Ok(())),
+        (
+            PORTS_VERSION,
+            cancelled,
+            false,
+            Err(super::super::CANCELLED),
+        ),
         // Version 2 never negotiated the refusal status: it is a failure.
         (PORTS_VERSION, refused, false, Err(STREAM_REFUSED)),
         (PORTS_VERSION, failed, false, Err(FAILED)),

@@ -597,6 +597,9 @@ pub struct ServiceStreamCompletion {
 impl ServiceStreamCompletion {
     /// Close admission and reject a terminal success after failed event delivery.
     ///
+    /// Events refused because the invocation was cancelled are not failures: the provider's
+    /// response still stands, and the caller decides what a cancelled call returns.
+    ///
     /// # Errors
     /// Returns an explicit stream failure on rejected events or poisoned state.
     pub fn finish(self) -> Result<()> {
@@ -629,45 +632,62 @@ fn stream_failure() -> PluginError {
     }
 }
 
+impl ScopedServiceEventSink {
+    /// Remember a failed delivery, so a provider ignoring `error` cannot report success.
+    ///
+    /// A cancelled invocation lost nothing its consumer still waits for: cancellation refuses
+    /// events wherever it is noticed first, here, further down the chain or in the typed
+    /// sink, and never costs the provider its terminal response (such as a stopped turn's
+    /// final usage).
+    fn refused(&self, error: PluginError) -> PluginError {
+        if !matches!(error, PluginError::InvocationCancelled)
+            && !self.context.cancellation.is_cancelled()
+        {
+            self.state
+                .failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        error
+    }
+
+    /// Whether the stream still takes events.
+    fn admit(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.state.closed.load(Ordering::Acquire) || self.state.failed.load(Ordering::Acquire) {
+            return Err(self.refused(stream_failure()));
+        }
+        if self.context.cancellation.is_cancelled() {
+            return Err(PluginError::InvocationCancelled);
+        }
+        Ok(())
+    }
+}
+
 impl ServiceEventSink for ScopedServiceEventSink {
     fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        use std::sync::atomic::Ordering;
-        if self.state.closed.load(Ordering::Acquire)
-            || self.state.failed.load(Ordering::Acquire)
-            || self.context.cancellation.is_cancelled()
-        {
-            self.state.failed.store(true, Ordering::Release);
-            return Poll::Ready(Err(stream_failure()));
-        }
-        let ready = self.context.events.poll_ready(cx);
-        if matches!(ready, Poll::Ready(Err(_))) {
-            self.state.failed.store(true, Ordering::Release);
-        }
-        ready
+        self.admit()?;
+        self.context
+            .events
+            .poll_ready(cx)
+            .map_err(|error| self.refused(error))
     }
 
     fn emit_event(&self, event: ServiceEvent) -> Result<()> {
-        use std::sync::atomic::Ordering;
         // No queue, no waiting on another producer, and no recursive callback
         // deadlock. Concurrent producer contention is explicit backpressure.
         let Ok(_gate) = self.state.gate.try_lock() else {
-            self.state.failed.store(true, Ordering::Release);
-            return Err(stream_failure());
+            return Err(self.refused(stream_failure()));
         };
-        if self.state.closed.load(Ordering::Acquire)
-            || self.state.failed.load(Ordering::Acquire)
-            || self.context.cancellation.is_cancelled()
-            || event.invocation_id != self.context.invocation_id
+        if event.invocation_id != self.context.invocation_id
             || event.payload.len() > SERVICE_STREAM_MAX_FRAME_BYTES
         {
-            self.state.failed.store(true, Ordering::Release);
-            return Err(stream_failure());
+            return Err(self.refused(stream_failure()));
         }
-        let result = self.context.events.emit_event(event);
-        if result.is_err() {
-            self.state.failed.store(true, Ordering::Release);
-        }
-        result
+        self.admit()?;
+        self.context
+            .events
+            .emit_event(event)
+            .map_err(|error| self.refused(error))
     }
 }
 
@@ -1323,6 +1343,81 @@ mod tests {
         let (context, completion) = context.scoped();
         drop(completion);
         assert!(context.typed_sink::<u32>().emit(3).await.is_err());
+    }
+
+    /// Cancels the invocation while it is being encoded: after the typed sink checked for
+    /// cancellation, before the scoped sink does.
+    struct CancelledMidway(crate::ServiceCancellation);
+    impl serde::Serialize for CancelledMidway {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.cancel();
+            serializer.serialize_u32(1)
+        }
+    }
+
+    /// A sink nearer the host that notices the cancellation first: it either arrives during
+    /// this delivery, or has not reached this side's token yet.
+    struct CancelledDownstream(Option<crate::ServiceCancellation>);
+    impl ServiceEventSink for CancelledDownstream {
+        fn emit_event(&self, _: ServiceEvent) -> crate::Result<()> {
+            let Some(cancellation) = &self.0 else {
+                return Err(crate::PluginError::InvocationCancelled);
+            };
+            cancellation.cancel();
+            Err(super::stream_failure())
+        }
+    }
+
+    #[switchy_async::test]
+    async fn cancellation_noticed_at_any_point_keeps_the_terminal_response() {
+        let scoped = |cancellation: &crate::ServiceCancellation, events| {
+            super::ServiceStreamContext {
+                invocation_id: crate::PluginInvocationId::new(),
+                cancellation: cancellation.clone(),
+                events,
+            }
+            .scoped()
+        };
+        let cancellation = crate::ServiceCancellation::new();
+        let bounded = || super::ServiceEventSinkHandle::new(BoundedServiceEventSink::new(1));
+
+        // Before the typed sink's check.
+        cancellation.cancel();
+        let (context, completion) = scoped(&cancellation, bounded());
+        assert!(context.typed_sink::<u32>().emit(1).await.is_err());
+        completion.finish().unwrap();
+
+        // Between the typed sink's check and the scoped sink's.
+        let cancellation = crate::ServiceCancellation::new();
+        let (context, completion) = scoped(&cancellation, bounded());
+        let sink = context.typed_sink::<CancelledMidway>();
+        assert!(
+            sink.emit(CancelledMidway(cancellation.clone()))
+                .await
+                .is_err()
+        );
+        completion.finish().unwrap();
+
+        // Between the typed credit check and the scoped one.
+        let (context, completion) = scoped(&cancellation, bounded());
+        let ready = std::future::poll_fn(|cx| context.events.poll_ready(cx)).await;
+        assert!(ready.is_err());
+        completion.finish().unwrap();
+
+        // Further down the chain: during delivery, or before this side's token is reached.
+        let cancellation = crate::ServiceCancellation::new();
+        for downstream in [
+            CancelledDownstream(Some(cancellation.clone())),
+            CancelledDownstream(None),
+        ] {
+            let cancellation = downstream.0.clone().unwrap_or_default();
+            let (context, completion) = scoped(
+                &cancellation,
+                super::ServiceEventSinkHandle::new(downstream),
+            );
+            assert!(context.typed_sink::<u32>().emit(1).await.is_err());
+            completion.finish().unwrap();
+        }
     }
 
     #[test]

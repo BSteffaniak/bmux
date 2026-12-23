@@ -1058,8 +1058,11 @@ impl ServiceEventSink for NativeEventSink {
 /// What `emit_event`'s status means for the provider and its port.
 ///
 /// A consumer refusal fails this emission only: the provider sees an error,
-/// and the port (so the instance) stays healthy. Any other non-OK status is
-/// a port failure, recorded so the operation reports it.
+/// and the port (so the instance) stays healthy. So does an emission the host
+/// did not attempt because the invocation was already cancelled, as when it
+/// waits for credit: the cancellation may reach the host before this side's
+/// token, and must not replace the provider's terminal response. Any other
+/// non-OK status is a port failure, recorded so the operation reports it.
 fn emitted(ports: &InvocationPorts, status: AbiStatus) -> crate::Result<()> {
     match status {
         OK => Ok(()),
@@ -1067,6 +1070,9 @@ fn emitted(ports: &InvocationPorts, status: AbiStatus) -> crate::Result<()> {
             Err(PluginError::ServiceProtocol {
                 details: "the stream's consumer refused the event".to_owned(),
             })
+        }
+        super::CANCELLED if ports.table.version == PORTS_VERSION_V3 => {
+            Err(PluginError::InvocationCancelled)
         }
         status => {
             ports.failed(status);
