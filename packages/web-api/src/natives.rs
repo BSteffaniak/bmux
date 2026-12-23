@@ -1193,8 +1193,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
     native!("canvasSet", |s, rt, a| {
         if let Some(n) = a.node(0)? {
-            s.host
-                .canvas_set(n, &a.string(1)?, &a.string(2)?, a.number(3)?);
+            // The property name and value are lent (converted in argument order).
+            a.with_string(1, |property| {
+                a.with_string(2, |value| {
+                    s.host.canvas_set(n, property, value, a.number(3)?);
+                    JsResult::Ok(())
+                })?
+            })??;
         }
         JsResult::Ok(())
     });
