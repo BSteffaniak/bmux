@@ -4143,12 +4143,17 @@
     {
       "name": "image/kitty/moving",
       "frames": 301,
-      "units_per_frame": 468868.33,
+      "units_per_frame": 532067.15,
       "functions": [
         {
           "name": "bmux_tui::buffer::cell::ascii_run",
           "units_per_frame": 45308.76,
           "entries_per_frame": 3716.66
+        },
+        {
+          "name": "<bmux_fingerprint::Fingerprint>::mix_blocks",
+          "units_per_frame": 38407.0,
+          "entries_per_frame": 1.0
         },
         {
           "name": "bmux_tui::ansi::write_ansi_style_change::<alloc::vec::Vec<u8>>::{closure#1}",
@@ -4171,6 +4176,11 @@
           "entries_per_frame": 3714.26
         },
         {
+          "name": "bmux_fingerprint::folded_product",
+          "units_per_frame": 25610.0,
+          "entries_per_frame": 25610.0
+        },
+        {
           "name": "<bmux_tui::frame::OverChanges>::runs::{closure#0}::{closure#1}",
           "units_per_frame": 17076.68,
           "entries_per_frame": 17076.68
@@ -4187,8 +4197,8 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 11692.52,
-          "entries_per_frame": 5846.76
+          "units_per_frame": 11691.82,
+          "entries_per_frame": 5845.91
         },
         {
           "name": "bmux_tui::buffer::cell::code_color",
@@ -4334,16 +4344,6 @@
           "name": "<bmux_terminal_grid::model::frame::Reader>::number",
           "units_per_frame": 1973.61,
           "entries_per_frame": 574.17
-        },
-        {
-          "name": "<bmux_terminal_grid::vt_parser::Parser>::advance_bytes::<bmux_terminal_grid::parser::GridPerformer<bmux_terminal_grid::parser::IgnoreSequences>>",
-          "units_per_frame": 1964.35,
-          "entries_per_frame": 1.0
-        },
-        {
-          "name": "bmux_terminal_grid::parser::sgr_params",
-          "units_per_frame": 1913.46,
-          "entries_per_frame": 138.59
         }
       ]
     },
