@@ -285,6 +285,11 @@ fn random_changes(column: &str) {
             grouped.apply(&source, &change);
             plain.apply(&source, &change);
             let fresh = Engine::new(&source, SMALL);
+            assert_eq!(
+                grouped.layout.box_tree().dump(),
+                fresh.layout.box_tree().dump(),
+                "seed {seed:#x} step {step}: spliced boxes"
+            );
             let expected =
                 dump(&LayoutTree::new(&source).layout(viewport(), &MonospaceMeasurer::ahem()));
             assert_eq!(

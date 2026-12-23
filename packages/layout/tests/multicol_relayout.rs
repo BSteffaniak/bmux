@@ -1,7 +1,8 @@
 //! Multi-column content is flowed with its children's records (and groups) and its break
 //! points are reused per top-level box (`fragmentation::analyze`): relaying a multi-column
-//! container out after random changes (text, styles, inserted and removed children, content
-//! above it, the width) must give exactly what a layout from scratch gives. Seeds are
+//! container out after random changes (text, styles, inserted and removed children of every
+//! kind, content above it, the width) must give exactly the box tree and the layout a build
+//! from scratch gives. Seeds are
 //! fixed, so failures reproduce; `BMUX_LAYOUT_RANDOM_DOCUMENTS` raises the document count.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -212,11 +213,11 @@ fn document(rng: &mut Rng) -> String {
     };
     let direct = rng.chance(20);
     let nested = rng.chance(50);
-    // A first paragraph no change removes: the container keeps block-level content (a box
-    // tree spliced to hold only inline-level or out-of-flow children differs from one
-    // built so, in its anonymous boxes and the static positions in them).
-    let _ = write!(out, r#"<p style="margin:0">{}</p>"#, words(rng, 8));
     for _ in 0..count {
+        if rng.chance(8) {
+            // Inline-level content beside the blocks (anonymous blocks wrap it).
+            let _ = write!(out, "{} ", words(rng, 4));
+        }
         if direct && rng.chance(10) {
             let _ = write!(
                 out,
@@ -322,12 +323,13 @@ struct Change {
 }
 
 /// One random change to the content of multi-column container `multicol` (or to
-/// `spacer`, the content above it; `first`, its first paragraph, stays); the width may
-/// change instead.
+/// `spacer`, the content above it); the width may change instead. Children of every kind
+/// come and go (blocks, floats, absolutely positioned boxes, inline boxes, text and white
+/// space), so the container may end up with inline-level or out-of-flow children only.
 fn mutate(
     source: &mut SimpleTree,
     rng: &mut Rng,
-    (spacer, multicol, first): (NodeKey, NodeKey, NodeKey),
+    (spacer, multicol): (NodeKey, NodeKey),
     width: &mut f32,
 ) -> Change {
     let children = elements(source, multicol);
@@ -349,10 +351,39 @@ fn mutate(
                 return Change::default();
             }
             let text = all[rng.below(all.len())];
-            let replacement = words(rng, 16);
+            // Now and then white space (or text where white space was).
+            let replacement = if rng.chance(15) {
+                " ".to_string()
+            } else {
+                words(rng, 16)
+            };
             source.set_text(text, &replacement);
             Change {
                 text: Some((text, replacement)),
+                ..Change::default()
+            }
+        }
+        3 | 4 if rng.chance(40) => {
+            let position = rng.below(source.child_keys(multicol).len() + 1);
+            let node = match rng.below(4) {
+                0 => source.text(multicol, " "),
+                1 => source.text(multicol, &format!(" {} ", words(rng, 5))),
+                kind => {
+                    let css = if kind == 2 {
+                        "display:inline"
+                    } else {
+                        "display:block;position:absolute;top:3px;width:7px;height:7px"
+                    };
+                    let element =
+                        source.element(None, style_from_css(multicol_style.as_ref(), css));
+                    source.text(element, &words(rng, 3));
+                    element
+                }
+            };
+            source.insert(multicol, position, node);
+            Change {
+                parent: Some(multicol),
+                inserted: vec![node],
                 ..Change::default()
             }
         }
@@ -378,11 +409,9 @@ fn mutate(
                 ..Change::default()
             }
         }
-        5 if children.len() > 1 => {
-            let target = children[rng.below(children.len())];
-            if target == first {
-                return Change::default();
-            }
+        5 if !source.child_keys(multicol).is_empty() => {
+            let all = source.child_keys(multicol);
+            let target = all[rng.below(all.len())];
             source.detach(target);
             Change {
                 parent: Some(multicol),
@@ -464,11 +493,10 @@ fn random_relayouts(seed: u64, documents: usize, steps: usize) -> usize {
         let (mut source, nodes) = markup::parse(&markup_text);
         // The wrapper, the spacer and the multi-column container are the first elements.
         let (spacer, multicol) = (nodes[1], nodes[2]);
-        let first = elements(&source, multicol)[0];
         let mut width = 300.0;
         let mut engine = Engine::new(&source, SMALL, width);
         for step in 0..steps {
-            let change = mutate(&mut source, &mut rng, (spacer, multicol, first), &mut width);
+            let change = mutate(&mut source, &mut rng, (spacer, multicol), &mut width);
             engine.layout.reset_stats();
             engine.apply(&source, &change, width);
             reused += engine.layout.stats().cache_hits;
@@ -480,6 +508,12 @@ fn random_relayouts(seed: u64, documents: usize, steps: usize) -> usize {
             );
             let got = dump(&engine.tree);
             let fresh = Engine::new(&source, SMALL, width);
+            // Spliced and rebuilt box trees are the trees built from scratch.
+            assert_eq!(
+                engine.layout.box_tree().dump(),
+                fresh.layout.box_tree().dump(),
+                "seed {seed:#x}, document {document_index}, step {step}: box trees differ\n{markup_text}"
+            );
             let want = dump(&fresh.tree);
             let first = got
                 .iter()

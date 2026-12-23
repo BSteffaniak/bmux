@@ -388,3 +388,90 @@ fn grid_placement_changes_place_again() {
         geometry(&fresh, &source, &nodes)
     );
 }
+
+/// Child list changes next to runs of inline content (which take in the white space and
+/// out-of-flow boxes before them) and changes that leave a container no block-level
+/// child splice only when the boxes come out as a build makes them; otherwise the subtree
+/// is rebuilt. Either way the box tree and the layout are those of a build from scratch.
+#[test]
+fn splices_make_the_boxes_a_build_makes() {
+    use bmux_layout::input::NodeKey;
+    use bmux_layout::simple::SimpleTree;
+
+    const ABS: &str = r#"<div style="position:absolute;top:3px;width:7px;height:7px">abs</div>"#;
+    // (markup, the change: Ok(child index to remove) or Err(index to insert a block at),
+    // whether it splices).
+    let cases: [(String, Result<usize, usize>, bool); 10] = [
+        // The only block goes: the container holds its inline content itself.
+        ("<div><p>x</p>text</div>".to_string(), Ok(0), false),
+        (format!("<div><p>x</p>{ABS}</div>"), Ok(0), false),
+        ("<div><p>x</p></div>".to_string(), Ok(0), false),
+        // A block before a run goes: what lay before it joins the run when it is text.
+        (
+            format!("<div><p>a</p>{ABS}<p>b</p>{ABS}text</div>"),
+            Ok(2),
+            true,
+        ),
+        (
+            format!("<div><p>a</p> {ABS}<p>b</p>{ABS}text</div>"),
+            Ok(3),
+            false,
+        ),
+        (
+            format!("<div><p>a</p><p>b</p> {ABS}text</div>"),
+            Ok(1),
+            true,
+        ),
+        (
+            format!("<div><p>a</p> <p>b</p>{ABS}text</div>"),
+            Ok(2),
+            false,
+        ),
+        // A block goes in before a run: white space before it stays in the run.
+        (format!("<div><p>a</p>{ABS}text</div>"), Err(1), true),
+        (format!("<div><p>a</p> {ABS}text</div>"), Err(2), false),
+        (format!("<div><p>a</p>{ABS} text</div>"), Err(2), true),
+    ];
+    let measurer = MonospaceMeasurer::ahem();
+    for (markup_text, change, splices) in cases {
+        // (The root's children are rebuilt with the document, not as a subtree.)
+        let (mut source, nodes) = markup::parse(&format!("<div>{markup_text}</div>"));
+        let host: NodeKey = nodes[1];
+        let mut layout = LayoutTree::new(&source);
+        layout.layout(viewport(), &measurer);
+        let (inserted, removed) = match change {
+            Ok(index) => {
+                let child = source.child_keys(host)[index];
+                source.detach(child);
+                (vec![], vec![child])
+            }
+            Err(index) => {
+                let style = source.style(host).cloned();
+                let block = source.element(None, style_from_css(style.as_ref(), "display:block"));
+                SimpleTree::text(&mut source, block, "new");
+                source.insert(host, index, block);
+                (vec![block], vec![])
+            }
+        };
+        let spliced = layout.splice_children(&source, host, &inserted, &removed);
+        assert_eq!(spliced, splices, "{markup_text}: {change:?}");
+        if !spliced {
+            assert!(layout.rebuild_subtrees(&source, &[host]), "{markup_text}");
+        }
+        let incremental = layout.layout(viewport(), &measurer);
+        let mut fresh_layout = LayoutTree::new(&source);
+        let fresh = fresh_layout.layout(viewport(), &measurer);
+        assert_eq!(
+            layout.box_tree().dump(),
+            fresh_layout.box_tree().dump(),
+            "{markup_text}: {change:?}"
+        );
+        let mut all = nodes.clone();
+        all.extend(inserted);
+        assert_eq!(
+            geometry(&incremental, &source, &all),
+            geometry(&fresh, &source, &all),
+            "{markup_text}: {change:?}"
+        );
+    }
+}

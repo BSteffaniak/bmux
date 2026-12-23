@@ -580,7 +580,7 @@ impl BoxTree {
                     })
             })
             .collect::<Option<Vec<_>>>()?;
-        self.check_splice(parent, &gone, &inserting, &anchors)?;
+        self.check_splice(source, parent, &gone, &inserting, &anchors)?;
         // Remove (in place: the edits are undone if an insertion turns out not simple).
         let mut children = std::mem::take(&mut self.boxes[parent.index()].children);
         let mut edits: Vec<(usize, Option<BoxId>)> = Vec::new();
@@ -777,62 +777,202 @@ impl BoxTree {
     }
 
     /// Whether the splice makes what building the children afresh makes: anonymous
-    /// blocks (runs of inline content) neither merge nor take in what changed.
-    fn check_splice(
+    /// blocks (runs of inline content) neither merge nor take in what changed, and the
+    /// children keep a block-level box of their own (without one, a build makes `parent`
+    /// hold its inline-level and out-of-flow children itself, with no anonymous blocks).
+    ///
+    /// A run of inline content takes in the white space right before it in the source,
+    /// and the out-of-flow boxes after that white space (CSS 2.1 §9.2.1.1), which a box
+    /// list does not show: a change right before a run (out-of-flow boxes looked past) is
+    /// simple only when no text lies between the change and the box before it.
+    fn check_splice<S: LayoutSource + ?Sized>(
         &self,
+        source: &S,
         parent: BoxId,
         gone: &[BoxId],
         inserting: &[(NodeKey, Insert)],
         anchors: &[Option<BoxId>],
     ) -> Option<()> {
-        let anonymous = |id: BoxId| id != PLACEHOLDER && self.get(id).node.is_none();
         let original = &self.get(parent).children;
         // One child added or removed (the usual change): checked on the list as it is.
         match (gone, inserting, anchors) {
             (&[id], [], []) => {
                 let at = original.iter().rposition(|&c| c == id)?;
-                return (at == 0 || !anonymous(original[at - 1])).then_some(());
+                if at > 0 && self.anonymous(original[at - 1]) {
+                    return None;
+                }
+                if let Some(run) = self.run_at(&original[at + 1..]) {
+                    // The source from the in-flow box before the removed one to the run
+                    // holds no text: what lay between them stays out of the run.
+                    let first = self.first_node(run)?;
+                    if source.parent(first) != self.get(parent).node
+                        || self.text_since_flow_box(source, first, &original[..at])?
+                    {
+                        return None;
+                    }
+                }
+                let fits = original
+                    .iter()
+                    .any(|&c| c != id && self.makes_block_children(c));
+                return fits.then_some(());
             }
-            ([], &[(_, kind)], &[anchor]) => {
+            ([], &[(node, kind)], &[anchor]) => {
                 let at = insertion_point(&self.boxes, original, anchor)?;
                 let before = at.checked_sub(1).map(|i| original[i]);
-                let after = original.get(at).copied();
-                let fails = match kind {
-                    Insert::Block => false,
-                    Insert::OutOfFlow => before.is_some_and(anonymous),
-                    Insert::Space => after.is_some_and(anonymous),
-                } || (anchor.is_none()
-                    && original.first().is_some_and(|&id| anonymous(id)));
-                return (!fails).then_some(());
+                let first =
+                    anchor.is_none() && original.first().is_some_and(|&c| self.anonymous(c));
+                if first || (kind == Insert::OutOfFlow && before.is_some_and(|c| self.anonymous(c)))
+                {
+                    return None;
+                }
+                if self.run_at(&original[at..]).is_some() {
+                    // White space starts the run where it is; a box goes before the run
+                    // when no text lies between it and the in-flow box before it.
+                    if kind == Insert::Space
+                        || self.text_since_flow_box(source, node, &original[..at])?
+                    {
+                        return None;
+                    }
+                }
+                let fits =
+                    kind == Insert::Block || original.iter().any(|&c| self.makes_block_children(c));
+                return fits.then_some(());
             }
             _ => {}
         }
         let mut children = original.clone();
         for &id in gone {
             let at = children.iter().rposition(|&c| c == id)?;
-            if at > 0 && anonymous(children[at - 1]) {
+            if (at > 0 && self.anonymous(children[at - 1]))
+                || self.run_at(&children[at + 1..]).is_some()
+            {
                 return None;
             }
             children.remove(at);
         }
         for (&(_, kind), &anchor) in inserting.iter().zip(anchors) {
             let at = insertion_point(&self.boxes, &children, anchor)?;
-            let before = at.checked_sub(1).map(|i| children[i]);
-            let after = children.get(at).copied();
-            let fails = match kind {
-                Insert::Block => false,
-                Insert::OutOfFlow => before.is_some_and(anonymous),
-                Insert::Space => after.is_some_and(anonymous),
-            } || (anchor.is_none()
-                && children.first().is_some_and(|&id| anonymous(id)));
-            if fails {
+            if !self.insertion_fits(&children, at, kind, anchor.is_none()) {
                 return None;
             }
-            if kind != Insert::Space {
-                children.insert(at, PLACEHOLDER);
+            match kind {
+                Insert::Block => children.insert(at, PLACEHOLDER),
+                Insert::OutOfFlow => children.insert(at, PLACEHOLDER_OUT),
+                Insert::Space => {}
             }
         }
-        Some(())
+        children
+            .iter()
+            .any(|&c| self.makes_block_children(c))
+            .then_some(())
+    }
+
+    /// Whether a box of `kind` inserted at `at` among `children` (first: after the
+    /// `::before` and marker boxes) leaves the anonymous blocks as a build makes them
+    /// (with no run of inline content after it, which might take in what lies before).
+    fn insertion_fits(&self, children: &[BoxId], at: usize, kind: Insert, first: bool) -> bool {
+        let before = at.checked_sub(1).map(|i| children[i]);
+        let fails = (kind == Insert::OutOfFlow && before.is_some_and(|id| self.anonymous(id)))
+            || self.run_at(&children[at..]).is_some()
+            || (first && children.first().is_some_and(|&id| self.anonymous(id)));
+        !fails
+    }
+
+    /// Whether the text box `id` taking `text` leaves the boxes as a build makes them:
+    /// white space that a build dropped (a box left out of the tree) is not, nor text
+    /// turning into white space that leaves its anonymous parent (an anonymous block,
+    /// table cell or flex item around a run) holding only white space and out-of-flow
+    /// boxes, which a build drops.
+    pub(crate) fn keeps_boxes_for_text(&self, id: BoxId, text: &str) -> bool {
+        let b = self.get(id);
+        let BoxKind::Text(current) = &b.kind else {
+            return true;
+        };
+        let Some(parent) = b.parent else {
+            return false;
+        };
+        if !is_collapsible_whitespace(text, &b.style)
+            || is_collapsible_whitespace(current, &b.style)
+        {
+            return true;
+        }
+        let p = self.get(parent);
+        p.node.is_some()
+            || p.children.iter().any(|&c| {
+                let other = self.get(c);
+                c != id
+                    && !other.is_out_of_flow()
+                    && !matches!(&other.kind, BoxKind::Text(t) if is_collapsible_whitespace(t, &other.style))
+            })
+    }
+
+    /// Whether `id` is an anonymous box (not a placeholder).
+    fn anonymous(&self, id: BoxId) -> bool {
+        !is_placeholder(id) && self.get(id).node.is_none()
+    }
+
+    /// The first of `children` that is not out of flow when it is an anonymous box (a run
+    /// of inline content, which takes in what lies right before it).
+    fn run_at(&self, children: &[BoxId]) -> Option<BoxId> {
+        children
+            .iter()
+            .copied()
+            .find(|&c| c != PLACEHOLDER_OUT && (c == PLACEHOLDER || !self.get(c).is_out_of_flow()))
+            .filter(|&c| self.anonymous(c))
+    }
+
+    /// The node of the first box in the anonymous box `id` (looking through anonymous
+    /// boxes), or `None` when it has none.
+    fn first_node(&self, mut id: BoxId) -> Option<NodeKey> {
+        loop {
+            let b = self.get(id);
+            if let Some(node) = b.node {
+                return Some(node);
+            }
+            id = *b.children.first()?;
+        }
+    }
+
+    /// Whether a text node lies in `source` between `node` and the node of the last of
+    /// `before` (the children before it) that is not out of flow, or the first child when
+    /// there is none: the out-of-flow boxes after that box may have come with white space
+    /// before them that a build dropped. `None` when that is not known (the box is
+    /// anonymous or not found, or the source cannot tell siblings).
+    fn text_since_flow_box<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        node: NodeKey,
+        before: &[BoxId],
+    ) -> Option<bool> {
+        let until = match before
+            .iter()
+            .rev()
+            .find(|&&c| !self.get(c).is_out_of_flow())
+        {
+            Some(&c) => Some(self.get(c).node?),
+            None => None,
+        };
+        let mut at = source.previous_sibling(node)?;
+        while let Some(earlier) = at {
+            if Some(earlier) == until {
+                return Some(false);
+            }
+            if matches!(source.node(earlier), NodeData::Text(_)) {
+                return Some(true);
+            }
+            at = source.previous_sibling(earlier)?;
+        }
+        until.is_none().then_some(false)
+    }
+
+    /// Whether child `id` makes its block container hold block-level children: an
+    /// in-flow block-level box that is not an anonymous block around inline content.
+    fn makes_block_children(&self, id: BoxId) -> bool {
+        if is_placeholder(id) {
+            return id == PLACEHOLDER;
+        }
+        let b = self.get(id);
+        b.is_block_level_in_flow() && !(b.node.is_none() && b.kind == BoxKind::Block)
     }
 
     /// `id` and every box below it (markers included).
@@ -1218,8 +1358,16 @@ enum Insert {
     Space,
 }
 
-/// A box id standing for a box about to be inserted.
+/// A box id standing for a block-level box about to be inserted.
 const PLACEHOLDER: BoxId = BoxId(u32::MAX);
+
+/// A box id standing for an out-of-flow box about to be inserted.
+const PLACEHOLDER_OUT: BoxId = BoxId(u32::MAX - 1);
+
+/// Whether `id` stands for a box about to be inserted.
+const fn is_placeholder(id: BoxId) -> bool {
+    id.0 >= PLACEHOLDER_OUT.0
+}
 
 /// Where a box inserted after `anchor` (or first, after `::before` and marker boxes)
 /// goes among `children` (placeholders count as inserted boxes).
@@ -1234,7 +1382,7 @@ fn insertion_point(
                 children
                     .iter()
                     .take_while(|&&c| {
-                        c != PLACEHOLDER
+                        !is_placeholder(c)
                             && matches!(
                                 boxes[c.index()].pseudo,
                                 Some(PseudoKind::Before | PseudoKind::Marker)

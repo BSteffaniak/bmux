@@ -578,7 +578,11 @@ impl LayoutTree {
     /// Replaces the text of a text node.
     pub fn update_text(&mut self, node: NodeKey, text: &str) {
         let ids = self.boxes.boxes_of(node).to_vec();
-        if ids.is_empty() {
+        if ids.is_empty()
+            || ids
+                .iter()
+                .any(|&id| !self.boxes.keeps_boxes_for_text(id, text))
+        {
             self.needs_rebuild = true;
             return;
         }

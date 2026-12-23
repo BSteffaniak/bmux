@@ -209,8 +209,15 @@ change does not reach:
   boxes, and nothing else is built (`LayoutSource::previous_sibling` places a new child
   without visiting its siblings). Anything else (list items, whose markers count their
   siblings; inline-level children, which anonymous blocks wrap; table internals;
-  `display: contents`) falls back to the subtree rebuild. Every structural path is checked
-  against a build from scratch (`tests/groups.rs`, `tests/incremental.rs`).
+  `display: contents`) falls back to the subtree rebuild, as do changes a box list cannot
+  tell apart from ones a build makes differently: a change leaving the container no
+  block-level child (it then holds its inline-level and out-of-flow children itself), and
+  one right before a run of inline content (out-of-flow boxes looked past) when text lies
+  between it and the in-flow box before it (a run takes in the white space before it and
+  the out-of-flow boxes after that). Text that turns into white space a build drops, or
+  out of it, rebuilds as well. Every structural path is checked against a build from
+  scratch, box tree and layout (`tests/groups.rs`, `tests/incremental.rs`,
+  `tests/multicol_relayout.rs`).
 - **Mapped frames.** Documents with a vertical root or orthogonal flows store styles mapped
   to the frame each box lays out in (`BoxTree::frame_of`). `update_style` maps the new style
   into the box's frame (and an orthogonal box's formatting into its contents' box), and the
