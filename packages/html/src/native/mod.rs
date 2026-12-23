@@ -973,8 +973,9 @@ impl NativePage {
         } else {
             let size = self.layout_space(viewport, cell);
             let font = MonospaceFont::cells(cell.width, cell.height);
+            // Cells cannot turn glyphs: vertical text stacks upright, a row per glyph.
             let measurer = Measurer {
-                inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1),
+                inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1).all_upright(),
             };
             let stop = self.progressive_stop(cell);
             let Some(boxes) = self.boxes.as_mut() else {
@@ -1027,8 +1028,9 @@ impl NativePage {
         let shown = scroll::painted(&self.scroll, cell);
         let size = self.layout_space(viewport, cell);
         let font = MonospaceFont::cells(cell.width, cell.height);
+        // Cells cannot turn glyphs: vertical text stacks upright, a row per glyph.
         let measurer = Measurer {
-            inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1),
+            inner: TextEngineMeasurer::shared(&font, &self.cell_shapes.1).all_upright(),
         };
         let stop = self.progressive_stop(cell);
         let Some(boxes) = self.boxes.as_mut() else {
@@ -1542,7 +1544,7 @@ impl NativePage {
         let shapes = ShapeCache::new();
         let font = MonospaceFont::cells(cell.width, cell.height);
         let measurer = Measurer {
-            inner: TextEngineMeasurer::shared(&font, &shapes),
+            inner: TextEngineMeasurer::shared(&font, &shapes).all_upright(),
         };
         let styles = &self.styles;
         // Each page's resolved box, by index, for its page-margin boxes.

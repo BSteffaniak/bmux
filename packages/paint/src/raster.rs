@@ -14,6 +14,7 @@ use bmux_raster::path::{
 
 use crate::list::{
     BoxItem, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, OutlineItem, TextItem,
+    VerticalText,
 };
 
 /// Pixels for raster islands, at the size they are drawn.
@@ -496,6 +497,10 @@ impl Painter<'_> {
         if let Some(background) = item.background {
             self.fill_rect(item.rect, background, item.opacity, clip);
         }
+        if let Some(vertical) = item.vertical {
+            self.vertical_glyphs(item, vertical, clip);
+            return;
+        }
         let mut text = item.as_str().replace(['\n', '\t', '\u{AD}'], " ");
         if item.rtl {
             text = text.chars().rev().collect();
@@ -509,6 +514,94 @@ impl Painter<'_> {
             item.opacity,
             clip,
         );
+    }
+
+    /// A vertical line's text, down `item.rect` and centred across it: glyphs set upright
+    /// (CSS `text-orientation`, UAX #50) advance by their vertical advance with the em box
+    /// on the line's centre, the others are turned a quarter clockwise about it and advance
+    /// by their horizontal advance. Decorations are not drawn.
+    fn vertical_glyphs(&mut self, item: &TextItem, vertical: VerticalText, clip: Option<Rect>) {
+        use bmux_text::vertical::{GlyphOrientation, TextOrientation, glyph_orientation};
+        let Some(face) = self.face.take() else {
+            return;
+        };
+        let orientation = match vertical {
+            VerticalText::Mixed => TextOrientation::Mixed,
+            VerticalText::Upright => TextOrientation::Upright,
+            VerticalText::Sideways => TextOrientation::Sideways,
+        };
+        let size = item.font_size;
+        let rgba = item.style.color.unwrap_or(self.options.foreground);
+        let paint = Self::paint(rgba, item.opacity);
+        let mask_clip = self.clip_mask(clip);
+        let em = size * self.scale;
+        let units = f32::from(face.units_per_em().max(1));
+        let metrics = face.metrics();
+        let (ascent, descent) = (
+            metrics.ascent / units * size,
+            -metrics.descent / units * size,
+        );
+        let mut text: Vec<char> = item
+            .as_str()
+            .chars()
+            .filter(|c| !c.is_control() && *c != '\u{AD}')
+            .collect();
+        if item.rtl {
+            text.reverse();
+        }
+        #[allow(clippy::cast_precision_loss)] // Font-unit advances are small integers.
+        let glyphs: Vec<(u16, bool, f32, f32)> = text
+            .into_iter()
+            .map(|c| {
+                let glyph = face.glyph_index(c);
+                let width = face.advance(glyph) / units * size;
+                let upright = glyph_orientation(c, orientation) == GlyphOrientation::Upright;
+                let advance = if upright {
+                    face.vertical_layout_advance(glyph) as f32 / units * size
+                } else {
+                    width
+                };
+                (glyph, upright, width, advance)
+            })
+            .collect();
+        let natural: f32 = glyphs.iter().map(|g| g.3).sum();
+        let squeeze = if natural > item.rect.height && natural > 0.0 {
+            item.rect.height / natural
+        } else {
+            1.0
+        };
+        let centre = item.rect.x + item.rect.width / 2.0;
+        let mut pen = item.rect.y;
+        for (glyph, upright, width, advance) in glyphs {
+            let mask = if upright {
+                // The em box's top at the pen, centred across the line.
+                let (x, y) = self.transform.apply(centre - width / 2.0, pen + ascent);
+                face.rasterize(glyph, em, x, y)
+            } else {
+                // Turned a quarter clockwise: the advance runs down, the glyph's top to the
+                // right, its em box centred across the line.
+                let (x, y) = self.transform.apply(centre - (ascent - descent) / 2.0, pen);
+                let s = em / units;
+                face.glyph_path(glyph).map_or_else(Mask::default, |path| {
+                    bmux_raster::path::rasterize(
+                        &path,
+                        &Transform {
+                            m: [0.0, s, s, 0.0, x, y],
+                        },
+                        FillRule::NonZero,
+                    )
+                })
+            };
+            fill_mask(
+                &mut self.pixmap,
+                &mask,
+                paint,
+                BlendMode::SourceOver,
+                mask_clip.as_ref(),
+            );
+            pen = advance.mul_add(squeeze, pen);
+        }
+        self.face = Some(face);
     }
 
     fn control(&mut self, item: &ControlItem, clip: Option<Rect>) {

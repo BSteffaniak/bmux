@@ -19,6 +19,7 @@ bmux_layout        = { workspace = true }
 # raster
 bmux_fonts  = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true, features = ["vector"] }
+bmux_text   = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -29,9 +30,10 @@ fail-on-warnings = [
     "bmux_layout/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
+    "bmux_text?/fail-on-warnings",
 ]
 # The pixel path: display lists drawn into a bmux_raster Pixmap with bmux_fonts glyphs.
-raster = ["dep:bmux_fonts", "dep:bmux_raster"]
+raster = ["dep:bmux_fonts", "dep:bmux_raster", "dep:bmux_text"]
 
 # Never part of a simulation run.
 [package.metadata.switchy.simulation]

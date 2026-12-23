@@ -15,7 +15,8 @@ clip and group opacity:
   anchors, focus roles and fieldset legends.
 * `Text`: one item per text fragment with its baseline, source range, decorations propagated
   from ancestors, monospace from code-like ancestors, inline background, link, anchors and
-  ellipsis clipping.
+  ellipsis clipping; a vertical line's text carries how it sets its glyphs (`VerticalText`:
+  its `text-orientation`, CSS Writing Modes 4 §5.1).
 * `Control`: form control values, placeholders, range sliders and embedded-content labels.
 * `Island`: images, SVG roots and canvases painted from pixels.
 * `Outline`: authored outlines and the focused element's focus ring.
@@ -49,7 +50,11 @@ replaced ranges make up half of it, so building items allocates nothing per frag
   lines, table cell borders become rules on one grid with the table frame, text splits into
   grapheme clusters with cell widths (tabs, soft hyphens, hanging spaces), controls and
   islands land in their content boxes, overflowing clipped lines end in an ellipsis, and link
-  regions, focus targets and anchors take the painted cells. Layers are placed where the
+  regions, focus targets and anchors take the painted cells. Cells cannot turn glyphs: a
+  vertical line's text stacks upright, one grapheme per row down the fragment and centred
+  across it (wide graphemes two columns), right-to-left runs bottom up; `bmux_html`'s cell
+  measurers lay vertical text out the same way (`TextEngineMeasurer::all_upright`), so
+  every grapheme has its row. Layers are placed where the
   tree's scroll offsets put them: a layer moved by whole cells (scroll container offsets are
   kept in whole cells) is snapped in its own coordinates and shifted by whole cells, so
   scrolling never changes how an item snaps. Painted items a clip hides entirely (no row in
@@ -75,6 +80,9 @@ replaced ranges make up half of it, so building items allocates nothing per frag
   corners), solid / double / dashed / dotted borders, `bmux_fonts` glyphs of the bundled
   diagram face with decorations, sliders, island pixels (`IslandPixels`, nearest-neighbour
   scaled) or a placeholder frame, outlines and focus rings, each with its clip and opacity.
+  Vertical text runs down its fragment: glyphs set upright (`bmux_text::vertical`) stack
+  by their vertical advance with the em box centred on the line, the others are turned a
+  quarter clockwise about it.
   `bmux_html`'s `Document::screenshot` uses it, with the layers at their scroll offsets.
 
 ## Known gaps
@@ -83,5 +91,7 @@ replaced ranges make up half of it, so building items allocates nothing per frag
   context (`bmux_layout` does not expose its stacking context tree yet).
 * Text in the raster path uses one face with no shaping or font matching; glyphs are squeezed
   to the fragment's laid-out width.
+* Vertical text draws no decorations in the raster path, and `text-combine-upright` is not
+  painted (nor laid out).
 * Transforms, filters, box shadows, gradients (painted as their average colour), background
   images and `mix-blend-mode` are not painted.

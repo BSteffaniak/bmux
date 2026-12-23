@@ -399,6 +399,9 @@ pub struct TextItem {
     pub range: Range<usize>,
     /// Whether the run is right to left (clusters are in visual order when painted).
     pub rtl: bool,
+    /// How a vertical line sets its glyphs (`None`: the text runs horizontally). Vertical
+    /// text runs down `rect`, centred across it.
+    pub vertical: Option<VerticalText>,
     /// Text attributes, decorations propagated from ancestors.
     pub style: TextStyle,
     /// The inline background behind the text.
@@ -420,6 +423,17 @@ pub struct TextItem {
     pub font_size: f32,
     /// Group opacity.
     pub opacity: f32,
+}
+
+/// How a vertical line sets its glyphs (CSS `text-orientation`, CSS Writing Modes 4 §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalText {
+    /// Upright where UAX #50 says so, sideways (turned a quarter clockwise) elsewhere.
+    Mixed,
+    /// Every glyph upright.
+    Upright,
+    /// Every glyph sideways.
+    Sideways,
 }
 
 impl TextItem {

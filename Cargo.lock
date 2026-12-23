@@ -6200,6 +6200,7 @@ dependencies = [
  "bmux_html_models",
  "bmux_layout",
  "bmux_raster",
+ "bmux_text",
 ]
 
 [[package]]

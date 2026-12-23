@@ -32,6 +32,6 @@ pub use build::{
 };
 pub use list::{
     BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
-    NodeItems, OutlineItem, TextItem,
+    NodeItems, OutlineItem, TextItem, VerticalText,
 };
 pub use source::{ControlContent, IslandContent, PaintSource, Pseudo, Resolved, Semantics};

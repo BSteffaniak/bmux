@@ -265,3 +265,82 @@ fn raster_draws_backgrounds_borders_and_glyphs() {
     // Outside everything stays the canvas colour.
     assert_eq!(straight(300, 150), [255, 255, 255, 255]);
 }
+
+/// Cells cannot turn glyphs: a vertical line's text stacks upright, one grapheme per row
+/// down the line and centred across it, its lines right to left in `vertical-rl`.
+#[test]
+fn vertical_text_stacks_a_grapheme_per_row() {
+    let (source, _) = Source::new(
+        r#"<div><div style="writing-mode:vertical-rl;text-orientation:upright;font-size:16px;line-height:16px;height:32px;width:32px">ab cd</div></div>"#,
+    );
+    let mut layout = LayoutTree::new(&source.tree);
+    let tree = layout.layout(
+        Size::new(
+            AvailableSpace::Definite(320.0),
+            AvailableSpace::Definite(160.0),
+        ),
+        &MonospaceMeasurer::default(),
+    );
+    let list = build(&tree, &source);
+    assert!(list.all_items().any(|item| matches!(
+        item,
+        DisplayItem::Text(text) if text.vertical == Some(bmux_paint::VerticalText::Upright)
+    )));
+    let snapshot = cells::project(&list, &tree, CELL).snapshot;
+    let mut runs: Vec<(String, u32, u32)> = snapshot
+        .runs
+        .iter()
+        .map(|run| (run.text.clone(), run.origin.col, run.origin.row))
+        .collect();
+    runs.sort();
+    assert_eq!(
+        runs,
+        [
+            ("a".to_string(), 3, 0),
+            ("b".to_string(), 3, 1),
+            ("c".to_string(), 1, 0),
+            ("d".to_string(), 1, 1),
+        ]
+    );
+}
+
+/// Pixels set a vertical line's glyphs down its column: upright ones stacked, sideways ones
+/// turned a quarter clockwise; either way the ink stays in the line's column and runs down
+/// it.
+#[test]
+fn raster_sets_vertical_text_down_its_column() {
+    use bmux_paint::raster::{NoIslands, RasterOptions, rasterize};
+    for orientation in ["upright", "sideways"] {
+        let (source, _) = Source::new(&format!(
+            r#"<div><div style="margin-left:100px;writing-mode:vertical-rl;text-orientation:{orientation};font-size:16px;line-height:16px;height:150px;width:16px">HHHH</div></div>"#
+        ));
+        let tree = lay_out(&source);
+        let list = build(&tree, &source);
+        let options = RasterOptions {
+            area: Some(bmux_layout::geom::Rect::new(0.0, 0.0, 320.0, 160.0)),
+            ..RasterOptions::default()
+        };
+        let pixmap = rasterize(&list, &tree, &options, &NoIslands);
+        let ink = |x: usize, y: usize| {
+            bmux_raster::path::composite::unpremultiply(pixmap.pixel(x, y))[0] < 200
+        };
+        let inked: Vec<(usize, usize)> = (0..320)
+            .flat_map(|x| (0..160).map(move |y| (x, y)))
+            .filter(|&(x, y)| ink(x, y))
+            .collect();
+        assert!(!inked.is_empty(), "{orientation}");
+        // Inside the 16px column at x 100..116, and spread down over more than two glyphs.
+        assert!(
+            inked.iter().all(|&(x, _)| (98..118).contains(&x)),
+            "{orientation}: {:?}",
+            inked
+                .iter()
+                .map(|p| p.0)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        let (top, bottom) = inked
+            .iter()
+            .fold((usize::MAX, 0), |(t, b), &(_, y)| (t.min(y), b.max(y)));
+        assert!(bottom - top > 32, "{orientation}: rows {top}..{bottom}");
+    }
+}

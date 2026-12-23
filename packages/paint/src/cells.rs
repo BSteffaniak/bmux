@@ -1706,6 +1706,10 @@ impl<'a> Projector<'a> {
             }
             DisplayItem::Text(item) => {
                 let px = self.abs(item.fragment, item.rect);
+                if item.vertical.is_some() {
+                    // Its rows run down the whole fragment.
+                    anchors.rect(self.snapped(item.layer, px));
+                }
                 anchors.col(self.snapped(item.layer, px).col);
                 anchors.row(self.text_row(item));
                 let context = self.context_cells(item.context_fragment)?;
@@ -2277,6 +2281,10 @@ impl<'a> Projector<'a> {
     #[allow(clippy::too_many_lines)]
     // Cluster iteration, skipping and run splitting share their state.
     fn text(&self, item: &TextItem, ops: &mut Vec<Op>) {
+        if item.vertical.is_some() {
+            self.vertical_text(item, ops);
+            return;
+        }
         let row = self.text_row(item);
         // Text above the canvas is not painted (off-screen positioned content).
         let Ok(row) = u32::try_from(row) else {
@@ -2375,6 +2383,58 @@ impl<'a> Projector<'a> {
         }
         if let Some(run) = pending.take() {
             emit(run, ops);
+        }
+    }
+
+    /// [`Self::text`] for a vertical line's text: cells cannot turn glyphs, so every
+    /// grapheme stands upright in a row of its own (as the cell measurers lay them out),
+    /// down the fragment from its top row and centred across it; wide graphemes take two
+    /// columns. Right-to-left runs paint their clusters bottom up.
+    fn vertical_text(&self, item: &TextItem, ops: &mut Vec<Op>) {
+        let placement = self.placement(item.layer);
+        let px = self
+            .abs(item.fragment, item.rect)
+            .translate(placement.residual);
+        let (cw, ch) = (self.cell.width, self.cell.height);
+        let centre = (px.x + px.width / 2.0) / cw;
+        #[allow(clippy::cast_possible_truncation)]
+        // Document positions in rows (negative above the canvas).
+        let top = (px.y / ch).round() as i64 + i64::from(placement.row);
+        let link = if item.marker { None } else { item.link };
+        let slice = item.as_str();
+        let mut clusters: Vec<(usize, &str)> = Vec::new();
+        let mut offset = 0;
+        for grapheme in bmux_cell_geometry::graphemes(slice) {
+            clusters.push((offset, grapheme));
+            offset += grapheme.len();
+        }
+        if item.rtl {
+            clusters.reverse();
+        }
+        let mut row = top;
+        for (byte, grapheme) in clusters {
+            let width = u8::try_from(bmux_cell_geometry::display_width(grapheme)).unwrap_or(2);
+            if width == 0 {
+                continue;
+            }
+            let at = row;
+            row += 1;
+            let blank =
+                grapheme.trim().is_empty() || grapheme == "\u{FFFC}" || grapheme == "\u{AD}";
+            #[allow(clippy::cast_possible_truncation)]
+            // A document position in columns.
+            let col = (centre - f32::from(width) / 2.0).round() as i64 + i64::from(placement.col);
+            let (Ok(row), Ok(col)) = (u32::try_from(at), u32::try_from(col)) else {
+                // Above or left of the canvas.
+                continue;
+            };
+            if blank {
+                continue;
+            }
+            let source = item.range.start + byte..item.range.start + byte + grapheme.len();
+            let mut run = Pending::new(col, grapheme.len());
+            run.push(grapheme, width, source);
+            self.text_run(item, run, row, (link, None), ops);
         }
     }
 

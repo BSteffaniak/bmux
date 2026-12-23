@@ -20,7 +20,7 @@ use bmux_layout::tree::{FlatFragment, FragmentTree, TreeChanges};
 
 use crate::list::{
     BoxItem, BoxRole, ControlItem, ControlText, DisplayItem, DisplayList, IslandItem, Link,
-    NodeItems, OutlineItem, TextItem,
+    NodeItems, OutlineItem, TextItem, VerticalText,
 };
 use crate::source::{ControlContent, PaintSource, Pseudo, Resolved};
 use crate::style::{self as conv};
@@ -579,6 +579,8 @@ struct RunShared {
     ellipsis: bool,
     context: NodeId,
     font_size: f32,
+    /// How vertical lines set the text (when its fragments run vertically).
+    orientation: VerticalText,
 }
 
 fn is_table(style: &ComputedValues) -> bool {
@@ -1064,6 +1066,7 @@ impl<'a> Builder<'a> {
             ellipsis,
             context: context_node,
             font_size,
+            orientation,
         }) = shared
         else {
             return;
@@ -1079,6 +1082,7 @@ impl<'a> Builder<'a> {
             text: text.text.clone(),
             range: text.range.clone(),
             rtl: text.rtl,
+            vertical: text.vertical.then_some(orientation),
             style,
             background,
             link,
@@ -1143,6 +1147,13 @@ impl<'a> Builder<'a> {
             ellipsis,
             context: self.source.node_id(context),
             font_size: resolved.style.inherited.font_size,
+            orientation: match bmux_layout::text::upright_orientation(resolved.style) {
+                Some(bmux_css::properties::keywords::TextOrientation::Upright) => {
+                    VerticalText::Upright
+                }
+                Some(_) => VerticalText::Mixed,
+                None => VerticalText::Sideways,
+            },
         })
     }
 }
