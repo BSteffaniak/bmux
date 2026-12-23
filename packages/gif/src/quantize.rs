@@ -517,6 +517,12 @@ fn wu(moments: &Moments, colors: usize) -> Vec<[u8; 3]> {
     palette
 }
 
+/// The squared RGB distance.
+fn distance(a: [u8; 3], b: [u8; 3]) -> u32 {
+    let square = |channel: usize| u32::from(a[channel].abs_diff(b[channel])).pow(2);
+    square(0) + square(1) + square(2)
+}
+
 /// Nearest palette entries, memoized in a direct-mapped cache.
 #[derive(Clone)]
 pub struct ColorMap {
@@ -527,6 +533,10 @@ pub struct ColorMap {
     starts: Vec<u16>,
     keys: Vec<u32>,
     values: Vec<u8>,
+    /// The entry found last by [`Self::index_of`]: the next pixel's is often the same.
+    last: u8,
+    /// For each entry, its squared distance from the nearest other one; made when first needed.
+    apart: Vec<u32>,
 }
 
 impl ColorMap {
@@ -562,6 +572,8 @@ impl ColorMap {
             starts,
             keys: vec![0; Self::SLOTS],
             values: vec![0; Self::SLOTS],
+            last: 0,
+            apart: Vec::new(),
         }
     }
 
@@ -578,7 +590,21 @@ impl ColorMap {
         if self.keys[slot] == pixel && pixel != 0 {
             return self.values[slot];
         }
-        let (index, _) = self.nearest(rgb(pixel));
+        let color = rgb(pixel);
+        let distance = distance(self.palette[usize::from(self.last)], color);
+        if self.apart.is_empty() {
+            self.apart = (0..=u8::MAX)
+                .zip(&self.palette)
+                .map(|(index, &entry)| self.search(entry, (index, u32::MAX), Some(index)).1)
+                .collect();
+        }
+        // Less than half way to the nearest other entry, no other is as near.
+        let index = if distance < self.apart[usize::from(self.last)].div_ceil(4) {
+            self.last
+        } else {
+            self.search(color, (self.last, distance), None).0
+        };
+        self.last = index;
         self.keys[slot] = pixel;
         self.values[slot] = index;
         index
@@ -586,20 +612,25 @@ impl ColorMap {
 
     /// The index of the nearest entry to `color`, as [`Self::index_of`] gives it, and its squared
     /// distance. Nothing is memoized.
+    #[must_use]
+    pub fn nearest(&self, color: [u8; 3]) -> (u8, u32) {
+        self.search(color, (u8::MAX, u32::MAX), None)
+    }
+
+    /// The nearest entry to `color` other than `except`, or `best` (an entry and its squared
+    /// distance) if none is nearer, or as near with a lower index.
     ///
     /// The search goes from the color's green both ways, until green alone is further than the
     /// best entry.
-    #[must_use]
-    pub fn nearest(&self, color: [u8; 3]) -> (u8, u32) {
-        let square = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
-        let mut best = (u8::MAX, u32::MAX);
-        let mut closer = |&([r, g, b], index): &([u8; 3], u8)| {
-            let green = square(g, color[1]);
-            if green > best.1 {
+    fn search(&self, color: [u8; 3], mut best: (u8, u32), except: Option<u8>) -> (u8, u32) {
+        let mut closer = |&(entry, index): &([u8; 3], u8)| {
+            if u32::from(entry[1].abs_diff(color[1])).pow(2) > best.1 {
                 return false;
             }
-            let distance = green + square(r, color[0]) + square(b, color[2]);
-            if distance < best.1 || (distance == best.1 && index < best.0) {
+            let distance = distance(entry, color);
+            if (distance < best.1 || (distance == best.1 && index < best.0))
+                && except != Some(index)
+            {
                 best = (index, distance);
             }
             true
@@ -855,7 +886,7 @@ mod tests {
         // Coarse colours have many ties and repeats.
         for (len, mask) in [(1, 0xff), (7, 0xc0), (200, 0xe0), (256, 0xff), (256, 0x3c)] {
             let palette: Vec<_> = (0..len).map(|_| next(mask)).collect();
-            let map = ColorMap::new(&palette);
+            let mut map = ColorMap::new(&palette);
             for _ in 0..4_000 {
                 let color = next(0xff);
                 let all = palette.iter().zip(0..=u8::MAX).map(|(entry, index)| {
@@ -866,6 +897,9 @@ mod tests {
                 });
                 let (distance, index) = all.min().unwrap();
                 assert_eq!(map.nearest(color), (index, distance), "{color:?}");
+                // Whatever was found before it, and for a colour near an entry too.
+                let [r, g, b] = color;
+                assert_eq!(map.index_of(opaque(r, g, b)), index, "{color:?}");
             }
         }
     }
