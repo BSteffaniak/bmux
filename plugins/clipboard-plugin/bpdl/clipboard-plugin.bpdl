@@ -82,6 +82,8 @@ world clipboard {
 
 component {
     name "bmux Clipboard";
+    description "Copy from panes to the system clipboard";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

@@ -140,6 +140,8 @@ world snapshot {
 
 component {
     name "bmux Snapshot";
+    description "Bring sessions back after the server restarts";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

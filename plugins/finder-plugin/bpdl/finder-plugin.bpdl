@@ -16,6 +16,8 @@ world finder {
 
 component {
     name "bmux Finder";
+    description "Search tabs across workspaces";
+    live-reload;
     roles frontend;
     execution native-fast;
 }

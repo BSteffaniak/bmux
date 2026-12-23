@@ -11,6 +11,8 @@ world prompted-actions {
 
 component {
     name "bmux Prompted Actions";
+    description "Commands of your own that ask for what they need";
+    live-reload;
     roles frontend;
     execution native-fast;
 }

@@ -521,6 +521,8 @@ world connections {
     provide forward-tunnels;
     provide share-links;
     require capability bmux.commands;
+    // Without it every device that connects could do everything.
+    require plugin bmux.permissions ">=0.0.1-alpha.0";
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;
     require optional forward-targets;
@@ -534,6 +536,8 @@ world connections {
 
 component {
     name "bmux Connections";
+    description "Reach bmux on your other machines and devices";
+    live-reload;
     roles backend frontend;
     execution native-standard;
 }

@@ -117,6 +117,8 @@ world theme {
 
 component {
     name "bmux Theme";
+    description "Colour themes, with a picker";
+    live-reload;
     roles backend frontend;
     execution native-fast;
 }

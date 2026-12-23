@@ -167,6 +167,8 @@ world permissions {
 
 component {
     name "bmux Permissions";
+    description "Decide what each connected client may do; without it, everything";
+    live-reload;
     roles backend;
     execution native-fast;
 }

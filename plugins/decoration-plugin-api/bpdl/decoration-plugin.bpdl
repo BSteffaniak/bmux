@@ -474,6 +474,8 @@ world decoration {
 
 component {
     name "bmux Decoration";
+    description "Pane borders, titles and effects";
+    live-reload;
     roles backend;
     execution native-fast;
 }

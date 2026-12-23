@@ -10,6 +10,8 @@ world command-palette {
 
 component {
     name "bmux Command Palette";
+    description "Find and run any command";
+    live-reload;
     roles frontend;
     execution native-fast;
 }
