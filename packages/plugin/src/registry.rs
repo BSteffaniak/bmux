@@ -1,5 +1,6 @@
 use crate::dependency_version::{Version, VersionReq};
 use crate::{PluginDeclaration, PluginEntrypoint, PluginManifest};
+use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::{HostMetadata, HostScope, PluginError, RegisteredService, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,6 +30,81 @@ pub struct RegisteredPlugin {
     /// `true` when the plugin is statically linked into the binary and has no
     /// corresponding entry file on disk.
     pub bundled_static: bool,
+    /// `true` when it comes from the installed layout (see
+    /// [`crate::discover_installed_plugins`]): a person chose to install it.
+    pub installed: bool,
+    /// The frontend library of a plugin installed as two libraries; the other
+    /// fields then describe its backend. The same version of the same plugin.
+    pub frontend: Option<std::sync::Arc<Self>>,
+}
+
+impl RegisteredPlugin {
+    /// What to load for the plugin's `role` component, or `None` when it has
+    /// no such component.
+    #[must_use]
+    pub fn component(&self, role: ComponentRole) -> Option<&Self> {
+        if self.manifest.component_roles.contains(&role) {
+            return Some(self);
+        }
+        self.frontend
+            .as_deref()
+            .filter(|frontend| frontend.manifest.component_roles.contains(&role))
+    }
+
+    /// Whether the plugin has a `role` component, in either library.
+    #[must_use]
+    pub fn has_component(&self, role: ComponentRole) -> bool {
+        self.component(role).is_some()
+    }
+
+    /// The plugin made of the `active` artifacts of one installed version,
+    /// at most one per component.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a declaration that is not valid, artifacts that
+    /// are not one version of one plugin, and an empty list.
+    pub fn from_installed(active: &[crate::InstalledArtifact]) -> Result<Self> {
+        let mut backend = None;
+        let mut frontend = None;
+        for artifact in active {
+            let mut manifest = PluginManifest::from_toml_str(&artifact.declaration)?;
+            // The artifact fixes both; the loader checks the bytes it maps.
+            manifest.entry = Some(artifact.library_path.clone());
+            manifest.artifact_sha256 = Some(artifact.library_sha256.clone());
+            let declaration = manifest.to_declaration()?;
+            let plugin = Self {
+                search_root: artifact.directory.clone(),
+                manifest_path: artifact.declaration_path.clone(),
+                manifest,
+                declaration,
+                bundled_static: false,
+                installed: true,
+                frontend: None,
+            };
+            let slot = match artifact.component {
+                ComponentRole::Backend => &mut backend,
+                ComponentRole::Frontend => &mut frontend,
+            };
+            if slot.replace(plugin).is_some() {
+                return Err(candidate_error("two libraries for one component"));
+            }
+        }
+        match (backend, frontend) {
+            (Some(backend), Some(frontend))
+                if (&backend.manifest.id, &backend.manifest.version)
+                    != (&frontend.manifest.id, &frontend.manifest.version) =>
+            {
+                Err(candidate_error("the libraries are not one version"))
+            }
+            (Some(mut backend), frontend) => {
+                backend.frontend = frontend.map(std::sync::Arc::new);
+                Ok(backend)
+            }
+            (None, Some(frontend)) => Ok(frontend),
+            (None, None) => Err(candidate_error("nothing is installed")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -115,9 +191,25 @@ impl PluginRegistry {
                 manifest,
                 declaration,
                 bundled_static: false,
+                installed: false,
+                frontend: None,
             },
         );
 
+        Ok(())
+    }
+
+    /// Add an already resolved plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when its id is registered.
+    pub fn register(&mut self, plugin: RegisteredPlugin) -> Result<()> {
+        let id = plugin.declaration.id.as_str().to_string();
+        if self.plugins.contains_key(&id) {
+            return Err(PluginError::DuplicatePluginId { id });
+        }
+        self.plugins.insert(id, plugin);
         Ok(())
     }
 
@@ -148,6 +240,8 @@ impl PluginRegistry {
                 manifest,
                 declaration,
                 bundled_static: true,
+                installed: false,
+                frontend: None,
             },
         );
 
@@ -764,6 +858,8 @@ impl PluginCandidateInventory {
                 manifest,
                 declaration,
                 bundled_static: false,
+                installed: false,
+                frontend: None,
             },
         });
         Ok(())
@@ -1490,8 +1586,9 @@ mod candidate_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::PluginRegistry;
+    use super::{PluginRegistry, RegisteredPlugin};
     use crate::PluginManifest;
+    use bmux_plugin_sdk::definition::ComponentRole;
     use bmux_plugin_sdk::{ApiVersion, HostMetadata, HostScope};
     use std::fs;
     use std::path::PathBuf;
@@ -1505,6 +1602,57 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bmux-plugin-test-{nanos}"));
         fs::create_dir_all(&dir).expect("temp dir should be created");
         dir
+    }
+
+    fn artifact(version: &str, component: ComponentRole) -> crate::InstalledArtifact {
+        let role = match component {
+            ComponentRole::Backend => "backend",
+            ComponentRole::Frontend => "frontend",
+        };
+        let directory = PathBuf::from("/installed/a.b").join(role).join(version);
+        crate::InstalledArtifact {
+            plugin_id: "a.b".into(),
+            version: version.into(),
+            component,
+            artifact_id: None,
+            library_sha256: format!("{:0>64x}", version.len() + role.len()),
+            declaration_sha256: String::new(),
+            descriptor: crate::InstalledDescriptor {
+                version: 3,
+                capabilities: 0,
+            },
+            receipt_path: directory.join("artifact.json"),
+            declaration_path: directory.join("plugin.toml"),
+            library_path: directory.join("libplugin.so"),
+            directory,
+            declaration: format!(
+                "id = \"a.b\"\nname = \"AB\"\nversion = \"{version}\"\ncomponent_roles = [\"{role}\"]\n"
+            ),
+        }
+    }
+
+    #[test]
+    fn an_installed_plugin_is_one_version_of_up_to_two_libraries() {
+        let backend = artifact("1.0.0", ComponentRole::Backend);
+        let frontend = artifact("1.0.0", ComponentRole::Frontend);
+        let both = RegisteredPlugin::from_installed(&[frontend.clone(), backend.clone()]).unwrap();
+        for part in [&backend, &frontend] {
+            let loaded = both.component(part.component).unwrap();
+            assert_eq!(loaded.manifest.entry.as_ref(), Some(&part.library_path));
+            assert_eq!(
+                loaded.manifest.artifact_sha256.as_ref(),
+                Some(&part.library_sha256)
+            );
+        }
+
+        let alone = RegisteredPlugin::from_installed(std::slice::from_ref(&frontend)).unwrap();
+        assert!(alone.has_component(ComponentRole::Frontend));
+        assert!(!alone.has_component(ComponentRole::Backend));
+
+        let newer = artifact("2.0.0", ComponentRole::Frontend);
+        RegisteredPlugin::from_installed(&[backend.clone(), newer]).unwrap_err();
+        RegisteredPlugin::from_installed(&[backend.clone(), backend]).unwrap_err();
+        RegisteredPlugin::from_installed(&[]).unwrap_err();
     }
 
     #[test]

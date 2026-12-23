@@ -128,6 +128,9 @@ const MAX_ASYNC_SERVICE_BYTES: usize = 1024 * 1024;
 /// One request for the owner of an asynchronous service route to dispatch.
 /// Identity and authorization belong to the issuing host context, not this payload.
 pub struct AsyncServiceRequest {
+    /// The plugin whose command captured the route, as its host stamped it;
+    /// none for the host's own calls. Forward it with the request.
+    pub caller_plugin_id: Option<std::sync::Arc<str>>,
     pub capability: String,
     pub kind: InvokeServiceKind,
     pub interface_id: String,
@@ -171,6 +174,7 @@ pub struct AsyncServiceClient {
     wait_for_capacity: bool,
     route: Route,
     services: Option<std::sync::Arc<[bmux_plugin_sdk::RegisteredService]>>,
+    caller: Option<std::sync::Arc<str>>,
 }
 
 /// Where a captured route's requests go.
@@ -203,7 +207,17 @@ impl AsyncServiceClient {
             wait_for_capacity: false,
             route: Route::Channel(sender),
             services: None,
+            caller: None,
         })
+    }
+
+    /// Attribute every request to `plugin_id`. A host calls it on the route
+    /// it hands that plugin; a plugin's own copy cannot change what the host
+    /// stamped.
+    #[must_use]
+    pub fn for_plugin(mut self, plugin_id: &str) -> Self {
+        self.caller = Some(plugin_id.into());
+        self
     }
 
     /// Preserve the issuing connection's service representation requirement.
@@ -367,6 +381,7 @@ impl TypedDispatchClient for AsyncServiceClient {
         };
         let (response, receiver) = switchy_async::sync::oneshot::channel();
         let request = AsyncServiceRequest {
+            caller_plugin_id: self.caller.clone(),
             capability: capability.into(),
             kind,
             interface_id: interface_id.into(),
@@ -407,10 +422,13 @@ mod tests {
     async fn async_route_round_trip_and_closure() {
         let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
         assert!(AsyncServiceClient::bind(2, sender.clone()).is_err());
-        let mut client = AsyncServiceClient::bind(1, sender).expect("version one");
+        let mut client = AsyncServiceClient::bind(1, sender)
+            .expect("version one")
+            .for_plugin("test.plugin");
         let host = switchy_async::task::spawn(async move {
             let request = requests.recv().await.expect("request");
             assert_eq!(request.capability, "test.capability");
+            assert_eq!(request.caller_plugin_id.as_deref(), Some("test.plugin"));
             let payload = request.payload.clone();
             request.respond(Ok(payload)).expect("reply");
         });
@@ -462,6 +480,7 @@ mod tests {
         assert!(
             sender
                 .try_send(AsyncServiceRequest {
+                    caller_plugin_id: None,
                     capability: "test".into(),
                     kind: InvokeServiceKind::Query,
                     interface_id: "test".into(),
@@ -485,6 +504,7 @@ mod tests {
         let (response, _receiver) = switchy_async::sync::oneshot::channel();
         sender
             .send(AsyncServiceRequest {
+                caller_plugin_id: None,
                 capability: "test".into(),
                 kind: InvokeServiceKind::Query,
                 interface_id: "test".into(),

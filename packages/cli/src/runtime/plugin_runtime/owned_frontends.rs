@@ -173,11 +173,7 @@ impl OwnedFrontends {
         if let Some(existing) = instances.get(id) {
             return Ok(existing.plugin.clone());
         }
-        let role = if plugin
-            .manifest
-            .component_roles
-            .contains(&ComponentRole::Frontend)
-        {
+        let role = if plugin.has_component(ComponentRole::Frontend) {
             ComponentRole::Frontend
         } else {
             ComponentRole::Backend
@@ -219,6 +215,20 @@ impl OwnedFrontends {
         Ok(loaded)
     }
 
+    /// Give up the instances of `plugin_ids`: a later use creates new ones.
+    pub fn take(&self, plugin_ids: &std::collections::BTreeSet<String>) -> EndingFrontends {
+        let mut instances = self
+            .instances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        EndingFrontends(
+            plugin_ids
+                .iter()
+                .filter_map(|id| instances.remove_entry(id))
+                .collect(),
+        )
+    }
+
     /// Deactivate every owned instance, releasing their activation capabilities.
     ///
     /// # Errors
@@ -244,20 +254,40 @@ impl OwnedFrontends {
 /// The component a host keeps of `plugin` for `command`, or `None` when the
 /// command runs on a fresh command-local instance.
 fn kept_role(plugin: &bmux_plugin::RegisteredPlugin, command: &str) -> Option<ComponentRole> {
-    let roles = &plugin.manifest.component_roles;
-    let kept = roles.as_slice() == [ComponentRole::Frontend]
+    let kept = !plugin.has_component(ComponentRole::Backend)
         || plugin
             .declaration
             .commands
             .iter()
             .any(|declared| declared.name == command && declared.host_instance);
     kept.then(|| {
-        if roles.contains(&ComponentRole::Frontend) {
+        if plugin.has_component(ComponentRole::Frontend) {
             ComponentRole::Frontend
         } else {
             ComponentRole::Backend
         }
     })
+}
+
+/// Instances their owner gave up, which still have to end.
+#[must_use = "the instances run until they are deactivated"]
+pub struct EndingFrontends(BTreeMap<String, Kept>);
+
+impl EndingFrontends {
+    /// End them. Returns the plugins whose instance did not.
+    pub async fn deactivate(self) -> std::collections::BTreeSet<String> {
+        let mut stuck = std::collections::BTreeSet::new();
+        for (id, kept) in self.0 {
+            let plugin = kept.plugin.clone();
+            // Work that outlasts its deactivation is only logged there.
+            let _ = deactivate(BTreeMap::from([(id.clone(), kept)])).await;
+            if let Some(reason) = plugin.unfinished() {
+                switchy_log::warn!(plugin_id = %id, reason, "frontend did not end");
+                stuck.insert(id);
+            }
+        }
+        stuck
+    }
 }
 
 /// Deactivate `instances`, attempting all of them.

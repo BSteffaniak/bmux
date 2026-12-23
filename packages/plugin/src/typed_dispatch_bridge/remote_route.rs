@@ -327,6 +327,8 @@ pub(super) fn capture() -> Option<AsyncServiceClient> {
         wait_for_capacity: false,
         route: Route::Remote(route),
         services: None,
+        // The host attributes the calls it receives on the route it kept.
+        caller: None,
     })
 }
 

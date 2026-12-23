@@ -330,6 +330,7 @@ impl KernelServices {
         let can_check_builtins_inline = selected_service.is_some_and(|service| {
             matches!(service.provider, bmux_plugin_sdk::ProviderId::Plugin(_))
                 || is_in_memory_host_builtin(service.interface_id.as_str())
+                || !bmux_plugin::is_host_builtin(service.interface_id.as_str())
         });
         if let Some(builtins) = self.builtins.get() {
             if can_check_builtins_inline {
@@ -728,6 +729,8 @@ impl ProductionPlugin {
         plugin: &bmux_plugin::RegisteredPlugin,
         role: bmux_plugin_sdk::definition::ComponentRole,
     ) -> bmux_plugin_sdk::Result<bmux_plugin::SelectedPluginCandidate> {
+        // Its own library when the plugin is installed as two.
+        let plugin = plugin.component(role).unwrap_or(plugin);
         let mut inventory = bmux_plugin::PluginCandidateInventory::new();
         inventory.add_registered_plugin(plugin)?;
         inventory.select(&bmux_plugin::PluginSelectionRequest {
@@ -1367,7 +1370,9 @@ impl ProductionPlugin {
                     match bmux_plugin::capture_async_command_route(
                         bmux_plugin::ASYNC_SERVICE_ROUTE_V1,
                     ) {
-                        Ok(route) => binding.with_async_command_route(route),
+                        Ok(route) => binding.with_async_command_route(
+                            route.for_plugin(self.declaration.id.as_str()),
+                        ),
                         Err(_) => Ok(binding),
                     }
                 })

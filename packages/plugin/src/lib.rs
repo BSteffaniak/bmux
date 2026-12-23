@@ -111,16 +111,16 @@ pub use event_bus::{
 pub use extension_points::{
     Extension, ExtensionInvoker, ExtensionPoints, ExtensionSet, OwnedContribution,
 };
-pub use host_builtins::InvocationHostBuiltins;
+pub use host_builtins::{InvocationHostBuiltins, is_host_builtin};
 pub use host_runtime::{
     HostRuntimeApi, InvocationKernelDispatch, InvocationKernelPort, ServiceCaller,
 };
 pub use installed::{
-    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, InstalledArtifact,
-    InstalledArtifactError, InstalledDescriptor, InstalledPlugin, PLUGIN_SELECTION_FILE,
-    PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents, SelectedVersion, SelectionOrigin,
-    discover_installed_artifacts, discover_installed_components, discover_installed_plugins,
-    read_plugin_selection, selected_version_artifacts,
+    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, HOST_COMPATIBILITY, HOST_TARGET,
+    InstalledArtifact, InstalledArtifactError, InstalledDescriptor, InstalledPlugin,
+    PLUGIN_SELECTION_FILE, PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents,
+    SelectedVersion, SelectionOrigin, discover_installed_artifacts, discover_installed_components,
+    discover_installed_plugins, read_plugin_selection, selected_version_artifacts,
 };
 pub use loader::scoped::{
     ActivationBinder, CallbackBinding, CallbackEntryLease, CallbackReentry, DefinitionArtifact,

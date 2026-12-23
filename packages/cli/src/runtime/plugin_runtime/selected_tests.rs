@@ -772,6 +772,8 @@ mod tests {
             manifest_path: directory.path().join("plugin.toml"),
             search_root: directory.path().to_path_buf(),
             bundled_static: true,
+            installed: false,
+            frontend: None,
         };
         let plugin = ProductionPlugin {
             calls: std::sync::Arc::default(),

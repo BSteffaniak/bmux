@@ -213,6 +213,12 @@ impl ConfigPaths {
         self.data_dir.join("plugins")
     }
 
+    /// Where plugins from repositories are installed.
+    #[must_use]
+    pub fn installed_plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("installed-plugins")
+    }
+
     /// Get the sessions directory path
     #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {

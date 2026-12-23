@@ -1,9 +1,10 @@
+mod installed;
 mod kernel_policy;
 mod live;
 mod live_change;
 mod owned_frontends;
 pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
-pub(super) use live_change::{PluginChanges, PluginHost, running_plugins};
+pub(super) use live_change::{PluginChanges, PluginHost, PluginProblems, running_plugins};
 pub(super) use owned_frontends::OwnedFrontends;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
@@ -57,6 +58,22 @@ impl RuntimeCommandState {
     /// The explicit CLI target of this standalone command, if any.
     pub(super) fn connection_target(&self) -> Option<&str> {
         self.connection_target.as_deref()
+    }
+
+    /// This runtime with the plugins of `registry` instead of its own.
+    pub(super) fn with_registry(&self, registry: PluginRegistry) -> Result<Self> {
+        let state = Self {
+            connection_target: self.connection_target.clone(),
+            runtime_owner: self.runtime_owner.clone(),
+            ..compose_runtime_command_state(
+                self.config.clone(),
+                self.paths.clone(),
+                Arc::new(registry),
+                None,
+            )?
+        };
+        mark_runtime_command_state_remote(&state);
+        Ok(state)
     }
 }
 
@@ -377,6 +394,10 @@ declare_bundled_plugins! {
     id = "bmux.plugin_cli",
     definition = bmux_plugin_cli_plugin::plugin_definition();
 
+    feature = "bundled-plugin-marketplace",
+    id = "bmux.marketplace",
+    definition = bmux_marketplace_plugin::plugin_definition();
+
     feature = "bundled-plugin-prompted-actions",
     id = "bmux.prompted_actions",
     definition = bmux_prompted_actions_plugin::plugin_definition();
@@ -539,9 +560,22 @@ fn execution_owner<'a>(
     }
 }
 
+/// The plugins this machine offers.
+///
+/// # Errors
+/// A plugin the configuration names, or one beside the executable, is broken.
+/// An installed plugin that cannot run is left out instead.
+pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Result<PluginRegistry> {
+    scan_plugins(config, paths).map(|(registry, _)| registry)
+}
+
+/// [`scan_available_plugins`] with the installed plugins it left out.
 // Keep discovery, source precedence and its timing receipt in one auditable pass.
 #[allow(clippy::too_many_lines)]
-pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Result<PluginRegistry> {
+fn scan_plugins(
+    config: &BmuxConfig,
+    paths: &ConfigPaths,
+) -> Result<(PluginRegistry, installed::Problems)> {
     let total_started = Instant::now();
     let workspace_bundled_root = workspace_bundled_plugin_root();
     let search_paths = resolve_plugin_search_paths(config, paths);
@@ -639,6 +673,8 @@ pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Resul
         registry.register_selected_candidate(&selected)?;
         filesystem_registered_count += 1;
     }
+    // Last, so that an installed plugin never takes the place of another.
+    let problems = installed::register(&mut registry, config, paths);
     let filesystem_register_us = filesystem_started.elapsed().as_micros();
     emit_plugin_runtime_phase_timing(
         &PhasePayload::new("plugin.registry_scan")
@@ -652,7 +688,7 @@ pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Resul
             .field("total_us", total_started.elapsed().as_micros())
             .finish(),
     );
-    Ok(registry)
+    Ok((registry, problems))
 }
 
 /// Resolve explicit sources without modifying ambient discovery precedence.
@@ -1069,12 +1105,23 @@ pub(super) fn effective_enabled_plugins(
         }
     }
 
-    for plugin_id in &config.plugins.enabled {
+    // Installed ones run because a person installed them.
+    let installed = registry
+        .iter()
+        .filter(|plugin| plugin.installed)
+        .map(|plugin| plugin.declaration.id.as_str().to_string());
+    let configured = config
+        .plugins
+        .enabled
+        .iter()
+        .filter(|id| registry.get(id).is_some())
+        .cloned();
+    for plugin_id in installed.chain(configured) {
         if disabled.contains(plugin_id.as_str()) {
             continue;
         }
         if seen.insert(plugin_id.clone()) {
-            enabled.push(plugin_id.clone());
+            enabled.push(plugin_id);
         }
     }
 
@@ -1244,39 +1291,35 @@ pub(in crate::runtime) fn keep_attach_presentation(
     frontends.keep_presentation(plugin, state, &context, port)
 }
 
+/// What is wrong with a plugin the configuration enables but this bmux does
+/// not have.
+const MISSING: &str = "the configuration enables it, but it is neither part of this bmux nor \
+                       installed; look for it with `bmux plugin search`";
+
+/// The plugins the configuration enables but `registry` lacks. bmux runs
+/// without them: one that another bmux contained may only be installable now.
+fn missing_enabled_plugins<'a>(
+    config: &'a BmuxConfig,
+    registry: &'a PluginRegistry,
+) -> impl Iterator<Item = &'a String> {
+    config
+        .plugins
+        .enabled
+        .iter()
+        .filter(|id| !config.plugins.disabled.contains(id) && registry.get(id).is_none())
+}
+
 pub(super) fn validate_enabled_plugins(
     config: &BmuxConfig,
     registry: &PluginRegistry,
 ) -> Result<()> {
-    let disabled = config
-        .plugins
-        .disabled
-        .iter()
-        .map(String::as_str)
-        .collect::<std::collections::BTreeSet<_>>();
+    for plugin_id in missing_enabled_plugins(config, registry) {
+        warn!(plugin_id, "{MISSING}");
+    }
     let enabled_plugins = effective_enabled_plugins(config, registry);
     if enabled_plugins.is_empty() {
         validate_plugin_routing_policy(config, registry)?;
         return Ok(());
-    }
-
-    for plugin_id in &config.plugins.enabled {
-        if disabled.contains(plugin_id.as_str()) {
-            continue;
-        }
-        let _ = registry.get(plugin_id).with_context(|| {
-            let available = registry.plugin_ids();
-            if available.is_empty() {
-                format!(
-                    "enabled plugin '{plugin_id}' was not found in the configured plugins directory"
-                )
-            } else {
-                format!(
-                    "enabled plugin '{plugin_id}' was not found in the configured plugins directory (available: {})",
-                    available.join(", ")
-                )
-            }
-        })?;
     }
 
     let _ = registry
@@ -1385,10 +1428,7 @@ pub(super) fn backend_enabled_plugins(
     let mut backend = Vec::new();
     for id in effective_enabled_plugins(config, registry) {
         if let Some(plugin) = registry.get(&id)
-            && !plugin
-                .manifest
-                .component_roles
-                .contains(&bmux_plugin_sdk::definition::ComponentRole::Backend)
+            && !installed::has_backend(plugin)
         {
             bmux_error::ensure!(
                 !config.plugins.enabled.contains(&id),
@@ -1427,9 +1467,10 @@ impl PluginLoading {
         }
     }
 
-    /// Create `plugin`'s backend instance. It is not activated.
+    /// Create `plugin`'s backend instance. It is not activated, and commands
+    /// of this host reach it only once it is [remembered](Self::remember).
     #[allow(clippy::result_large_err)] // Preserve the loader's public error contract.
-    fn load(
+    fn create(
         &self,
         plugin: &bmux_plugin::RegisteredPlugin,
         config: &BmuxConfig,
@@ -1437,7 +1478,7 @@ impl PluginLoading {
         available_capabilities: &BTreeMap<HostScope, bmux_plugin::CapabilityProvider>,
     ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
         let approvals = kernel_policy::load_native_approvals(paths)?;
-        let loaded = ProductionPlugin::load_component(
+        ProductionPlugin::load_component(
             plugin,
             &plugin_host_metadata(),
             available_capabilities,
@@ -1454,15 +1495,31 @@ impl PluginLoading {
                 runtime_dir: &paths.runtime_dir,
             },
             bmux_plugin_sdk::definition::ComponentRole::Backend,
-        )?;
-        // Command routing in this host must observe exactly the running
-        // implementation, not invoke its factory a second time.
+        )
+    }
+
+    /// Command routing on this thread, the host's, must observe exactly the
+    /// running implementation, not invoke its factory a second time.
+    fn remember(loaded: &ProductionPlugin) {
         LOADED_PLUGIN_CACHE.with(|cache| {
             cache.borrow_mut().insert(
-                plugin.declaration.id.as_str().to_string(),
+                loaded.declaration.id.as_str().to_string(),
                 Rc::new(loaded.clone()),
             );
         });
+    }
+
+    /// [Create](Self::create) `plugin`'s instance and remember it.
+    #[allow(clippy::result_large_err)] // Preserve the loader's public error contract.
+    fn load(
+        &self,
+        plugin: &bmux_plugin::RegisteredPlugin,
+        config: &BmuxConfig,
+        paths: &ConfigPaths,
+        available_capabilities: &BTreeMap<HostScope, bmux_plugin::CapabilityProvider>,
+    ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
+        let loaded = self.create(plugin, config, paths, available_capabilities)?;
+        Self::remember(&loaded);
         Ok(loaded)
     }
 }
@@ -1519,7 +1576,12 @@ pub(super) fn load_enabled_plugins(
         .context("enabled plugin dependency graph is invalid")?;
     let mut loaded_plugins = Vec::with_capacity(ordered_plugins.len());
     LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().clear());
-    for plugin in ordered_plugins {
+    // Installed plugins start after these, each on its own (see
+    // [`PluginHost::start_installed`]).
+    for plugin in ordered_plugins
+        .into_iter()
+        .filter(|plugin| !plugin.installed)
+    {
         let plugin_id = plugin.declaration.id.as_str();
         let load_started = Instant::now();
         let backend = if plugin.bundled_static {
@@ -2899,12 +2961,10 @@ pub(super) fn run_plugin_command_with_service_authority(
     // would run two of it at once.
     bmux_error::ensure!(
         instance.is_some()
-            || state.registry.get(&request.plugin_id).is_none_or(|plugin| {
-                !plugin
-                    .manifest
-                    .component_roles
-                    .contains(&bmux_plugin_sdk::definition::ComponentRole::Backend)
-            }),
+            || state
+                .registry
+                .get(&request.plugin_id)
+                .is_none_or(|plugin| { !installed::has_backend(plugin) }),
         "plugin '{}' is not running",
         request.plugin_id
     );
@@ -4769,13 +4829,23 @@ enabled_by_default = false
     }
 
     #[test]
-    fn validate_enabled_plugins_rejects_missing_plugin() {
+    fn a_missing_enabled_plugin_is_left_out_and_reported() {
         let mut config = BmuxConfig::default();
-        config.plugins.enabled.push("missing.plugin".to_string());
+        config.plugins.enabled = ["missing.plugin", "disabled.plugin"]
+            .map(str::to_string)
+            .to_vec();
+        config.plugins.disabled.push("disabled.plugin".to_string());
+        let registry = PluginRegistry::new();
 
-        let error = validate_enabled_plugins(&config, &PluginRegistry::new())
-            .expect_err("validation should fail");
-        assert!(error.to_string().contains("missing.plugin"));
+        validate_enabled_plugins(&config, &registry).expect("bmux runs without it");
+        assert_eq!(
+            effective_enabled_plugins(&config, &registry),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            missing_enabled_plugins(&config, &registry).collect::<Vec<_>>(),
+            ["missing.plugin"]
+        );
     }
 
     #[test]
@@ -5264,7 +5334,7 @@ allow_hyphen_values=true
             context.provided_capabilities,
             vec!["example.provider.write".to_string()]
         );
-        assert_eq!(context.services.len(), 8);
+        assert_eq!(context.services.len(), 11);
         assert!(
             context
                 .services
@@ -5424,7 +5494,7 @@ allow_hyphen_values=true
                 "example.provider.write".to_string()
             ]
         );
-        assert_eq!(context.services.len(), 9);
+        assert_eq!(context.services.len(), 12);
         assert!(
             context
                 .services

@@ -782,7 +782,12 @@ async fn run_server_start_inner(
         live_plugins.clone(),
         facts,
     )?;
-    super::plugin_kernel::register_plugin_changes(&server, &live_plugins, &plugin_host.changes())?;
+    super::plugin_kernel::register_plugin_changes(
+        &server,
+        &live_plugins,
+        &plugin_host.changes(),
+        plugin_host.problems(),
+    )?;
     register_express_interactive_service_routes(&server)?;
     Box::pin(activate_loaded_plugins(
         &loaded_plugins,
@@ -802,6 +807,9 @@ async fn run_server_start_inner(
                 )
             })?;
     }
+    // Before the host collects the plugins' startup steps, so that it runs
+    // theirs with the others.
+    plugin_host.start_installed().await?;
     bmux_plugin::host_lifecycle::register(
         &extension_points,
         &server.startup_registry(),
@@ -872,7 +880,11 @@ async fn run_server_start_inner(
     switchy_async::pin!(managed_idle);
     let listener = ownership.bind_endpoint(server.endpoint())?;
     #[cfg(unix)]
-    let neutral = if loaded_plugins.iter().all(super::bare_terminal::compatible) {
+    let neutral = if live_plugins
+        .snapshot()
+        .iter()
+        .all(super::bare_terminal::compatible)
+    {
         Some(super::bare_terminal::Listener::bind(&paths)?)
     } else {
         None

@@ -14,9 +14,12 @@ version     = { workspace = true }
 crate-type = ["rlib"]
 
 [dependencies]
+bmux_attach_input_protocol = { workspace = true }
 bmux_ipc                  = { workspace = true }
+bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
+bmux_plugin_ui = { workspace = true }
 serde                     = { workspace = true, features = ["derive"] }
 
 [package.metadata.cargo-machete]
@@ -29,7 +32,10 @@ ignored = ["bmux_ipc", "serde"]
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
+    "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_plugin_ui/fail-on-warnings",
 ]

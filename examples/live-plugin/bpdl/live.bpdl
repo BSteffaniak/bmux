@@ -1,6 +1,7 @@
 // A plugin a running host can replace: its deactivation leaves nothing behind
 // that the next version could not take over, so it declares `live-reload`.
 plugin example.live version 1;
+import attach_input = bmux.attach_input;
 
 capability LIVE = example.live.use;
 
@@ -36,11 +37,15 @@ world live {
     provide live-state;
     provide live-commands;
     provide live-events capability example.live.use;
+    provide capability example.live.input;
     publish "example.live/live-events" state forward;
 }
 
 component {
     name "Example Live";
-    roles backend;
+    roles backend frontend;
     live-reload;
 }
+
+// The panel each attachment shows is that of the instance it keeps.
+contribute attach_input.presentation@1 { order: 100 }

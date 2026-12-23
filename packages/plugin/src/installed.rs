@@ -94,6 +94,16 @@ const fn published_capability_profiles(version: u32) -> &'static [u64] {
     }
 }
 
+/// The target triple this loader loads libraries for.
+pub const HOST_TARGET: &str = env!("BMUX_PLUGIN_TARGET");
+
+/// Which builds of a plugin this host loads: a library installed for another
+/// build is not used, because the messages between them may differ.
+///
+/// Published builds are told apart by `BMUX_BUILD_ID`, set when they are
+/// compiled. Development builds of one version accept each other's plugins.
+pub const HOST_COMPATIBILITY: &str = env!("BMUX_PLUGIN_COMPATIBILITY");
+
 /// Why an install root could not be read.
 #[derive(Debug, switchy_error_derive::Error)]
 pub enum InstalledArtifactError {
@@ -146,6 +156,27 @@ pub struct InstalledArtifact {
     pub library_path: PathBuf,
     /// The declaration text, verified against `declaration_sha256`.
     pub declaration: String,
+}
+
+impl InstalledPlugin {
+    /// Refuse a version that was installed for another build of the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason, for people.
+    pub fn check_compatibility(&self) -> Result<(), String> {
+        let built_for = self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.current.as_ref())
+            .and_then(|current| current.compatibility.as_deref());
+        match built_for {
+            Some(built_for) if built_for != HOST_COMPATIBILITY => Err(format!(
+                "it was built for bmux {built_for}, and this is {HOST_COMPATIBILITY}; update it"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl InstalledArtifact {
@@ -207,6 +238,11 @@ pub struct SelectedVersion {
     /// The installer's opaque statement of which host the version was built for.
     #[serde(default)]
     pub compatibility: Option<String>,
+    /// Set when just this component is wanted here though the version has
+    /// others, as for the client's part of a plugin of another machine's
+    /// server. Updates keep to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<ComponentRole>,
 }
 
 /// The artifact directory name of each component of one version.

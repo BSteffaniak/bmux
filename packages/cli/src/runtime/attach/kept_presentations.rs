@@ -198,81 +198,69 @@ impl PresentationInputForwarder for Forwarder {
     }
 }
 
-/// The presentations one attachment keeps. Dropping it takes down what they
-/// published and stops forwarding to them; their instances are deactivated
+/// The presentation of one plugin an attachment keeps. Dropping it takes down
+/// what it published and stops forwarding to it; its instance is deactivated
 /// with the attachment's other owned frontends.
-pub struct KeptPresentations {
-    hosts: Vec<Arc<RegistryPresentationHost>>,
+pub struct KeptPresentation {
+    host: Arc<RegistryPresentationHost>,
 }
 
-impl KeptPresentations {
-    /// Keep the presentation of each of `plugin_ids` (in order) in
-    /// `frontends`, over `resources`, with the `attachment`'s configuration
-    /// and directories. A presentation that fails to start is reported and
-    /// left out.
+impl KeptPresentation {
+    /// Keep the presentation of `plugin_id` in `frontends`, over
+    /// `resources`, with the `attachment`'s configuration and directories.
+    /// It is offered shortcuts at `order`. `None` (reported) when it does not
+    /// start.
     pub async fn start(
-        plugin_ids: &[String],
+        plugin_id: &str,
+        order: i64,
         state: Option<&RuntimeCommandState>,
         frontends: Option<&Arc<OwnedFrontends>>,
         attachment: (&bmux_config::BmuxConfig, &bmux_config::ConfigPaths),
         resources: &AttachPresentationResources,
-        alerts: &Arc<RwLock<AttachAlerts>>,
-    ) -> Self {
-        let mut kept = Self { hosts: Vec::new() };
-        if plugin_ids.is_empty() {
-            return kept;
-        }
+        (alerts, facts): (&Arc<RwLock<AttachAlerts>>, &Arc<AttachPresentationFacts>),
+    ) -> Option<Self> {
         let (Some(state), Some(frontends)) = (state, frontends) else {
-            switchy_log::warn!("attach keeps no plugin instances; no plugin presents in it");
-            return kept;
-        };
-        let facts = match AttachPresentationFacts::new(Arc::clone(&resources.events)) {
-            Ok(facts) => Arc::new(facts),
-            Err(error) => {
-                switchy_log::warn!(%error, "attach presentation facts unavailable");
-                return kept;
-            }
+            switchy_log::warn!(%plugin_id, "attach keeps no plugin instances; the plugin does not present in it");
+            return None;
         };
         let points = ExtensionPoints::new();
         if let Err(error) = points.declare::<point::Point>() {
             switchy_log::warn!(%error, "attach presentation point unavailable");
-            return kept;
+            return None;
         }
-        for (order, plugin_id) in plugin_ids.iter().enumerate() {
-            let order = i64::try_from(order).unwrap_or(i64::MAX);
-            let (contributed, extension) = switchy_async::sync::oneshot::channel();
-            let forwarder = Forwarder::start(plugin_id, extension);
-            let host = Arc::new(port_host(
-                plugin_id, order, &forwarder, resources, alerts, &facts,
-            ));
-            kept.hosts.push(Arc::clone(&host));
-            let Some(instance) = keep(state, frontends, attachment, plugin_id, host).await else {
-                continue;
-            };
-            if let Err(error) = instance.contribute_extensions(&points).await {
-                switchy_log::warn!(%plugin_id, %error, "presentation contributions refused");
-                continue;
-            }
-            let extension = points
-                .set::<point::Point>()
-                .and_then(|set| set.snapshot())
-                .ok()
-                .and_then(|extensions| {
-                    extensions
-                        .into_iter()
-                        .find(|extension| extension.plugin_id == *plugin_id)
-                });
-            if let Some(extension) = extension {
-                let _ = contributed.send(Arc::new(extension));
-            } else {
-                switchy_log::warn!(
-                    %plugin_id,
-                    point = point::Point::ID,
-                    "kept instance does not contribute its presentation"
-                );
-            }
+        let (contributed, extension) = switchy_async::sync::oneshot::channel();
+        let forwarder = Forwarder::start(plugin_id, extension);
+        let host = Arc::new(port_host(
+            plugin_id, order, &forwarder, resources, alerts, facts,
+        ));
+        // Withdraws what an instance that fails now already published.
+        let kept = Self {
+            host: Arc::clone(&host),
+        };
+        let instance = keep(state, frontends, attachment, plugin_id, host).await?;
+        if let Err(error) = instance.contribute_extensions(&points).await {
+            switchy_log::warn!(%plugin_id, %error, "presentation contributions refused");
+            return Some(kept);
         }
-        kept
+        let extension = points
+            .set::<point::Point>()
+            .and_then(|set| set.snapshot())
+            .ok()
+            .and_then(|extensions| {
+                extensions
+                    .into_iter()
+                    .find(|extension| extension.plugin_id == *plugin_id)
+            });
+        if let Some(extension) = extension {
+            let _ = contributed.send(Arc::new(extension));
+        } else {
+            switchy_log::warn!(
+                %plugin_id,
+                point = point::Point::ID,
+                "kept instance does not contribute its presentation"
+            );
+        }
+        Some(kept)
     }
 }
 
@@ -361,10 +349,8 @@ async fn keep(
     }
 }
 
-impl Drop for KeptPresentations {
+impl Drop for KeptPresentation {
     fn drop(&mut self) {
-        for host in &self.hosts {
-            host.withdraw();
-        }
+        self.host.withdraw();
     }
 }

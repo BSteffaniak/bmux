@@ -12,10 +12,10 @@
 //! on the same state. When it stopped and the new one does not start, the old
 //! plugin is started again.
 use super::{
-    LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, PluginLoading, PluginSnapshot, ProductionPlugin,
-    activate_loaded_plugins, backend_enabled_plugins, deactivate_loaded_plugins,
-    dispatch_loaded_plugin_event_off_runtime, install_typed_service_registry, plugin_system_event,
-    replace_server_command_state, scan_available_plugins,
+    LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, MISSING, PluginLoading, PluginSnapshot,
+    ProductionPlugin, activate_loaded_plugins, backend_enabled_plugins, deactivate_loaded_plugins,
+    dispatch_loaded_plugin_event_off_runtime, install_typed_service_registry, installed,
+    missing_enabled_plugins, plugin_system_event, replace_server_command_state, scan_plugins,
 };
 use crate::runtime::plugin_kernel::{
     HostFacts, available_capability_providers, register_plugin_routes, unregister_plugin_routes,
@@ -23,11 +23,12 @@ use crate::runtime::plugin_kernel::{
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context, Result};
 use bmux_plugin::{PluginRegistry, RegisteredPlugin};
+use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_events::{self, PluginSet};
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_server::BmuxServer;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use switchy_async::sync::{mpsc, oneshot, watch};
 use switchy_log::{info, warn};
@@ -79,7 +80,7 @@ pub(in crate::runtime) struct PluginHost<'a> {
     pub server: &'a BmuxServer,
     pub config: &'a BmuxConfig,
     pub paths: &'a ConfigPaths,
-    pub loading: PluginLoading,
+    pub loading: Arc<PluginLoading>,
     pub live: LivePlugins,
     pub facts: LiveFacts,
     requests: mpsc::UnboundedReceiver<ChangeRequest>,
@@ -88,6 +89,35 @@ pub(in crate::runtime) struct PluginHost<'a> {
     /// Plugins whose instance did not stop: why, and the instance itself,
     /// whose work may still run.
     stuck: BTreeMap<String, (String, ProductionPlugin)>,
+    /// Installed plugins that did not start.
+    failed: installed::Problems,
+    problems: PluginProblems,
+}
+
+/// The installed plugins a host does not run although it should, and why.
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct PluginProblems(Arc<Mutex<installed::Problems>>);
+
+impl PluginProblems {
+    pub fn list(&self) -> Vec<PluginProblem> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, reason)| PluginProblem {
+                id: id.clone(),
+                reason: reason.clone(),
+            })
+            .collect()
+    }
+}
+
+/// When a plugin starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moment {
+    /// While the host starts: it runs every plugin's startup steps later.
+    Startup,
+    Running,
 }
 
 impl<'a> PluginHost<'a> {
@@ -112,14 +142,81 @@ impl<'a> PluginHost<'a> {
             server,
             config,
             paths,
-            loading,
+            loading: Arc::new(loading),
             live,
             facts,
             requests,
             changes,
             announced,
             stuck: BTreeMap::new(),
+            failed: installed::Problems::new(),
+            problems: PluginProblems::default(),
         })
+    }
+
+    pub fn problems(&self) -> PluginProblems {
+        self.problems.clone()
+    }
+
+    /// Start the installed plugins while the host starts, after all others.
+    /// One that does not start is left out, with the ones that need it.
+    ///
+    /// # Errors
+    /// The host's own state could not be brought in line.
+    pub async fn start_installed(&mut self) -> Result<()> {
+        let (registry, left_out) = scan_plugins(self.config, self.paths)?;
+        let plan = self.plan(&registry)?;
+        for id in &plan.order {
+            let Some(plugin) = registry
+                .get(id)
+                .filter(|plugin| plugin.installed && installed::has_backend(plugin))
+            else {
+                continue;
+            };
+            let missing = plugin.declaration.dependencies.iter().find(|dependency| {
+                dependency.required
+                    && registry
+                        .get(dependency.plugin_id.as_str())
+                        .is_some_and(installed::has_backend)
+                    && self.live.get(dependency.plugin_id.as_str()).is_none()
+            });
+            let started = match missing {
+                Some(dependency) => Err(bmux_error::err!(
+                    "it needs '{}', which does not run",
+                    dependency.plugin_id.as_str()
+                )),
+                None => match self.load(plugin, &plan).await {
+                    Ok(instance) => self.start(instance, &plan, Moment::Startup).await,
+                    Err(error) => Err(error),
+                },
+            };
+            if let Err(error) = started {
+                let error = format!("{error:#}");
+                warn!(plugin_id = id, error, "installed plugin did not start");
+                self.failed.insert(id.clone(), error);
+            }
+        }
+        self.report_problems(left_out, &registry);
+        self.settle(&plan)?;
+        self.announce();
+        Ok(())
+    }
+
+    fn report_problems(&self, left_out: installed::Problems, registry: &PluginRegistry) {
+        let mut problems = left_out;
+        for id in missing_enabled_plugins(self.config, registry) {
+            problems
+                .entry(id.clone())
+                .or_insert_with(|| MISSING.to_owned());
+        }
+        for (id, reason) in &self.failed {
+            problems.insert(id.clone(), reason.clone());
+        }
+        *self
+            .problems
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = problems;
     }
 
     pub fn changes(&self) -> PluginChanges {
@@ -157,7 +254,12 @@ impl<'a> PluginHost<'a> {
             .live
             .get(plugin_id)
             .map(|plugin| ProductionPlugin::clone(&plugin));
-        let registry = scan_available_plugins(self.config, self.paths)?;
+        let (registry, left_out) = scan_plugins(self.config, self.paths)?;
+        let refused = left_out.get(plugin_id).cloned();
+        self.report_problems(left_out, &registry);
+        if let Some(reason) = refused {
+            bmux_error::bail!("the installed plugin cannot run: {reason}");
+        }
         let installed = backend_enabled_plugins(self.config, &registry)?
             .iter()
             .any(|id| id == plugin_id)
@@ -168,6 +270,16 @@ impl<'a> PluginHost<'a> {
             && running.registered.manifest_path == installed.manifest_path
             && running.registered.manifest == installed.manifest
         {
+            let library = |plugin: &RegisteredPlugin| {
+                let frontend = plugin.frontend.as_ref();
+                frontend.map(|frontend| frontend.manifest_path.clone())
+            };
+            if library(&running.registered) != library(installed) {
+                // Only the clients' part changed.
+                let plan = self.plan(&registry)?;
+                self.adopt_facts(&plan);
+                self.announce();
+            }
             return Ok(Change::Unchanged);
         }
         if let Some((reason, _)) = self.stuck.get(plugin_id) {
@@ -175,19 +287,17 @@ impl<'a> PluginHost<'a> {
                 reason: reason.clone(),
             });
         }
-        for plugin in running
-            .iter()
-            .map(|plugin| &plugin.registered)
-            .chain(installed)
+        // Any plugin may start in a running host; only one that says so may be
+        // replaced or removed there.
+        if let Some(running) = &running
+            && !running.declaration.lifecycle.allow_hot_reload
         {
-            if !plugin.declaration.lifecycle.allow_hot_reload {
-                return Ok(Change::NeedsRestart {
-                    reason: format!(
-                        "version {} does not support changing while bmux runs",
-                        plugin.declaration.plugin_version
-                    ),
-                });
-            }
+            return Ok(Change::NeedsRestart {
+                reason: format!(
+                    "version {} does not support being changed while bmux runs",
+                    running.declaration.plugin_version
+                ),
+            });
         }
         // Refused here, the new set of plugins does not work together, and
         // the running one is untouched.
@@ -209,11 +319,12 @@ impl<'a> PluginHost<'a> {
                 Ok(Change::Stopped)
             }
             (None, Some(installed)) => {
-                let next = self.load(installed, &plan)?;
-                let result = self.start(next, &plan).await;
+                let next = self.load(installed, &plan).await?;
+                let result = self.start(next, &plan, Moment::Running).await;
                 if let Err(error) = result {
                     return self.nothing_runs(plugin_id, &format!("{error:#}"));
                 }
+                self.runs(plugin_id);
                 self.announce();
                 Ok(Change::Started)
             }
@@ -230,7 +341,7 @@ impl<'a> PluginHost<'a> {
         installed: &RegisteredPlugin,
         plan: &Plan,
     ) -> Result<Change> {
-        let next = self.load(installed, plan)?;
+        let next = self.load(installed, plan).await?;
         let before = Plan {
             facts: self.facts.get(),
             order: self.running_order(),
@@ -246,7 +357,8 @@ impl<'a> PluginHost<'a> {
             return Ok(self.keep_stuck(running, reason));
         }
         drop(running);
-        let Err(error) = self.start(next, plan).await else {
+        let Err(error) = self.start(next, plan, Moment::Running).await else {
+            self.runs(plugin_id);
             self.announce();
             return Ok(Change::Replaced);
         };
@@ -258,8 +370,8 @@ impl<'a> PluginHost<'a> {
             plugin_id,
             error, "plugin did not start; starting the one before it again"
         );
-        let restored = match self.load(&previous, &before) {
-            Ok(instance) => self.start(instance, &before).await,
+        let restored = match self.load(&previous, &before).await {
+            Ok(instance) => self.start(instance, &before, Moment::Running).await,
             Err(failed) => Err(failed),
         };
         match restored {
@@ -295,10 +407,26 @@ impl<'a> PluginHost<'a> {
         })
     }
 
-    fn load(&self, plugin: &RegisteredPlugin, plan: &Plan) -> Result<ProductionPlugin> {
-        self.loading
-            .load(plugin, self.config, self.paths, &plan.capabilities)
-            .with_context(|| format!("failed loading plugin '{}'", plugin.declaration.id.as_str()))
+    /// Load `plugin` beside this task, which also accepts connections: an
+    /// operating system may take a minute to check a library it has not seen.
+    async fn load(&self, plugin: &RegisteredPlugin, plan: &Plan) -> Result<ProductionPlugin> {
+        let loading = Arc::clone(&self.loading);
+        let (registered, config, paths, capabilities) = (
+            plugin.clone(),
+            self.config.clone(),
+            self.paths.clone(),
+            plan.capabilities.clone(),
+        );
+        let loaded = switchy_async::task::spawn_blocking(move || {
+            loading
+                .create(&registered, &config, &paths, &capabilities)
+                .map_err(Box::new)
+        })
+        .await
+        .context("plugin loading worker failed")?
+        .with_context(|| format!("failed loading plugin '{}'", plugin.declaration.id.as_str()))?;
+        PluginLoading::remember(&loaded);
+        Ok(loaded)
     }
 
     /// Stop `plugin` for good and remove everything it registered. When this
@@ -372,8 +500,8 @@ impl<'a> PluginHost<'a> {
 
     /// Start `plugin` among the running ones. On failure it is stopped
     /// again, or kept as stuck when that fails too.
-    async fn start(&mut self, plugin: ProductionPlugin, plan: &Plan) -> Result<()> {
-        let Err(error) = self.bring_up(&plugin, plan).await else {
+    async fn start(&mut self, plugin: ProductionPlugin, plan: &Plan, moment: Moment) -> Result<()> {
+        let Err(error) = self.bring_up(&plugin, plan, moment).await else {
             return Ok(());
         };
         if let Err(reason) = self.stop(&plugin).await {
@@ -387,7 +515,7 @@ impl<'a> PluginHost<'a> {
     }
 
     /// The steps the server's own startup takes for every plugin, for one.
-    async fn bring_up(&self, plugin: &ProductionPlugin, plan: &Plan) -> Result<()> {
+    async fn bring_up(&self, plugin: &ProductionPlugin, plan: &Plan, moment: Moment) -> Result<()> {
         let plugin_id = plugin.declaration.id.as_str();
         let points = self.server.extension_points();
         plugin.bind_owned_extensions(&points);
@@ -409,7 +537,7 @@ impl<'a> PluginHost<'a> {
             .with_context(|| format!("plugin '{plugin_id}' extension contributions"))?;
         for event in ["server_starting", "server_started"] {
             // The host's lifecycle steps run between the two, as at startup.
-            if event == "server_started" {
+            if event == "server_started" && moment == Moment::Running {
                 bmux_plugin::host_lifecycle::join(
                     &points,
                     plugin_id,
@@ -450,9 +578,25 @@ impl<'a> PluginHost<'a> {
         Change::NeedsRestart { reason }
     }
 
+    /// `plugin_id` runs now; forget that it did not before.
+    fn runs(&mut self, plugin_id: &str) {
+        self.failed.remove(plugin_id);
+        self.problems
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin_id);
+    }
+
     /// The outcome when no instance of `plugin_id` runs after a failed start.
-    fn nothing_runs(&self, plugin_id: &str, error: &str) -> Result<Change> {
+    fn nothing_runs(&mut self, plugin_id: &str, error: &str) -> Result<Change> {
         install_typed_service_registry(&self.live.snapshot(), self.config, self.paths)?;
+        self.failed.insert(plugin_id.to_string(), error.to_string());
+        self.problems
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plugin_id.to_string(), error.to_string());
         self.announce();
         Ok(self.stuck.get(plugin_id).map_or_else(
             || Change::Failed {

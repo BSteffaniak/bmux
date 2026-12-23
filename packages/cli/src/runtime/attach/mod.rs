@@ -1,4 +1,5 @@
 pub mod adapters;
+mod attach_plugins;
 mod committed_source;
 pub mod connection_banner;
 mod described_uis;

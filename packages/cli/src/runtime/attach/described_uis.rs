@@ -72,19 +72,19 @@ fn target(surface: &SurfaceDescription) -> PluginSurfaceTarget {
 /// Follows the described UIs of every installed plugin that has one.
 pub struct DescribedUis {
     tasks: Vec<switchy_async::task::JoinHandle<()>>,
-    fired: Arc<Fired>,
 }
 
 impl DescribedUis {
     /// Follow the described UI of each of `plugin_ids`, asking for their
-    /// descriptions through `resyncs`.
+    /// descriptions through `resyncs`. What their handlers fire goes to
+    /// `fired`.
     #[must_use]
     pub fn install(
         plugin_ids: &[String],
         resources: &AttachPresentationResources,
         resyncs: &ResyncRequests,
+        fired: &Arc<Fired>,
     ) -> Self {
-        let fired = Arc::new(Fired::default());
         let mut tasks = Vec::new();
         for owner in plugin_ids {
             let stream = ui_description_kind(owner);
@@ -167,13 +167,7 @@ impl DescribedUis {
                 }
             }));
         }
-        Self { tasks, fired }
-    }
-
-    /// The handler firings to send.
-    #[must_use]
-    pub fn fired(&self) -> Arc<Fired> {
-        self.fired.clone()
+        Self { tasks }
     }
 }
 
@@ -290,7 +284,8 @@ mod tests {
     async fn described_surfaces_mount_and_fire_back() {
         let resources = resources();
         let resyncs = ResyncRequests::default();
-        let uis = DescribedUis::install(&[OWNER.to_owned()], &resources, &resyncs);
+        let fired = Arc::new(Fired::default());
+        let _uis = DescribedUis::install(&[OWNER.to_owned()], &resources, &resyncs, &fired);
         assert!(
             resyncs
                 .lock()
@@ -333,7 +328,7 @@ mod tests {
             resources.input.dispatch(&endpoint, &click).await,
             bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed
         ));
-        let fired = uis.fired().take();
+        let fired = fired.take();
         let [(kind, payload)] = &fired[..] else {
             panic!("one firing: {fired:?}");
         };

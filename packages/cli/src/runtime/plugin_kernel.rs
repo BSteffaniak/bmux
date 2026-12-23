@@ -306,7 +306,7 @@ fn clear_host_kernel_fallbacks_for_test() {
 ///
 /// `attribution` must come from host state bound to an admitted invocation
 /// scope (the selected instance's declaration), never from plugin payloads.
-fn attribute_kernel_request(
+pub(in crate::runtime) fn attribute_kernel_request(
     negotiated: Option<&bmux_ipc::NegotiatedProtocol>,
     request: bmux_ipc::Request,
     attribution: Option<&str>,
@@ -2202,6 +2202,8 @@ pub(super) fn core_provided_capabilities() -> Vec<HostScope> {
         "bmux.key_actions",
         "bmux.storage",
         "bmux.logs.write",
+        "bmux.plugins.read",
+        "bmux.plugins.manage",
         "bmux.clients.read",
         "bmux.contexts.read",
         "bmux.contexts.write",
@@ -2224,7 +2226,28 @@ pub(super) fn core_provided_capabilities() -> Vec<HostScope> {
 }
 
 pub(super) fn core_service_descriptors() -> Vec<RegisteredService> {
+    use bmux_plugin_sdk::host_points::{
+        host_plugin_problems, host_plugins_commands, host_plugins_state,
+    };
     vec![
+        RegisteredService {
+            capability: HostScope::new("bmux.plugins.read").expect("capability should parse"),
+            kind: ServiceKind::Query,
+            interface_id: host_plugins_state::INTERFACE_ID_STR.to_string(),
+            provider: bmux_plugin_sdk::ProviderId::Host,
+        },
+        RegisteredService {
+            capability: HostScope::new("bmux.plugins.read").expect("capability should parse"),
+            kind: ServiceKind::Query,
+            interface_id: host_plugin_problems::INTERFACE_ID_STR.to_string(),
+            provider: bmux_plugin_sdk::ProviderId::Host,
+        },
+        RegisteredService {
+            capability: HostScope::new("bmux.plugins.manage").expect("capability should parse"),
+            kind: ServiceKind::Command,
+            interface_id: host_plugins_commands::INTERFACE_ID_STR.to_string(),
+            provider: bmux_plugin_sdk::ProviderId::Host,
+        },
         RegisteredService {
             capability: HostScope::new("bmux.config.read").expect("capability should parse"),
             kind: ServiceKind::Query,
@@ -2446,8 +2469,11 @@ pub(super) fn register_plugin_changes(
     server: &BmuxServer,
     live_plugins: &super::plugin_runtime::LivePlugins,
     changes: &super::plugin_runtime::PluginChanges,
+    problems: super::plugin_runtime::PluginProblems,
 ) -> Result<()> {
-    use bmux_plugin_sdk::host_points::{host_plugins_commands, host_plugins_state};
+    use bmux_plugin_sdk::host_points::{
+        host_plugin_problems, host_plugins_commands, host_plugins_state,
+    };
 
     let running = live_plugins.clone();
     register_host_service(
@@ -2460,6 +2486,18 @@ pub(super) fn register_plugin_changes(
         move |_context, ()| {
             let running = super::plugin_runtime::running_plugins(&running.snapshot());
             async move { Ok(running) }
+        },
+    )?;
+    register_host_service(
+        server,
+        "bmux.plugins.read",
+        InvokeServiceKind::Query,
+        host_plugin_problems::INTERFACE_ID_STR,
+        host_plugin_problems::OP_PROBLEMS.as_str(),
+        host_plugin_problems::SERVICE_CONTRACT,
+        move |_context, ()| {
+            let problems = problems.list();
+            async move { Ok(problems) }
         },
     )?;
     let (live, changes) = (live_plugins.clone(), changes.clone());

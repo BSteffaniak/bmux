@@ -6879,9 +6879,46 @@ impl From<TypedServiceClientError> for AdmissionError {
     }
 }
 
+/// Use the commands and keybindings of the plugins shown after a change.
+/// Returns the attachment's keymap and help lines.
+fn take_over_changed_plugins(
+    config: &BmuxConfig,
+    changed: &super::attach_plugins::Changed,
+    attach_input_processor: &mut InputProcessor,
+    view_state: &mut AttachViewState,
+) -> (crate::input::Keymap, Vec<String>) {
+    // A profile chosen since attaching is only in the configuration file.
+    let switched = (view_state.profile_revision > 0)
+        .then(load_attach_config)
+        .and_then(std::result::Result::ok);
+    let config = switched.as_ref().unwrap_or(config);
+    let bindings = filtered_attach_keybindings_from_registry(config, Some(&changed.registry));
+    let keymap = attach_keymap_from_bindings(config, &bindings);
+    let help_lines = build_attach_help_lines_from(config, &bindings);
+    attach_input_processor.replace_keymap(keymap.clone());
+    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+    sync_attach_active_mode_from_processor(
+        view_state,
+        attach_input_processor.keymap(),
+        attach_input_processor.active_mode_id(),
+    );
+    if !changed.stuck.is_empty() {
+        let stuck = changed.stuck.iter().cloned().collect::<Vec<_>>().join(", ");
+        view_state.set_transient_status(
+            format!("{stuck} did not stop: detach and attach again to use its new version"),
+            Instant::now(),
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
+    }
+    view_state
+        .dirty
+        .mark_full_frame(AttachDirtySource::ActionDispatch);
+    (keymap, help_lines)
+}
+
 /// The plugins an attachment sees, scanned on a blocking worker; `None` (with a
 /// warning) when the scan fails.
-async fn scan_attach_plugins(
+pub(super) async fn scan_attach_plugins(
     config: &BmuxConfig,
     paths: &ConfigPaths,
 ) -> Option<bmux_plugin::PluginRegistry> {
@@ -7274,8 +7311,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let attach_registry = scan_attach_plugins(&attach_config, &attach_paths).await;
     let attach_bindings =
         filtered_attach_keybindings_from_registry(&attach_config, attach_registry.as_ref());
-    let attach_keymap = attach_keymap_from_bindings(&attach_config, &attach_bindings);
-    let attach_help_lines = build_attach_help_lines_from(&attach_config, &attach_bindings);
+    let mut attach_keymap = attach_keymap_from_bindings(&attach_config, &attach_bindings);
+    let mut attach_help_lines = build_attach_help_lines_from(&attach_config, &attach_bindings);
     let mut perf_emitter = perf_telemetry::PerfEventEmitter::new(
         perf_telemetry::PerfCaptureSettings::from_config(&attach_config),
     );
@@ -7495,58 +7532,27 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         input: view_state.presentation_input.clone(),
         events: view_state.presentation_events.clone(),
     };
-    let presentation_plugins = super::super::plugin_runtime::attach_presentations_for_registry(
-        &attach_config,
-        attach_registry.as_ref(),
-        &attach_paths,
-    );
-    drop(attach_registry);
     // Allocations of published UIs' layouts, sent to those UIs.
     let allocation_feedback = std::sync::Arc::new(std::sync::RwLock::new(
         super::published_presentations::AllocationFeedback::default(),
     ));
-    let published_registries = super::published_presentations::Registries::of(
+    // What this attachment's plugins show, for its lifetime or until they change.
+    let mut attach_plugins = super::attach_plugins::AttachPlugins::start(
+        (&attach_config, &attach_paths),
+        attach_registry,
         &presentation_resources,
         &allocation_feedback,
-    );
-    // Held for the attach's lifetime; dropping it withdraws what it lowered.
-    let _published_presentations = super::published_presentations::PublishedPresentations::install(
-        &presentation_plugins.published,
-        &presentation_resources,
-        &published_registries,
-    );
-    let published_streams = super::published_streams::PublishedStreams::install(
-        &presentation_plugins.streamed,
-        &presentation_resources,
-        &published_registries,
-        &view_state.stream_resyncs,
-    );
-    view_state
-        .stream_hellos
-        .follow(published_streams.resync_kinds());
-    let described_uis = super::described_uis::DescribedUis::install(
-        &presentation_plugins.described,
-        &presentation_resources,
-        &view_state.stream_resyncs,
-    );
-    let described_fired = described_uis.fired();
+        &attach_alerts,
+        &mut view_state,
+    )
+    .await;
+    let described_fired = attach_plugins.fired();
     let described_wake = described_fired.wake();
     let terminal_output_wake = view_state.terminal_outputs.wake();
     let allocation_wake = allocation_feedback
         .read()
         .map(|feedback| feedback.wake())
         .unwrap_or_default();
-    // The presentations of plugins this attachment keeps for its lifetime,
-    // each publishing through its own presentation port.
-    let kept_presentations = super::kept_presentations::KeptPresentations::start(
-        &presentation_plugins.kept,
-        view_state.command_state.as_ref(),
-        view_state.owned_frontends.as_ref(),
-        (&attach_config, &attach_config_paths()),
-        &presentation_resources,
-        &attach_alerts,
-    )
-    .await;
 
     // Honour any startup gates this runtime's frontends registered. Attach startup blocks briefly for each gate so
     // subsystems like the decoration renderer have a chance to publish
@@ -8409,6 +8415,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                 }
             }
+            // The installed plugins changed: show the ones that differ again.
+            step = attach_plugins.next() => {
+                if let Some(changed) = attach_plugins.advance(step, &mut view_state) {
+                    (attach_keymap, attach_help_lines) = take_over_changed_plugins(
+                        &attach_config,
+                        &changed,
+                        &mut attach_input_processor,
+                        &mut view_state,
+                    );
+                }
+            }
             // Output of terminals plugins drive, for the embeds showing them.
             () = terminal_output_wake.notified() => {
                 feed_terminal_outputs(&mut view_state);
@@ -8504,11 +8521,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 async_service_rx.recv().await.map(|request| (permit, request))
             } => {
                 if !request.is_cancelled() {
-                    let response = client.start_request(bmux_ipc::Request::InvokeService {
+                    let invoke = bmux_ipc::Request::InvokeService {
                         capability: request.capability.clone(), kind: request.kind,
                         interface_id: request.interface_id.clone(), operation: request.operation.clone(),
                         payload: std::mem::take(&mut request.payload),
-                    }).await;
+                    };
+                    let invoke = super::super::plugin_kernel::attribute_kernel_request(
+                        client.negotiated_protocol(),
+                        invoke,
+                        request.caller_plugin_id.as_deref(),
+                    );
+                    let response = client.start_request(invoke).await;
                     switchy_async::task::spawn(async move {
                     let _permit = permit;
                     let result = match response {
@@ -9634,6 +9657,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         view_state.clipboard_sync_state = super::state::ClipboardSyncState::default();
     }
     view_state.local_transport = local_transport;
+    attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
     terminal.set_attached_session_id(view_state.attached_id);
     // What this attachment registered with the old connection: registered
@@ -9740,7 +9764,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }.await;
     // Every exit, also an error, releases what the attachment holds. The
     // server-side releases are best-effort: the connection may be gone.
-    drop(kept_presentations);
+    drop(attach_plugins);
     super::local_presentation::uninstall(&view_state.presentation_surfaces);
     view_state.presentation_surfaces.clear();
     view_state.presentation_layouts.clear();

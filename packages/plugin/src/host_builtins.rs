@@ -99,7 +99,8 @@ impl InvocationHostBuiltins {
     /// # Errors
     /// Fails closed on undeclared services, denied capabilities, checked-contract
     /// mismatch, closed invocation, I/O failure or unsupported host operations.
-    /// Only an advertised plugin provider returns `Ok(None)` for remote routing.
+    /// An advertised plugin provider, or a service the host program itself
+    /// serves (see [`is_host_builtin`]), returns `Ok(None)` for remote routing.
     pub fn try_invoke(
         &self,
         invocation: &InvocationScope,
@@ -137,7 +138,9 @@ impl InvocationHostBuiltins {
         let _admission = invocation
             .try_admit()
             .map_err(|error| protocol(error.to_string()))?;
-        if matches!(service.provider, ProviderId::Plugin(_)) {
+        if matches!(service.provider, ProviderId::Plugin(_))
+            || !is_host_builtin(&service.interface_id)
+        {
             return Ok(None);
         }
         let checked = bmux_plugin_sdk::service_contract::is_checked(request.payload);
@@ -202,6 +205,22 @@ pub struct BuiltinCall<'a> {
     pub volatile: &'a Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
     pub cli: &'a BuiltinCli<'a>,
     pub settings: &'a BTreeMap<String, bmux_toml::Value>,
+}
+
+/// Whether `interface` is answered here. The host provides others through its
+/// server's service registry, where calls to them go like calls to a plugin.
+#[must_use]
+pub fn is_host_builtin(interface: &str) -> bool {
+    matches!(
+        interface,
+        "config-query/v1"
+            | "storage-query/v1"
+            | "storage-command/v1"
+            | "volatile-state-query/v1"
+            | "volatile-state-command/v1"
+            | "logging-command/v1"
+            | CORE_CLI_COMMAND_INTERFACE_V1
+    )
 }
 
 pub fn handle_core_service_call(call: &BuiltinCall<'_>) -> Result<Vec<u8>> {

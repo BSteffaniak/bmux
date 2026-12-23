@@ -22,16 +22,18 @@ pub fn package_plugin_component(
     artifact_id: &str,
     component: &str,
 ) -> PathBuf {
-    package_plugin_component_with_env(implementation_manifest, artifact_id, component, &[])
+    package_plugin_component_with(implementation_manifest, artifact_id, component, &[], None)
 }
 
-/// [`package_plugin_component`], building with `env` set.
+/// [`package_plugin_component`], building with `env` set; or,
+/// with an `install_root`, the artifact's directory installed there.
 #[must_use]
-pub fn package_plugin_component_with_env(
+pub fn package_plugin_component_with(
     implementation_manifest: &Path,
     artifact_id: &str,
     component: &str,
     env: &[(&str, &str)],
+    install_root: Option<&Path>,
 ) -> PathBuf {
     let profile_dir = super::support::bmux_binary()
         .parent()
@@ -65,6 +67,9 @@ pub fn package_plugin_component_with_env(
     {
         command.arg("--release");
     }
+    if let Some(root) = install_root {
+        command.arg("--install-root").arg(root);
+    }
     let output = command
         .output()
         .expect("run shared plugin packager (python3 3.11+ required)");
@@ -75,7 +80,7 @@ pub fn package_plugin_component_with_env(
         .last()
         .map(PathBuf::from)
         .expect("packager prints the built library");
-    assert!(library.is_file(), "missing {}", library.display());
+    assert!(library.exists(), "missing {}", library.display());
     library
 }
 
