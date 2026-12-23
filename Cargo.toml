@@ -30,6 +30,7 @@ members = [
     "packages/attach_pipeline",
     "packages/attach_pipeline/models",
     "packages/bench",
+    "packages/build-flavour",
     "packages/replay-marker",
     "packages/test-support",
     "packages/test-tmp",
@@ -272,6 +273,7 @@ accesskit_winit = { version = "0.34.2", default-features = false }
 arc-swap = { version = "1.9", default-features = false }
 bmux_bench = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bench" }
 bmux_bench_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bench-cli" }
+bmux_build_flavour = { version = "0.0.1-alpha.5", default-features = false, path = "packages/build-flavour" }
 bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/frontend-runtime" }
 bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }

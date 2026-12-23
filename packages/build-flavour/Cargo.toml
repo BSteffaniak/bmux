@@ -1,0 +1,28 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Release build flavours: profile-guided (speed), hot-code ordered (lean) or plain"
+edition     = { workspace = true }
+keywords    = ["bmux", "pgo", "build", "release"]
+license     = { workspace = true }
+name        = "bmux_build_flavour"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "bmux-flavour"
+path = "src/main.rs"
+
+[dependencies]
+bmux_bench = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = ["bmux_bench/fail-on-warnings"]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "A build tool: it runs cargo, training commands and llvm-profdata; nothing simulated links it."
+runs   = false

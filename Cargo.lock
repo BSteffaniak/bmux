@@ -5050,6 +5050,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_build_flavour"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_bench",
+ "serde_json",
+]
+
+[[package]]
 name = "bmux_canvas"
 version = "0.0.1-alpha.5"
 dependencies = [
