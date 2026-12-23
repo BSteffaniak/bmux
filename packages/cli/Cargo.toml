@@ -450,8 +450,8 @@ bundled-plugin-connections = [
 bundled-plugin-contexts = ["dep:bmux_contexts_plugin"]
 bundled-plugin-control-catalog = ["dep:bmux_control_catalog_plugin"]
 bundled-plugin-decoration = [
+    "decoration-renderer",
     "dep:bmux_decoration_plugin",
-    "dep:bmux_decoration_plugin_renderer",
 ]
 bundled-plugin-feedback = ["dep:bmux_feedback_plugin"]
 # The feedback plugin hosts Bcode in the bmux server when no installed Bcode is named.
@@ -480,6 +480,10 @@ bundled-plugin-theme = ["dep:bmux_theme_plugin"]
 bundled-plugin-windows    = ["dep:bmux_tabs_plugin", "bundled-plugin-workspaces"]
 bundled-plugin-workspaces = ["dep:bmux_workspaces_plugin"]
 bundled-visual-adapters   = ["dep:bmux_visual_adapters_plugin_renderer"]
+
+# Draws the scenes a server's decoration plugin sends, however that plugin was
+# installed.
+decoration-renderer = ["dep:bmux_decoration_plugin_renderer"]
 
 # Optional features
 bundled-fonts = ["bmux_recording_plugin?/bundled-fonts"]

@@ -154,6 +154,14 @@ impl AttachPlugins {
         Arc::clone(&self.fired)
     }
 
+    /// Whether `step` announces other plugins than the server had when this
+    /// connection was attached.
+    #[must_use]
+    pub fn replaces_announced(&self, step: &Step) -> bool {
+        matches!((step, &self.server), (Step::Announced(set), Some(previous))
+            if previous.revision != set.revision)
+    }
+
     /// The server runs `set` now. The first set announced on a connection may
     /// differ from what this attachment saw when it scanned.
     fn announced(&mut self, set: Arc<PluginSet>) {

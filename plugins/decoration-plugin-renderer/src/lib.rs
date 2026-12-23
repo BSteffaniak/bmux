@@ -47,9 +47,13 @@ use bmux_scene_protocol_render::capabilities::{SceneRenderCapabilities, capabili
 use bmux_scene_protocol_render::paint::interpolate_style;
 use switchy_uuid::Uuid;
 
+mod input;
+mod plain;
 mod raster_border;
 mod replica;
 
+pub use input::input_codec;
+pub use plain::publish_plain_scene_on;
 pub use replica::{
     REPLICA_STATE_KIND, SceneGap, SceneReplica, forget_relayed_scene_on, publish_relayed_scene_on,
     relay_scene_delta_on,
@@ -301,7 +305,7 @@ impl AttachRenderExtension for DecorationRenderExtension {
         &self,
         endpoint: &bmux_plugin::AttachInputEndpoint,
     ) -> Option<Arc<dyn bmux_plugin::AttachInputCodec>> {
-        let codec = bmux_decoration_plugin::input_codec();
+        let codec = input_codec();
         (codec.endpoint() == *endpoint).then_some(codec)
     }
 

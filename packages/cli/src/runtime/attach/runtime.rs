@@ -4286,6 +4286,15 @@ async fn start_publish_attach_layout_snapshot(
     let _ = view
         .presentation_events
         .publish_state(&ATTACH_LAYOUT_STATE_KIND, payload);
+    #[cfg(feature = "decoration-renderer")]
+    if view.plain_borders {
+        bmux_decoration_plugin_renderer::publish_plain_scene_on(
+            &view.presentation_events,
+            surfaces,
+            focused_pane_id,
+        );
+        return Box::pin(std::future::ready(()));
+    }
     let decoration_lifetime = view.decoration_lifetime;
     let decoration_layout_revision = view.decoration_layout_revision;
     let owned_surfaces = surfaces.to_vec();
@@ -5226,7 +5235,7 @@ fn install_bundled_render_extensions(view_state: &mut AttachViewState) {
     let adapters = std::sync::Arc::new(bmux_plugin::VisualAdapterRegistry::new());
     #[cfg(feature = "bundled-visual-adapters")]
     bmux_visual_adapters_plugin_renderer::register_into(&adapters);
-    #[cfg(feature = "bundled-plugin-decoration")]
+    #[cfg(feature = "decoration-renderer")]
     {
         // Two surfaces per pane: a registry of its own, sized for many panes.
         const DECORATION_LAYER_SURFACES: usize = 4_096;
@@ -5251,7 +5260,7 @@ fn install_bundled_render_extensions(view_state: &mut AttachViewState) {
             ),
         });
     }
-    #[cfg(not(feature = "bundled-plugin-decoration"))]
+    #[cfg(not(feature = "decoration-renderer"))]
     drop(adapters);
     view_state.presentation_extensions = registry;
 }
@@ -7672,10 +7681,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
     // Seed the renderers with the view's whole scene. Reading it also restarts what the view
     // pushes (deltas, relayed as they arrive, each marking the frame dirty) from a whole scene.
-    #[cfg(feature = "bundled-plugin-decoration")]
-    if let Ok(scene) = bmux_decoration_plugin_api::decoration_view_v1::client::scene(&mut client).await {
-        bmux_decoration_plugin_renderer::publish_relayed_scene_on(&view_state.presentation_events, scene);
-    }
+    replace_decoration_scene(&mut client, &mut view_state).await;
 
     // Subscribe to the tabs-plugin `tabs-list` state channel so
     // the attach tab bar can render the authoritative plugin-owned
@@ -8464,6 +8470,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             }
             // The installed plugins changed: show the ones that differ again.
             step = attach_plugins.next() => {
+                if attach_plugins.replaces_announced(&step) {
+                    follow_server_plugins(
+                        &mut client,
+                        &mut view_state,
+                        local_transport,
+                        &mut runtime_appearance,
+                    )
+                    .await;
+                }
                 if let Some(changed) = attach_plugins.advance(step, &mut view_state) {
                     (attach_keymap, attach_help_lines) = take_over_changed_plugins(
                         &attach_config,
@@ -9703,12 +9718,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     // The decoration view on the new connection numbers its scenes anew when the server
     // restarted: the scene held from the old one must not outrank them (fb-16).
-    #[cfg(feature = "bundled-plugin-decoration")]
-    bmux_decoration_plugin_renderer::forget_relayed_scene_on(&view_state.presentation_events);
-    #[cfg(feature = "bundled-plugin-decoration")]
-    if let Ok(scene) = bmux_decoration_plugin_api::decoration_view_v1::client::scene(&mut client).await {
-        bmux_decoration_plugin_renderer::publish_relayed_scene_on(&view_state.presentation_events, scene);
-    }
+    replace_decoration_scene(&mut client, &mut view_state).await;
     if let Ok(entries) = typed_list_windows_attach(&mut client).await {
         let snapshot = authoritative_window_list_snapshot(entries, 0);
         last_window_list_revision = snapshot.revision;
@@ -9845,11 +9855,81 @@ struct AttachServerEventHandling {
     image_fetch_requested: bool,
 }
 
-/// Connection-scoped scene baseline: never reset on target/lifetime replacement.
+/// Show the whole scene of the server's decoration view, which restarts what it pushes, or plain
+/// borders when the server has no such view.
+async fn replace_decoration_scene(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+) {
+    #[cfg(feature = "decoration-renderer")]
+    {
+        bmux_decoration_plugin_renderer::forget_relayed_scene_on(&view_state.presentation_events);
+        if std::mem::take(&mut view_state.plain_borders) {
+            // A view that appeared since does not know the layout.
+            publish_current_layout(client, view_state).await;
+        }
+        match bmux_decoration_plugin_api::decoration_view_v1::client::scene(client).await {
+            Ok(scene) => bmux_decoration_plugin_renderer::publish_relayed_scene_on(
+                &view_state.presentation_events,
+                scene,
+            ),
+            Err(error)
+                if crate::pane_runtime_client::absent_provider(
+                    &error,
+                    bmux_decoration_plugin_api::decoration_view_v1::INTERFACE_ID_STR,
+                ) =>
+            {
+                view_state.plain_borders = true;
+                publish_current_layout(client, view_state).await;
+            }
+            Err(error) => switchy_log::warn!(%error, "reading the decoration scene"),
+        }
+    }
+    #[cfg(not(feature = "decoration-renderer"))]
+    let _ = (client, view_state);
+}
+
+async fn publish_current_layout(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+) {
+    let layout = view_state.cached_layout_state.clone();
+    let _ = notify_extensions_of_layout(client, view_state, None, layout.as_ref()).await;
+}
+
+/// The server's plugins changed while attached: read again what plugins without a part on this
+/// machine contribute (the theme's colors, the decoration around panes, the status catalog).
+async fn follow_server_plugins(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    local_transport: bool,
+    runtime_appearance: &mut RuntimeAppearance,
+) {
+    if let Err(error) = seed_runtime_appearance(
+        client,
+        &view_state.presentation_events,
+        local_transport,
+        runtime_appearance,
+    )
+    .await
+    {
+        switchy_log::warn!(%error, "reading the runtime appearance after a plugin change");
+    }
+    if !view_state.plain_borders {
+        // Another instance of the plugin may draw now; it does not know the layout.
+        publish_current_layout(client, view_state).await;
+    }
+    replace_decoration_scene(client, view_state).await;
+    refresh_attach_status_catalog_best_effort(client, view_state).await;
+    view_state
+        .dirty
+        .mark_full_frame(AttachDirtySource::SceneChanged);
+}
+
 /// Relay a decoration scene delta pushed by the decoration view to this client's renderers. A
 /// delta that does not apply on the scene held means reading the whole scene again, which also
 /// restarts what the view pushes from a whole scene.
-#[cfg(feature = "bundled-plugin-decoration")]
+#[cfg(feature = "decoration-renderer")]
 async fn relay_scene_delta(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
@@ -10198,7 +10278,7 @@ async fn handle_attach_stream_server_event(
                 }
             }
         } else if kind.as_str() == bmux_scene_protocol::DELTA_KIND {
-            #[cfg(feature = "bundled-plugin-decoration")]
+            #[cfg(feature = "decoration-renderer")]
             relay_scene_delta(client, view_state, payload).await;
         } else if kind.as_str() == bmux_contexts_plugin_api::contexts_events::EVENT_KIND.as_str() {
             match serde_json::from_slice::<bmux_contexts_plugin_api::contexts_events::ContextEvent>(

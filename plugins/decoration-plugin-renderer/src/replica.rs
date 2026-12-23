@@ -131,7 +131,7 @@ fn share_if_equal<T: PartialEq>(held: &Arc<[T]>, next: Vec<T>) -> Arc<[T]> {
 }
 
 /// The replica on `bus`, registering its channel (empty) when there is none.
-fn current(bus: &bmux_plugin::EventBus) -> Arc<SceneReplica> {
+pub(crate) fn current(bus: &bmux_plugin::EventBus) -> Arc<SceneReplica> {
     if let Ok((current, _)) = bus.subscribe_state::<SceneReplica>(&REPLICA_STATE_KIND) {
         return current;
     }

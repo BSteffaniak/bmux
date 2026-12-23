@@ -1181,6 +1181,8 @@ pub struct AttachViewState {
     pub read_only: bool,
     pub decoration_lifetime: Uuid,
     pub decoration_layout_revision: u64,
+    /// The server draws nothing around panes: this client draws plain borders.
+    pub plain_borders: bool,
     pub presentation_extensions: std::sync::Arc<bmux_plugin::RenderExtensionRegistry>,
     /// Paints pane-attached published surfaces through the retained extension
     /// pipeline; rebuilt only when `presentation_surfaces` is replaced.
@@ -1858,6 +1860,7 @@ impl AttachViewState {
             read_only: false,
             decoration_lifetime: Uuid::new_v4(),
             decoration_layout_revision: 0,
+            plain_borders: false,
             presentation_events: std::sync::Arc::new(bmux_plugin::EventBus::new()),
             attach_alerts: None,
             presentation_extensions: std::sync::Arc::new(

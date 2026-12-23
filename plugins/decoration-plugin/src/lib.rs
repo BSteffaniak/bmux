@@ -31,7 +31,6 @@ mod engine;
 mod input;
 mod views;
 
-pub use input::input_codec;
 pub mod glyphs;
 pub mod scripting;
 
