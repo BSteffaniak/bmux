@@ -1350,6 +1350,10 @@ impl CompactCells {
 
     /// The rows the cells project to at `width`, from their widths alone (no decoding).
     fn projected_row_count(&self, width: usize) -> usize {
+        // Cells of one column each fill every row but the last.
+        if self.wide == 0 {
+            return (self.projected as usize).div_ceil(width.max(1)).max(1);
+        }
         let mut wide = self
             .words(self.runs as usize * 2, self.wide as usize)
             .peekable();
@@ -5480,6 +5484,21 @@ mod tests {
                     });
                     assert_same_history(&grids[0], &grids[1], &format!("{order}"));
                 }
+            }
+        }
+    }
+
+    /// Without wide cells the rows are counted by division: the same count at every length.
+    #[test]
+    fn narrow_lines_count_their_rows_as_cells_do() {
+        for len in 0..40 {
+            let cells = vec![Cell::from_char('x', StyleId::DEFAULT, 1); len];
+            for width in 0..14 {
+                assert_eq!(
+                    LogicalLine::from_slice(&cells).projected_row_count(width),
+                    crate::reflow::projected_logical_line_row_count(&cells, width),
+                    "{len} {width}"
+                );
             }
         }
     }
