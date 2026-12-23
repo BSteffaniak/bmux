@@ -228,6 +228,12 @@ pub unsafe fn adopt_native_waker(pointer: *const NativeHostWakerV1) -> Result<Wa
 /// lease or cancellation subscription wakes them to retry; spurious wakes are
 /// permitted, lost wakes are not (registration precedes the retried check).
 ///
+/// A reader registers before it knows whether it will await progress, and most
+/// never do: a notification that finds its read still running is held until the
+/// read [settles](ProgressRegistration::settle), then delivered only if the
+/// reader does. Otherwise every read would wake each one running beside it,
+/// for nothing.
+///
 /// Each reader (instance and operation) keeps only its latest registration:
 /// a retried read replaces the waker of the one before it, so a reader's own
 /// notification never wakes it again into a busy loop.
@@ -238,6 +244,17 @@ struct Progress {
     token: u64,
     reader: (u64, u64),
     waker: Waker,
+    state: ProgressState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProgressState {
+    /// The read that registered is still running.
+    Reading,
+    /// As `Reading`, and progress was notified meanwhile.
+    Notified,
+    /// The read ended awaiting progress: a notification wakes it.
+    Awaiting,
 }
 
 pub(crate) struct ProgressRegistration(u64);
@@ -252,15 +269,28 @@ impl ProgressRegistration {
                 token,
                 reader,
                 waker: waker.clone(),
+                state: ProgressState::Reading,
             });
         }
         Self(token)
     }
-    /// The reader does not await guest progress (author future owns the wake,
-    /// or the outcome is terminal): withdraw without waking.
-    pub(crate) fn withdraw(&self) {
-        if let Ok(mut waiters) = PROGRESS.lock() {
-            waiters.retain(|waiter| waiter.token != self.0);
+    /// The read ended. If the reader awaits guest progress, a notification wakes
+    /// it from now on, and one that came during the read wakes it here.
+    /// Otherwise (the author future owns the wake, or the outcome is terminal)
+    /// it is withdrawn without a wake.
+    pub(crate) fn settle(&self, awaits_progress: bool) {
+        let woken = PROGRESS.lock().ok().and_then(|mut waiters| {
+            let index = waiters.iter().position(|waiter| waiter.token == self.0)?;
+            if awaits_progress && waiters[index].state == ProgressState::Reading {
+                waiters[index].state = ProgressState::Awaiting;
+                return None;
+            }
+            let waiter = waiters.swap_remove(index);
+            awaits_progress.then_some(waiter.waker)
+        });
+        // Outside the lock: a waker may read again at once.
+        if let Some(waker) = woken {
+            waker.wake();
         }
     }
     pub(crate) const fn token(&self) -> u64 {
@@ -276,8 +306,14 @@ pub(crate) fn notify_progress_except(own: u64) {
     let woken = PROGRESS.lock().map_or_else(
         |_| Vec::new(),
         |mut waiters| {
-            let (keep, wake): (Vec<_>, Vec<_>) =
-                waiters.drain(..).partition(|waiter| waiter.token == own);
+            let (wake, mut keep): (Vec<_>, Vec<_>) = waiters
+                .drain(..)
+                .partition(|waiter| waiter.token != own && waiter.state == ProgressState::Awaiting);
+            for waiter in &mut keep {
+                if waiter.token != own {
+                    waiter.state = ProgressState::Notified;
+                }
+            }
             *waiters = keep;
             wake
         },
@@ -344,10 +380,14 @@ mod tests {
         // assert only facts that a concurrent notification cannot change.
         let other_count = Arc::new(Count(AtomicUsize::new(0)));
         let own = ProgressRegistration::new(&Waker::noop().clone(), (u64::MAX, 1));
-        let _other = ProgressRegistration::new(&Waker::from(other_count.clone()), (u64::MAX, 2));
+        let other = ProgressRegistration::new(&Waker::from(other_count.clone()), (u64::MAX, 2));
+        other.settle(true);
         notify_progress_except(own.token());
-        assert_eq!(other_count.0.load(Ordering::SeqCst), 1);
-        own.withdraw();
+        // By this notification or a concurrent one, which may still be about to.
+        bmux_test_support::wait::until("the other reader's wake", || {
+            other_count.0.load(Ordering::SeqCst) == 1
+        });
+        own.settle(false);
         assert!(
             PROGRESS
                 .lock()
@@ -362,20 +402,24 @@ mod tests {
     /// before it.
     #[test]
     fn retried_reader_replaces_its_registration() {
-        let earlier = Arc::new(Count(AtomicUsize::new(0)));
         let reader = (u64::MAX - 1, 7);
-        let _first = ProgressRegistration::new(&Waker::from(earlier.clone()), reader);
-        let latest = ProgressRegistration::new(&Waker::noop().clone(), reader);
-        notify_progress_except(latest.token());
-        assert_eq!(earlier.0.load(Ordering::SeqCst), 0);
-        latest.withdraw();
-        assert!(
-            PROGRESS
-                .lock()
-                .unwrap()
+        let registered = || {
+            let waiters = PROGRESS.lock().unwrap();
+            waiters
                 .iter()
-                .all(|waiter| waiter.reader != reader)
-        );
+                .filter(|waiter| waiter.reader == reader)
+                .map(|waiter| waiter.token)
+                .collect::<Vec<_>>()
+        };
+        let first = ProgressRegistration::new(Waker::noop(), reader);
+        assert_eq!(registered(), [first.token()]);
+        let latest = ProgressRegistration::new(Waker::noop(), reader);
+        assert_eq!(registered(), [latest.token()]);
+        // The read replaced ends without a say in the latest one's registration.
+        first.settle(false);
+        assert_eq!(registered(), [latest.token()]);
+        latest.settle(false);
+        assert_eq!(registered(), Vec::<u64>::new());
     }
 
     #[test]
@@ -385,5 +429,27 @@ mod tests {
             std::mem::size_of::<NativePluginDescriptorV3>()
         );
         assert_eq!(CAP_HOST_WAKE_V1 & super::super::SCOPED_CAPABILITIES, 0);
+    }
+
+    /// Progress notified while a read runs reaches its reader if the read ends
+    /// awaiting progress, and never otherwise.
+    #[test]
+    fn progress_during_a_read_wakes_only_a_reader_that_awaits_it() {
+        for awaits_progress in [false, true] {
+            let wakes = usize::from(awaits_progress);
+            let count = Arc::new(Count(AtomicUsize::new(0)));
+            let read = ProgressRegistration::new(
+                &Waker::from(count.clone()),
+                (u64::MAX - 2, u64::from(awaits_progress)),
+            );
+            notify_progress();
+            notify_progress();
+            assert_eq!(count.0.load(Ordering::SeqCst), 0, "woken during its read");
+            read.settle(awaits_progress);
+            assert_eq!(count.0.load(Ordering::SeqCst), wakes);
+            // Settled either way: later progress is not the reader's again.
+            notify_progress();
+            assert_eq!(count.0.load(Ordering::SeqCst), wakes);
+        }
     }
 }

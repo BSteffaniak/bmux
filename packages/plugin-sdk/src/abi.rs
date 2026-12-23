@@ -724,9 +724,7 @@ impl NativeAdapter {
         let registration = host_wake::ProgressRegistration::new(&waker, (id, operation_id));
         let (status, awaits_progress) =
             unsafe { self.read_polled(id, operation_id, output, capacity, length, &waker) };
-        if !awaits_progress {
-            registration.withdraw();
-        }
+        registration.settle(awaits_progress);
         // This poll may have released the operation or drained callbacks that
         // other readers observed as BUSY. Never wake our own registration.
         host_wake::notify_progress_except(registration.token());
