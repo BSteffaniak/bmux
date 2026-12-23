@@ -327,7 +327,8 @@ struct ServerState {
     /// operation on that interface.
     express_routes: std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>,
     service_resolver: Mutex<Option<Arc<ServiceResolverHandler>>>,
-    plugin_state_replayers: Mutex<Vec<PluginStateReplayer>>,
+    /// The plugin bus kinds forwarded to streaming clients.
+    plugin_forwarders: Mutex<Vec<PluginForwarder>>,
     #[cfg(feature = "device-seal")]
     device_seal_pending: AsyncMutex<BTreeMap<Uuid, DeviceSealPending>>,
 }
@@ -340,7 +341,24 @@ struct DeviceSealPending {
 
 type PluginStateReplayer = Arc<dyn Fn() -> Option<Event> + Send + Sync>;
 
+/// One plugin bus kind's way to streaming clients: at most one per kind, so
+/// forwarding a kind again (its plugin was replaced) never sends it twice.
+struct PluginForwarder {
+    kind: String,
+    /// Reads a state kind's retained value for clients that attach later.
+    replay: Option<PluginStateReplayer>,
+    task: switchy_async::task::JoinHandle<()>,
+}
+
 impl ServerState {
+    /// What reads each forwarded state kind's retained value.
+    fn state_replayers(&self) -> Vec<PluginStateReplayer> {
+        self.plugin_forwarders.lock().map_or_else(
+            |_| Vec::new(),
+            |kept| kept.iter().filter_map(|kept| kept.replay.clone()).collect(),
+        )
+    }
+
     fn is_express_route(&self, interface_id: &str, operation: &str) -> bool {
         self.express_routes.read().is_ok_and(|routes| {
             !routes.is_empty()
@@ -361,6 +379,21 @@ pub struct ServiceRoute {
 
 /// A routed service endpoint: every operation of one interface.
 type ServiceEndpoint = (String, bmux_ipc::InvokeServiceKind, String);
+
+/// Where `service` is routed; `None` for an event service, which is not
+/// invocable.
+fn service_endpoint(service: &bmux_plugin_sdk::PluginService) -> Option<ServiceEndpoint> {
+    let kind = match service.kind {
+        bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
+        bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
+        bmux_plugin_sdk::ServiceKind::Event => return None,
+    };
+    Some((
+        service.capability.as_str().to_string(),
+        kind,
+        service.interface_id.clone(),
+    ))
+}
 
 /// Declared BPDL access classes of one service endpoint.
 #[derive(Debug, Clone, Default)]
@@ -1705,23 +1738,14 @@ impl BmuxServer {
     /// Returns an error when the declaration is an event service or the
     /// access bookkeeping is unavailable.
     pub fn declare_service_access(&self, service: &bmux_plugin_sdk::PluginService) -> Result<()> {
-        let kind = match service.kind {
-            bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
-            bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
-            bmux_plugin_sdk::ServiceKind::Event => {
-                bmux_error::bail!("event services are not invocable routes")
-            }
-        };
+        let endpoint = service_endpoint(service)
+            .ok_or_else(|| bmux_error::err!("event services are not invocable routes"))?;
         self.state
             .route_access
             .lock()
             .map_err(|_| bmux_error::err!("route access bookkeeping unavailable"))?
             .insert(
-                (
-                    service.capability.as_str().to_string(),
-                    kind,
-                    service.interface_id.clone(),
-                ),
+                endpoint,
                 DeclaredAccess {
                     interface: service.access,
                     operations: service.operation_access.clone(),
@@ -1941,7 +1965,7 @@ impl BmuxServer {
                 service_registry: Mutex::new(ServiceRegistry::default()),
                 express_routes: std::sync::RwLock::new(BTreeMap::new()),
                 service_resolver: Mutex::new(None),
-                plugin_state_replayers: Mutex::new(Vec::new()),
+                plugin_forwarders: Mutex::new(Vec::new()),
                 #[cfg(feature = "device-seal")]
                 device_seal_pending: AsyncMutex::new(BTreeMap::new()),
             }),
@@ -2207,6 +2231,51 @@ impl BmuxServer {
         Ok(())
     }
 
+    /// Remove one declared service endpoint: its handlers for every operation
+    /// and its declared access. Later requests find no route; requests already
+    /// dispatched keep the handler they run on.
+    ///
+    /// # Errors
+    /// Returns an error if the registry or access bookkeeping is unavailable.
+    pub fn unregister_service(&self, service: &bmux_plugin_sdk::PluginService) -> Result<()> {
+        let Some(endpoint) = service_endpoint(service) else {
+            return Ok(());
+        };
+        let serves = |route: &ServiceRoute| {
+            route.capability == endpoint.0
+                && route.kind == endpoint.1
+                && route.interface_id == endpoint.2
+        };
+        let mut registry = self
+            .state
+            .service_registry
+            .lock()
+            .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
+        registry.handlers.retain(|route, _| !serves(route));
+        registry.checked_handlers.retain(|route| !serves(route));
+        registry.stream_handlers.retain(|route, _| !serves(route));
+        drop(registry);
+        self.state
+            .route_access
+            .lock()
+            .map_err(|_| bmux_error::err!("route access bookkeeping unavailable"))?
+            .remove(&endpoint);
+        Ok(())
+    }
+
+    /// Forget the access classes `plugin_id` declared for its commands.
+    ///
+    /// # Errors
+    /// Returns an error when the access bookkeeping is unavailable.
+    pub fn withdraw_command_access(&self, plugin_id: &str) -> Result<()> {
+        self.state
+            .command_access
+            .lock()
+            .map_err(|_| bmux_error::err!("command access bookkeeping unavailable"))?
+            .retain(|(owner, _), _| owner != plugin_id);
+        Ok(())
+    }
+
     /// Mark a service `(interface_id, operation)` route as express-ordered.
     ///
     /// Command requests matching an express route execute in strict arrival
@@ -2313,7 +2382,7 @@ impl BmuxServer {
             })?;
         let kind_string = kind.as_str().to_string();
         let state = Arc::downgrade(&self.state);
-        switchy_async::task::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             loop {
                 let Ok(payload) = rx.recv().await else {
                     return;
@@ -2345,7 +2414,7 @@ impl BmuxServer {
                 }
             }
         });
-        Ok(())
+        self.keep_forwarder(kind, None, task)
     }
 
     /// Spawn a forwarder for a plugin state channel (the `@state
@@ -2386,36 +2455,34 @@ impl BmuxServer {
         let replay_kind = kind.clone();
         let replay_kind_string = kind_string.clone();
         let replay_bus = Arc::downgrade(&self.state.plugin_events);
-        if let Ok(mut replayers) = self.state.plugin_state_replayers.lock() {
-            replayers.push(Arc::new(move || {
-                let (current, _rx) = replay_bus
-                    .upgrade()?
-                    .subscribe_state::<T>(&replay_kind)
-                    .ok()?;
-                let encoded = match serde_json::to_vec(current.as_ref()) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        switchy_log::warn!(
-                            kind = %replay_kind_string,
-                            error = %error,
-                            "failed encoding retained plugin bus state for client replay",
-                        );
-                        return None;
-                    }
-                };
-                Some(Event::PluginBusEvent {
-                    kind: replay_kind_string.clone(),
-                    payload: encoded,
-                })
-            }));
-        }
+        let replay: PluginStateReplayer = Arc::new(move || {
+            let (current, _rx) = replay_bus
+                .upgrade()?
+                .subscribe_state::<T>(&replay_kind)
+                .ok()?;
+            let encoded = match serde_json::to_vec(current.as_ref()) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    switchy_log::warn!(
+                        kind = %replay_kind_string,
+                        error = %error,
+                        "failed encoding retained plugin bus state for client replay",
+                    );
+                    return None;
+                }
+            };
+            Some(Event::PluginBusEvent {
+                kind: replay_kind_string.clone(),
+                payload: encoded,
+            })
+        });
 
         // Do not emit `_initial` here: this forwarder starts during server
         // bootstrap, before attach clients have connected. Instead, register a
         // replay closure above so each client receives the retained value when
         // it enables event-push delivery, then forward live changes below.
 
-        switchy_async::task::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             while rx.changed().await.is_ok() {
                 let Some(state_ref) = state.upgrade() else {
                     return;
@@ -2445,7 +2512,7 @@ impl BmuxServer {
                 }
             }
         });
-        Ok(())
+        self.keep_forwarder(kind, Some(replay), task)
     }
 
     /// Forward a plugin's serialized (JSON) state channel to streaming
@@ -2468,25 +2535,24 @@ impl BmuxServer {
         let replay_kind = kind.clone();
         let replay_kind_string = kind_string.clone();
         let replay_bus = Arc::downgrade(&self.state.plugin_events);
-        if let Ok(mut replayers) = self.state.plugin_state_replayers.lock() {
-            replayers.push(Arc::new(move || {
-                let (current, _rx) = replay_bus
-                    .upgrade()?
-                    .subscribe_state::<serde_json::Value>(&replay_kind)
-                    .ok()?;
-                if current.is_null() {
-                    return None;
-                }
-                Some(Event::PluginBusEvent {
-                    kind: replay_kind_string.clone(),
-                    payload: serde_json::to_vec(current.as_ref()).ok()?,
-                })
-            }));
-        }
+        let replay: PluginStateReplayer = Arc::new(move || {
+            let (current, _rx) = replay_bus
+                .upgrade()?
+                .subscribe_state::<serde_json::Value>(&replay_kind)
+                .ok()?;
+            if current.is_null() {
+                return None;
+            }
+            Some(Event::PluginBusEvent {
+                kind: replay_kind_string.clone(),
+                payload: serde_json::to_vec(current.as_ref()).ok()?,
+            })
+        });
         let state = Arc::downgrade(&self.state);
         let bus = Arc::downgrade(&self.state.plugin_events);
+        let forwarded = kind;
         let kind = kind.clone();
-        switchy_async::task::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             loop {
                 let Some(events) = bus.upgrade() else {
                     return;
@@ -2527,7 +2593,7 @@ impl BmuxServer {
                 }
             }
         });
-        Ok(())
+        self.keep_forwarder(forwarded, Some(replay), task)
     }
 
     /// Forward a plugin's stream channel (ordered opaque bytes, such as a
@@ -2549,8 +2615,9 @@ impl BmuxServer {
         let kind_string = kind.as_str().to_string();
         let state = Arc::downgrade(&self.state);
         let bus = Arc::downgrade(&self.state.plugin_events);
+        let forwarded = kind;
         let kind = kind.clone();
-        switchy_async::task::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             loop {
                 let Some(events) = bus.upgrade() else {
                     return;
@@ -2597,6 +2664,55 @@ impl BmuxServer {
                 }
             }
         });
+        self.keep_forwarder(forwarded, None, task)
+    }
+
+    /// Keep `kind`'s forwarder, ending the one it replaces.
+    fn keep_forwarder(
+        &self,
+        kind: &bmux_plugin_sdk::PluginEventKind,
+        replay: Option<PluginStateReplayer>,
+        task: switchy_async::task::JoinHandle<()>,
+    ) -> Result<()> {
+        let mut forwarders = self
+            .state
+            .plugin_forwarders
+            .lock()
+            .map_err(|_| bmux_error::err!("plugin forwarder bookkeeping unavailable"))?;
+        let forwarder = PluginForwarder {
+            kind: kind.as_str().to_string(),
+            replay,
+            task,
+        };
+        if let Some(kept) = forwarders
+            .iter_mut()
+            .find(|kept| kept.kind == forwarder.kind)
+        {
+            std::mem::replace(kept, forwarder).task.abort();
+        } else {
+            forwarders.push(forwarder);
+        }
+        drop(forwarders);
+        Ok(())
+    }
+
+    /// Stop forwarding `kind` to streaming clients, now and for clients that
+    /// attach later. A kind that is not forwarded is left alone.
+    ///
+    /// # Errors
+    /// Returns an error when the forwarder bookkeeping is unavailable.
+    pub fn stop_plugin_bus_forwarder(&self, kind: &bmux_plugin_sdk::PluginEventKind) -> Result<()> {
+        self.state
+            .plugin_forwarders
+            .lock()
+            .map_err(|_| bmux_error::err!("plugin forwarder bookkeeping unavailable"))?
+            .retain(|kept| {
+                let stops = kept.kind == kind.as_str();
+                if stops {
+                    kept.task.abort();
+                }
+                !stops
+            });
         Ok(())
     }
 
@@ -4408,11 +4524,7 @@ async fn replay_retained_plugin_state_to_client(
     frame_tx: &mpsc::BoundedSender<Vec<u8>>,
     frame_codec: Option<&dyn bmux_ipc::compression::CompressionCodec>,
 ) {
-    let replayers = state
-        .plugin_state_replayers
-        .lock()
-        .map_or_else(|_| Vec::new(), |guard| guard.clone());
-    for replayer in replayers {
+    for replayer in state.state_replayers() {
         let Some(event) = replayer() else {
             continue;
         };
@@ -5577,8 +5689,9 @@ mod tests {
             serde_json::json!({ "revision": 2 })
         );
         // Clients that attach later receive the retained value.
-        let replayers = server.state.plugin_state_replayers.lock().unwrap().clone();
-        let replayed = replayers
+        let replayed = server
+            .state
+            .state_replayers()
             .iter()
             .find_map(|replay| replay())
             .expect("replayed");
@@ -5586,6 +5699,72 @@ mod tests {
             replayed,
             Event::PluginBusEvent { kind: replayed_kind, .. } if replayed_kind == kind.as_str()
         ));
+    }
+
+    #[switchy_async::test]
+    async fn a_kind_is_forwarded_once_and_can_be_stopped() {
+        let server = BmuxServer::new(IpcEndpoint::unix_socket("/tmp/forward-once.sock"));
+        let bus = server.plugin_event_bus();
+        let kind = bmux_plugin_sdk::PluginEventKind::from_static("example.live/state");
+        bus.register_json_state_channel(kind.clone()).unwrap();
+        let mut events = server.state.event_broadcast.subscribe();
+        // The plugin was replaced: its successor's channel is forwarded anew.
+        server.spawn_plugin_bus_json_state_forwarder(&kind).unwrap();
+        server.spawn_plugin_bus_json_state_forwarder(&kind).unwrap();
+        switchy_async::task::yield_now().await;
+        bus.emit_json(&kind, &serde_json::json!({ "revision": 1 }))
+            .unwrap();
+        next_plugin_bus_event(&mut events).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+        assert!(events.try_recv().is_err(), "one event per publication");
+        assert_eq!(server.state.state_replayers().len(), 1);
+
+        server.stop_plugin_bus_forwarder(&kind).unwrap();
+        bus.emit_json(&kind, &serde_json::json!({ "revision": 2 }))
+            .unwrap();
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+        assert!(events.try_recv().is_err(), "a stopped kind is silent");
+        assert!(server.state.state_replayers().is_empty());
+    }
+
+    #[test]
+    fn an_unregistered_service_has_no_route_or_access_left() {
+        let server = BmuxServer::new(IpcEndpoint::unix_socket("/tmp/unregister.sock"));
+        let service = bmux_plugin_sdk::PluginService {
+            capability: bmux_plugin_sdk::HostScope::new("example.live.use").unwrap(),
+            kind: bmux_plugin_sdk::ServiceKind::Query,
+            interface_id: "live-state/v1".to_string(),
+            concurrency: None,
+            reentrant_operations: BTreeSet::new(),
+            access: Some(RouteAccess::Observe),
+            operation_access: BTreeMap::new(),
+        };
+        let register = |interface: &str| {
+            server
+                .register_checked_service_handler_with_metadata(
+                    "example.live.use",
+                    bmux_ipc::InvokeServiceKind::Query,
+                    interface,
+                    "*",
+                    |_, _, payload| async move { Ok(ServiceInvokeOutput::from(payload)) },
+                )
+                .unwrap();
+        };
+        register("live-state/v1");
+        register("other-state/v1");
+        server.declare_service_access(&service).unwrap();
+        server
+            .declare_command_access("example.live", "edition", RouteAccess::Input)
+            .unwrap();
+
+        server.unregister_service(&service).unwrap();
+        server.withdraw_command_access("example.live").unwrap();
+        let registry = server.state.service_registry.lock().unwrap();
+        assert_eq!(registry.handlers.len(), 1, "another service stays");
+        assert_eq!(registry.checked_handlers.len(), 1);
+        drop(registry);
+        assert!(server.state.route_access.lock().unwrap().is_empty());
+        assert!(server.state.command_access.lock().unwrap().is_empty());
     }
 
     #[cfg(unix)]
