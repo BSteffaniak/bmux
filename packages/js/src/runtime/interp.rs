@@ -239,6 +239,16 @@ impl Runtime {
         // bytes live as long as `code` keeps its value, and `reload!` replaces both together;
         // a frame's code is compiled (`running_code`).
         let mut bytes: &[u8] = unsafe { &*std::ptr::from_ref::<[u8]>(code.running_code()) };
+        // The current frame's first register: `self.stack`'s buffer at `base`. It is taken
+        // again (`sync_regs!`) wherever the stack may have grown (a frame pushed, the slow
+        // path, a native call) or the frame changed (`reload!`), so register accesses are one
+        // load from it rather than the stack's buffer plus `base`.
+        let mut regs: *mut Val = self.stack.as_mut_ptr().wrapping_add(base);
+        macro_rules! sync_regs {
+            () => {
+                regs = self.stack.as_mut_ptr().wrapping_add(base);
+            };
+        }
         macro_rules! reload {
             () => {{
                 fi = self.frames.len() - 1;
@@ -250,26 +260,28 @@ impl Runtime {
                 bytes = unsafe { &*std::ptr::from_ref::<[u8]>(code.running_code()) };
                 base = self.frames[fi].base;
                 next = self.frames[fi].pc;
+                sync_regs!();
             }};
         }
         // Register `$i` of the current frame. SAFETY (here and in `set_r!`): the code was
-        // verified, so `$i` is below the function's register count, and the stack holds the
-        // top frame's registers (`base .. base + num_regs`) while it runs.
+        // verified, so `$i` is below the function's register count, the stack holds the top
+        // frame's registers (`base .. base + num_regs`) while it runs, and `regs` points at
+        // the first of them (taken since the stack last grew).
         macro_rules! r {
             ($i:expr) => {
                 *{
-                    let at = base + $i as usize;
-                    debug_assert!(at < self.stack.len());
-                    unsafe { self.stack.get_unchecked(at) }
+                    debug_assert!(base + ($i as usize) < self.stack.len());
+                    debug_assert!(std::ptr::eq(regs, self.stack.as_ptr().wrapping_add(base)));
+                    unsafe { &*regs.add($i as usize) }
                 }
             };
         }
         macro_rules! set_r {
             ($i:expr, $v:expr) => {{
                 let v = $v;
-                let at = base + $i as usize;
-                debug_assert!(at < self.stack.len());
-                *unsafe { self.stack.get_unchecked_mut(at) } = v;
+                debug_assert!(base + ($i as usize) < self.stack.len());
+                debug_assert!(std::ptr::eq(regs, self.stack.as_ptr().wrapping_add(base)));
+                *unsafe { &mut *regs.add($i as usize) } = v;
             }};
         }
         // Instructions until the next periodic check (every instruction under a step limit,
@@ -356,7 +368,10 @@ impl Runtime {
                 ($instr:expr) => {{
                     self.frames[fi].pc = next;
                     match self.exec_slow($instr, pc, entry)? {
-                        Flow::Next => next = self.frames[fi].pc,
+                        Flow::Next => {
+                            next = self.frames[fi].pc;
+                            sync_regs!();
+                        }
                         Flow::Reload => reload!(),
                         Flow::Done(v) => return Ok(Val::from(v)),
                     }
@@ -953,6 +968,8 @@ impl Runtime {
                             base + args as usize,
                             argc as usize,
                         )?;
+                        // The native may have run script, which can grow the stack.
+                        sync_regs!();
                         set_r!(dst, Val::from(v));
                     }
                     op::Return => {
