@@ -198,7 +198,7 @@ racer's last change (`4618c91b1`), so the two do not draw exactly the same frame
 Three crates, so that only programs that draw link a graphics API:
 
 | Crate | Links wgpu | What it does |
-|---|---|---|
+| --- | --- | --- |
 | `bmux_render_policy` | no | Settings with their sources, adapter ranking, and `resolve`: what a renderer runs on and why. Pure functions. |
 | `bmux_gpu` | yes | Enumeration, the device, loss and retry, self-checks, readback, pipeline cache. |
 | `bmux_gpu_probe` | yes | The `bmux-gpu-probe` executable behind `bmux render backends`. |
@@ -279,7 +279,7 @@ client from depending on wgpu, even optionally. The size and start time alone
 would not have decided it (release build, x86-64 Linux):
 
 | | `bmux` | wgpu linked into it | `bmux-gpu-probe` |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Size | 398.8 MB | 401.5 MB (+2.7 MB, 0.7%) | 5.2 MB |
 | `bmux --version`, median of 80, two rounds | 160 and 75 ms | 146 and 71 ms | |
 
@@ -309,6 +309,7 @@ and computing the check pattern on each. Live discrete selection was **not run**
 machine's RTX 4070 was in an error state (`nvidia-smi`: "GPU requires reset") and
 its Vulkan driver did not load. Discrete ranking is covered by unit tests over
 adapter lists.
+
 ## HW5: CRC-32 and Adler-32
 
 `switchy_deflate` (in MoosicBox) checksums PNG chunks, zlib and gzip streams and
@@ -361,7 +362,7 @@ compression does not measurably change.
 The aarch64 versions pass the same tests under QEMU's user-mode emulation. They
 have not run on hardware, so their speed and thresholds are unmeasured.
 
-### Simulations
+### Checksums in simulations
 
 `simulation/support` turns on the crate's `simulator` feature, which builds only
 the portable versions. A simulation that links `switchy_deflate` without

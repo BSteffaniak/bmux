@@ -591,7 +591,6 @@ costs the double-heavy workloads (navier-stokes, raytrace), and every `Val::as_n
 user would change. Revisit if bitwise-heavy code becomes a target; compressed integer
 element storage gets most of the element-key benefit without a tag.
 
-
 ## Measurement (Track J0)
 
 Wall time on the shared development machine moves by tens of percent between runs, so the

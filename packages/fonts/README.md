@@ -25,7 +25,7 @@ phantom points), outlines and rasterization.
 
 Tables: the table directory, `head`, `hhea`, `vhea`, `hmtx`, `vmtx`, `maxp`,
 `name`, `OS/2`, `post`, `cmap`, `loca` / `glyf` (simple and composite),
-`CFF ` and `CFF2` (Type 2 charstrings, `blend` / `vsindex`, CID fonts),
+`CFF` and `CFF2` (Type 2 charstrings, `blend` / `vsindex`, CID fonts),
 `kern`, `GDEF`, `GSUB`, `GPOS` (with feature variations), `fvar`, `avar`,
 `gvar` (with IUP), `HVAR`, `MVAR`, `COLR` v0 / v1, `CPAL`, `sbix`,
 `CBLC` / `CBDT`, `VORG`. The deprecated CFF `seac` accent form is composed.
