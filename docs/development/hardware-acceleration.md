@@ -402,6 +402,10 @@ arrives alone gains less, since there is nothing to read with it.
 `recvfrom` calls per frame fell from 2 to 0.006 (100 B) and 0.25 (16 KB), and rose from 3.8 to 6.1 for
 1 MB frames, counted under strace.
 
+Possible later work: `switchy_async`'s driver allocates a small list each time it wakes for data
+(`Driver::dispatch`), which is why a 1 MB frame, read in several waits, takes about six allocations.
+It could keep the list.
+
 Images hardly change: 30 images a second of 1920x1080 cost the client 6.10 / 6.82 ms each before and
 6.43 / 6.65 ms after. Compression and JSON are nearly all of that.
 
