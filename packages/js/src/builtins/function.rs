@@ -62,10 +62,10 @@ fn throw_type_error(
     // extension), like other engines; every other receiver gets the TypeError.
     if let Value::Object(g) = this
         && let ObjectKind::Function(c) = &rt.heap.obj(*g).kind
-        && !c.code.strict
-        && c.code.kind == crate::ast::FunctionKind::Normal
-        && !c.code.is_async
-        && !c.code.is_generator
+        && !c.code().strict
+        && c.code().kind == crate::ast::FunctionKind::Normal
+        && !c.code().is_async
+        && !c.code().is_generator
     {
         return Ok(Value::Null);
     }
@@ -168,8 +168,8 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
     let g = *g;
     match &rt.heap.obj(g).kind {
         ObjectKind::Function(c) => {
-            if let Some(src) = c.code.source() {
-                let (a, b) = c.code.span;
+            if let Some(src) = c.code().source() {
+                let (a, b) = c.code().span;
                 if let Some(text) = src.get(a as usize..b as usize) {
                     let text = text.to_string();
                     return Ok(Value::string_in(text, &mut rt.heap));

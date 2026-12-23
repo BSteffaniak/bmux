@@ -324,10 +324,15 @@ pub struct NativeFunction {
 }
 
 /// A bytecode function object.
+///
+/// Its code is its function's instance ([`FunctionCode`]), or, for a closure of a function
+/// no call ran yet, the instance of the function its code is nested in and the constant
+/// holding it: most functions a page defines never run, and those need no instance of their
+/// own. The first call makes (or finds) the function's instance and keeps it.
 #[derive(Debug, Clone)]
 pub struct Closure {
-    /// The compiled code.
-    pub code: Rc<FunctionCode>,
+    /// The function's instance, or the instance its code is nested in (see `nested`).
+    code: Rc<FunctionCode>,
     /// The captured environment.
     pub env: Option<Gc>,
     /// `[[HomeObject]]` for `super` lookups.
@@ -339,6 +344,196 @@ pub struct Closure {
     pub is_class_constructor: bool,
     /// `[[Realm]]` (a [`crate::runtime::Realm`] index).
     pub realm: u32,
+    /// `READY` (0): `code` is the function's instance and compiled; `OWN` (`u16::MAX`): its
+    /// instance, perhaps a placeholder still; else the function is constant `nested - 1` of
+    /// `code` (in the closure's padding).
+    nested: u16,
+}
+
+// Function objects' cells hold it.
+const _: () = assert!(std::mem::size_of::<Closure>() <= 32);
+
+/// [`Closure::nested`] for a closure whose code is its function's compiled instance.
+const READY: u16 = 0;
+/// [`Closure::nested`] for a closure whose code is its function's instance, perhaps a
+/// placeholder.
+const OWN: u16 = u16::MAX;
+
+/// A closure's code (see [`Closure`]): its function's instance, or the instance its code is
+/// nested in and the constant holding it.
+#[derive(Debug, Clone)]
+pub struct ClosureCode {
+    code: Rc<FunctionCode>,
+    nested: u16,
+}
+
+impl ClosureCode {
+    /// The function's instance.
+    #[must_use]
+    pub fn instance(code: Rc<FunctionCode>) -> Self {
+        let nested = if code.is_placeholder() { OWN } else { READY };
+        Self { code, nested }
+    }
+
+    /// The function constant `index` of `parent` holds, without an instance of it; `None`
+    /// when the constant is not a function (class constructors are made with their
+    /// instances) or the index does not fit.
+    #[must_use]
+    pub fn nested_in(parent: &Rc<FunctionCode>, index: usize) -> Option<Self> {
+        let nested = u16::try_from(index + 1).ok().filter(|&n| n != OWN)?;
+        match parent.consts.get(index)? {
+            crate::bytecode::Const::Function(f) if !f.is_class_constructor => {}
+            _ => return None,
+        }
+        Some(Self {
+            code: Rc::clone(parent),
+            nested,
+        })
+    }
+
+    /// The function's code.
+    #[must_use]
+    pub fn code(&self) -> &crate::bytecode::Code {
+        resolve(&self.code, self.nested)
+    }
+
+    /// The function's code as the code around it holds it (a placeholder's, not the body its
+    /// instance took).
+    #[must_use]
+    pub fn named(&self) -> &crate::bytecode::Code {
+        match self.nested {
+            READY | OWN => self.code.placeholder().unwrap_or(&self.code),
+            _ => self.code(),
+        }
+    }
+
+    /// The function's instance, if one was made.
+    #[must_use]
+    pub fn made(&self) -> Option<&Rc<FunctionCode>> {
+        match self.nested {
+            READY | OWN => Some(&self.code),
+            n => self.code.nested_made(usize::from(n - 1)),
+        }
+    }
+}
+
+/// The code of a closure's function, given its `code` and `nested`.
+#[inline]
+fn resolve(code: &Rc<FunctionCode>, nested: u16) -> &crate::bytecode::Code {
+    match nested {
+        READY | OWN => code,
+        n => code
+            .nested_code(usize::from(n - 1))
+            .map_or(&**code, |c| &**c),
+    }
+}
+
+impl Closure {
+    /// A closure of the function `code` is an instance of.
+    #[must_use]
+    pub fn new(code: Rc<FunctionCode>, env: Option<Gc>, home: Option<Gc>, realm: u32) -> Self {
+        Self::of(ClosureCode::instance(code), env, home, realm)
+    }
+
+    /// A closure with the code `code`.
+    #[must_use]
+    pub fn of(code: ClosureCode, env: Option<Gc>, home: Option<Gc>, realm: u32) -> Self {
+        Self {
+            code: code.code,
+            env,
+            home,
+            class: None,
+            is_class_constructor: false,
+            realm,
+            nested: code.nested,
+        }
+    }
+
+    /// The closure's code.
+    #[must_use]
+    pub fn closure_code(&self) -> ClosureCode {
+        ClosureCode {
+            code: Rc::clone(&self.code),
+            nested: self.nested,
+        }
+    }
+
+    /// Writes the code of a closure whose cell holds bits copied from another heap, which
+    /// are overwritten without being read or dropped.
+    ///
+    /// # Safety
+    ///
+    /// `this` points to such a closure, valid for writes.
+    pub unsafe fn write_code(this: *mut Self, code: &ClosureCode) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            std::ptr::addr_of_mut!((*this).code).write(Rc::clone(&code.code));
+            std::ptr::addr_of_mut!((*this).nested).write(code.nested);
+        }
+    }
+
+    /// The function's compiled instance, when the closure has it (calls take the fast way).
+    #[inline]
+    #[must_use]
+    pub const fn ready(&self) -> Option<&Rc<FunctionCode>> {
+        if self.nested == READY {
+            Some(&self.code)
+        } else {
+            None
+        }
+    }
+
+    /// The function's instance, when the closure has it (it may be a placeholder still).
+    #[inline]
+    #[must_use]
+    pub const fn instance(&self) -> Option<&Rc<FunctionCode>> {
+        if self.nested == READY || self.nested == OWN {
+            Some(&self.code)
+        } else {
+            None
+        }
+    }
+
+    /// For a closure without its function's instance: the instance its code is nested in and
+    /// the constant's index.
+    #[inline]
+    #[must_use]
+    pub const fn nested(&self) -> Option<(&Rc<FunctionCode>, usize)> {
+        if self.nested == READY || self.nested == OWN {
+            None
+        } else {
+            Some((&self.code, (self.nested - 1) as usize))
+        }
+    }
+
+    /// The function's code (the placeholder's, or its body's once its instance took it).
+    #[inline]
+    #[must_use]
+    pub fn code(&self) -> &crate::bytecode::Code {
+        resolve(&self.code, self.nested)
+    }
+
+    /// Gives the closure its function's instance.
+    pub fn set_instance(&mut self, code: Rc<FunctionCode>) {
+        self.nested = if code.is_placeholder() { OWN } else { READY };
+        self.code = code;
+    }
+
+    /// Whether a call may take the fast way, which a class constructor's never does: the
+    /// function's flag, or for a closure without its instance (never a class constructor),
+    /// the flag of the code it is nested in, which at worst sends the call the slow way.
+    #[inline]
+    #[must_use]
+    pub fn may_call_fast(&self) -> bool {
+        !self.code.is_class_constructor()
+    }
+
+    /// The function's compiled instance when the closure has it and it is a constructor.
+    #[inline]
+    #[must_use]
+    pub fn ready_constructor(&self) -> Option<&Rc<FunctionCode>> {
+        self.ready().filter(|c| c.is_constructor())
+    }
 }
 
 /// A class constructor's instance elements.

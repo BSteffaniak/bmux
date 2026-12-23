@@ -716,7 +716,8 @@ impl Runtime {
         if let Value::Object(g) = new_target
             && let ObjectKind::Function(c) = &self.heap.obj(*g).kind
         {
-            let learned = c.code.slack.slots.get();
+            // A closure without its instance never constructed anything.
+            let learned = c.instance().map_or(0, |code| code.slack.slots.get());
             if learned != 0 {
                 return learned;
             }

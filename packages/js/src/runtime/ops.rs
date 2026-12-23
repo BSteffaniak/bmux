@@ -257,7 +257,7 @@ impl Runtime {
     pub(crate) fn is_constructor(&self, v: &Value) -> bool {
         let Value::Object(g) = v else { return false };
         match &self.heap.obj(*g).kind {
-            ObjectKind::Function(c) => c.code.is_constructor(),
+            ObjectKind::Function(c) => c.code().is_constructor(),
             ObjectKind::Native(n) => n.constructor,
             ObjectKind::Bound(b) => self.is_constructor(&Value::Object(b.target)),
             ObjectKind::Proxy(p) => p.constructor,

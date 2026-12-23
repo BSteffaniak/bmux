@@ -14,8 +14,8 @@ use crate::bytecode::{
 use crate::heap::MAX_INLINE_SLOTS;
 use crate::heap::{Env, EnvSlots};
 use crate::object::{
-    Closure, FieldRecord, ForInData, IterKind, NativeImpl, Object, ObjectKind, OwnProperty,
-    PrivateElement, Slot,
+    Closure, ClosureCode, FieldRecord, ForInData, IterKind, NativeImpl, Object, ObjectKind,
+    OwnProperty, PrivateElement, Slot,
 };
 use crate::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, PRIVATE, WEC, WRITABLE};
 use crate::string::{ConstStr, JsStr};
@@ -319,11 +319,11 @@ impl Runtime {
             let pc = next;
             debug_assert!(
                 pc < bytes.len(),
-                "pc {pc} past {} bytes of {:?} (lazy: {}, compiled: {})",
+                "pc {pc} past {} bytes of {:?} (lazy: {}, took its body: {})",
                 bytes.len(),
                 code.name.to_rust_string(),
                 code.lazy.is_some(),
-                code.compiled.get().is_some()
+                code.taken_body().is_some()
             );
             // SAFETY: `pc` is the start of a verified instruction (see `dec!`).
             let op = unsafe { *bytes.get_unchecked(pc) };
@@ -909,7 +909,7 @@ impl Runtime {
                         };
                         if let Some(g) = r!(callee).as_object()
                             && let ObjectKind::Function(c) = &self.heap.obj(g).kind
-                            && !c.code.is_class_constructor
+                            && c.may_call_fast()
                         {
                             let t = r!(this).clone();
                             top_mut!().pc = next;
@@ -2097,12 +2097,21 @@ impl Runtime {
                     r!(dst) = Val::from(v);
                 }
                 Instr::NewClosure { dst, idx } => {
-                    // This runtime's instance of the function, shared by all its closures.
-                    let Some(c) = code.nested(idx as usize) else {
-                        break 'body;
-                    };
+                    // This runtime's instance of the function, shared by all its closures, once
+                    // a call made it; until then the closure names the function by its place
+                    // here (most functions are never called).
                     let env = self.frames[fi].env;
-                    let g = self.make_closure(c, env, None);
+                    let c = match code.nested_made(idx as usize) {
+                        Some(c) => ClosureCode::instance(Rc::clone(c)),
+                        None => match ClosureCode::nested_in(&code, idx as usize) {
+                            Some(c) => c,
+                            None => match code.nested(idx as usize) {
+                                Some(c) => ClosureCode::instance(c),
+                                None => break 'body,
+                            },
+                        },
+                    };
+                    let g = self.make_closure_of(c, env, None);
                     r!(dst) = Val::from(Value::Object(g));
                 }
                 Instr::TemplateObject { dst, idx } => {
@@ -2147,7 +2156,7 @@ impl Runtime {
                 } => {
                     if let Some(g) = r!(callee).as_object()
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
-                        && !c.code.is_class_constructor
+                        && c.may_call_fast()
                     {
                         let t = r!(this).clone();
                         self.push_closure_frame_from_stack(
@@ -2175,7 +2184,7 @@ impl Runtime {
                     let argv = self.list_from_array_like(&a)?;
                     if let Value::Object(g) = f
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
-                        && !c.code.is_class_constructor
+                        && c.may_call_fast()
                     {
                         self.push_closure_frame(
                             g,
@@ -2207,10 +2216,10 @@ impl Runtime {
                     // instead of a nested run.
                     if let Value::Object(g) = f
                         && let ObjectKind::Function(c) = &self.heap.obj(g).kind
-                        && c.code.is_constructor()
+                        && let Some(code) = c.ready_constructor()
                     {
-                        let slots = c.code.slack.slots.get();
-                        let this = if c.code.is_derived {
+                        let slots = code.slack.slots.get();
+                        let this = if code.is_derived() {
                             Value::Empty
                         } else {
                             let op = self.intrinsics.object_prototype;
@@ -2247,10 +2256,10 @@ impl Runtime {
                     if let Value::Object(f) = active
                         && let Some(p) = self.get_prototype_of(f)?
                         && let ObjectKind::Function(c) = &self.heap.obj(p).kind
-                        && c.code.is_constructor()
+                        && let Some(code) = c.ready_constructor()
                     {
-                        let slots = self.instance_slots(&nt, c.code.slack.slots.get());
-                        let this = if c.code.is_derived {
+                        let slots = self.instance_slots(&nt, code.slack.slots.get());
+                        let this = if code.is_derived() {
                             Value::Empty
                         } else {
                             let op = self.intrinsics.object_prototype;
@@ -2858,9 +2867,7 @@ impl Runtime {
             return None;
         };
         match &self.heap.obj(f).kind {
-            ObjectKind::Function(c) if !c.code.is_class_constructor && c.realm == self.realm => {
-                Some(f)
-            }
+            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => Some(f),
             _ => None,
         }
     }
@@ -2886,9 +2893,7 @@ impl Runtime {
             return None;
         };
         match &self.heap.obj(f).kind {
-            ObjectKind::Function(c) if !c.code.is_class_constructor && c.realm == self.realm => {
-                Some(f)
-            }
+            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => Some(f),
             _ => None,
         }
     }
@@ -4336,33 +4341,34 @@ impl Runtime {
         env: Option<Gc>,
         home: Option<Gc>,
     ) -> Gc {
+        self.make_closure_of(ClosureCode::instance(code), env, home)
+    }
+
+    /// Creates a function object with the code `code` closing over `env`.
+    pub(crate) fn make_closure_of(
+        &mut self,
+        code: ClosureCode,
+        env: Option<Gc>,
+        home: Option<Gc>,
+    ) -> Gc {
         use crate::ast::FunctionKind as K;
-        let compiled = code.compiled.get().cloned();
-        let code = compiled.unwrap_or(code);
+        let f = code.code();
         let i = &self.intrinsics;
-        let proto = if code.is_async && code.is_generator {
+        let proto = if f.is_async && f.is_generator {
             i.async_generator_function_prototype
-        } else if code.is_generator {
+        } else if f.is_generator {
             i.generator_function_prototype
-        } else if code.is_async {
+        } else if f.is_async {
             i.async_function_prototype
         } else {
             i.function_prototype
         };
-        let needs_prototype = code.is_generator || (code.kind == K::Normal && !code.is_async);
-        let length = code.length;
-        let name = code.name.clone();
-        let g = self.heap.alloc_closure(
-            Some(proto),
-            Closure {
-                code,
-                env,
-                home,
-                class: None,
-                is_class_constructor: false,
-                realm: self.realm,
-            },
-        );
+        let needs_prototype = f.is_generator || (f.kind == K::Normal && !f.is_async);
+        let length = f.length;
+        let name = f.name.clone();
+        let g = self
+            .heap
+            .alloc_closure(Some(proto), Closure::of(code, env, home, self.realm));
         if self.in_native {
             self.scratch.push(Value::Object(g));
         }
@@ -4411,7 +4417,7 @@ impl Runtime {
             return self.with_realm(Realm(realm), |rt| rt.materialize_prototype(f));
         }
         let (is_gen, is_async) = match &self.heap.obj(f).kind {
-            ObjectKind::Function(c) => (c.code.is_generator, c.code.is_async),
+            ObjectKind::Function(c) => (c.code().is_generator, c.code().is_async),
             _ => (false, false),
         };
         let pp = if is_gen {
@@ -4952,17 +4958,9 @@ impl Runtime {
             .alloc(Object::new(proto_parent, ObjectKind::Ordinary));
         let code = constructor;
         let length = code.length;
-        let ctor = self.heap.alloc_closure(
-            Some(ctor_parent),
-            Closure {
-                code,
-                env,
-                home: Some(proto),
-                class: None,
-                is_class_constructor: true,
-                realm: self.realm,
-            },
-        );
+        let mut closure = Closure::new(code, env, Some(proto), self.realm);
+        closure.is_class_constructor = true;
+        let ctor = self.heap.alloc_closure(Some(ctor_parent), closure);
         if self.in_native {
             self.scratch.push(Value::Object(ctor));
             self.scratch.push(Value::Object(proto));

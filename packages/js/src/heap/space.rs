@@ -1719,7 +1719,7 @@ impl Space {
         &mut self,
         image: &ExportedRegions,
         owned: &[(Gc, OwnedField)],
-        codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
+        codes: &[crate::object::ClosureCode],
         layouts: &[std::sync::Arc<crate::bytecode::EnvLayout>],
     ) {
         /// Forgets the adopted cells unless disarmed.
@@ -1805,7 +1805,7 @@ impl Space {
 unsafe fn write_object_field(
     o: *mut Object,
     field: &OwnedField,
-    codes: &mut std::slice::Iter<'_, std::rc::Rc<crate::bytecode::FunctionCode>>,
+    codes: &mut std::slice::Iter<'_, crate::object::ClosureCode>,
 ) {
     // SAFETY: the caller's contract.
     unsafe {
@@ -1829,7 +1829,7 @@ unsafe fn write_object_field(
                     panic!("a closure without its code");
                 };
                 if let crate::object::ObjectKind::Function(c) = &mut (*o).kind {
-                    std::ptr::addr_of_mut!(c.code).write(std::rc::Rc::clone(code));
+                    crate::object::Closure::write_code(std::ptr::from_mut(&mut **c), code);
                     std::ptr::addr_of_mut!(c.class).write(class.clone());
                 } else {
                     panic!("closure fields of an object that is not a closure");

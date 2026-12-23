@@ -91,7 +91,7 @@ impl Runtime {
     pub(crate) fn pick_up(
         &mut self,
         code: &FunctionCode,
-    ) -> Option<(Rc<FunctionCode>, Arc<crate::code_cache::Checked>)> {
+    ) -> Option<(Arc<crate::bytecode::Code>, Arc<crate::code_cache::Checked>)> {
         if !code.script.from_cache {
             return None;
         }
@@ -158,9 +158,8 @@ impl Runtime {
         let (c, checked) = lazy
             .decode()
             .filter(|(c, _)| c.span == code.span && c.lazy.is_none())?;
-        let c = FunctionCode::new(Arc::clone(c));
-        // Kept in the later tree too, so the functions made in it have paths there.
-        let _ = placeholder.compiled.set(Rc::clone(&c));
-        Some((c, Arc::clone(checked)))
+        // Taken in the later tree too, so paths through it find the body there.
+        placeholder.take_body(Arc::clone(c));
+        Some((Arc::clone(c), Arc::clone(checked)))
     }
 }

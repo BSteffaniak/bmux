@@ -103,7 +103,7 @@ impl HeapImage {
 /// name, which declines).
 pub struct Names<'a> {
     /// A closure's code.
-    pub code: &'a dyn Fn(&crate::bytecode::FunctionCode) -> Option<Box<[u32]>>,
+    pub code: &'a dyn Fn(&crate::object::Closure) -> Option<Box<[u32]>>,
     /// An environment's layout.
     pub layout: &'a dyn Fn(&crate::bytecode::EnvLayout) -> Option<Box<[u32]>>,
 }
@@ -159,7 +159,7 @@ fn owned_fields(
     heap: &Heap,
     g: Gc,
     o: &crate::object::Object,
-    name_code: &dyn Fn(&crate::bytecode::FunctionCode) -> Option<Box<[u32]>>,
+    name_code: &dyn Fn(&crate::object::Closure) -> Option<Box<[u32]>>,
     out: &mut Vec<(Gc, OwnedField)>,
     closures: &mut Vec<Box<[u32]>>,
 ) -> Result<(), Declined> {
@@ -200,15 +200,10 @@ fn owned_fields(
             Ok(())
         }
         ObjectKind::Function(c) => {
-            let crate::object::Closure {
-                code,
-                env: _,
-                home: _,
-                class,
-                is_class_constructor: _,
-                realm: _,
-            } = &**c;
-            let path = name_code(code).ok_or(Declined::Cell("code outside the scripts"))?;
+            // The class elements are owned; the code is named here and written by
+            // `Closure::write_code`; the rest is plain data copied with the cell.
+            let crate::object::Closure { class, .. } = &**c;
+            let path = name_code(c).ok_or(Declined::Cell("code outside the scripts"))?;
             closures.push(path);
             out.push((g, OwnedField::Closure(class.clone())));
             Ok(())
@@ -405,7 +400,7 @@ impl Heap {
     pub fn from_image(
         options: SpaceOptions,
         image: &HeapImage,
-        codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
+        codes: &[crate::object::ClosureCode],
         layouts: &[std::sync::Arc<crate::bytecode::EnvLayout>],
     ) -> Self {
         assert_eq!(

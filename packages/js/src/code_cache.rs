@@ -280,10 +280,8 @@ impl Writer<'_> {
     /// functions are written through the instance's own instances of them.
     fn function(&mut self, f: &Code, inst: Option<&FunctionCode>) {
         let at = self.out.len();
-        let compiled = inst.and_then(|i| i.compiled.get());
-        if let Some(c) = compiled {
-            let c = Rc::clone(c);
-            self.function(&c, Some(&c));
+        if let Some(c) = taken_body(f, inst) {
+            self.function(c, Some(c));
             // Code decoded from shared bytes keeps what it was checked to be: its encoding
             // here is the same frame, instructions, names, constants and handlers.
             if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref())
@@ -648,6 +646,12 @@ fn finish(
     (w.out, w.checked)
 }
 
+/// For a placeholder `f`: the runtime's instance of it when that took its body (it then
+/// reads as the body).
+fn taken_body<'a>(f: &Code, inst: Option<&'a FunctionCode>) -> Option<&'a FunctionCode> {
+    inst.filter(|i| f.lazy.is_some() && i.taken_body().is_some())
+}
+
 /// The code-cache bytes `f`'s tree was loaded from (any of its functions left in them names
 /// the load), if it was.
 pub(crate) fn bytes_of(f: &FunctionCode) -> Option<Arc<[u8]>> {
@@ -660,9 +664,7 @@ fn bytes_in(f: &Code, inst: Option<&FunctionCode>) -> Option<Arc<[u8]>> {
         if let Some(body) = &l.cached {
             return Some(Arc::clone(&body.origin.blob));
         }
-        return inst
-            .and_then(|i| i.compiled.get())
-            .and_then(|c| bytes_in(c, Some(c)));
+        return taken_body(f, inst).and_then(|c| bytes_in(c, Some(c)));
     }
     f.consts.iter().enumerate().find_map(|(i, c)| {
         let nested = inst.and_then(|inst| inst.nested_made(i)).map(|n| &**n);
@@ -678,7 +680,7 @@ fn bytes_in(f: &Code, inst: Option<&FunctionCode>) -> Option<Arc<[u8]>> {
 /// `f`, if any: what it compiled or decoded is not a placeholder there).
 fn first_cached<'a>(f: &'a Code, inst: Option<&'a FunctionCode>) -> Option<&'a CachedBody> {
     if let Some(l) = &f.lazy {
-        if let Some(c) = inst.and_then(|i| i.compiled.get()) {
+        if let Some(c) = taken_body(f, inst) {
             return first_cached(c, Some(c));
         }
         if let Some((c, _)) = l.decoded.get() {
@@ -1569,7 +1571,7 @@ mod tests {
         let a = deserialize_shared(&bytes, &mut one, &source).unwrap();
         // The same ids for the bytes' names: the same tree, and bodies decoded once.
         let b = deserialize_shared(&bytes, &mut two, &source).unwrap();
-        assert!(Arc::ptr_eq(a.shared(), b.shared()));
+        assert!(Arc::ptr_eq(&a.shared(), &b.shared()));
         assert!(!Rc::ptr_eq(&a, &b));
         let (fa, _) = first_cached(&a).unwrap().decode().unwrap();
         let lazy = |f: &FunctionCode| {
@@ -1590,9 +1592,9 @@ mod tests {
         // Other ids for them: a tree of its own.
         other.intern_str("shift the atom numbering");
         let c = deserialize_shared(&bytes, &mut other, &source).unwrap();
-        assert!(!Arc::ptr_eq(a.shared(), c.shared()));
+        assert!(!Arc::ptr_eq(&a.shared(), &c.shared()));
         // A tree no runtime holds is not kept.
-        let weak = Arc::downgrade(a.shared());
+        let weak = Arc::downgrade(&a.shared());
         drop((a, b, pa, pb, decoded, again, fa));
         assert!(weak.upgrade().is_none());
     }

@@ -480,11 +480,20 @@ immutable and `Send + Sync`: its constants (strings are `Arc`s whose remembered 
 with the runtime that stored it, so another runtime's entry is a miss; ids are never reused),
 its nested functions and placeholders, and the bodies decoded for them. What a runtime keeps of
 its own is in `FunctionCode`, its instance of a `Code`, which closures and frames hold through
-`Rc` (calls never touch an atomic count): inline caches, slack tracking, the body it compiled
-or decoded for a placeholder, and its instances of the functions nested in the code (made on
-first use, so every closure of one function shares its caches). The fields calls read
-(registers, flags, the instructions and names) are copied into the instance, one load from a
-frame's code.
+`Rc` (calls never touch an atomic count): inline caches, slack tracking, and its instances of
+the functions nested in the code (made on first use, so every closure of one function shares
+its caches). The fields calls read (registers, flags, the instructions and names) are copied
+into the instance, one load from a frame's code. An instance is 80 bytes (a 96-byte allocation
+with its counts): the caches and the nested slots are behind thin pointers.
+
+Most functions a page defines never run, and those get no instance: a closure of a function
+no call ran names it by the instance of the function its code is nested in and the constant's
+index (in the closure's padding; `object::Closure`, `ClosureCode`). The first call makes the
+function's instance in that slot and keeps it in the closure; later closures of the function
+get the instance at once. A placeholder's instance takes the body the runtime decoded or
+compiled in place (`FunctionCode::take_body`): it then reads as the body, with no second
+instance. Realm images name such a closure by its parent's path and the index, and copies
+restore it the same way (`code_paths::closure_at`).
 
 A placeholder's body in code-cache bytes is decoded once per process (`LazyCode::decode`):
 runtimes on any thread that race decode it each, the first stored is kept, and no lock is held
@@ -502,12 +511,12 @@ skips decoding the prelude's bodies.
 
 Measured (`bench_engines --phases --nth 5`, the second copy of the definitions image, and
 `--documents-child`, documents open at once): a steady-state blank document went from 12.5 M
-to 9.2 M instructions (react 37.0 to 33.8, preact 18.5 to 15.1, vue 51.4 to 48.6, router 34.9
-to 31.7); 20 documents open at once grew the resident set by 33 MiB instead of 41 (blank), 51
-instead of 64 (react) and 468 instead of 597 (mermaid, QuickJS 785). The cost is an instance
-per function a runtime instantiates: on a cold page (nothing to share) 0.1–0.5% more
-instructions and 2–5% more allocator calls (mermaid +5%: 16 K instances, most of them
-placeholders of functions never called).
+to 8.7 M instructions (react 36.8 to 32.9, preact 18.4 to 14.6, vue 51.0 to 47.4, router 34.7
+to 30.8); 20 documents open at once grew the resident set by 31 MiB instead of 39 (blank), 46
+instead of 63 (react) and 438 instead of 582 (mermaid, QuickJS 777). A cold page (nothing to
+share) costs 0.1–0.3% more instructions and up to 1.2% more allocator calls. Before closures
+of functions never run went without instances, it paid 2–5% more allocator calls for them
+(mermaid +5%: 16 K instances, 13.5 K of them placeholders never called).
 
 ### Realm images (Track J5)
 

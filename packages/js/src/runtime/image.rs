@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
-use super::code_paths::{Decoded, body_at, code_at, layout_at, script_names};
+use super::code_paths::{Decoded, body_at, closure_at, layout_at, script_names};
 use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime, RuntimeOptions};
 use crate::atoms::{AtomBase, Atoms};
 use crate::heap::{Declined, HeapImage};
@@ -224,7 +224,7 @@ fn load(
         .iter()
         .map(|path| {
             let (script, path) = path.split_first()?;
-            code_at(tops.get(*script as usize)?, path, &mut decoded)
+            closure_at(tops.get(*script as usize)?, path, &mut decoded)
         })
         .collect::<Option<Vec<_>>>();
     let layouts = image
@@ -253,7 +253,7 @@ fn load(
         && codes
             .iter()
             .zip(&image.marks)
-            .all(|(code, mark)| Mark::of(code) == *mark);
+            .all(|(code, mark)| Mark::of(code.named()) == *mark);
     if !same {
         return Err(options);
     }
@@ -264,9 +264,13 @@ fn load(
     let heap = crate::heap::Heap::from_image(space, &image.heap, &codes, &layouts);
     // A closure whose placeholder's body a path decoded finds it compiled when first called,
     // and checks nothing then: its environment is checked against what the body needs here,
-    // as that call would have.
+    // as that call would have (a closure without its instance finds the instance a path made
+    // through it, if one did).
     for (g, code) in image.heap.closure_cells().zip(&codes) {
-        let Some(checked) = decoded.get(&Rc::as_ptr(code).addr()) else {
+        let Some(checked) = code
+            .made()
+            .and_then(|made| decoded.get(&Rc::as_ptr(made).addr()))
+        else {
             continue;
         };
         let env = match &heap.obj(g).kind {
@@ -284,7 +288,7 @@ fn load(
         }
     }
     *image.kept.lock().unwrap_or_else(PoisonError::into_inner) =
-        tops.iter().map(|top| Arc::clone(top.shared())).collect();
+        tops.iter().map(|top| top.shared()).collect();
     let mut rt = Runtime::with_heap(options, heap, atoms);
     image.apply(&mut rt);
     rt.template_cache = templates;
@@ -484,12 +488,30 @@ struct Named {
     scripts: Vec<ScriptBytes>,
     tops: Vec<Rc<crate::bytecode::FunctionCode>>,
     codes: BTreeMap<usize, Box<[u32]>>,
+    /// The instances whose constants are a level of their tree (see `ScriptNames::bodies`).
+    bodies: std::collections::BTreeSet<usize>,
     layouts: BTreeMap<usize, Box<[u32]>>,
 }
 
 impl Named {
     fn code(&self, f: &crate::bytecode::FunctionCode) -> Option<Box<[u32]>> {
         self.codes.get(&std::ptr::from_ref(f).addr()).cloned()
+    }
+
+    /// A closure's code: its function's instance, or the function's place in the instance
+    /// its code is nested in.
+    fn closure(&self, c: &crate::object::Closure) -> Option<Box<[u32]>> {
+        if let Some(f) = c.instance() {
+            return self.code(f);
+        }
+        let (parent, index) = c.nested()?;
+        let addr = Rc::as_ptr(parent).addr();
+        if !self.bodies.contains(&addr) {
+            return None;
+        }
+        let step = super::code_paths::nested_step(parent, index)?;
+        let path = self.codes.get(&addr)?;
+        Some(path.iter().copied().chain(std::iter::once(step)).collect())
     }
 
     fn layout(&self, l: &crate::bytecode::EnvLayout) -> Option<Box<[u32]>> {
@@ -541,6 +563,7 @@ fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
         scripts: Vec::new(),
         tops: Vec::new(),
         codes: BTreeMap::new(),
+        bodies: std::collections::BTreeSet::new(),
         layouts: BTreeMap::new(),
     };
     // The scripts it loaded, and (a copy of an image) those its realm came with, once each.
@@ -573,6 +596,7 @@ fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
         for (addr, path) in tree.codes {
             named.codes.entry(addr).or_insert_with(|| in_script(&path));
         }
+        named.bodies.extend(tree.bodies);
         for (addr, at) in tree.layouts {
             named.layouts.entry(addr).or_insert_with(|| in_script(&at));
         }
@@ -605,7 +629,7 @@ impl Runtime {
         if let Err(d) = named.templates(self) {
             out.insert(d.reason(), 1);
         }
-        let code = |f: &crate::bytecode::FunctionCode| named.code(f);
+        let code = |c: &crate::object::Closure| named.closure(c);
         let layout = |l: &crate::bytecode::EnvLayout| named.layout(l);
         for (reason, n) in self.heap.image_declines(&crate::heap::Names {
             code: &code,
@@ -631,7 +655,7 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
     let regexp_fast = rt.regexp_fast.image();
     let named = collect_and_name(rt)?;
     let templates = named.templates(rt)?;
-    let code = |f: &crate::bytecode::FunctionCode| named.code(f);
+    let code = |c: &crate::object::Closure| named.closure(c);
     let layout = |l: &crate::bytecode::EnvLayout| named.layout(l);
     let heap = rt.heap.export_image(&crate::heap::Names {
         code: &code,
@@ -643,8 +667,8 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         .iter()
         .map(|path| {
             let (script, rest) = path.split_first()?;
-            let found = code_at(named.tops.get(*script as usize)?, rest, &mut Decoded::new())?;
-            Some(Mark::of(&found))
+            let found = closure_at(named.tops.get(*script as usize)?, rest, &mut Decoded::new())?;
+            Some(Mark::of(found.named()))
         })
         .collect::<Option<Box<[Mark]>>>()
         .ok_or(Declined::Cell("code outside the scripts"))?;
@@ -851,7 +875,7 @@ mod tests {
             atom_base: Some(Arc::clone(&base)),
             ..RuntimeOptions::default()
         };
-        let shared = |rt: &Runtime| Arc::clone(rt.image_code[0].shared());
+        let shared = |rt: &Runtime| rt.image_code[0].shared();
         let mut one = Runtime::from_realm_image(options(), &image).expect("a copy");
         let mut two = Runtime::from_realm_image(options(), &image).expect("a copy");
         // One tree, each copy with its own instances of it.

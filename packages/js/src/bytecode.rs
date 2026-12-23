@@ -1631,48 +1631,111 @@ pub struct GlobalIc {
 /// would-be recording counts toward the warm-up budget (one more than the number of sites: a
 /// function's second run allocates them, a run-once body whose loops hit no site twice never
 /// does).
+///
+/// The entries are behind a thin pointer (their number is the sites'), which keeps the
+/// [`FunctionCode`] every instantiated function has small.
 #[derive(Debug, Default)]
 pub struct Feedback {
     /// Property sites.
-    pub props: u32,
+    props: Cell<u32>,
     /// Global name sites.
-    pub globals: u32,
+    globals: Cell<u32>,
     misses: Cell<u32>,
-    entries: std::cell::OnceCell<Box<[Cell<IcEntry>]>>,
+    /// `props + globals` entries once allocated (a `Box<[Cell<IcEntry>]>`'s pointer).
+    entries: Cell<Option<std::ptr::NonNull<Cell<IcEntry>>>>,
+}
+
+impl Drop for Feedback {
+    fn drop(&mut self) {
+        if let Some(p) = self.entries.get() {
+            // SAFETY: `entries` holds the pointer of a box of `props + globals` entries
+            // (`allocate`), and the sizes never change once it is allocated.
+            drop(unsafe {
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(p.as_ptr(), self.len()))
+            });
+        }
+    }
 }
 
 impl Feedback {
     /// Feedback for `props` property sites and `globals` global sites, not allocated yet.
     #[must_use]
-    pub fn new(props: u32, globals: u32) -> Self {
+    pub const fn new(props: u32, globals: u32) -> Self {
         Self {
-            props,
-            globals,
-            ..Self::default()
+            props: Cell::new(props),
+            globals: Cell::new(globals),
+            misses: Cell::new(0),
+            entries: Cell::new(None),
+        }
+    }
+
+    /// Property sites.
+    #[must_use]
+    pub const fn props(&self) -> u32 {
+        self.props.get()
+    }
+
+    /// Global name sites.
+    #[must_use]
+    pub const fn globals(&self) -> u32 {
+        self.globals.get()
+    }
+
+    /// The number of entries (sites).
+    const fn len(&self) -> usize {
+        self.props.get() as usize + self.globals.get() as usize
+    }
+
+    /// Sizes the caches for other code (a placeholder's instance taking its body): only
+    /// before they are allocated.
+    fn resize(&self, props: u32, globals: u32) {
+        debug_assert!(
+            self.entries.get().is_none(),
+            "allocated caches keep their size"
+        );
+        if self.entries.get().is_none() {
+            self.props.set(props);
+            self.globals.set(globals);
         }
     }
 
     /// Whether the caches are allocated.
     #[must_use]
-    pub fn is_allocated(&self) -> bool {
+    pub const fn is_allocated(&self) -> bool {
         self.entries.get().is_some()
     }
 
     /// Bytes the allocated caches take.
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.entries
-            .get()
-            .map_or(0, |e| std::mem::size_of_val(&**e))
+        self.slice().map_or(0, std::mem::size_of_val)
+    }
+
+    /// The allocated entries.
+    #[inline]
+    fn slice(&self) -> Option<&[Cell<IcEntry>]> {
+        let p = self.entries.get()?;
+        // SAFETY: `p` points to `len()` entries that live as long as `self` (see `Drop`).
+        Some(unsafe { std::slice::from_raw_parts(p.as_ptr(), self.len()) })
+    }
+
+    /// Entry `at`, if allocated and in range.
+    #[inline]
+    fn entry(&self, at: usize, end: usize) -> Option<&Cell<IcEntry>> {
+        let p = self.entries.get()?;
+        if at >= end {
+            return None;
+        }
+        // SAFETY: `end <= len()` (callers pass `props` or `len()`), so `at` is one of the
+        // `len()` entries `p` points to, which live as long as `self`.
+        Some(unsafe { &*p.as_ptr().add(at) })
     }
 
     /// Property site `i`'s entry (empty before allocation).
     #[inline]
     #[must_use]
     pub fn prop(&self, i: u32) -> IcEntry {
-        self.entries
-            .get()
-            .and_then(|p| p.get(i as usize))
+        self.entry(i as usize, self.props.get() as usize)
             .map_or_else(IcEntry::default, Cell::get)
     }
 
@@ -1681,9 +1744,7 @@ impl Feedback {
     #[must_use]
     pub fn global(&self, i: u32) -> GlobalIc {
         let e = self
-            .entries
-            .get()
-            .and_then(|p| p.get(self.props as usize + i as usize))
+            .entry(self.props.get() as usize + i as usize, self.len())
             .map_or_else(IcEntry::default, Cell::get);
         GlobalIc {
             kind: e.kind,
@@ -1696,7 +1757,9 @@ impl Feedback {
     /// Records `e` for property site `i` once the function is warm.
     #[inline]
     pub fn set_prop(&self, i: u32, e: IcEntry) {
-        if let Some(c) = self.entries().and_then(|p| p.get(i as usize)) {
+        if self.warm()
+            && let Some(c) = self.entry(i as usize, self.props.get() as usize)
+        {
             c.set(e);
         }
     }
@@ -1704,8 +1767,10 @@ impl Feedback {
     /// Records `e` for global site `i` once the function is warm.
     #[inline]
     pub fn set_global(&self, i: u32, e: GlobalIc) {
-        let at = self.props as usize + i as usize;
-        if let Some(c) = self.entries().and_then(|p| p.get(at)) {
+        let at = self.props.get() as usize + i as usize;
+        if self.warm()
+            && let Some(c) = self.entry(at, self.len())
+        {
             c.set(IcEntry {
                 kind: e.kind,
                 shape: e.shape,
@@ -1716,23 +1781,29 @@ impl Feedback {
         }
     }
 
-    /// The entries, allocating them when this recording ends the warm-up.
-    fn entries(&self) -> Option<&[Cell<IcEntry>]> {
-        if let Some(e) = self.entries.get() {
-            return Some(e);
-        }
+    /// Whether the entries are allocated, allocating them when this recording ends the
+    /// warm-up.
+    #[inline]
+    fn warm(&self) -> bool {
+        self.entries.get().is_some() || self.allocate()
+    }
+
+    /// Counts a recording of the warm-up, allocating the entries when it ends it.
+    #[cold]
+    fn allocate(&self) -> bool {
         let m = self.misses.get() + 1;
         self.misses.set(m);
-        if m <= self.props + self.globals {
-            return None;
+        if u64::from(m) <= self.len() as u64 {
+            return false;
         }
-        let e = self.entries.get_or_init(|| {
-            (0..self.props + self.globals)
-                .map(|_| Cell::new(IcEntry::default()))
-                .collect()
-        });
-        stats::note_feedback(std::mem::size_of_val(&**e));
-        Some(e)
+        let e: Box<[Cell<IcEntry>]> = (0..self.len())
+            .map(|_| Cell::new(IcEntry::default()))
+            .collect();
+        stats::note_feedback(std::mem::size_of_val(&*e));
+        // A zero-length box's pointer is dangling but non-null, and `Drop` frees it as one.
+        self.entries
+            .set(std::ptr::NonNull::new(Box::into_raw(e).cast()));
+        true
     }
 }
 
@@ -1926,60 +1997,155 @@ pub enum ThisMode {
 /// A function's code as a runtime runs it.
 ///
 /// That is the shared, immutable [`Code`] and what only this runtime has: inline caches, slack
-/// tracking, the body it compiled or decoded for a placeholder, and its instances of the
-/// functions nested in it.
+/// tracking and its instances of the functions nested in it.
 ///
 /// Closures and frames hold it (`Rc`, so calls never touch an atomic count); a runtime makes one
-/// per function it instantiates, and the compiled code behind it can serve every runtime of the
-/// process. It reads as its [`Code`] (`Deref`).
+/// per function it runs (or names, see [`crate::runtime::code_paths`]), and the compiled code
+/// behind it can serve every runtime of the process. It reads as its [`Code`] (`Deref`).
+///
+/// An instance of a placeholder takes the placeholder's body in place once this runtime
+/// decodes or compiles it ([`FunctionCode::take_body`]): it then reads as the body, and every
+/// closure of the function shares one instance either way. A closure of a function no call
+/// ran yet need not have an instance at all (see [`crate::object::Closure`]).
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)] // Copies of the code's independent flags.
 pub struct FunctionCode {
-    /// The code.
-    code: Arc<Code>,
-    /// The code's body (`None` for a placeholder), which `code` keeps alive and never changes:
-    /// instructions and names are one load from a frame's code, as before code was shared.
-    body: Option<std::ptr::NonNull<Body>>,
-    /// Copies of the code's fields calls read on every call (one load from a frame's code;
-    /// see [`Code`] for each).
-    pub num_regs: u16,
-    /// See [`Code::param_regs`].
-    pub param_regs: u16,
-    /// See [`Code::needs_args`].
-    pub needs_args: bool,
-    /// See [`Code::kind`].
-    pub kind: FunctionKind,
-    /// See [`Code::is_async`].
-    pub is_async: bool,
-    /// See [`Code::is_generator`].
-    pub is_generator: bool,
-    /// See [`Code::strict`].
-    pub strict: bool,
-    /// See [`Code::this_mode`].
-    pub this_mode: ThisMode,
-    /// See [`Code::is_class_constructor`].
-    pub is_class_constructor: bool,
-    /// See [`Code::is_derived`].
-    pub is_derived: bool,
-    /// Whether the code is a placeholder ([`Code::lazy`] is `Some`).
-    pub is_placeholder: bool,
+    /// The code: the function's own, or the body a placeholder took. Only
+    /// [`FunctionCode::take_body`] writes it, once, keeping the placeholder's code alive in
+    /// `placeholder`: a `&Code` read before stays valid. No reference to the `Arc` itself
+    /// leaves this type.
+    code: std::cell::UnsafeCell<Arc<Code>>,
+    /// For a placeholder that took its body: the placeholder's code.
+    placeholder: OnceCell<Arc<Code>>,
+    /// The code's body (`None` for a placeholder), which `code` keeps alive: instructions and
+    /// names are one load from a frame's code, as before code was shared.
+    body: Cell<Option<std::ptr::NonNull<Body>>>,
+    /// Copies of the code's fields calls read on every call (one load from a frame's code).
+    mirror: Mirror,
     /// Inline caches, allocated once the function is warm.
     pub feedback: Feedback,
     /// Slack tracking for the objects this function makes as a constructor.
     pub slack: Slack,
-    /// For a placeholder: this runtime's instance of its body, once decoded or compiled.
-    pub compiled: OnceCell<Rc<Self>>,
     /// This runtime's instances of the functions in [`Code::consts`] (by constant index), made
     /// on first use: every closure of one function shares its caches.
-    nested: OnceCell<Box<[OnceCell<Rc<Self>>]>>,
+    nested: OnceCell<Nested>,
 }
+
+/// The fields of a [`Code`] calls read, copied into its [`FunctionCode`] (they change when a
+/// placeholder takes its body).
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Copies of the code's independent flags.
+struct Mirror {
+    num_regs: Cell<u16>,
+    param_regs: Cell<u16>,
+    needs_args: Cell<bool>,
+    kind: Cell<FunctionKind>,
+    is_async: Cell<bool>,
+    is_generator: Cell<bool>,
+    strict: Cell<bool>,
+    this_mode: Cell<ThisMode>,
+    is_class_constructor: Cell<bool>,
+    is_derived: Cell<bool>,
+    is_placeholder: Cell<bool>,
+}
+
+impl Mirror {
+    const fn of(code: &Code) -> Self {
+        Self {
+            num_regs: Cell::new(code.num_regs),
+            param_regs: Cell::new(code.param_regs),
+            needs_args: Cell::new(code.needs_args),
+            kind: Cell::new(code.kind),
+            is_async: Cell::new(code.is_async),
+            is_generator: Cell::new(code.is_generator),
+            strict: Cell::new(code.strict),
+            this_mode: Cell::new(code.this_mode),
+            is_class_constructor: Cell::new(code.is_class_constructor),
+            is_derived: Cell::new(code.is_derived),
+            is_placeholder: Cell::new(code.lazy.is_some()),
+        }
+    }
+
+    fn set(&self, code: &Code) {
+        self.num_regs.set(code.num_regs);
+        self.param_regs.set(code.param_regs);
+        self.needs_args.set(code.needs_args);
+        self.kind.set(code.kind);
+        self.is_async.set(code.is_async);
+        self.is_generator.set(code.is_generator);
+        self.strict.set(code.strict);
+        self.this_mode.set(code.this_mode);
+        self.is_class_constructor.set(code.is_class_constructor);
+        self.is_derived.set(code.is_derived);
+        self.is_placeholder.set(code.lazy.is_some());
+    }
+}
+
+/// A slot for this runtime's instance of a nested function.
+type NestedSlot = OnceCell<Rc<FunctionCode>>;
+
+/// [`FunctionCode::nested`]'s slots: one per constant up to the last function, in one
+/// allocation that starts with their number (a thin pointer keeps [`FunctionCode`] small).
+#[derive(Debug)]
+struct Nested(std::ptr::NonNull<usize>);
+
+// A slot takes the place of a `usize` in the allocation, after the length.
+const _: () = assert!(
+    std::mem::align_of::<NestedSlot>() == std::mem::align_of::<usize>()
+        && std::mem::size_of::<NestedSlot>() == std::mem::size_of::<usize>()
+);
+
+impl Nested {
+    fn new(n: usize) -> Self {
+        let words = Box::<[usize]>::new_uninit_slice(1 + n);
+        let p = Box::into_raw(words).cast::<usize>();
+        // SAFETY: the allocation holds `1 + n` words: the length, then `n` slots (a slot is a
+        // word, see above), each written once here.
+        unsafe {
+            p.write(n);
+            let slots = p.add(1).cast::<NestedSlot>();
+            for i in 0..n {
+                slots.add(i).write(OnceCell::new());
+            }
+            Self(std::ptr::NonNull::new_unchecked(p))
+        }
+    }
+
+    const fn slots(&self) -> &[NestedSlot] {
+        // SAFETY: `new` wrote the length and that many slots after it, alive until `drop`.
+        unsafe {
+            let n = self.0.read();
+            std::slice::from_raw_parts(self.0.as_ptr().add(1).cast::<NestedSlot>(), n)
+        }
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        // SAFETY: as in `slots`; the slots are dropped once, then the words `new` allocated
+        // are freed as the box they came from.
+        unsafe {
+            let n = self.0.read();
+            let slots = self.0.as_ptr().add(1).cast::<NestedSlot>();
+            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(slots, n));
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                self.0.as_ptr().cast::<std::mem::MaybeUninit<usize>>(),
+                1 + n,
+            )));
+        }
+    }
+}
+
+// Every instantiated function has one: it fits a 96-byte allocation with the `Rc` counts.
+const _: () = assert!(std::mem::size_of::<FunctionCode>() <= 80);
 
 impl std::ops::Deref for FunctionCode {
     type Target = Code;
 
     #[inline]
     fn deref(&self) -> &Code {
-        &self.code
+        // SAFETY: only `take_body` writes `code`, keeping the code it replaces alive in
+        // `placeholder` (see `code`): the reference lives as long as `self`.
+        unsafe { &*self.code.get() }
     }
 }
 
@@ -1989,32 +2155,55 @@ impl FunctionCode {
     pub fn new(code: Arc<Code>) -> Rc<Self> {
         Rc::new(Self {
             feedback: Feedback::new(code.ic_props, code.ic_globals),
-            body: code.body.as_deref().map(std::ptr::NonNull::from),
-            num_regs: code.num_regs,
-            param_regs: code.param_regs,
-            needs_args: code.needs_args,
-            kind: code.kind,
-            is_async: code.is_async,
-            is_generator: code.is_generator,
-            strict: code.strict,
-            this_mode: code.this_mode,
-            is_class_constructor: code.is_class_constructor,
-            is_derived: code.is_derived,
-            is_placeholder: code.lazy.is_some(),
-            code,
+            body: Cell::new(code.body.as_deref().map(std::ptr::NonNull::from)),
+            mirror: Mirror::of(&code),
+            code: std::cell::UnsafeCell::new(code),
+            placeholder: OnceCell::new(),
             slack: Slack::default(),
-            compiled: OnceCell::new(),
             nested: OnceCell::new(),
         })
+    }
+
+    /// Makes this instance of a placeholder run `body`, the placeholder's body this runtime
+    /// decoded or compiled: it reads as `body` from now on. Does nothing for code that is not
+    /// a placeholder (any more) or a `body` that is one.
+    pub fn take_body(&self, body: Arc<Code>) {
+        if !self.is_placeholder() || body.lazy.is_some() {
+            return;
+        }
+        // A placeholder has no constants, so no nested instances, and never ran, so no caches.
+        debug_assert!(self.nested.get().is_none() && !self.feedback.is_allocated());
+        self.feedback.resize(body.ic_props, body.ic_globals);
+        self.mirror.set(&body);
+        self.body
+            .set(body.body.as_deref().map(std::ptr::NonNull::from));
+        // SAFETY: no reference to the `Arc` in `code` is alive (none leaves this type, and
+        // none is held across this write); the code it held stays alive in `placeholder`, so
+        // `&Code`s read before stay valid (see `Deref`).
+        let placeholder = unsafe { std::ptr::replace(self.code.get(), body) };
+        let _ = self.placeholder.set(placeholder);
+    }
+
+    /// For an instance of a placeholder that took its body: the placeholder's code.
+    #[must_use]
+    pub fn placeholder(&self) -> Option<&Code> {
+        self.placeholder.get().map(|p| &**p)
+    }
+
+    /// The compiled code this instance runs for a placeholder: its body, once it took it
+    /// ([`FunctionCode::take_body`]).
+    #[must_use]
+    pub fn taken_body(&self) -> Option<&Code> {
+        self.placeholder.get().map(|_| &**self)
     }
 
     /// The body, read through the kept pointer.
     #[inline]
     fn body(&self) -> Option<&Body> {
-        // SAFETY: `body` points into the `Box` of `self.code.body`: `self.code` keeps the code
-        // alive and shared code never changes, so the body lives as long as `self` at the same
-        // address.
-        self.body.map(|b| unsafe { b.as_ref() })
+        // SAFETY: `body` points into the `Box` of the body of the code in `code`, which this
+        // instance keeps alive (and shared code never changes), so the body lives as long as
+        // `self` at the same address.
+        self.body.get().map(|b| unsafe { b.as_ref() })
     }
 
     /// The encoded instructions (empty for a placeholder); see [`Code::code`].
@@ -2032,10 +2221,10 @@ impl FunctionCode {
     #[inline]
     #[must_use]
     pub unsafe fn running_code(&self) -> &[u8] {
-        debug_assert!(self.body.is_some(), "a running function is compiled");
+        debug_assert!(self.body.get().is_some(), "a running function is compiled");
         // SAFETY: the caller guarantees the body exists; it lives as long as `self` (see
         // `body`).
-        unsafe { &self.body.unwrap_unchecked().as_ref().code }
+        unsafe { &self.body.get().unwrap_unchecked().as_ref().code }
     }
 
     /// The names instructions refer to; see [`Code::names`].
@@ -2049,21 +2238,78 @@ impl FunctionCode {
     #[inline]
     #[must_use]
     pub const fn num_regs(&self) -> u16 {
-        self.num_regs
+        self.mirror.num_regs.get()
     }
 
     /// Parameter registers; see [`Code::param_regs`].
     #[inline]
     #[must_use]
     pub const fn param_regs(&self) -> u16 {
-        self.param_regs
+        self.mirror.param_regs.get()
     }
 
     /// Whether frames keep their actual arguments; see [`Code::needs_args`].
     #[inline]
     #[must_use]
     pub const fn needs_args(&self) -> bool {
-        self.needs_args
+        self.mirror.needs_args.get()
+    }
+
+    /// See [`Code::kind`].
+    #[inline]
+    #[must_use]
+    pub const fn kind(&self) -> FunctionKind {
+        self.mirror.kind.get()
+    }
+
+    /// See [`Code::is_async`].
+    #[inline]
+    #[must_use]
+    pub const fn is_async(&self) -> bool {
+        self.mirror.is_async.get()
+    }
+
+    /// See [`Code::is_generator`].
+    #[inline]
+    #[must_use]
+    pub const fn is_generator(&self) -> bool {
+        self.mirror.is_generator.get()
+    }
+
+    /// See [`Code::strict`].
+    #[inline]
+    #[must_use]
+    pub const fn strict(&self) -> bool {
+        self.mirror.strict.get()
+    }
+
+    /// See [`Code::this_mode`].
+    #[inline]
+    #[must_use]
+    pub const fn this_mode(&self) -> ThisMode {
+        self.mirror.this_mode.get()
+    }
+
+    /// See [`Code::is_class_constructor`].
+    #[inline]
+    #[must_use]
+    pub const fn is_class_constructor(&self) -> bool {
+        self.mirror.is_class_constructor.get()
+    }
+
+    /// See [`Code::is_derived`].
+    #[inline]
+    #[must_use]
+    pub const fn is_derived(&self) -> bool {
+        self.mirror.is_derived.get()
+    }
+
+    /// Whether the code is a placeholder ([`Code::lazy`] is `Some`): no call ran it in this
+    /// runtime yet.
+    #[inline]
+    #[must_use]
+    pub const fn is_placeholder(&self) -> bool {
+        self.mirror.is_placeholder.get()
     }
 
     /// Whether this function can be called with `new`; see [`Code::is_constructor`].
@@ -2071,42 +2317,49 @@ impl FunctionCode {
     #[must_use]
     pub const fn is_constructor(&self) -> bool {
         matches!(
-            self.kind,
+            self.kind(),
             FunctionKind::Normal
                 | FunctionKind::ClassConstructor
                 | FunctionKind::DerivedConstructor
-        ) && !self.is_async
-            && !self.is_generator
+        ) && !self.is_async()
+            && !self.is_generator()
     }
 
-    /// The shared code.
-    #[inline]
+    /// The shared code (the body, once a placeholder took it).
     #[must_use]
-    pub const fn shared(&self) -> &Arc<Code> {
-        &self.code
+    pub fn shared(&self) -> Arc<Code> {
+        // SAFETY: see `Deref`; the `Arc` is cloned, not referenced past this call.
+        Arc::clone(unsafe { &*self.code.get() })
+    }
+
+    /// The code the function constant `index` holds (a function or a class's constructor);
+    /// `None` when the constant is neither.
+    #[must_use]
+    pub fn nested_code(&self, index: usize) -> Option<&Arc<Code>> {
+        match self.consts.get(index)? {
+            Const::Function(f) => Some(f),
+            Const::Class(c) => Some(&c.constructor),
+            _ => None,
+        }
     }
 
     /// This runtime's instance of the function constant `index` holds (a function or a class's
     /// constructor), made on first use; `None` when the constant is neither.
     #[must_use]
     pub fn nested(&self, index: usize) -> Option<Rc<Self>> {
-        let code = match self.code.consts.get(index)? {
-            Const::Function(f) => f,
-            Const::Class(c) => &c.constructor,
-            _ => return None,
-        };
+        let code = self.nested_code(index)?;
         // A slot per constant up to the last function.
         let slots = self.nested.get_or_init(|| {
             let n = self
-                .code
                 .consts
                 .iter()
                 .rposition(|c| matches!(c, Const::Function(_) | Const::Class(_)))
                 .map_or(0, |i| i + 1);
-            (0..n).map(|_| OnceCell::new()).collect()
+            Nested::new(n)
         });
         Some(Rc::clone(
             slots
+                .slots()
                 .get(index)?
                 .get_or_init(|| Self::new(Arc::clone(code))),
         ))
@@ -2115,17 +2368,7 @@ impl FunctionCode {
     /// This runtime's instance of the function constant `index` holds, if one was made.
     #[must_use]
     pub fn nested_made(&self, index: usize) -> Option<&Rc<Self>> {
-        self.nested.get()?.get(index)?.get()
-    }
-
-    /// The compiled code this runtime runs for the function: itself when compiled, else the
-    /// body it decoded or compiled for the placeholder, if any yet.
-    #[must_use]
-    pub fn body_made(self: &Rc<Self>) -> Option<Rc<Self>> {
-        if self.lazy.is_none() {
-            return Some(Rc::clone(self));
-        }
-        self.compiled.get().cloned()
+        self.nested.get()?.slots().get(index)?.get()
     }
 }
 
@@ -2297,7 +2540,7 @@ pub struct LazyCode {
     pub skip: SkipData,
     /// The body decoded from [`LazyCode::cached`], with what it was checked to need, once a
     /// runtime decoded it: for every runtime that shares this code (a body compiled from source
-    /// is the compiling runtime's own, [`FunctionCode::compiled`]).
+    /// is the compiling runtime's own, [`FunctionCode::take_body`]).
     pub decoded: OnceLock<(Arc<Code>, Arc<crate::code_cache::Checked>)>,
     /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
     /// (the other fields are then unused).

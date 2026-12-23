@@ -27,11 +27,27 @@ const fn nested(c: &Const) -> bool {
 /// What a script's tree names, by address.
 #[derive(Debug, Default)]
 pub struct ScriptNames {
-    /// Every function in the tree (placeholders, the bodies compiled for them so far, class
+    /// Every function instance in the tree (placeholders, those that took their bodies, class
     /// constructors), with its path; the top level has the empty path.
     pub codes: BTreeMap<usize, CodePath>,
+    /// The instances in `codes` whose constants are a level of the tree (compiled, and for
+    /// one that took its body, a body its bytes hold): the functions nested in them have
+    /// paths too, made or not ([`ScriptNames::nested`]).
+    pub bodies: std::collections::BTreeSet<usize>,
     /// Every environment layout in a body with a path: that path and the constant's index.
     pub layouts: BTreeMap<usize, CodePath>,
+}
+
+/// The path level naming the function constant `index` of `parent` holds (a closure without
+/// its function's instance names its function so, below `parent`'s path).
+#[must_use]
+pub fn nested_step(parent: &FunctionCode, index: usize) -> Option<u32> {
+    let step = u32::try_from(index).ok().filter(|i| i & CLASS == 0)?;
+    match parent.consts.get(index)? {
+        Const::Function(_) => Some(step),
+        Const::Class(_) => Some(step | CLASS),
+        _ => None,
+    }
 }
 
 /// Everything `top`'s tree names (see [`ScriptNames`]), through the compiled bodies its bytes
@@ -39,7 +55,7 @@ pub struct ScriptNames {
 /// decoded from its bytes (a body compiled from source is not in them).
 ///
 /// The tree is the runtime's instances ([`FunctionCode`]): only functions it instantiated
-/// can be a closure's code or have made an environment.
+/// can have made an environment, and a closure's code is an instance or a constant of one.
 #[must_use]
 pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
     fn walk(f: &FunctionCode, path: &mut Vec<u32>, out: &mut ScriptNames, every_body: bool) {
@@ -66,23 +82,17 @@ pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
                 i
             });
             out.codes.insert(Rc::as_ptr(g).addr(), path.clone().into());
-            match g.lazy.as_ref() {
-                // A compiled body has its placeholder's path, and its constants are the next
-                // level when the body is in the bytes (a copy decodes it; one compiled from
-                // source after the bytes were written has no path to its functions).
-                Some(l) => {
-                    if let Some(body) = g
-                        .compiled
-                        .get()
-                        .filter(|_| every_body || l.cached.is_some())
-                    {
-                        out.codes
-                            .insert(Rc::as_ptr(body).addr(), path.clone().into());
-                        walk(body, path, out, every_body);
-                    }
-                }
-                // Compiled in one piece with the function around it.
-                None => walk(g, path, out, every_body),
+            // A placeholder's instance that took its body: the body's constants are the next
+            // level when the body is in the bytes (a copy decodes it; one compiled from
+            // source after the bytes were written has no path to its functions). Else a
+            // function compiled in one piece with the one around it, or a placeholder still.
+            let level = g.placeholder().map_or_else(
+                || !g.is_placeholder(),
+                |p| every_body || p.lazy.as_ref().is_some_and(|l| l.cached.is_some()),
+            );
+            if level {
+                out.bodies.insert(Rc::as_ptr(g).addr());
+                walk(g, path, out, every_body);
             }
             path.pop();
         }
@@ -90,6 +100,9 @@ pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
     let mut out = ScriptNames::default();
     out.codes
         .insert(Rc::as_ptr(top).addr(), CodePath::default());
+    if !top.is_placeholder() {
+        out.bodies.insert(Rc::as_ptr(top).addr());
+    }
     walk(top, &mut Vec::new(), &mut out, every_body);
     out
 }
@@ -121,20 +134,46 @@ pub type Decoded = BTreeMap<usize, std::sync::Arc<crate::code_cache::Checked>>;
 /// here is verified as on a first call, and what it needs is kept in `decoded`.
 ///
 /// The body may have been decoded by another runtime sharing the code (it is then not decoded
-/// again); this runtime's instance of it is made here, so its closures are checked here.
+/// again); this runtime's instance takes it here, so its closures are checked here.
 fn body_of(f: &Rc<FunctionCode>, decoded: &mut Decoded) -> Option<Rc<FunctionCode>> {
-    let Some(lazy) = &f.lazy else {
+    if !f.is_placeholder() {
         return Some(Rc::clone(f));
-    };
-    if let Some(c) = f.compiled.get() {
-        return Some(Rc::clone(c));
     }
+    let lazy = f.lazy.as_ref()?;
     lazy.cached.as_ref()?;
     let (c, checked) = lazy.decode()?;
-    let c = FunctionCode::new(std::sync::Arc::clone(c));
-    let _ = f.compiled.set(Rc::clone(&c));
-    decoded.insert(Rc::as_ptr(f).addr(), std::sync::Arc::clone(checked));
-    Some(c)
+    let (c, checked) = (std::sync::Arc::clone(c), std::sync::Arc::clone(checked));
+    f.take_body(c);
+    if f.is_placeholder() {
+        return None;
+    }
+    decoded.insert(Rc::as_ptr(f).addr(), checked);
+    Some(Rc::clone(f))
+}
+
+/// A closure's code for the function at `path` in `top`'s tree (see [`code_at`]): its
+/// instance when one was made, else the instance its code is nested in and the constant
+/// (no instance is made for a function no call ran).
+#[must_use]
+pub fn closure_at(
+    top: &Rc<FunctionCode>,
+    path: &[u32],
+    decoded: &mut Decoded,
+) -> Option<crate::object::ClosureCode> {
+    let Some((&last, parent)) = path.split_last() else {
+        return Some(crate::object::ClosureCode::instance(Rc::clone(top)));
+    };
+    let parent = body_of(&code_at(top, parent, decoded)?, decoded)?;
+    let at = (last & !CLASS) as usize;
+    if matches!(parent.consts.get(at)?, Const::Class(_)) != (last & CLASS != 0) {
+        return None;
+    }
+    if parent.nested_made(at).is_none()
+        && let Some(c) = crate::object::ClosureCode::nested_in(&parent, at)
+    {
+        return Some(c);
+    }
+    Some(crate::object::ClosureCode::instance(parent.nested(at)?))
 }
 
 /// The compiled body of the function at `path` in `top`'s tree (the code its calls run, see
@@ -230,9 +269,10 @@ mod tests {
         );
         let top = ran.cached_code[0].code.clone().unwrap();
         let paths = script_names(&top, false).codes;
-        // The top level, the IIFE (placeholder and body), its five functions (the class's
-        // constructor and getter, `inner`, `deep`, `unused`), and `deep`'s compiled body.
-        assert!(paths.len() >= 8, "{}", paths.len());
+        // The top level, the IIFE (its instance took its body) and the functions that ran:
+        // the class's constructor and getter, `inner` and `deep` (`unused` never ran, so its
+        // closure has no instance and is named below the IIFE's).
+        assert_eq!(paths.len(), 6, "{paths:?}");
         // Another load of the same bytes resolves every path to a function at the same place
         // in the source.
         let (bytes, source) = cache.0.borrow().clone().unwrap();

@@ -86,7 +86,7 @@ impl Runtime {
         let g = *g;
         match &self.heap.obj(g).kind {
             ObjectKind::Function(c) => {
-                if c.code.is_class_constructor {
+                if c.code().is_class_constructor {
                     // The error is made in the callee's context (its realm).
                     let realm = Realm(c.realm);
                     return self.with_realm(realm, |rt| {
@@ -259,7 +259,7 @@ impl Runtime {
         start: usize,
         argc: usize,
     ) -> JsResult<Option<(Gc, Val, usize, usize, Option<Vec<Value>>)>> {
-        let bytecode = |rt: &Self, g: Gc| matches!(&rt.heap.obj(g).kind, ObjectKind::Function(c) if !c.code.is_class_constructor);
+        let bytecode = |rt: &Self, g: Gc| matches!(&rt.heap.obj(g).kind, ObjectKind::Function(c) if !c.code().is_class_constructor);
         match &self.heap.obj(callee).kind {
             ObjectKind::Native(n) => {
                 let NativeImpl::Builtin(f) = n.imp else {
@@ -368,9 +368,13 @@ impl Runtime {
             return self.type_error(&format!("{s} is not a constructor"));
         }
         match &self.heap.obj(g).kind {
-            ObjectKind::Function(c) => {
-                let derived = c.code.is_derived;
-                let slots = self.instance_slots(&nt, c.code.slack.slots.get());
+            ObjectKind::Function(_) => {
+                // Its instance (made now if no call made it yet) tracks its instances' slack.
+                let Some(code) = self.closure_instance(g) else {
+                    return self.type_error("not a constructor");
+                };
+                let derived = code.is_derived();
+                let slots = self.instance_slots(&nt, code.slack.slots.get());
                 let this = if derived {
                     Value::Empty
                 } else {
@@ -423,64 +427,80 @@ impl Runtime {
         }
     }
 
+    /// A closure's function instance, made now (and kept by the closure) when no call made it
+    /// yet; `None` when `callee` is not a bytecode function.
+    pub(crate) fn closure_instance(&mut self, callee: Gc) -> Option<Rc<FunctionCode>> {
+        let ObjectKind::Function(c) = &self.heap.obj(callee).kind else {
+            return None;
+        };
+        if let Some(code) = c.instance() {
+            return Some(Rc::clone(code));
+        }
+        let (parent, i) = c.nested()?;
+        let code = parent.nested(i)?;
+        if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
+            c.set_instance(Rc::clone(&code));
+        }
+        Some(code)
+    }
+
     /// A closure's compiled code and environment, compiling a lazily compiled function on its
     /// first call.
     pub(crate) fn closure_code(
         &mut self,
         callee: Gc,
     ) -> JsResult<(Rc<FunctionCode>, Option<Gc>, u32)> {
-        let (code, env, realm) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) => (c.code.clone(), c.env, c.realm),
+        let (env, realm) = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => {
+                if let Some(code) = c.ready() {
+                    return Ok((Rc::clone(code), c.env, c.realm));
+                }
+                (c.env, c.realm)
+            }
             _ => return self.type_error("not a bytecode function"),
         };
-        if !code.is_placeholder {
-            return Ok((code, env, realm));
-        }
-        let Some(lazy) = &code.lazy else {
+        let Some(code) = self.closure_instance(callee) else {
+            return self.type_error("not a bytecode function");
+        };
+        // Compiled by a call of another closure of the function (the closure has it ready now).
+        let Some(lazy) = code.lazy.as_ref().filter(|_| code.is_placeholder()) else {
             return Ok((code, env, realm));
         };
-        let compiled = if let Some(c) = code.compiled.get() {
-            c.clone()
+        let (body, checked) = if lazy.cached.is_some() {
+            // A body left in the code-cache bytes: decoded by the first runtime that runs it,
+            // and verified (once per process for bytes a code cache shares between runtimes).
+            match lazy.decode() {
+                Some((c, checked)) => (Arc::clone(c), Some(Arc::clone(checked))),
+                None => return self.syntax_error("function source is unavailable"),
+            }
         } else {
-            let (c, checked) = if lazy.cached.is_some() {
-                // A body left in the code-cache bytes: decoded by the first runtime that runs
-                // it, and verified (once per process for bytes a code cache shares between
-                // runtimes).
-                match lazy.decode() {
-                    Some((c, checked)) => {
-                        (FunctionCode::new(Arc::clone(c)), Some(Arc::clone(checked)))
-                    }
-                    None => return self.syntax_error("function source is unavailable"),
-                }
-            } else {
-                // Not in its bytes: from later bytes another runtime offered, else compiled.
-                match self.pick_up(&code) {
-                    Some((c, checked)) => (c, Some(checked)),
-                    None => (FunctionCode::new(self.compile_lazy(&code, lazy)?), None),
-                }
-            };
-            // Damaged placeholder data (from a code cache) can name a span that parses as a
-            // placeholder again: such code never runs.
-            if c.lazy.is_some() {
-                return self.syntax_error("function source is unavailable");
+            // Not in its bytes: from later bytes another runtime offered, else compiled.
+            match self.pick_up(&code) {
+                Some((c, checked)) => (c, Some(checked)),
+                None => (self.compile_lazy(&code, lazy)?, None),
             }
-            // So can placeholder data naming outer bindings: code compiled from a code cache's
-            // placeholder is verified against the environments its closure really has (a
-            // decoded body was verified, and what it needs found, by `decode`).
-            let met = checked.as_ref().map_or_else(
-                || !code.script.from_cache || self.meets_scopes(&c, env),
-                |checked| self.meets_needs(checked.needs(), env),
-            );
-            if !met {
-                return self.syntax_error("function source is unavailable");
-            }
-            let _ = code.compiled.set(c.clone());
-            c
         };
-        if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
-            c.code = compiled.clone();
+        // Damaged placeholder data (from a code cache) can name a span that parses as a
+        // placeholder again: such code never runs.
+        if body.lazy.is_some() {
+            return self.syntax_error("function source is unavailable");
         }
-        Ok((compiled, env, realm))
+        // So can placeholder data naming outer bindings: code compiled from a code cache's
+        // placeholder is verified against the environments its closure really has (a decoded
+        // body was verified, and what it needs found, by `decode`).
+        let met = checked.as_ref().map_or_else(
+            || !code.script.from_cache || self.meets_scopes(&body, env),
+            |checked| self.meets_needs(checked.needs(), env),
+        );
+        if !met {
+            return self.syntax_error("function source is unavailable");
+        }
+        // Every closure of the function runs the body from now on.
+        code.take_body(body);
+        if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
+            c.set_instance(Rc::clone(&code));
+        }
+        Ok((code, env, realm))
     }
 
     fn compile_lazy(
@@ -559,9 +579,13 @@ impl Runtime {
         ret: Ret,
         construct: bool,
     ) -> JsResult<()> {
-        let (code, env, realm) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if !c.code.is_placeholder => (c.code.clone(), c.env, c.realm),
-            _ => self.closure_code(callee)?,
+        let ready = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => c.ready().map(|code| (Rc::clone(code), c.env, c.realm)),
+            _ => None,
+        };
+        let (code, env, realm) = match ready {
+            Some(ready) => ready,
+            None => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
@@ -574,7 +598,7 @@ impl Runtime {
             self.switch_realm(saved);
             return r;
         }
-        let this = match (code.this_mode, &this) {
+        let this = match (code.this_mode(), &this) {
             (ThisMode::Lexical, _) => Val::UNDEFINED,
             (ThisMode::Strict, _) | (ThisMode::Sloppy, Value::Object(_)) => Val::from(this),
             (ThisMode::Sloppy, Value::Undefined | Value::Null) => {
@@ -605,7 +629,7 @@ impl Runtime {
             }
             self.stack.set_len(base + regs);
         }
-        let async_promise = if code.is_async && !code.is_generator {
+        let async_promise = if code.is_async() && !code.is_generator() {
             Some(self.new_promise_object())
         } else {
             None
@@ -661,9 +685,13 @@ impl Runtime {
         argc: usize,
         ret: Ret,
     ) -> JsResult<()> {
-        let (code, env, realm) = match &self.heap.obj(callee).kind {
-            ObjectKind::Function(c) if !c.code.is_placeholder => (c.code.clone(), c.env, c.realm),
-            _ => self.closure_code(callee)?,
+        let ready = match &self.heap.obj(callee).kind {
+            ObjectKind::Function(c) => c.ready().map(|code| (Rc::clone(code), c.env, c.realm)),
+            _ => None,
+        };
+        let (code, env, realm) = match ready {
+            Some(ready) => ready,
+            None => self.closure_code(callee)?,
         };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
@@ -687,7 +715,7 @@ impl Runtime {
             self.switch_realm(saved);
             return r;
         }
-        let this = match code.this_mode {
+        let this = match code.this_mode() {
             ThisMode::Lexical => Val::UNDEFINED,
             ThisMode::Strict => this,
             ThisMode::Sloppy if this.as_object().is_some() => this,
@@ -721,7 +749,7 @@ impl Runtime {
             }
             self.stack.set_len(base + regs);
         }
-        let async_promise = if code.is_async && !code.is_generator {
+        let async_promise = if code.is_async() && !code.is_generator() {
             Some(self.new_promise_object())
         } else {
             None
@@ -801,19 +829,17 @@ impl Runtime {
             cb.resolved = true;
             return;
         };
-        let code = match &c.code.lazy {
-            None => c.code.clone(),
-            Some(_) => match c.code.compiled.get() {
-                Some(compiled) => compiled.clone(),
-                // Compiled on its first call (a syntax error belongs to that call).
-                None => return,
-            },
+        let made = c.closure_code().made().cloned();
+        let code = match made {
+            Some(code) if !code.is_placeholder() => code,
+            // Compiled on its first call (a syntax error belongs to that call).
+            _ => return,
         };
         cb.resolved = true;
-        if code.is_class_constructor || code.is_async || c.realm != self.realm {
+        if code.is_class_constructor() || code.is_async() || c.realm != self.realm {
             return;
         }
-        let this = match (code.this_mode, &cb.this) {
+        let this = match (code.this_mode(), &cb.this) {
             (ThisMode::Lexical, _) => Val::UNDEFINED,
             (ThisMode::Strict, t) | (ThisMode::Sloppy, t @ Value::Object(_)) => Val::from(t),
             (ThisMode::Sloppy, Value::Undefined | Value::Null) => {
@@ -1510,4 +1536,113 @@ pub fn native_data(rt: &Runtime, i: usize) -> Value {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use std::rc::Rc;
+
+    use crate::object::ObjectKind;
+    use crate::runtime::{Runtime, RuntimeOptions};
+    use crate::value::{Gc, PropertyKey, Value};
+
+    /// The closure at `index` of the array `v`.
+    fn closure(rt: &mut Runtime, v: &Value, index: u32) -> Gc {
+        let Value::Object(arr) = v else {
+            panic!("an array: {v:?}");
+        };
+        match rt.get(*arr, PropertyKey::Index(index)) {
+            Ok(Value::Object(g)) => g,
+            other => panic!("a function: {other:?}"),
+        }
+    }
+
+    /// The closure's own instance, if it has one.
+    fn instance(rt: &Runtime, g: Gc) -> Option<Rc<crate::bytecode::FunctionCode>> {
+        match &rt.heap.obj(g).kind {
+            ObjectKind::Function(c) => c.instance().cloned(),
+            _ => panic!("a closure"),
+        }
+    }
+
+    #[test]
+    fn closures_of_functions_no_call_ran_have_no_instance_until_called() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let v = rt
+            .eval_script(
+                "function make() { return function inner(x) { return x * 2; }; }
+                 var made = [make(), make(), function never() { return 1; }];
+                 made",
+                "t.js",
+            )
+            .unwrap();
+        let (a, b, never) = (
+            closure(&mut rt, &v, 0),
+            closure(&mut rt, &v, 1),
+            closure(&mut rt, &v, 2),
+        );
+        // Named by their place in the code around them.
+        assert!(instance(&rt, a).is_none());
+        assert!(instance(&rt, b).is_none());
+        assert!(instance(&rt, never).is_none());
+        // Their properties come from that code.
+        assert!(matches!(
+            rt.eval_script(
+                "made[2].name === 'never' && made[0].length === 1 && made[0].name === 'inner'",
+                "u.js"
+            ),
+            Ok(Value::Bool(true))
+        ));
+        assert!(instance(&rt, never).is_none());
+        // A call makes the instance, which took the body in place, and keeps it.
+        assert!(matches!(
+            rt.eval_script("made[0](21)", "v.js"),
+            Ok(Value::Number(n)) if (n - 42.0).abs() < f64::EPSILON
+        ));
+        let first = instance(&rt, a).expect("an instance");
+        assert!(!first.is_placeholder());
+        assert!(first.taken_body().is_some());
+        assert!(instance(&rt, b).is_none());
+        // Every closure of the function shares it.
+        assert!(matches!(
+            rt.eval_script("made[1](1) + made[0](1)", "w.js"),
+            Ok(Value::Number(n)) if (n - 4.0).abs() < f64::EPSILON
+        ));
+        assert!(Rc::ptr_eq(&first, &instance(&rt, b).unwrap()));
+        // A closure made after the first call has the instance from the start.
+        let c = rt.eval_script("[make()]", "x.js").unwrap();
+        let c = closure(&mut rt, &c, 0);
+        assert!(Rc::ptr_eq(&first, &instance(&rt, c).unwrap()));
+        assert!(instance(&rt, never).is_none());
+    }
+
+    #[test]
+    fn constructors_without_instances_track_slack_and_construct() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let v = rt
+            .eval_script(
+                "function make() { return function P(x) { this.x = x; this.y = 1; }; }
+                 var P = make();
+                 var p = new P(3), q = Reflect.construct(make(), [4]);
+                 [p.x + q.x + p.y, P instanceof Function, typeof make()]",
+                "t.js",
+            )
+            .unwrap();
+        let Value::Object(arr) = v else { panic!() };
+        assert!(
+            matches!(rt.get(arr, PropertyKey::Index(0)), Ok(Value::Number(n)) if (n - 8.0).abs() < f64::EPSILON)
+        );
+        assert!(matches!(
+            rt.get(arr, PropertyKey::Index(1)),
+            Ok(Value::Bool(true))
+        ));
+        // A class constructor's closure always has its instance; calling one still throws.
+        let r = rt.eval_script(
+            "function k() { return class K { constructor() { this.k = 1; } }; }
+             var K = k(); var threw = false; try { K(); } catch (e) { threw = e instanceof TypeError; }
+             threw && new K().k === 1",
+            "u.js",
+        );
+        assert!(matches!(r, Ok(Value::Bool(true))), "{r:?}");
+    }
 }
