@@ -133,47 +133,50 @@ Everything is whole numbers, so the bytes are the same on every system.
 
 `examples/sixel_quality.rs` measures PNG frames given to it. Below: 20 frames of
 the racer, or 5 of the synthetic picture in `packages/raster/src/bench`, shifted
-a little each time. One thread of a Ryzen 9 7945HX at a load of about 17, so
-times vary by a third from run to run. "Still pixels changed" counts pixels that
-are the same in two frames but were shown in another colour.
+a little each time. One thread of a Ryzen 9 7945HX, ten runs taking turns at a
+load of 23 to 30. A run's time is its median frame; the best and the middle of the
+ten are given. The machine was busy: runs differ by up to 1.8 times, and a single
+run at a load of about 17 was up to 1.4 times faster than the best here. So
+compare the rows, and expect less on a quiet machine. "Still pixels changed"
+counts pixels that are the same in two frames but were shown in another colour.
 
-| Pictures | Colours | ms, median / worst | choosing them | KiB a frame | PSNR, dB | still pixels changed |
+| Pictures | Colours | ms, best / middle run | choosing them | KiB a frame | PSNR, dB | still pixels changed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| moving benchmark (gradient), 320 x 320 | fixed cube (before) | 0.6 / 0.6 |  | 20 | 24.9 | 0.00% |
-| moving benchmark (gradient), 320 x 320 | 128 registers (default) | 6.5 / 6.5 | 2.8 | 17 | 30.9 | 0.00% |
-| moving benchmark (gradient), 320 x 320 | 256 registers | 7.8 / 7.8 | 2.4 | 27 | 33.9 | 0.00% |
-| moving benchmark (gradient), 320 x 320 | 128, ordered | 8.9 / 8.9 | 2.9 | 62 | 25.4 | 0.00% |
-| moving benchmark (gradient), 320 x 320 | 128, error diffusion | 10.7 / 10.7 | 2.6 | 44 | 27.9 | 0.00% |
-| racer, day, 640 x 384 | fixed cube (before) | 1.0 / 1.6 |  | 22 | 25.1 | 0.00% |
-| racer, day, 640 x 384 | 128 registers (default) | 2.8 / 3.9 | 1.6 | 20 | 48.2 | 0.15% |
-| racer, day, 640 x 384 | 256 registers | 2.1 / 3.8 | 0.8 | 23 | 48.4 | 0.00% |
-| racer, day, 640 x 384 | 128, ordered | 3.7 / 4.6 | 1.7 | 28 | 47.8 | 0.15% |
-| racer, day, 640 x 384 | 128, error diffusion | 6.9 / 8.7 | 1.6 | 64 | 42.4 | 14.68% |
-| racer, night, 640 x 384 | fixed cube (before) | 1.1 / 1.2 |  | 30 | 23.8 | 0.00% |
-| racer, night, 640 x 384 | 128 registers (default) | 3.1 / 3.6 | 1.7 | 26 | 44.6 | 0.87% |
-| racer, night, 640 x 384 | 256 registers | 3.4 / 5.2 | 2.0 | 28 | 45.8 | 0.52% |
-| racer, night, 640 x 384 | 128, ordered | 4.1 / 5.0 | 1.7 | 55 | 42.8 | 3.10% |
-| racer, night, 640 x 384 | 128, error diffusion | 9.2 / 10.2 | 1.8 | 96 | 39.3 | 27.41% |
-| test picture, 640 x 384 | fixed cube (before) | 1.1 / 1.1 |  | 42 | 24.8 | 0.00% |
-| test picture, 640 x 384 | 128 registers (default) | 8.1 / 8.7 | 2.9 | 130 | 41.1 | 0.06% |
-| test picture, 640 x 384 | 256 registers | 9.0 / 9.7 | 3.2 | 158 | 42.1 | 0.90% |
-| test picture, 640 x 384 | 128, ordered | 8.6 / 9.5 | 2.7 | 181 | 39.0 | 0.05% |
-| test picture, 640 x 384 | 128, error diffusion | 18.1 / 19.9 | 2.8 | 181 | 38.8 | 38.50% |
-| racer, day, 1600 x 960 | fixed cube (before) | 5.3 / 5.5 |  | 56 | 25.1 | 0.00% |
-| racer, day, 1600 x 960 | 128 registers (default) | 9.7 / 10.6 | 4.2 | 51 | 47.7 | 0.09% |
-| racer, day, 1600 x 960 | 256 registers | 9.6 / 11.5 | 3.8 | 56 | 48.4 | 0.02% |
-| racer, day, 1600 x 960 | 128, ordered | 15.1 / 20.3 | 4.3 | 101 | 47.3 | 0.52% |
-| racer, day, 1600 x 960 | 128, error diffusion | 34.8 / 37.9 | 4.0 | 363 | 41.1 | 19.68% |
-| racer, night, 1600 x 960 | fixed cube (before) | 8.4 / 9.0 |  | 77 | 23.8 | 0.00% |
-| racer, night, 1600 x 960 | 128 registers (default) | 14.0 / 16.5 | 5.9 | 64 | 44.7 | 0.91% |
-| racer, night, 1600 x 960 | 256 registers | 10.5 / 11.3 | 4.5 | 69 | 45.9 | 0.45% |
-| racer, night, 1600 x 960 | 128, ordered | 23.5 / 26.7 | 5.8 | 216 | 43.1 | 1.66% |
-| racer, night, 1600 x 960 | 128, error diffusion | 43.2 / 49.2 | 4.5 | 501 | 38.4 | 31.16% |
-| test picture, 1600 x 960 | fixed cube (before) | 6.3 / 6.7 |  | 248 | 25.0 | 0.00% |
-| test picture, 1600 x 960 | 128 registers (default) | 37.7 / 37.7 | 10.9 | 743 | 40.7 | 0.00% |
-| test picture, 1600 x 960 | 256 registers | 40.1 / 44.0 | 10.5 | 888 | 41.8 | 0.00% |
-| test picture, 1600 x 960 | 128, ordered | 40.9 / 42.5 | 10.5 | 1072 | 37.8 | 0.00% |
-| test picture, 1600 x 960 | 128, error diffusion | 96.7 / 97.7 | 10.3 | 1079 | 37.9 | 41.20% |
+| moving benchmark (gradient), 320 x 320 | fixed cube (before) | 0.6 / 1.0 |  | 20 | 24.9 | 0.00% |
+| moving benchmark (gradient), 320 x 320 | 128 registers (default) | 6.3 / 10.1 | 2.9 / 4.6 | 17 | 30.9 | 0.00% |
+| moving benchmark (gradient), 320 x 320 | 256 registers | 7.0 / 11.7 | 2.8 / 4.3 | 27 | 33.9 | 0.00% |
+| moving benchmark (gradient), 320 x 320 | 128, ordered | 9.9 / 15.9 | 2.6 / 4.2 | 62 | 25.4 | 0.00% |
+| moving benchmark (gradient), 320 x 320 | 128, error diffusion | 13.3 / 21.1 | 2.9 / 4.6 | 44 | 27.9 | 0.00% |
+| racer, day, 640 x 384 | fixed cube (before) | 1.1 / 1.6 |  | 22 | 25.1 | 0.00% |
+| racer, day, 640 x 384 | 128 registers (default) | 3.6 / 5.5 | 2.2 / 3.4 | 20 | 48.2 | 0.15% |
+| racer, day, 640 x 384 | 256 registers | 2.5 / 3.1 | 1.0 / 1.2 | 23 | 48.4 | 0.00% |
+| racer, day, 640 x 384 | 128, ordered | 4.9 / 6.4 | 2.4 / 3.1 | 28 | 47.8 | 0.15% |
+| racer, day, 640 x 384 | 128, error diffusion | 9.1 / 10.9 | 2.3 / 2.8 | 64 | 42.4 | 14.68% |
+| racer, night, 640 x 384 | fixed cube (before) | 1.2 / 1.5 |  | 30 | 23.8 | 0.00% |
+| racer, night, 640 x 384 | 128 registers (default) | 3.6 / 4.3 | 2.1 / 2.5 | 26 | 44.6 | 0.87% |
+| racer, night, 640 x 384 | 256 registers | 3.8 / 4.9 | 2.2 / 2.9 | 28 | 45.8 | 0.52% |
+| racer, night, 640 x 384 | 128, ordered | 5.2 / 6.5 | 2.1 / 2.5 | 55 | 42.8 | 3.10% |
+| racer, night, 640 x 384 | 128, error diffusion | 10.9 / 13.5 | 2.1 / 2.5 | 96 | 39.3 | 27.41% |
+| test picture, 640 x 384 | fixed cube (before) | 1.2 / 1.9 |  | 42 | 24.8 | 0.00% |
+| test picture, 640 x 384 | 128 registers (default) | 9.8 / 12.3 | 3.7 / 4.3 | 130 | 41.1 | 0.06% |
+| test picture, 640 x 384 | 256 registers | 11.1 / 12.3 | 3.6 / 4.2 | 158 | 42.1 | 0.90% |
+| test picture, 640 x 384 | 128, ordered | 10.4 / 12.7 | 3.2 / 4.1 | 181 | 39.0 | 0.05% |
+| test picture, 640 x 384 | 128, error diffusion | 23.3 / 24.6 | 3.7 / 3.9 | 181 | 38.8 | 38.50% |
+| racer, day, 1600 x 960 | fixed cube (before) | 6.3 / 7.5 |  | 56 | 25.1 | 0.00% |
+| racer, day, 1600 x 960 | 128 registers (default) | 11.5 / 13.5 | 4.8 / 6.0 | 51 | 47.7 | 0.09% |
+| racer, day, 1600 x 960 | 256 registers | 11.0 / 12.6 | 4.3 / 4.8 | 56 | 48.4 | 0.02% |
+| racer, day, 1600 x 960 | 128, ordered | 18.3 / 21.7 | 4.6 / 5.6 | 101 | 47.3 | 0.52% |
+| racer, day, 1600 x 960 | 128, error diffusion | 45.3 / 50.8 | 4.8 / 5.4 | 363 | 41.1 | 19.68% |
+| racer, night, 1600 x 960 | fixed cube (before) | 6.6 / 7.4 |  | 77 | 23.8 | 0.00% |
+| racer, night, 1600 x 960 | 128 registers (default) | 12.8 / 13.7 | 5.3 / 5.8 | 64 | 44.7 | 0.91% |
+| racer, night, 1600 x 960 | 256 registers | 13.4 / 14.4 | 5.6 / 6.6 | 69 | 45.9 | 0.45% |
+| racer, night, 1600 x 960 | 128, ordered | 21.3 / 25.3 | 5.1 / 5.8 | 216 | 43.1 | 1.66% |
+| racer, night, 1600 x 960 | 128, error diffusion | 55.0 / 60.3 | 5.2 / 6.0 | 501 | 38.4 | 31.16% |
+| test picture, 1600 x 960 | fixed cube (before) | 7.5 / 9.1 |  | 248 | 25.0 | 0.00% |
+| test picture, 1600 x 960 | 128 registers (default) | 46.8 / 57.2 | 13.1 / 15.5 | 743 | 40.7 | 0.00% |
+| test picture, 1600 x 960 | 256 registers | 54.5 / 59.2 | 13.2 / 14.0 | 888 | 41.8 | 0.00% |
+| test picture, 1600 x 960 | 128, ordered | 51.7 / 57.9 | 12.7 / 14.8 | 1072 | 37.8 | 0.00% |
+| test picture, 1600 x 960 | 128, error diffusion | 138.4 / 146.8 | 13.0 / 13.3 | 1079 | 37.9 | 41.20% |
 
 The render benchmark's `image/sixel/moving` writes, text included, per frame:
 
@@ -210,7 +213,7 @@ The number is set, the first that says one:
 An image that has at most 256 colours keeps them all in either case;
 `SixelOptions::colors` lowers that.
 
-Quantizing on the GPU is not worth it: choosing the palette takes 1 to 6 ms of a
+Quantizing on the GPU is not worth it: choosing the palette takes 1 to 7 ms of a
 racer frame, and the pixels must come back to be written as text anyway.
 
 ### What one encode costs

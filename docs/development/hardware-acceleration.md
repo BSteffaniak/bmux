@@ -959,6 +959,10 @@ compute units.
 - lavapipe loses everywhere, by 4 to 6 times, which is why it has to be asked for.
 - Left alone, `AutoBackend` took the CPU for three of the four, and the GPU for the smaller night.
 - With more load the GPU gains, as the CPU's threads wait for others.
+- Measured again at a load of 19 to 36, runs differed by up to 1.9 times on the Radeon and more on
+  lavapipe, so the tables keep the numbers from the quieter machine. The outcome was the same: read
+  back at 30 a second the GPU lost both days, by 20% to 50%, and was from 5% faster to 16% slower
+  than 8 threads by night; 16 threads beat it in every view, and lavapipe lost everywhere.
 - No discrete GPU was measured: this machine's was faulted.
 
 ### Cells, images and the builder
@@ -987,29 +991,31 @@ The `city_racer` example has a flag for each of these, and `--report`. `city_rac
 `packages/raster3d-gpu` is the same with the GPU. How sixel images get their colours is in
 [image performance](../image-performance.md#sixel-colours).
 
-`encode_tests::encoding_times`, one scene, on the same machine at a load of 23 to 26, min / median
-ms. A frame is drawn, shaded and encoded with AVX2, at the encoding's own density; the encoder runs
-on one thread in the first two columns.
+`encode_tests::encoding_times`, one scene, on the same machine at a load of 14 to 32, five runs: the
+least of all and the middle run's median, in ms. The runs' medians differ by up to 1.8 times, and
+once by 2.3. A frame is drawn, shaded and encoded with AVX2, at the encoding's own density; the
+encoder runs on one thread in the first two columns.
 
 | 200 x 60 | Encode, portable | Encode, AVX2 | Frame, 1 thread | Frame, 8 threads | Frame, 8 threads, 4 samples |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| half-blocks | 0.17 / 0.18 | 0.18 / 0.18 | 1.03 / 1.13 | 1.06 / 1.12 | 2.23 / 2.64 |
-| quadrants | 0.43 / 0.49 | 0.41 / 0.45 | 2.26 / 2.38 | 2.26 / 2.34 | 3.26 / 3.82 |
-| sextants | 1.03 / 1.15 | 0.92 / 0.98 | 3.84 / 4.05 | 3.95 / 4.91 | 3.32 / 4.26 |
-| octants | 3.45 / 3.58 | 1.81 / 1.87 | 5.51 / 5.66 | 2.92 / 3.31 | 3.46 / 4.38 |
-| braille | 3.36 / 3.54 | 1.77 / 1.83 | 5.33 / 5.54 | 2.91 / 3.48 | 3.39 / 3.99 |
+| half-blocks | 0.15 / 0.21 | 0.15 / 0.19 | 0.90 / 1.05 | 0.90 / 1.02 | 1.75 / 2.25 |
+| quadrants | 0.37 / 0.43 | 0.35 / 0.42 | 1.97 / 2.34 | 1.95 / 2.34 | 2.92 / 3.50 |
+| sextants | 0.93 / 1.14 | 0.75 / 0.97 | 3.15 / 3.92 | 3.19 / 3.87 | 3.08 / 3.97 |
+| octants | 3.24 / 3.49 | 1.65 / 1.89 | 5.14 / 6.17 | 2.87 / 3.67 | 2.99 / 3.63 |
+| braille | 2.90 / 3.48 | 1.45 / 1.73 | 4.65 / 5.58 | 2.84 / 3.43 | 3.11 / 3.78 |
 
 | 400 x 120 | Encode, portable | Encode, AVX2 | Frame, 1 thread | Frame, 8 threads | Frame, 8 threads, 4 samples |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| half-blocks | 0.72 / 0.78 | 0.73 / 0.78 | 4.10 / 5.35 | 2.16 / 2.55 | 3.16 / 4.20 |
-| quadrants | 1.68 / 1.78 | 1.63 / 1.68 | 8.91 / 10.24 | 3.63 / 4.29 | 5.62 / 6.12 |
-| sextants | 3.83 / 4.08 | 3.65 / 3.90 | 14.05 / 14.82 | 4.14 / 5.26 | 8.95 / 10.04 |
-| octants | 13.16 / 13.76 | 6.93 / 7.26 | 21.04 / 21.82 | 4.37 / 5.50 | 12.22 / 12.96 |
-| braille | 13.04 / 17.93 | 6.72 / 7.04 | 21.30 / 26.14 | 4.76 / 5.81 | 12.57 / 14.63 |
+| half-blocks | 0.63 / 0.73 | 0.67 / 0.75 | 3.38 / 3.79 | 1.98 / 2.18 | 2.98 / 3.44 |
+| quadrants | 1.47 / 1.77 | 1.42 / 1.61 | 7.65 / 8.68 | 3.17 / 3.81 | 4.64 / 6.30 |
+| sextants | 3.81 / 4.35 | 3.35 / 3.86 | 13.17 / 14.03 | 3.78 / 4.22 | 7.54 / 9.22 |
+| octants | 10.78 / 12.04 | 5.58 / 6.28 | 17.56 / 19.26 | 3.96 / 4.52 | 8.87 / 10.93 |
+| braille | 10.77 / 12.08 | 5.57 / 6.29 | 17.60 / 19.41 | 3.69 / 4.48 | 7.89 / 11.55 |
 
 - Octants and braille have four times the pixels of half blocks. A frame of them takes about
-  5 times as long on one thread, and 2 to 3 times on eight.
-- AVX2 halves the time to encode octants and braille. The others gain little or nothing from it.
+  5 to 6 times as long on one thread, and 2 to 3 times on eight.
+- AVX2 halves the time to encode octants and braille. Sextants gain
+  10% to 20% from it, the others little or nothing.
 - Small views stay on one thread, so half blocks and quadrants at 200 x 60 gain nothing from
   eight.
 
@@ -1057,3 +1063,8 @@ reads only the changes), at a load of 9 to 15:
 - **A frame late** (`frame_latency(1)`) the caller waits less than for the CPU: 0.7 of it for small
   views, 0.3 at 400 x 120. `AutoBackend` compares frames wanted at once and does not know that a
   view is drawn late, so ask for the GPU to have this.
+- Measured again, four runs at a load of 14 to 36 (two on lavapipe): too uneven to replace the
+  tables, but the crossover was in the same place. By the runs' medians the GPU took about 1.5 times
+  as long as the CPU up to 200 x 60, and at best 0.7 of its time at 400 x 120. In one run the GPU
+  won at 80 x 24 too, probably because other work held up the CPU. `AutoBackend` picked what that
+  run found faster in 452 of 480 cases.
