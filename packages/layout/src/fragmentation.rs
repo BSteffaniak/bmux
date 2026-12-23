@@ -1766,15 +1766,52 @@ pub fn plan_from(
             slices.push(slice);
             return (slices, None);
         };
+        let (next, slice) = move_on(&at, next, slice, height);
+        let previous = (at.start, at.origin, at.started);
         at = Resume {
             carry: Carry::next(content, &slice),
             start: slice.end,
             origin: next.y.max(slice.end),
             started: true,
         };
+        // (Only the first fragmentainer may stay empty without moving on: a forced break
+        // at the very start, §4.1.)
+        debug_assert!(
+            !previous.2 || at.start > previous.0 + EPSILON || at.origin > previous.1 + EPSILON,
+            "planning did not move on from {previous:?}"
+        );
         slices.push(slice);
     }
     (slices, Some(at))
+}
+
+/// The fragmentainer planned at `at` (its `slice` and the `next` break), moved on when it
+/// ends where it starts and the next one starts there too: planning would come back to
+/// it forever (lagging content whose room fills every fragmentainer, as a nested
+/// multi-column container's columns going on past their end can), so it takes its whole
+/// `height` instead. The first fragmentainer may stay empty (a forced break at the very
+/// start of the content, §4.1): the next one is planned as a later one, and moves on.
+fn move_on(at: &Resume, next: BreakPoint, slice: Slice, height: f32) -> (BreakPoint, Slice) {
+    if !at.started || slice.end > at.start + EPSILON || next.y > at.origin + EPSILON {
+        return (next, slice);
+    }
+    let end = at.origin + height.max(1.0);
+    let slice = Slice {
+        start: at.start,
+        origin: at.origin,
+        end,
+        carry: slice.carry,
+        bound: end,
+        limit: end,
+    };
+    (
+        BreakPoint {
+            y: end,
+            end,
+            ..next
+        },
+        slice,
+    )
 }
 
 /// The shortest column height, at most `cap`, that fits the content from `from` into
@@ -2568,6 +2605,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A fragmentainer that would end where it starts, with the next one starting there
+    /// too, takes its whole height (planning moves on); any other is kept.
+    #[test]
+    fn planning_moves_on_from_an_empty_fragmentainer() {
+        let at = Resume {
+            carry: Carry::default(),
+            start: 986.0,
+            origin: 986.0,
+            started: true,
+        };
+        let point = |y: f32| BreakPoint {
+            y,
+            end: y,
+            forced: None,
+            penalty: penalty::NONE,
+            page: None,
+            leading: false,
+            span: 0.0,
+            span_min: 0.0,
+        };
+        let (next, slice) = move_on(&at, point(986.0), Slice::new(986.0, 986.0), 108.0);
+        assert_eq!(
+            (slice.start, slice.origin, slice.end),
+            (986.0, 986.0, 1094.0)
+        );
+        assert_eq!(
+            (slice.bound, slice.limit, next.y, next.end),
+            (1094.0, 1094.0, 1094.0, 1094.0)
+        );
+        // A zero height still moves on.
+        let (next, _) = move_on(&at, point(986.0), Slice::new(986.0, 986.0), 0.0);
+        assert!(next.y > 986.0);
+        // Content that moves on is kept: a slice that holds something, or an empty one
+        // whose next fragmentainer starts further on (after a truncated margin).
+        let (next, slice) = move_on(&at, point(1050.0), Slice::new(986.0, 1050.0), 108.0);
+        assert_eq!((slice.end, next.y), (1050.0, 1050.0));
+        let (next, slice) = move_on(&at, point(990.0), Slice::new(986.0, 986.0), 108.0);
+        assert_eq!((slice.end, next.y), (986.0, 990.0));
+        // The first fragmentainer may stay empty (a forced break at the start).
+        let first = Resume {
+            started: false,
+            ..at
+        };
+        let (next, slice) = move_on(&first, point(986.0), Slice::new(986.0, 986.0), 108.0);
+        assert_eq!((slice.end, next.y), (986.0, 986.0));
     }
 
     /// The index answers what walking the content does, at every edge and in between.
