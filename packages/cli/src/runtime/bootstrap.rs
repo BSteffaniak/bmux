@@ -28,10 +28,9 @@ use super::{
     activate_loaded_plugins, active_runtime_name, cleanup_stale_pid_file,
     deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, event_level,
     load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
-    register_plugin_service_handlers, remove_server_pid_file, resolve_log_level,
-    run_session_attach_with_client, scan_available_plugins, server_is_running,
-    validate_enabled_plugins, wait_for_server_running, write_server_pid_file,
-    write_server_runtime_metadata,
+    remove_server_pid_file, resolve_log_level, run_session_attach_with_client,
+    scan_available_plugins, server_is_running, validate_enabled_plugins, wait_for_server_running,
+    write_server_pid_file, write_server_runtime_metadata,
 };
 use crate::runtime::diagnostics_layer::OperationalDiagnosticsLayer;
 
@@ -719,15 +718,21 @@ async fn run_server_start_inner(
     // its activation settings.
     let config = with_pane_runtime_terminal(config, &paths, pane_shell_integration_override)?;
     switchy_log::info!("server.startup.plugins.load.begin");
-    let live_plugins = super::plugin_runtime::LivePlugins::new(load_enabled_plugins(
-        &config,
-        &paths,
-        &registry,
-        &super::plugin_runtime::HostSelection {
+    let loading = super::plugin_runtime::PluginLoading::new(
+        super::plugin_runtime::HostSelection {
             registrations: server.activation_registrations(),
             recording: Some(recording_ports),
         },
-        &provider_definitions,
+        provider_definitions,
+        runtime_owner.clone(),
+    );
+    let live_plugins = super::plugin_runtime::LivePlugins::new(load_enabled_plugins(
+        &config, &paths, &registry, &loading,
+    )?);
+    let facts = super::plugin_runtime::LiveFacts::new(super::plugin_kernel::HostFacts::new(
+        &config,
+        &paths,
+        &registry,
         runtime_owner.as_ref(),
     )?);
     // The set startup activates; nothing changes it before the server runs.
@@ -760,16 +765,32 @@ async fn run_server_start_inner(
     // `activate` (and work it starts there) reaches providers that are
     // already active through the host's own dispatch. A provider that is
     // not active yet rejects the invocation; nothing is queued or replayed.
-    register_plugin_service_handlers(
+    super::plugin_kernel::register_plugin_command_bridge(&server, &live_plugins, &facts)?;
+    for plugin in loaded_plugins.iter() {
+        super::plugin_kernel::register_plugin_routes(
+            &server,
+            &plugin.declaration,
+            &live_plugins,
+            &facts,
+        )?;
+    }
+    let mut plugin_host = super::plugin_runtime::PluginHost::new(
         &server,
         &config,
         &paths,
-        &registry,
-        &live_plugins,
-        runtime_owner.as_ref(),
+        loading,
+        live_plugins.clone(),
+        facts,
     )?;
+    super::plugin_kernel::register_plugin_changes(&server, &live_plugins, &plugin_host.changes())?;
     register_express_interactive_service_routes(&server)?;
-    Box::pin(activate_loaded_plugins(&loaded_plugins, &config, &paths)).await?;
+    Box::pin(activate_loaded_plugins(
+        &loaded_plugins,
+        &loaded_plugins,
+        &config,
+        &paths,
+    ))
+    .await?;
     for plugin in loaded_plugins.iter() {
         plugin
             .contribute_extensions(&extension_points)
@@ -792,19 +813,184 @@ async fn run_server_start_inner(
         plugin_system_event("server_starting"),
     )
     .await?;
-    // Spawn a plugin-bus → streaming-client forwarder task for every
-    // `event_publications` entry that opted into
-    // `forward_to_streaming_clients`. These live for the server's
-    // lifetime; they terminate automatically when the server drops
-    // (see `spawn_plugin_bus_forwarder` for the Weak-held shutdown
-    // story).
     for plugin in loaded_plugins.iter() {
-        for publication in &plugin.declaration.event_publications {
-            if !publication.forward_to_streaming_clients {
-                continue;
+        forward_plugin_publications(&server, &plugin.declaration);
+    }
+    write_server_pid_file(std::process::id())?;
+    write_server_runtime_metadata(std::process::id())?;
+    let server_identity = crate::connection::read_server_runtime_metadata()?
+        .context("server metadata missing after publication")?;
+    server
+        .shutdown_progress()
+        .configure(
+            paths.runtime_dir.join("shutdown-progress.json"),
+            server_identity.pid,
+            server_identity.started_at_epoch_ms,
+        )
+        .map_err(bmux_error::Error::msg)?;
+    dispatch_loaded_plugin_event_off_runtime(
+        &loaded_plugins,
+        plugin_system_event("server_started"),
+    )
+    .await?;
+    let ownership = startup_ownership
+        .as_ref()
+        .context("foreground startup has no lifetime claim")?;
+    let managed_idle_context = managed_idle_policy
+        .as_ref()
+        .map(|_| super::plugin_kernel::OwnedKernelContext::new(server.host_service_context()))
+        .transpose()?;
+    let managed_idle_caller = managed_idle_context
+        .as_ref()
+        .map(|context| {
+            super::plugin_runtime::managed_companion_caller(
+                &loaded_plugins,
+                &config,
+                &paths,
+                context.bridge(),
+                server.host_service_context(),
+            )
+        })
+        .transpose()?;
+    let (server_ready_tx, server_ready_rx) = switchy_async::sync::oneshot::channel();
+    let managed_idle = async {
+        let ready = matches!(server_ready_rx.await, Ok(Ok(())));
+        if !ready {
+            return std::future::pending::<()>().await;
+        }
+        let Some(caller) = managed_idle_caller.as_ref() else {
+            return std::future::pending::<()>().await;
+        };
+        match super::managed_companion::watch(managed_idle_policy, Some(caller)).await {
+            Ok(()) => server.request_shutdown(),
+            Err(error) => {
+                switchy_log::error!(error = %format!("{error:#}"), "managed companion idle watcher disabled; shutdown not authorized");
             }
-            let kind = &publication.kind;
-            let spawn_result = match (kind.as_str(), publication.delivery) {
+        }
+        std::future::pending::<()>().await;
+    };
+    switchy_async::pin!(managed_idle);
+    let listener = ownership.bind_endpoint(server.endpoint())?;
+    #[cfg(unix)]
+    let neutral = if loaded_plugins.iter().all(super::bare_terminal::compatible) {
+        Some(super::bare_terminal::Listener::bind(&paths)?)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    if neutral.is_some() {
+        server.advertise_local_terminal();
+    }
+    let mut server_loop = Box::pin(server.run_with_listener(listener, Some(server_ready_tx)));
+    let single_terminal = async {
+        #[cfg(unix)]
+        if let Some(listener) = neutral.as_ref() {
+            let shell = config
+                .general
+                .default_shell
+                .clone()
+                .or_else(|| std::env::var("SHELL").ok())
+                .unwrap_or_else(|| "/bin/sh".into());
+            return listener.serve(&shell).await;
+        }
+        std::future::pending::<Result<()>>().await
+    };
+    let (plugins_stopping_tx, plugin_bridge_shutdown_rx) =
+        switchy_async::sync::watch::channel(false);
+    let mut plugin_changes_shutdown_rx = plugins_stopping_tx.subscribe();
+    let plugin_bridge = plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
+    switchy_async::pin!(plugin_bridge);
+    let mut plugin_changes = Box::pin(plugin_host.serve(&mut plugin_changes_shutdown_rx));
+    let run_result = switchy_async::select! {
+        result = single_terminal => result,
+        () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
+        result = &mut server_loop => result,
+        result = &mut plugin_bridge => result,
+        () = &mut plugin_changes => unreachable!("plugin changes are served until shutdown"),
+    };
+    let _ = plugins_stopping_tx.send(true);
+    // Cancellation must release the server's listeners before plugin teardown,
+    // which can take time. A pinned reference would keep the future alive.
+    drop(managed_idle_context);
+    drop(server_loop);
+    // A plugin being changed is running or stopped before teardown looks.
+    plugin_changes.await;
+    // Stop what runs now, which may no longer be what startup activated.
+    let loaded_plugins = live_plugins.snapshot();
+    if let Err(error) = dispatch_loaded_plugin_event_off_runtime(
+        &loaded_plugins,
+        plugin_system_event("server_stopping"),
+    )
+    .await
+    {
+        warn!("failed delivering server_stopping plugin event: {error}");
+    }
+    switchy_log::info!("shutdown plugin teardown started");
+    let shutdown_result = Box::pin(deactivate_loaded_plugins(
+        &loaded_plugins,
+        &loaded_plugins,
+        &server.extension_points(),
+        &config,
+        &paths,
+        &server.shutdown_progress(),
+    ))
+    .await;
+    let result = match (run_result, shutdown_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Err(run), Err(teardown)) => Err(bmux_error::err!(
+            "shutdown failed: {run:#}; plugin teardown failed: {teardown:#}"
+        )),
+    };
+    let receipt = serde_json::json!({
+        "pid": server_identity.pid,
+        "started_at_epoch_ms": server_identity.started_at_epoch_ms,
+        "error": result.as_ref().err().map(|error| format!("{error:#}")),
+    });
+    let receipt_path = paths.runtime_dir.join("shutdown-result.json");
+    bmux_plugin::filesystem::replace(&receipt_path, &serde_json::to_vec(&receipt)?)?;
+    // Do not erase ownership metadata published by a replacement instance.
+    if crate::connection::read_server_runtime_metadata()?.as_ref() == Some(&server_identity) {
+        remove_server_pid_file()?;
+    }
+    if let Err(error) = server
+        .shutdown_progress()
+        .advance("cleanup result published; waiting for process exit")
+    {
+        switchy_log::warn!(%error, "shutdown progress publication failed");
+    }
+    switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
+    result?;
+    Ok(0)
+}
+
+fn build_daemon_process_command(
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+    startup_recording: Option<&ManualRecordingStartOptions>,
+) -> Result<ProcessCommand> {
+    let mut command = ProcessCommand::new(program);
+    command.args(args);
+    if let Some(startup_recording) = startup_recording {
+        set_startup_recording_env(&mut command, startup_recording)?;
+    }
+    Ok(command)
+}
+
+/// Forward every event publication `plugin` opted into
+/// `forward_to_streaming_clients`. A forwarder lives until it is stopped or
+/// replaced, or the server drops (see `spawn_plugin_bus_forwarder`).
+#[allow(clippy::too_many_lines)] // One arm per typed channel.
+pub(super) fn forward_plugin_publications(
+    server: &BmuxServer,
+    plugin: &bmux_plugin::PluginDeclaration,
+) {
+    for publication in &plugin.event_publications {
+        if !publication.forward_to_streaming_clients {
+            continue;
+        }
+        let kind = &publication.kind;
+        let spawn_result = match (kind.as_str(), publication.delivery) {
                 (k, bmux_plugin_sdk::PluginEventDelivery::State)
                     if k == bmux_scene_protocol::scene_protocol::STATE_KIND.as_str() =>
                 {
@@ -920,7 +1106,7 @@ async fn run_server_start_inner(
                 }
                 _ => {
                     switchy_log::warn!(
-                        plugin_id = plugin.declaration.id.as_str(),
+                        plugin_id = plugin.id.as_str(),
                         kind = kind.as_str(),
                         delivery = ?publication.delivery,
                         "no plugin-bus forwarder specialization registered for this kind; \
@@ -929,188 +1115,15 @@ async fn run_server_start_inner(
                     continue;
                 }
             };
-            if let Err(error) = spawn_result {
-                switchy_log::warn!(
-                    plugin_id = plugin.declaration.id.as_str(),
-                    kind = publication.kind.as_str(),
-                    error = %error,
-                    "failed to spawn plugin-bus forwarder; streaming clients will miss emissions for this kind",
-                );
-            }
+        if let Err(error) = spawn_result {
+            switchy_log::warn!(
+                plugin_id = plugin.id.as_str(),
+                kind = publication.kind.as_str(),
+                error = %error,
+                "failed to spawn plugin-bus forwarder; streaming clients will miss emissions for this kind",
+            );
         }
     }
-    write_server_pid_file(std::process::id())?;
-    write_server_runtime_metadata(std::process::id())?;
-    let server_identity = crate::connection::read_server_runtime_metadata()?
-        .context("server metadata missing after publication")?;
-    server
-        .shutdown_progress()
-        .configure(
-            paths.runtime_dir.join("shutdown-progress.json"),
-            server_identity.pid,
-            server_identity.started_at_epoch_ms,
-        )
-        .map_err(bmux_error::Error::msg)?;
-    dispatch_loaded_plugin_event_off_runtime(
-        &loaded_plugins,
-        plugin_system_event("server_started"),
-    )
-    .await?;
-    let ownership = startup_ownership
-        .as_ref()
-        .context("foreground startup has no lifetime claim")?;
-    let managed_idle_context = managed_idle_policy
-        .as_ref()
-        .map(|_| super::plugin_kernel::OwnedKernelContext::new(server.host_service_context()))
-        .transpose()?;
-    let managed_idle_caller = managed_idle_context
-        .as_ref()
-        .map(|context| {
-            super::plugin_runtime::managed_companion_caller(
-                &loaded_plugins,
-                &config,
-                &paths,
-                context.bridge(),
-                server.host_service_context(),
-            )
-        })
-        .transpose()?;
-    let (server_ready_tx, server_ready_rx) = switchy_async::sync::oneshot::channel();
-    let managed_idle = async {
-        let ready = matches!(server_ready_rx.await, Ok(Ok(())));
-        if !ready {
-            return std::future::pending::<()>().await;
-        }
-        let Some(caller) = managed_idle_caller.as_ref() else {
-            return std::future::pending::<()>().await;
-        };
-        match super::managed_companion::watch(managed_idle_policy, Some(caller)).await {
-            Ok(()) => server.request_shutdown(),
-            Err(error) => {
-                switchy_log::error!(error = %format!("{error:#}"), "managed companion idle watcher disabled; shutdown not authorized");
-            }
-        }
-        std::future::pending::<()>().await;
-    };
-    switchy_async::pin!(managed_idle);
-    let listener = ownership.bind_endpoint(server.endpoint())?;
-    #[cfg(unix)]
-    let neutral = if loaded_plugins.iter().all(super::bare_terminal::compatible) {
-        Some(super::bare_terminal::Listener::bind(&paths)?)
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    if neutral.is_some() {
-        server.advertise_local_terminal();
-    }
-    let mut server_loop = Box::pin(server.run_with_listener(listener, Some(server_ready_tx)));
-    let single_terminal = async {
-        #[cfg(unix)]
-        if let Some(listener) = neutral.as_ref() {
-            let shell = config
-                .general
-                .default_shell
-                .clone()
-                .or_else(|| std::env::var("SHELL").ok())
-                .unwrap_or_else(|| "/bin/sh".into());
-            return listener.serve(&shell).await;
-        }
-        std::future::pending::<Result<()>>().await
-    };
-    let run_result = if loaded_plugins.is_empty() {
-        switchy_async::select! {
-            biased;
-            result = single_terminal => result,
-            () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
-            result = &mut server_loop => result,
-        }
-    } else {
-        let (plugin_bridge_shutdown_tx, plugin_bridge_shutdown_rx) =
-            switchy_async::sync::watch::channel(false);
-        let plugin_bridge =
-            plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
-        switchy_async::pin!(plugin_bridge);
-        switchy_async::select! {
-            result = single_terminal => {
-                let _ = plugin_bridge_shutdown_tx.send(true);
-                result
-            }
-            () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
-            result = &mut server_loop => {
-                let _ = plugin_bridge_shutdown_tx.send(true);
-                result
-            }
-            result = &mut plugin_bridge => {
-                let _ = plugin_bridge_shutdown_tx.send(true);
-                result?;
-                Ok(())
-            }
-        }
-    };
-    // Cancellation must release the server's listeners before plugin teardown,
-    // which can take time. A pinned reference would keep the future alive.
-    drop(managed_idle_context);
-    drop(server_loop);
-    // Stop what runs now, which may no longer be what startup activated.
-    let loaded_plugins = live_plugins.snapshot();
-    if let Err(error) = dispatch_loaded_plugin_event_off_runtime(
-        &loaded_plugins,
-        plugin_system_event("server_stopping"),
-    )
-    .await
-    {
-        warn!("failed delivering server_stopping plugin event: {error}");
-    }
-    switchy_log::info!("shutdown plugin teardown started");
-    let shutdown_result = Box::pin(deactivate_loaded_plugins(
-        &loaded_plugins,
-        &server.extension_points(),
-        &config,
-        &paths,
-        &server.shutdown_progress(),
-    ))
-    .await;
-    let result = match (run_result, shutdown_result) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(run), Err(teardown)) => Err(bmux_error::err!(
-            "shutdown failed: {run:#}; plugin teardown failed: {teardown:#}"
-        )),
-    };
-    let receipt = serde_json::json!({
-        "pid": server_identity.pid,
-        "started_at_epoch_ms": server_identity.started_at_epoch_ms,
-        "error": result.as_ref().err().map(|error| format!("{error:#}")),
-    });
-    let receipt_path = paths.runtime_dir.join("shutdown-result.json");
-    bmux_plugin::filesystem::replace(&receipt_path, &serde_json::to_vec(&receipt)?)?;
-    // Do not erase ownership metadata published by a replacement instance.
-    if crate::connection::read_server_runtime_metadata()?.as_ref() == Some(&server_identity) {
-        remove_server_pid_file()?;
-    }
-    if let Err(error) = server
-        .shutdown_progress()
-        .advance("cleanup result published; waiting for process exit")
-    {
-        switchy_log::warn!(%error, "shutdown progress publication failed");
-    }
-    switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
-    result?;
-    Ok(0)
-}
-
-fn build_daemon_process_command(
-    program: &std::ffi::OsStr,
-    args: &[std::ffi::OsString],
-    startup_recording: Option<&ManualRecordingStartOptions>,
-) -> Result<ProcessCommand> {
-    let mut command = ProcessCommand::new(program);
-    command.args(args);
-    if let Some(startup_recording) = startup_recording {
-        set_startup_recording_env(&mut command, startup_recording)?;
-    }
-    Ok(command)
 }
 
 fn spawn_daemon_with_fallback(

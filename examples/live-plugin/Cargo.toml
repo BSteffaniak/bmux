@@ -1,0 +1,35 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Reference for a plugin that a running host can replace"
+edition     = { workspace = true }
+keywords    = ["bmux", "example", "plugin"]
+license     = { workspace = true }
+name        = "bmux_example_live_plugin"
+publish     = false
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+bmux_ipc                  = { workspace = true }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk           = { workspace = true }
+serde                     = { workspace = true, features = ["derive"] }
+
+[package.metadata.cargo-machete]
+# Referenced by the BPDL-generated bindings, not handwritten source.
+ignored = ["bmux_ipc", "serde"]
+
+[features]
+# Package this crate as a dynamic library for one component. Only the
+# plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
+dynamic-backend = []
+dynamic-frontend = []
+fail-on-warnings = [
+    "bmux_ipc/fail-on-warnings",
+    "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+]

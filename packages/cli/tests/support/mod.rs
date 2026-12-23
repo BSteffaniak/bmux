@@ -231,6 +231,8 @@ pub struct ServerEnv {
     server_stderr: PathBuf,
     server_child: Option<Child>,
     shell_home: Option<PathBuf>,
+    /// Bounds how long the server waits for plugins to stop.
+    pub teardown_timeout_secs: Option<u64>,
 }
 
 impl ServerEnv {
@@ -274,6 +276,7 @@ impl ServerEnv {
             server_stderr,
             server_child: None,
             shell_home: None,
+            teardown_timeout_secs: None,
         }
     }
 
@@ -335,6 +338,9 @@ impl ServerEnv {
             command
                 .env("HOME", home)
                 .env("XDG_CONFIG_HOME", home.join(".config"));
+        }
+        if let Some(seconds) = self.teardown_timeout_secs {
+            command.env("BMUX_TEARDOWN_TIMEOUT_SECS", seconds.to_string());
         }
         command
             .args(args)

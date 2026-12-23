@@ -48,7 +48,14 @@ pub(in crate::runtime) struct ProductionPlugin {
         Arc<std::sync::OnceLock<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>>,
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     cached_services: Arc<std::sync::OnceLock<Arc<[bmux_plugin_sdk::RegisteredService]>>>,
+    /// Shared by this instance's handles; each running call holds one more
+    /// reference to the token inside.
+    calls: Arc<CallToken>,
 }
+
+/// Counts an instance's running calls by the references to it.
+type CallToken = Arc<()>;
+
 #[derive(Clone)]
 enum Backend {
     Scoped(Arc<bmux_plugin::LoadedExecution>),
@@ -631,22 +638,7 @@ impl ProductionPlugin {
         } else {
             let runtime_owner = owner.runtime_owner.ok_or_else(|| failure(
                 "selected plugin execution requires actual primary runtime owner; use run_cli_with_runtime"))?;
-            let mut inventory = bmux_plugin::PluginCandidateInventory::new();
-            inventory.add_registered_plugin(plugin)?;
-            let selected = inventory.select(&bmux_plugin::PluginSelectionRequest {
-                plugin_id: plugin.manifest.id.clone(),
-                role,
-                preference: if plugin.bundled_static {
-                    bmux_plugin::PluginCandidatePreference::Bundled
-                } else {
-                    bmux_plugin::PluginCandidatePreference::Dynamic {
-                        manifest_path: plugin.manifest_path.clone(),
-                    }
-                },
-                plugin_api: CURRENT_PLUGIN_API_VERSION,
-                native_abi: CURRENT_PLUGIN_ABI_VERSION,
-                contracts: Vec::new(),
-            })?;
+            let selected = Self::select(plugin, role)?;
             let kernel_approval = super::trusted_bundled_kernel_policy(plugin)?
                 .map(|policy| policy.approve(&selected))
                 .transpose()?;
@@ -727,7 +719,58 @@ impl ProductionPlugin {
             lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
             builtins,
             cached_services: Arc::new(std::sync::OnceLock::new()),
+            calls: Arc::default(),
         })
+    }
+
+    /// `plugin`'s `role` component, checked against this host's API and ABI.
+    fn select(
+        plugin: &bmux_plugin::RegisteredPlugin,
+        role: bmux_plugin_sdk::definition::ComponentRole,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin::SelectedPluginCandidate> {
+        let mut inventory = bmux_plugin::PluginCandidateInventory::new();
+        inventory.add_registered_plugin(plugin)?;
+        inventory.select(&bmux_plugin::PluginSelectionRequest {
+            plugin_id: plugin.manifest.id.clone(),
+            role,
+            preference: if plugin.bundled_static {
+                bmux_plugin::PluginCandidatePreference::Bundled
+            } else {
+                bmux_plugin::PluginCandidatePreference::Dynamic {
+                    manifest_path: plugin.manifest_path.clone(),
+                }
+            },
+            plugin_api: CURRENT_PLUGIN_API_VERSION,
+            native_abi: CURRENT_PLUGIN_ABI_VERSION,
+            contracts: Vec::new(),
+        })
+    }
+
+    /// Whether a service, command or event runs on this instance.
+    pub(in crate::runtime) fn has_running_calls(&self) -> bool {
+        CallToken::strong_count(&self.calls) > 1
+    }
+
+    /// The tasks and blocking jobs this instance started that still run.
+    pub(in crate::runtime) fn background_work(&self) -> Vec<String> {
+        match &self.backend {
+            Backend::Process(_) => Vec::new(),
+            Backend::Scoped(execution) => execution.pending_background_work(),
+        }
+    }
+
+    /// Why this instance may still be at work, or `None` once it deactivated
+    /// and everything it started ended. Releasing an instance only reports
+    /// blocking work that outlasted the teardown deadline, so ask here.
+    pub(in crate::runtime) fn unfinished(&self) -> Option<String> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return None;
+        };
+        let running = self.background_work();
+        if !running.is_empty() {
+            return Some(format!("it still runs {}", running.join(", ")));
+        }
+        (!execution.is_destroyed()).then(|| "it did not deactivate".to_string())
     }
 
     pub(in crate::runtime) const fn is_scoped(&self) -> bool {
@@ -1146,6 +1189,7 @@ impl ProductionPlugin {
         {
             return Ok(None);
         }
+        let _running = CallToken::clone(&self.calls);
         match &self.backend {
             Backend::Process(plugin) => plugin.dispatch_event(event),
             Backend::Scoped(execution) => {
@@ -1267,6 +1311,7 @@ impl ProductionPlugin {
                 "plugin command has both a selected transport and a server authority",
             ));
         }
+        let _running = CallToken::clone(&self.calls);
         match &self.backend {
             Backend::Process(plugin) => {
                 // A manifest-selected out-of-process plugin receives host
@@ -1492,6 +1537,7 @@ impl ProductionPlugin {
         context: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
     ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
+        let _running = CallToken::clone(&self.calls);
         if self.can_dispatch_direct_async(&authority) {
             return self
                 .invoke_service_authenticated_async(context, authority)
@@ -1509,6 +1555,7 @@ impl ProductionPlugin {
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
     ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
+        let _running = CallToken::clone(&self.calls);
         if self.can_dispatch_direct_async(&authority) {
             return self
                 .invoke_service_streaming_authenticated_async(context, authority, events)

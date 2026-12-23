@@ -15,6 +15,7 @@ plugins, each tested bundled and as a real dylib under `TestHost`:
 | `examples/hello-plugin`    | a BPDL command with typed arguments                                                                                             |
 | `examples/counter-plugin`  | provided services, a streaming operation, a retained contract event (`emits`), a command calling back through the host          |
 | `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
+| `examples/live-plugin`     | `live-reload`: one plugin built as several editions, which a running server replaces, restores or refuses to replace            |
 | `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
 
 `examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the

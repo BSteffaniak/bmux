@@ -5,25 +5,30 @@
 //! snapshot it resolved from: work already started finishes on the instance it
 //! started on, whatever the set becomes meanwhile.
 use super::ProductionPlugin;
+use crate::runtime::plugin_kernel::HostFacts;
 use std::sync::{Arc, PoisonError, RwLock};
+use switchy_async::sync::watch;
 
 /// One immutable generation of the set, in activation order.
 pub(in crate::runtime) type PluginSnapshot = Arc<Vec<ProductionPlugin>>;
 
 /// A host's current plugins, shared by everything that dispatches to them.
 #[derive(Clone)]
-pub(in crate::runtime) struct LivePlugins(Arc<RwLock<PluginSnapshot>>);
+pub(in crate::runtime) struct LivePlugins(watch::Sender<PluginSnapshot>);
 
 impl LivePlugins {
     pub fn new(plugins: Vec<ProductionPlugin>) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(plugins))))
+        Self(watch::channel(Arc::new(plugins)).0)
     }
 
     /// The set as it is now. Later changes do not affect the snapshot.
     pub fn snapshot(&self) -> PluginSnapshot {
-        // Only a whole `Arc` is ever stored, so a poisoned lock holds a
-        // complete set.
-        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.0.borrow())
+    }
+
+    /// Follow the set as it changes.
+    pub fn subscribe(&self) -> watch::Receiver<PluginSnapshot> {
+        self.0.subscribe()
     }
 
     /// The running instance of `plugin_id`, or `None` when this host runs none.
@@ -33,6 +38,54 @@ impl LivePlugins {
             .iter()
             .position(|plugin| plugin.declaration.id.as_str() == plugin_id)?;
         Some(LivePlugin { snapshot, index })
+    }
+
+    /// Stop resolving `plugin_id`. Calls that already resolved it go on.
+    pub fn remove(&self, plugin_id: &str) {
+        self.0.send_modify(|set| {
+            *set = Arc::new(
+                set.iter()
+                    .filter(|plugin| plugin.declaration.id.as_str() != plugin_id)
+                    .cloned()
+                    .collect(),
+            );
+        });
+    }
+
+    /// Add `plugin` and put the set in `order` (plugin ids in activation
+    /// order), which teardown walks backwards.
+    pub fn insert(&self, plugin: ProductionPlugin, order: &[String]) {
+        self.0.send_modify(|set| {
+            let mut plugins = set.to_vec();
+            plugins.push(plugin);
+            plugins.sort_by_key(|plugin| {
+                order
+                    .iter()
+                    .position(|id| id == plugin.declaration.id.as_str())
+                    .unwrap_or(usize::MAX)
+            });
+            *set = Arc::new(plugins);
+        });
+    }
+}
+
+/// What a host tells its plugins about itself, replaced with the plugin set.
+#[derive(Clone)]
+pub(in crate::runtime) struct LiveFacts(Arc<RwLock<Arc<HostFacts>>>);
+
+impl LiveFacts {
+    pub fn new(facts: HostFacts) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(facts))))
+    }
+
+    // Only a whole `Arc` is ever stored, so a poisoned lock holds complete
+    // facts.
+    pub fn get(&self) -> Arc<HostFacts> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set(&self, facts: Arc<HostFacts>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = facts;
     }
 }
 

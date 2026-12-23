@@ -101,11 +101,10 @@ pub use plugin_kernel::KernelClientFactory;
 use plugin_kernel::{
     EFFECTIVE_LOG_LEVEL, LOG_CONTROL, available_capability_providers,
     available_service_descriptors, core_provided_capabilities, enter_host_kernel_client_factory,
-    enter_host_kernel_connection, host_kernel_bridge, register_plugin_service_handlers,
-    service_descriptors_from_declarations,
+    enter_host_kernel_connection, host_kernel_bridge, service_descriptors_from_declarations,
 };
 use plugin_runtime::{
-    activate_loaded_plugins, build_runtime_command_state, command_accepts_repeat,
+    activate_loaded_plugins, command_accepts_repeat, compose_runtime_command_state,
     deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, effective_enabled_plugins,
     install_enabled_client_adapters, load_enabled_plugins, plugin_command_policy_hints,
     plugin_event_bridge_loop, plugin_host_metadata, plugin_system_event,

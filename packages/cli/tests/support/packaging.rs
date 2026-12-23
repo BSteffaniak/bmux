@@ -22,6 +22,17 @@ pub fn package_plugin_component(
     artifact_id: &str,
     component: &str,
 ) -> PathBuf {
+    package_plugin_component_with_env(implementation_manifest, artifact_id, component, &[])
+}
+
+/// [`package_plugin_component`], building with `env` set.
+#[must_use]
+pub fn package_plugin_component_with_env(
+    implementation_manifest: &Path,
+    artifact_id: &str,
+    component: &str,
+    env: &[(&str, &str)],
+) -> PathBuf {
     let profile_dir = super::support::bmux_binary()
         .parent()
         .expect("bmux binary directory")
@@ -34,6 +45,7 @@ pub fn package_plugin_component(
     let mut command = Command::new("python3");
     command
         .current_dir(workspace)
+        .envs(env.iter().copied())
         .arg("-B")
         .arg("scripts/package-plugin.py")
         .arg("--implementation-manifest")

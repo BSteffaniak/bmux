@@ -1,0 +1,46 @@
+// A plugin a running host can replace: its deactivation leaves nothing behind
+// that the next version could not take over, so it declares `live-reload`.
+plugin example.live version 1;
+
+capability LIVE = example.live.use;
+
+@capability(LIVE)
+@interface-version(1)
+interface live-state {
+    /// The edition this library was built as.
+    query edition() -> string;
+}
+
+@capability(LIVE)
+@interface-version(1)
+interface live-commands {
+    /// Count up by one and return the new value. A replaced instance's count
+    /// goes with it.
+    command bump() -> u64;
+    /// Answer with the edition after `millis`, on the instance that took the
+    /// call.
+    command hold(millis: u64) -> string;
+}
+
+/// The count, retained for clients that attach later.
+interface live-events {
+    record counted { edition: string, value: u64 }
+    @state
+    events counted;
+}
+
+/// Print which edition runs.
+command edition() title "Print the running edition";
+
+world live {
+    provide live-state;
+    provide live-commands;
+    provide live-events capability example.live.use;
+    publish "example.live/live-events" state forward;
+}
+
+component {
+    name "Example Live";
+    roles backend;
+    live-reload;
+}

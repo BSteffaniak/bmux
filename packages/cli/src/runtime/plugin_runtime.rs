@@ -1,7 +1,9 @@
 mod kernel_policy;
 mod live;
+mod live_change;
 mod owned_frontends;
-pub(super) use live::{LivePlugin, LivePlugins, PluginSnapshot};
+pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
+pub(super) use live_change::{PluginChanges, PluginHost, running_plugins};
 pub(super) use owned_frontends::OwnedFrontends;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
@@ -94,6 +96,21 @@ fn command_recording(
             .ok()
         })
         .clone()
+}
+
+/// The directories this host runs with, as plugins receive them.
+pub(super) fn host_connection_info(paths: &ConfigPaths) -> HostConnectionInfo {
+    HostConnectionInfo {
+        config_dir: paths.config_dir.to_string_lossy().into_owned(),
+        config_dir_candidates: paths
+            .config_dir_candidates()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        runtime_dir: paths.runtime_dir.to_string_lossy().into_owned(),
+        data_dir: paths.data_dir.to_string_lossy().into_owned(),
+        state_dir: paths.state_dir.to_string_lossy().into_owned(),
+    }
 }
 
 pub(super) fn plugin_host_metadata() -> HostMetadata {
@@ -774,8 +791,13 @@ pub(super) fn initialize_server_command_state(
         Arc::new(registry.clone()),
         runtime_owner,
     )?;
-    RUNTIME_COMMAND_STATE_CACHE.with(|slot| *slot.borrow_mut() = Some(state));
+    replace_server_command_state(state);
     Ok(())
+}
+
+/// Resolve this thread's commands against `state` from now on.
+fn replace_server_command_state(state: RuntimeCommandState) {
+    RUNTIME_COMMAND_STATE_CACHE.with(|slot| *slot.borrow_mut() = Some(state));
 }
 
 pub(super) struct SelectedCommandStateGuard(Option<RuntimeCommandState>);
@@ -829,6 +851,19 @@ pub(super) fn build_runtime_command_state(
     registry: Arc<PluginRegistry>,
     runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
 ) -> Result<RuntimeCommandState> {
+    let state = compose_runtime_command_state(config, paths, registry, runtime_owner)?;
+    mark_runtime_command_state_remote(&state);
+    Ok(state)
+}
+
+/// [`build_runtime_command_state`] without recording where this process
+/// reaches the plugins: a server that rebuilds its state still runs them.
+pub(super) fn compose_runtime_command_state(
+    config: BmuxConfig,
+    paths: ConfigPaths,
+    registry: Arc<PluginRegistry>,
+    runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
+) -> Result<RuntimeCommandState> {
     let enabled_plugins = effective_enabled_plugins(&config, &registry);
     let available_capability_providers = available_capability_providers(&config, &registry)?;
     let available_capability_names = available_capability_providers
@@ -841,7 +876,7 @@ pub(super) fn build_runtime_command_state(
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
     let registered_plugin_infos = registered_plugin_infos_from_registry(&registry);
-    let state = RuntimeCommandState {
+    Ok(RuntimeCommandState {
         connection_target: None,
         runtime_owner: runtime_owner.map(crate::runtime_owner::RuntimeOwner::downgrade),
         config,
@@ -853,9 +888,7 @@ pub(super) fn build_runtime_command_state(
         available_services,
         plugin_search_roots,
         registered_plugin_infos,
-    };
-    mark_runtime_command_state_remote(&state);
-    Ok(state)
+    })
 }
 
 fn mark_runtime_command_state_remote(state: &RuntimeCommandState) {
@@ -1368,18 +1401,81 @@ pub(super) fn backend_enabled_plugins(
     Ok(backend)
 }
 
+/// How a server creates its plugins' instances. Kept while it runs, so a
+/// plugin added or replaced later belongs to the same runtime as the others.
+pub(super) struct PluginLoading {
+    selection: selected::HostSelection,
+    definitions: BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
+    runtime_owner: Option<crate::runtime_owner::RuntimeOwner>,
+    // One authority per server, not per OS thread or logical plugin name.
+    runtime: bmux_plugin_runtime::PluginRuntimeScopeId,
+    loader: bmux_plugin::NativePluginLoader,
+}
+
+impl PluginLoading {
+    pub(super) fn new(
+        selection: selected::HostSelection,
+        definitions: BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
+        runtime_owner: Option<crate::runtime_owner::RuntimeOwner>,
+    ) -> Self {
+        Self {
+            selection,
+            definitions,
+            runtime_owner,
+            runtime: bmux_plugin_runtime::PluginRuntimeScopeId::new(),
+            loader: bmux_plugin::NativePluginLoader::new(),
+        }
+    }
+
+    /// Create `plugin`'s backend instance. It is not activated.
+    #[allow(clippy::result_large_err)] // Preserve the loader's public error contract.
+    fn load(
+        &self,
+        plugin: &bmux_plugin::RegisteredPlugin,
+        config: &BmuxConfig,
+        paths: &ConfigPaths,
+        available_capabilities: &BTreeMap<HostScope, bmux_plugin::CapabilityProvider>,
+    ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
+        let approvals = kernel_policy::load_native_approvals(paths)?;
+        let loaded = ProductionPlugin::load_component(
+            plugin,
+            &plugin_host_metadata(),
+            available_capabilities,
+            config,
+            selected::ExecutionOwner {
+                cli_command: None,
+                runtime_owner: self.runtime_owner.clone(),
+                runtime: self.runtime,
+                registrations: self.selection.registrations.clone(),
+                recording: self.selection.recording.clone(),
+                loader: &self.loader,
+                definitions: &self.definitions,
+                approval_store: approvals.as_ref(),
+                runtime_dir: &paths.runtime_dir,
+            },
+            bmux_plugin_sdk::definition::ComponentRole::Backend,
+        )?;
+        // Command routing in this host must observe exactly the running
+        // implementation, not invoke its factory a second time.
+        LOADED_PLUGIN_CACHE.with(|cache| {
+            cache.borrow_mut().insert(
+                plugin.declaration.id.as_str().to_string(),
+                Rc::new(loaded.clone()),
+            );
+        });
+        Ok(loaded)
+    }
+}
+
 // Dependency ordering, load failures and shared startup cache must agree.
 #[allow(clippy::too_many_lines)]
 pub(super) fn load_enabled_plugins(
     config: &BmuxConfig,
     paths: &ConfigPaths,
     registry: &PluginRegistry,
-    selection: &selected::HostSelection,
-    definitions: &BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
-    runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
+    loading: &PluginLoading,
 ) -> Result<Vec<ProductionPlugin>> {
     let total_started = Instant::now();
-    let approvals = kernel_policy::load_native_approvals(paths)?;
     let enabled_plugins = backend_enabled_plugins(config, registry)?;
     if enabled_plugins.is_empty() {
         emit_plugin_runtime_phase_timing(
@@ -1417,16 +1513,11 @@ pub(super) fn load_enabled_plugins(
         warn!("skipping bundled plugin '{plugin_id}' because it is no longer discoverable");
     }
 
-    let host = plugin_host_metadata();
     let available_capabilities = available_capability_providers(config, registry)?;
     let ordered_plugins = registry
         .activation_order_for(&enabled_plugins)
         .context("enabled plugin dependency graph is invalid")?;
     let mut loaded_plugins = Vec::with_capacity(ordered_plugins.len());
-    // One authority per startup, not per OS thread or logical plugin name.
-    let runtime_owner = runtime_owner.cloned();
-    let runtime = bmux_plugin_runtime::PluginRuntimeScopeId::new();
-    let artifact_loader = bmux_plugin::NativePluginLoader::new();
     LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().clear());
     for plugin in ordered_plugins {
         let plugin_id = plugin.declaration.id.as_str();
@@ -1439,24 +1530,7 @@ pub(super) fn load_enabled_plugins(
             "dynamic"
         };
         switchy_log::info!(plugin_id, backend, "server.startup.plugin.load.begin");
-        let loaded = match ProductionPlugin::load_component(
-            plugin,
-            &host,
-            &available_capabilities,
-            config,
-            selected::ExecutionOwner {
-                cli_command: None,
-                runtime_owner: runtime_owner.clone(),
-                runtime,
-                registrations: selection.registrations.clone(),
-                recording: selection.recording.clone(),
-                loader: &artifact_loader,
-                definitions,
-                approval_store: approvals.as_ref(),
-                runtime_dir: &paths.runtime_dir,
-            },
-            bmux_plugin_sdk::definition::ComponentRole::Backend,
-        ) {
+        let loaded = match loading.load(plugin, config, paths, &available_capabilities) {
             Ok(loaded) => {
                 emit_plugin_runtime_phase_timing(
                     &PhasePayload::new("plugin.load")
@@ -1485,13 +1559,6 @@ pub(super) fn load_enabled_plugins(
                     .with_context(|| format!("failed loading enabled plugin '{plugin_id}'"));
             }
         };
-        // Command routing in this host must observe exactly the startup
-        // implementation, not invoke its factory a second time.
-        LOADED_PLUGIN_CACHE.with(|cache| {
-            cache
-                .borrow_mut()
-                .insert(plugin_id.to_string(), Rc::new(loaded.clone()));
-        });
         loaded_plugins.push(loaded);
     }
 
@@ -1852,17 +1919,7 @@ fn install_typed_service_registry(
         .map(|p| p.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
     let host_metadata = plugin_host_metadata();
-    let host_connection = bmux_plugin_sdk::HostConnectionInfo {
-        config_dir: paths.config_dir.to_string_lossy().into_owned(),
-        config_dir_candidates: paths
-            .config_dir_candidates()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        runtime_dir: paths.runtime_dir.to_string_lossy().into_owned(),
-        data_dir: paths.data_dir.to_string_lossy().into_owned(),
-        state_dir: paths.state_dir.to_string_lossy().into_owned(),
-    };
+    let host_connection = host_connection_info(paths);
     let plugin_settings_map: std::collections::BTreeMap<String, bmux_toml::Value> =
         config.plugin_settings_map();
 
@@ -2039,7 +2096,11 @@ fn block_on_future<T>(
 // Kept together so activation, rollback, readiness, and service-location state
 // stay consistent across all plugins.
 #[allow(clippy::too_many_lines)]
+/// Activate `starting`, in order, among the `loaded_plugins` of this host
+/// (which include them). When one fails, all of `starting` are deactivated
+/// again.
 pub(super) async fn activate_loaded_plugins(
+    starting: &[ProductionPlugin],
     loaded_plugins: &[ProductionPlugin],
     config: &BmuxConfig,
     paths: &ConfigPaths,
@@ -2053,17 +2114,7 @@ pub(super) async fn activate_loaded_plugins(
     // Collect typed adapters only after their owning activation is active.
 
     let mut activated: Vec<&ProductionPlugin> = Vec::new();
-    let connection_info = HostConnectionInfo {
-        config_dir: paths.config_dir.to_string_lossy().into_owned(),
-        config_dir_candidates: paths
-            .config_dir_candidates()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        runtime_dir: paths.runtime_dir.to_string_lossy().into_owned(),
-        data_dir: paths.data_dir.to_string_lossy().into_owned(),
-        state_dir: paths.state_dir.to_string_lossy().into_owned(),
-    };
+    let connection_info = host_connection_info(paths);
     let plugin_search_roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
@@ -2086,7 +2137,7 @@ pub(super) async fn activate_loaded_plugins(
         .collect::<Vec<_>>();
     let registered_plugins = registered_plugin_infos_from_loaded(loaded_plugins);
     let mut activated_count = 0_usize;
-    for plugin in loaded_plugins {
+    for plugin in starting {
         if !plugin.declaration.lifecycle.activate_on_startup {
             continue;
         }
@@ -2231,24 +2282,17 @@ pub(super) async fn activate_loaded_plugins(
     Ok(())
 }
 
+/// Tear `stopping` down (see [`tear_down_plugins`]), telling them which
+/// `loaded_plugins` this host has.
 pub(super) async fn deactivate_loaded_plugins(
+    stopping: &[ProductionPlugin],
     loaded_plugins: &[ProductionPlugin],
     extension_points: &bmux_plugin::ExtensionPoints,
     config: &BmuxConfig,
     paths: &ConfigPaths,
     progress: &bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
 ) -> Result<()> {
-    let connection_info = HostConnectionInfo {
-        config_dir: paths.config_dir.to_string_lossy().into_owned(),
-        config_dir_candidates: paths
-            .config_dir_candidates()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        runtime_dir: paths.runtime_dir.to_string_lossy().into_owned(),
-        data_dir: paths.data_dir.to_string_lossy().into_owned(),
-        state_dir: paths.state_dir.to_string_lossy().into_owned(),
-    };
+    let connection_info = host_connection_info(paths);
     let plugin_search_roots = resolve_plugin_search_paths(config, paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
@@ -2277,7 +2321,7 @@ pub(super) async fn deactivate_loaded_plugins(
         search_roots: plugin_search_roots,
         registered_plugins,
     };
-    let plugins = loaded_plugins
+    let plugins = stopping
         .iter()
         .map(|plugin| LoadedPluginTeardown {
             plugin,
@@ -2466,8 +2510,21 @@ pub(super) async fn plugin_event_bridge_loop(
     live_plugins: LivePlugins,
     mut shutdown_rx: switchy_async::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    if live_plugins.snapshot().is_empty() {
-        return Ok(());
+    // Nobody to deliver to, so no connection either, until a plugin starts.
+    let mut plugins = live_plugins.subscribe();
+    while plugins.borrow_and_update().is_empty() {
+        switchy_async::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    return Ok(());
+                }
+            }
+            changed = plugins.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+            }
+        }
     }
 
     loop {
@@ -2838,6 +2895,19 @@ pub(super) fn run_plugin_command_with_service_authority(
     let instance = startup_instances
         .iter()
         .find(|loaded| loaded.declaration.id.as_str() == request.plugin_id);
+    // Loading a second instance of a backend plugin that is being replaced
+    // would run two of it at once.
+    bmux_error::ensure!(
+        instance.is_some()
+            || state.registry.get(&request.plugin_id).is_none_or(|plugin| {
+                !plugin
+                    .manifest
+                    .component_roles
+                    .contains(&bmux_plugin_sdk::definition::ComponentRole::Backend)
+            }),
+        "plugin '{}' is not running",
+        request.plugin_id
+    );
     run_plugin_command_internal_with_state(
         Some(state),
         &request.plugin_id,

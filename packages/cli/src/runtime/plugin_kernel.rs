@@ -30,7 +30,7 @@ pub type KernelClientFactory =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<BmuxClient>> + Send>> + Send + Sync>;
 
 use super::{
-    ConnectionContext, build_runtime_command_state, dispatch::dispatch_built_in_command,
+    ConnectionContext, compose_runtime_command_state, dispatch::dispatch_built_in_command,
     effective_enabled_plugins, plugin_host_metadata, resolve_plugin_search_paths,
     run_keymap_doctor, run_logs_level, run_logs_path, run_plugin_keybinding_command,
     run_plugin_keybinding_command_with_state, run_terminal_install_terminfo,
@@ -2305,75 +2305,67 @@ pub(super) const fn invoke_kind_from_service_kind(kind: ServiceKind) -> Option<I
     }
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn register_plugin_service_handlers(
-    server: &BmuxServer,
-    config: &BmuxConfig,
-    paths: &ConfigPaths,
-    registry: &PluginRegistry,
-    live_plugins: &super::plugin_runtime::LivePlugins,
-    runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
-) -> Result<()> {
-    let enabled_plugins = super::plugin_runtime::backend_enabled_plugins(config, registry)?;
-    let available_capabilities = available_capability_providers(config, registry)?;
-    let services = available_service_descriptors(config, registry)?
-        .into_iter()
-        .filter(|service| match &service.provider {
-            bmux_plugin_sdk::ProviderId::Plugin(id) => enabled_plugins.contains(id),
-            bmux_plugin_sdk::ProviderId::Host => true,
+/// What a host tells every plugin it runs: the services, capabilities and
+/// settings its set of plugins amounts to, and the registry commands resolve
+/// against. Rebuilt whenever that set changes.
+pub(super) struct HostFacts {
+    pub command_state: super::plugin_runtime::RuntimeCommandState,
+    /// The plugins this host runs (or would, for its own configuration).
+    pub enabled_plugins: Vec<String>,
+    host: bmux_plugin_sdk::HostMetadata,
+    services: Vec<RegisteredService>,
+    capability_names: Vec<String>,
+    plugin_search_roots: Vec<String>,
+    connection: bmux_plugin_sdk::HostConnectionInfo,
+    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
+}
+
+impl HostFacts {
+    pub fn new(
+        config: &BmuxConfig,
+        paths: &ConfigPaths,
+        registry: &PluginRegistry,
+        runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
+    ) -> Result<Self> {
+        Ok(Self {
+            command_state: compose_runtime_command_state(
+                config.clone(),
+                paths.clone(),
+                Arc::new(registry.clone()),
+                runtime_owner,
+            )?,
+            enabled_plugins: super::plugin_runtime::backend_enabled_plugins(config, registry)?,
+            host: plugin_host_metadata(),
+            services: available_service_descriptors(config, registry)?,
+            capability_names: available_capability_providers(config, registry)?
+                .keys()
+                .map(ToString::to_string)
+                .collect(),
+            plugin_search_roots: resolve_plugin_search_paths(config, paths)
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            connection: super::plugin_runtime::host_connection_info(paths),
+            plugin_settings_map: config.plugin_settings_map(),
         })
-        .collect::<Vec<_>>();
-    let plugin_search_roots = resolve_plugin_search_paths(config, paths)
-        .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let connection_info = bmux_plugin_sdk::HostConnectionInfo {
-        config_dir: paths.config_dir.to_string_lossy().into_owned(),
-        config_dir_candidates: paths
-            .config_dir_candidates()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        runtime_dir: paths.runtime_dir.to_string_lossy().into_owned(),
-        data_dir: paths.data_dir.to_string_lossy().into_owned(),
-        state_dir: paths.state_dir.to_string_lossy().into_owned(),
-    };
-    let available_capability_names = available_capabilities
-        .keys()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let command_state = build_runtime_command_state(
-        config.clone(),
-        paths.clone(),
-        Arc::new(registry.clone()),
-        runtime_owner,
-    )?;
-    let command_connection_info = connection_info.clone();
-    let command_instances = live_plugins.clone();
-    let loaded_plugins = live_plugins.snapshot();
-
-    // `run_plugin` runs a command on the host; an admitted (remote) stream may
-    // run only commands whose manifests declare an access class it holds.
-    for loaded in loaded_plugins.iter() {
-        for command in &loaded.declaration.commands {
-            if let Some(access) = command.access {
-                server.declare_command_access(
-                    loaded.declaration.id.as_str(),
-                    &command.name,
-                    access,
-                )?;
-            }
-        }
     }
+}
 
+/// Serve the core CLI bridge: run one plugin command on this host.
+pub(super) fn register_plugin_command_bridge(
+    server: &BmuxServer,
+    live_plugins: &super::plugin_runtime::LivePlugins,
+    facts: &super::plugin_runtime::LiveFacts,
+) -> Result<()> {
+    let command_instances = live_plugins.clone();
+    let facts = facts.clone();
     server.register_checked_service_handler_with_metadata(
         CORE_CLI_COMMAND_CAPABILITY,
         InvokeServiceKind::Command,
         CORE_CLI_COMMAND_INTERFACE_V1,
         CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1,
         move |_route, invoke_context, payload| {
-            let command_state = command_state.clone();
-            let connection = command_connection_info.clone();
+            let facts = facts.get();
             let command_instances = command_instances.snapshot();
             async move {
                 let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
@@ -2409,10 +2401,10 @@ pub(super) fn register_plugin_service_handlers(
                     move || {
                         let _kernel_context_guard = enter_service_kernel_context(invoke_context);
                         let _host_kernel_connection_guard =
-                            enter_host_kernel_connection(connection);
+                            enter_host_kernel_connection(facts.connection.clone());
                         Ok(
                             super::plugin_runtime::run_plugin_command_with_service_authority(
-                                &command_state,
+                                &facts.command_state,
                                 &request,
                                 Some(client),
                                 authority,
@@ -2446,65 +2438,132 @@ pub(super) fn register_plugin_service_handlers(
         },
     )?;
 
-    let all_services: Vec<RegisteredService> = available_service_descriptors(config, registry)?;
-    let host_metadata = plugin_host_metadata();
-    let plugin_settings_map = config.plugin_settings_map();
+    Ok(())
+}
 
-    for service in services {
+/// Serve `host-plugins`: which plugins run, and changes to them.
+pub(super) fn register_plugin_changes(
+    server: &BmuxServer,
+    live_plugins: &super::plugin_runtime::LivePlugins,
+    changes: &super::plugin_runtime::PluginChanges,
+) -> Result<()> {
+    use bmux_plugin_sdk::host_points::{host_plugins_commands, host_plugins_state};
+
+    let running = live_plugins.clone();
+    register_host_service(
+        server,
+        "bmux.plugins.read",
+        InvokeServiceKind::Query,
+        host_plugins_state::INTERFACE_ID_STR,
+        host_plugins_state::OP_RUNNING.as_str(),
+        host_plugins_state::SERVICE_CONTRACT,
+        move |_context, ()| {
+            let running = super::plugin_runtime::running_plugins(&running.snapshot());
+            async move { Ok(running) }
+        },
+    )?;
+    let (live, changes) = (live_plugins.clone(), changes.clone());
+    register_host_service(
+        server,
+        "bmux.plugins.manage",
+        InvokeServiceKind::Command,
+        host_plugins_commands::INTERFACE_ID_STR,
+        host_plugins_commands::OP_SYNC.as_str(),
+        host_plugins_commands::SERVICE_CONTRACT,
+        move |context: ServiceInvokeContext,
+              request: host_plugins_commands::client::SyncRequest| {
+            // The owner's own clients may ask, and so may what the host
+            // program was built with. An installed plugin may not change
+            // which plugins run.
+            let allowed = context.caller_plugin_id().is_none_or(|caller| {
+                live.get(caller)
+                    .is_some_and(|plugin| plugin.registered.bundled_static)
+            });
+            let changes = changes.clone();
+            async move {
+                bmux_error::ensure!(
+                    allowed,
+                    "an installed plugin may not change which plugins run"
+                );
+                changes.sync(request.plugin_id, request.reload).await
+            }
+        },
+    )
+}
+
+/// Serve one operation the host itself answers, in the checked or the plain
+/// form of the BPDL boundary.
+fn register_host_service<Q, R, F, Fut>(
+    server: &BmuxServer,
+    capability: &str,
+    kind: InvokeServiceKind,
+    interface: &'static str,
+    operation: &str,
+    contract: &'static [u8],
+    serve: F,
+) -> Result<()>
+where
+    Q: serde::de::DeserializeOwned,
+    R: serde::Serialize,
+    F: Fn(ServiceInvokeContext, Q) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<R>> + Send + 'static,
+{
+    server.register_checked_service_handler_with_metadata(
+        capability,
+        kind,
+        interface,
+        operation,
+        move |_route, context, payload| {
+            let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
+            let work = if checked {
+                bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)
+                    .and_then(decode_service_message)
+            } else {
+                decode_service_message(&payload)
+            }
+            .map(|request| serve(context, request));
+            async move {
+                let payload = encode_service_message(&work?.await?)?;
+                Ok(bmux_server::ServiceInvokeOutput {
+                    payload: if checked {
+                        bmux_plugin_sdk::service_contract::encode_response(&payload)
+                    } else {
+                        payload
+                    },
+                    metadata: BTreeMap::new(),
+                })
+            }
+        },
+    )
+}
+
+/// Route `plugin`'s services to whichever instance of it runs, and declare
+/// which of its services and commands an admitted (remote) stream may reach.
+/// Undeclared ones stay local.
+pub(super) fn register_plugin_routes(
+    server: &BmuxServer,
+    plugin: &bmux_plugin::PluginDeclaration,
+    live_plugins: &super::plugin_runtime::LivePlugins,
+    facts: &super::plugin_runtime::LiveFacts,
+) -> Result<()> {
+    for command in &plugin.commands {
+        if let Some(access) = command.access {
+            server.declare_command_access(plugin.id.as_str(), &command.name, access)?;
+        }
+    }
+    for service in &plugin.services {
         let Some(invoke_kind) = invoke_kind_from_service_kind(service.kind) else {
             continue;
         };
-        let bmux_plugin_sdk::ProviderId::Plugin(provider_plugin_id) = service.provider.clone()
-        else {
-            continue;
-        };
-        let Some(provider) = registry.get(&provider_plugin_id) else {
-            continue;
-        };
-        // The provider's BPDL access classes decide which of these routes an
-        // admitted (remote) stream may reach; undeclared routes stay local.
-        if let Some(declared) = provider.declaration.services.iter().find(|declared| {
-            declared.capability == service.capability
-                && declared.kind == service.kind
-                && declared.interface_id == service.interface_id
-        }) {
-            server.declare_service_access(declared)?;
-        }
-
+        server.declare_service_access(service)?;
         // Services run on the instance the host activated, never a second
         // factory invocation whose state differs from activation and
         // registrations. Each call resolves it, so a route serves whichever
         // instance is current.
-        bmux_error::ensure!(
-            live_plugins.get(&provider_plugin_id).is_some(),
-            "service provider '{provider_plugin_id}' has no active startup instance"
-        );
-        let required_capabilities = provider
-            .declaration
-            .required_capabilities
-            .iter()
-            .chain(provider.declaration.optional_capabilities.iter())
-            .map(ToString::to_string)
-            .collect();
-        let provided_capabilities = provider
-            .declaration
-            .provided_capabilities
-            .iter()
-            .map(ToString::to_string)
-            .collect();
         let provider = ProviderRoute(Arc::new(ProviderRouteData {
             live: live_plugins.clone(),
-            plugin_id: provider.declaration.id.as_str().to_string(),
-            required_capabilities,
-            provided_capabilities,
-            host: host_metadata.clone(),
-            services: all_services.clone(),
-            capability_names: available_capability_names.clone(),
-            plugin_search_roots: plugin_search_roots.clone(),
-            connection: connection_info.clone(),
-            enabled_plugins: enabled_plugins.clone(),
-            settings: config.plugin_settings(provider.declaration.id.as_str()),
-            plugin_settings_map: plugin_settings_map.clone(),
+            facts: facts.clone(),
+            plugin_id: plugin.id.as_str().to_string(),
         }));
         let streaming = provider.clone();
 
@@ -2559,22 +2618,24 @@ pub(super) fn register_plugin_service_handlers(
     Ok(())
 }
 
-/// Immutable per-provider route metadata shared behind an [`Arc`] so each
-/// incoming service dispatch clones a pointer instead of the entire config,
-/// declaration, and service table.
+/// Remove what [`register_plugin_routes`] registered for `plugin`.
+pub(super) fn unregister_plugin_routes(
+    server: &BmuxServer,
+    plugin: &bmux_plugin::PluginDeclaration,
+) -> Result<()> {
+    server.withdraw_command_access(plugin.id.as_str())?;
+    for service in &plugin.services {
+        server.unregister_service(service)?;
+    }
+    Ok(())
+}
+
+/// Where a provider's routes find its instance and the host's facts, shared
+/// behind an [`Arc`] so each dispatch clones a pointer.
 struct ProviderRouteData {
     live: super::plugin_runtime::LivePlugins,
+    facts: super::plugin_runtime::LiveFacts,
     plugin_id: String,
-    required_capabilities: Vec<String>,
-    provided_capabilities: Vec<String>,
-    host: bmux_plugin_sdk::HostMetadata,
-    services: Vec<RegisteredService>,
-    capability_names: Vec<String>,
-    plugin_search_roots: Vec<String>,
-    connection: bmux_plugin_sdk::HostConnectionInfo,
-    enabled_plugins: Vec<String>,
-    settings: Option<bmux_toml::Value>,
-    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
 }
 
 /// One provider plugin's server routes: where its current instance is found
@@ -2609,6 +2670,8 @@ impl ProviderRoute {
         Option<RetainedKernelContext>,
     )> {
         let data = &self.0;
+        let facts = data.facts.get();
+        let declaration = &instance.declaration;
         // The provider sees how long its caller still waits, so its own waits
         // can end then instead of outlasting the reply nobody reads.
         // Check deadline before constructing context allocations.
@@ -2652,16 +2715,25 @@ impl ProviderRoute {
                 operation: route.operation,
                 payload,
             },
-            required_capabilities: data.required_capabilities.clone(),
-            provided_capabilities: data.provided_capabilities.clone(),
-            services: data.services.clone(),
-            available_capabilities: data.capability_names.clone(),
-            enabled_plugins: data.enabled_plugins.clone(),
-            plugin_search_roots: data.plugin_search_roots.clone(),
-            host: data.host.clone(),
-            connection: data.connection.clone(),
-            settings: data.settings.clone(),
-            plugin_settings_map: data.plugin_settings_map.clone(),
+            required_capabilities: declaration
+                .required_capabilities
+                .iter()
+                .chain(&declaration.optional_capabilities)
+                .map(ToString::to_string)
+                .collect(),
+            provided_capabilities: declaration
+                .provided_capabilities
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            services: facts.services.clone(),
+            available_capabilities: facts.capability_names.clone(),
+            enabled_plugins: facts.enabled_plugins.clone(),
+            plugin_search_roots: facts.plugin_search_roots.clone(),
+            host: facts.host.clone(),
+            connection: facts.connection.clone(),
+            settings: facts.plugin_settings_map.get(&data.plugin_id).cloned(),
+            plugin_settings_map: facts.plugin_settings_map.clone(),
             // A host-issued context acts for no connected client; providers
             // must not mistake its synthetic id for one.
             caller_client_id: invoke_context.connected_client_id().map(|client| client.0),
