@@ -57,6 +57,28 @@ impl Clipboard {
         bmux_clipboard::native_text::write(&text).map_err(|_| ClipboardError::Unavailable)
     }
 
+    /// Read the primary selection's text (what middle-click pastes on Linux).
+    pub fn read_primary(&mut self) -> Result<Option<String>, ClipboardError> {
+        if self.closed {
+            return Err(ClipboardError::Closed);
+        }
+        let text = bmux_clipboard::native_text::read_primary()
+            .map_err(|_| ClipboardError::Unavailable)?;
+        if let Some(text) = &text {
+            validate_text(text)?;
+        }
+        Ok(text)
+    }
+
+    /// Own the primary selection with `text`.
+    pub fn write_primary(&mut self, text: &str) -> Result<(), ClipboardError> {
+        validate_text(text)?;
+        if self.closed {
+            return Err(ClipboardError::Closed);
+        }
+        bmux_clipboard::native_text::write_primary(text).map_err(|_| ClipboardError::Unavailable)
+    }
+
     /// Close this handle during application shutdown. The shared native backend
     /// retains process-owned selections independently of individual handles.
     pub fn close(&mut self) {

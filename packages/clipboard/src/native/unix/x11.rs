@@ -108,6 +108,8 @@ struct X {
     atoms: HashMap<&'static str, u32>,
     chunk: usize,
     content: Option<(Vec<u8>, bool)>,
+    /// The primary selection's text while this client owns it (what middle-click pastes).
+    primary: Option<Vec<u8>>,
     sends: HashMap<(u32, u32), Send>,
 }
 struct Send {
@@ -189,6 +191,7 @@ impl X {
             chunk,
             atoms: HashMap::new(),
             content: None,
+            primary: None,
             sends: HashMap::new(),
         };
         x.arm();
@@ -211,6 +214,7 @@ impl X {
         )?;
         for name in TEXT.into_iter().chain([
             "CLIPBOARD",
+            "PRIMARY",
             "CLIPBOARD_MANAGER",
             "SAVE_TARGETS",
             "TARGETS",
@@ -350,13 +354,17 @@ impl X {
         property: u32,
         selection: u32,
     ) -> Result<(), ClipboardError> {
-        if selection != self.atom("CLIPBOARD") {
+        let owned = if selection == self.atom("CLIPBOARD") {
+            self.content.as_ref().map(|(bytes, image)| (bytes, *image))
+        } else if selection == self.atom("PRIMARY") {
+            self.primary.as_ref().map(|bytes| (bytes, false))
+        } else {
             return Err(native_error("unsupported selection"));
-        }
-        let Some((bytes, image)) = &self.content else {
+        };
+        let Some((bytes, image)) = owned else {
             return Err(native_error("selection ownership lost"));
         };
-        let targets: Vec<u32> = if *image {
+        let targets: Vec<u32> = if image {
             vec![self.atom("image/png")]
         } else {
             TEXT.iter().map(|name| self.atom(name)).collect()
@@ -433,6 +441,7 @@ impl X {
             active
         });
         match event[0] & 127 {
+            29 if word(&event, 12) == self.atom("PRIMARY") => self.primary = None,
             29 => self.content = None,
             30 => self.selection_request(&event),
             28 if event[16] == 1 => {
@@ -458,16 +467,25 @@ impl X {
         self.arm();
         let _ = self.connection.flush();
     }
-    fn set(&mut self, bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
-        self.content = Some((bytes, image));
+    fn set(&mut self, bytes: Vec<u8>, image: bool, primary: bool) -> Result<(), ClipboardError> {
+        let selection = self.atom(if primary { "PRIMARY" } else { "CLIPBOARD" });
+        if primary {
+            self.primary = Some(bytes);
+        } else {
+            self.content = Some((bytes, image));
+        }
         self.arm();
         self.check(
             self.connection
-                .set_selection_owner(self.window, self.atom("CLIPBOARD"), 0u32)
+                .set_selection_owner(self.window, selection, 0u32)
                 .map_err(native_error)?,
         )?;
-        if self.owner(self.atom("CLIPBOARD"))? != self.window {
-            self.content = None;
+        if self.owner(selection)? != self.window {
+            if primary {
+                self.primary = None;
+            } else {
+                self.content = None;
+            }
             return Err(native_error("selection ownership refused"));
         }
         self.arm();
@@ -518,14 +536,18 @@ impl X {
             self.serve(event);
         }
     }
-    fn fetch(&mut self, target: u32) -> Result<Option<(u8, Vec<u8>)>, ClipboardError> {
+    fn fetch(
+        &mut self,
+        target: u32,
+        selection: u32,
+    ) -> Result<Option<(u8, Vec<u8>)>, ClipboardError> {
         let property = self.atom("BMUX_DATA");
         self.arm();
         self.connection
             .delete_property(self.window, property)
             .map_err(native_error)?;
         self.connection
-            .convert_selection(self.window, self.atom("CLIPBOARD"), target, property, 0u32)
+            .convert_selection(self.window, selection, target, property, 0u32)
             .map_err(native_error)?;
 
         let mut transfer = Receive::default();
@@ -540,7 +562,7 @@ impl X {
             };
             let initial = event[0] & 127 == 31
                 && word(&event, 8) == self.window
-                && word(&event, 12) == self.atom("CLIPBOARD")
+                && word(&event, 12) == selection
                 && word(&event, 16) == target;
             let chunk = event[0] & 127 == 28
                 && event[16] == 0
@@ -594,15 +616,19 @@ impl X {
             }
         }
     }
-    fn get(&mut self, image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
-        let owner = self.owner(self.atom("CLIPBOARD"))?;
+    fn get(&mut self, image: bool, primary: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let selection = self.atom(if primary { "PRIMARY" } else { "CLIPBOARD" });
+        let owner = self.owner(selection)?;
         if owner == 0 {
             return Ok(None);
         }
         if owner == self.window {
+            if primary {
+                return Ok(if image { None } else { self.primary.clone() });
+            }
             return Ok(local_content(self.content.as_ref(), image));
         }
-        let offered = match self.fetch(self.atom("TARGETS"))? {
+        let offered = match self.fetch(self.atom("TARGETS"), selection)? {
             Some((32, bytes)) if bytes.len().is_multiple_of(4) => Some(
                 bytes
                     .as_chunks::<4>()
@@ -624,7 +650,7 @@ impl X {
             if offered.as_ref().is_some_and(|list| !list.contains(&atom)) {
                 continue;
             }
-            if let Some((format, bytes)) = self.fetch(atom)? {
+            if let Some((format, bytes)) = self.fetch(atom, selection)? {
                 if format != 8 {
                     return Err(native_error("invalid data format"));
                 }
@@ -723,12 +749,16 @@ fn completion<T>(receiver: &mpsc::Receiver<T>, timeout: Duration) -> Result<T, C
 }
 type Reply = mpsc::SyncSender<Result<Option<Vec<u8>>, ClipboardError>>;
 enum Command {
-    Set(Vec<u8>, bool, Reply),
-    Get(bool, Reply),
+    Set(Vec<u8>, bool, bool, Reply),
+    Get(bool, bool, Reply),
     Shutdown(Reply),
 }
 static WORKER: OnceLock<Mutex<Option<mpsc::SyncSender<Command>>>> = OnceLock::new();
-fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
+fn request(
+    bytes: Option<Vec<u8>>,
+    image: bool,
+    primary: bool,
+) -> Result<Option<Vec<u8>>, ClipboardError> {
     let mut worker = WORKER
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -751,11 +781,11 @@ fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, Clipb
                 };
                 loop {
                     match receiver.try_recv() {
-                        Ok(Command::Set(bytes, image, reply)) => {
-                            let _ = reply.send(x.set(bytes, image).map(|()| None));
+                        Ok(Command::Set(bytes, image, primary, reply)) => {
+                            let _ = reply.send(x.set(bytes, image, primary).map(|()| None));
                         }
-                        Ok(Command::Get(image, reply)) => {
-                            let _ = reply.send(x.get(image));
+                        Ok(Command::Get(image, primary, reply)) => {
+                            let _ = reply.send(x.get(image, primary));
                         }
                         Ok(Command::Shutdown(reply)) => {
                             let result = x.handoff().map(|()| None);
@@ -785,8 +815,8 @@ fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, Clipb
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     let command = match bytes {
-        Some(bytes) => Command::Set(bytes, image, sender),
-        None => Command::Get(image, sender),
+        Some(bytes) => Command::Set(bytes, image, primary, sender),
+        None => Command::Get(image, primary, sender),
     };
     if worker
         .as_ref()
@@ -843,10 +873,18 @@ pub fn shutdown() -> Result<(), ClipboardError> {
     result
 }
 pub fn write(bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
-    request(Some(bytes), image).map(|_| ())
+    request(Some(bytes), image, false).map(|_| ())
 }
 pub fn read(image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, image)
+    request(None, image, false)
+}
+/// Own the primary selection (what middle-click pastes) with `text`.
+pub fn write_primary(text: Vec<u8>) -> Result<(), ClipboardError> {
+    request(Some(text), false, true).map(|_| ())
+}
+/// The primary selection's text.
+pub fn read_primary() -> Result<Option<Vec<u8>>, ClipboardError> {
+    request(None, false, true)
 }
 #[cfg(test)]
 mod tests {
@@ -884,9 +922,9 @@ mod tests {
     }
     fn save_exit_selection(manager: &mut X, request: &[u8; 32]) {
         assert_eq!(word(request, 20), manager.atom("SAVE_TARGETS"));
-        let bytes = manager.get(false).unwrap().expect("child owns text");
+        let bytes = manager.get(false, false).unwrap().expect("child owns text");
         assert_eq!(bytes, EXIT_CONTENT);
-        manager.set(bytes, false).unwrap();
+        manager.set(bytes, false, false).unwrap();
         let mut notify = [0; 32];
         notify[0] = 31;
         put(&mut notify, 4, word(request, 4));
@@ -963,7 +1001,7 @@ mod tests {
         // Fresh connection after confirmed child exit: no local-content shortcut.
         let (reply, result) = mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
-            let value = X::new().and_then(|mut reader| reader.get(false));
+            let value = X::new().and_then(|mut reader| reader.get(false, false));
             let _ = reply.send(value);
         });
         let deadline = Instant::now() + REQUEST_TIMEOUT;
@@ -1059,7 +1097,7 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let owner = std::thread::spawn(move || {
             let mut owner = X::new().unwrap();
-            owner.set(b"saved through manager".to_vec(), false).unwrap();
+            owner.set(b"saved through manager".to_vec(), false, false).unwrap();
             ready_tx.send(()).unwrap();
             let result = owner.handoff();
             drop(owner);
@@ -1077,8 +1115,8 @@ mod tests {
                 manager.serve(request);
                 continue;
             }
-            let bytes = manager.get(false).unwrap().unwrap();
-            manager.set(bytes, false).unwrap();
+            let bytes = manager.get(false, false).unwrap().unwrap();
+            manager.set(bytes, false, false).unwrap();
             let mut notify = [0; 32];
             notify[0] = 31;
             for offset in [4, 12, 16, 20] {
@@ -1095,7 +1133,7 @@ mod tests {
         owner.join().unwrap().unwrap();
         let (stop_tx, stop_rx) = mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
-            let result = X::new().unwrap().get(false);
+            let result = X::new().unwrap().get(false, false);
             stop_tx.send(()).unwrap();
             result
         });
@@ -1167,7 +1205,7 @@ mod tests {
         let expected = text.clone();
         let owner = std::thread::spawn(move || {
             let mut x = X::new().unwrap();
-            x.set(text, false).unwrap();
+            x.set(text, false, false).unwrap();
             ready_tx.send(()).unwrap();
             let deadline = Instant::now() + REQUEST_TIMEOUT;
             while Instant::now() < deadline && stop_rx.try_recv().is_err() {
@@ -1180,7 +1218,7 @@ mod tests {
         });
         completion(&ready_rx, REQUEST_TIMEOUT).unwrap();
         let mut reader = X::new().unwrap();
-        let result = reader.get(false);
+        let result = reader.get(false, false);
         stop_tx.send(()).unwrap();
         owner.join().unwrap();
         assert_eq!(result.unwrap(), Some(expected));

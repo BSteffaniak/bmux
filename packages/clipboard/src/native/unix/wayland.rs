@@ -91,10 +91,12 @@ impl Device {
             Self::Wlr(p) => p.id(),
         }
     }
-    fn set(&self, source: &Source) {
-        match (self, source) {
-            (Self::Ext(p), Source::Ext(s)) => p.set_selection(Some(s)),
-            (Self::Wlr(p), Source::Wlr(s)) => p.set_selection(Some(s)),
+    fn set(&self, source: &Source, primary: bool) {
+        match (self, source, primary) {
+            (Self::Ext(p), Source::Ext(s), false) => p.set_selection(Some(s)),
+            (Self::Wlr(p), Source::Wlr(s), false) => p.set_selection(Some(s)),
+            (Self::Ext(p), Source::Ext(s), true) => p.set_primary_selection(Some(s)),
+            (Self::Wlr(p), Source::Wlr(s), true) => p.set_primary_selection(Some(s)),
             _ => unreachable!("one negotiated protocol per connection"),
         }
     }
@@ -150,6 +152,8 @@ struct Seat {
     proxy: wl_seat::WlSeat,
     device: Device,
     selection: Option<ObjectId>,
+    /// The primary selection's offer (what middle-click pastes).
+    primary: Option<ObjectId>,
 }
 struct Offered {
     proxy: Offer,
@@ -173,7 +177,7 @@ enum Event {
     Offer(Offer),
     Mime(ObjectId, String),
     Selection(ObjectId, Option<ObjectId>),
-    Primary(Option<Offer>),
+    Primary(ObjectId, Option<ObjectId>),
     Finished(ObjectId),
     Cancelled(ObjectId),
     Send(ObjectId, String, OwnedFd),
@@ -236,7 +240,7 @@ macro_rules! dispatch_protocol {
                 match event {
                     E::DataOffer { id } => state.push(Event::Offer(Offer::$variant(id))),
                     E::Selection { id } => state.push(Event::Selection(proxy.id(), id.map(|p| p.id()))),
-                    E::PrimarySelection { id } => state.push(Event::Primary(id.map(Offer::$variant))),
+                    E::PrimarySelection { id } => state.push(Event::Primary(proxy.id(), id.map(|p| p.id()))),
                     E::Finished => state.push(Event::Finished(proxy.id())), _ => {}
                 }
             }
@@ -345,7 +349,8 @@ impl W {
         let manager = if global.1 == "ext_data_control_manager_v1" {
             Manager::Ext(w.registry.bind(global.0, 1, &qh, ()))
         } else {
-            Manager::Wlr(w.registry.bind(global.0, 1, &qh, ()))
+            // Version 2 adds the primary selection.
+            Manager::Wlr(w.registry.bind(global.0, global.2.clamp(1, 2), &qh, ()))
         };
         w.manager = Some((global.0, manager));
         for (name, interface, _) in w.globals.clone() {
@@ -377,6 +382,7 @@ impl W {
             proxy,
             device,
             selection: None,
+            primary: None,
         });
         Ok(())
     }
@@ -388,7 +394,7 @@ impl W {
     fn remove_device(&mut self, id: &ObjectId) {
         if let Some(index) = self.seats.iter().position(|s| s.device.id() == *id) {
             let seat = self.seats.remove(index);
-            if let Some(offer) = seat.selection {
+            for offer in [seat.selection, seat.primary].into_iter().flatten() {
                 self.discard_offer(&offer);
             }
             seat.device.destroy();
@@ -463,10 +469,16 @@ impl W {
                         self.discard_offer(&offer);
                     }
                 }
-                Event::Primary(Some(offer)) => {
-                    self.discard_offer(&offer.id());
+                Event::Primary(device, offer) => {
+                    if let Some(seat) = self.seats.iter_mut().find(|s| s.device.id() == device) {
+                        let previous = std::mem::replace(&mut seat.primary, offer.clone());
+                        if let Some(previous) = previous.filter(|p| Some(p) != offer.as_ref()) {
+                            self.discard_offer(&previous);
+                        }
+                    } else if let Some(offer) = offer {
+                        self.discard_offer(&offer);
+                    }
                 }
-                Event::Primary(None) => {}
                 Event::Finished(device) => self.remove_device(&device),
                 Event::Cancelled(id) => {
                     if let Some(source) = self.sources.remove(&id) {
@@ -582,8 +594,11 @@ impl W {
             }
         }
     }
-    fn set(&mut self, bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
+    fn set(&mut self, bytes: Vec<u8>, image: bool, primary: bool) -> Result<(), ClipboardError> {
         let total = Instant::now() + TOTAL_TIMEOUT;
+        if primary && !self.primary_supported() {
+            return Err(error("compositor's data-control has no primary selection"));
+        }
         if bytes.len() > LIMIT {
             return Err(error("payload exceeds limit"));
         }
@@ -609,7 +624,7 @@ impl W {
             } {
                 source.offer((*mime).into());
             }
-            seat.device.set(&source);
+            seat.device.set(&source, primary);
             self.sources.insert(
                 source.id(),
                 OwnedSource {
@@ -621,14 +636,24 @@ impl W {
         }
         self.sync(total)
     }
-    fn get(&mut self, image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
+    /// Whether the bound data-control protocol has a primary selection (ext always; wlr
+    /// from version 2).
+    fn primary_supported(&self) -> bool {
+        match &self.manager {
+            Some((_, Manager::Ext(_))) => true,
+            Some((_, Manager::Wlr(manager))) => manager.version() >= 2,
+            None => false,
+        }
+    }
+    fn get(&mut self, image: bool, primary: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
         let total = Instant::now() + TOTAL_TIMEOUT;
         self.sync(total)?;
         if self.seats.is_empty() {
             return Err(error("no active seats"));
         }
         let choice = self.seats.iter().find_map(|seat| {
-            let offer = self.offers.get(seat.selection.as_ref()?)?;
+            let selection = if primary { &seat.primary } else { &seat.selection };
+            let offer = self.offers.get(selection.as_ref()?)?;
             choose(&offer.mimes, image).map(|mime| (offer.proxy.clone(), mime.to_string()))
         });
         let Some((offer, mime)) = choice else {
@@ -735,11 +760,15 @@ fn pipe() -> Result<(OwnedFd, OwnedFd), ClipboardError> {
 }
 type Reply = mpsc::SyncSender<Result<Option<Vec<u8>>, ClipboardError>>;
 enum Command {
-    Set(Vec<u8>, bool, Reply),
-    Get(bool, Reply),
+    Set(Vec<u8>, bool, bool, Reply),
+    Get(bool, bool, Reply),
 }
 static WORKER: OnceLock<Mutex<Option<mpsc::SyncSender<Command>>>> = OnceLock::new();
-fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
+fn request(
+    bytes: Option<Vec<u8>>,
+    image: bool,
+    primary: bool,
+) -> Result<Option<Vec<u8>>, ClipboardError> {
     if bytes.as_ref().is_some_and(|bytes| bytes.len() > LIMIT) {
         return Err(error("payload exceeds limit"));
     }
@@ -781,11 +810,11 @@ fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, Clipb
                 };
                 loop {
                     match receiver.try_recv() {
-                        Ok(Command::Set(bytes, image, reply)) => {
-                            let _ = reply.send(w.set(bytes, image).map(|()| None));
+                        Ok(Command::Set(bytes, image, primary, reply)) => {
+                            let _ = reply.send(w.set(bytes, image, primary).map(|()| None));
                         }
-                        Ok(Command::Get(image, reply)) => {
-                            let _ = reply.send(w.get(image));
+                        Ok(Command::Get(image, primary, reply)) => {
+                            let _ = reply.send(w.get(image, primary));
                         }
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {}
@@ -803,8 +832,8 @@ fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, Clipb
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     let command = match bytes {
-        Some(bytes) => Command::Set(bytes, image, sender),
-        None => Command::Get(image, sender),
+        Some(bytes) => Command::Set(bytes, image, primary, sender),
+        None => Command::Get(image, primary, sender),
     };
     match worker
         .as_ref()
@@ -828,10 +857,18 @@ fn request(bytes: Option<Vec<u8>>, image: bool) -> Result<Option<Vec<u8>>, Clipb
     }
 }
 pub fn write(bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
-    request(Some(bytes), image).map(|_| ())
+    request(Some(bytes), image, false).map(|_| ())
 }
 pub fn read(image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, image)
+    request(None, image, false)
+}
+/// Own the primary selection (what middle-click pastes) with `text`.
+pub fn write_primary(text: Vec<u8>) -> Result<(), ClipboardError> {
+    request(Some(text), false, true).map(|_| ())
+}
+/// The primary selection's text.
+pub fn read_primary() -> Result<Option<Vec<u8>>, ClipboardError> {
+    request(None, false, true)
 }
 
 #[cfg(test)]

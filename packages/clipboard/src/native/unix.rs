@@ -59,6 +59,41 @@ fn read(image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
 pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
     write(text.as_bytes().to_vec(), false)
 }
+/// Own the primary selection with `text`: Wayland's data-control primary selection, else X11's
+/// `PRIMARY`.
+pub fn copy_primary_text(text: &str) -> Result<(), ClipboardError> {
+    let bytes = text.as_bytes().to_vec();
+    if bytes.len() > LIMIT {
+        return Err(failure(
+            "native-unix",
+            "selection exceeds 256 MiB transfer limit".to_string(),
+        ));
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if std::env::var_os("DISPLAY").is_none() {
+            return wayland::write_primary(bytes);
+        }
+        if wayland::write_primary(bytes.clone()).is_ok() {
+            return Ok(());
+        }
+    }
+    x11::write_primary(bytes)
+}
+/// The primary selection's text.
+pub fn read_primary_text() -> Result<Option<String>, ClipboardError> {
+    let bytes = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match wayland::read_primary() {
+            Ok(bytes) => bytes,
+            Err(error) if std::env::var_os("DISPLAY").is_none() => return Err(error),
+            Err(_) => x11::read_primary()?,
+        }
+    } else {
+        x11::read_primary()?
+    };
+    bytes
+        .map(|bytes| String::from_utf8(bytes).map_err(|e| failure("native-unix", e.to_string())))
+        .transpose()
+}
 pub fn read_text() -> Result<Option<String>, ClipboardError> {
     read(false)?
         .map(|bytes| String::from_utf8(bytes).map_err(|e| failure("native-unix", e.to_string())))

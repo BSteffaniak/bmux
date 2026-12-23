@@ -64,6 +64,53 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
     platform::copy_text(text)
 }
 
+/// Own the primary selection with text (Linux; elsewhere there is none).
+///
+/// # Errors
+/// Returns the platform error, or unavailability without a primary selection.
+pub fn copy_primary_text(text: &str) -> Result<(), ClipboardError> {
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    ))]
+    {
+        platform::copy_primary_text(text)
+    }
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    )))]
+    {
+        let _ = text;
+        Err(ClipboardError::BackendUnavailable {
+            os: std::env::consts::OS.to_string(),
+        })
+    }
+}
+
+/// The primary selection's text, or `None` when absent (Linux; elsewhere there is none).
+///
+/// # Errors
+/// Returns the platform error, or unavailability without a primary selection.
+pub fn read_primary_text() -> Result<Option<String>, ClipboardError> {
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    ))]
+    {
+        platform::read_primary_text()
+    }
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    )))]
+    {
+        Err(ClipboardError::BackendUnavailable {
+            os: std::env::consts::OS.to_string(),
+        })
+    }
+}
+
 /// Read the native text flavor, or `None` when absent.
 ///
 /// # Errors
