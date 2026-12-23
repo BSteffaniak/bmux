@@ -227,6 +227,15 @@ impl Heap {
         cell
     }
 
+    /// The cell's cached hash of its text (0 until computed; see `atoms::units_hash`).
+    #[inline]
+    pub(crate) fn str_hash_cell(&self, s: JsStr) -> &std::cell::Cell<u32> {
+        match self.str_cell(s) {
+            StrCell::Flat(head, _) => &head.hash,
+            StrCell::Rope(rope) => &rope.hash,
+        }
+    }
+
     /// Length in code units.
     #[inline]
     #[must_use]

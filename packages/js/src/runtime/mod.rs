@@ -1737,8 +1737,18 @@ impl Runtime {
 
     /// Interns a string's text as a (collectable) atom, adopting the string as the atom's cell.
     pub(crate) fn intern_js(&mut self, s: JsStr) -> Atom {
+        // The text is hashed once per string cell, which caches the hash.
         let atoms = &mut self.atoms;
-        let a = self.heap.with_units(s, |u| atoms.intern_collectable(u));
+        let heap = &self.heap;
+        let cached = heap.str_hash_cell(s);
+        let a = heap.with_units(s, |u| {
+            let mut hash = cached.get();
+            if hash == 0 {
+                hash = crate::atoms::units_hash(u);
+                cached.set(hash);
+            }
+            atoms.intern_collectable_hashed(u, hash)
+        });
         if self.atoms.cell(a).is_none() {
             self.atoms.set_cell(a, s.0);
         }

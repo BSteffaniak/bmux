@@ -286,7 +286,7 @@ struct Index {
 }
 
 /// The hash of an atom's code units.
-fn units_hash(units: &[u16]) -> u32 {
+pub(crate) fn units_hash(units: &[u16]) -> u32 {
     use std::hash::Hasher as _;
     let mut h = UnitsHasher::default();
     for &u in units {
@@ -643,7 +643,13 @@ impl Atoms {
     /// New atoms made here are collectable (see [`Atoms::sweep`]) until compiled code or the
     /// host interns the same text with [`Atoms::intern`].
     pub fn intern_collectable(&mut self, units: &[u16]) -> Atom {
-        let hash = units_hash(units);
+        self.intern_collectable_hashed(units, units_hash(units))
+    }
+
+    /// [`Atoms::intern_collectable`] with the text's hash already known (a string cell
+    /// caches it), so the text is hashed once however often it is interned.
+    pub(crate) fn intern_collectable_hashed(&mut self, units: &[u16], hash: u32) -> Atom {
+        debug_assert_eq!(hash, units_hash(units));
         if let Some(a) = self.in_base(units, hash) {
             return a;
         }
