@@ -2,15 +2,20 @@
 //! A bundle manifest is an integrity contract, not a signature or a trust anchor.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::{NegotiatedProtocol, ProtocolContract};
 use serde::{Deserialize, Serialize};
-use switchy_digest::Sha256;
 
 use crate::runtime_paths::validate_absolute;
+
+mod bundle;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use bundle::tests::Bundle as TestBundle;
+use bundle::{HeldArtifact, HeldBundle};
 
 /// Explicit frontend/companion bundle contract. Change when the paired contract changes.
 pub const COMPATIBILITY_ID: &str = "bterm-bmux-v1";
@@ -46,6 +51,64 @@ pub struct VerifiedCompanion {
     pub artifact_set_sha256: String,
     /// The frontend contract; the connected server must still negotiate it.
     pub protocol: ProtocolContract,
+    /// The files as verified, until a launch takes them.
+    pub(crate) held: HeldFiles,
+}
+
+/// A verified bundle's open files, shared by the clones of its [`VerifiedCompanion`] and
+/// taken by the first launch. Without them a launch verifies the bundle again.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldFiles(Arc<Mutex<Option<HeldBundle>>>);
+
+impl HeldFiles {
+    fn new(bundle: HeldBundle) -> Self {
+        Self(Arc::new(Mutex::new(Some(bundle))))
+    }
+    fn take(&self) -> Option<HeldBundle> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+/// The verified companion a launch may start: its open file, not whatever its path names by
+/// then. While held, on Linux, opening a bundle file for writing waits.
+// Only Linux executes the open file; elsewhere holding it open is all this does.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct LaunchImage(Arc<Mutex<HeldBundle>>);
+
+impl LaunchImage {
+    /// The path to execute for the companion's verified bytes, checked now: call it right
+    /// before starting the process, and keep `self` until the process has started.
+    ///
+    /// On Linux this names the open file itself, so replacing the companion, a directory
+    /// above it or a link after this check changes nothing. `None` means to execute the
+    /// companion by its own path: on other platforms, and on Linux for a companion that is
+    /// not an ELF executable. The kernel hands a script to its interpreter by path, which
+    /// the interpreter could not open.
+    ///
+    /// # Errors
+    /// When the bundle no longer holds the verified bytes.
+    pub fn verified_program(&self) -> Result<Option<PathBuf>> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd as _;
+            use std::os::unix::fs::FileExt as _;
+            let mut bundle = self
+                .0
+                .lock()
+                .map_err(|_| bmux_error::err!("bundle verification failed"))?;
+            bundle.refresh()?;
+            let file = bundle.companion().file();
+            let mut magic = [0; 4];
+            if file.read_exact_at(&mut magic, 0).is_err() || magic != *b"\x7fELF" {
+                return Ok(None);
+            }
+            // The child inherits the descriptor until it executes the file.
+            Ok(Some(format!("/proc/self/fd/{}", file.as_raw_fd()).into()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    }
 }
 
 impl VerifiedCompanion {
@@ -61,17 +124,40 @@ impl VerifiedCompanion {
         Self::load_for_frontend(executable, &frontend)
     }
 
+    /// Check the bundle again right before launch admission, rather than trust an earlier
+    /// chooser. No size or time is evidence: only files the kernel vouches for since they
+    /// were hashed are not read again.
+    ///
+    /// # Errors
+    /// When the bundle is no longer the one verified.
+    pub fn admit(&self) -> Result<LaunchImage> {
+        let bundle = if let Some(mut bundle) = self.held.take() {
+            bundle
+                .refresh()
+                .context("companion bundle changed after runtime selection")?;
+            bundle
+        } else {
+            let verified = Self::load(self.executable.clone())?;
+            ensure!(
+                verified.sha256 == self.sha256
+                    && verified.bundle_id == self.bundle_id
+                    && verified.artifact_set_sha256 == self.artifact_set_sha256,
+                "companion bundle changed after runtime selection"
+            );
+            verified
+                .held
+                .take()
+                .context("verified companion bundle is not held")?
+        };
+        Ok(LaunchImage(Arc::new(Mutex::new(bundle))))
+    }
+
     /// Prepare a private immutable launch bundle on macOS, without modifying
     /// mutable development outputs. `cache` must already be a secured private
     /// transport/artifact directory. The caller must spawn the returned path.
+    /// Call it right after [`Self::admit`], whose check it relies on.
     /// Other platforms retain their OS-backed executing-image verification.
-    pub fn prepare_launch_image(&self, cache: &Path) -> Result<PathBuf> {
-        let verified = Self::load(self.executable.clone())?;
-        ensure!(
-            verified.sha256 == self.sha256
-                && verified.artifact_set_sha256 == self.artifact_set_sha256,
-            "bundle changed before immutable image preparation"
-        );
+    pub fn prepare_launch_image(&self, _admitted: &LaunchImage, cache: &Path) -> Result<PathBuf> {
         #[cfg(target_os = "macos")]
         {
             self.prepare_macos_image(cache)
@@ -106,12 +192,10 @@ impl VerifiedCompanion {
             .executable
             .parent()
             .context("companion has no bundle root")?;
-        let manifest: BundleManifest =
-            serde_json::from_reader(File::open(source_root.join(BUNDLE_MANIFEST))?)?;
+        let (manifest, artifact_set_sha256) = read_manifest(&source_root.join(BUNDLE_MANIFEST))?;
         manifest.validate_contract()?;
         ensure!(
-            hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?))
-                == self.artifact_set_sha256,
+            artifact_set_sha256 == self.artifact_set_sha256,
             "bundle manifest changed before immutable image preparation"
         );
         let destination = cache.join(format!("image-{}", self.artifact_set_sha256));
@@ -148,14 +232,15 @@ impl VerifiedCompanion {
         ));
         std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
         for artifact in &manifest.artifacts {
-            let source = artifact.verify(source_root)?;
+            // The copy is what is verified, below.
+            let source = artifact.resolve(source_root)?;
             let path = staging.join(&artifact.path);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::copy(&source, &path)?;
             ensure!(
-                file_sha256(&path)? == artifact.sha256,
+                bundle::file_sha256(&File::open(&path)?)? == artifact.sha256,
                 "bundle artifact changed while preparing immutable image"
             );
         }
@@ -189,7 +274,7 @@ impl VerifiedCompanion {
         Ok(selected)
     }
 
-    fn load_for_frontend(executable: PathBuf, running_frontend: &Path) -> Result<Self> {
+    pub(crate) fn load_for_frontend(executable: PathBuf, running_frontend: &Path) -> Result<Self> {
         validate_absolute(&executable)?;
         let parent = executable
             .parent()
@@ -197,34 +282,34 @@ impl VerifiedCompanion {
         let bundle_root = parent
             .canonicalize()
             .context("resolve companion bundle directory")?;
-        let manifest: BundleManifest = serde_json::from_reader(BufReader::new(
-            File::open(bundle_root.join(BUNDLE_MANIFEST))
-                .context("open companion bundle manifest")?,
-        ))
-        .context("parse companion bundle manifest")?;
+        let manifest_path = bundle_root.join(BUNDLE_MANIFEST);
+        let (manifest, artifact_set_sha256) = read_manifest(&manifest_path)?;
         manifest.validate_contract()?;
         let mut companion = None;
         let mut frontend = None;
         let mut paths = std::collections::BTreeSet::new();
+        let mut artifacts = Vec::with_capacity(manifest.artifacts.len());
         for artifact in &manifest.artifacts {
             ensure!(
                 paths.insert(artifact.path.clone()),
                 "duplicate bundle artifact path"
             );
-            let path = artifact.verify(&bundle_root)?;
+            let path = artifact.resolve(&bundle_root)?;
             match artifact.role.as_str() {
                 "companion" => {
                     ensure!(companion.is_none(), "duplicate companion artifact");
-                    companion = Some((path, artifact.sha256.clone()));
+                    companion = Some((artifacts.len(), artifact.sha256.clone()));
                 }
                 "frontend" => {
                     ensure!(frontend.is_none(), "duplicate frontend artifact");
-                    frontend = Some((path, artifact));
+                    frontend = Some((artifacts.len(), artifact));
                 }
                 _ => {}
             }
+            artifacts.push(HeldArtifact::open(path, artifact.sha256.clone())?);
         }
-        let (frontend_path, frontend_artifact) =
+        bundle::hash_all(&mut artifacts)?;
+        let (frontend_index, frontend_artifact) =
             frontend.context("bundle has no frontend artifact")?;
         // An explicitly located bundle must contain this frontend's bytes, not
         // merely an arbitrary executable paired with a matching manifest hash.
@@ -232,11 +317,15 @@ impl VerifiedCompanion {
         // that file: hashing it a second time (a debug frontend exceeds a
         // gigabyte) proves nothing more, as neither read pins the file.
         ensure!(
-            running_frontend.canonicalize().ok().as_ref() == Some(&frontend_path)
-                || file_sha256(running_frontend)? == frontend_artifact.sha256,
+            running_frontend.canonicalize().ok().as_deref()
+                == Some(artifacts[frontend_index].path())
+                || bundle::file_sha256(
+                    &File::open(running_frontend).context("open running frontend")?
+                )? == frontend_artifact.sha256,
             "bundle frontend does not match the running frontend executable"
         );
-        let (verified_path, sha256) = companion.context("bundle has no companion artifact")?;
+        let (companion, sha256) = companion.context("bundle has no companion artifact")?;
+        let verified_path = artifacts[companion].path().to_owned();
         ensure!(
             executable
                 .canonicalize()
@@ -246,14 +335,28 @@ impl VerifiedCompanion {
         );
         Ok(Self {
             executable: verified_path,
-            artifact_set_sha256: hex_digest(&switchy_digest::sha256(serde_json::to_vec(
-                &manifest,
-            )?)),
+            artifact_set_sha256: artifact_set_sha256.clone(),
             bundle_id: manifest.compatibility_id,
             sha256,
             protocol: frontend_contract(),
+            held: HeldFiles::new(HeldBundle {
+                manifest: manifest_path,
+                artifact_set_sha256,
+                artifacts,
+                companion,
+            }),
         })
     }
+}
+
+/// The manifest at `path` and its digest, which covers every artifact's.
+fn read_manifest(path: &Path) -> Result<(BundleManifest, String)> {
+    let manifest: BundleManifest = serde_json::from_reader(BufReader::new(
+        File::open(path).context("open companion bundle manifest")?,
+    ))
+    .context("parse companion bundle manifest")?;
+    let digest = hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?));
+    Ok((manifest, digest))
 }
 
 impl BundleManifest {
@@ -280,7 +383,8 @@ impl BundleManifest {
 }
 
 impl BundleArtifact {
-    fn verify(&self, root: &Path) -> Result<PathBuf> {
+    /// Check the declaration and resolve its file inside `root`, without reading it.
+    fn resolve(&self, root: &Path) -> Result<PathBuf> {
         ensure!(
             !self.path.as_os_str().is_empty()
                 && self
@@ -304,29 +408,8 @@ impl BundleArtifact {
             .context("resolve bundle artifact")?;
         ensure!(path.starts_with(root), "artifact escapes bundle root");
         ensure!(path.is_file(), "bundle artifact is not a regular file");
-        ensure!(
-            file_sha256(&path)? == self.sha256,
-            "bundle artifact hash mismatch: {}",
-            self.path.display()
-        );
         Ok(path)
     }
-}
-
-fn file_sha256(path: &Path) -> Result<String> {
-    let mut reader = BufReader::new(File::open(path).context("open executable/artifact")?);
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 65536];
-    loop {
-        let count = reader
-            .read(&mut buffer)
-            .context("hash executable/artifact")?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    Ok(hex_digest(&digest.finalize()))
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -391,6 +474,11 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "macos")]
+    fn file_sha256(path: &Path) -> Result<String> {
+        bundle::file_sha256(&File::open(path)?)
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn prepares_private_immutable_image_without_pinning_development_output() {
         use std::os::darwin::fs::MetadataExt as _;
@@ -429,7 +517,8 @@ mod tests {
         )
         .unwrap();
         let companion = VerifiedCompanion::load(source.join("bmux")).unwrap();
-        let image = companion.prepare_launch_image(&cache).unwrap();
+        let prepare = || companion.prepare_launch_image(&companion.admit()?, &cache);
+        let image = prepare().unwrap();
         assert_ne!(image, companion.executable);
         assert_eq!(file_sha256(&image).unwrap(), companion.sha256);
         assert_ne!(
@@ -440,14 +529,14 @@ mod tests {
             std::fs::metadata(&companion.executable).unwrap().st_flags() & libc::UF_IMMUTABLE,
             0
         );
-        assert_eq!(companion.prepare_launch_image(&cache).unwrap(), image);
+        assert_eq!(prepare().unwrap(), image);
         std::fs::write(
             &companion.executable,
             b"development rebuild remains writable",
         )
         .unwrap();
         assert_eq!(file_sha256(&image).unwrap(), companion.sha256);
-        assert!(companion.prepare_launch_image(&cache).is_err());
+        assert!(prepare().is_err());
         // Only the fixture-owned immutable image is unpinned for TempDir cleanup.
         let file = File::open(&image).unwrap();
         // SAFETY: this descriptor is the private image created by this test.
@@ -565,6 +654,6 @@ mod tests {
             path: "../bmux".into(),
             sha256: "0".repeat(64),
         };
-        assert!(artifact.verify(&std::env::temp_dir()).is_err());
+        assert!(artifact.resolve(&std::env::temp_dir()).is_err());
     }
 }

@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 mod identity;
+#[cfg(target_os = "linux")]
+mod image;
 #[cfg(unix)]
 mod inherited;
 
@@ -128,6 +130,7 @@ impl Root {
     fn spec(&self) -> RuntimeLaunchSpec {
         RuntimeLaunchSpec {
             executable: self.0.join("missing-companion"),
+            image: None,
             arguments: Vec::new(),
             environment: BTreeMap::new(),
             working_directory: self.0.clone(),

@@ -68,6 +68,9 @@ pub async fn prepare_native_configured(
 pub struct RuntimeLaunchSpec {
     /// Absolute, bundle-verified companion executable (never `current_exe`).
     pub executable: PathBuf,
+    /// The verified bytes behind `executable`, checked again and started in its place
+    /// where the platform can.
+    pub image: Option<crate::compatibility::LaunchImage>,
     /// Complete server command, including explicit root selectors.
     pub arguments: Vec<OsString>,
     /// Deliberately resolved child environment. Ambient variables are cleared.
@@ -149,7 +152,7 @@ async fn connect_selection_inner(
     let roots = selection.roots();
     let paths = roots.config_paths();
     let timeout = MANAGED_RPC_TIMEOUT;
-    match selection {
+    let (companion, admitted) = match selection {
         RuntimeSelection::External { .. } => {
             let mut client = connect_at_paths(&paths, timeout)
                 .await
@@ -172,27 +175,14 @@ async fn connect_selection_inner(
             );
             return Ok(client);
         }
-        RuntimeSelection::Managed { companion, .. } => {
-            // Reverify immediately before launch admission rather than trusting an
-            // earlier chooser's stale hash. No size/mtime identity is accepted.
-            let verified =
-                crate::compatibility::VerifiedCompanion::load(companion.executable.clone())?;
-            if verified.sha256 != companion.sha256
-                || verified.bundle_id != companion.bundle_id
-                || verified.artifact_set_sha256 != companion.artifact_set_sha256
-            {
-                bail!("companion bundle changed after runtime selection");
-            }
-        }
-    }
+        // Held until this returns: a launch below executes these files.
+        RuntimeSelection::Managed { companion, .. } => (companion, companion.admit()?),
+    };
     transport_directory::ensure_transport_directory(&roots.runtime_dir)?;
     for path in [&roots.config_dir, &roots.data_dir, &roots.state_dir] {
         std::fs::create_dir_all(path)
             .with_context(|| format!("create selected root {}", path.display()))?;
     }
-    let RuntimeSelection::Managed { companion, .. } = selection else {
-        unreachable!()
-    };
     let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(key, _)| companion_inherits(&key.to_string_lossy()))
         .collect();
@@ -235,7 +225,7 @@ async fn connect_selection_inner(
         idle_seconds.to_string().into(),
     );
     let launch_image = companion
-        .prepare_launch_image(&roots.runtime_dir)
+        .prepare_launch_image(&admitted, &roots.runtime_dir)
         .context("prepare verified companion launch image")?;
     environment.insert(
         "BMUX_MANAGED_EXECUTABLE_SHA256".into(),
@@ -243,6 +233,7 @@ async fn connect_selection_inner(
     );
     let mut spec = RuntimeLaunchSpec {
         executable: launch_image,
+        image: Some(admitted),
         arguments: ["server", "start", "--foreground-internal"]
             .into_iter()
             .map(OsString::from)
@@ -1104,7 +1095,18 @@ fn spawn_detached(spec: &RuntimeLaunchSpec, ownership: &std::fs::File) -> Result
         .append(true)
         .open(&spec.diagnostic_file)
         .context("open companion startup diagnostics")?;
-    let mut command = Command::new(&spec.executable);
+    let program = match &spec.image {
+        Some(image) => image
+            .verified_program()
+            .context("verify companion before launch")?,
+        None => None,
+    };
+    let mut command = Command::new(program.as_ref().unwrap_or(&spec.executable));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.arg0(&spec.executable);
+    }
     command
         .args(&spec.arguments)
         .env_clear()

@@ -44,6 +44,7 @@ impl Fixture {
     fn spec(&self, mode: &str) -> RuntimeLaunchSpec {
         RuntimeLaunchSpec {
             executable: std::env::current_exe().unwrap().canonicalize().unwrap(),
+            image: None,
             arguments: ["--exact", "companion_process_fixture", "--nocapture"]
                 .into_iter()
                 .map(OsString::from)

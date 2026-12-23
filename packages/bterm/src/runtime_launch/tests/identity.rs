@@ -22,6 +22,7 @@ fn selected(root: &Root) -> crate::runtime_selection::RuntimeSelection {
             protocol: bmux_ipc::ProtocolContract::current(
                 bmux_ipc::default_supported_capabilities(),
             ),
+            held: Default::default(),
         },
         identity: Box::new(identity),
     }

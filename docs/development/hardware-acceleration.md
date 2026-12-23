@@ -396,3 +396,37 @@ Pixels are identical at whole-pixel cell sizes. At fractional ones (a browser's
 usual monospace advance) they differ where cells meet: painting cell by cell
 left faint seams in backgrounds and lines, and merged runs have none. Check with
 `packages/web-renderer/tests/canvas-runs-browser.test.mjs`.
+
+## HW10: build and platform
+
+### Launch hashing
+
+A `bterm` launch used to read every bundle artifact three times, one after
+another: when choosing the companion, before launch admission and before starting
+it. `packages/bterm/src/compatibility/bundle.rs` now reads them once, up to four
+files at a time, and keeps them open. Size and times are never evidence:
+
+- On Linux a read lease (`F_SETLEASE`) taken before hashing tells whether anyone
+  has opened a file for writing since. While it holds, later checks compare only
+  the path's inode with the open file's, and the manifest's digest. A writer
+  waits until the launch is over.
+- Without a lease (a file of another user, such as a system-wide install, or a
+  network or stacked file system; other platforms) the bytes are hashed again at
+  each check, as before.
+- On Linux the companion is executed through its verified open file, so
+  replacing it, a parent directory or a link after the check changes nothing. A
+  script companion still runs by path, right after the check: its interpreter
+  must open it by name.
+
+Cold launch to an attached, ready companion from an empty private root, page
+cache warm, load average 18 to 27, old and new alternating; minimum and median:
+
+| Bundle            | Before           | After          |
+| ----------------- | ---------------- | -------------- |
+| Release (0.8 GB)  | 9.4 s, 10.1 s    | 2.6 s, 2.8 s   |
+| Debug (3.8 GB)    | 47.2 s, 57.9 s   | 9.1 s, 9.6 s   |
+
+Attaching again to the running companion: release 8.5 s to 1.5 s, debug 49.7 s
+to 7.8 s (minimums). Measured with a small frontend running the real launch path
+(`managed-connect`'s code) against real `bmux` companions, with the real `bterm`
+executable in the bundle as a payload; release is five runs, debug four.
