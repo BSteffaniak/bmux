@@ -7,6 +7,7 @@ mod eval;
 pub(crate) mod image;
 mod interp;
 mod module;
+mod offers;
 pub(crate) mod ops;
 pub(crate) mod realm;
 
@@ -271,6 +272,15 @@ pub trait ModuleCodeCache {
     fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
         self.store_shared(source, bytes.to_vec());
     }
+    /// The latest bytes offered for the source this cache handed out as `source` (from
+    /// [`ModuleCodeCache::lookup_shared`]), when the cache can tell without reading the text
+    /// (by the shared copy's address). A runtime asks before compiling from source a function
+    /// whose body its bytes lack, and decodes it from later bytes another runtime offered
+    /// instead (`None`, the default: it compiles).
+    fn latest(&self, source: &std::sync::Arc<str>) -> Option<std::sync::Arc<[u8]>> {
+        let _ = source;
+        None
+    }
 }
 
 /// Code offered to a code cache.
@@ -509,6 +519,12 @@ pub struct Runtime {
     /// kept for the runtime's life, as `cached_code` keeps a script's, since caches name
     /// code by address (template objects).
     pub(crate) image_code: Vec<Rc<crate::bytecode::FunctionCode>>,
+    /// Bytes of source compiled lazily since code was last offered
+    /// ([`Runtime::offer_compiled_code`]).
+    pub(crate) compiled_since_offer: usize,
+    /// Later bytes of the runtime's scripts it picks function bodies up from (see
+    /// `offers`).
+    pub(crate) pickups: Vec<offers::Pickup>,
     /// The sources (their `Rc<str>` addresses) with functions compiled lazily since they were
     /// loaded: only their cached code is offered again on drop.
     pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
@@ -646,6 +662,8 @@ impl Runtime {
             compile_hook: None,
             cached_code: Vec::new(),
             image_code: Vec::new(),
+            compiled_since_offer: 0,
+            pickups: Vec::new(),
             lazy_compiled_sources: std::collections::BTreeSet::new(),
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),

@@ -450,7 +450,11 @@ impl Runtime {
                         None => return self.syntax_error("function source is unavailable"),
                     }
                 }
-                None => (self.compile_lazy(&code, lazy)?, None),
+                // Not in its bytes: from later bytes another runtime offered, else compiled.
+                None => match self.pick_up(&code) {
+                    Some((c, checked)) => (c, Some(checked)),
+                    None => (self.compile_lazy(&code, lazy)?, None),
+                },
             };
             // Damaged placeholder data (from a code cache) can name a span that parses as a
             // placeholder again: such code never runs.
@@ -517,6 +521,7 @@ impl Runtime {
         self.put_arena(arena);
         self.lazy_compiled_sources
             .insert(std::sync::Arc::as_ptr(&source).cast::<u8>() as usize);
+        self.compiled_since_offer += (code.span.1 - code.span.0) as usize;
         match compiled {
             Ok(c) => Ok(c),
             Err(e) => self.syntax_error(&e.message),
