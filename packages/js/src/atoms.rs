@@ -7,8 +7,6 @@ use crate::value::{Atom, PropertyKey};
 
 enum Entry {
     Str(ConstStr),
-    /// A string atom of the frozen base, its string made on first use.
-    Base(std::cell::OnceCell<ConstStr>),
     /// A collected runtime atom (ids are never reused).
     Free,
     Sym {
@@ -236,10 +234,16 @@ impl AtomBase {
 
 /// The atom table.
 pub struct Atoms {
+    /// This table's own atoms, after the base's ids (`entries[j]` is atom `base_len + j`).
     entries: Vec<Entry>,
     /// The frozen prefix this table started from, if any.
     base: Option<std::sync::Arc<AtomBase>>,
-    /// String atoms first interned from runtime strings (computed keys, JSON keys) and never
+    /// The number of ids the base has (0 without one).
+    base_len: u32,
+    /// The strings (and symbol descriptions) of base atoms, each made on first use; the
+    /// table of them only once one is.
+    base_strings: std::cell::OnceCell<Box<[std::cell::OnceCell<ConstStr>]>>,
+    /// Per own atom (as `entries`): string atoms first interned from runtime strings (computed keys, JSON keys) and never
     /// used by compiled code or the host: collected when no live object has them as a key.
     collectable: Vec<bool>,
     /// This table's own string atoms by content (see [`Index`]): hashed, not a `BTreeMap`,
@@ -461,6 +465,8 @@ impl Atoms {
         let mut a = Self {
             entries: Vec::new(),
             base: None,
+            base_len: 0,
+            base_strings: std::cell::OnceCell::new(),
             collectable: Vec::new(),
             index: Index::default(),
             registry: BTreeMap::new(),
@@ -476,27 +482,16 @@ impl Atoms {
         a
     }
 
-    /// A table starting from `base` (the ids `base` has, then this table's own).
+    /// A table starting from `base` (the ids `base` has, then this table's own). Nothing is
+    /// made per base atom: the base answers for its ids, and their strings are made on first
+    /// use.
     #[must_use]
     pub fn with_base(base: std::sync::Arc<AtomBase>) -> Self {
-        let entries = base
-            .entries
-            .iter()
-            .map(|e| match e {
-                BaseEntry::Str(_) => Entry::Base(std::cell::OnceCell::new()),
-                BaseEntry::Free => Entry::Free,
-                BaseEntry::Sym {
-                    description,
-                    registered,
-                } => Entry::Sym {
-                    description: description.map(|t| ConstStr::from_slice(base.text(t))),
-                    registered: *registered,
-                },
-            })
-            .collect::<Vec<_>>();
         Self {
-            collectable: vec![false; entries.len()],
-            entries,
+            entries: Vec::new(),
+            base_len: u32::try_from(base.len()).unwrap_or(u32::MAX),
+            base_strings: std::cell::OnceCell::new(),
+            collectable: Vec::new(),
             index: Index::default(),
             registry: base.registry.clone(),
             bytes: 0,
@@ -505,10 +500,41 @@ impl Atoms {
         }
     }
 
+    /// The base's entry for `a`, when `a` is a base atom.
+    fn base_entry(&self, a: Atom) -> Option<&BaseEntry> {
+        if a.0 < self.base_len {
+            self.base.as_ref()?.entries.get(a.0 as usize)
+        } else {
+            None
+        }
+    }
+
+    /// This table's own entry for `a`, when `a` is not a base atom.
+    fn own_entry(&self, a: Atom) -> Option<&Entry> {
+        self.entries.get(a.0.checked_sub(self.base_len)? as usize)
+    }
+
+    /// The id the next atom gets.
+    fn next_id(&self) -> u32 {
+        self.base_len
+            .saturating_add(u32::try_from(self.entries.len()).unwrap_or(u32::MAX))
+    }
+
+    /// The string (or symbol description) of base atom `a`, made on first use.
+    fn base_cell(&self, a: Atom) -> Option<&std::cell::OnceCell<ConstStr>> {
+        let cells = self.base_strings.get_or_init(|| {
+            (0..self.base_len)
+                .map(|_| std::cell::OnceCell::new())
+                .collect()
+        });
+        cells.get(a.0 as usize)
+    }
+
     /// The table as a frozen base for other tables ([`Atoms::with_base`]); collectable atoms
     /// are left out (their ids stay unused).
     #[must_use]
     pub fn freeze(&self) -> AtomBase {
+        let mut entries: Vec<BaseEntry> = Vec::with_capacity(self.len());
         let mut units: Vec<u16> = Vec::new();
         let mut keep = |text: &[u16]| {
             let start = u32::try_from(units.len()).unwrap_or(u32::MAX);
@@ -518,17 +544,24 @@ impl Atoms {
                 len: u32::try_from(text.len()).unwrap_or(0),
             }
         };
-        let entries = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| match e {
-                Entry::Str(s) if !self.collectable[i] => BaseEntry::Str(keep(s.units())),
-                Entry::Base(_) => self
-                    .base
-                    .as_ref()
-                    .and_then(|b| b.string(i))
-                    .map_or(BaseEntry::Free, |text| BaseEntry::Str(keep(text))),
+        if let Some(base) = &self.base {
+            for e in base.entries.iter().take(self.base_len as usize) {
+                entries.push(match e {
+                    BaseEntry::Str(t) => BaseEntry::Str(keep(base.text(*t))),
+                    BaseEntry::Free => BaseEntry::Free,
+                    BaseEntry::Sym {
+                        description,
+                        registered,
+                    } => BaseEntry::Sym {
+                        description: description.map(|t| keep(base.text(t))),
+                        registered: *registered,
+                    },
+                });
+            }
+        }
+        for (j, e) in self.entries.iter().enumerate() {
+            entries.push(match e {
+                Entry::Str(s) if !self.collectable[j] => BaseEntry::Str(keep(s.units())),
                 Entry::Sym {
                     description,
                     registered,
@@ -537,8 +570,8 @@ impl Atoms {
                     registered: *registered,
                 },
                 _ => BaseEntry::Free,
-            })
-            .collect();
+            });
+        }
         AtomBase::new(entries, units, self.registry.clone())
     }
 
@@ -552,29 +585,19 @@ impl Atoms {
         self.index
             .find(
                 hash,
-                |id| matches!(&self.entries[id as usize], Entry::Str(s) if s.units() == units),
+                |id| matches!(self.own_entry(Atom(id)), Some(Entry::Str(s)) if s.units() == units),
             )
             .map(Atom)
     }
 
     /// Adds a new string atom.
     fn push_str(&mut self, s: ConstStr, hash: u32, collectable: bool) -> Atom {
-        let id = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        let id = self.next_id();
         self.bytes += atom_bytes(s.units().len());
         self.entries.push(Entry::Str(s));
         self.collectable.push(collectable);
         self.index.insert(hash, id);
         Atom(id)
-    }
-
-    /// The string of base atom `a`.
-    fn base_string(&self, a: Atom) -> ConstStr {
-        ConstStr::from_slice(
-            self.base
-                .as_ref()
-                .and_then(|b| b.string(a.0 as usize))
-                .unwrap_or(&[]),
-        )
     }
 
     /// Interns UTF-16 text as a string atom.
@@ -596,7 +619,7 @@ impl Atoms {
         let hash = units_hash(s.units());
         if let Some(a) = self.in_base(s.units(), hash) {
             // The base atom's string, made on first use, can be `s` itself (no copy).
-            if let Some(Entry::Base(cell)) = self.entries.get(a.0 as usize) {
+            if let Some(cell) = self.base_cell(a) {
                 let _ = cell.set(s.clone());
             }
             return a;
@@ -609,7 +632,9 @@ impl Atoms {
     }
 
     fn pin(&mut self, a: Atom) {
-        if let Some(c) = self.collectable.get_mut(a.0 as usize) {
+        if let Some(j) = a.0.checked_sub(self.base_len)
+            && let Some(c) = self.collectable.get_mut(j as usize)
+        {
             *c = false;
         }
     }
@@ -663,12 +688,15 @@ impl Atoms {
 
     /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
     /// Returns how many were freed. Freed ids are never handed out again, so an id that
-    /// escaped marking can never come to name a different string.
+    /// escaped marking can never come to name a different string. Base atoms are never
+    /// collectable.
     pub fn sweep(&mut self, marks: &[bool]) -> usize {
         let mut freed = 0;
-        for (i, c) in self.collectable.iter_mut().enumerate() {
+        let base_len = self.base_len as usize;
+        for (j, c) in self.collectable.iter_mut().enumerate() {
+            let i = base_len + j;
             if *c && !marks.get(i).copied().unwrap_or(true) {
-                if let Entry::Str(s) = std::mem::replace(&mut self.entries[i], Entry::Free) {
+                if let Entry::Str(s) = std::mem::replace(&mut self.entries[j], Entry::Free) {
                     #[allow(clippy::cast_possible_truncation)] // Atom ids are 32-bit.
                     self.index.remove(units_hash(s.units()), i as u32);
                     self.bytes = self.bytes.saturating_sub(atom_bytes(s.units().len()));
@@ -686,7 +714,15 @@ impl Atoms {
     /// Number of atoms not freed.
     #[must_use]
     pub fn live_len(&self) -> usize {
-        self.entries
+        let base = self.base.as_ref().map_or(0, |b| {
+            b.entries
+                .iter()
+                .take(self.base_len as usize)
+                .filter(|e| !matches!(e, BaseEntry::Free))
+                .count()
+        });
+        base + self
+            .entries
             .iter()
             .filter(|e| !matches!(e, Entry::Free))
             .count()
@@ -722,7 +758,7 @@ impl Atoms {
 
     /// Creates a new unique symbol.
     pub fn new_symbol(&mut self, description: Option<ConstStr>) -> Atom {
-        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        let atom = Atom(self.next_id());
         self.entries.push(Entry::Sym {
             description,
             registered: false,
@@ -736,7 +772,7 @@ impl Atoms {
         if let Some(a) = self.registry.get(key.units()) {
             return *a;
         }
-        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
+        let atom = Atom(self.next_id());
         self.entries.push(Entry::Sym {
             description: Some(key.clone()),
             registered: true,
@@ -749,26 +785,31 @@ impl Atoms {
     /// `Symbol.keyFor(sym)`.
     #[must_use]
     pub fn key_for(&self, sym: Atom) -> Option<ConstStr> {
-        match self.entries.get(sym.0 as usize) {
-            Some(Entry::Sym {
-                description,
-                registered: true,
-            }) => description.clone(),
-            _ => None,
+        if self.is_registered(sym) {
+            self.description(sym).cloned()
+        } else {
+            None
         }
     }
 
     /// Whether the atom is a symbol.
     #[must_use]
     pub fn is_symbol(&self, a: Atom) -> bool {
-        matches!(self.entries.get(a.0 as usize), Some(Entry::Sym { .. }))
+        matches!(self.base_entry(a), Some(BaseEntry::Sym { .. }))
+            || matches!(self.own_entry(a), Some(Entry::Sym { .. }))
     }
 
     /// Whether the symbol is registered (`Symbol.for`).
     #[must_use]
     pub fn is_registered(&self, a: Atom) -> bool {
         matches!(
-            self.entries.get(a.0 as usize),
+            self.base_entry(a),
+            Some(BaseEntry::Sym {
+                registered: true,
+                ..
+            })
+        ) || matches!(
+            self.own_entry(a),
             Some(Entry::Sym {
                 registered: true,
                 ..
@@ -776,12 +817,34 @@ impl Atoms {
         )
     }
 
+    /// The text of a string atom (a base atom's from the base, without making its string).
+    #[must_use]
+    pub fn units(&self, a: Atom) -> Option<&[u16]> {
+        if a.0 < self.base_len {
+            let base = self.base.as_ref()?;
+            return match self.base_entry(a)? {
+                BaseEntry::Str(t) => Some(base.text(*t)),
+                _ => None,
+            };
+        }
+        match self.own_entry(a) {
+            Some(Entry::Str(s)) => Some(s.units()),
+            _ => None,
+        }
+    }
+
     /// The string of a string atom.
     #[must_use]
     pub fn string(&self, a: Atom) -> Option<&ConstStr> {
-        match self.entries.get(a.0 as usize) {
+        if a.0 < self.base_len {
+            let units = self.units(a)?;
+            return Some(
+                self.base_cell(a)?
+                    .get_or_init(|| ConstStr::from_slice(units)),
+            );
+        }
+        match self.own_entry(a) {
             Some(Entry::Str(s)) => Some(s),
-            Some(Entry::Base(cell)) => Some(cell.get_or_init(|| self.base_string(a))),
             _ => None,
         }
     }
@@ -789,7 +852,21 @@ impl Atoms {
     /// The description of a symbol atom.
     #[must_use]
     pub fn description(&self, a: Atom) -> Option<&ConstStr> {
-        match self.entries.get(a.0 as usize) {
+        if a.0 < self.base_len {
+            let BaseEntry::Sym {
+                description: Some(t),
+                ..
+            } = self.base_entry(a)?
+            else {
+                return None;
+            };
+            let units = self.base.as_ref()?.text(*t);
+            return Some(
+                self.base_cell(a)?
+                    .get_or_init(|| ConstStr::from_slice(units)),
+            );
+        }
+        match self.own_entry(a) {
             Some(Entry::Sym { description, .. }) => description.as_ref(),
             _ => None,
         }
@@ -798,33 +875,24 @@ impl Atoms {
     /// Display text for debugging.
     #[must_use]
     pub fn debug_name(&self, a: Atom) -> String {
-        match self.entries.get(a.0 as usize) {
-            Some(Entry::Str(s)) => s.to_rust_string(),
-            Some(Entry::Base(_)) => self
-                .string(a)
-                .map(ConstStr::to_rust_string)
-                .unwrap_or_default(),
-            Some(Entry::Sym { description, .. }) => format!(
-                "Symbol({})",
-                description
-                    .as_ref()
-                    .map(ConstStr::to_rust_string)
-                    .unwrap_or_default()
-            ),
-            Some(Entry::Free) | None => String::new(),
+        let text = |s: Option<&ConstStr>| s.map(ConstStr::to_rust_string).unwrap_or_default();
+        if self.is_symbol(a) {
+            format!("Symbol({})", text(self.description(a)))
+        } else {
+            text(self.string(a))
         }
     }
 
     /// Number of atoms.
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.entries.len()
+        self.base_len as usize + self.entries.len()
     }
 
     /// Whether empty (never, after construction).
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 }
 
@@ -846,6 +914,38 @@ fn with_units<R>(s: &str, f: impl FnOnce(&[u16]) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_started_from_a_base_answers_for_its_ids() {
+        let mut first = Atoms::new();
+        let x = first.intern_str("zqxBaseName");
+        let reg = first.symbol_for(&ConstStr::from("zqxKey"));
+        let gone = first.intern_collectable(&[u16::from(b'q'), u16::from(b'z')]);
+        let base = std::sync::Arc::new(first.freeze());
+        let mut a = Atoms::with_base(std::sync::Arc::clone(&base));
+        assert_eq!(a.len(), base.len());
+        // Strings, symbols and their descriptions come from the base.
+        assert_eq!(a.string(x).unwrap().to_rust_string(), "zqxBaseName");
+        assert!(a.is_symbol(symbols::ITERATOR));
+        assert_eq!(
+            a.description(symbols::ITERATOR).unwrap().to_rust_string(),
+            "Symbol.iterator"
+        );
+        assert_eq!(a.debug_name(symbols::ITERATOR), "Symbol(Symbol.iterator)");
+        assert!(a.is_registered(reg));
+        assert_eq!(a.key_for(reg).unwrap().to_rust_string(), "zqxKey");
+        assert_eq!(a.symbol_for(&ConstStr::from("zqxKey")), reg);
+        // A collectable atom was left out of the base: its id names nothing.
+        assert!(a.string(gone).is_none());
+        // New atoms follow the base's ids, and freezing again keeps every id.
+        let y = a.intern_str("zqxOwnName");
+        assert_eq!(y.0 as usize, base.len());
+        // One left out (the collectable atom), one added.
+        assert_eq!(a.live_len(), first.live_len());
+        let again = Atoms::with_base(std::sync::Arc::new(a.freeze()));
+        assert_eq!(again.string(y).unwrap().to_rust_string(), "zqxOwnName");
+        assert_eq!(again.string(x).unwrap().to_rust_string(), "zqxBaseName");
+    }
 
     #[test]
     fn compile_time_names_find_the_base() {

@@ -591,7 +591,7 @@ fn finish(
     w.len(strings.len());
     let atoms = w.atoms;
     for a in &strings {
-        w.units(atoms.string(*a).map_or(&[][..], |s| s.units()));
+        w.units(atoms.units(*a).unwrap_or(&[]));
     }
     w.u32(u32::try_from(at).unwrap_or(u32::MAX));
     if w.failed {

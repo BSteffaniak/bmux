@@ -1710,8 +1710,9 @@ impl Runtime {
         if let Some(g) = self.atoms.cell(a) {
             return JsStr(g);
         }
-        let s = match self.atoms.string(a) {
-            Some(text) => self.heap.alloc_str(text.units()),
+        // A base atom's text is read from the base, without making its string.
+        let s = match self.atoms.units(a) {
+            Some(units) => self.heap.alloc_str(units),
             None => self.heap.empty_str(),
         };
         self.atoms.set_cell(a, s.0);
