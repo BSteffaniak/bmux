@@ -117,8 +117,10 @@ pub use host_runtime::{
 };
 pub use installed::{
     ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, InstalledArtifact,
-    InstalledArtifactError, InstalledDescriptor, discover_installed_artifacts,
-    discover_installed_components,
+    InstalledArtifactError, InstalledDescriptor, InstalledPlugin, PLUGIN_SELECTION_FILE,
+    PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents, SelectedVersion, SelectionOrigin,
+    discover_installed_artifacts, discover_installed_components, discover_installed_plugins,
+    read_plugin_selection, selected_version_artifacts,
 };
 pub use loader::scoped::{
     ActivationBinder, CallbackBinding, CallbackEntryLease, CallbackReentry, DefinitionArtifact,

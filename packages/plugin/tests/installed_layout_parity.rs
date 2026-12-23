@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use bmux_plugin::{
-    ARTIFACT_RECEIPT_FILE, InstalledArtifactError, discover_installed_artifacts,
-    discover_installed_components,
+    ARTIFACT_RECEIPT_FILE, InstalledArtifactError, PLUGIN_SELECTION_FILE,
+    discover_installed_artifacts, discover_installed_components, discover_installed_plugins,
+    read_plugin_selection, selected_version_artifacts,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use serde_json::{Value, json};
@@ -374,4 +375,150 @@ fn listing_never_reads_the_library_and_selection_is_never_guessed() {
 
     let missing = root.path().join("missing");
     assert!(discover_installed_artifacts(&missing).unwrap().is_empty());
+}
+
+fn select(root: &Path, plugin_id: &str, current: &Value) {
+    std::fs::write(
+        root.join(plugin_id).join(PLUGIN_SELECTION_FILE),
+        json!({"format": 1, "plugin_id": plugin_id, "current": current}).to_string(),
+    )
+    .unwrap();
+}
+
+fn directory_name(artifact: &Path) -> String {
+    artifact.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_selection_names_the_active_version_among_several() {
+    let root = temp_dir();
+    let first = installation(root.path());
+    let second = publish(
+        root.path(),
+        "example.one",
+        "backend",
+        (3, 2047),
+        b"second backend",
+    );
+    let expected = python_discover(root.path()).unwrap();
+    assert_eq!(expected.len(), 4);
+    for chosen in [&first, &second] {
+        select(
+            root.path(),
+            "example.one",
+            &json!({"version": "1.0.0", "components": {"backend": directory_name(chosen)}}),
+        );
+        let backends = discover_installed_components(root.path(), ComponentRole::Backend).unwrap();
+        assert_eq!(&backends["example.one"].directory, chosen);
+        assert!(backends.contains_key("example.two"));
+        // The selection names no frontend, so the installed one is not active.
+        let frontends =
+            discover_installed_components(root.path(), ComponentRole::Frontend).unwrap();
+        assert!(frontends.is_empty());
+        // Both inventories still list every version.
+        assert_eq!(python_discover(root.path()).as_ref(), Ok(&expected));
+        assert_eq!(rust_discover(root.path()).as_ref(), Ok(&expected));
+    }
+
+    // A version that is not selected may even be broken.
+    std::fs::write(first.join(ARTIFACT_RECEIPT_FILE), b"{").unwrap();
+    let plugins = discover_installed_plugins(root.path()).unwrap();
+    assert_eq!(
+        plugins["example.one"].as_ref().unwrap().active[0].directory,
+        second
+    );
+
+    // No current version: installed, but not active.
+    select(root.path(), "example.one", &Value::Null);
+    let plugins = discover_installed_plugins(root.path()).unwrap();
+    assert!(plugins["example.one"].as_ref().unwrap().active.is_empty());
+    let backends = discover_installed_components(root.path(), ComponentRole::Backend).unwrap();
+    assert_eq!(backends.keys().collect::<Vec<_>>(), ["example.two"]);
+}
+
+#[test]
+fn a_broken_selection_is_that_plugins_error_only() {
+    let root = temp_dir();
+    let backend = installation(root.path());
+    let name = directory_name(&backend);
+    let digest = "0".repeat(64);
+    let cases = [
+        (
+            "a directory that is not installed",
+            json!({"version": "1.0.0", "components": {"backend": format!("{digest}-{digest}")}}),
+        ),
+        (
+            "a component that is not installed there",
+            json!({"version": "1.0.0", "components": {"backend": name, "frontend": name}}),
+        ),
+        (
+            "a path",
+            json!({"version": "1.0.0", "components": {"backend": format!("../backend/{name}")}}),
+        ),
+        (
+            "no component",
+            json!({"version": "1.0.0", "components": {}}),
+        ),
+        (
+            "another version",
+            json!({"version": "2.0.0", "components": {"backend": name}}),
+        ),
+    ];
+    for (case, current) in cases {
+        select(root.path(), "example.one", &current);
+        let plugins = discover_installed_plugins(root.path()).unwrap();
+        assert!(plugins["example.one"].is_err(), "{case}");
+        assert_eq!(
+            plugins["example.two"].as_ref().unwrap().active.len(),
+            1,
+            "{case}"
+        );
+        assert!(
+            discover_installed_components(root.path(), ComponentRole::Backend).is_err(),
+            "{case}"
+        );
+        let selection = read_plugin_selection(root.path(), "example.one")
+            .unwrap()
+            .unwrap();
+        assert!(
+            selected_version_artifacts(root.path(), "example.one", &selection.current.unwrap())
+                .is_err(),
+            "{case}"
+        );
+    }
+
+    let selection = root.path().join("example.one").join(PLUGIN_SELECTION_FILE);
+    for text in [
+        "{".to_owned(),
+        json!({"format": 2, "plugin_id": "example.one"}).to_string(),
+        json!({"format": 1, "plugin_id": "example.two"}).to_string(),
+        " ".repeat(65 * 1024),
+    ] {
+        std::fs::write(&selection, &text).unwrap();
+        let plugins = discover_installed_plugins(root.path()).unwrap();
+        assert!(plugins["example.one"].is_err());
+        assert!(plugins["example.two"].is_ok());
+    }
+    assert!(read_plugin_selection(root.path(), "../example.one").is_err());
+
+    // Without a selection, several versions are ambiguous for that plugin only.
+    std::fs::remove_file(&selection).unwrap();
+    publish(
+        root.path(),
+        "example.one",
+        "backend",
+        (3, 2047),
+        b"second backend",
+    );
+    let plugins = discover_installed_plugins(root.path()).unwrap();
+    assert!(matches!(
+        &plugins["example.one"],
+        Err(InstalledArtifactError::Ambiguous { count: 2, .. })
+    ));
+    assert!(plugins["example.two"].is_ok());
+    assert!(
+        discover_installed_plugins(&root.path().join("missing"))
+            .unwrap()
+            .is_empty()
+    );
 }

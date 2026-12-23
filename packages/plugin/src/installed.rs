@@ -18,6 +18,24 @@
 //! checks the library's digest when a host is about to use it, and loading
 //! still checks the library's embedded declaration. Hidden entries (an
 //! installer's `.pending-*` staging directory) are never artifacts.
+//!
+//! # The active version
+//!
+//! Several versions of a plugin may be installed side by side. An installer
+//! that manages versions says which one is active in one file per plugin,
+//! replaced atomically:
+//!
+//! ```text
+//! ROOT/<plugin id>/selection.json    a [`PluginSelection`]
+//! ```
+//!
+//! With a selection, exactly the artifacts of its `current` version are active
+//! (none when it has no current version) and other installed versions are
+//! ignored. Without one, the single installed artifact of each component is
+//! active and several are refused. A selection that names something that is not
+//! installed is an error for that plugin, never a guess:
+//! [`discover_installed_plugins`] reports each plugin's result separately, so
+//! one broken plugin does not hide the others.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,6 +50,15 @@ pub const ARTIFACT_RECEIPT_FILE: &str = "artifact.json";
 
 /// The receipt schema this reader understands.
 pub const ARTIFACT_RECEIPT_SCHEMA_VERSION: u32 = 1;
+
+/// The file naming a plugin's active version, in the plugin's directory.
+pub const PLUGIN_SELECTION_FILE: &str = "selection.json";
+
+/// The selection format this reader understands.
+pub const PLUGIN_SELECTION_FORMAT: u32 = 1;
+
+/// The largest selection read.
+const MAX_SELECTION_BYTES: u64 = 64 * 1024;
 
 /// The largest receipt read; receipts are small JSON documents.
 const MAX_RECEIPT_BYTES: u64 = 2 * 1024 * 1024;
@@ -102,6 +129,8 @@ pub struct InstalledDescriptor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledArtifact {
     pub plugin_id: String,
+    /// The version the declaration and the embedded metadata state.
+    pub version: String,
     pub component: ComponentRole,
     /// The build label the packager recorded; the digests are the identity.
     pub artifact_id: Option<String>,
@@ -150,8 +179,276 @@ impl InstalledArtifact {
     }
 }
 
-/// Every artifact installed under `root`, of every plugin and component,
-/// ordered by path. A missing root is an empty installation.
+/// Which installed version of a plugin is active (`selection.json`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginSelection {
+    /// [`PLUGIN_SELECTION_FORMAT`].
+    pub format: u32,
+    pub plugin_id: String,
+    /// The active version; without one the plugin is installed but not active.
+    #[serde(default)]
+    pub current: Option<SelectedVersion>,
+    /// The version that was active before, kept for rollback.
+    #[serde(default)]
+    pub previous: Option<SelectedVersion>,
+    /// A version installed but not activated yet. It never loads by itself.
+    #[serde(default)]
+    pub staged: Option<SelectedVersion>,
+}
+
+/// One installed version a [`PluginSelection`] names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SelectedVersion {
+    pub version: String,
+    pub components: SelectedComponents,
+    /// Where the version came from; absent for one installed by hand.
+    #[serde(default)]
+    pub origin: Option<SelectionOrigin>,
+    /// The installer's opaque statement of which host the version was built for.
+    #[serde(default)]
+    pub compatibility: Option<String>,
+}
+
+/// The artifact directory name of each component of one version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SelectedComponents {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontend: Option<String>,
+}
+
+impl SelectedComponents {
+    /// Set the directory name of `component`.
+    pub fn set(&mut self, component: ComponentRole, directory: String) {
+        match component {
+            ComponentRole::Backend => self.backend = Some(directory),
+            ComponentRole::Frontend => self.frontend = Some(directory),
+        }
+    }
+
+    /// The named components and their directory names.
+    pub fn iter(&self) -> impl Iterator<Item = (ComponentRole, &str)> {
+        [
+            (ComponentRole::Backend, self.backend.as_deref()),
+            (ComponentRole::Frontend, self.frontend.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(role, name)| name.map(|name| (role, name)))
+    }
+}
+
+/// The repository a version was installed from.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionOrigin {
+    /// The installer's identifier of the repository.
+    pub repository: String,
+    pub url: String,
+    /// Fingerprint of the key that signed the repository's index, if signed.
+    #[serde(default)]
+    pub key_fingerprint: Option<String>,
+}
+
+/// One plugin's active artifacts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPlugin {
+    pub plugin_id: String,
+    /// The plugin's selection, when an installer manages its versions.
+    pub selection: Option<PluginSelection>,
+    /// The artifacts to use, at most one per component. Empty when the
+    /// selection has no current version.
+    pub active: Vec<InstalledArtifact>,
+}
+
+/// The active artifacts of every plugin under `root`, by plugin id, each with
+/// its own result: a plugin that cannot be read never hides another.
+///
+/// A plugin directory that holds neither a selection nor an artifact is not a
+/// plugin and is left out.
+///
+/// # Errors
+///
+/// Returns an error only when `root` itself cannot be listed. A plugin's own
+/// error covers a malformed selection, a selected artifact that is missing or
+/// invalid and, without a selection, everything
+/// [`discover_installed_components`] refuses.
+pub fn discover_installed_plugins(
+    root: &Path,
+) -> Result<BTreeMap<String, Result<InstalledPlugin, InstalledArtifactError>>, InstalledArtifactError>
+{
+    if !root.try_exists().map_err(io(root))? {
+        return Ok(BTreeMap::new());
+    }
+    let mut plugins = BTreeMap::new();
+    for plugin_dir in visible_directories(root)? {
+        let plugin_id = directory_name(&plugin_dir);
+        match read_installed_plugin(&plugin_dir) {
+            Ok(plugin) if plugin.selection.is_none() && plugin.active.is_empty() => {}
+            result => {
+                plugins.insert(plugin_id, result);
+            }
+        }
+    }
+    Ok(plugins)
+}
+
+fn read_installed_plugin(plugin_dir: &Path) -> Result<InstalledPlugin, InstalledArtifactError> {
+    let plugin_id = directory_name(plugin_dir);
+    let selection = read_selection(plugin_dir)?;
+    let active = if let Some(selection) = &selection {
+        selection.current.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |current| version_artifacts(plugin_dir, current),
+        )?
+    } else {
+        let mut artifacts = Vec::new();
+        collect_artifacts(plugin_dir, plugin_dir, &mut artifacts)?;
+        for component in [ComponentRole::Backend, ComponentRole::Frontend] {
+            let count = artifacts
+                .iter()
+                .filter(|artifact| artifact.component == component)
+                .count();
+            if count > 1 {
+                return Err(ambiguous(plugin_dir, component, count));
+            }
+        }
+        artifacts
+    };
+    Ok(InstalledPlugin {
+        plugin_id,
+        selection,
+        active,
+    })
+}
+
+/// The selection of `plugin_id` under `root`, or `None` when it has none. The
+/// artifacts it names are not checked.
+///
+/// # Errors
+///
+/// Returns an error for an id that is not one plain directory name and for a
+/// selection that cannot be read or is malformed.
+pub fn read_plugin_selection(
+    root: &Path,
+    plugin_id: &str,
+) -> Result<Option<PluginSelection>, InstalledArtifactError> {
+    read_selection(&plugin_directory(root, plugin_id)?)
+}
+
+/// The installed artifacts `version` of `plugin_id` names, whether or not it is
+/// the active one: a host reads a staged version this way before it commits to it.
+///
+/// # Errors
+///
+/// Returns an error when `version` names no component, or an artifact that is
+/// not installed, is invalid or states another version.
+pub fn selected_version_artifacts(
+    root: &Path,
+    plugin_id: &str,
+    version: &SelectedVersion,
+) -> Result<Vec<InstalledArtifact>, InstalledArtifactError> {
+    version_artifacts(&plugin_directory(root, plugin_id)?, version)
+}
+
+fn plugin_directory(root: &Path, plugin_id: &str) -> Result<PathBuf, InstalledArtifactError> {
+    if plugin_id.starts_with('.') || Path::new(plugin_id).file_name() != Some(plugin_id.as_ref()) {
+        return Err(invalid(root, "the plugin id is not a directory name"));
+    }
+    Ok(root.join(plugin_id))
+}
+
+fn read_selection(plugin_dir: &Path) -> Result<Option<PluginSelection>, InstalledArtifactError> {
+    let path = plugin_dir.join(PLUGIN_SELECTION_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(&path)(error)),
+    };
+    if !metadata.is_file() {
+        return Err(invalid(&path, "plugin selection is not a regular file"));
+    }
+    if metadata.len() > MAX_SELECTION_BYTES {
+        return Err(invalid(&path, "oversized plugin selection"));
+    }
+    let bytes = fs::read(&path).map_err(io(&path))?;
+    let selection: PluginSelection = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(&path, format!("invalid plugin selection: {error}")))?;
+    if selection.format != PLUGIN_SELECTION_FORMAT {
+        return Err(invalid(&path, "unsupported plugin selection format"));
+    }
+    if selection.plugin_id != directory_name(plugin_dir) {
+        return Err(invalid(&path, "plugin selection names another plugin"));
+    }
+    Ok(Some(selection))
+}
+
+fn version_artifacts(
+    plugin_dir: &Path,
+    version: &SelectedVersion,
+) -> Result<Vec<InstalledArtifact>, InstalledArtifactError> {
+    let selection = plugin_dir.join(PLUGIN_SELECTION_FILE);
+    let mut artifacts = Vec::new();
+    for (component, name) in version.components.iter() {
+        if !is_artifact_directory_name(name) {
+            return Err(invalid(
+                &selection,
+                "plugin selection names a path, not an artifact",
+            ));
+        }
+        let directory = plugin_dir.join(role_name(component)).join(name);
+        if !directory.join(ARTIFACT_RECEIPT_FILE).is_file() {
+            return Err(invalid(
+                &selection,
+                format!(
+                    "the selected {} artifact {name} is not installed",
+                    role_name(component)
+                ),
+            ));
+        }
+        let artifact = read_installed_artifact(&directory)?;
+        if artifact.version != version.version {
+            return Err(invalid(
+                &selection,
+                "the selected artifact states another version",
+            ));
+        }
+        artifacts.push(artifact);
+    }
+    if artifacts.is_empty() {
+        return Err(invalid(&selection, "the selected version has no component"));
+    }
+    Ok(artifacts)
+}
+
+/// `<library sha256>-<declaration sha256>`, both lowercase hexadecimal.
+fn is_artifact_directory_name(name: &str) -> bool {
+    let digest = |text: &str| {
+        text.len() == 64
+            && text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    name.split_once('-')
+        .is_some_and(|(library, declaration)| digest(library) && digest(declaration))
+}
+
+fn directory_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn ambiguous(plugin_dir: &Path, component: ComponentRole, count: usize) -> InstalledArtifactError {
+    InstalledArtifactError::Ambiguous {
+        path: plugin_dir.join(role_name(component)),
+        plugin_id: directory_name(plugin_dir),
+        component,
+        count,
+    }
+}
+
+/// Every artifact installed under `root`, of every plugin and component and
+/// whichever is active, ordered by path. A missing root is an empty installation.
 ///
 /// # Errors
 ///
@@ -166,34 +463,63 @@ pub fn discover_installed_artifacts(
     }
     let mut found = Vec::new();
     for plugin_dir in visible_directories(root)? {
-        for component_dir in visible_directories(&plugin_dir)? {
-            for artifact_dir in visible_directories(&component_dir)? {
-                // A directory without a receipt is not an artifact.
-                if !artifact_dir.join(ARTIFACT_RECEIPT_FILE).is_file() {
-                    continue;
-                }
-                if found.len() >= MAX_INSTALLED_ARTIFACTS {
-                    return Err(invalid(root, "installed artifact inventory limit exceeded"));
-                }
-                found.push(read_installed_artifact(&artifact_dir)?);
-            }
-        }
+        collect_artifacts(root, &plugin_dir, &mut found)?;
     }
     Ok(found)
 }
 
-/// The installed `component` of each plugin under `root`, by plugin id.
+/// Append every artifact of the plugin at `plugin_dir`.
+fn collect_artifacts(
+    root: &Path,
+    plugin_dir: &Path,
+    found: &mut Vec<InstalledArtifact>,
+) -> Result<(), InstalledArtifactError> {
+    for component_dir in visible_directories(plugin_dir)? {
+        for artifact_dir in visible_directories(&component_dir)? {
+            // A directory without a receipt is not an artifact.
+            if !artifact_dir.join(ARTIFACT_RECEIPT_FILE).is_file() {
+                continue;
+            }
+            if found.len() >= MAX_INSTALLED_ARTIFACTS {
+                return Err(invalid(root, "installed artifact inventory limit exceeded"));
+            }
+            found.push(read_installed_artifact(&artifact_dir)?);
+        }
+    }
+    Ok(())
+}
+
+/// The active `component` of each plugin under `root`, by plugin id: the one
+/// its selection names, or the only installed one of a plugin without a
+/// selection.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`discover_installed_artifacts`], and refuses a plugin
-/// with more than one installed `component`: selection is never guessed.
+/// Fails as a whole when any plugin cannot be read (use
+/// [`discover_installed_plugins`] to keep the others): for a malformed
+/// selection or a selected artifact that is missing or invalid and, for plugins
+/// without a selection, the errors of [`discover_installed_artifacts`] and more
+/// than one installed `component`: selection is never guessed.
 pub fn discover_installed_components(
     root: &Path,
     component: ComponentRole,
 ) -> Result<BTreeMap<String, InstalledArtifact>, InstalledArtifactError> {
+    if !root.try_exists().map_err(io(root))? {
+        return Ok(BTreeMap::new());
+    }
+    let mut found = Vec::new();
+    for plugin_dir in visible_directories(root)? {
+        match read_selection(&plugin_dir)? {
+            Some(PluginSelection {
+                current: Some(current),
+                ..
+            }) => found.extend(version_artifacts(&plugin_dir, &current)?),
+            Some(_) => {}
+            None => collect_artifacts(root, &plugin_dir, &mut found)?,
+        }
+    }
     let mut by_plugin: BTreeMap<String, Vec<InstalledArtifact>> = BTreeMap::new();
-    for artifact in discover_installed_artifacts(root)? {
+    for artifact in found {
         if artifact.component == component {
             by_plugin
                 .entry(artifact.plugin_id.clone())
@@ -205,12 +531,11 @@ pub fn discover_installed_components(
         .into_iter()
         .map(|(plugin_id, mut artifacts)| {
             if artifacts.len() > 1 {
-                return Err(InstalledArtifactError::Ambiguous {
-                    path: root.join(&plugin_id).join(role_name(component)),
-                    plugin_id,
+                return Err(ambiguous(
+                    &root.join(&plugin_id),
                     component,
-                    count: artifacts.len(),
-                });
+                    artifacts.len(),
+                ));
             }
             let artifact = artifacts.remove(0);
             Ok((plugin_id, artifact))
@@ -347,6 +672,7 @@ fn read_installed_artifact(directory: &Path) -> Result<InstalledArtifact, Instal
 
     Ok(InstalledArtifact {
         plugin_id: receipt.plugin_id,
+        version: declaration.version,
         component: role,
         artifact_id: receipt.artifact_id,
         library_sha256: receipt.sha256,
