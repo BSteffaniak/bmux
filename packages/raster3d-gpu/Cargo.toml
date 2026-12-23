@@ -23,6 +23,8 @@ switchy_log         = { workspace = true }
 
 [dev-dependencies]
 bytemuck      = { workspace = true, features = ["extern_crate_alloc"] }
+# The rest of the racer, for the `city_racer_gpu` example.
+bmux_image = { workspace = true, features = ["iterm2", "kitty", "sixel"] }
 bmux_keyboard = { workspace = true }
 # The `city_racer` example, whose frames the tests and the benchmark draw.
 bmux_tui_components = { workspace = true, features = [
@@ -34,7 +36,15 @@ bmux_tui_components = { workspace = true, features = [
     "raster3d",
     "sparkline",
 ] }
+bmux_tui_runtime = { workspace = true, features = ["terminal-io"] }
 libm = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "rt-multi-thread",
+    "time",
+    "util",
+] }
 
 [features]
 default = []
@@ -46,3 +56,8 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
 ]
+
+[package.metadata.cargo-machete]
+# The `city_racer_gpu` example uses these in the racer's files, which are in
+# `packages/tui-components/examples/city_racer`, where cargo-machete does not look.
+ignored = ["bmux_image", "bmux_tui_runtime"]

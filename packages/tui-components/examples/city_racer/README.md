@@ -12,6 +12,15 @@ cargo run --release -p bmux_tui_components --example city_racer \
   --features raster3d,plane,progress-bar,dialog,menu,bar-chart,sparkline
 ```
 
+That build draws on the CPU, and refuses `--backend gpu`. `city_racer_gpu` is the
+same game with the GPU to draw on. `--stats` prints, on leaving, what drew the
+view:
+
+```sh
+cargo run --release -p bmux_raster3d_gpu --example city_racer_gpu -- \
+  --backend gpu --stats
+```
+
 `--headless` runs the core alone with a scripted driver and reports what
 happened and how long each step took; pass a step count to change the length
 (`--headless 7200` for two simulated minutes). It honours `--seed`, `--free` or

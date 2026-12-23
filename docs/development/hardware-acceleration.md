@@ -930,7 +930,9 @@ for a `TargetCapabilities`, and `report()` says what was chosen, what was not, a
 - **An image is a second drawing**, over cells that stay for viewers without pixels.
 - **GPUs** come in through `BackendProvider`, from a crate that links one.
 
-The `city_racer` example has a flag for each of these, and `--report`.
+The `city_racer` example has a flag for each of these, and `--report`. `city_racer_gpu` in
+`packages/raster3d-gpu` is the same with the GPU. How sixel images get their colours is in
+[image performance](../image-performance.md#sixel-colours).
 
 `encode_tests::encoding_times`, one scene, on the same machine at a load of 23 to 26, min / median
 ms. A frame is drawn, shaded and encoded with AVX2, at the encoding's own density; the encoder runs

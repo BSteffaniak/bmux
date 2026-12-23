@@ -290,6 +290,11 @@ impl Racer {
         self.scene.show_with(raster);
     }
 
+    /// What [`Self::show_with`]'s raster came to, and what draws now.
+    pub fn report(&self) -> Option<String> {
+        self.scene.report()
+    }
+
     /// Keep each frame's pixels for [`Scene3d::frame`] and [`Scene3d::pixel_frame`].
     pub const fn keep_frames(&mut self) {
         self.scene.keep_frames();

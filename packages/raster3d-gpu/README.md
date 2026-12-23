@@ -64,6 +64,11 @@ cells and averaged pixels are `CellEncoder`'s and `CpuBackend`'s, bit for bit.
   up is still applied if a later one needs it. After an error the next is whole.
 - Tags travel in the cells, so they are always those of the same frame.
 
+## Example
+
+`city_racer_gpu` is `bmux_tui_components`' racer with `GpuProvider`:
+`--backend gpu` or `--backend auto`, and `--stats` to print what drew the view.
+
 ## Tests
 
 They need a software Vulkan driver (lavapipe) and fail without one.

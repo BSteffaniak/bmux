@@ -390,9 +390,15 @@ impl Raster3dBuilder {
             .provider
             .provide(&self.request)
             .map_err(BuildError::Backend)?;
+        // One that starts on the CPU and goes on to the GPU asked for says so in `why`.
+        let gpu = matches!(self.request.backend, Backend::Gpu(_)) && provided.rejected.is_empty();
         choices.push(Choice {
             about: "backend",
-            chosen: provided.backend.info().name,
+            chosen: if gpu {
+                "gpu".into()
+            } else {
+                provided.backend.info().name
+            },
             why: provided.why,
             rejected: provided.rejected,
         });

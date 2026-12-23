@@ -396,6 +396,12 @@ impl Scene3d {
         self.raster = Some((raster, Drawn::default()));
     }
 
+    /// What [`Self::show_with`]'s raster came to, and what draws now.
+    pub fn report(&self) -> Option<String> {
+        let (raster, _) = self.raster.as_ref()?;
+        Some(raster.report().to_string())
+    }
+
     /// Keep what the next frames drew, for [`Self::frame`] and [`Self::pixel_frame`].
     pub const fn keep_frames(&mut self) {
         self.keep_frames = true;

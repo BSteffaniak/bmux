@@ -19,10 +19,10 @@ use bmux_image::host_caps::{HostImageCapabilities, detect_from_env};
 use bmux_image::model::ImageProtocol;
 use bmux_tui::capabilities::TerminalGlyphs;
 use bmux_tui_components::raster3d::{
-    Backend, BuildError, Dither, Output, Palette, Raster3d, TargetCapabilities,
+    Backend, BackendProvider, BuildError, Dither, Output, Palette, Raster3d, TargetCapabilities,
 };
 
-use crate::parse;
+use crate::cli::parse;
 use crate::racer::Options;
 
 /// The flags given.
@@ -33,7 +33,7 @@ pub struct Show {
     density: Option<[u16; 2]>,
     palette: Option<Palette>,
     dither: Option<Dither>,
-    backend: Option<Backend>,
+    pub backend: Option<Backend>,
     threads: Option<std::num::NonZeroUsize>,
     simd: Option<bmux_cpu_dispatch::Limit>,
     assume_all: bool,
@@ -134,13 +134,26 @@ impl Show {
         }
     }
 
-    /// The view as these flags have it, on `host`, and `options` as it needs them; `None` if
-    /// none was given.
+    /// Whether any of these flags was given.
+    pub const fn asked(&self) -> bool {
+        !self.outputs.is_empty()
+            || self.supersample.is_some()
+            || self.density.is_some()
+            || self.palette.is_some()
+            || self.dither.is_some()
+            || self.backend.is_some()
+            || self.threads.is_some()
+            || self.simd.is_some()
+    }
+
+    /// The view as these flags have it, on `host`, drawn by a backend of `provider`, and
+    /// `options` as it needs them.
     pub fn raster(
         &self,
         options: &mut Options,
         host: &HostImageCapabilities,
-    ) -> Result<Option<Raster3d>, BuildError> {
+        provider: impl BackendProvider + 'static,
+    ) -> Result<Raster3d, BuildError> {
         let backend = if self.threads.is_some() || self.simd.is_some() {
             Some(Backend::Cpu {
                 threads: self.threads,
@@ -149,16 +162,8 @@ impl Show {
         } else {
             self.backend.clone()
         };
-        if self.outputs.is_empty()
-            && self.supersample.is_none()
-            && self.density.is_none()
-            && self.palette.is_none()
-            && self.dither.is_none()
-            && backend.is_none()
-        {
-            return Ok(None);
-        }
         let mut builder = Raster3d::builder()
+            .provider(provider)
             .backend(backend.unwrap_or_default())
             .supersample(self.supersample.unwrap_or(1))
             .dither(self.dither.unwrap_or_default())
@@ -175,8 +180,10 @@ impl Show {
             builder = builder.palette(palette);
         }
         let raster = builder.build(&self.target(host))?;
-        options.palette = raster.cell_options().paint.palette;
-        Ok(Some(raster))
+        if self.asked() {
+            options.palette = raster.cell_options().paint.palette;
+        }
+        Ok(raster)
     }
 }
 

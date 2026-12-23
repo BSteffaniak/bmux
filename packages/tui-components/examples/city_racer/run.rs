@@ -112,6 +112,14 @@ struct App {
     racer: Racer,
     images: Option<Images>,
     handle: Rc<OnceCell<RuntimeHandle<Message>>>,
+    /// Where to leave [`Racer::report`]: the runtime keeps the app to the end.
+    report: Rc<RefCell<Option<String>>>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        *self.report.borrow_mut() = self.racer.report();
+    }
 }
 
 impl App {
@@ -227,6 +235,7 @@ async fn run_in(
     images: Option<HostImageCapabilities>,
     writer: &mut impl Write,
     size: Size,
+    report: Rc<RefCell<Option<String>>>,
 ) -> io::Result<()> {
     let handle = Rc::new(OnceCell::new());
     let mut racer = racer;
@@ -240,6 +249,7 @@ async fn run_in(
         racer,
         images: images.map(Images::new),
         handle: Rc::clone(&handle),
+        report,
     };
     let (runtime, runtime_handle) = Runtime::new(app, presenter, RuntimeConfig::default());
     let _ = handle.set(runtime_handle.clone());
@@ -259,12 +269,13 @@ async fn run_in(
 }
 
 /// Run `racer` full screen until it quits, its view's image written with the protocol of
-/// `images`, if any.
+/// `images`, if any. Returns what its view was drawn with, where the arguments said how.
 ///
 /// # Errors
 ///
 /// Returns terminal and input errors.
-pub fn run(racer: Racer, images: Option<HostImageCapabilities>) -> io::Result<()> {
+pub fn run(racer: Racer, images: Option<HostImageCapabilities>) -> io::Result<Option<String>> {
+    let report = Rc::new(RefCell::new(None));
     let tasks = switchy_async::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
@@ -277,7 +288,7 @@ pub fn run(racer: Racer, images: Option<HostImageCapabilities>) -> io::Result<()
     let result = writer
         .write_all(FOCUS_REPORTS_ON)
         .and_then(|()| writer.flush())
-        .and_then(|()| tasks.block_on(run_in(racer, images, writer, size)));
+        .and_then(|()| tasks.block_on(run_in(racer, images, writer, size, Rc::clone(&report))));
     // The terminal hides the cursor while it draws and the guard does not show it again.
     let shown = guard.writer_mut().map_or(Ok(()), |writer| {
         if kitty {
@@ -290,5 +301,6 @@ pub fn run(racer: Racer, images: Option<HostImageCapabilities>) -> io::Result<()
             .and_then(|()| writer.flush())
     });
     let restored = guard.leave().map(|_| ()).and(shown);
-    result.and(restored)
+    result.and(restored)?;
+    Ok(report.take())
 }
