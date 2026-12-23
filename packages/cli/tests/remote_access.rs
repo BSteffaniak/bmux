@@ -753,6 +753,8 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     viewer.type_marker(&across);
     owner.wait_text(&across, STEP);
 
+    // Failed once, unexplained (2026-12-23, the whole file running). If this fails again, keep
+    // the link it prints: its routes and decisions are what tells why.
     let moved = wait_link(&host, "the link to leave the throttled route", |link| {
         current_backend(link).as_deref() == Some(kept)
             && peer_decisions(link)
@@ -1817,6 +1819,17 @@ fn serve_udp_reversed() -> u16 {
 // Gate 12: public share links through a relay the host dials.
 // ---------------------------------------------------------------------------------------
 
+/// Whether binding failed because the address is taken. The endpoint reports it as text only:
+/// the system's error number on Linux, macOS or Windows.
+#[cfg(feature = "bundled-plugin-ports")]
+fn address_in_use(error: &std::io::Error) -> bool {
+    let text = error.to_string();
+    error.kind() == std::io::ErrorKind::AddrInUse
+        || ["(os error 98)", "(os error 48)", "(os error 10048)"]
+            .iter()
+            .any(|code| text.contains(code))
+}
+
 /// A share relay on loopback: the share protocol's relay side and a minimal
 /// public front that routes `<slug>.share.localhost` requests to it.
 #[cfg(feature = "bundled-plugin-ports")]
@@ -1862,7 +1875,7 @@ impl ShareRelay {
         );
         let (address, front) = runtime.block_on(scope.clone().scoped(async move {
             use bmux_plugin_runtime::rt::quic;
-            let endpoint = quic::Endpoint::bind(&quic::EndpointConfig {
+            let endpoint_config = quic::EndpointConfig {
                 alpns: vec![SHARE_ALPN.to_vec()],
                 ..bmux_remote_transport::transport::config(
                     &secret,
@@ -1870,9 +1883,24 @@ impl ShareRelay {
                     Some(bind),
                     &[],
                 )
-            })
-            .await
-            .expect("bind the relay endpoint");
+            };
+            // A relay restarting at its old address can find it still bound: a child another
+            // test is starting shares this process's sockets, closed here or not, until it
+            // executes. The host knows the relay by that address, so wait for it.
+            let deadline = Instant::now() + STEP;
+            let endpoint = loop {
+                match quic::Endpoint::bind(&endpoint_config).await {
+                    Ok(endpoint) => break endpoint,
+                    Err(error)
+                        if bind.port() != 0
+                            && address_in_use(&error)
+                            && Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("bind the relay endpoint at {bind}: {error:?}"),
+                }
+            };
             let address = format!("{}@{}", secret.public(), endpoint.bound_sockets()[0]);
             let relay = ShareRelay::new(
                 PublicBase {
