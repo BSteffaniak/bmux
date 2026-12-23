@@ -13,10 +13,10 @@ use std::io::{self, Write};
 use std::rc::Rc;
 use std::time::Instant;
 
-use bmux_image::ImageConfig;
 use bmux_image::compositor::PaneRect;
 use bmux_image::host_caps::HostImageCapabilities;
 use bmux_image::tui::TuiImageCompositor;
+use bmux_image::{ImageConfig, SixelOptions};
 use bmux_keyboard::KeyStroke;
 use bmux_keyboard::csi_u::KeyEventKind;
 use bmux_tui::event::Event;
@@ -55,10 +55,11 @@ struct Images {
 }
 
 impl Images {
-    fn new(host: HostImageCapabilities) -> Self {
+    fn new(host: HostImageCapabilities, sixel: SixelOptions) -> Self {
         let config = ImageConfig {
             // A frame of a large window at 16 x 32 pixels per cell.
             max_image_bytes: 128 * 1024 * 1024,
+            sixel,
             ..ImageConfig::default()
         };
         Self {
@@ -232,7 +233,7 @@ async fn forward(handle: RuntimeHandle<Message>) {
 #[allow(clippy::future_not_send)]
 async fn run_in(
     racer: Racer,
-    images: Option<HostImageCapabilities>,
+    images: Option<(HostImageCapabilities, SixelOptions)>,
     writer: &mut impl Write,
     size: Size,
     report: Rc<RefCell<Option<String>>>,
@@ -247,7 +248,7 @@ async fn run_in(
     );
     let app = App {
         racer,
-        images: images.map(Images::new),
+        images: images.map(|(host, sixel)| Images::new(host, sixel)),
         handle: Rc::clone(&handle),
         report,
     };
@@ -269,17 +270,20 @@ async fn run_in(
 }
 
 /// Run `racer` full screen until it quits, its view's image written with the protocol of
-/// `images`, if any. Returns what its view was drawn with, where the arguments said how.
+/// `images` and its sixel options, if any. Returns what its view was drawn with, where the arguments said how.
 ///
 /// # Errors
 ///
 /// Returns terminal and input errors.
-pub fn run(racer: Racer, images: Option<HostImageCapabilities>) -> io::Result<Option<String>> {
+pub fn run(
+    racer: Racer,
+    images: Option<(HostImageCapabilities, SixelOptions)>,
+) -> io::Result<Option<String>> {
     let report = Rc::new(RefCell::new(None));
     let tasks = switchy_async::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
-    let kitty = images.as_ref().is_some_and(|host| host.kitty_graphics);
+    let kitty = images.as_ref().is_some_and(|(host, _)| host.kitty_graphics);
     let size = terminal_size()?;
     let mut guard = TerminalGuard::enter(io::stdout())?;
     // Focus reports (the guard does not ask for them): a key held when the window loses focus

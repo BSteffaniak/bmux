@@ -1,7 +1,7 @@
 //! How the view is drawn and shown: the flags for everything `Raster3d::builder` offers, to try
 //! each on the terminal at hand.
 //!
-//! Any of these makes the game draw through a `Raster3d` instead of its own two drawings:
+//! Any of these but `--sixel-colors` makes the game draw through a `Raster3d` instead of its own two drawings:
 //!
 //! - `--output LIST`: comma separated, the first this terminal shows: `auto`, `pixels` (its
 //!   best image protocol), `cells` (the finest blocks it draws itself), `half-blocks`,
@@ -10,11 +10,14 @@
 //! - `--density WxH`: an image's pixels per cell;
 //! - `--palette true-color|xterm256|ansi16` and `--dithering none|ordered|diffusion` (in motion
 //!   too);
+//! - `--sixel-colors N`: the most registers of a sixel frame that has more colours, 2 to 256:
+//!   more look better and take more bytes;
 //! - `--backend auto|cpu|gpu`, `--threads N`, `--simd auto|off|avx2|...`.
 //!
 //! `--assume-all` takes the terminal to show every glyph and image protocol, for one that is not
 //! recognized. `--report` prints what would be chosen here and why, and exits.
 
+use bmux_image::SixelOptions;
 use bmux_image::host_caps::{HostImageCapabilities, detect_from_env};
 use bmux_image::model::ImageProtocol;
 use bmux_tui::capabilities::TerminalGlyphs;
@@ -33,6 +36,8 @@ pub struct Show {
     density: Option<[u16; 2]>,
     palette: Option<Palette>,
     dither: Option<Dither>,
+    /// How sixel frames get their colours.
+    pub sixel: SixelOptions,
     pub backend: Option<Backend>,
     threads: Option<std::num::NonZeroUsize>,
     simd: Option<bmux_cpu_dispatch::Limit>,
@@ -89,6 +94,10 @@ impl Show {
                         ));
                     }
                 });
+            }
+            "--sixel-colors" => {
+                let registers: u16 = parse(name, Some(&value()))?;
+                self.sixel = self.sixel.approximated(registers.clamp(2, 256));
             }
             "--backend" => {
                 self.backend = Some(match value().as_str() {

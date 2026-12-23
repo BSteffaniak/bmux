@@ -43,7 +43,8 @@ pub enum Output {
     Presenter,
     /// Pixels through the kitty graphics protocol.
     Kitty,
-    /// Pixels through sixels.
+    /// Pixels through sixels. How many colours a frame gets is up to what writes it: with
+    /// `bmux_image`, the `sixel` options of the `ImageConfig` its presenter is given.
     Sixel,
     /// Pixels through iTerm2's inline images.
     Iterm2,
