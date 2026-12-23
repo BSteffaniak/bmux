@@ -1604,6 +1604,29 @@ impl CompanionState {
         self.remember_groups().err()
     }
 
+    /// Forget collapsed or expanded groups of workspaces the catalog no
+    /// longer lists, so overrides do not pile up for every workspace ever
+    /// toggled. An empty catalog (not yet listed) forgets nothing.
+    fn forget_gone_groups(&mut self) {
+        if self.catalog.tabs.is_empty() || self.group_overrides.is_empty() {
+            return;
+        }
+        let listed = self
+            .catalog
+            .tabs
+            .iter()
+            .map(|tab| tab.workspace_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        let before = self.group_overrides.len();
+        self.group_overrides
+            .retain(|workspace, _| listed.contains(workspace));
+        if self.group_overrides.len() != before
+            && let Err(error) = self.remember_groups()
+        {
+            switchy_log::warn!(%error, "forgetting sidebar groups of removed workspaces");
+        }
+    }
+
     /// Remember the collapsed groups for the next start, when this
     /// installation does.
     ///
@@ -1733,6 +1756,7 @@ impl CompanionState {
                     }
                 }
             }
+            self.forget_gone_groups();
             let keys = self.item_keys();
             self.cursor.retain(&keys);
             // Switching tabs always brings the shown one into view. Other
@@ -4813,6 +4837,35 @@ mod tests {
         state.select(Some(Uuid::from_u128(2)));
         state.select(Some(Uuid::from_u128(4)));
         assert!(!text(&state).contains("build"));
+    }
+
+    /// A group's remembered collapse goes with its workspace: overrides do not accumulate for
+    /// every workspace ever toggled, here or in the remembered file.
+    #[test]
+    fn removed_workspaces_lose_their_group_overrides() {
+        let dir = scratch_dir();
+        let notes = Uuid::from_u128(200);
+        let mut state = grouped_state(grouped(), Some(dir.clone()));
+        assert!(state.toggle_group(notes).is_none());
+        assert!(state.group_overrides.contains_key(&notes));
+        let entry = |index: u128, name: &str| tabs_list::TabListEntry {
+            id: Uuid::from_u128(index),
+            name: name.to_string(),
+            active: index == 1,
+            workspace: "bmux".to_string(),
+            workspace_id: Uuid::from_u128(100),
+        };
+        state.replace_tabs(tabs_list::TabListSnapshot {
+            tabs: vec![entry(1, "build"), entry(2, "review")],
+            revision: 2,
+        });
+        assert!(state.group_overrides.is_empty(), "the notes workspace is gone");
+        let restored = grouped_state(grouped(), Some(dir.clone()));
+        assert!(
+            !restored.group_overrides.contains_key(&notes),
+            "nor is it remembered"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

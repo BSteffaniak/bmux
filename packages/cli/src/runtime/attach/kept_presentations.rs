@@ -32,10 +32,15 @@ use crate::runtime::plugin_runtime::{OwnedFrontends, RuntimeCommandState};
 
 type Job = Box<dyn FnOnce(Arc<Extension<point::Point>>) -> PresentationFuture<()> + Send>;
 
+/// Calls one kept presentation may have waiting. A presentation that stops answering stops
+/// receiving: calls past these are declined (their default answer) instead of queued without
+/// bound.
+const QUEUED_CALLS: usize = 256;
+
 /// Calls on one kept presentation, in the order they were made.
 struct Forwarder {
     plugin_id: String,
-    jobs: switchy_async::sync::mpsc::UnboundedSender<Job>,
+    jobs: switchy_async::sync::mpsc::BoundedSender<Job>,
     /// The last allocation sent for each layout: the attachment allocates on
     /// every frame, the presentation hears only of changes.
     allocations: Mutex<BTreeMap<PluginLayoutId, ExtensionRect>>,
@@ -51,7 +56,7 @@ impl Forwarder {
         plugin_id: &str,
         extension: switchy_async::sync::oneshot::Receiver<Arc<Extension<point::Point>>>,
     ) -> Arc<Self> {
-        let (jobs, mut queued) = switchy_async::sync::mpsc::unbounded_channel::<Job>();
+        let (jobs, mut queued) = switchy_async::sync::mpsc::channel::<Job>(QUEUED_CALLS);
         drop(switchy_async::task::spawn(async move {
             // An instance that never contributed takes nothing: its queued
             // calls end unanswered.
@@ -75,6 +80,20 @@ impl Forwarder {
     where
         R: serde::de::DeserializeOwned + Default + Send + 'static,
     {
+        let (queued, answered) = self.queue::<R>(request);
+        Box::pin(async move {
+            if !queued {
+                return R::default();
+            }
+            answered.await.unwrap_or_default()
+        })
+    }
+
+    /// Queue `request`; whether it was queued, and its answer.
+    fn queue<R>(&self, request: point::Request) -> (bool, switchy_async::sync::oneshot::Receiver<R>)
+    where
+        R: serde::de::DeserializeOwned + Default + Send + 'static,
+    {
         let (answer, answered) = switchy_async::sync::oneshot::channel();
         let plugin_id = self.plugin_id.clone();
         let job: Job = Box::new(move |extension| {
@@ -86,30 +105,40 @@ impl Forwarder {
                 let _ = answer.send(result.unwrap_or_default());
             })
         });
-        let queued = self.jobs.send(job).is_ok();
-        Box::pin(async move {
-            if !queued {
-                return R::default();
+        let queued = match self.jobs.try_send(job) {
+            Ok(()) => true,
+            Err(switchy_async::sync::mpsc::error::TrySendError::Full(_)) => {
+                switchy_log::warn!(
+                    plugin_id = %self.plugin_id,
+                    "kept presentation is not answering; call declined"
+                );
+                false
             }
-            answered.await.unwrap_or_default()
-        })
+            Err(switchy_async::sync::mpsc::error::TrySendError::Closed(_)) => false,
+        };
+        (queued, answered)
     }
 
-    /// Queue `request` without waiting for it.
-    fn tell(&self, request: point::Request) {
-        drop(self.ask::<()>(request));
+    /// Queue `request` without waiting for it; whether it was queued.
+    fn tell(&self, request: point::Request) -> bool {
+        self.queue::<()>(request).0
     }
 
     fn allocated(&self, layout: PluginLayoutId, rect: ExtensionRect) {
-        let changed = self
-            .allocations
-            .lock()
-            .is_ok_and(|mut sent| sent.insert(layout.clone(), rect) != Some(rect));
-        if changed {
-            self.tell(point::Request::Allocated {
-                layout: layout.local_id,
+        let local_id = layout.local_id.clone();
+        let changed = self.allocations.lock().is_ok_and(|mut sent| {
+            let previous = sent.insert(layout, rect);
+            previous != Some(rect)
+        });
+        if changed
+            && !self.tell(point::Request::Allocated {
+                layout: local_id.clone(),
                 rect: rect.into(),
-            });
+            })
+            && let Ok(mut sent) = self.allocations.lock()
+        {
+            // Not sent: the next frame's allocation tries again.
+            sent.retain(|layout, _| layout.local_id != local_id);
         }
     }
 }
@@ -172,7 +201,7 @@ impl PresentationInputForwarder for Forwarder {
     }
 
     fn committed(&self, endpoint: AttachInputEndpoint, revision: u64) {
-        self.tell(point::Request::Committed {
+        let _ = self.tell(point::Request::Committed {
             endpoint: endpoint.into(),
             revision,
         });
@@ -352,5 +381,35 @@ async fn keep(
 impl Drop for KeptPresentation {
     fn drop(&mut self) {
         self.host.withdraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A presentation that never answers holds at most a bounded queue of calls: the calls
+    /// past it are declined at once, and a declined allocation is sent again later.
+    #[switchy_async::test]
+    async fn a_presentation_that_never_answers_is_not_queued_without_bound() {
+        let (_never, extension) = switchy_async::sync::oneshot::channel();
+        let forwarder = Forwarder::start("example.presentation", extension);
+        let layout = PluginLayoutId::new("example.presentation", "panel");
+        for width in 1..=u16::try_from(QUEUED_CALLS).unwrap() {
+            forwarder.allocated(layout.clone(), ExtensionRect::new(0, 0, width, 1));
+        }
+        assert_eq!(forwarder.jobs.capacity(), 0, "the queue is full");
+        let declined = forwarder.ask::<bool>(point::Request::Allocated {
+            layout: layout.local_id.clone(),
+            rect: ExtensionRect::new(0, 0, 9, 9).into(),
+        });
+        assert!(!declined.await, "a call past the queue is declined at once");
+        let full = ExtensionRect::new(0, 0, 500, 1);
+        forwarder.allocated(layout.clone(), full);
+        assert_ne!(
+            forwarder.allocations.lock().unwrap().get(&layout),
+            Some(&full),
+            "a declined allocation is not remembered as sent"
+        );
     }
 }

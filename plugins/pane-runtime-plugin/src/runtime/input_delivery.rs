@@ -32,6 +32,11 @@ const STALLED: &str =
 /// How long a delivery may write nothing before its pane counts as not reading.
 pub(crate) const STALL: Duration = Duration::from_secs(2);
 
+/// Bytes of input nobody waits on a pane keeps while its program does not read; input past them
+/// is dropped (a terminal's own buffer is far smaller: a program that reads again sees the
+/// first of what was typed, not an unbounded backlog).
+pub(crate) const BACKLOG_LIMIT: usize = 1024 * 1024;
+
 /// The most one blocking write takes, so a slow reader's progress shows between pieces.
 const PIECE: usize = 1024;
 
@@ -156,6 +161,8 @@ pub(crate) struct Inputs {
     stalled: Option<(Delivery, Input)>,
     /// Inputs nobody waits on, kept for when the program reads again.
     backlog: VecDeque<Input>,
+    /// The bytes `backlog` holds, at most [`BACKLOG_LIMIT`].
+    backlog_bytes: usize,
 }
 
 impl Inputs {
@@ -164,6 +171,7 @@ impl Inputs {
             writer,
             stalled: None,
             backlog: VecDeque::new(),
+            backlog_bytes: 0,
         }
     }
 
@@ -187,7 +195,14 @@ impl Inputs {
         if self.stalled.is_some() {
             if input.answer.is_some() {
                 input.answer(Err(NOT_READING.to_owned()));
+            } else if self.backlog_bytes.saturating_add(input.bytes.len()) > BACKLOG_LIMIT {
+                switchy_log::warn!(
+                    bytes = input.bytes.len(),
+                    kept = self.backlog_bytes,
+                    "pane is not reading its input; input past its backlog dropped"
+                );
             } else {
+                self.backlog_bytes += input.bytes.len();
                 self.backlog.push_back(input);
             }
             return Ok(());
@@ -260,7 +275,12 @@ impl Inputs {
         while self.stalled.is_none()
             && let Some(input) = self.backlog.pop_front()
         {
+            self.backlog_bytes = self.backlog_bytes.saturating_sub(input.bytes.len());
             self.deliver(input, retired).await?;
+        }
+        if self.backlog.is_empty() {
+            // A paste kept while the program did not read is not kept as capacity.
+            self.backlog = VecDeque::new();
         }
         Ok(())
     }
@@ -401,6 +421,49 @@ mod tests {
         );
         assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
         assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
+    }
+
+    /// While a delivery is stalled, input nobody waits on is kept up to the backlog limit and
+    /// dropped past it; what was kept is delivered, in order, once the program reads again.
+    #[switchy_async::test]
+    async fn a_stalled_panes_backlog_is_bounded() {
+        let output = Output::default();
+        let mut inputs = Inputs::new(PtyWriter::new(Box::new(Recording(output.clone()))));
+        let stalled_input = Input {
+            bytes: Vec::new(),
+            authority: None,
+            answer: None,
+            _permit: None,
+            reply: false,
+        };
+        inputs.stalled = Some((
+            Delivery {
+                pending: Box::pin(async { Ok(()) }),
+                outcome: None,
+                written: Arc::new(AtomicU64::new(0)),
+            },
+            stalled_input,
+        ));
+        let input = |byte: u8, len: usize| Input {
+            bytes: vec![byte; len],
+            authority: None,
+            answer: None,
+            _permit: None,
+            reply: false,
+        };
+        let never = || false;
+        inputs.offer(input(b'a', BACKLOG_LIMIT / 2), &never).await.unwrap();
+        inputs.offer(input(b'b', BACKLOG_LIMIT / 2), &never).await.unwrap();
+        inputs.offer(input(b'c', 1), &never).await.unwrap();
+        assert_eq!(inputs.backlog.len(), 2, "input past the limit is dropped");
+        assert_eq!(inputs.backlog_bytes, BACKLOG_LIMIT);
+        let result = inputs.unstalled().await;
+        inputs.resume(result, &never).await.unwrap();
+        let written = output.bytes();
+        assert_eq!(written.len(), BACKLOG_LIMIT);
+        assert!(written.ends_with(b"b") && !written.contains(&b'c'));
+        assert_eq!(inputs.backlog_bytes, 0);
+        assert_eq!(inputs.backlog.capacity(), 0);
     }
 
     /// Poll `future` once with a no-op waker, returning its output if ready.
