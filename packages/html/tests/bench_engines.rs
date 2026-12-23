@@ -13,7 +13,7 @@
 //! # fail on a >3% instruction or allocation regression against tests/bench/baseline-<engine>.txt
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --check-baseline
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- --update-baseline
-//! # page turns (cold and warm), interleaved with the QuickJS build's (`--no-run` prints its
+//! # page turns (cold, warm and third), interleaved with the QuickJS build's (`--no-run` prints its
 //! # path): medians of wall time, user cycles and instructions (see the crate README)
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
 //!     --turns --other <bench_engines built with native,quickjs> [--runs 9] [--filter react]
@@ -644,12 +644,17 @@ mod gates {
         (wall, c1.saturating_sub(c0), i1.saturating_sub(i0))
     }
 
+    /// The turns `--turn-child` measures, in order.
+    const TURN_KINDS: [&str; 3] = ["cold", "warm", "third"];
+
     /// `--turn-child`: a cold turn of `name` in this fresh process, then a warm one (a second
-    /// document: the engine's code cache, if any, is populated).
+    /// document: the engine's code cache, if any, is populated) and a third (the process's
+    /// steady state: what the second document offered the cache is loaded, and one-time
+    /// work of the second setup, such as freezing a shared atom base, is done).
     pub fn turn_child(name: &str) {
         bmux_bench::allocations::set_counting(false);
         println!("ENGINE {ENGINE}");
-        for kind in ["cold", "warm"] {
+        for kind in TURN_KINDS {
             let (wall, cycles, instructions) = turn(name);
             println!("TURN {kind} {} {cycles} {instructions}", wall.as_nanos());
         }
@@ -711,7 +716,9 @@ mod gates {
                         match fields.as_slice() {
                             ["ENGINE", name] => engines[b] = (*name).to_string(),
                             ["TURN", kind, wall, cycles, instructions] => {
-                                let k = usize::from(*kind == "warm");
+                                let Some(k) = TURN_KINDS.iter().position(|t| t == kind) else {
+                                    continue;
+                                };
                                 let s = samples.entry((p, k, b)).or_default();
                                 let num = |v: &str| v.parse::<u64>().unwrap_or(0) as f64;
                                 s.wall.push(num(wall));
@@ -745,10 +752,10 @@ mod gates {
             print!(" ---: | ---: |");
         }
         println!();
-        let mut logs = [[0.0_f64; 2]; 2];
+        let mut logs = [[0.0_f64; 2]; TURN_KINDS.len()];
         for (k, log) in logs.iter_mut().enumerate() {
             for (p, page) in pages.iter().enumerate() {
-                let kind = if k == 0 { "cold" } else { "warm" };
+                let kind = TURN_KINDS[k];
                 print!("| {page} | {kind} |");
                 let mut med = Vec::new();
                 for b in 0..binaries.len() {
@@ -771,7 +778,7 @@ mod gates {
         }
         if engines.len() == 2 {
             println!();
-            for (k, kind) in ["cold", "warm"].iter().enumerate() {
+            for (k, kind) in TURN_KINDS.iter().enumerate() {
                 let n = pages.len() as f64;
                 println!(
                     "geomean {kind}: wall {:.3}, cycles {:.3}",

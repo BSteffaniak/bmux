@@ -462,7 +462,9 @@ Page turns against QuickJS (the engine performance plan's G1 speed criterion; no
 the virtual list, chart.js, d3 and mermaid), runs its scripts on the first layout, settles
 its timers and animation frames, lays it out and paints it again, and closes it. A cold turn
 is the first in a fresh process (parse and compile included); a warm turn is a second
-document of the same page in that process (code caches populated). Each run of each page
+document of the same page in that process (code caches populated), and a third turn the
+process's steady state (what the second offered the cache loaded, one-time work of the
+second setup such as freezing the shared atom base done). Each run of each page
 is a fresh child process, and `--other` interleaves the children of the same bench built
 with the other engine, run by run, so both share the machine's load. It reports medians of
 wall time, user-space cycles and instructions (all threads of the turn, counted once the
