@@ -10,7 +10,6 @@
 //! [`MAX_CACHE_BYTES`] of code and sources and evicts the least recently used.
 
 use std::collections::BTreeMap;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Sources shorter than this are compiled every time by `QuickJS`.
@@ -47,10 +46,21 @@ impl Default for CodeCache {
     }
 }
 
+/// The entry key of `source`: a fast hash of its bytes, and its length. The stored source
+/// confirms every hit, so a collision costs only a miss; a cryptographic hash would cost
+/// every document a full `SipHash` of the 250 KB prelude.
 fn key(source: &str) -> (u64, usize) {
-    let mut hasher = std::hash::DefaultHasher::new();
-    source.hash(&mut hasher);
-    (hasher.finish(), source.len())
+    const K: u64 = 0x517C_C1B7_2722_0A95;
+    let bytes = source.as_bytes();
+    let mix = |h: u64, word: u64| (h.rotate_left(5) ^ word).wrapping_mul(K);
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut h = words
+        .iter()
+        .fold(bytes.len() as u64, |h, w| mix(h, u64::from_le_bytes(*w)));
+    let mut tail = [0u8; 8];
+    tail[..rest.len()].copy_from_slice(rest);
+    h = mix(h, u64::from_le_bytes(tail));
+    (h, bytes.len())
 }
 
 impl CodeCache {
