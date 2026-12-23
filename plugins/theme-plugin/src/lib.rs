@@ -3953,6 +3953,15 @@ mod tests {
                     observed.lock().expect("operations").push(operation.into());
                     encode_service_message(&Ok::<(), String>(()))
                 }
+                // The picker's heartbeat ticks at once, then every five seconds: whether
+                // its first tick finds the preview begun is a race, so a renewal is
+                // answered but not one of the operations the test expects.
+                ("bmux.theme.write", "renew-preview") => {
+                    let request: control_contract::theme_control_v1::client::RenewPreviewRequest =
+                        decode_service_message(&payload).expect("request");
+                    assert_eq!(request.token, 7, "renewed another preview");
+                    encode_service_message(&Ok::<(), String>(()))
+                }
                 ("bmux.theme.write", "cancel-preview") => {
                     let request: control_contract::theme_control_v1::client::CancelPreviewRequest =
                         decode_service_message(&payload).expect("request");
