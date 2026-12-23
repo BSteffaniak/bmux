@@ -483,7 +483,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 state: &crate::runtime::BoundState,
-                call: Call<R::Value>,
+                call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $rc = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
@@ -504,7 +504,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 state: &crate::runtime::BoundState,
-                call: Call<R::Value>,
+                call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state.downcast_ref::<State>().ok_or_else(|| {

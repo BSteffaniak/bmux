@@ -88,6 +88,8 @@ struct Shared {
     pending: RefCell<Option<Pending>>,
     /// The compile hook, installed in every realm (see `JsEngine::hook_compile_strings`).
     compile_hook: RefCell<Option<bmux_js::CompileHook>>,
+    /// Emptied argument vectors of bound calls, for the next calls (see `bound_call`).
+    arg_lists: RefCell<Vec<Vec<BmuxJsValue>>>,
 }
 
 impl Shared {
@@ -212,6 +214,7 @@ impl JsEngine for BmuxJsEngine {
             roots: runtime.root_table(),
             pending: RefCell::new(None),
             compile_hook: RefCell::new(None),
+            arg_lists: RefCell::new(Vec::new()),
         });
         let deadline = runtime.deadline_handle();
         // Benchmarks ask for a profile of where scripts spend their instructions.
@@ -386,14 +389,29 @@ fn bound_call(
         value: value.clone(),
         handle: Handle::None,
     };
+    // Argument vectors are reused (bound functions get the call lent): a nested call takes
+    // another from the pool.
+    let mut list = realm
+        .shared
+        .arg_lists
+        .borrow_mut()
+        .pop()
+        .unwrap_or_default();
+    list.extend(args.iter().map(arg));
     let call = Call {
         this: arg(this),
-        args: args.iter().map(arg).collect(),
+        args: list,
     };
-    let result = f(&scope, &realm.state, call, datum)
+    let result = f(&scope, &realm.state, &call, datum)
         .map(|v| v.value())
         .map_err(|e| scope.rethrow(e));
     realm.shared.roots.release_locals(mark);
+    let mut list = call.args;
+    list.clear();
+    let mut pool = realm.shared.arg_lists.borrow_mut();
+    if pool.len() < 8 && list.capacity() <= 16 {
+        pool.push(list);
+    }
     result
 }
 

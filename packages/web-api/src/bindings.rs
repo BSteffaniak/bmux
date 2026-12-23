@@ -161,11 +161,11 @@ fn this_node<'js, R: JsRuntime<'js>>(rt: &R, call: &Call<R::Value>) -> Option<No
 }
 
 /// The prelude's script implementation `name` of a binding, called as the binding was.
-fn script<'js, R: JsRuntime<'js>>(rt: &R, name: &str, call: Call<R::Value>) -> JsResult<R::Value> {
+fn script<'js, R: JsRuntime<'js>>(rt: &R, name: &str, call: &Call<R::Value>) -> JsResult<R::Value> {
     let engine = rt.get(&rt.global(), "__bmux")?;
     let scripts = rt.get(&engine, "scripts")?;
     let function = rt.get(&scripts, name)?;
-    rt.call(&function, call.this, call.args)
+    rt.call(&function, call.this.clone(), call.args.clone())
 }
 
 /// `String(value)` of argument `index` (`""` for `undefined` and `null` when `nullable`).
@@ -740,13 +740,13 @@ fn reflected(s: &State, datum: u32) -> (String, bool) {
 fn reflect_get<'js, R: JsRuntime<'js>>(
     rt: &R,
     state: &BoundState,
-    call: Call<R::Value>,
+    call: &Call<R::Value>,
     datum: u32,
 ) -> JsResult<R::Value> {
     let gs = state_of(state)?;
     let (attr, boolean) = reflected(gs, datum);
     let attr = attr.as_str();
-    match this_node(rt, &call) {
+    match this_node(rt, call) {
         Some(node) if boolean => Ok(rt.boolean(gs.host.attribute(node, attr).is_some())),
         Some(node) => rt.string(&gs.host.attribute(node, attr).unwrap_or_default()),
         None if boolean => call_method(rt, &call.this, "hasAttribute", vec![rt.string(attr)?]),
@@ -761,14 +761,14 @@ fn reflect_get<'js, R: JsRuntime<'js>>(
 fn reflect_set<'js, R: JsRuntime<'js>>(
     rt: &R,
     state: &BoundState,
-    call: Call<R::Value>,
+    call: &Call<R::Value>,
     datum: u32,
 ) -> JsResult<R::Value> {
     let ss = state_of(state)?;
     let (attr, boolean) = reflected(ss, datum);
     let attr = attr.as_str();
     let value = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
-    let node = this_node(rt, &call).filter(|_| !ss.bindings.slow.get());
+    let node = this_node(rt, call).filter(|_| !ss.bindings.slow.get());
     match node {
         Some(node) if boolean => {
             let has = ss.host.attribute(node, attr).is_some();
@@ -832,24 +832,24 @@ fn delegate<'js, R: JsRuntime<'js>>(
 fn delegate_get<'js, R: JsRuntime<'js>>(
     rt: &R,
     state: &BoundState,
-    call: Call<R::Value>,
+    call: &Call<R::Value>,
     datum: u32,
 ) -> JsResult<R::Value> {
     let s = state_of(state)?;
     let (get, kind) = delegate(rt, s, datum, false)?;
-    rt.call(&get, call.this, vec![kind])
+    rt.call(&get, call.this.clone(), vec![kind])
 }
 
 fn delegate_set<'js, R: JsRuntime<'js>>(
     rt: &R,
     state: &BoundState,
-    call: Call<R::Value>,
+    call: &Call<R::Value>,
     datum: u32,
 ) -> JsResult<R::Value> {
     let s = state_of(state)?;
     let (set, kind) = delegate(rt, s, datum, true)?;
     let value = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
-    rt.call(&set, call.this, vec![kind, value])
+    rt.call(&set, call.this.clone(), vec![kind, value])
 }
 
 /// Installs the bindings as `table.bind`.
@@ -875,7 +875,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 $bs: &BoundState,
-                $call: Call<R::Value>,
+                $call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of($bs)?;
@@ -891,7 +891,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 state: &BoundState,
-                $call: Call<R::Value>,
+                $call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of(state)?;
@@ -910,7 +910,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 state: &BoundState,
-                $call: Call<R::Value>,
+                $call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let $s = state_of(state)?;
@@ -984,7 +984,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         else {
             return JsResult::Ok(());
         };
-        let prefix = text_arg(rt, &call, 2, true)?;
+        let prefix = text_arg(rt, call, 2, true)?;
         let pair = {
             let keep = |v: &R::Value| {
                 let handle: Box<dyn std::any::Any> = Box::new(rt.persist(v.clone()));
@@ -1015,7 +1015,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // `htmlClass(table, tags, cls)`: `cls` is the wrapper class of each space-separated tag.
     binding!("htmlClass", |s, rt, call| {
         if let (Some(table), Some(class)) = (call.arg(0), call.arg(2)) {
-            for tag in text_arg(rt, &call, 1, false)?.split(' ') {
+            for tag in text_arg(rt, call, 1, false)?.split(' ') {
                 rt.set(table, tag, class.clone())?;
             }
         }
@@ -1044,7 +1044,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         JsResult::Ok(())
     });
     binding!("listened", |s, rt, call| {
-        if let Some(node) = node_arg(rt, &call)? {
+        if let Some(node) = node_arg(rt, call)? {
             let on = call.arg(1).is_some_and(|v| rt.to_bool(v));
             let mut listened = s.bindings.listened.borrow_mut();
             if on {
@@ -1059,15 +1059,15 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // ---- events ----
     // A node was given a handler property for an event type / its handler was registered.
     binding!("handler", |s, rt, call| {
-        if let Some(node) = node_arg(rt, &call)? {
-            mark(&s.bindings.handlers, node, text_arg(rt, &call, 1, false)?);
+        if let Some(node) = node_arg(rt, call)? {
+            mark(&s.bindings.handlers, node, text_arg(rt, call, 1, false)?);
         }
         JsResult::Ok(())
     });
     // (`-2`: the window.)
     binding!("registered", |s, rt, call| {
-        let kind = text_arg(rt, &call, 1, false)?;
-        if let Some(node) = node_arg(rt, &call)? {
+        let kind = text_arg(rt, call, 1, false)?;
+        if let Some(node) = node_arg(rt, call)? {
             mark(&s.bindings.registered, node, kind);
         } else if call.arg(0).is_some_and(|v| {
             rt.to_number(v)
@@ -1161,7 +1161,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // A node wrapper: a host object for node `id` with prototype `proto` (its class's),
     // carrying the id as the prelude's constructors do, and remembered as the node's.
     binding!("make", |s, rt, call| {
-        let (Some(proto), Some(id)) = (call.arg(0), node_arg_at(rt, &call, 1)?) else {
+        let (Some(proto), Some(id)) = (call.arg(0), node_arg_at(rt, call, 1)?) else {
             return JsResult::Ok(Js(rt.null()));
         };
         make_wrapper(rt, s, proto, id).map(Js)
@@ -1184,7 +1184,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     // The link (`<a>` / `<area>` with an `href`) at or above node `id`, or -1.
     binding!("linkOf", |s, rt, call| {
-        let mut at = node_arg(rt, &call)?;
+        let mut at = node_arg(rt, call)?;
         while let Some(node) = at {
             if s.host.node_type(node) == Some(1)
                 && matches!(s.host.tag_name(node).as_deref(), Some("a" | "area"))
@@ -1201,15 +1201,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     binding!("hasListeners", |s, rt, call| {
         JsResult::Ok(
-            node_arg(rt, &call)?
-                .is_some_and(|node| s.bindings.by_node.borrow().contains_key(&node)),
+            node_arg(rt, call)?.is_some_and(|node| s.bindings.by_node.borrow().contains_key(&node)),
         )
     });
     bound!("addEventListener", slow: false, |s, rt, call, node| {
         let Some(function) = call.arg(1).filter(|f| rt.to_bool(f)).cloned() else {
             return JsResult::Ok(());
         };
-        let kind = text_arg(rt, &call, 0, false)?;
+        let kind = text_arg(rt, call, 0, false)?;
         let options = call.arg(2);
         let capture = capture_of(rt, options)?;
         let (mut once, mut passive, mut signal) = (false, None, None);
@@ -1279,7 +1278,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         JsResult::Ok(())
     });
     bound!("removeEventListener", slow: false, |s, rt, call, node| {
-        let kind = text_arg(rt, &call, 0, false)?;
+        let kind = text_arg(rt, call, 0, false)?;
         let capture = capture_of(rt, call.arg(2))?;
         let function = call.arg(1).cloned().unwrap_or_else(|| rt.undefined());
         let candidates: Vec<(u64, usize)> = {
@@ -1324,11 +1323,11 @@ pub fn install<'js, R: JsRuntime<'js>>(
     bound!("textContent.set", slow: true, |s, rt, call, node| {
         match s.host.node_type(node) {
             Some(3 | 8) => {
-                let text = text_arg(rt, &call, 0, true)?;
+                let text = text_arg(rt, call, 0, true)?;
                 s.host.set_text_content(node, &text);
             }
             Some(1) => {
-                let text = text_arg(rt, &call, 0, true)?;
+                let text = text_arg(rt, call, 0, true)?;
                 let children = s.host.children(node);
                 if text.is_empty() {
                     for &child in &children {
@@ -1411,7 +1410,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     // The listened nodes in the subtree at `id` (`id` included).
     binding!("listenedIn", |s, rt, call| {
-        let Some(root) = node_arg(rt, &call)? else {
+        let Some(root) = node_arg(rt, call)? else {
             return JsResult::Ok(Vec::new());
         };
         let listened = s.bindings.listened.borrow();
@@ -1431,7 +1430,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
 
     // ---- Document factories ----
     bound!("createElement", slow: true, |s, rt, call, node| {
-        let name = text_arg(rt, &call, 0, false)?.to_lowercase();
+        let name = text_arg(rt, call, 0, false)?.to_lowercase();
         let element = s.host.create_element(&name);
         let wrapper = wrap(rt, s, Some(element))?;
         if let Some(options) = call.arg(1).filter(|o| rt.kind(o) == ValueKind::Object) {
@@ -1446,7 +1445,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     bound!("createElementNS", slow: false, |s, rt, call, node| {
         let ns = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
-        let mut tag = text_arg(rt, &call, 1, false)?;
+        let mut tag = text_arg(rt, call, 1, false)?;
         if let Some(colon) = tag.find(':') {
             tag = tag[colon + 1..].to_string();
         }
@@ -1462,12 +1461,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
         wrap(rt, s, Some(element))
     });
     bound!("createTextNode", slow: false, |s, rt, call, node| {
-        let text = text_arg(rt, &call, 0, false)?;
+        let text = text_arg(rt, call, 0, false)?;
         let _ = node;
         wrap(rt, s, Some(s.host.create_text(&text)))
     });
     bound!("createComment", slow: false, |s, rt, call, node| {
-        let text = text_arg(rt, &call, 0, false)?;
+        let text = text_arg(rt, call, 0, false)?;
         let _ = node;
         wrap(rt, s, Some(s.host.create_comment(&text)))
     });
@@ -1537,20 +1536,20 @@ pub fn install<'js, R: JsRuntime<'js>>(
 
     // ---- Element attributes ----
     bound!("getAttribute", slow: false, |s, rt, call, node| {
-        let name = text_arg(rt, &call, 0, false)?;
+        let name = text_arg(rt, call, 0, false)?;
         string_or_null(rt, s.host.attribute(node, &name))
     });
     bound!("hasAttribute", slow: false, |s, rt, call, node| {
-        let name = text_arg(rt, &call, 0, false)?;
+        let name = text_arg(rt, call, 0, false)?;
         JsResult::Ok(s.host.attribute(node, &name).is_some())
     });
     bound!("setAttribute", slow: true, |s, rt, call, node| {
-        let name = text_arg(rt, &call, 0, false)?;
-        let value = text_arg(rt, &call, 1, false)?;
+        let name = text_arg(rt, call, 0, false)?;
+        let value = text_arg(rt, call, 1, false)?;
         set_attribute(rt, s, node, &name, &value)
     });
     bound!("removeAttribute", slow: true, |s, rt, call, node| {
-        let name = text_arg(rt, &call, 0, false)?;
+        let name = text_arg(rt, call, 0, false)?;
         s.host.remove_attribute(node, &name);
         JsResult::Ok(())
     });
@@ -1558,14 +1557,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
         JsResult::Ok(s.host.attribute(node, "class").unwrap_or_default())
     });
     bound!("className.set", slow: true, |s, rt, call, node| {
-        let value = text_arg(rt, &call, 0, false)?;
+        let value = text_arg(rt, call, 0, false)?;
         set_attribute(rt, s, node, "class", &value)
     });
     bound!("id.get", slow: false, |s, rt, call, node| {
         JsResult::Ok(s.host.attribute(node, "id").unwrap_or_default())
     });
     bound!("id.set", slow: true, |s, rt, call, node| {
-        let value = text_arg(rt, &call, 0, false)?;
+        let value = text_arg(rt, call, 0, false)?;
         set_attribute(rt, s, node, "id", &value)
     });
 

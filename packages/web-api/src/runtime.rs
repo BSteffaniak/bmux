@@ -84,11 +84,12 @@ pub type NativeFn<'js, R> = Box<
 >;
 
 /// A native function without a closure ([`JsRuntime::new_bound_function`]): it gets the
-/// state it was created with ([`BoundState`]) and a small datum instead of captures.
+/// state it was created with ([`BoundState`]) and a small datum instead of captures. The
+/// call is lent, so an engine can reuse its argument storage from call to call.
 pub type BoundFn<'js, R> = fn(
     &R,
     &BoundState,
-    Call<<R as JsRuntime<'js>>::Value>,
+    &Call<<R as JsRuntime<'js>>::Value>,
     u32,
 ) -> JsResult<<R as JsRuntime<'js>>::Value>;
 
@@ -383,7 +384,7 @@ pub trait JsRuntime<'js>: Sized + 'js {
         self.new_function(
             name,
             length,
-            Box::new(move |rt: &Self, call| f(rt, &state, call, datum)),
+            Box::new(move |rt: &Self, call| f(rt, &state, &call, datum)),
         )
     }
     /// Defines accessor `key` of `target` (configurable, not enumerable) whose getter and

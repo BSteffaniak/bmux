@@ -515,7 +515,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             fn native<'js, R: JsRuntime<'js>>(
                 $rt: &R,
                 state: &crate::runtime::BoundState,
-                $call: Call<R::Value>,
+                $call: &Call<R::Value>,
                 _: u32,
             ) -> JsResult<R::Value> {
                 let owned = Rc::downcast::<State>(Rc::clone(state)).map_err(|_| {
@@ -531,14 +531,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
     }
     // `iframe.contentWindow`.
     native!("frameWindow", |rt, s, call| {
-        let Some(node) = element_arg(rt, &call)? else {
+        let Some(node) = element_arg(rt, call)? else {
             return Ok(rt.null());
         };
         open(rt, s, node)?.map_or_else(|| Ok(rt.null()), |child| window_for(rt, s, &child))
     });
     // `iframe.contentDocument`.
     native!("frameDocument", |rt, s, call| {
-        let Some(node) = element_arg(rt, &call)? else {
+        let Some(node) = element_arg(rt, call)? else {
             return Ok(rt.null());
         };
         match open(rt, s, node)? {
@@ -550,7 +550,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     // The `src` or `srcdoc` of an `<iframe>` changed, or it left the document.
     native!("frameChanged", |rt, s, call| {
-        let Some(node) = element_arg(rt, &call)? else {
+        let Some(node) = element_arg(rt, call)? else {
             return Ok(rt.undefined());
         };
         let had = s.frame.children.borrow().contains_key(&node);
@@ -597,7 +597,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // `window.postMessage`, called on this realm's window from any realm: the source is the
     // realm that called.
     native!("postMessage", |rt, s, call| {
-        let target_origin = target_origin(rt, &call)?;
+        let target_origin = target_origin(rt, call)?;
         let source = s
             .frame
             .frames
@@ -609,7 +609,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     // What this realm's restricted window of frame `id` does.
     native!("remotePost", |rt, s, call| {
-        let Some(target) = frame_arg(rt, s, &call)? else {
+        let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.undefined());
         };
         let message = call.arg(1).cloned().unwrap_or_else(|| rt.undefined());
@@ -622,7 +622,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         Ok(rt.undefined())
     });
     native!("remoteParent", |rt, s, call| {
-        let Some(target) = frame_arg(rt, s, &call)? else {
+        let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.null());
         };
         match parent_of(&target) {
@@ -631,14 +631,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
         }
     });
     native!("remoteTop", |rt, s, call| {
-        let Some(target) = frame_arg(rt, s, &call)? else {
+        let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.null());
         };
         let top = top_of(&target);
         window_for(rt, s, &top)
     });
     native!("remoteFrames", |rt, s, call| {
-        let Some(target) = frame_arg(rt, s, &call)? else {
+        let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.number(0.0));
         };
         #[allow(clippy::cast_precision_loss)] // A small count.
@@ -646,7 +646,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     // `location.href = url` on a frame's window: navigate that frame.
     native!("remoteNavigate", |rt, s, call| {
-        let Some(target) = frame_arg(rt, s, &call)? else {
+        let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.undefined());
         };
         let href = call.arg(1).map_or(Ok(String::new()), |v| rt.to_string(v))?;
