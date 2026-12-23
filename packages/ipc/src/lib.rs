@@ -14,6 +14,7 @@ use switchy_uuid::Uuid;
 
 pub mod compressed_stream;
 pub mod compression;
+pub mod compression_policy;
 pub mod frame;
 pub mod transport;
 
