@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use std::collections::BTreeMap;
 
-use super::code_paths::{code_at, layout_at, script_names};
+use std::rc::Rc;
+
+use super::code_paths::{Decoded, code_at, layout_at, script_names};
 use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime, RuntimeOptions};
 use crate::atoms::{AtomBase, Atoms};
 use crate::heap::{Declined, HeapImage};
@@ -134,13 +136,14 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
             None => return Err(options),
         }
     }
+    let mut decoded = Decoded::new();
     let codes = image
         .heap
         .closure_codes()
         .iter()
         .map(|path| {
             let (script, path) = path.split_first()?;
-            code_at(tops.get(*script as usize)?, path)
+            code_at(tops.get(*script as usize)?, path, &mut decoded)
         })
         .collect::<Option<Vec<_>>>();
     let layouts = image
@@ -149,7 +152,7 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
         .iter()
         .map(|at| {
             let (script, at) = at.split_first()?;
-            layout_at(tops.get(*script as usize)?, at)
+            layout_at(tops.get(*script as usize)?, at, &mut decoded)
         })
         .collect::<Option<Vec<_>>>();
     let (Some(codes), Some(layouts)) = (codes, layouts) else {
@@ -160,13 +163,35 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
         ..crate::heap::SpaceOptions::default()
     };
     let heap = crate::heap::Heap::from_image(space, &image.heap, &codes, &layouts);
+    // A closure whose placeholder's body a path decoded finds it compiled when first called,
+    // and checks nothing then: its environment is checked against what the body needs here,
+    // as that call would have.
+    for (g, code) in image.heap.closure_cells().zip(&codes) {
+        let Some(checked) = decoded.get(&Rc::as_ptr(code).addr()) else {
+            continue;
+        };
+        let env = match &heap.obj(g).kind {
+            crate::object::ObjectKind::Function(c) => c.env,
+            _ => None,
+        };
+        #[cfg(test)]
+        tests::NEEDS_CHECKED.with(|n| n.set(n.get() + 1));
+        #[cfg(test)]
+        let met = !tests::FAIL_NEEDS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let met = true;
+        if !met || !super::call::env_meets_needs(&heap, checked.needs(), env) {
+            return Err(options);
+        }
+    }
     let mut rt = Runtime::with_heap(options, heap, atoms);
     image.apply(&mut rt);
     Ok(rt)
 }
 
 /// A runtime with its realm copied from `image`, else (its scripts' bytes do not load again,
-/// which only damaged bytes do) built as without an image.
+/// or their functions do not fit the image's environments, which only damaged bytes do)
+/// built as without an image.
 pub fn copy(options: RuntimeOptions, image: &RealmImage) -> Runtime {
     copied(options, image).unwrap_or_else(|options| {
         Runtime::new(RuntimeOptions {
@@ -182,8 +207,11 @@ impl Runtime {
     /// ([`Runtime::from_realm_image`]).
     ///
     /// The runtime must be at rest (no running code, jobs or persistent handles), on a frozen
-    /// atom base, its scripts loaded from code-cache bytes. Capture
-    /// collects first.
+    /// atom base, its scripts loaded from code-cache bytes.
+    ///
+    /// The runtime's state is checked first, without cost. Capture then collects (a full
+    /// collection, which a capture that declines over its cells has still done: what such
+    /// cells are is only known once garbage is gone).
     ///
     /// # Errors
     ///
@@ -201,14 +229,15 @@ impl Runtime {
     /// A runtime whose realm is a copy of `image` ([`Runtime::capture_realm_image`]): its
     /// cells, its state, and its scripts' functions (loaded from the same code-cache bytes,
     /// their bodies decoded on first call). `None` unless `options` names the image's atom
-    /// base.
+    /// base, or when the scripts' bytes do not load to functions that fit the image (which
+    /// only damaged bytes do): the caller then builds its realm and runs its scripts itself.
     #[must_use]
     pub fn from_realm_image(options: RuntimeOptions, image: &Arc<RealmImage>) -> Option<Self> {
         let same = options
             .atom_base
             .as_ref()
             .is_some_and(|b| Arc::ptr_eq(b, &image.base));
-        same.then(|| copy(options, image))
+        same.then(|| copied(options, image).ok()).flatten()
     }
 }
 
@@ -352,6 +381,91 @@ mod tests {
         pub(super) static CAPTURES: Cell<usize> = const { Cell::new(0) };
         /// Makes every capture on this thread decline.
         pub(super) static FORCE_DECLINE: Cell<bool> = const { Cell::new(false) };
+        /// Closures a copy on this thread checked against what their decoded bodies need.
+        pub(super) static NEEDS_CHECKED: Cell<usize> = const { Cell::new(0) };
+        /// Makes every such check on this thread fail (as damaged bytes would).
+        pub(super) static FAIL_NEEDS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A script code cache keeping the last offer.
+    #[derive(Default)]
+    struct Cache(std::cell::RefCell<Option<Kept>>);
+
+    /// The kept bytes and source.
+    type Kept = (Arc<[u8]>, Arc<str>);
+
+    impl crate::runtime::ModuleCodeCache for Cache {
+        fn lookup(&self, _: &str) -> Option<Arc<[u8]>> {
+            self.0.borrow().as_ref().map(|(b, _)| Arc::clone(b))
+        }
+        fn lookup_shared(&self, _: &str) -> Option<(Arc<[u8]>, Arc<str>)> {
+            self.0.borrow().clone()
+        }
+        fn store(&self, source: &str, bytes: Vec<u8>) {
+            self.store_blob(&Arc::from(source), bytes.into());
+        }
+        fn store_blob(&self, source: &Arc<str>, bytes: Arc<[u8]>) {
+            *self.0.borrow_mut() = Some((bytes, Arc::clone(source)));
+        }
+    }
+
+    #[test]
+    fn copies_check_closures_whose_bodies_a_path_decoded() {
+        // `b` shares `a`'s function, whose body ran (and holds `leaf`'s closure): a copy
+        // reaches `leaf` through that body, decoding it, so `b`'s first call finds it
+        // compiled and the copy checks `b`'s environment up front.
+        const SRC: &str = "var mk = function () { let k = 10;
+            return function inner(n) { return function leaf() { return n + k; }; }; };
+            var a = mk(), b = mk(); var leaf = a(1);
+            var list = []; for (let i = 0; i < 100; i++) list.push(i); void 0;";
+        let cache = Rc::new(Cache::default());
+        let runtime = |base: Option<&Arc<AtomBase>>| {
+            let mut rt = Runtime::new(RuntimeOptions {
+                atom_base: base.cloned(),
+                realm_image: false,
+                ..RuntimeOptions::default()
+            });
+            rt.set_script_code_cache(Some(
+                Rc::clone(&cache) as Rc<dyn crate::runtime::ModuleCodeCache>
+            ));
+            rt
+        };
+        let mut first = runtime(None);
+        assert_eq!(run(&mut first, SRC), "undefined");
+        let base = Arc::new(first.freeze_atoms());
+        drop(first);
+        let mut captured = runtime(Some(&base));
+        run(&mut captured, SRC);
+        captured.collect_garbage();
+        // The image's copies of element buffers (and a copy's) are no heap's growth: the
+        // collected heaps count them already.
+        let pending = crate::heap::external::pending();
+        let image = captured.capture_realm_image().expect("captured");
+        assert_eq!(crate::heap::external::pending(), pending);
+        let options = || RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            ..RuntimeOptions::default()
+        };
+        let before = NEEDS_CHECKED.with(Cell::get);
+        let mut copy = Runtime::from_realm_image(options(), &image).expect("a copy");
+        assert!(NEEDS_CHECKED.with(Cell::get) > before);
+        assert_eq!(crate::heap::external::pending(), pending);
+        assert_eq!(
+            run(&mut copy, "leaf() + b(2)() + a(3)() + list.length"),
+            "136"
+        );
+        // A check that fails (damaged bytes would) makes no copy: the explicit API says so
+        // instead of handing back a realm without the scripts' definitions, and a copy on
+        // the runtime's own path builds its realm.
+        FAIL_NEEDS.with(|f| f.set(true));
+        let none = Runtime::from_realm_image(options(), &image);
+        let mut built = super::copy(options(), &image);
+        FAIL_NEEDS.with(|f| f.set(false));
+        assert!(none.is_none());
+        assert_eq!(
+            run(&mut built, "typeof leaf + typeof Math"),
+            "undefinedobject"
+        );
     }
 
     #[test]
@@ -489,10 +603,11 @@ mod tests {
         let src = "{ const o = Object.create(Math); let s = 0;
             for (let i = 0; i < 50; i++) { s += o.PI > 3 ? 1 : 0; s += [i].map((x) => x).length; }
             s; }";
-        let math = match copied.eval_script("Math", "t.js") {
-            Ok(v) => v.as_cell().expect("an object"),
-            Err(_) => panic!("Math"),
-        };
+        let math = copied
+            .eval_script("Math", "t.js")
+            .ok()
+            .and_then(|v| v.as_cell())
+            .expect("Math");
         assert_eq!(copied.heap.immortal_and_listed(math), (true, false));
         let epoch = copied.shapes.epoch();
         for _ in 0..3 {

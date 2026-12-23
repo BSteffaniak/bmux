@@ -538,18 +538,7 @@ impl Runtime {
     /// Whether the environment chain from `env` has every environment and slot `needs` names
     /// (see [`crate::bytecode::verify::EnvNeeds`]).
     fn meets_needs(&self, needs: &[u32], env: Option<Gc>) -> bool {
-        let mut e = env;
-        for &n in needs {
-            let Some(g) = e else {
-                return false;
-            };
-            let env = self.heap.env(g);
-            if env.slots.len() < n as usize {
-                return false;
-            }
-            e = env.parent;
-        }
-        true
+        env_meets_needs(&self.heap, needs, env)
     }
 
     /// Pushes a bytecode frame. `this` is the raw receiver.
@@ -1449,6 +1438,24 @@ impl Runtime {
     pub(crate) fn code_key(code: &Rc<FunctionCode>) -> usize {
         Rc::as_ptr(code) as usize
     }
+}
+
+/// Whether the environment chain from `env` has every environment and slot `needs` names
+/// (see [`crate::bytecode::verify::EnvNeeds`]).
+#[inline]
+pub(super) fn env_meets_needs(heap: &Heap, needs: &[u32], env: Option<Gc>) -> bool {
+    let mut e = env;
+    for &n in needs {
+        let Some(g) = e else {
+            return false;
+        };
+        let env = heap.env(g);
+        if env.slots.len() < n as usize {
+            return false;
+        }
+        e = env.parent;
+    }
+    true
 }
 
 fn async_gen_return_fulfilled(

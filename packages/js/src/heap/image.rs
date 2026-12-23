@@ -57,6 +57,14 @@ impl HeapImage {
         &self.closures
     }
 
+    /// The closures' cells, in the order of [`HeapImage::closure_codes`].
+    pub fn closure_cells(&self) -> impl Iterator<Item = Gc> + '_ {
+        self.owned
+            .iter()
+            .filter(|(_, f)| matches!(f, OwnedField::Closure(_)))
+            .map(|&(g, _)| g)
+    }
+
     /// How the capture named each environment's layout, in the order [`Heap::from_image`]
     /// takes the layouts.
     #[must_use]
@@ -160,6 +168,8 @@ impl Heap {
         if !self.space.exportable() {
             return Err(Declined::Unswept);
         }
+        // The copies of owned storage are the image's, not this heap's growth.
+        let _unnoted = super::external::unnoted();
         let mut owned = Vec::new();
         let mut closures = Vec::new();
         let mut layouts = Vec::new();
@@ -236,6 +246,8 @@ impl Heap {
             "a layout for every environment"
         );
         let mut space = Space::new(options);
+        // The copied storage is in the image's live bytes, which the heap starts with.
+        let _unnoted = super::external::unnoted();
         // SAFETY: `image` came from `export_regions` in this process, and `owned` lists every
         // owned field of its live cells: `export_image` declines any cell with another (see
         // `owned_fields`).

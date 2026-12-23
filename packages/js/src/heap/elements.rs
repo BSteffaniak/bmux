@@ -868,7 +868,20 @@ impl std::fmt::Debug for DenseVec {
 }
 
 /// Indexed-property storage (see the module docs): one tagged word.
+///
+/// The word encodes a pointer, so the type is `Send` and `Sync` without saying so. A realm
+/// image relies on that (`heap::image`): it keeps cloned element buffers that copies on any
+/// thread clone again. That is sound only because every buffer is uniquely owned by its
+/// `Elements` and cloning reads it alone: a buffer shared by several (copy-on-write, a
+/// reference count, a cache) would need atomic counts or would make images decline.
 pub struct Elements(usize);
+
+// Keep the note above true: a field that is not `Send + Sync` (an `Rc`, a `Cell`) makes this
+// fail to compile.
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<Elements>();
+};
 
 /// The tag of a sparse map pointer (buffer heads are 4-aligned, boxes 8-aligned).
 const SPARSE: usize = 1;

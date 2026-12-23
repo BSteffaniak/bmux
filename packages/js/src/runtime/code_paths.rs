@@ -87,36 +87,50 @@ pub fn script_names(top: &Rc<FunctionCode>) -> ScriptNames {
 
 /// The environment layout a [`ScriptNames::layouts`] entry names in `top`'s tree.
 #[must_use]
-pub fn layout_at(top: &Rc<FunctionCode>, at: &[u32]) -> Option<Rc<crate::bytecode::EnvLayout>> {
+pub fn layout_at(
+    top: &Rc<FunctionCode>,
+    at: &[u32],
+    decoded: &mut Decoded,
+) -> Option<Rc<crate::bytecode::EnvLayout>> {
     let (&j, path) = at.split_last()?;
-    let body = body_of(&code_at(top, path)?)?;
+    let body = body_of(&code_at(top, path, decoded)?, decoded)?;
     match body.consts.get(j as usize)? {
         Const::Names(layout) => Some(Rc::clone(layout)),
         _ => None,
     }
 }
 
+/// The placeholders whose bodies a path decoded (by address), with what each body was checked
+/// to need from its closures' environments. A call of such a placeholder's closure finds its
+/// body compiled and checks nothing, so whoever made the closures checks them (see
+/// [`Decoded`]'s use in realm images).
+pub type Decoded = BTreeMap<usize, std::sync::Arc<crate::code_cache::Checked>>;
+
 /// The compiled body of `f` that a path goes through: itself when compiled in one piece,
 /// else its body in the code-cache bytes, decoded now if no call did yet (`None`: compiled
-/// from source, which paths never go through, or bytes that do not decode).
-fn body_of(f: &Rc<FunctionCode>) -> Option<Rc<FunctionCode>> {
+/// from source, which paths never go through, or bytes that do not decode). A body decoded
+/// here is verified as on a first call, and what it needs is kept in `decoded`.
+fn body_of(f: &Rc<FunctionCode>, decoded: &mut Decoded) -> Option<Rc<FunctionCode>> {
     let Some(lazy) = &f.lazy else {
         return Some(Rc::clone(f));
     };
     if let Some(c) = lazy.compiled.get() {
         return Some(Rc::clone(c));
     }
-    let (c, _) = lazy.cached.as_ref()?.decode()?;
-    // Decoded and verified as on a first call; its closures' environments are checked when
-    // they are called (as for any decoded body's placeholders).
+    let (c, checked) = lazy.cached.as_ref()?.decode()?;
     let _ = lazy.compiled.set(Rc::clone(&c));
+    decoded.insert(Rc::as_ptr(f).addr(), checked);
     Some(c)
 }
 
 /// The function at `path` in `top`'s tree (see the module docs), decoding the bodies on the
-/// way. `None` when the tree has no such function.
+/// way (kept in `decoded`). `None` when the tree has no such function.
 #[must_use]
-pub fn code_at(top: &Rc<FunctionCode>, path: &[u32]) -> Option<Rc<FunctionCode>> {
+pub fn code_at(
+    top: &Rc<FunctionCode>,
+    path: &[u32],
+    decoded: &mut Decoded,
+) -> Option<Rc<FunctionCode>> {
     let mut node = Rc::clone(top);
     for (k, &step) in path.iter().enumerate() {
         let c = node.consts.get((step & !CLASS) as usize)?;
@@ -124,7 +138,11 @@ pub fn code_at(top: &Rc<FunctionCode>, path: &[u32]) -> Option<Rc<FunctionCode>>
             return None;
         }
         let g = Rc::clone(nested(c)?);
-        node = if k + 1 == path.len() { g } else { body_of(&g)? };
+        node = if k + 1 == path.len() {
+            g
+        } else {
+            body_of(&g, decoded)?
+        };
     }
     Some(node)
 }
@@ -196,12 +214,20 @@ mod tests {
         let loaded =
             crate::code_cache::deserialize_shared(&bytes, &mut other.atoms, &source).unwrap();
         let mut names = Vec::new();
+        let (mut decoded, mut ran_decoded) = (Decoded::new(), Decoded::new());
         for path in paths.values() {
-            let here = code_at(&loaded, path).unwrap();
-            assert_eq!(here.span, code_at(&top, path).unwrap().span);
+            let here = code_at(&loaded, path, &mut decoded).unwrap();
+            assert_eq!(
+                here.span,
+                code_at(&top, path, &mut ran_decoded).unwrap().span
+            );
             names.push(here.name.to_rust_string());
         }
         assert!(names.iter().any(|n| n == "deep"), "{names:?}");
-        assert!(code_at(&loaded, &[999]).is_none());
+        assert!(code_at(&loaded, &[999], &mut decoded).is_none());
+        // The fresh load decoded the bodies the paths go through (the IIFE's among them),
+        // keeping what each needs; the tree that ran had compiled them already.
+        assert!(!decoded.is_empty());
+        assert!(ran_decoded.is_empty(), "{}", ran_decoded.len());
     }
 }

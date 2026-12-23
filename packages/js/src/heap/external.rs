@@ -43,6 +43,23 @@ pub fn pending() -> usize {
     PENDING.with(Cell::get)
 }
 
+/// While it lives, storage noted on this thread is not counted: copies of storage some heap
+/// already counts (a realm image's, made from a collected heap and counted by the heap it
+/// is copied into) do not count again. Dropping it puts the count back as it was.
+#[must_use = "notes are discarded until the guard drops"]
+pub struct Unnoted(usize);
+
+/// Starts discarding notes (see [`Unnoted`]).
+pub fn unnoted() -> Unnoted {
+    Unnoted(pending())
+}
+
+impl Drop for Unnoted {
+    fn drop(&mut self) {
+        PENDING.with(|p| p.set(self.0));
+    }
+}
+
 /// Bytes noted since the last call, resetting the count (a collection measures them again).
 pub fn take() -> usize {
     PENDING.with(|p| p.replace(0))
