@@ -1363,6 +1363,9 @@ impl Runtime {
         self.heap.prepare_collection(!major);
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();
+        if self.heap.take_freed_proto() {
+            self.shapes.bump_epoch();
+        }
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
         }

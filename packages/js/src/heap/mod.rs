@@ -117,6 +117,13 @@ pub struct Heap {
     /// Every weak container (`WeakRef`, `FinalizationRegistry`, `WeakMap`, `WeakSet`) not
     /// yet collected: a minor collection must clear old containers' young referents too.
     weak_all: Vec<Gc>,
+    /// Every object flagged as a prototype (see [`Object::is_proto`]) not yet collected.
+    /// Inline caches name prototypes by cell index, checked against the prototype epoch, so
+    /// a collection that frees a prototype starts a new epoch: its cell may next hold another
+    /// object that becomes a prototype with no epoch change of its own.
+    protos: Vec<Gc>,
+    /// Whether the last collection freed a prototype (taken by [`Heap::take_freed_proto`]).
+    freed_proto: bool,
     /// Estimated bytes of old cells: the live size after the last major collection plus
     /// what minor collections promoted since.
     old_bytes: usize,
@@ -256,6 +263,8 @@ impl Heap {
             remembered: Vec::new(),
             remembered_ropes: std::cell::RefCell::default(),
             weak_all: Vec::new(),
+            protos: Vec::new(),
+            freed_proto: false,
             old_bytes: 0,
             major_limit: MIN_MAJOR_LIMIT,
             allocated_since_major: 0,
@@ -477,9 +486,18 @@ impl Heap {
 
     /// Flags `p` as used as a prototype.
     fn mark_proto(&mut self, p: Gc) {
-        if let Some(po) = self.space.object_mut(p) {
+        if let Some(po) = self.space.object_mut(p)
+            && !po.is_proto()
+        {
             po.set_is_proto();
+            self.protos.push(p);
         }
+    }
+
+    /// Whether a collection freed a prototype since this was last called (the runtime then
+    /// starts a new prototype epoch; see `Heap::protos`).
+    pub const fn take_freed_proto(&mut self) -> bool {
+        std::mem::replace(&mut self.freed_proto, false)
     }
 
     /// Sets an object's `[[Prototype]]`. Changing a prototype object's own prototype starts a
@@ -847,6 +865,11 @@ impl Heap {
             self.trace();
         }
         self.clear_weak();
+        let mut protos = std::mem::take(&mut self.protos);
+        let before = protos.len();
+        protos.retain(|&g| self.is_marked(g));
+        self.freed_proto |= protos.len() != before;
+        self.protos = protos;
         if self.gc_interval.is_some() {
             self.verify_generations();
         }

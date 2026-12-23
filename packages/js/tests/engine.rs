@@ -1112,3 +1112,63 @@ fn object_assign_paths() {
         "{\"a\":9,\"b\":2,\"c\":3}|{\"a\":1,\"b\":2,\"c\":3}|a,b,c|setter 2|a,c|true|proto 1|a,b,c|b,c|x,z|sym|false|1,2|ab|true|{\"k\":1}|pre,a,b,c|29|30",
     );
 }
+
+#[test]
+fn keyed_reads_share_the_lookup_cache_without_misleading_exotic_receivers() {
+    // A null-prototype object and a proxy have the same (empty) shape and no prototype: a
+    // cached "absent" lookup made on the first must not answer for the second.
+    check(
+        "var plain = Object.create(null);
+         var p = new Proxy({}, { get: function (t, k) { return 'trap ' + String(k); } });
+         function keyed(o, k) { return o[k]; }
+         function named(o) { return o.axis; }
+         var out = [];
+         for (var i = 0; i < 300; i++) { keyed(plain, 'axis'); named(plain); }
+         out.push(keyed(plain, 'axis'), keyed(p, 'axis'), named(p), named(plain));
+         var q = { a: 1 }; var r = Object.create(q); r.b = 2;
+         var names = ['a', 'b', 'c', 'length', 'toString'];
+         for (var j = 0; j < 300; j++) for (var n of names) keyed(r, n);
+         out.push(keyed(r, 'a'), keyed(r, 'b'), keyed(r, 'c'), typeof keyed(r, 'toString'));
+         q.c = 3; out.push(keyed(r, 'c'));
+         var arr = [1, 2, 3]; arr.x = 4;
+         var objLike = Object.create(Array.prototype); objLike.x = 5;
+         for (var k = 0; k < 300; k++) { keyed(objLike, 'length'); keyed(arr, 'length'); }
+         out.push(keyed(arr, 'length'), keyed(objLike, 'length'), keyed(arr, 'x'));
+         var g = { get v() { return this.w * 2; }, w: 21 };
+         for (var m = 0; m < 300; m++) keyed(g, 'v');
+         out.push(keyed(g, 'v'), keyed(Object.create(g), 'v'));
+         out.join()",
+        ",trap axis,trap axis,,1,2,,function,3,3,0,4,42,42",
+    );
+}
+
+#[test]
+fn cached_lookups_survive_prototypes_dying_and_their_cells_being_reused() {
+    // Caches name prototypes by cell index: once a prototype is collected, an object that
+    // takes its cell and becomes a prototype must not be read through entries made for the
+    // old one.
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.eval_script(
+        "var bad = 0;
+         function keyed(o, k) { return o[k]; }
+         function named(o) { return o.x; }
+         function round(withX) {
+           for (var i = 0; i < 2000; i++) {
+             var p = {}; if (withX) p.x = i;
+             var r = Object.create(p);
+             var a = keyed(r, 'x'), b = named(r);
+             if (withX && (a !== i || b !== i)) bad++;
+           }
+         }",
+        "t.js",
+    )
+    .unwrap();
+    for _ in 0..4 {
+        rt.eval_script("round(false)", "u.js").unwrap();
+        rt.collect_garbage();
+        rt.eval_script("round(true)", "v.js").unwrap();
+        rt.collect_garbage();
+    }
+    let v = rt.eval_script("bad", "w.js").unwrap();
+    assert_eq!(rt.display_value(&v), "0");
+}

@@ -2691,8 +2691,13 @@ impl Runtime {
                     return Some(Ok(v.get()));
                 }
             }
-            IcKind::Absent if protos_ok() => return Some(Ok(Value::Undefined)),
-            IcKind::Proto if protos_ok() => {
+            // An exotic receiver (a proxy, a module namespace) can have the shape and
+            // prototype of an ordinary object the entry was recorded for, yet answer for
+            // itself, so entries made from a prototype walk apply to ordinary receivers only.
+            IcKind::Absent if protos_ok() && ic_kind_ok(&recv.kind) => {
+                return Some(Ok(Value::Undefined));
+            }
+            IcKind::Proto if protos_ok() && ic_kind_ok(&recv.kind) => {
                 let holder = self.heap.obj(Gc::new(entry.holder - 1));
                 if let Some(v) = holder
                     .data_at(entry.slot)
