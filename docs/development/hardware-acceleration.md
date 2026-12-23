@@ -700,6 +700,19 @@ What to know about it:
 `tools/codec-reference` keeps the crate, outside this workspace, to repeat the
 comparison: `cargo run --release --bin png -- bench FILE...`.
 
+### Images in a scrolling pane
+
+A scroll used to copy every visible image twice, encoded and decoded: once for the
+new projection and once into the registry's change log. The log kept up to 1,000 such
+copies outside the pane's byte limit. It now holds only image ids.
+
+What remains is the projection's copy: `project_viewport` clones the payload of every
+image wholly in view on every scroll. That costs the image's encoded bytes plus, for
+Kitty images, its decoded pixels: about 19 KB a scroll for a 64x64 RGBA picture, and
+1.9 MB plus the PNG for an 800x600 one. Sharing the payload (an `Arc` in
+`ImagePayload`) would remove it, but that type is serialized and used by several
+crates. An image partly in view is also cropped and encoded again on every scroll.
+
 ### Decoding
 
 | Million cycles | Before | Portable | SSE4.1 | AVX2 |

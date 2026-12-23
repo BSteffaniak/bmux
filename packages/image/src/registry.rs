@@ -909,15 +909,29 @@ impl ImageRegistry {
                 let skipped = u16::try_from(top.saturating_neg().max(0)).unwrap_or(u16::MAX);
                 let visible_rows =
                     u16::try_from(bottom.min(i64::from(height)) - top.max(0)).unwrap_or(0);
-                let mut projected = image.clone();
-                projected.position.row = u16::try_from(top.max(0)).unwrap_or(u16::MAX);
-                if skipped > 0 || visible_rows != image.cell_size.rows {
-                    let pixels = match crate::compositor::clipping::decoded(image) {
-                        Ok(pixels) => pixels,
-                        Err(error) => return Some(Err(error)),
-                    };
-                    projected.payload.pixels = Some(pixels);
-                    projected.payload.raw = None;
+                let clipped = skipped > 0 || visible_rows != image.cell_size.rows;
+                let mut projected = PaneImage {
+                    id: image.id,
+                    protocol: image.protocol,
+                    payload: if clipped {
+                        match crate::compositor::clipping::decoded(image) {
+                            Ok(pixels) => ImagePayload {
+                                raw: None,
+                                pixels: Some(pixels),
+                            },
+                            Err(error) => return Some(Err(error)),
+                        }
+                    } else {
+                        image.payload.clone()
+                    },
+                    position: ImagePosition {
+                        row: u16::try_from(top.max(0)).unwrap_or(u16::MAX),
+                        col: image.position.col,
+                    },
+                    cell_size: image.cell_size,
+                    pixel_size: image.pixel_size,
+                };
+                if clipped {
                     projected.pixel_size = crate::tui::crop_to_visible(
                         &mut projected.payload,
                         bmux_tui::geometry::Rect::new(
@@ -2241,5 +2255,54 @@ mod tests {
             img.cell_size.rows, 3,
             "image should keep 3 visible rows (original 5 minus 2 clipped)"
         );
+    }
+
+    /// A scroll moves every visible image, so it is the one operation a busy pane repeats.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn scrolling_copies_a_payload_once_and_the_change_log_never() {
+        let payload = ImagePayload {
+            raw: Some(vec![1; 100]),
+            pixels: Some(crate::model::PixelBuffer {
+                width: 40,
+                height: 80,
+                format: crate::model::PixelFormat::Rgba8,
+                data: vec![255; 40 * 80 * 4],
+            }),
+        };
+        let bytes = 100 + 40 * 80 * 4;
+        let mut reg = ImageRegistry::new(10, 0);
+        reg.add_image(
+            ImageProtocol::KittyGraphics,
+            payload,
+            ImagePosition { row: 9, col: 0 },
+            ImageCellSize { rows: 5, cols: 5 },
+            ImagePixelSize {
+                width: 40,
+                height: 80,
+            },
+        );
+        let added = reg.sequence();
+        for row in (0..9).rev() {
+            crate::model::test_work::take();
+            reg.scroll_up(1).unwrap();
+            // The projection's own copy: the pixels and the encoded bytes.
+            assert_eq!(crate::model::test_work::take().clone_bytes, bytes);
+            assert_eq!(reg.images()[0].position.row, row);
+        }
+        // Clients still learn of the move, with the image as it is now.
+        let delta = reg.delta_since(added);
+        assert_eq!(delta.removed, [reg.images()[0].id]);
+        assert_eq!(delta.added, reg.images());
+
+        // Clipped at the top, the image is cropped from its pixels alone.
+        crate::model::test_work::take();
+        reg.scroll_up(1).unwrap();
+        assert!(crate::model::test_work::take().clone_bytes <= bytes - 100);
+        assert_eq!(reg.images()[0].cell_size.rows, 4);
+        reg.scroll_up(4).unwrap();
+        let delta = reg.delta_since(added);
+        assert!(delta.added.is_empty());
+        assert_eq!(delta.removed.len(), 1);
     }
 }
