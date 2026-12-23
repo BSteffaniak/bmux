@@ -1206,6 +1206,7 @@ mod tests {
     mod linux_raw_fenced_input_tests {
         use super::*;
         use bmux_terminal::event::KeyCode;
+        use bmux_test_support::wait::HANG_GUARD;
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::time::{Duration, Instant};
 
@@ -1292,6 +1293,31 @@ mod tests {
 
         async fn next_fenced_event(input: &mut RawFencedInput) -> io::Result<Option<Event>> {
             std::future::poll_fn(|cx| input.poll_event(cx)).await
+        }
+
+        /// Write a key and a lone ESC together, and return once the key arrived and the reader
+        /// (thread `tid`) sleeps again: it read both at once, so it now holds the ESC and
+        /// waits for the rest of its sequence.
+        async fn write_key_and_pending_escape(
+            master: &mut std::fs::File,
+            input: &mut RawFencedInput,
+            tid: libc::c_long,
+        ) {
+            master.write_all(b"x\x1b").unwrap();
+            let key = switchy_async::time::timeout(HANG_GUARD, next_fenced_event(input))
+                .await
+                .expect("the key before the ESC")
+                .unwrap();
+            assert!(
+                matches!(key, Some(Event::Key(key)) if key.code == KeyCode::Char('x')),
+                "expected 'x', got {key:?}"
+            );
+            bmux_test_support::wait::until("the reader to wait for the ESC's sequence", || {
+                std::fs::read_to_string(format!("/proc/self/task/{tid}/status"))
+                    .expect("read reader thread proc status")
+                    .lines()
+                    .any(|line| line.starts_with("State:\tS"))
+            });
         }
 
         #[switchy_async::test]
@@ -1415,7 +1441,7 @@ mod tests {
 
             // Consume initial resize.
             assert_eq!(
-                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                switchy_async::time::timeout(HANG_GUARD, next_fenced_event(&mut input))
                     .await
                     .unwrap()
                     .unwrap(),
@@ -1425,11 +1451,10 @@ mod tests {
             // Lone ESC resolves to KeyCode::Esc once the 30ms disambiguation window elapses.
             let esc_started = Instant::now();
             master.write_all(b"\x1b").unwrap();
-            let esc =
-                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
-                    .await
-                    .expect("lone ESC should resolve")
-                    .unwrap();
+            let esc = switchy_async::time::timeout(HANG_GUARD, next_fenced_event(&mut input))
+                .await
+                .expect("lone ESC should resolve")
+                .unwrap();
             assert!(
                 matches!(esc, Some(Event::Key(key)) if key.code == KeyCode::Esc),
                 "expected Esc, got {esc:?}"
@@ -1440,39 +1465,59 @@ mod tests {
                 esc_started.elapsed()
             );
 
-            // Split CSI sequence arrives within the window as one Up arrow key.
-            master.write_all(b"\x1b").unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-            master.write_all(b"[A").unwrap();
-            let arrow =
-                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+            drop(input);
+
+            // From here the window outlasts the test, so nothing below can come of its end.
+            let (mut master, reader) = raw_pty(80, 24);
+            let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+            let mut input = RawFencedInput::from_raw_input_with_thread_init(
+                reader.with_escape_wait(HANG_GUARD * 30),
+                move || {
+                    // SAFETY: `SYS_gettid` is a side-effect-free Linux syscall.
+                    let _ = tid_tx.send(unsafe { libc::syscall(libc::SYS_gettid) });
+                },
+            )
+            .unwrap();
+            let tid = tid_rx.recv_timeout(HANG_GUARD).expect("reader thread id");
+            assert_eq!(
+                switchy_async::time::timeout(HANG_GUARD, next_fenced_event(&mut input))
                     .await
-                    .expect("split CSI should resolve to Up")
-                    .unwrap();
+                    .unwrap()
+                    .unwrap(),
+                Some(Event::Resize(80, 24))
+            );
+
+            // Split CSI sequence arrives within the window as one Up arrow key.
+            write_key_and_pending_escape(&mut master, &mut input, tid).await;
+            master.write_all(b"[A").unwrap();
+            let arrow = switchy_async::time::timeout(HANG_GUARD, next_fenced_event(&mut input))
+                .await
+                .expect("split CSI should resolve to Up")
+                .unwrap();
             assert!(
                 matches!(arrow, Some(Event::Key(key)) if key.code == KeyCode::Up),
                 "expected Up, got {arrow:?}"
             );
 
-            // Fencing while a lone ESC timer is armed wakes poll(2) immediately
-            // and discards the pending ESC byte.
-            master.write_all(b"\x1b").unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-            let fence_started = Instant::now();
-            input.drain_and_reset().unwrap();
-            assert!(
-                fence_started.elapsed() < Duration::from_millis(20),
-                "fence should interrupt pending ESC wait immediately, took {:?}",
-                fence_started.elapsed()
-            );
+            // Fencing while a lone ESC timer is armed wakes poll(2) instead of waiting for
+            // the timer, which is an hour away, and discards the pending ESC byte.
+            write_key_and_pending_escape(&mut master, &mut input, tid).await;
+            let (fenced_tx, fenced_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let result = input.drain_and_reset();
+                let _ = fenced_tx.send((input, result));
+            });
+            let (mut input, fenced) = fenced_rx
+                .recv_timeout(HANG_GUARD)
+                .expect("a fence must interrupt the pending ESC wait, not wait it out");
+            fenced.unwrap();
             input.resume().unwrap();
 
             master.write_all(b"k").unwrap();
-            let key =
-                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
-                    .await
-                    .expect("fresh key after ESC fence")
-                    .unwrap();
+            let key = switchy_async::time::timeout(HANG_GUARD, next_fenced_event(&mut input))
+                .await
+                .expect("fresh key after ESC fence")
+                .unwrap();
             assert!(
                 matches!(key, Some(Event::Key(key)) if key.code == KeyCode::Char('k')),
                 "expected 'k', got {key:?}"

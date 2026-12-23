@@ -85,19 +85,15 @@ impl RawInputPacket {
 }
 
 struct Decoder {
+    /// How long a lone ESC waits for the rest of a sequence.
+    escape_wait: Duration,
     pending: Vec<u8>,
     since: Option<Instant>,
     failed: bool,
 }
 impl Default for Decoder {
     fn default() -> Self {
-        // Fixed capacity avoids reallocating un-wiped private prefixes while a
-        // fragmented key/paste frame is being assembled.
-        Self {
-            pending: Vec::with_capacity(MAX_PENDING),
-            since: None,
-            failed: false,
-        }
+        Self::new(ESC_WAIT)
     }
 }
 impl Drop for Decoder {
@@ -107,6 +103,17 @@ impl Drop for Decoder {
     }
 }
 impl Decoder {
+    fn new(escape_wait: Duration) -> Self {
+        // Fixed capacity avoids reallocating un-wiped private prefixes while a
+        // fragmented key/paste frame is being assembled.
+        Self {
+            escape_wait,
+            pending: Vec::with_capacity(MAX_PENDING),
+            since: None,
+            failed: false,
+        }
+    }
+
     fn feed(&mut self, bytes: &[u8], now: Instant) -> io::Result<()> {
         if self.failed || self.pending.len().saturating_add(bytes.len()) > MAX_PENDING {
             self.failed = true;
@@ -163,7 +170,7 @@ impl Decoder {
             return None;
         }
         self.since
-            .map(|since| since + ESC_WAIT)
+            .and_then(|since| since.checked_add(self.escape_wait))
             .filter(|deadline| *deadline > now)
     }
 
@@ -184,7 +191,7 @@ impl Decoder {
         let bytes = &self.pending;
         let expired = self
             .since
-            .is_some_and(|since| now.saturating_duration_since(since) >= ESC_WAIT);
+            .is_some_and(|since| now.saturating_duration_since(since) >= self.escape_wait);
         // Never reinterpret a delayed recognized paste opener as executable keys.
         if bytes.len() > 1 && b"\x1b[200~".starts_with(bytes) {
             return Ok(None);
@@ -567,6 +574,14 @@ impl RawInput {
         })
     }
 
+    /// Wait `wait` (30 ms unless set) for the rest of a sequence after an ESC,
+    /// before taking it for the Escape key.
+    #[must_use]
+    pub const fn with_escape_wait(mut self, wait: Duration) -> Self {
+        self.decoder.escape_wait = wait;
+        self
+    }
+
     /// A handle that interrupts [`Self::wait`] from any thread.
     #[must_use]
     pub fn waker(&self) -> InputWaker {
@@ -675,7 +690,7 @@ impl RawInput {
         use bmux_wipe::Wipe;
         use std::os::fd::AsRawFd;
         self.decoder.pending.wipe();
-        self.decoder = Decoder::default();
+        self.decoder = Decoder::new(self.decoder.escape_wait);
         // SAFETY: the descriptor is live and exclusively owned by this reader.
         if unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) } != 0 {
             return Err(io::Error::last_os_error());
