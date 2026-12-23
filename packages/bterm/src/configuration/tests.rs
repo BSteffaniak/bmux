@@ -754,3 +754,99 @@ fn self_declared_default_scope_cannot_widen_beyond_panes() {
             .is_empty()
     );
 }
+
+/// Window, cursor, alert, keyboard and attach settings resolve from `[bterm]`, and values no
+/// window or terminal could use are refused.
+#[test]
+fn daily_driver_settings_resolve_and_invalid_values_are_refused() {
+    let mut input = inputs();
+    input.bterm = family(
+        "/daily.toml",
+        r##"
+[bterm.window]
+width = 1400.0
+height = 900.0
+app_id = "bterm-work"
+[bterm.cursor]
+shape = "bar"
+blink = true
+color = "#ff8000"
+[bterm.alerts]
+visual_bell = "unfocused"
+bell_command = ["paplay", "bell.oga"]
+[bterm.keyboard]
+option_as_alt = "left"
+toggle_fullscreen = ["f11"]
+[bterm.attach]
+runtime = "default"
+"##,
+    );
+    let resolved = input.resolve().unwrap();
+    let native = &resolved.native;
+    assert_eq!((native.window.width, native.window.height), (1400.0, 900.0));
+    assert_eq!(native.window.app_id, "bterm-work");
+    assert!(native.window.remember_size);
+    assert_eq!(native.cursor.shape, CursorShape::Bar);
+    assert!(native.cursor.blink);
+    assert_eq!(native.alerts.visual_bell, crate::alerts::When::Unfocused);
+    assert_eq!(native.keyboard.option_as_alt, OptionAsAlt::Left);
+    assert_eq!(native.keyboard.toggle_fullscreen, ["f11"]);
+    assert_eq!(native.attach.runtime.as_deref(), Some("default"));
+    let palette = terminal_palette(&resolved.bmux, &native.cursor);
+    assert_eq!(palette.cursor, Some([0xff, 0x80, 0x00]));
+    for invalid in [
+        "[bterm.window]\nwidth = 10.0\n",
+        "[bterm.window]\napp_id = 'has space'\n",
+        "[bterm.cursor]\ncolor = 'orange'\n",
+        "[bterm.cursor]\nblink_interval_ms = 5\n",
+        "[bterm.keyboard]\ntoggle_maximized = ['ctrl+nope']\n",
+        "[bterm.attach]\nruntime = '../elsewhere'\n",
+    ] {
+        input.bterm = family("/invalid.toml", invalid);
+        assert!(input.resolve().is_err(), "{invalid}");
+    }
+}
+
+/// The palette cells are drawn in is BMUX's `behavior.terminal_colors`, the colors panes report.
+#[test]
+fn the_drawn_palette_is_the_reported_one() {
+    let mut input = inputs();
+    input.bmux = family(
+        "/bmux.toml",
+        "[behavior.terminal_colors]\nforeground = '#c0c0c0'\nbackground = '#101820'\npalette = ['#010203']\n",
+    );
+    let resolved = input.resolve().unwrap();
+    let palette = terminal_palette(&resolved.bmux, &resolved.native.cursor);
+    assert_eq!(palette.foreground, [0xc0, 0xc0, 0xc0]);
+    assert_eq!(palette.background, [0x10, 0x18, 0x20]);
+    assert_eq!(palette.ansi[0], [1, 2, 3]);
+    assert_eq!(
+        palette.ansi[1..],
+        bmux_terminal_protocol::DEFAULT_ANSI[1..],
+        "unset entries are the defaults panes report"
+    );
+    assert_eq!(
+        bterm_native_renderer::palette::DEFAULT_ANSI,
+        bmux_terminal_protocol::DEFAULT_ANSI
+    );
+}
+
+/// A managed companion does not start remote access the host's own server already serves,
+/// unless asked.
+#[test]
+fn managed_companions_leave_remote_access_to_the_host_unless_asked() {
+    let mut input = inputs();
+    input.bmux = family(
+        "/bmux.toml",
+        "[plugins.settings.\"bmux.connections\".remote]\nauto_start = true\nbind_addr = '0.0.0.0:7443'\n",
+    );
+    let snapshot = |input: &ConfigInputs| -> bmux_toml::Value {
+        bmux_toml::from_str(&input.resolve().unwrap().bmux_toml).unwrap()
+    };
+    let remote = |value: &bmux_toml::Value| {
+        value["plugins"]["settings"]["bmux.connections"]["remote"]["auto_start"].as_bool()
+    };
+    assert_eq!(remote(&snapshot(&input)), Some(false));
+    input.bterm = family("/bterm.toml", "[bterm.companion]\nremote_access = true\n");
+    assert_eq!(remote(&snapshot(&input)), Some(true));
+}

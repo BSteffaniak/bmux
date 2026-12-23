@@ -1113,20 +1113,7 @@ impl<W: AttachWorker> Application<W> {
                 context.request_redraw();
             }
             PlatformEvent::CloseRequested => {
-                if let Some(file) = &self.size_file
-                    && !context.fills_screen()
-                {
-                    let size = context.logical_size();
-                    if let Err(error) = crate::window_size::save(
-                        file,
-                        crate::window_size::RememberedSize {
-                            width: size.width,
-                            height: size.height,
-                        },
-                    ) {
-                        eprintln!("bterm: window size not remembered: {error}");
-                    }
-                }
+                self.remember_size(context);
                 self.typography.flush();
                 self.worker.flush_pane_zoom();
                 if let Some(output) = &self.output {
@@ -1137,6 +1124,7 @@ impl<W: AttachWorker> Application<W> {
             }
             event @ (PlatformEvent::Wake | PlatformEvent::RedrawRequested) => {
                 if self.worker.check()? {
+                    self.remember_size(context);
                     self.typography.flush();
                     self.worker.flush_pane_zoom();
                     context.exit();
@@ -1412,6 +1400,27 @@ impl<W: AttachWorker> Application<W> {
             }
         }
         Ok(())
+    }
+
+    /// Save the window's size for the next window (`[bterm.window].remember_size`), unless the
+    /// screen chose it (maximized, fullscreen).
+    fn remember_size(&self, context: &WindowContext<'_>) {
+        let Some(file) = &self.size_file else {
+            return;
+        };
+        if context.fills_screen() {
+            return;
+        }
+        let size = context.logical_size();
+        if let Err(error) = crate::window_size::save(
+            file,
+            crate::window_size::RememberedSize {
+                width: size.width,
+                height: size.height,
+            },
+        ) {
+            eprintln!("bterm: window size not remembered: {error}");
+        }
     }
 
     /// Take what the attachment has for the window itself: a new title, and alerts to ring.
@@ -1761,8 +1770,9 @@ fn window_options(
     remembered: Option<crate::window_size::RememberedSize>,
 ) -> WindowOptions {
     let window = &native.window;
-    let (width, height) =
-        remembered.map_or((window.width, window.height), |size| (size.width, size.height));
+    let (width, height) = remembered.map_or((window.width, window.height), |size| {
+        (size.width, size.height)
+    });
     WindowOptions {
         decorations: window.decorations,
         initial_size: bterm_native_platform::LogicalSize { width, height },
@@ -3138,6 +3148,56 @@ mod tests {
             alerts: crate::alerts::AlertInbox::default(),
             title: crate::window_title::TitleSlot::default(),
         }
+    }
+
+    /// The window opens at the remembered size when there is one, else the configured one,
+    /// with the configured identity and states.
+    #[test]
+    fn window_options_follow_configuration_and_the_remembered_size() {
+        let mut native = crate::configuration::NativeConfiguration::default();
+        native.window.width = 1200.0;
+        native.window.height = 700.0;
+        native.window.app_id = "bterm-work".into();
+        native.window.maximized = true;
+        native.keyboard.option_as_alt = crate::configuration::OptionAsAlt::Left;
+        let options = window_options(&native, None);
+        assert_eq!(
+            (options.initial_size.width, options.initial_size.height),
+            (1200.0, 700.0)
+        );
+        assert_eq!(options.app_id, "bterm-work");
+        assert!(options.maximized && !options.fullscreen);
+        assert_eq!(
+            options.option_as_alt,
+            bterm_native_platform::input::OptionAsAlt::Left
+        );
+        let remembered = window_options(
+            &native,
+            Some(crate::window_size::RememberedSize {
+                width: 800.5,
+                height: 600.0,
+            }),
+        );
+        assert_eq!(
+            (
+                remembered.initial_size.width,
+                remembered.initial_size.height
+            ),
+            (800.5, 600.0)
+        );
+    }
+
+    /// `--runtime NAME` names a standard runtime, never a path, and excludes explicit roots.
+    #[test]
+    fn standard_runtime_selection_takes_a_name() {
+        assert!(Arguments::try_parse_from(["bterm", "--runtime", "default"]).is_ok());
+        assert!(Arguments::try_parse_from(["bterm", "--runtime", "../x"]).is_err());
+        assert!(
+            Arguments::try_parse_from(["bterm", "--runtime", "default", "--runtime-root", "/a"])
+                .is_err()
+        );
+        let roots = crate::runtime_paths::RuntimeRoots::standard("work").unwrap();
+        assert!(roots.runtime_dir.ends_with("runtimes/work"));
     }
 
     #[test]
