@@ -430,3 +430,123 @@ Attaching again to the running companion: release 8.5 s to 1.5 s, debug 49.7 s
 to 7.8 s (minimums). Measured with a small frontend running the real launch path
 (`managed-connect`'s code) against real `bmux` companions, with the real `bterm`
 executable in the bundle as a payload; release is five runs, debug four.
+
+## HW6: recording export
+
+A GIF export draws and compresses frames on a pool of worker threads that lives
+as long as the export, and can write a video through `ffmpeg` instead. Settings
+are in [images.md](../images.md#optional-auto-export-for-user-initiated-recordings).
+
+- **Pipelined GIF encoder.** `bmux_gif`'s workers compress frames while the
+  export draws the next ones. At most two frames per thread (128 MiB of pixels)
+  wait, and frames are written in order. Half the machine's cores work, unless
+  `recording.export.threads` says otherwise.
+- **Parallel rows.** The rows of a frame that are not cached are drawn on the
+  same pool.
+- **Video.** `ffmpeg` gets raw frames through a pipe. An encoder is used only
+  after it has encoded a short trial of the export's size that decodes again.
+  Automatic exports stay GIF until `recording.export.format` says otherwise.
+
+### Export time and size
+
+Ryzen 9 7945HX (16 cores, 32 threads), old and new builds alternating, while other
+builds kept the load average between 12 and 37. "Old" is b0afd8e85.
+
+The export benchmark (160x45 cells, 24 fps, 1440x765 pixels), release build,
+median wall time and range:
+
+| Recording | Runs each | Old | New | Speedup | Size |
+| --- | --- | --- | --- | --- | --- |
+| 15 s | 5 | 6.9 s (4.8 to 8.1) | 3.9 s (2.6 to 4.3) | 1.8x | 39.0 MB |
+| 300 s | 3 | 138 s (123 to 144) | 77 s (74 to 77) | 1.8x | 841 MB |
+
+The 300 s runs are from a build whose export threads still ran at the lowest
+priority; the final one was not timed at that length. The new export spends about
+10% more CPU time.
+
+Old and new files are byte for byte the same (SHA-256), at both lengths, and for
+1, 2, 7 and 16 workers.
+
+### Why the export runs at normal priority
+
+The lowest priority (`SCHED_IDLE`) and nice 19 were tried and taken out. Keystroke
+echo in a pane of an isolated debug-build server that was exporting, with 32 busy
+loops beside it, 8 windows each:
+
+| Export threads | Echo p99 | Echoes over 60 ms | Windows with a pause over 200 ms |
+| --- | --- | --- | --- |
+| Normal | 30 ms | 7 | 0 of 8 |
+| Nice 19 | 40 ms | 40 | 1 of 8 |
+| `SCHED_IDLE` | 34 ms | 38 | 2 of 8 |
+
+With only 4 threads for the server and no busy loops the p99 was 11.4 ms under
+`SCHED_IDLE`, 15.3 ms at normal priority and 19.3 ms in the old build (3 runs
+each). The pauses were nearly all waits for the disk, not for a core, and the old
+build has them too: these servers had rolling recording on, see below.
+
+### Video formats
+
+Video of the 15 s recording, new build, median of 3 runs, trial included:
+
+| Encoder | Time | Size |
+| --- | --- | --- |
+| GIF, for comparison | 2.7 s | 39.0 MB |
+| `libx264`, lossless | 4.0 s | 34.0 MB |
+| `libsvtav1` | 3.8 s | 10.9 MB |
+| `libvpx-vp9` (WebM) | 4.7 s | 11.2 MB |
+| `hevc_vaapi`, Radeon | 3.0 s | 21.9 MB |
+| `h264_vaapi`, Radeon | 3.1 s | 35.9 MB |
+
+The GPU encoders beat the CPU ones on time, not on size, and nothing beats GIF
+on time here: drawing the frames takes most of it.
+
+### Recording can pause the display while the disk is busy
+
+This is on master, older than this work, and still open. With rolling recording
+on, a pane's keystroke echo can stop for a second or more when another
+program keeps the disk busy. Four isolated servers of the old build were typed into at
+once for 40 s, beside a program that kept writing and syncing 1 MB blocks, in 6
+rounds (about 1,700 keys per server and round):
+
+| Rolling recording | Diagnostic events | Rounds with a pause over 200 ms | Longest echo |
+| --- | --- | --- | --- |
+| On | On | 3 of 6 | 1079 ms |
+| On | Off | 2 of 6 | 1266 ms |
+| Off | On | 0 of 6 | 135 ms |
+| Off | Off | 0 of 6 | 58 ms |
+
+The median and the p99 are alike in all four. From the code, the cause is the
+recording queue: a pane's reader hands its output to the recording before it
+shows it, and waits when 64 events are queued, while the recording's writer waits
+for `fsync`.
+
+It takes a recording: rolling recording is off by default
+(`recording.rolling_window_secs = 0`). Manual recordings use the same queue, but
+were not measured.
+
+### GPUs that must stay closed
+
+GPUs in `rendering.exclude_adapters` do not encode either. **A number there turns
+every hardware encoder off**: it is an index, and learning which GPU has it would
+mean opening them. Name the vendor (`"nvidia"`) to exclude one GPU only.
+
+No cheap check tells that an NVIDIA GPU has failed: on a machine with a faulted
+RTX 4070, sysfs describes it as healthy. So each trial is bounded: a child that
+hangs, ignores `SIGTERM` or survives even a kill is passed over for the next
+encoder, and its GPU is left alone for an hour or until the server restarts.
+Tests stage each case with a stand-in for `ffmpeg`.
+
+Tests and the export benchmark use CPU encoders only.
+`BMUX_TEST_HARDWARE_ENCODERS` (such as `vaapi`) adds others to the test, and
+`BMUX_EXPORT_BENCH_ENCODERS` picks the benchmark's.
+
+### Not tested
+
+- NVENC and VideoToolbox: written, never run.
+- The Windows part (no console window for `ffmpeg`): never compiled, as the
+  toolchain has no such target.
+- AV1 and VP9 over VAAPI: this Radeon has neither encoder, and the trial refuses
+  them.
+
+Still open: a recording queue that never holds up the display, with one `fsync`
+per batch of events.
