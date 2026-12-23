@@ -212,6 +212,9 @@ pub enum AdoptRegion {
     },
 }
 
+/// A region's bytes as an image keeps them (padding may be uninitialized).
+pub type RegionBytes = Box<[std::mem::MaybeUninit<u8>]>;
+
 /// A space's regions as a realm image keeps them ([`Space::export_regions`]).
 #[derive(Debug)]
 pub struct ExportedRegions {
@@ -220,7 +223,7 @@ pub struct ExportedRegions {
     /// Every region in order, as [`Space::adopt_regions`] takes them.
     pub regions: Box<[AdoptRegion]>,
     /// The regions holding cells: their index and bytes (from the region's start).
-    pub copies: Box<[(u32, Box<[u8]>)]>,
+    pub copies: Box<[(u32, RegionBytes)]>,
 }
 
 /// A field of an image cell that owns memory outside the cage, written fresh into each
@@ -1546,12 +1549,10 @@ impl Space {
     /// when the space itself holds adopted cells.
     #[must_use]
     pub fn export_regions(&self) -> Option<ExportedRegions> {
-        let state = self.state.borrow();
-        let pending =
-            state.unswept.iter().any(|u| !u.is_empty()) || !state.unswept_large.is_empty();
-        if pending || state.regions.iter().any(|r| r.immortal || r.unswept) {
+        if !self.exportable() {
             return None;
         }
+        let state = self.state.borrow();
         let mut regions = Vec::with_capacity(state.regions.len());
         let mut copies = Vec::new();
         let mut index = 0;
@@ -1579,30 +1580,39 @@ impl Space {
             };
             regions.push(description);
             if len > 0 {
-                // SAFETY: an active region's bytes up to its bump are committed and its cells'
-                // headers initialized (invariants 1–3); nothing writes them while `state` is
-                // borrowed.
-                let mut bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        self.base.as_ptr().add(index * REGION_BYTES).cast_const(),
+                // The region's bytes as they are (padding included, which may be
+                // uninitialized: kept as `MaybeUninit`, never read as bytes).
+                let mut bytes: RegionBytes = Box::new_uninit_slice(len);
+                // SAFETY: an active region's bytes up to its bump are committed (invariants
+                // 1–3), and nothing writes them while `state` is borrowed; `bytes` holds `len`.
+                unsafe {
+                    bytes.as_mut_ptr().copy_from_nonoverlapping(
+                        self.base
+                            .as_ptr()
+                            .add(index * REGION_BYTES)
+                            .cast_const()
+                            .cast(),
                         len,
-                    )
+                    );
                 }
-                .to_vec();
                 #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
                 for g in state.boundaries(index) {
                     let at = g.raw() as usize * GRANULE - index * REGION_BYTES;
-                    let kind = u32::from_ne_bytes(bytes[at..at + 4].try_into().ok()?);
-                    if kind == KIND_FREE {
-                        continue;
+                    assert!(at + HEADER <= len, "a cell header inside its region");
+                    #[allow(clippy::cast_ptr_alignment)] // Read and written unaligned.
+                    let header = bytes.as_mut_ptr().wrapping_add(at).cast::<Header>();
+                    // SAFETY: every cell boundary holds an initialized header (invariant 1),
+                    // copied in whole above; unaligned access, as the buffer is bytes.
+                    unsafe {
+                        let mut h = header.read_unaligned();
+                        if h.kind != KIND_FREE {
+                            h.flags = (h.flags & !((1 << SIZE_SHIFT) - 1)) | SURVIVED | IMMORTAL;
+                            header.write_unaligned(h);
+                        }
                     }
-                    let flags = u32::from_ne_bytes(bytes[at + 4..at + 8].try_into().ok()?);
-                    let kept = flags & !((1 << SIZE_SHIFT) - 1);
-                    bytes[at + 4..at + 8]
-                        .copy_from_slice(&(kept | SURVIVED | IMMORTAL).to_ne_bytes());
                 }
                 #[allow(clippy::cast_possible_truncation)] // Region indexes fit 32 bits.
-                copies.push((index as u32, bytes.into_boxed_slice()));
+                copies.push((index as u32, bytes));
             }
             index += span;
         }
@@ -1611,6 +1621,16 @@ impl Space {
             regions: regions.into_boxed_slice(),
             copies: copies.into_boxed_slice(),
         })
+    }
+
+    /// Whether [`Space::export_regions`] can export the space now: every sweep finished, and
+    /// no adopted cells of its own.
+    #[must_use]
+    pub fn exportable(&self) -> bool {
+        let state = self.state.borrow();
+        let pending =
+            state.unswept.iter().any(|u| !u.is_empty()) || !state.unswept_large.is_empty();
+        !pending && !state.regions.iter().any(|r| r.immortal || r.unswept)
     }
 
     /// Takes over a realm image's regions ([`Space::export_regions`]) in this fresh space:
@@ -1657,7 +1677,7 @@ impl Space {
             // nothing else refers to the fresh space's memory yet.
             unsafe {
                 base.add(at)
-                    .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                    .copy_from_nonoverlapping(bytes.as_ptr().cast(), bytes.len());
             }
         }
         let (old, new) = (image.base, base as usize);

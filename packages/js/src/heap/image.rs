@@ -13,7 +13,10 @@
 //! code, host closures, element buffers, collections, regular expressions, ...) makes it
 //! decline, and the caller builds its realm as before.
 
-use super::space::{ExportedRegions, KIND_BIGINT, KIND_ENV, KIND_OBJECT, OwnedField, Space};
+use super::space::{
+    ExportedRegions, KIND_BIGINT, KIND_ENV, KIND_FREE, KIND_OBJECT, KIND_ROPE, KIND_SLOTS,
+    KIND_STR8, KIND_STR16, OwnedField, Space,
+};
 use super::{Heap, SpaceOptions};
 use crate::object::{NativeImpl, ObjectKind, Props};
 use crate::value::Gc;
@@ -85,13 +88,14 @@ fn owned_fields(
     out: &mut Vec<(Gc, OwnedField)>,
     closures: &mut Vec<Box<[u32]>>,
 ) -> Result<(), Declined> {
-    if let Props::Dict(d) = &o.props {
+    let (props, elements, kind) = o.image_parts();
+    if let Props::Dict(d) = props {
         out.push((g, OwnedField::Dict(d.clone())));
     }
-    if !o.elements.is_unallocated() {
-        out.push((g, OwnedField::Elements(o.elements.clone())));
+    if !elements.is_unallocated() {
+        out.push((g, OwnedField::Elements(elements.clone())));
     }
-    match &o.kind {
+    match kind {
         ObjectKind::Ordinary
         | ObjectKind::Host { .. }
         | ObjectKind::Array { .. }
@@ -106,18 +110,32 @@ fn owned_fields(
         | ObjectKind::MapIterator { .. }
         | ObjectKind::Error(None) => Ok(()),
         ObjectKind::Native(n) => {
-            if !matches!(n.imp, NativeImpl::Builtin(_) | NativeImpl::Id(_)) {
+            let crate::object::NativeFunction {
+                imp,
+                data,
+                constructor: _,
+                realm: _,
+            } = &**n;
+            if !matches!(imp, NativeImpl::Builtin(_) | NativeImpl::Id(_)) {
                 return Err(Declined::Cell("host closure"));
             }
-            if n.data.capacity() != 0 {
-                out.push((g, OwnedField::NativeData(n.data.clone())));
+            if data.capacity() != 0 {
+                out.push((g, OwnedField::NativeData(data.clone())));
             }
             Ok(())
         }
         ObjectKind::Function(c) => {
-            let path = name_code(&c.code).ok_or(Declined::Cell("code outside the scripts"))?;
+            let crate::object::Closure {
+                code,
+                env: _,
+                home: _,
+                class,
+                is_class_constructor: _,
+                realm: _,
+            } = &**c;
+            let path = name_code(code).ok_or(Declined::Cell("code outside the scripts"))?;
             closures.push(path);
-            out.push((g, OwnedField::Closure(c.class.clone())));
+            out.push((g, OwnedField::Closure(class.clone())));
             Ok(())
         }
         _ => Err(Declined::Cell("object kind")),
@@ -139,12 +157,14 @@ impl Heap {
         if !self.pins.is_empty() {
             return Err(Declined::State("pinned cells"));
         }
-        let regions = self.space.export_regions().ok_or(Declined::Unswept)?;
+        if !self.space.exportable() {
+            return Err(Declined::Unswept);
+        }
         let mut owned = Vec::new();
         let mut closures = Vec::new();
         let mut layouts = Vec::new();
-        // Every sweep is finished (`export_regions` checked): every cell not free is live, and
-        // its payload is copied.
+        // Every sweep is finished (checked above): every cell not free is live, and its payload
+        // is copied. The cells are checked before any byte is copied.
         for g in self.space.all_cells() {
             match self.space.kind(g) {
                 KIND_OBJECT => {
@@ -154,21 +174,32 @@ impl Heap {
                 }
                 KIND_ENV => {
                     let env = self.space.env(g).ok_or(Declined::Cell("environment"))?;
-                    if let Some(layout) = &env.layout {
+                    let super::Env {
+                        slots: _,
+                        parent: _,
+                        layout,
+                        with_object: _,
+                        extra_vars: _,
+                        var_scope: _,
+                        module,
+                    } = env;
+                    if let Some(layout) = layout {
                         layouts.push(
                             (names.layout)(layout).ok_or(Declined::Cell("environment layout"))?,
                         );
                         owned.push((g, OwnedField::EnvLayout));
                     }
-                    if env.module.is_some() {
+                    if module.is_some() {
                         return Err(Declined::Cell("module environment"));
                     }
                 }
-                KIND_BIGINT => return Err(Declined::Cell("BigInt")),
                 // Strings, ropes and slot cells hold plain data and cell handles.
-                _ => {}
+                KIND_STR8 | KIND_STR16 | KIND_ROPE | KIND_SLOTS | KIND_FREE => {}
+                KIND_BIGINT => return Err(Declined::Cell("BigInt")),
+                _ => return Err(Declined::Cell("cell kind")),
             }
         }
+        let regions = self.space.export_regions().ok_or(Declined::Unswept)?;
         Ok(HeapImage {
             regions,
             owned: owned.into_boxed_slice(),

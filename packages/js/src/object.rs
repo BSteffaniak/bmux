@@ -1026,6 +1026,20 @@ pub struct OwnProperty {
 }
 
 impl Object {
+    /// Every field that can own memory outside the cell space, for a realm image's capture:
+    /// destructured exhaustively, so a new field must be considered there (`proto` is a cell
+    /// handle and `meta` plain bits).
+    pub(crate) const fn image_parts(&self) -> (&Props, &crate::heap::Elements, &ObjectKind) {
+        let Self {
+            proto: _,
+            meta: _,
+            props,
+            elements,
+            kind,
+        } = self;
+        (props, elements, kind)
+    }
+
     /// Creates an object.
     #[must_use]
     pub const fn new(proto: Option<Gc>, kind: ObjectKind) -> Self {

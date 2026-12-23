@@ -473,7 +473,12 @@ writes recorded by the barrier. Capture declines a realm holding anything else t
 memory outside the cage (compiled closures, host closures, element buffers, collections,
 regular expressions, `BigInt`s), and its runtime then simply builds its realm as before;
 `RuntimeOptions::realm_image = false` turns copying off. A bare realm is some 500 cells (128
-builtin functions, the rest made on first use).
+builtin functions, the rest made on first use). Image cells are never freed in a copy: they
+are roots of every major collection (their sizes, outside memory included, count toward its
+live bytes and the heap bound), a `WeakRef` to one never clears, and the image's free cells
+and empty regions stay as they were (their address space is not reused). A capture that
+declines is remembered for its base, so later runtimes on it build their realm without
+trying again; the cells are checked before anything is copied or collected for nothing.
 
 Script images (design, being built). A realm can also be captured after scripts ran, when
 their code came from code-cache bytes (`Runtime::capture_realm_image`, then

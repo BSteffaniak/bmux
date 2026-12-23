@@ -218,15 +218,35 @@ pub fn offer(rt: &mut Runtime, base: &Arc<AtomBase>) {
     let has = |images: &[Arc<RealmImage>]| {
         images.len() >= MAX_IMAGES || images.iter().any(|i| Arc::ptr_eq(&i.base, base))
     };
-    if has(&images()) {
+    if has(&images()) || declined(base) {
         return;
     }
-    if let Ok(image) = capture(rt, base) {
-        let mut images = images();
-        if !has(&images) {
-            images.push(Arc::new(image));
+    match capture(rt, base) {
+        Ok(image) => {
+            let mut images = images();
+            if !has(&images) {
+                images.push(Arc::new(image));
+            }
         }
+        // Every runtime on the base builds the same realm: none tries again.
+        Err(_) => DECLINED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(base)),
     }
+}
+
+/// Bases whose realm a capture declined (weak: a base that is gone frees its entry, and its
+/// address cannot be reused while the entry exists).
+static DECLINED: Mutex<Vec<std::sync::Weak<AtomBase>>> = Mutex::new(Vec::new());
+
+/// Whether a capture of the realm on `base` declined before.
+fn declined(base: &Arc<AtomBase>) -> bool {
+    let mut declined = DECLINED.lock().unwrap_or_else(PoisonError::into_inner);
+    declined.retain(|b| b.strong_count() > 0);
+    declined
+        .iter()
+        .any(|b| std::ptr::eq(b.as_ptr(), Arc::as_ptr(base)))
 }
 
 /// Captures `rt`'s realm (right after it was built); declines, saying why (diagnostics),
@@ -385,6 +405,34 @@ mod tests {
         assert!(expected.lines().count() > 1000, "{expected}");
         assert_eq!(run(&mut built, DUMP), expected);
         assert_eq!(run(&mut copied, DUMP), expected);
+    }
+
+    #[test]
+    fn copied_realms_count_what_realm_objects_hold() {
+        let (base, _built, mut copied) = runtimes();
+        let options = |image: bool| RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            max_heap_bytes: Some(16 << 20),
+            realm_image: image,
+            ..RuntimeOptions::default()
+        };
+        // Live bytes after a major collection count the copied cells as a built realm's.
+        copied.collect_garbage();
+        let mut built = Runtime::new(options(false));
+        built.collect_garbage();
+        assert!(
+            copied.heap.bytes * 2 > built.heap.bytes,
+            "{} / {}",
+            copied.heap.bytes,
+            built.heap.bytes
+        );
+        // Growing a realm object (the global object's properties) hits the heap bound in a
+        // copy as in a built realm.
+        let grow = "for (let i = 0; i < 3e6; i++) globalThis['p' + i] = i; 'grew'";
+        let mut copy = Runtime::new(options(true));
+        let in_copy = run(&mut copy, grow);
+        assert_eq!(in_copy, run(&mut built, grow));
+        assert!(in_copy.starts_with("<error"), "{in_copy}");
     }
 
     #[test]

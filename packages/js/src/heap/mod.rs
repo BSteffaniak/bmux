@@ -1032,11 +1032,15 @@ impl Heap {
     }
 
     /// A major collection's extra roots: immortal (adopted image) cells are never marked,
-    /// so their children are marked here.
+    /// so their children are marked here. They are live, so their sizes (cells and the memory
+    /// they own outside the cage, which grows as scripts add to realm objects) count toward
+    /// the live bytes the heap bound and collection pacing see.
     fn mark_immortal_children(&mut self) {
         for g in self.space.immortal_cells() {
             if self.space.is_live(g) {
-                self.mark_children(g);
+                let Self { space, marker, .. } = self;
+                let bytes = children(space, g, &mut Marking { space, marker });
+                marker.live_bytes += bytes;
             }
         }
     }
