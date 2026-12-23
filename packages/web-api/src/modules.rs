@@ -122,7 +122,11 @@ impl ModuleLoader for PageModules {
     fn load(&self, url: &str) -> Result<String, String> {
         self.host
             .fetch(url)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            // Valid UTF-8 (nearly every module) becomes the text without a copy.
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+            })
             .map_err(|message| format!("cannot load module {url}: {message}"))
     }
 }

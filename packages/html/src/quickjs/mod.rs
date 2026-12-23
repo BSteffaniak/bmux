@@ -1410,7 +1410,13 @@ impl QuickJs {
                         bmux_web_fetch::Destination::Script,
                         crossorigin.as_deref(),
                     ) {
-                        Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), url),
+                        // Valid UTF-8 (nearly every script) becomes the text without a copy.
+                        Ok(bytes) => (
+                            String::from_utf8(bytes).unwrap_or_else(|e| {
+                                String::from_utf8_lossy(e.as_bytes()).into_owned()
+                            }),
+                            url,
+                        ),
                         // The document script pass reports the failure.
                         Err(_) => continue,
                     }
