@@ -7144,6 +7144,7 @@ dependencies = [
  "libm",
  "switchy_deflate",
  "switchy_digest",
+ "switchy_thread",
 ]
 
 [[package]]

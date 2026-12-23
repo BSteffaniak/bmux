@@ -2,6 +2,8 @@
 use crate::Raster;
 use std::io::{Error, Result};
 
+mod bands;
+
 fn length(width: u32, height: u32, channels: usize) -> Result<usize> {
     if width == 0 || height == 0 {
         return Err(Error::other("empty raster"));
@@ -121,8 +123,9 @@ pub fn overlay(dst: &mut Raster, src: &Raster, left: i64, top: i64) -> Result<()
     }
     Ok(())
 }
-/// Equivalent image-0.25.10 Lanczos3 passes for RGBA8. Checkpoints occur within
-/// tap accumulation (at most 64 taps), retaining f32 operation order/rounding.
+/// Equivalent image-0.25.10 Lanczos3 passes for RGBA8, retaining f32 operation
+/// order/rounding. Checkpoints occur before each output row, and before each 64
+/// source rows it takes.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -137,23 +140,116 @@ pub fn lanczos3(
     validate(source)?;
     if (source.width, source.height) == (width, height) {
         if cancelled() {
-            return Err(Error::new(
-                std::io::ErrorKind::Interrupted,
-                "resampling cancelled",
-            ));
+            return Err(interrupted());
         }
         return Ok(source.clone());
     }
+    let stride = source.width as usize * 4;
     resample(
         (source.width, source.height),
         (width, height),
-        |x, y| {
-            let i = offset(source.width, x, y);
-            std::array::from_fn(|c| f32::from(source.rgba[i + c]))
-        },
-        |v| v.clamp(0., 255.).round() as u8,
+        |y, weights, sums| add_rows(&source.rgba[y * stride..], stride, weights, sums),
+        narrow_row,
         cancelled,
     )
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// Add the rows starting `stride` apart in `rows`, each times its weight, to `sums`: in row
+    /// order for every sample, so the rounding does not depend on how many go at a time.
+    fn add_rows(rows: &[u8], stride: usize, weights: &[f32], sums: &mut [f32]) {
+        // A cache line of each row, which is as many samples as keep their sums in registers.
+        const LANES: usize = 64;
+        let (blocks, rest) = sums.as_chunks_mut::<LANES>();
+        let done = blocks.len() * LANES;
+        for (n, block) in blocks.iter_mut().enumerate() {
+            let mut sum = *block;
+            for (y, &w) in weights.iter().enumerate() {
+                let at = y * stride + n * LANES;
+                let row: &[u8; LANES] = rows[at..at + LANES].try_into().expect("one block");
+                for (sum, &sample) in sum.iter_mut().zip(row) {
+                    *sum += f32::from(sample) * w;
+                }
+            }
+            *block = sum;
+        }
+        for (n, sum) in rest.iter_mut().enumerate() {
+            for (y, &w) in weights.iter().enumerate() {
+                *sum += f32::from(rows[y * stride + done + n]) * w;
+            }
+        }
+    }
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// One output row from a row of vertical sums.
+    fn resample_row(row: &[f32], columns: &Weights, out: &mut [f32]) {
+        let pixels = row.as_chunks::<4>().0;
+        let (groups, rest) = out.as_chunks_mut::<16>();
+        // Four pixels side by side: each waits for its own previous tap only.
+        let mut x = 0;
+        for group in groups {
+            let taps: [(&[[f32; 4]], &[f32]); 4] = std::array::from_fn(|i| {
+                let (left, weights) = columns.at(x + i);
+                (&pixels[left..left + weights.len()], weights)
+            });
+            let common = taps.iter().map(|(_, w)| w.len()).min().unwrap_or(0);
+            let shared = taps.map(|(pixels, weights)| (&pixels[..common], &weights[..common]));
+            let mut sums = [[0.; 4]; 4];
+            for i in 0..common {
+                for (sum, (pixels, weights)) in sums.iter_mut().zip(shared) {
+                    add_tap(sum, pixels[i], weights[i]);
+                }
+            }
+            for ((sum, (pixels, weights)), out) in
+                sums.iter_mut().zip(taps).zip(group.as_chunks_mut::<4>().0)
+            {
+                for (&pixel, &w) in pixels[common..].iter().zip(&weights[common..]) {
+                    add_tap(sum, pixel, w);
+                }
+                *out = *sum;
+            }
+            x += 4;
+        }
+        for out in rest.as_chunks_mut::<4>().0 {
+            let (left, weights) = columns.at(x);
+            let mut sum = [0.; 4];
+            for (&pixel, &w) in pixels[left..].iter().zip(weights) {
+                add_tap(&mut sum, pixel, w);
+            }
+            *out = sum;
+            x += 1;
+        }
+    }
+}
+
+#[inline(always)]
+fn add_tap(sum: &mut [f32; 4], pixel: [f32; 4], weight: f32) {
+    for (sum, sample) in sum.iter_mut().zip(pixel) {
+        *sum += sample * weight;
+    }
+}
+
+/// A value of at least zero rounded to an integer, halves up (`round`, which the oldest CPUs
+/// need a library call for).
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // Callers clamp.
+fn round_positive(v: f32) -> i32 {
+    let whole = v as i32;
+    whole + i32::from(v - whole as f32 >= 0.5)
+}
+
+bmux_cpu_dispatch::dispatch! {
+    tiers: [Avx2Fma, Sse41];
+    /// Samples clamped and rounded to bytes.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped to bytes.
+    fn narrow_row(row: &[f32], out: &mut [u8]) {
+        for (out, v) in out.iter_mut().zip(row) {
+            *out = round_positive(v.clamp(0., 255.)) as u8;
+        }
+    }
 }
 
 /// Resize the first frame of a 16-bit PNG at native precision before narrowing to RGBA8.
@@ -209,128 +305,210 @@ pub fn lanczos3_png16(
             }
         }
     };
-    let narrow = |v: f32| ((v.clamp(0., 65535.).round() as u32 + 128) / 257) as u8;
-    resample(size, target, sample, narrow, || false)
+    let narrow = |row: &[f32], out: &mut [u8]| {
+        for (out, v) in out.iter_mut().zip(row) {
+            *out = ((v.clamp(0., 65535.).round() as u32 + 128) / 257) as u8;
+        }
+    };
+    let add_rows = |y: usize, weights: &[f32], sums: &mut [f32]| {
+        for (y, &w) in (y as u32..).zip(weights) {
+            for (x, sum) in (0..).zip(sums.as_chunks_mut::<4>().0) {
+                add_tap(sum, sample(x, y), w);
+            }
+        }
+    };
+    resample(size, target, add_rows, narrow, || false)
 }
 
+/// The source pixels each output position along one side is made of, and their weights.
+struct Weights {
+    /// The first source position, and where its weights start in `values`, per output position
+    /// and one more.
+    starts: Vec<(usize, usize)>,
+    values: Vec<f32>,
+}
+
+impl Weights {
+    /// Lanczos3 weights from `size` positions to `target`. Their number is at most about six
+    /// for each position of the longer side.
+    fn new(size: u32, target: u32, mut check: impl FnMut() -> Result<()>) -> Result<Self> {
+        fn kernel(x: f32) -> f32 {
+            fn sinc(x: f32) -> f32 {
+                let a = x * std::f32::consts::PI;
+                if x == 0.0 { 1.0 } else { libm::sinf(a) / a }
+            }
+            if x.abs() < 3.0 {
+                sinc(x) * sinc(x / 3.0)
+            } else {
+                0.0
+            }
+        }
+        let ratio = size as f32 / target as f32;
+        let sratio = ratio.max(1.0);
+        let support = 3.0 * sratio;
+        let mut starts = Vec::with_capacity(target as usize + 1);
+        let mut values = Vec::new();
+        for pos in 0..target {
+            if pos.is_multiple_of(64) {
+                check()?;
+            }
+            let center = (pos as f32 + 0.5) * ratio;
+            let left = ((center - support).floor() as i64).clamp(0, i64::from(size) - 1) as u32;
+            let right = ((center + support).ceil() as i64)
+                .clamp(i64::from(left) + 1, i64::from(size)) as u32;
+            let center = center - 0.5;
+            let start = values.len();
+            starts.push((left as usize, start));
+            let mut sum = 0.0;
+            for i in left..right {
+                if (i - left) % 1024 == 1023 {
+                    check()?;
+                }
+                let value = kernel((i as f32 - center) / sratio);
+                values.push(value);
+                sum += value;
+            }
+            for value in &mut values[start..] {
+                *value /= sum;
+            }
+        }
+        starts.push((size as usize, values.len()));
+        Ok(Self { starts, values })
+    }
+
+    /// The first source position and the weights of output position `at`.
+    #[inline(always)]
+    fn at(&self, at: usize) -> (usize, &[f32]) {
+        let (left, start) = self.starts[at];
+        (left, &self.values[start..self.starts[at + 1].1])
+    }
+}
+
+/// Resample every row, `add_rows(y, weights, sums)` adding the source rows from `y` on times
+/// their weights to a row of RGBA sums, and `narrow` making bytes of an output row.
+///
+/// Cancellation is asked before each output row, and within one before each 64 source rows.
 fn resample(
     (sw, sh): (u32, u32),
     (width, height): (u32, u32),
-    sample: impl Fn(u32, u32) -> [f32; 4],
-    narrow: impl Fn(f32) -> u8 + Copy,
+    add_rows: impl Fn(usize, &[f32], &mut [f32]) + Sync,
+    narrow: impl Fn(&[f32], &mut [u8]) + Sync,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Raster> {
-    length(width, height, 4)?;
+    let mut output = blank(width, height)?;
     let mut check = || {
         if cancelled() {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "resampling cancelled",
-            ))
+            Err(interrupted())
         } else {
             Ok(())
         }
     };
     check()?;
-    fn kernel(x: f32) -> f32 {
-        fn sinc(x: f32) -> f32 {
-            let a = x * std::f32::consts::PI;
-            if x == 0.0 { 1.0 } else { libm::sinf(a) / a }
-        }
-        if x.abs() < 3.0 {
-            sinc(x) * sinc(x / 3.0)
-        } else {
-            0.0
-        }
-    }
-    fn weights(
-        size: u32,
-        target: u32,
-        pos: u32,
-        check: &mut impl FnMut() -> std::io::Result<()>,
-    ) -> std::io::Result<(u32, Vec<f32>)> {
-        let ratio = size as f32 / target as f32;
-        let sratio = ratio.max(1.0);
-        let support = 3.0 * sratio;
-        let center = (pos as f32 + 0.5) * ratio;
-        let left = ((center - support).floor() as i64).clamp(0, i64::from(size) - 1) as u32;
-        let right =
-            ((center + support).ceil() as i64).clamp(i64::from(left) + 1, i64::from(size)) as u32;
-        let center = center - 0.5;
-        let mut values = Vec::new();
-        let mut sum = 0.0;
-        for i in left..right {
-            if (i - left).is_multiple_of(64) {
+    let columns = Weights::new(sw, width, &mut check)?;
+    let rows = Weights::new(sh, height, &mut check)?;
+    let row_len = width as usize * 4;
+    // One output row at a time, so neither pass keeps more than a row of floats.
+    let resample_band = |first: usize, band: &mut [u8], check: &mut dyn FnMut() -> Result<()>| {
+        let mut vertical = vec![0.0_f32; sw as usize * 4];
+        let mut horizontal = vec![0.0_f32; row_len];
+        for (y, out) in (first..).zip(band.chunks_exact_mut(row_len)) {
+            let (top, weights) = rows.at(y);
+            vertical.fill(0.0);
+            for (n, weights) in weights.chunks(64).enumerate() {
                 check()?;
+                add_rows(top + n * 64, weights, &mut vertical);
             }
-            let value = kernel((i as f32 - center) / sratio);
-            values.push(value);
-            sum += value;
+            resample_row(&vertical, &columns, &mut horizontal);
+            narrow(&horizontal, out);
         }
-        for (i, value) in values.iter_mut().enumerate() {
-            if i % 64 == 0 {
-                check()?;
-            }
-            *value /= sum;
-        }
-        Ok((left, values))
-    }
-    // Stream the vertical pass a row at a time rather than allocating sw * height float pixels.
-    // Cache common terminal sizes, not one heap allocation per pixel of a very wide row.
-    let horizontal = if width <= 4096 && sw <= 4096 {
-        Some(
-            (0..width)
-                .map(|x| weights(sw, width, x, &mut check))
-                .collect::<Result<Vec<_>>>()?,
-        )
-    } else {
-        None
+        Ok(())
     };
-    let mut vertical = vec![[0.0; 4]; sw as usize];
-    let mut output = blank(width, height)?;
-    for y in 0..height {
-        check()?;
-        let (left, ws) = weights(sh, height, y, &mut check)?;
-        for x in 0..sw {
-            let mut sums = [0.; 4];
-            for (i, w) in ws.iter().enumerate() {
-                if i % 64 == 0 {
-                    check()?;
-                }
-                let pixel = sample(x, left + i as u32);
-                for c in 0..4 {
-                    sums[c] += pixel[c] * w;
-                }
-            }
-            vertical[x as usize] = sums;
-        }
-        for x in 0..width {
-            let temporary;
-            let (left, ws) = if let Some(cache) = &horizontal {
-                &cache[x as usize]
-            } else {
-                temporary = weights(sw, width, x, &mut check)?;
-                &temporary
-            };
-            let mut sums = [0.; 4];
-            for (i, w) in ws.iter().enumerate() {
-                if i % 64 == 0 {
-                    check()?;
-                }
-                let px = vertical[*left as usize + i];
-                for c in 0..4 {
-                    sums[c] += px[c] * w;
-                }
-            }
-            let at = offset(width, x, y);
-            output.rgba[at..at + 4].copy_from_slice(&sums.map(narrow));
-        }
-    }
+    let work = u64::from(sw) * u64::from(sh).max(u64::from(height));
+    bands::run(&mut output.rgba, row_len, work, &resample_band, &mut check)?;
     Ok(output)
 }
+
+fn interrupted() -> Error {
+    Error::new(std::io::ErrorKind::Interrupted, "resampling cancelled")
+}
+
 #[cfg(test)]
 mod resize_cancellation_tests {
+    use bmux_cpu_dispatch::testing::for_each_tier;
+
     use super::*;
+
+    /// Each sample on its own as image-0.25.10 computes it, adding its taps in order.
+    fn reference(source: &Raster, width: u32, height: u32) -> Vec<u8> {
+        let columns = Weights::new(source.width, width, || Ok(())).unwrap();
+        let rows = Weights::new(source.height, height, || Ok(())).unwrap();
+        let mut out = Vec::new();
+        for y in 0..height as usize {
+            let (top, ws) = rows.at(y);
+            let vertical: Vec<f32> = (0..source.width as usize * 4)
+                .map(|x| {
+                    ws.iter().zip(top..).fold(0., |sum, (w, y)| {
+                        sum + f32::from(source.rgba[y * source.width as usize * 4 + x]) * w
+                    })
+                })
+                .collect();
+            for x in 0..width as usize {
+                let (left, ws) = columns.at(x);
+                for c in 0..4 {
+                    let sum = ws
+                        .iter()
+                        .zip(left..)
+                        .fold(0., |sum, (w, x)| sum + vertical[x * 4 + c] * w);
+                    out.push(sum.clamp(0., 255.).round() as u8);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_tier_and_thread_count_matches_one_sample_at_a_time() {
+        let photo = |width: u32, height: u32| {
+            let mut seed = 0x2545_f491_u32;
+            let rgba = (0..width * height * 4)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            Raster {
+                width,
+                height,
+                rgba,
+            }
+        };
+        for (source, width, height) in [
+            (photo(37, 29), 111, 90),
+            (photo(211, 157), 50, 31),
+            (photo(64, 300), 131, 3),
+            // Large enough for threads.
+            (photo(801, 603), 322, 250),
+        ] {
+            let expected = reference(&source, width, height);
+            for_each_tier(|tier| {
+                let actual = lanczos3(&source, width, height, || false).unwrap();
+                assert!(actual.rgba == expected, "{tier} {width}x{height}");
+            });
+        }
+    }
+
+    #[test]
+    fn rounding_matches_round() {
+        for v in (0..=1020).map(|i| i as f32 / 4.) {
+            for v in [v.next_down().max(0.), v, v.next_up()] {
+                assert_eq!(round_positive(v), v.round() as i32, "{v}");
+            }
+        }
+        assert_eq!(round_positive(f32::NAN), 0);
+    }
+
     #[test]
     fn nearest_preserves_historical_half_pixel_boundary() {
         let src = from_pixels(2, 1, 4, vec![0, 0, 0, 0, 255, 255, 255, 255]).unwrap();
