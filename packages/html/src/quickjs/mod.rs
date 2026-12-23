@@ -1625,4 +1625,8 @@ impl ScriptEngine for QuickJs {
         self.platform.collect_garbage();
         self.host.sweep_canvases();
     }
+
+    fn offer_code(&mut self) -> bool {
+        self.platform.offer_code()
+    }
 }

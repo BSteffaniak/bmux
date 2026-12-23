@@ -353,6 +353,12 @@ impl JsEngine for BmuxJsEngine {
         self.runtime.borrow_mut().take_script_profile()
     }
 
+    fn offer_code(&self, min_bytes: usize) -> bool {
+        self.runtime
+            .try_borrow_mut()
+            .is_ok_and(|mut rt| rt.offer_compiled_code(min_bytes))
+    }
+
     fn hook_compile_strings(&self, active: Rc<Cell<bool>>) -> bool {
         // The hook asks the current realm's page, so every realm (frame) gets the same one.
         let hook: bmux_js::CompileHook = Rc::new(move |rt, request| {
@@ -1331,5 +1337,9 @@ impl bmux_js::ModuleCodeCache for ModuleCache {
 
     fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
         code_cache().store_blob(source, bytes);
+    }
+
+    fn latest(&self, source: &std::sync::Arc<str>) -> Option<std::sync::Arc<[u8]>> {
+        code_cache().latest_shared(source)
     }
 }

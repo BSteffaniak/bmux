@@ -31,6 +31,9 @@ struct Entry {
 
 struct Inner {
     entries: BTreeMap<(u64, usize), Entry>,
+    /// Each entry's key by the address of its copy of the source (which code loaded from it
+    /// keeps): [`CodeCache::latest_shared`] finds an entry without reading the text.
+    by_source: BTreeMap<usize, (u64, usize)>,
     bytes: usize,
     clock: u64,
     /// The most bytes it keeps ([`MAX_CACHE_BYTES`] unless made smaller for a test).
@@ -69,6 +72,7 @@ impl CodeCache {
     pub const fn with_limit(limit: usize) -> Self {
         Self(Mutex::new(Inner {
             entries: BTreeMap::new(),
+            by_source: BTreeMap::new(),
             bytes: 0,
             clock: 0,
             limit,
@@ -127,26 +131,48 @@ impl CodeCache {
             };
             if let Some(entry) = cache.entries.remove(&oldest) {
                 cache.bytes -= entry.cost();
+                cache.by_source.remove(&address(&entry.source));
             }
         }
         cache.bytes += cost;
         // Code offered again for the same source keeps the stored copy of the source.
+        let key = key(source);
         let shared = cache
             .entries
-            .get(&key(source))
+            .get(&key)
             .filter(|e| *e.source == **source)
             .map(|e| Arc::clone(&e.source));
+        let source = shared.unwrap_or_else(|| Arc::clone(source));
+        let at = address(&source);
         let old = cache.entries.insert(
-            key(source),
+            key,
             Entry {
-                source: shared.unwrap_or_else(|| Arc::clone(source)),
+                source,
                 bytecode,
                 used: clock,
             },
         );
         if let Some(old) = old {
             cache.bytes -= old.cost();
+            cache.by_source.remove(&address(&old.source));
         }
+        cache.by_source.insert(at, key);
+    }
+
+    /// The latest code stored for the source whose cache copy `source` is (handed out by
+    /// [`CodeCache::lookup_shared`]), found by that copy's address: `None` once the entry is
+    /// gone or holds another copy.
+    #[cfg(any(feature = "bmux_js", test))]
+    pub fn latest_shared(&self, source: &Arc<str>) -> Option<Arc<[u8]>> {
+        let cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = cache
+            .by_source
+            .get(&address(source))
+            .and_then(|key| cache.entries.get(key))
+            .filter(|entry| Arc::ptr_eq(&entry.source, source))
+            .map(|entry| Arc::clone(&entry.bytecode));
+        drop(cache);
+        entry
     }
 
     /// The bytes the cache holds (code, sources and per-entry overhead, as its bound counts
@@ -155,6 +181,11 @@ impl CodeCache {
     pub fn bytes(&self) -> usize {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).bytes
     }
+}
+
+/// The address of a copy of a source (an entry's key in `Inner::by_source`).
+fn address(source: &Arc<str>) -> usize {
+    Arc::as_ptr(source).cast::<u8>().addr()
 }
 
 /// What an entry counts against [`MAX_CACHE_BYTES`]: its code, its source (small scripts'
@@ -197,5 +228,24 @@ mod tests {
         let before = cache.bytes();
         cache.store(&page(999), vec![0; 400]);
         assert!(cache.bytes() <= before);
+    }
+
+    #[test]
+    fn the_latest_code_is_found_by_the_shared_source() {
+        let cache = CodeCache::with_limit(4096);
+        cache.store(&page(1), vec![1; 100]);
+        let (_, shared) = cache.lookup_shared(&page(1)).unwrap();
+        // Offered again with another copy of the text: the entry keeps its own copy.
+        cache.store(&page(1), vec![2; 100]);
+        assert_eq!(cache.latest_shared(&shared).unwrap()[0], 2);
+        // Another copy of the same text is not the entry's.
+        let other: std::sync::Arc<str> = page(1).into();
+        assert!(cache.latest_shared(&other).is_none());
+        // An entry evicted is not found.
+        for i in 2..20 {
+            cache.store(&page(i), vec![0; 400]);
+        }
+        assert!(cache.lookup(&page(1)).is_none());
+        assert!(cache.latest_shared(&shared).is_none());
     }
 }

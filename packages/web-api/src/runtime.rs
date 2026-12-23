@@ -802,4 +802,12 @@ pub trait JsEngine: Sized {
     fn take_script_profile(&self) -> Vec<(String, u64)> {
         Vec::new()
     }
+    /// Offers the code compiled since the engine's scripts were loaded or last offered to the
+    /// process's code cache now, instead of when the engine drops (which a long-lived document
+    /// may not do for long), when at least `min_bytes` of source was compiled since. Returns
+    /// whether it offered; the default has no such cache.
+    fn offer_code(&self, min_bytes: usize) -> bool {
+        let _ = min_bytes;
+        false
+    }
 }

@@ -647,7 +647,18 @@ pub struct WebPlatform<E: JsEngine> {
     limits: ResourceLimits,
     overruns: u32,
     stopped: Option<String>,
+    /// The document time of its first tick (see [`OFFER_AFTER`]).
+    first_tick: Option<Duration>,
 }
+
+/// How long (in document time, from its first tick) a document runs before it offers the
+/// code it compiled to the process's code cache while it lives, as a long-lived tab does not
+/// drop (a short-lived document offers when it drops, as before).
+pub const OFFER_AFTER: Duration = Duration::from_secs(10);
+
+/// How much source a long-lived document compiles since its last offer before it offers again
+/// (writing the code costs about what a later document saves by loading it compiled).
+pub const OFFER_MIN_BYTES: usize = 16 * 1024;
 
 impl<E: JsEngine> std::fmt::Debug for WebPlatform<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -708,6 +719,7 @@ impl<E: JsEngine> WebPlatform<E> {
             limits,
             overruns: 0,
             stopped: None,
+            first_tick: None,
         })
     }
 
@@ -966,7 +978,22 @@ impl<E: JsEngine> WebPlatform<E> {
                 })?;
             }
             Ok(())
-        })
+        })?;
+        // A long-lived document offers what it compiled while it lives (paced: see
+        // `OFFER_AFTER` and `OFFER_MIN_BYTES`).
+        let first = *self.first_tick.get_or_insert(now);
+        if now.saturating_sub(first) >= OFFER_AFTER {
+            self.engine.offer_code(OFFER_MIN_BYTES);
+        }
+        Ok(())
+    }
+
+    /// Offers the code this document compiled since it loaded or last offered it to the
+    /// process's code cache now (a host may ask a background tab to), so later documents
+    /// load it compiled, and documents alive pick it up when they first call a function it
+    /// has. Returns whether it offered.
+    pub fn offer_code(&mut self) -> bool {
+        self.engine.offer_code(1)
     }
 
     /// Dispatch a host event; returns whether its default action should run.

@@ -999,6 +999,12 @@ pub trait ScriptEngine {
 
     /// Collect garbage now (freeing detached nodes nothing references).
     fn collect_garbage(&mut self);
+
+    /// Offer the code compiled since the scripts loaded (or since the last offer) to the
+    /// process's code cache now; returns whether there was any.
+    fn offer_code(&mut self) -> bool {
+        false
+    }
 }
 
 /// An error for a script engine that no longer runs.

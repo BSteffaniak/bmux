@@ -590,6 +590,23 @@ impl Document {
         })
     }
 
+    /// Offer the code the document's scripts compiled to the process's code cache now (a
+    /// host may ask this of a long-lived background tab), so later documents load it
+    /// compiled and documents alive pick it up instead of compiling it. A document also
+    /// offers on its own once it has run a while, and when it closes. Returns whether there
+    /// was any to offer.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn offer_code(&self) -> Result<bool, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .script(|engine| Ok(engine.offer_code()))
+                .unwrap_or(false)
+        })
+    }
+
     /// What the latest layout paints at `point`.
     ///
     /// # Errors
