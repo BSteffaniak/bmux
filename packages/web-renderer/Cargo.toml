@@ -45,6 +45,7 @@ web-sys = { workspace = true, optional = true, features = [
     "DomRect",
     "HtmlElement",
     "Node",
+    "TextMetrics",
 ] }
 
 [features]

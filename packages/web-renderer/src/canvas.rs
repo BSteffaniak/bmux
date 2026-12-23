@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -6,9 +7,8 @@ use bmux_tui::{
     geometry::{Point, Rect},
     image::{ImagePayload, ImagePixelFormat},
     native_picture::{NativeProjections, PictureCapabilities},
-    style::{Color, Modifier, UnderlineKind},
 };
-use js_sys::{Array, Uint8Array};
+use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{Clamped, JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -19,12 +19,112 @@ use crate::layer::{self, DrawElement, ElementState, ElementUpdate, ImageElement,
 use crate::native::{BrowserPicture, PictureCellPaint};
 use crate::{BackendCapabilities, BrowserBackend, BrowserFrame, Limits, Renderer, decode_json};
 
-/// How one cell is painted.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CellPaint {
-    Skip,
-    Full,
-    Glyph,
+mod runs;
+use runs::{CellMetrics, CellPaint, Face, Faces, Glyph, Shaping, Surface};
+
+/// Canvas 2D text properties `web_sys` has no setters for.
+const LETTER_SPACING: &str = "letterSpacing";
+const TEXT_RENDERING: &str = "textRendering";
+
+/// Measures text away from what is painted, on a canvas of its own.
+struct TextMeasure {
+    context: CanvasRenderingContext2d,
+    /// The font set on `context`.
+    font: String,
+    /// Whether this browser can draw a run of independent characters: without ligatures, and
+    /// spaced to the cells.
+    runs: bool,
+    faces: Faces,
+}
+
+impl TextMeasure {
+    fn new() -> Result<Self, JsValue> {
+        let context = context(&scratch(1, 1)?)?;
+        let runs = Reflect::has(&context, &LETTER_SPACING.into())?
+            && Reflect::has(&context, &TEXT_RENDERING.into())?;
+        Ok(Self {
+            context,
+            font: String::new(),
+            runs,
+            faces: Faces::default(),
+        })
+    }
+}
+
+/// `font` in the variant `face`.
+fn face_font(font: &str, face: Face) -> String {
+    let italic = if face.italic { "italic " } else { "" };
+    let bold = if face.bold { "bold " } else { "" };
+    format!("{italic}{bold}{font}")
+}
+
+/// One Canvas context as the cell painter's surface.
+struct CanvasSurface<'canvas> {
+    context: &'canvas CanvasRenderingContext2d,
+    font: &'canvas str,
+    measuring: &'canvas CanvasRenderingContext2d,
+    measuring_font: &'canvas mut String,
+    runs: bool,
+}
+
+impl Surface for CanvasSurface<'_> {
+    type Error = JsValue;
+    fn draws_runs(&self) -> bool {
+        self.runs
+    }
+    fn measure(&mut self, face: Face, symbol: &str) -> Result<Glyph, JsValue> {
+        let font = face_font(self.font, face);
+        if *self.measuring_font != font {
+            self.measuring.set_font(&font);
+            *self.measuring_font = font;
+        }
+        let metrics = self.measuring.measure_text(symbol)?;
+        Ok(Glyph {
+            advance: metrics.width(),
+            left: metrics.actual_bounding_box_left(),
+            right: metrics.actual_bounding_box_right(),
+            ascent: metrics.actual_bounding_box_ascent(),
+            descent: metrics.actual_bounding_box_descent(),
+        })
+    }
+    fn set_fill(&mut self, css: &str) {
+        self.context.set_fill_style_str(css);
+    }
+    fn set_face(&mut self, face: Face) {
+        self.context.set_font(&face_font(self.font, face));
+    }
+    fn set_shaping(&mut self, shaping: Shaping) -> Result<(), JsValue> {
+        if !self.runs {
+            return Ok(());
+        }
+        // Without these a font's ligatures and kerning would join a run's characters.
+        let (rendering, spacing) = match shaping {
+            Shaping::Cluster => ("auto", 0.0),
+            Shaping::Run { spacing } => ("optimizeSpeed", spacing),
+        };
+        Reflect::set(self.context, &TEXT_RENDERING.into(), &rendering.into())?;
+        let spacing = format!("{spacing}px");
+        Reflect::set(self.context, &LETTER_SPACING.into(), &spacing.into())?;
+        Ok(())
+    }
+    fn set_alpha(&mut self, alpha: f64) {
+        self.context.set_global_alpha(alpha);
+    }
+    fn fill_rect(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        self.context.fill_rect(x, y, width, height);
+    }
+    fn fill_text(&mut self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
+        self.context.fill_text(text, x, y)
+    }
+    fn clip(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        self.context.save();
+        self.context.begin_path();
+        self.context.rect(x, y, width, height);
+        self.context.clip();
+    }
+    fn unclip(&mut self) {
+        self.context.restore();
+    }
 }
 
 /// A retained element showing one native draw: a wrapper clipped to the cells the draw shows,
@@ -115,6 +215,7 @@ struct CanvasBackend {
     cell_height: f64,
     font: String,
     baseline: f64,
+    text: RefCell<TextMeasure>,
     resources: BTreeMap<String, Rc<Bitmap>>,
     pending: Option<BTreeMap<String, Rc<Bitmap>>>,
     pictures: PictureCapabilities,
@@ -175,7 +276,16 @@ impl CanvasBackend {
         dirty: &[bool],
     ) -> Result<(), JsValue> {
         let area = frame.buffer().area();
-        self.paint_cells(context, frame.buffer(), |index| {
+        // The clip holds exactly the cells being painted, so one rectangle is every default
+        // background.
+        context.set_fill_style_str(&format!("#{:06x}", runs::DEFAULT_BACKGROUND));
+        context.fill_rect(
+            0.0,
+            0.0,
+            f64::from(area.width) * self.cell_width,
+            f64::from(area.height) * self.cell_height,
+        );
+        self.paint_cells(context, frame.buffer(), true, |index| {
             if dirty[index] {
                 CellPaint::Full
             } else {
@@ -223,97 +333,42 @@ impl CanvasBackend {
 }
 impl CanvasBackend {
     /// Paint `buffer`'s cells with their area's top left at 0, 0: backgrounds and glyphs of
-    /// `Full` cells, glyphs alone of `Glyph` cells.
+    /// `Full` cells, glyphs alone of `Glyph` cells. `base` says the default background is
+    /// painted already.
     fn paint_cells(
         &self,
         context: &CanvasRenderingContext2d,
         buffer: &Buffer,
+        base: bool,
         mode: impl Fn(usize) -> CellPaint,
     ) -> Result<(), JsValue> {
-        let area = buffer.area();
-        context.set_text_baseline("alphabetic");
+        let mut text = self.text.borrow_mut();
+        let TextMeasure {
+            context: measuring,
+            font,
+            runs,
+            faces,
+        } = &mut *text;
+        let mut surface = CanvasSurface {
+            context,
+            font: &self.font,
+            measuring,
+            measuring_font: font,
+            runs: *runs,
+        };
+        // Images are drawn unsmoothed too, after what is set for text is restored.
         context.set_image_smoothing_enabled(false);
-        for (index, cell) in buffer.cells().iter().enumerate() {
-            let paint = mode(index);
-            if paint != CellPaint::Full {
-                continue;
-            }
-            let x = f64::from(u16::try_from(index % usize::from(area.width)).map_err(error)?)
-                * self.cell_width;
-            let y = f64::from(u16::try_from(index / usize::from(area.width)).map_err(error)?)
-                * self.cell_height;
-            let modifiers = cell.style.modifiers;
-            let bg = if modifiers.contains(Modifier::REVERSED) {
-                color(cell.style.fg.unwrap_or(Color::Default), true)
-            } else {
-                color(cell.style.bg.unwrap_or(Color::Default), false)
-            };
-            context.set_fill_style_str(&bg);
-            context.fill_rect(x, y, self.cell_width, self.cell_height);
-        }
-        // All physical backgrounds are complete before drawing wide glyphs.
-        for (index, cell) in buffer.cells().iter().enumerate() {
-            if mode(index) == CellPaint::Skip
-                || cell.is_wide_continuation()
-                || cell.style.modifiers.contains(Modifier::HIDDEN)
-            {
-                continue;
-            }
-            let x = f64::from(u16::try_from(index % usize::from(area.width)).map_err(error)?)
-                * self.cell_width;
-            let y = f64::from(u16::try_from(index / usize::from(area.width)).map_err(error)?)
-                * self.cell_height;
-            let width = f64::from(cell.width()) * self.cell_width;
-            let modifiers = cell.style.modifiers;
-            let fg = if modifiers.contains(Modifier::REVERSED) {
-                color(cell.style.bg.unwrap_or(Color::Default), false)
-            } else {
-                color(cell.style.fg.unwrap_or(Color::Default), true)
-            };
-            context.save();
-            context.begin_path();
-            context.rect(x, y, width, self.cell_height);
-            context.clip();
-            let result = (|| {
-                let italic = if modifiers.contains(Modifier::ITALIC) {
-                    "italic "
-                } else {
-                    ""
-                };
-                let bold = if modifiers.contains(Modifier::BOLD) {
-                    "bold "
-                } else {
-                    ""
-                };
-                context.set_font(&format!("{italic}{bold}{}", self.font));
-                context.set_fill_style_str(&fg);
-                context.set_global_alpha(if modifiers.contains(Modifier::DIM) {
-                    0.5
-                } else {
-                    1.0
-                });
-                context.fill_text(&cell.symbol, x, y + self.baseline)?;
-                if let Some(kind) = modifiers.underline_kind() {
-                    // Styled underlines are drawn as single ones (double as two), in the
-                    // underline color when one is set.
-                    if let Some(underline) = cell.style.underline_color {
-                        context.set_fill_style_str(&color(underline, true));
-                    }
-                    context.fill_rect(x, y + self.cell_height - 2.0, width, 1.0);
-                    if kind == UnderlineKind::Double {
-                        context.fill_rect(x, y + self.cell_height - 4.0, width, 1.0);
-                    }
-                    context.set_fill_style_str(&fg);
-                }
-                if modifiers.contains(Modifier::CROSSED_OUT) {
-                    context.fill_rect(x, y + self.cell_height * 0.5, width, 1.0);
-                }
-                Ok::<_, JsValue>(())
-            })();
-            context.restore();
-            result?;
-        }
-        Ok(())
+        context.save();
+        context.set_text_baseline("alphabetic");
+        let metrics = CellMetrics {
+            width: self.cell_width,
+            height: self.cell_height,
+            baseline: self.baseline,
+        };
+        let painted =
+            runs::paint_cells(&mut surface, faces, &self.font, metrics, buffer, base, mode);
+        context.restore();
+        painted
     }
 
     fn metrics_key(&self) -> [u64; 2] {
@@ -337,7 +392,7 @@ impl CanvasBackend {
         let texture = scratch(size.0, size.1)?;
         let bounds = picture.bounds();
         let columns = usize::from(bounds.width.max(1));
-        self.paint_cells(&context(&texture)?, picture.buffer(), |index| {
+        self.paint_cells(&context(&texture)?, picture.buffer(), false, |index| {
             let x = bounds.x + u16::try_from(index % columns).unwrap_or(u16::MAX);
             let y = bounds.y + u16::try_from(index / columns).unwrap_or(u16::MAX);
             match picture.paint_at(Point::new(x, y)) {
@@ -399,7 +454,7 @@ impl CanvasBackend {
                     let area = under.area();
                     let columns = usize::from(area.width.max(1));
                     let runs = &underlay.runs;
-                    self.paint_cells(&context(&canvas)?, under, |cell| {
+                    self.paint_cells(&context(&canvas)?, under, false, |cell| {
                         let point = Point::new(
                             area.x + u16::try_from(cell % columns).unwrap_or(u16::MAX),
                             area.y + u16::try_from(cell / columns).unwrap_or(u16::MAX),
@@ -1038,6 +1093,7 @@ impl CanvasRenderer {
                     cell_height,
                     font: format!("{}px monospace", cell_height * 0.8),
                     baseline: cell_height * 0.8,
+                    text: RefCell::new(TextMeasure::new()?),
                     resources: BTreeMap::new(),
                     pending: None,
                     pictures: browser_picture_capabilities(),
@@ -1296,45 +1352,4 @@ impl CanvasRenderer {
         self.renderer.backend_mut().pending = None;
         result
     }
-}
-
-fn color(color: Color, foreground: bool) -> String {
-    const ANSI: [&str; 16] = [
-        "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
-        "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",
-    ];
-    let index = match color {
-        Color::Default => return if foreground { "#e5e5e5" } else { "#101010" }.to_owned(),
-        Color::Rgb(r, g, b) => return format!("#{r:02x}{g:02x}{b:02x}"),
-        Color::Indexed(index) => index,
-        Color::Black => 0,
-        Color::Red => 1,
-        Color::Green => 2,
-        Color::Yellow => 3,
-        Color::Blue => 4,
-        Color::Magenta => 5,
-        Color::Cyan => 6,
-        Color::White => 7,
-        Color::BrightBlack => 8,
-        Color::BrightRed => 9,
-        Color::BrightGreen => 10,
-        Color::BrightYellow => 11,
-        Color::BrightBlue => 12,
-        Color::BrightMagenta => 13,
-        Color::BrightCyan => 14,
-        Color::BrightWhite => 15,
-    };
-    if index < 16 {
-        return ANSI[usize::from(index)].to_owned();
-    }
-    if index >= 232 {
-        let gray = 8 + (index - 232) * 10;
-        return format!("#{gray:02x}{gray:02x}{gray:02x}");
-    }
-    let index = index - 16;
-    let levels = [0, 95, 135, 175, 215, 255];
-    let r = levels[usize::from(index / 36)];
-    let g = levels[usize::from(index / 6 % 6)];
-    let b = levels[usize::from(index % 6)];
-    format!("#{r:02x}{g:02x}{b:02x}")
 }

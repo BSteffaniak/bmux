@@ -367,3 +367,32 @@ have not run on hardware, so their speed and thresholds are unmeasured.
 `simulation/support` turns on the crate's `simulator` feature, which builds only
 the portable versions. A simulation that links `switchy_deflate` without
 `sim_support` must enable it itself (the consensus ones do not link it).
+
+## HW11: web renderer run-merging
+
+The Canvas backend (`packages/web-renderer/src/canvas/runs.rs`) paints a run of
+one background as one rectangle, and one row's text of one style as one
+`fillText` with spaces across the gaps. A glyph joins a run only when it is a
+plain left-to-right character, measured in the current font to advance like the
+others and to keep its ink inside its cell. Runs turn ligatures and kerning off
+(`textRendering`) and are spaced to the cells (`letterSpacing`); a browser
+without those two properties draws glyph by glyph as before. Wide, combining,
+emoji and overhanging clusters are drawn alone under their own clip.
+
+Calls from WASM into JavaScript per frame, 160x45, every import counted, 10x20
+cells, headless Chromium 149:
+
+| Frame                                  | Full repaint     | Scroll by a line |
+| -------------------------------------- | ---------------- | ---------------- |
+| Code, six colors, some bold            | 79,239 to 1,097  | 77,263 to 1,150  |
+| Random ASCII, one style                | 79,239 to 409    | 79,286 to 450    |
+| Boxes, blocks, emoji, italics, lines   | 78,519 to 12,395 | not measured     |
+| Every cell its own two colors          | 79,239 to 27,516 | 79,286 to 27,583 |
+
+The first frame in a font measures its glyphs once (300 to 500 more calls). The
+last row stays under the 5x target: two colors per cell need two fills.
+
+Pixels are identical at whole-pixel cell sizes. At fractional ones (a browser's
+usual monospace advance) they differ where cells meet: painting cell by cell
+left faint seams in backgrounds and lines, and merged runs have none. Check with
+`packages/web-renderer/tests/canvas-runs-browser.test.mjs`.
