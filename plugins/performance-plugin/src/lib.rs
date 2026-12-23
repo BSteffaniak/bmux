@@ -14,6 +14,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod cli;
+mod process_scope;
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -52,9 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sysinfo::{
-    CpuRefreshKind, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
-};
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Upper bound on the sampling period, matching the settings form's maximum.
@@ -94,30 +93,39 @@ fn adaptive_sample_interval(base: Duration, global_cpu_usage: f32) -> Duration {
     base.saturating_mul(multiplier).min(max_interval)
 }
 
-/// Refresh exactly what a snapshot reads: global CPU usage, RAM, and—only when
-/// `include_processes` is true—each process's CPU and memory (parent links
-/// come with every process refresh). Command lines, environments, executables,
-/// disk and GPU usage are never read, so one sample stays a small fraction of
-/// a full `refresh_all`.
-fn refresh_sampled_metrics(system: &mut System, include_processes: bool) {
-    system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
-    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-    if include_processes {
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
-        );
-    }
+/// What one sample reads with: the system handle and which processes it reads.
+struct Sampler {
+    system: System,
+    processes: process_scope::ProcessScope,
 }
 
-/// A system handle primed with one refresh, so the first published sample
-/// already carries CPU deltas rather than zeros.
-fn primed_system(include_processes: bool) -> Result<System, String> {
-    let mut system = System::new_with_specifics(RefreshKind::nothing())
-        .map_err(|error| format!("failed initializing system metrics: {error}"))?;
-    refresh_sampled_metrics(&mut system, include_processes);
-    Ok(system)
+impl Sampler {
+    /// A sampler primed with one refresh, so the first published sample
+    /// already carries CPU deltas rather than zeros.
+    fn primed(roots: Option<&BTreeSet<u32>>) -> Result<Self, String> {
+        let system = System::new_with_specifics(RefreshKind::nothing())
+            .map_err(|error| format!("failed initializing system metrics: {error}"))?;
+        let mut sampler = Self {
+            system,
+            processes: process_scope::ProcessScope::default(),
+        };
+        let _ = sampler.refresh(roots);
+        Ok(sampler)
+    }
+
+    /// Refresh exactly what a snapshot reads: global CPU usage, RAM, and—only
+    /// when there are `roots`—the CPU and memory of the processes in their
+    /// trees (parent links come with every process refresh; see
+    /// [`process_scope`]). Command lines, environments, executables, disk and
+    /// GPU usage are never read. Returns the processes whose figures are
+    /// current, or `None` when every process's are.
+    fn refresh(&mut self, roots: Option<&BTreeSet<u32>>) -> Option<BTreeSet<u32>> {
+        self.system
+            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+        self.system
+            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        roots.and_then(|roots| self.processes.refresh(&mut self.system, roots))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1007,7 +1015,7 @@ impl PerformancePlugin {
         // so the sampler is a plug-rt task (sysinfo's blocking refresh runs
         // on the blocking pool).
         let task = bmux_plugin_sdk::rt::spawn_named("bmux-performance-metrics", async move {
-            let mut system = None;
+            let mut sampler = None;
             let mut last_global_cpu_usage = 0.0_f32;
             while !stopped.load(std::sync::atomic::Ordering::Acquire) {
                 let base_interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
@@ -1025,10 +1033,12 @@ impl PerformancePlugin {
                 // of the server's life with the last snapshot still served as
                 // current: report it and try again next period (with a newly
                 // primed system).
-                let (sampled, outcome) =
-                    sample_and_publish(host.as_ref(), &metrics, system.take()).await;
-                last_global_cpu_usage = sampled.as_ref().map_or(0.0, System::global_cpu_usage);
-                system = sampled;
+                let (next, outcome) =
+                    sample_and_publish(host.as_ref(), &metrics, sampler.take()).await;
+                last_global_cpu_usage = next
+                    .as_ref()
+                    .map_or(0.0, |next: &Sampler| next.system.global_cpu_usage());
+                sampler = next;
                 report(outcome);
             }
         });
@@ -1044,32 +1054,36 @@ impl PerformancePlugin {
 async fn sample_and_publish(
     host: &dyn PerformanceHost,
     metrics: &Mutex<MetricsState>,
-    system: Option<System>,
-) -> (Option<System>, Result<(), String>) {
+    sampler: Option<Sampler>,
+) -> (Option<Sampler>, Result<(), String>) {
     let watches = match metrics.lock() {
         Ok(state) => state.watches.values().cloned().collect::<Vec<_>>(),
-        Err(_) => return (system, Err("metrics lock poisoned".into())),
+        Err(_) => return (sampler, Err("metrics lock poisoned".into())),
     };
     let include_processes = !watches.is_empty();
     let panes = if include_processes {
         match host.pane_processes().await {
             Ok(panes) => panes,
-            Err(error) => return (system, Err(error)),
+            Err(error) => return (sampler, Err(error)),
         }
     } else {
         Vec::new()
     };
-    let sampled = bmux_plugin_sdk::rt::spawn_blocking(move || {
-        let mut system = match system {
-            Some(system) => system,
-            None => primed_system(include_processes)?,
+    let result = bmux_plugin_sdk::rt::spawn_blocking(move || {
+        let mut sampler = match sampler {
+            Some(sampler) => sampler,
+            None => Sampler::primed(
+                include_processes
+                    .then(|| process_roots(&watches, &panes))
+                    .as_ref(),
+            )?,
         };
-        let snapshot = sample_metrics(&mut system, watches, panes);
-        Ok::<_, String>((system, snapshot))
+        let snapshot = sample_metrics(&mut sampler, watches, panes);
+        Ok::<_, String>((sampler, snapshot))
     })
     .await;
-    let (system, snapshot) = match sampled {
-        Ok(Ok(sampled)) => sampled,
+    let (sampler, snapshot) = match result {
+        Ok(Ok(done)) => done,
         Ok(Err(error)) => return (None, Err(error)),
         Err(_) => return (None, Err("metrics sampling panicked".to_string())),
     };
@@ -1078,7 +1092,7 @@ async fn sample_and_publish(
         .map(|mut state| state.snapshot = snapshot.clone())
         .map_err(|_| "metrics lock poisoned".to_string());
     (
-        Some(system),
+        Some(sampler),
         stored.and_then(|()| host.publish_metrics(&snapshot)),
     )
 }
@@ -1092,30 +1106,41 @@ impl Drop for PerformancePlugin {
     }
 }
 
+/// The processes whose trees a sample measures: watched processes and each
+/// pane's process.
+fn process_roots(
+    watches: &[MetricWatch],
+    pane_identities: &[bmux_pane_runtime_state::PaneProcessIdentity],
+) -> BTreeSet<u32> {
+    let mut roots = BTreeSet::new();
+    for watch in watches {
+        if let MetricTarget::Process { pid } = watch.target {
+            roots.insert(pid);
+        }
+    }
+    for identity in pane_identities {
+        if let Some(pid) = identity.pid {
+            roots.insert(pid);
+        }
+    }
+    roots
+}
+
 fn sample_metrics(
-    system: &mut System,
+    sampler: &mut Sampler,
     watches: Vec<MetricWatch>,
     pane_identities: Vec<bmux_pane_runtime_state::PaneProcessIdentity>,
 ) -> MetricsSnapshot {
     let include_processes = !watches.is_empty() || !pane_identities.is_empty();
-    refresh_sampled_metrics(system, include_processes);
+    let process_roots = process_roots(&watches, &pane_identities);
+    let current = sampler.refresh(include_processes.then_some(&process_roots));
+    let system = &sampler.system;
 
     let (processes, panes) = if include_processes {
-        let mut process_roots = BTreeSet::new();
-        for watch in &watches {
-            if let MetricTarget::Process { pid } = watch.target {
-                process_roots.insert(pid);
-            }
-        }
-        for identity in &pane_identities {
-            if let Some(pid) = identity.pid {
-                process_roots.insert(pid);
-            }
-        }
-
         let cpu_count = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let cpu_percent_mode = effective_cpu_percent_mode(&watches);
-        let process_tree = ProcessTree::from_system(system, cpu_count, cpu_percent_mode);
+        let process_tree =
+            ProcessTree::from_system(system, current.as_ref(), cpu_count, cpu_percent_mode);
         let processes = process_roots
             .into_iter()
             .map(|pid| (pid, process_tree.snapshot_for_root(pid)))
@@ -1213,11 +1238,21 @@ struct ProcessTree {
 }
 
 impl ProcessTree {
-    fn from_system(system: &System, cpu_count: usize, cpu_percent_mode: CpuPercentMode) -> Self {
+    /// The tree of the processes in `system`, or of only `current` when
+    /// only those were read this sample (the rest's figures are stale).
+    fn from_system(
+        system: &System,
+        current: Option<&BTreeSet<u32>>,
+        cpu_count: usize,
+        cpu_percent_mode: CpuPercentMode,
+    ) -> Self {
         let mut processes = BTreeMap::new();
         let mut children_by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for (pid, process) in system.processes() {
             let pid = pid.as_u32();
+            if current.is_some_and(|current| !current.contains(&pid)) {
+                continue;
+            }
             let raw_cpu_percent = process.cpu_usage();
             let normalized_cpu_percent = normalize_cpu_percent(raw_cpu_percent, cpu_count);
             processes.insert(
@@ -1682,7 +1717,7 @@ mod tests {
         });
         let (sampled, outcome) = sample_and_publish(&host, &metrics, None).await;
         outcome.unwrap();
-        let system = sampled.expect("system returned");
+        let system = sampled.expect("system returned").system;
         assert_eq!(
             host.pane_process_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -1748,7 +1783,8 @@ mod tests {
             .expect("spawn process tree");
         let child = ChildGuard(child);
         let root = child.0.id();
-        let mut system = primed_system(true).expect("system metrics");
+        let mut system =
+            Sampler::primed(Some(&BTreeSet::from([root]))).expect("system metrics");
         let panes = || {
             vec![
                 identity(10, Some(root)),
