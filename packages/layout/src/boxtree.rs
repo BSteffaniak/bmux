@@ -1400,6 +1400,10 @@ fn map_frames(
     let inner = frames.below(b, frame);
     if frame.is_vertical() {
         b.style = crate::writing::logical_style(&b.style, frame);
+        if let BoxKind::Replaced(content) = &mut b.kind {
+            // Natural sizes are physical: the natural height is the inline size here.
+            *content = logical_replaced(*content);
+        }
     }
     let children: Vec<BoxId> = b
         .children
@@ -1410,6 +1414,20 @@ fn map_frames(
         .collect();
     for child in children {
         map_frames(boxes, child, inner, skip);
+    }
+}
+
+/// A replaced element's natural dimensions in a vertical frame (width and height
+/// swapped, the ratio inverted), as its style's sizes are mapped there. It lays out in that
+/// frame and maps back, so it paints unrotated at its physical size.
+fn logical_replaced(content: ReplacedContent) -> ReplacedContent {
+    ReplacedContent {
+        natural_width: content.natural_height,
+        natural_height: content.natural_width,
+        natural_ratio: content
+            .natural_ratio
+            .and_then(|r| (r > 0.0).then(|| 1.0 / r)),
+        text_baseline: content.text_baseline,
     }
 }
 

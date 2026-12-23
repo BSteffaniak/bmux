@@ -97,6 +97,10 @@ is written for this engine (no Taffy dependency).
      baseline / middle / bottom alignment, `border-spacing`, collapsed border resolution,
      captions.
    - **Replaced**: CSS 2.1 §10.3.2 / §10.6.2 sizing and the §10.4 min / max ratio table.
+     Natural sizes are physical: in a vertical frame (a vertical document or an orthogonal
+     flow; a replaced element's own writing mode has no flow to change) they are mapped
+     with the style (width and height swapped, the ratio inverted), so the box lays out in
+     the frame it sits in and paints unrotated at its physical size.
    - **Intrinsic sizing**: min-content / max-content / fit-content for every mode.
 4. **Output** (`fragment`, `tree`): immutable fragments (children relative to the parent's
    border box, so cached subtrees are reused), flattened into a `FragmentTree` of paint

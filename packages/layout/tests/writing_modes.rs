@@ -272,3 +272,41 @@ fn a_positioned_orthogonal_box_holds_its_positioned_boxes() {
     );
     assert_xywh(doc.xywh(2), (14.0, 3.0, 20.0, 8.0));
 }
+
+/// A replaced element's natural size is physical: in a vertical frame its natural width is
+/// the block size, and it paints unrotated at its natural size.
+#[test]
+fn a_replaced_element_keeps_its_natural_size_in_a_vertical_frame() {
+    for markup_text in [
+        // A vertical root.
+        r#"<div style="writing-mode:vertical-rl"><img width="40" height="10"></div>"#,
+        // A vertical orthogonal flow.
+        r#"<div><div style="writing-mode:vertical-rl;height:100px"><img width="40" height="10"></div></div>"#,
+        // A vertical image in a horizontal flow (orthogonal to it).
+        r#"<div><img width="40" height="10" style="writing-mode:vertical-rl;display:block"></div>"#,
+    ] {
+        let doc = layout(markup_text, 400.0);
+        let last = doc.nodes.len() - 1;
+        let (_, _, w, h) = doc.xywh(last);
+        assert_eq!((w, h), (40.0, 10.0), "{markup_text}");
+    }
+}
+
+/// A replaced element sized by one dimension in a vertical frame keeps its natural ratio
+/// (width over height, physical).
+#[test]
+fn a_replaced_element_keeps_its_ratio_in_a_vertical_frame() {
+    let doc = layout(
+        r#"<div><div style="writing-mode:vertical-rl;height:100px"><img width="40" height="10" style="height:20px"></div></div>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(2);
+    assert_eq!((w, h), (80.0, 20.0));
+    // Absolutely positioned in an orthogonal flow, placed in the horizontal frame.
+    let doc = layout(
+        r#"<div style="position:relative"><div style="writing-mode:vertical-rl;height:100px"><img width="40" height="10" style="position:absolute;top:0;left:0;width:20px"></div></div>"#,
+        400.0,
+    );
+    let (_, _, w, h) = doc.xywh(2);
+    assert_eq!((w, h), (20.0, 5.0));
+}
