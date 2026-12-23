@@ -66,10 +66,11 @@ pub(super) async fn run(
             "server restore requires either --dry-run or --yes",
         ));
     }
-    let preflight =
-        preflight.ok_or_else(|| author::Error::unavailable("missing client maintenance ports"))?;
-    // Client-side maintenance (file system work) on the blocking pool.
-    author::blocking("snapshot-preflight", preflight).await??;
+    // Client-side maintenance (file system work) on the blocking pool. Only a
+    // host that bundles this plugin offers it; the command works without.
+    if let Some(preflight) = preflight {
+        author::blocking("snapshot-preflight", preflight).await??;
+    }
     let host = cx.require_host("snapshot maintenance")?.clone();
     match action {
         Action::Save => {
