@@ -42,6 +42,19 @@ switchy_uuid         = { workspace = true }
 [dev-dependencies]
 bmux_server = { workspace = true }
 switchy_fs  = { workspace = true, features = ["std"] }
+# The IPC transport benchmark.
+bmux_bench         = { workspace = true }
+bmux_image         = { workspace = true, features = ["compression-zstd"] }
+bmux_ipc           = { workspace = true, features = ["compression"] }
+bmux_terminal_grid = { workspace = true }
+bmux_test_tmp      = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
+
+[[bench]]
+harness = false
+name    = "ipc_transport"
 
 
 [features]
