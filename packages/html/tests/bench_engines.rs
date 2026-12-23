@@ -17,6 +17,10 @@
 //! # path): medians of wall time, user cycles and instructions (see the crate README)
 //! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
 //!     --turns --other <bench_engines built with native,quickjs> [--runs 9] [--filter react]
+//! # what one document costs in memory at the `nth` turn (not a gate): Rust heap peak over what
+//! # was live, what the process kept, code loaded or compiled, the anonymous resident set
+//! cargo test --release -p bmux_html --features native,bmux_js --test bench_engines -- \
+//!     --turn-memory-child react-todomvc [--nth 4]
 //! # a profile of one workload grouped by subsystem (needs perf and symbols)
 //! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
@@ -986,6 +990,44 @@ mod gates {
         println!("PHASE total {instructions} {cycles}");
     }
 
+    /// `--turn-memory-child`: turns of `name` until the `nth` (not a gate), then what that
+    /// turn's document cost in memory: its Rust heap peak over what was live before it, what it
+    /// left live after it closed (the process keeps it: code cache, images, shared code), the
+    /// code it loaded or compiled (`bmux_js` builds), and the process's anonymous resident set.
+    pub fn turn_memory_child(name: &str, nth: usize) {
+        println!("ENGINE {ENGINE}");
+        for _ in 1..nth.max(1) {
+            let _ = turn(name);
+        }
+        #[cfg(feature = "bmux_js")]
+        let code = bmux_web_api::bmux_js::code_stats::read();
+        let before = bmux_bench::allocations::live_bytes();
+        let anon = metrics::status_kib("RssAnon");
+        bmux_bench::allocations::reset_peak();
+        let _ = turn(name);
+        let peak = bmux_bench::allocations::peak_bytes().saturating_sub(before);
+        let after = bmux_bench::allocations::live_bytes();
+        println!(
+            "MEMORY heap-peak-KiB {} kept-KiB {} rss-anon-KiB {} (before {anon})",
+            peak / 1024,
+            (after.cast_signed() - before.cast_signed()) / 1024,
+            metrics::status_kib("RssAnon")
+        );
+        #[cfg(feature = "bmux_js")]
+        {
+            let now = bmux_web_api::bmux_js::code_stats::read();
+            println!(
+                "CODE functions {} meta-KiB {} code-KiB {} placeholders {} placeholder-KiB {} feedback-KiB {}",
+                now.functions - code.functions,
+                (now.meta_bytes - code.meta_bytes) / 1024,
+                (now.code_bytes - code.code_bytes) / 1024,
+                now.placeholders - code.placeholders,
+                (now.placeholder_bytes - code.placeholder_bytes) / 1024,
+                (now.feedback_bytes - code.feedback_bytes) / 1024,
+            );
+        }
+    }
+
     /// `--phases`: each page's `nth` turn (`--nth`, the warm second by default) split by
     /// phase, medians of `runs` fresh processes per engine (interleaved with `other`'s, as in
     /// `--turns`).
@@ -1090,6 +1132,10 @@ fn main() {
         }
         if let Some(at) = args.iter().position(|a| a == "--phases-child") {
             gates::phases_child(&args[at + 1], number("--nth").unwrap_or(2));
+            return;
+        }
+        if let Some(at) = args.iter().position(|a| a == "--turn-memory-child") {
+            gates::turn_memory_child(&args[at + 1], number("--nth").unwrap_or(4));
             return;
         }
         if let Some(at) = args.iter().position(|a| a == "--turn-child") {
