@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_attach_image_protocol = { workspace = true }
 bmux_cpu_dispatch          = { workspace = true }
+bmux_fingerprint           = { workspace = true }
 bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats", "threads"] }
 bmux_tui                   = { workspace = true }
@@ -54,6 +55,7 @@ default = []
 fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_cpu_dispatch/fail-on-warnings",
+    "bmux_fingerprint/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_raster/fail-on-warnings",

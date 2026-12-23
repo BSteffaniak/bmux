@@ -21,8 +21,8 @@ use crate::text::{Line, Text, TextWrap, TextWrapGeometry};
 use crate::text_block::Alignment;
 
 /// A revision of what `hash` writes, the same in every process (see [`crate::fingerprint`]).
-fn stable_revision(hash: impl FnOnce(&mut crate::fingerprint::Fingerprint)) -> u64 {
-    crate::fingerprint::fingerprint(hash)
+fn stable_revision(hash: impl FnOnce(&mut bmux_fingerprint::Fingerprint)) -> u64 {
+    bmux_fingerprint::fingerprint(hash)
 }
 
 fn event_single_child(

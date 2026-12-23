@@ -104,7 +104,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use crate::fingerprint::Fingerprint;
+use bmux_fingerprint::Fingerprint;
 
 use id_map::IdMap;
 

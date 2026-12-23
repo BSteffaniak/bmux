@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::hash::Hasher;
 
 use crate::component::LayoutId;
-use crate::fingerprint::Fingerprint;
+use bmux_fingerprint::Fingerprint;
 
 /// Identities sharing one hash: almost always one.
 #[derive(Debug)]

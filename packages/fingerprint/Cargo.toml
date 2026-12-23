@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "A fast fixed-key hasher for fingerprints within one bmux build"
+edition     = { workspace = true }
+keywords    = ["bmux", "fingerprint", "hash"]
+license     = { workspace = true }
+name        = "bmux_fingerprint"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[dev-dependencies]
+# Times the benchmarks.
+bmux_cpu_dispatch = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

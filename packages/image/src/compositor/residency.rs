@@ -41,10 +41,12 @@ pub(crate) struct Residency {
 }
 
 impl Residency {
+    /// A hint, not an identity: the program in a pane chooses the bytes, so [`Self::find`]
+    /// compares them before it takes equal fingerprints for the same content.
     pub fn fingerprint(format: KittyFormat, width: u32, height: u32, bytes: &[u8]) -> u64 {
         #[cfg(test)]
         crate::model::test_work::update(|counts| counts.hash_bytes += bytes.len());
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let mut hash = bmux_fingerprint::Fingerprint::new();
         // KittyFormat intentionally needs no new public trait implementations.
         std::mem::discriminant(&format).hash(&mut hash);
         width.hash(&mut hash);

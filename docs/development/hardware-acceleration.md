@@ -787,3 +787,49 @@ What to know to write another:
 Translated and scaled projections take the same time as before.
 
 Path stroking was left alone: it computes points segment by segment, not in rows.
+
+## HW3: base64 and fingerprints
+
+Rates count decoded or hashed bytes, one thread, fastest run. Old and new code ran
+in one binary on a loaded machine (load average 24 to 28). Reproduce with
+`scripts/bench-kernels.sh image fingerprint`.
+
+### Base64
+
+`bmux_image::codec::base64` works on whole groups: tables in the portable version,
+byte shuffles on SSSE3 and AVX2, NEON's interleaved loads and 64-byte lookups on
+aarch64. A group with a byte outside the alphabet goes through the old
+byte-at-a-time loop, which skips the byte. The loop hands back after a group
+without one, so input with a byte to skip in every group never leaves it.
+
+| 8 MiB, MB/s | before | portable | SSSE3 | AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| encode | 745 | 1508 | 4866 | 8722 |
+| decode | 457 | 2301 | 6961 | 13132 |
+| decode, 76-character lines | 449 | 1636 | 2254 | 2437 |
+| decode, a byte to skip in each group | 452 | 536 | 538 | 534 |
+
+The old code is kept in the tests. Every version is compared with it on every byte
+value at every place of a block, every length up to 300, and random input with
+bytes to skip. NEON passes them under QEMU; its speed is not measured.
+
+### Fingerprints
+
+`bmux_fingerprint::Fingerprint` (`packages/fingerprint`, moved out of `bmux_tui`)
+hashes long input 64 bytes at a time in four independent lanes. It is plain 64-bit
+arithmetic, so there are no tiers.
+
+| MB/s | SipHash-1-3 | before | now |
+| --- | ---: | ---: | ---: |
+| 16 B keys | 1728 | 3619 | 3774 |
+| 64 B keys | 3576 | 10151 | 8254 |
+| 1 KiB | 4906 | 5810 | 25233 |
+| 64 KiB | 5047 | 5135 | 26762 |
+| 8 MiB | 4976 | 5105 | 24113 |
+
+- It kept only the low half of each product, so high bits hardly spread: 63 zero
+  bytes gave the same fingerprint with bit 63 flipped as with bit 67. It now folds
+  both halves together. The tests flip every bit of keys of eight lengths.
+- The image residency uses it in place of SipHash. A pane chooses those bytes and
+  could make two images collide, so `Residency::find` compares the bytes on every
+  hit, as it did before.

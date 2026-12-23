@@ -17,6 +17,7 @@ version    = { workspace = true }
 bmux_cell_geometry = { workspace = true }
 bmux_color = { workspace = true }
 bmux_cpu_dispatch = { workspace = true }
+bmux_fingerprint = { workspace = true }
 bmux_keyboard = { workspace = true, features = ["csi-u"] }
 bmux_plugin_ident = { workspace = true }
 bmux_raster = { workspace = true }
@@ -62,6 +63,7 @@ fail-on-warnings = [
     "bmux_cell_geometry/fail-on-warnings",
     "bmux_color/fail-on-warnings",
     "bmux_cpu_dispatch/fail-on-warnings",
+    "bmux_fingerprint/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_plugin_ident/fail-on-warnings",
     "bmux_raster/fail-on-warnings",

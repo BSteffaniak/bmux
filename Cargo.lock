@@ -6063,6 +6063,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_fingerprint"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_cpu_dispatch",
+]
+
+[[package]]
 name = "bmux_fonts"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -6183,6 +6190,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_cpu_dispatch",
+ "bmux_fingerprint",
  "bmux_ipc",
  "bmux_raster",
  "bmux_test_support",
@@ -7815,6 +7823,7 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
  "bmux_cpu_dispatch",
+ "bmux_fingerprint",
  "bmux_keyboard",
  "bmux_plugin_ident",
  "bmux_plugin_schema",
