@@ -126,7 +126,52 @@ pub fn process_image(base: &Arc<AtomBase>) -> Option<Arc<RealmImage>> {
 
 /// A runtime with its realm copied from `image` (on `image`'s base, which `options` must
 /// name); the options back when the image's scripts do not load again.
-fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, RuntimeOptions> {
+///
+/// With a script code cache, each script loads from the cache's latest bytes for its source
+/// when they differ from the image's (the same compile, so the same paths, with the bodies
+/// documents compiled since: a copy does not compile them again), falling back to the
+/// image's; and the copy offers its scripts to the cache again when it drops, as a runtime
+/// that ran them does.
+fn copied(
+    mut options: RuntimeOptions,
+    image: &RealmImage,
+    cache: Option<&Rc<dyn super::ModuleCodeCache>>,
+) -> Result<Runtime, RuntimeOptions> {
+    if let Some(cache) = cache {
+        let mut fresher = false;
+        let scripts: Vec<ScriptBytes> = image
+            .scripts
+            .iter()
+            .map(|(source, bytes)| {
+                match cache
+                    .lookup_shared(source)
+                    .filter(|(latest, _)| cache.accepts(source) && !Arc::ptr_eq(latest, bytes))
+                {
+                    Some((latest, shared)) => {
+                        fresher = true;
+                        (shared, latest)
+                    }
+                    None => (Arc::clone(source), Arc::clone(bytes)),
+                }
+            })
+            .collect();
+        if fresher {
+            match load(options, image, &scripts, Some(cache)) {
+                Ok(rt) => return Ok(rt),
+                Err(back) => options = back,
+            }
+        }
+    }
+    load(options, image, &image.scripts, cache)
+}
+
+/// [`copied`] with its scripts loaded from `scripts` (the image's, in order).
+fn load(
+    options: RuntimeOptions,
+    image: &RealmImage,
+    scripts: &[ScriptBytes],
+    cache: Option<&Rc<dyn super::ModuleCodeCache>>,
+) -> Result<Runtime, RuntimeOptions> {
     let mut atoms = Atoms::with_base(Arc::clone(&image.base));
     // The realm's own atoms first, with the ids its cells name them by (the scripts' names
     // among them).
@@ -137,8 +182,8 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
             .unwrap_or_else(PoisonError::into_inner)
             .own_atoms,
     );
-    let mut tops = Vec::with_capacity(image.scripts.len());
-    for (source, bytes) in &image.scripts {
+    let mut tops = Vec::with_capacity(scripts.len());
+    for (source, bytes) in scripts {
         match crate::code_cache::deserialize_shared(bytes, &mut atoms, source) {
             Some(top) => tops.push(top),
             None => return Err(options),
@@ -204,6 +249,14 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
     let mut rt = Runtime::with_heap(options, heap, atoms);
     image.apply(&mut rt);
     rt.template_cache = templates;
+    if let Some(cache) = cache {
+        rt.cached_code
+            .extend(tops.iter().map(|top| super::CachedCode {
+                cache: Rc::clone(cache),
+                code: Some(Rc::clone(top)),
+                module: 0,
+            }));
+    }
     rt.image_code = tops;
     Ok(rt)
 }
@@ -212,7 +265,7 @@ fn copied(options: RuntimeOptions, image: &RealmImage) -> Result<Runtime, Runtim
 /// or their functions do not fit the image's environments, which only damaged bytes do)
 /// built as without an image.
 pub fn copy(options: RuntimeOptions, image: &RealmImage) -> Runtime {
-    copied(options, image).unwrap_or_else(|options| {
+    copied(options, image, None).unwrap_or_else(|options| {
         Runtime::new(RuntimeOptions {
             realm_image: false,
             ..options
@@ -227,6 +280,10 @@ impl Runtime {
     ///
     /// The runtime must be at rest (no running code, jobs or persistent handles), on a frozen
     /// atom base, its scripts loaded from code-cache bytes.
+    ///
+    /// What the host keeps is its own: values it roots (cell handles mean the same cells in
+    /// every copy, so a host roots them again there) and its realm data
+    /// ([`Runtime::set_realm_host_data`]), which a copy starts without.
     ///
     /// The runtime's state is checked first, without cost. Capture then collects (a full
     /// collection, which a capture that declines over its cells has still done: what such
@@ -256,7 +313,29 @@ impl Runtime {
             .atom_base
             .as_ref()
             .is_some_and(|b| Arc::ptr_eq(b, &image.base));
-        same.then(|| copied(options, image).ok()).flatten()
+        same.then(|| copied(options, image, None).ok()).flatten()
+    }
+
+    /// [`Runtime::from_realm_image`] for a runtime with the script code cache `cache` (also
+    /// set as its [`Runtime::set_script_code_cache`]): the image's scripts load from the
+    /// cache's latest bytes for their sources when those fit (bodies compiled since the image
+    /// was captured come compiled), and the copy offers them again when it drops, as a
+    /// runtime that ran the scripts does.
+    #[must_use]
+    pub fn from_realm_image_with_cache(
+        options: RuntimeOptions,
+        image: &Arc<RealmImage>,
+        cache: Rc<dyn super::ModuleCodeCache>,
+    ) -> Option<Self> {
+        let same = options
+            .atom_base
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &image.base));
+        let mut rt = same
+            .then(|| copied(options, image, Some(&cache)).ok())
+            .flatten()?;
+        rt.set_script_code_cache(Some(cache));
+        Some(rt)
     }
 }
 
@@ -328,7 +407,8 @@ fn state_declines(rt: &Runtime, base: &Arc<AtomBase>) -> Vec<&'static str> {
         (rt.frames.is_empty() && rt.stack.is_empty(), "running code"),
         (rt.jobs.is_empty(), "pending jobs"),
         (rt.persistent.is_empty(), "persistent handles"),
-        (rt.realm_host_data.is_empty(), "realm host data"),
+        // The host's realm data (`Runtime::set_realm_host_data`) is not copied: a copy starts
+        // without, and its host gives it its own.
         (rt.host_defined.is_empty(), "host-defined values"),
         (
             rt.cached_code.iter().all(|c| c.code.is_some()),
@@ -400,9 +480,17 @@ fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
         codes: BTreeMap::new(),
         layouts: BTreeMap::new(),
     };
-    // The scripts it loaded, and (a copy of an image) those its realm came with.
-    let loaded = rt.cached_code.iter().filter_map(|c| c.code.as_ref());
-    for code in loaded.chain(&rt.image_code) {
+    // The scripts it loaded, and (a copy of an image) those its realm came with, once each.
+    let loaded: Vec<&Rc<crate::bytecode::FunctionCode>> = rt
+        .cached_code
+        .iter()
+        .filter_map(|c| c.code.as_ref())
+        .collect();
+    let came_with = rt
+        .image_code
+        .iter()
+        .filter(|top| !loaded.iter().any(|l| Rc::ptr_eq(l, top)));
+    for code in loaded.iter().copied().chain(came_with) {
         let (Some(source), Some(bytes)) = (code.source(), crate::code_cache::bytes_of(code)) else {
             continue;
         };

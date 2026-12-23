@@ -249,3 +249,64 @@ fn capture_declines_what_it_does_not_copy() {
     run(&mut plain, "var p = Promise.resolve(1), s = new Set([1]);");
     assert!(plain.realm_image_declines().is_empty());
 }
+
+thread_local! {
+    /// Functions compiled from source on this thread (`bmux_js::probe`).
+    static LAZY_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_lazy_compiles(phase: bmux_js::probe::Phase, start: bool) {
+    if start && phase == bmux_js::probe::Phase::LazyCompile {
+        LAZY_COMPILES.with(|c| c.set(c.get() + 1));
+    }
+}
+
+#[test]
+fn copies_with_the_cache_load_what_documents_compiled_since() {
+    bmux_js::probe::install(count_lazy_compiles);
+    let compiles = || LAZY_COMPILES.with(std::cell::Cell::get);
+    let cache = Rc::new(Cache::default());
+    // The cache's bytes hold what the definitions ran, not what the probe calls.
+    let mut first = runtime(&cache, None);
+    run(&mut first, DEFINITIONS);
+    let base = Arc::new(first.freeze_atoms());
+    drop(first);
+    let mut captured = runtime(&cache, Some(&base));
+    run(&mut captured, DEFINITIONS);
+    let image = captured.capture_realm_image().expect("captured");
+    let expected = run(&mut captured, PROBE);
+    let options = || RuntimeOptions {
+        atom_base: Some(Arc::clone(&base)),
+        ..RuntimeOptions::default()
+    };
+    let copy = |cache: &Rc<Cache>| {
+        Runtime::from_realm_image_with_cache(
+            options(),
+            &image,
+            Rc::clone(cache) as Rc<dyn ModuleCodeCache>,
+        )
+        .expect("a copy")
+    };
+    // The first copy compiles what the probe calls, and offers it when it drops.
+    let before = compiles();
+    let mut one = copy(&cache);
+    assert_eq!(run(&mut one, PROBE), expected);
+    let compiled = compiles() - before;
+    assert!(compiled > 0);
+    let offered = cache.lookup_shared(DEFINITIONS).unwrap().0;
+    drop(one);
+    assert!(!Arc::ptr_eq(
+        &cache.lookup_shared(DEFINITIONS).unwrap().0,
+        &offered
+    ));
+    // The next copy loads those bytes: nothing to compile again.
+    let before = compiles();
+    let mut two = copy(&cache);
+    assert_eq!(run(&mut two, PROBE), expected);
+    assert_eq!(compiles() - before, 0);
+    // A copy from the image's own bytes compiles them again.
+    let before = compiles();
+    let mut own = Runtime::from_realm_image(options(), &image).unwrap();
+    assert_eq!(run(&mut own, PROBE), expected);
+    assert_eq!(compiles() - before, compiled);
+}
