@@ -2889,7 +2889,9 @@ impl TerminalGrid {
             }
             // A full-screen redraw's frame is large; the next is usually a few rows.
             committed.scratch.clear();
-            committed.scratch.shrink_to(COMMITTED_SYNC_SCRATCH_RETAINED_BYTES);
+            committed
+                .scratch
+                .shrink_to(COMMITTED_SYNC_SCRATCH_RETAINED_BYTES);
         }
         self.synchronized.committed = Some(committed);
     }

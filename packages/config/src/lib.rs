@@ -2700,7 +2700,7 @@ impl Default for ImageBehaviorConfig {
             enabled: true,
             max_image_bytes: 10 * 1024 * 1024, // 10 MiB
             max_images_per_pane: 100,
-            max_pane_image_bytes: 32 * 1024 * 1024, // 32 MiB
+            max_pane_image_bytes: 32 * 1024 * 1024,   // 32 MiB
             max_total_image_bytes: 256 * 1024 * 1024, // 256 MiB
         }
     }

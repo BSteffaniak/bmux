@@ -6313,9 +6313,11 @@ mod tests {
                             }
                             if operation == "reply" {
                                 let expected = context.reply_expected();
-                                log.lock()
-                                    .unwrap()
-                                    .push(if expected { "answered" } else { "unanswered" });
+                                log.lock().unwrap().push(if expected {
+                                    "answered"
+                                } else {
+                                    "unanswered"
+                                });
                                 return Ok(vec![u8::from(expected)]);
                             }
                             log.lock().unwrap().push(operation);
@@ -6410,9 +6412,13 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_no_reply_request_runs_and_is_never_answered() {
         let mut fixture = lane_fixture().await;
-        fixture.send(2, &lane_request("reply").without_reply()).await;
+        fixture
+            .send(2, &lane_request("reply").without_reply())
+            .await;
         fixture.started("unanswered").await;
-        fixture.send(3, &lane_request("missing").without_reply()).await;
+        fixture
+            .send(3, &lane_request("missing").without_reply())
+            .await;
         // A nested wrapper is invalid, and still unanswered.
         fixture
             .send(4, &lane_request("reply").without_reply().without_reply())
@@ -7278,7 +7284,10 @@ mod tests {
         assert_eq!(second_bulk, 2 * run + 1, "{received:?}");
         // Each lane keeps its own order.
         let control: Vec<u64> = received.iter().copied().filter(|id| *id < 100).collect();
-        assert!(control.windows(2).all(|pair| pair[0] < pair[1]), "{received:?}");
+        assert!(
+            control.windows(2).all(|pair| pair[0] < pair[1]),
+            "{received:?}"
+        );
         drop((peer, listener));
         remove_private_socket(&path).unwrap();
     }

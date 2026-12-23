@@ -596,17 +596,24 @@ fn committed_sync_relay_keeps_no_second_copy_of_history() {
     for frame in 0..200 {
         let mut chunk = b"\x1b[?2026h".to_vec();
         for line in 0..20 {
-            chunk.extend_from_slice(format!("frame {frame} line {line} padding text\r\n").as_bytes());
+            chunk.extend_from_slice(
+                format!("frame {frame} line {line} padding text\r\n").as_bytes(),
+            );
         }
         chunk.extend_from_slice(format!("done {frame}\x1b[?2026l").as_bytes());
         source.process(&chunk);
-        puller.pull(&mut source).expect("each finished frame is delivered");
+        puller
+            .pull(&mut source)
+            .expect("each finished frame is delivered");
     }
 
     assert!(source.grid().history_line_count() > 3_000);
     let live = source.grid().retained_capacity_bytes().unwrap();
     let relay = source.grid().committed_sync_frame_bytes();
-    assert!(relay > 0, "the relay exists once synchronized updates are used");
+    assert!(
+        relay > 0,
+        "the relay exists once synchronized updates are used"
+    );
     assert!(
         relay * 20 < live,
         "the relay ({relay} bytes) must not copy the live grid's history ({live} bytes)"

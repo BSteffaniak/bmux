@@ -4859,7 +4859,10 @@ mod tests {
             tabs: vec![entry(1, "build"), entry(2, "review")],
             revision: 2,
         });
-        assert!(state.group_overrides.is_empty(), "the notes workspace is gone");
+        assert!(
+            state.group_overrides.is_empty(),
+            "the notes workspace is gone"
+        );
         let restored = grouped_state(grouped(), Some(dir.clone()));
         assert!(
             !restored.group_overrides.contains_key(&notes),

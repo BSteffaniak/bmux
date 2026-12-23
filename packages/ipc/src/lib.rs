@@ -419,7 +419,9 @@ pub enum Request {
     /// deadline (nobody waits for it). Appended to preserve existing binary
     /// enum discriminants; only sent to peers that negotiated
     /// [`CAPABILITY_NO_REPLY_V1`].
-    NoReply { request: Box<Self> },
+    NoReply {
+        request: Box<Self>,
+    },
 }
 
 /// How a request may run relative to the other requests of its connection.

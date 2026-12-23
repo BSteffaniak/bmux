@@ -380,7 +380,9 @@ fn terminal_settings(
                 config.scrollback_rows = value
                     .as_integer()
                     .and_then(|rows| usize::try_from(rows).ok())
-                    .ok_or("pane runtime `terminal.scrollback_rows` must be a non-negative integer")?;
+                    .ok_or(
+                        "pane runtime `terminal.scrollback_rows` must be a non-negative integer",
+                    )?;
             }
             "images" => {
                 config.images = bmux_toml::from_value(value.clone()).map_err(|error| {

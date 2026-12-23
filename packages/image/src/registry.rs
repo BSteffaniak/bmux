@@ -15,8 +15,14 @@ use crate::model::{
 enum ChangeLogEntry {
     /// The image with this id was placed or changed; its content is the live one (a delta
     /// reads it from the images, so the log keeps no copy of its payload).
-    Added { sequence: u64, image_id: u64 },
-    Removed { sequence: u64, image_id: u64 },
+    Added {
+        sequence: u64,
+        image_id: u64,
+    },
+    Removed {
+        sequence: u64,
+        image_id: u64,
+    },
 }
 
 /// Accumulator for kitty chunked transmissions.
@@ -97,9 +103,13 @@ impl BudgetCharge {
         if let Some(budget) = &self.budget {
             use std::sync::atomic::Ordering;
             if bytes > self.charged {
-                budget.used.fetch_add(bytes - self.charged, Ordering::Relaxed);
+                budget
+                    .used
+                    .fetch_add(bytes - self.charged, Ordering::Relaxed);
             } else {
-                budget.used.fetch_sub(self.charged - bytes, Ordering::Relaxed);
+                budget
+                    .used
+                    .fetch_sub(self.charged - bytes, Ordering::Relaxed);
             }
         }
         self.charged = bytes;
@@ -320,10 +330,7 @@ impl ImageRegistry {
             max_images,
             max_bytes,
             max_image_bytes,
-            charge: BudgetCharge {
-                budget,
-                charged: 0,
-            },
+            charge: BudgetCharge { budget, charged: 0 },
             change_log: Vec::new(),
             max_change_log: 1000,
             #[cfg(feature = "kitty")]
@@ -616,11 +623,8 @@ impl ImageRegistry {
     /// The bytes this registry and a hidden normal screen hold.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.retained_bytes().saturating_add(
-            self.normal_screen
-                .as_deref()
-                .map_or(0, Self::held_bytes),
-        )
+        self.retained_bytes()
+            .saturating_add(self.normal_screen.as_deref().map_or(0, Self::held_bytes))
     }
 
     /// This registry's limits, without its budget.
@@ -1516,11 +1520,12 @@ impl ImageRegistry {
 /// Preserve the existing protocol payload representation for a cropped view.
 /// Bytes an image's payload holds.
 fn payload_bytes(payload: &ImagePayload) -> usize {
-    payload
-        .raw
-        .as_ref()
-        .map_or(0, Vec::len)
-        .saturating_add(payload.pixels.as_ref().map_or(0, |pixels| pixels.data.len()))
+    payload.raw.as_ref().map_or(0, Vec::len).saturating_add(
+        payload
+            .pixels
+            .as_ref()
+            .map_or(0, |pixels| pixels.data.len()),
+    )
 }
 
 fn encode_projected_payload(image: &PaneImage) -> std::io::Result<Vec<u8>> {
@@ -1941,12 +1946,23 @@ mod tests {
         let budget = ImageBudget::new(0);
         let mut registry = ImageRegistry::with_limits(limits(1_000, 2_500, &budget));
         place(&mut registry, 0, 1_001);
-        assert!(registry.images().is_empty(), "an image over the per-image limit is dropped");
+        assert!(
+            registry.images().is_empty(),
+            "an image over the per-image limit is dropped"
+        );
         for row in 1..=3 {
             place(&mut registry, row, 1_000);
         }
-        let rows: Vec<_> = registry.images().iter().map(|image| image.position.row).collect();
-        assert_eq!(rows, vec![2, 3], "the oldest goes when the pane's images exceed its limit");
+        let rows: Vec<_> = registry
+            .images()
+            .iter()
+            .map(|image| image.position.row)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![2, 3],
+            "the oldest goes when the pane's images exceed its limit"
+        );
         assert_eq!(budget.used(), registry.held_bytes());
     }
 
@@ -1963,14 +1979,26 @@ mod tests {
         assert_eq!(budget.used(), 4_000);
         place(&mut second, 0, 1_000);
         assert!(budget.used() <= budget.limit(), "used {}", budget.used());
-        assert_eq!(second.images().len(), 0, "no room beside the first pane's images");
+        assert_eq!(
+            second.images().len(),
+            0,
+            "no room beside the first pane's images"
+        );
         place(&mut first, 2, 1_000);
-        assert_eq!(first.images().len(), 2, "the first pane gives up its own oldest");
+        assert_eq!(
+            first.images().len(),
+            2,
+            "the first pane gives up its own oldest"
+        );
         assert!(budget.used() <= budget.limit());
         drop(first);
         assert_eq!(budget.used(), second.held_bytes());
         place(&mut second, 1, 1_000);
-        assert_eq!(second.images().len(), 1, "room returned with the dropped registry");
+        assert_eq!(
+            second.images().len(),
+            1,
+            "room returned with the dropped registry"
+        );
         // A copy (a capture) is not charged, and dropping it returns nothing.
         let copy = second.clone();
         drop(copy);
@@ -1988,7 +2016,12 @@ mod tests {
         }
         let delta = registry.delta_since(1);
         assert_eq!(delta.added.len(), 19);
-        assert!(delta.added.iter().all(|image| image.payload.raw.as_ref().unwrap().len() == 10_000));
+        assert!(
+            delta
+                .added
+                .iter()
+                .all(|image| image.payload.raw.as_ref().unwrap().len() == 10_000)
+        );
     }
 
     #[test]

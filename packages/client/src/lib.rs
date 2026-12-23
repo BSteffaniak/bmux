@@ -1439,9 +1439,9 @@ impl StreamingBmuxClient {
                 EnvelopeKind::Event => match decode::<ServerEvent>(&envelope.payload) {
                     Ok(event) => {
                         if held.is_empty() {
-                            if let Err(
-                                switchy_async::sync::mpsc::error::TrySendError::Full(event),
-                            ) = event_tx.try_send(event)
+                            if let Err(switchy_async::sync::mpsc::error::TrySendError::Full(
+                                event,
+                            )) = event_tx.try_send(event)
                             {
                                 held.push_back(event);
                             }
@@ -2875,11 +2875,17 @@ mod tests {
         // The queue fills, and the client stops reading what the server sends past it.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while client.event_rx.len() < super::EVENT_QUEUE_CAPACITY {
-            assert!(std::time::Instant::now() < deadline, "the queue never filled");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the queue never filled"
+            );
             switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
         switchy_async::time::sleep(Duration::from_millis(50)).await;
-        assert!(!server.is_finished(), "the server is held back by the full queue");
+        assert!(
+            !server.is_finished(),
+            "the server is held back by the full queue"
+        );
         // A request is still answered.
         let reply = switchy_async::time::timeout(
             Duration::from_secs(30),

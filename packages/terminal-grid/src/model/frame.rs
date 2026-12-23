@@ -448,7 +448,10 @@ impl TerminalGrid {
         {
             write_line(out, &line.cells());
         }
-        put(out, self.main_history.len().max(self.relayed_history) as u64);
+        put(
+            out,
+            self.main_history.len().max(self.relayed_history) as u64,
+        );
         if pending {
             write_line(out, &self.pending_history_cells);
         }
