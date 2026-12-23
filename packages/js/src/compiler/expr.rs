@@ -1,6 +1,6 @@
 //! Expression compilation.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::analysis::{CALLEE, HOME, NEW_TARGET};
 use super::pattern::BindMode;
@@ -461,7 +461,7 @@ impl<'s> Compiler<'_, 's> {
             Expr::Number(n, _) => self.load_number(*n, dst),
             Expr::BigInt(d, _) => {
                 let v = crate::bigint::BigInt::parse_digits(d, 10).unwrap_or_default();
-                let c = self.konst(Const::BigInt(Rc::new(v)));
+                let c = self.konst(Const::BigInt(Arc::new(v)));
                 self.emit(Instr::LoadConst { dst, idx: c });
             }
             Expr::String(s, _) => {
@@ -1039,7 +1039,7 @@ impl<'s> Compiler<'_, 's> {
             for s in &f.scopes {
                 for k in s.bindings.keys() {
                     if let Some(p) = k.strip_prefix('#') {
-                        private_names.push(Rc::from(p));
+                        private_names.push(Arc::from(p));
                     }
                 }
             }
@@ -1076,7 +1076,7 @@ impl<'s> Compiler<'_, 's> {
             in_params: f.in_params && f.kind != crate::ast::FunctionKind::Arrow,
             in_arrow_params: f.in_params && f.kind == crate::ast::FunctionKind::Arrow,
         };
-        self.konst(Const::Scope(Rc::new(desc)))
+        self.konst(Const::Scope(Arc::new(desc)))
     }
 
     fn super_call(&mut self, args: &'s [ExprOrSpread<'s>], dst: Reg) -> CResult<()> {
@@ -2099,9 +2099,9 @@ fn string_chain<'e>(e: &'e Expr<'e>) -> Option<Vec<TemplatePart<'e>>> {
 }
 
 /// The compiled code's copy of a template literal's strings.
-fn owned_template(t: &crate::ast::TemplateStrings<'_>) -> Rc<crate::bytecode::TemplateStrings> {
-    Rc::new(crate::bytecode::TemplateStrings {
-        cooked: t.cooked.iter().map(|c| c.map(Rc::from)).collect(),
-        raw: t.raw.iter().map(|&r| Rc::from(r)).collect(),
+fn owned_template(t: &crate::ast::TemplateStrings<'_>) -> Arc<crate::bytecode::TemplateStrings> {
+    Arc::new(crate::bytecode::TemplateStrings {
+        cooked: t.cooked.iter().map(|c| c.map(Arc::from)).collect(),
+        raw: t.raw.iter().map(|&r| Arc::from(r)).collect(),
     })
 }

@@ -1,6 +1,7 @@
 //! Calls, construction, generators, async functions and the job queue.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{Frame, Job, Realm, Ret, Runtime};
 use crate::atoms::names;
@@ -435,26 +436,25 @@ impl Runtime {
         let Some(lazy) = &code.lazy else {
             return Ok((code, env, realm));
         };
-        let compiled = if let Some(c) = lazy.compiled.get() {
+        let compiled = if let Some(c) = code.compiled.get() {
             c.clone()
         } else {
-            let (c, checked) = match &lazy.cached {
-                // A body left in the code-cache bytes: decoded now, and verified (once per
-                // process for bytes a code cache shares between runtimes).
-                Some(body) => {
-                    let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
-                    let decoded = body.decode();
-                    drop(decoding);
-                    match decoded {
-                        Some((c, checked)) => (c, Some(checked)),
-                        None => return self.syntax_error("function source is unavailable"),
+            let (c, checked) = if lazy.cached.is_some() {
+                // A body left in the code-cache bytes: decoded by the first runtime that runs
+                // it, and verified (once per process for bytes a code cache shares between
+                // runtimes).
+                match lazy.decode() {
+                    Some((c, checked)) => {
+                        (FunctionCode::new(Arc::clone(c)), Some(Arc::clone(checked)))
                     }
+                    None => return self.syntax_error("function source is unavailable"),
                 }
+            } else {
                 // Not in its bytes: from later bytes another runtime offered, else compiled.
-                None => match self.pick_up(&code) {
+                match self.pick_up(&code) {
                     Some((c, checked)) => (c, Some(checked)),
-                    None => (self.compile_lazy(&code, lazy)?, None),
-                },
+                    None => (FunctionCode::new(self.compile_lazy(&code, lazy)?), None),
+                }
             };
             // Damaged placeholder data (from a code cache) can name a span that parses as a
             // placeholder again: such code never runs.
@@ -471,7 +471,7 @@ impl Runtime {
             if !met {
                 return self.syntax_error("function source is unavailable");
             }
-            let _ = lazy.compiled.set(c.clone());
+            let _ = code.compiled.set(c.clone());
             c
         };
         if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
@@ -484,7 +484,7 @@ impl Runtime {
         &mut self,
         code: &FunctionCode,
         lazy: &crate::bytecode::LazyCode,
-    ) -> JsResult<Rc<FunctionCode>> {
+    ) -> JsResult<Arc<crate::bytecode::Code>> {
         let _compiling = crate::probe::phase(crate::probe::Phase::LazyCompile);
         let Some(source) = code.source().cloned() else {
             return self.syntax_error("function source is unavailable");
@@ -530,7 +530,7 @@ impl Runtime {
 
     /// Whether `code` verifies and the environment chain from `env` has every environment
     /// and slot it reaches outside itself.
-    fn meets_scopes(&self, code: &FunctionCode, env: Option<Gc>) -> bool {
+    fn meets_scopes(&self, code: &crate::bytecode::Code, env: Option<Gc>) -> bool {
         if crate::bytecode::verify::verify(code).is_err() {
             return false;
         }
@@ -800,7 +800,7 @@ impl Runtime {
         };
         let code = match &c.code.lazy {
             None => c.code.clone(),
-            Some(lazy) => match lazy.compiled.get() {
+            Some(_) => match c.code.compiled.get() {
                 Some(compiled) => compiled.clone(),
                 // Compiled on its first call (a syntax error belongs to that call).
                 None => return,

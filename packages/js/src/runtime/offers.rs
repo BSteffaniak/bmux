@@ -153,14 +153,14 @@ impl Runtime {
         let path = p.paths.get(&addr)?.clone();
         let placeholder = code_at(&tree, &path, &mut Decoded::new())?;
         let lazy = placeholder.lazy.as_ref()?;
-        let body = lazy.cached.as_ref()?;
-        let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
-        let decoded = body.decode();
-        drop(decoding);
+        lazy.cached.as_ref()?;
         // The same function, at the same place in the same source.
-        let (c, checked) = decoded.filter(|(c, _)| c.span == code.span && c.lazy.is_none())?;
+        let (c, checked) = lazy
+            .decode()
+            .filter(|(c, _)| c.span == code.span && c.lazy.is_none())?;
+        let c = FunctionCode::new(Arc::clone(c));
         // Kept in the later tree too, so the functions made in it have paths there.
-        let _ = lazy.compiled.set(Rc::clone(&c));
-        Some((c, checked))
+        let _ = placeholder.compiled.set(Rc::clone(&c));
+        Some((c, Arc::clone(checked)))
     }
 }

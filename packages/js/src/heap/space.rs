@@ -1720,7 +1720,7 @@ impl Space {
         image: &ExportedRegions,
         owned: &[(Gc, OwnedField)],
         codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
-        layouts: &[std::rc::Rc<crate::bytecode::EnvLayout>],
+        layouts: &[std::sync::Arc<crate::bytecode::EnvLayout>],
     ) {
         /// Forgets the adopted cells unless disarmed.
         struct Forget<'a>(&'a mut Space, bool);
@@ -1777,9 +1777,9 @@ impl Space {
                 };
                 let e: *mut crate::heap::Env = e;
                 // SAFETY: `e` is an adopted environment whose layout holds copied bits naming
-                // the exporter's `Rc`: overwritten without being read or dropped.
+                // the exporter's `Arc`: overwritten without being read or dropped.
                 unsafe {
-                    std::ptr::addr_of_mut!((*e).layout).write(Some(std::rc::Rc::clone(layout)));
+                    std::ptr::addr_of_mut!((*e).layout).write(Some(std::sync::Arc::clone(layout)));
                 }
                 continue;
             }

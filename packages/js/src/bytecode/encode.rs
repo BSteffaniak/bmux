@@ -248,7 +248,7 @@ fn offset_of(offsets: &[u32], i: u32) -> u32 {
 
 /// A listing of `f`'s instructions, one per line with its byte offset (for diagnostics).
 #[must_use]
-pub fn disassemble(f: &super::FunctionCode) -> String {
+pub fn disassemble(f: &super::Code) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let mut pc = 0;

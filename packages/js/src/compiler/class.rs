@@ -1,6 +1,6 @@
 //! Class definitions.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{BindKind, CResult, Compiler, ScopeKind};
 use crate::ast::{
@@ -122,11 +122,11 @@ impl<'s> Compiler<'_, 's> {
         };
         let code = self.compile_function_with(ctor_ref, Some(class_name.clone()), Some(&info))?;
         // Class constructors report the class source text.
-        let code = Rc::new(crate::bytecode::FunctionCode {
+        let code = Arc::new(crate::bytecode::Code {
             span: (c.span.start, c.span.end),
-            ..Rc::try_unwrap(code).unwrap_or_else(|rc| clone_code(&rc))
+            ..Arc::try_unwrap(code).unwrap_or_else(|rc| clone_code(&rc))
         });
-        let idx = self.konst(Const::Class(Rc::new(ClassDesc {
+        let idx = self.konst(Const::Class(Arc::new(ClassDesc {
             constructor: code,
             name: class_name,
             derived,
@@ -294,8 +294,8 @@ impl<'s> Compiler<'_, 's> {
     }
 }
 
-fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCode {
-    crate::bytecode::FunctionCode {
+fn clone_code(c: &crate::bytecode::Code) -> crate::bytecode::Code {
+    crate::bytecode::Code {
         name: c.name.clone(),
         body: c.body.clone(),
         consts: c.consts.clone(),
@@ -308,13 +308,13 @@ fn clone_code(c: &crate::bytecode::FunctionCode) -> crate::bytecode::FunctionCod
         is_generator: c.is_generator,
         strict: c.strict,
         this_mode: c.this_mode,
-        feedback: crate::bytecode::Feedback::new(c.feedback.props, c.feedback.globals),
+        ic_props: c.ic_props,
+        ic_globals: c.ic_globals,
         script: c.script.clone(),
         span: c.span,
         is_class_constructor: c.is_class_constructor,
         is_derived: c.is_derived,
         is_module: c.is_module,
         lazy: None,
-        slack: crate::bytecode::Slack::default(),
     }
 }

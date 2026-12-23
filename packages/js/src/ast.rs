@@ -49,7 +49,7 @@ impl std::borrow::Borrow<str> for Name<'_> {
 pub type Str16<'a> = &'a [u16];
 
 /// An identifier name kept beyond its parse (lazily compiled functions and their references).
-pub type OwnedName = std::rc::Rc<str>;
+pub type OwnedName = std::sync::Arc<str>;
 
 /// A parsed script or module.
 #[derive(Debug, Clone, Copy)]

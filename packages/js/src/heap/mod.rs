@@ -19,8 +19,6 @@ pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Iter as DenseIter, Sp
 pub use slots::{CellBox, EnvSlots, PackedSlot, Relocate, SlotVec};
 use std::collections::BTreeMap;
 
-use std::rc::Rc;
-
 pub use image::{Declined, HeapImage, Names};
 #[cfg(test)]
 pub(crate) use space::FAIL_MID_RESTORE;
@@ -42,7 +40,7 @@ pub struct Env {
     /// The enclosing environment.
     pub parent: Option<Gc>,
     /// Binding names and flags (for dynamic lookup and assignment checks), when recorded.
-    pub layout: Option<Rc<crate::bytecode::EnvLayout>>,
+    pub layout: Option<std::sync::Arc<crate::bytecode::EnvLayout>>,
     /// A `with` statement's object.
     pub with_object: Option<Gc>,
     /// Variables added by sloppy direct `eval` at function level.
@@ -56,13 +54,13 @@ pub struct Env {
 impl Env {
     /// Binding names for dynamic lookup (eval, `with`), when recorded.
     #[must_use]
-    pub fn names(&self) -> Option<&Rc<[Atom]>> {
+    pub fn names(&self) -> Option<&std::sync::Arc<[Atom]>> {
         self.layout.as_ref().map(|l| &l.names)
     }
 
     /// Slot flags (bit 0 const, bit 1 lexical), for dynamic assignment checks.
     #[must_use]
-    pub fn consts(&self) -> Option<&Rc<[u8]>> {
+    pub fn consts(&self) -> Option<&std::sync::Arc<[u8]>> {
         self.layout.as_ref().map(|l| &l.flags)
     }
 }

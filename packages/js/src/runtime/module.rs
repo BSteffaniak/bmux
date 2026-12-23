@@ -142,9 +142,10 @@ impl Runtime {
                     &arena,
                     source,
                     std::sync::Arc::clone(&shared),
-                    Rc::from(name),
+                    std::sync::Arc::from(name),
                 );
                 c.compile_module(&program)
+                    .map(|(code, info)| (crate::bytecode::FunctionCode::new(code), info))
             });
             self.put_arena(arena);
             let (code, info) = compiled.map_err(JsError::Syntax)?;
@@ -340,14 +341,14 @@ impl Runtime {
                 continue;
             }
             let r = &self.modules.records[m];
-            let names: Rc<[Atom]> = r.info.env_names.clone().into();
-            let flags: Rc<[u8]> = r.info.env_flags.clone().into();
-            let layout = Rc::new(crate::bytecode::EnvLayout { names, flags });
+            let names: std::sync::Arc<[Atom]> = r.info.env_names.clone().into();
+            let flags: std::sync::Arc<[u8]> = r.info.env_flags.clone().into();
+            let layout = std::sync::Arc::new(crate::bytecode::EnvLayout { names, flags });
             let env = self.heap.alloc_env(
                 Env {
                     slots: EnvSlots::EMPTY,
                     parent: None,
-                    layout: Some(Rc::clone(&layout)),
+                    layout: Some(std::sync::Arc::clone(&layout)),
                     with_object: None,
                     extra_vars: None,
                     var_scope: true,
@@ -772,7 +773,7 @@ impl Runtime {
         };
         let referrer = match self.current_module() {
             Some(m) => self.modules.records[m].name.clone(),
-            None => code.script_name().clone(),
+            None => Rc::from(&**code.script_name()),
         };
         let string_value = Value::string_in(&referrer, &mut self.heap);
         let job = self.native_fn_with(

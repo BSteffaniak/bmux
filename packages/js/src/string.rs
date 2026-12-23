@@ -6,10 +6,10 @@
 //! string that lives outside any heap: compiled code's literals and names, interned names and
 //! symbol descriptions; the runtime turns it into a cell when a script uses it as a value.
 
-use std::cell::Cell;
 use std::cmp::Ordering;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 /// A JavaScript string value: a handle to an immutable string cell in its runtime's heap.
 ///
@@ -33,14 +33,19 @@ pub struct JsBigInt(pub(crate) crate::value::Gc);
 ///
 /// It remembers the atom it was interned as in the last runtime that used it as a value
 /// ([`ConstStr::cached_atom`]), so a literal in a loop costs one field read, not a hash.
+///
+/// Shared between threads: compiled code decoded once serves every runtime of the process
+/// (J5). The remembered atom is tagged with its runtime's id, which a process never hands out
+/// twice, and both are read and written as one word, so a runtime only ever reads back an atom
+/// it stored itself; another runtime's entry is a miss.
 #[derive(Clone)]
-pub struct ConstStr(Rc<ConstData>);
+pub struct ConstStr(Arc<ConstData>);
 
 struct ConstData {
     units: Units,
-    /// (runtime id, atom) of the last runtime that interned this string; id 0 is none. Both
-    /// halves are 32 bits so a string's allocation stays in the 64-byte allocator class.
-    atom: Cell<(u32, u32)>,
+    /// `runtime id << 32 | atom` of the last runtime that interned this string; id 0 is none.
+    /// One word, so a string's allocation stays in the 64-byte allocator class.
+    atom: AtomicU64,
 }
 
 /// Code units up to this many are kept inline (names and short literals, most strings a
@@ -69,9 +74,9 @@ impl ConstStr {
         if units.len() <= INLINE {
             return Self::from_slice(&units);
         }
-        Self(Rc::new(ConstData {
+        Self(Arc::new(ConstData {
             units: Units::Heap(units),
-            atom: Cell::new((0, 0)),
+            atom: AtomicU64::new(0),
         }))
     }
 
@@ -85,9 +90,9 @@ impl ConstStr {
         } else {
             Units::Heap(units.into())
         };
-        Self(Rc::new(ConstData {
+        Self(Arc::new(ConstData {
             units,
-            atom: Cell::new((0, 0)),
+            atom: AtomicU64::new(0),
         }))
     }
 
@@ -149,14 +154,20 @@ impl ConstStr {
     /// The atom this string was interned as in runtime `runtime` (see the type docs).
     #[must_use]
     pub fn cached_atom(&self, runtime: u32) -> Option<crate::value::Atom> {
-        let (id, atom) = self.0.atom.get();
+        // Relaxed: the word is the whole message (no other memory is published through it).
+        let word = self.0.atom.load(AtomicOrdering::Relaxed);
+        #[allow(clippy::cast_possible_truncation)] // The two halves of one word.
+        let (id, atom) = ((word >> 32) as u32, word as u32);
         (id == runtime && id != 0).then_some(crate::value::Atom(atom))
     }
 
     /// Remembers the atom this string was interned as in runtime `runtime`.
     pub fn cache_atom(&self, runtime: u32, atom: crate::value::Atom) {
         if runtime != 0 {
-            self.0.atom.set((runtime, atom.0));
+            self.0.atom.store(
+                (u64::from(runtime) << 32) | u64::from(atom.0),
+                AtomicOrdering::Relaxed,
+            );
         }
     }
 }
@@ -177,7 +188,7 @@ pub fn code_point_at(u: &[u16], i: usize) -> Option<(u32, usize)> {
 
 impl PartialEq for ConstStr {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.units() == other.units()
+        Arc::ptr_eq(&self.0, &other.0) || self.units() == other.units()
     }
 }
 
@@ -249,7 +260,30 @@ mod tests {
         assert_eq!(s.cached_atom(0), None);
     }
 
-    /// A string's `Rc` allocation (two counts plus its data) stays at 56 bytes, a 64-byte
+    /// Runtimes on several threads sharing one string never read back another's atom: an entry
+    /// another runtime wrote is a miss.
+    #[test]
+    fn cached_atoms_are_never_another_runtimes() {
+        let s = ConstStr::from("shared");
+        std::thread::scope(|scope| {
+            for runtime in 1..=4_u32 {
+                let s = s.clone();
+                scope.spawn(move || {
+                    for i in 0..10_000_u32 {
+                        let mine = crate::value::Atom(runtime * 100_000 + i);
+                        s.cache_atom(runtime, mine);
+                        if let Some(a) = s.cached_atom(runtime) {
+                            assert_eq!(a.0 / 100_000, runtime);
+                        }
+                    }
+                });
+            }
+        });
+        s.cache_atom(1, crate::value::Atom(5));
+        assert_eq!(s.cached_atom(2), None);
+    }
+
+    /// A string's `Arc` allocation (two counts plus its data) stays at 56 bytes, a 64-byte
     /// `malloc` chunk: the 80-byte class costs a quarter more for every name and literal.
     #[test]
     fn const_string_size() {

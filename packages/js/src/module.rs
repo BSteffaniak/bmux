@@ -41,6 +41,8 @@ pub struct ModuleInfo {
     /// `export * from` request indices.
     pub star_exports: Vec<usize>,
     /// Hoisted function declarations: (environment slot, code).
+    /// Each is the module's own instance of the code (see [`FunctionCode`]): modules keep
+    /// their code to themselves.
     pub functions: Vec<(u16, Rc<FunctionCode>)>,
     /// The body uses top-level `await`.
     pub has_tla: bool,

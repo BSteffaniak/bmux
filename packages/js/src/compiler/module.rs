@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::{BindKind, Binding, CResult, Compiler, Loc, ScopeKind, stmt};
 use crate::ast::{ExportDecl, FunctionKind, ImportSpec, Name, Program, Stmt};
-use crate::bytecode::{FunctionCode, Instr};
+use crate::bytecode::{Code, Instr};
 use crate::module::ModuleInfo;
 use crate::string::ConstStr;
 use crate::value::Atom;
@@ -27,7 +27,7 @@ impl<'s> Compiler<'_, 's> {
     pub fn compile_module(
         &mut self,
         program: &'s Program<'s>,
-    ) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
+    ) -> CResult<(std::sync::Arc<Code>, ModuleInfo)> {
         let mut info = ModuleInfo {
             has_tla: program.has_top_level_await,
             ..ModuleInfo::default()
@@ -206,7 +206,8 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
             else {
                 continue;
             };
-            info.functions.push((slot, code));
+            info.functions
+                .push((slot, crate::bytecode::FunctionCode::new(code)));
         }
         let r = self.reg();
         for s in program.body {

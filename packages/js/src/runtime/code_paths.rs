@@ -19,13 +19,9 @@ const CLASS: u32 = 1 << 31;
 /// A function's place in its script's tree (see the module docs).
 pub type CodePath = Box<[u32]>;
 
-/// The function a constant of a closure-making instruction holds.
-fn nested(c: &Const) -> Option<&Rc<FunctionCode>> {
-    match c {
-        Const::Function(f) => Some(f),
-        Const::Class(c) => Some(&c.constructor),
-        _ => None,
-    }
+/// Whether a constant holds a function a closure-making instruction makes.
+const fn nested(c: &Const) -> bool {
+    matches!(c, Const::Function(_) | Const::Class(_))
 }
 
 /// What a script's tree names, by address.
@@ -41,17 +37,24 @@ pub struct ScriptNames {
 /// Everything `top`'s tree names (see [`ScriptNames`]), through the compiled bodies its bytes
 /// hold: every one when `every_body` (bytes just written from the tree), else those it
 /// decoded from its bytes (a body compiled from source is not in them).
+///
+/// The tree is the runtime's instances ([`FunctionCode`]): only functions it instantiated
+/// can be a closure's code or have made an environment.
 #[must_use]
 pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
     fn walk(f: &FunctionCode, path: &mut Vec<u32>, out: &mut ScriptNames, every_body: bool) {
         for (j, c) in f.consts.iter().enumerate() {
             if let (Const::Names(layout), Ok(j)) = (c, u32::try_from(j)) {
                 let at = path.iter().copied().chain(std::iter::once(j)).collect();
-                out.layouts.insert(Rc::as_ptr(layout).addr(), at);
+                out.layouts
+                    .insert(std::sync::Arc::as_ptr(layout).addr(), at);
             }
         }
         for (i, c) in f.consts.iter().enumerate() {
-            let Some(g) = nested(c) else {
+            if !nested(c) {
+                continue;
+            }
+            let Some(g) = f.nested_made(i) else {
                 continue;
             };
             let Ok(i) = u32::try_from(i) else {
@@ -68,7 +71,7 @@ pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
                 // level when the body is in the bytes (a copy decodes it; one compiled from
                 // source after the bytes were written has no path to its functions).
                 Some(l) => {
-                    if let Some(body) = l
+                    if let Some(body) = g
                         .compiled
                         .get()
                         .filter(|_| every_body || l.cached.is_some())
@@ -97,11 +100,11 @@ pub fn layout_at(
     top: &Rc<FunctionCode>,
     at: &[u32],
     decoded: &mut Decoded,
-) -> Option<Rc<crate::bytecode::EnvLayout>> {
+) -> Option<std::sync::Arc<crate::bytecode::EnvLayout>> {
     let (&j, path) = at.split_last()?;
     let body = body_of(&code_at(top, path, decoded)?, decoded)?;
     match body.consts.get(j as usize)? {
-        Const::Names(layout) => Some(Rc::clone(layout)),
+        Const::Names(layout) => Some(std::sync::Arc::clone(layout)),
         _ => None,
     }
 }
@@ -116,16 +119,21 @@ pub type Decoded = BTreeMap<usize, std::sync::Arc<crate::code_cache::Checked>>;
 /// else its body in the code-cache bytes, decoded now if no call did yet (`None`: compiled
 /// from source, which paths never go through, or bytes that do not decode). A body decoded
 /// here is verified as on a first call, and what it needs is kept in `decoded`.
+///
+/// The body may have been decoded by another runtime sharing the code (it is then not decoded
+/// again); this runtime's instance of it is made here, so its closures are checked here.
 fn body_of(f: &Rc<FunctionCode>, decoded: &mut Decoded) -> Option<Rc<FunctionCode>> {
     let Some(lazy) = &f.lazy else {
         return Some(Rc::clone(f));
     };
-    if let Some(c) = lazy.compiled.get() {
+    if let Some(c) = f.compiled.get() {
         return Some(Rc::clone(c));
     }
-    let (c, checked) = lazy.cached.as_ref()?.decode()?;
-    let _ = lazy.compiled.set(Rc::clone(&c));
-    decoded.insert(Rc::as_ptr(f).addr(), checked);
+    lazy.cached.as_ref()?;
+    let (c, checked) = lazy.decode()?;
+    let c = FunctionCode::new(std::sync::Arc::clone(c));
+    let _ = f.compiled.set(Rc::clone(&c));
+    decoded.insert(Rc::as_ptr(f).addr(), std::sync::Arc::clone(checked));
     Some(c)
 }
 
@@ -150,11 +158,12 @@ pub fn code_at(
 ) -> Option<Rc<FunctionCode>> {
     let mut node = Rc::clone(top);
     for (k, &step) in path.iter().enumerate() {
-        let c = node.consts.get((step & !CLASS) as usize)?;
+        let at = (step & !CLASS) as usize;
+        let c = node.consts.get(at)?;
         if matches!(c, Const::Class(_)) != (step & CLASS != 0) {
             return None;
         }
-        let g = Rc::clone(nested(c)?);
+        let g = node.nested(at)?;
         node = if k + 1 == path.len() {
             g
         } else {

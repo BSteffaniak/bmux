@@ -11,14 +11,14 @@ mod module;
 mod pattern;
 mod stmt;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
 
 use crate::ast::{Function, FunctionKind, Name, Program, Stmt};
 use crate::atoms::Atoms;
 use crate::bytecode::{
-    Const, ErrorKind, FunctionCode, Handler, Instr, LazyCode, OuterNames, OuterRef, Reg, ThisMode,
+    Code, Const, ErrorKind, Handler, Instr, LazyCode, OuterNames, OuterRef, Reg, ThisMode,
 };
 use crate::lexer::SyntaxError;
 use crate::string::ConstStr;
@@ -285,7 +285,7 @@ pub struct Compiler<'a, 's> {
     fns: Vec<FnCtx<'s>>,
     source: std::sync::Arc<str>,
     /// The source and name every function compiled here shares.
-    script: Rc<crate::bytecode::Script>,
+    script: Arc<crate::bytecode::Script>,
     /// Register receiving statement completion values (scripts and eval code).
     completion_reg: Option<Reg>,
     /// Pending optional-chain short-circuit jumps.
@@ -455,7 +455,7 @@ fn exact<T>(v: &mut Vec<T>) -> Vec<T> {
 #[derive(Debug, Clone)]
 pub struct EvalEnv {
     /// Slot names.
-    pub names: Rc<[Atom]>,
+    pub names: Arc<[Atom]>,
     /// Whether this is a `with` environment.
     pub is_with: bool,
 }
@@ -477,13 +477,13 @@ impl<'a, 's> Compiler<'a, 's> {
         arena: &'s crate::arena::Arena,
         src: &'s str,
         source: std::sync::Arc<str>,
-        script_name: Rc<str>,
+        script_name: Arc<str>,
     ) -> Self {
-        let script = Rc::new(crate::bytecode::Script {
+        let script = Arc::new(crate::bytecode::Script {
             source: Some(source.clone()),
             name: script_name,
             from_cache: false,
-            checked: std::cell::OnceCell::new(),
+            checked: std::sync::OnceLock::new(),
         });
         Self::in_script(atoms, arena, src, source, script)
     }
@@ -496,7 +496,7 @@ impl<'a, 's> Compiler<'a, 's> {
         arena: &'s crate::arena::Arena,
         src: &'s str,
         source: std::sync::Arc<str>,
-        script: Rc<crate::bytecode::Script>,
+        script: Arc<crate::bytecode::Script>,
     ) -> Self {
         let parts = arena.spare().compiler.take().unwrap_or_default().relife();
         Self {
@@ -689,7 +689,7 @@ impl<'a, 's> Compiler<'a, 's> {
         span: (u32, u32),
         needs_args: bool,
         is_class_constructor: bool,
-    ) -> Rc<FunctionCode> {
+    ) -> Arc<Code> {
         let mut ctx = self.fns.pop().expect("function context");
         // Compiled code lives as long as its closures: it gets exact-size copies (the encoder
         // reads the instructions, handlers and positions in place), and the buffers go back
@@ -704,7 +704,7 @@ impl<'a, 's> Compiler<'a, 's> {
         };
         let num_regs = place_undefined_register(&mut ctx.instrs, ctx.max_reg.max(param_regs));
         let enc = crate::bytecode::encode::encode(&mut ctx.instrs, &ctx.handlers, &ctx.positions);
-        let code = Rc::new(FunctionCode {
+        let code = Arc::new(Code {
             name,
             body: Some(Box::new(crate::bytecode::Body {
                 code: enc.code,
@@ -722,14 +722,14 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: ctx.is_generator,
             strict: ctx.strict,
             this_mode,
-            feedback: crate::bytecode::Feedback::new(enc.prop_sites, enc.global_sites),
+            ic_props: enc.prop_sites,
+            ic_globals: enc.global_sites,
             script: self.script.clone(),
             span,
             is_class_constructor,
             is_derived: ctx.is_derived,
             is_module: ctx.is_module,
             lazy: None,
-            slack: crate::bytecode::Slack::default(),
         });
         self.recycle_buffers(ctx);
         crate::bytecode::note_compiled(&code, enc.instructions, enc.wide);
@@ -912,19 +912,19 @@ impl<'a, 's> Compiler<'a, 's> {
         }
         if !scope.env_names.is_empty() {
             scope.has_env = true;
-            let names: Rc<[Atom]> = scope
+            let names: Arc<[Atom]> = scope
                 .env_names
                 .iter()
                 .map(|(n, _)| self.atoms.intern_str(n))
                 .collect::<Vec<_>>()
                 .into();
-            let consts: Rc<[u8]> = scope
+            let consts: Arc<[u8]> = scope
                 .env_names
                 .iter()
                 .map(|(_, c)| *c)
                 .collect::<Vec<_>>()
                 .into();
-            let idx = self.konst(Const::Names(Rc::new(crate::bytecode::EnvLayout {
+            let idx = self.konst(Const::Names(Arc::new(crate::bytecode::EnvLayout {
                 names,
                 flags: consts,
             })));
@@ -938,9 +938,9 @@ impl<'a, 's> Compiler<'a, 's> {
         } else if var_scope && (self.fr().sloppy_eval || self.fr().is_eval) {
             // Sloppy eval needs a variable environment to receive new `var`s.
             scope.has_env = true;
-            let idx = self.konst(Const::Names(Rc::new(crate::bytecode::EnvLayout {
-                names: Rc::from(Vec::new()),
-                flags: Rc::from(Vec::new()),
+            let idx = self.konst(Const::Names(Arc::new(crate::bytecode::EnvLayout {
+                names: Arc::from(Vec::new()),
+                flags: Arc::from(Vec::new()),
             })));
             self.emit(Instr::PushEnv {
                 size: 0,
@@ -1091,7 +1091,7 @@ impl<'a, 's> Compiler<'a, 's> {
         lazy: &'s crate::ast::LazyFunction<'s>,
         name: Option<ConstStr>,
         self_binding: bool,
-    ) -> Rc<FunctionCode> {
+    ) -> Arc<Code> {
         let source = self.source.clone();
         let name = name
             .or_else(|| func.name.map(|n| self.cstr(n.0)))
@@ -1105,8 +1105,8 @@ impl<'a, 's> Compiler<'a, 's> {
             let r = self.outer_ref(n);
             (r != fallback).then_some((sn, r))
         }));
-        let extra: Box<[Rc<str>]> = if names.iter().any(|n| n.0.start == u32::MAX - 1) {
-            lazy.refs_extra.iter().map(|&n| Rc::from(n)).collect()
+        let extra: Box<[Arc<str>]> = if names.iter().any(|n| n.0.start == u32::MAX - 1) {
+            lazy.refs_extra.iter().map(|&n| Arc::from(n)).collect()
         } else {
             Box::default()
         };
@@ -1128,7 +1128,7 @@ impl<'a, 's> Compiler<'a, 's> {
         } else {
             ThisMode::Sloppy
         };
-        let code = Rc::new(FunctionCode {
+        let code = Arc::new(Code {
             name,
             body: None,
             consts: Box::default(),
@@ -1141,7 +1141,8 @@ impl<'a, 's> Compiler<'a, 's> {
             is_generator: func.is_generator,
             strict: func.strict,
             this_mode,
-            feedback: crate::bytecode::Feedback::default(),
+            ic_props: 0,
+            ic_globals: 0,
             script: self.script.clone(),
             span: (func.span.start, func.span.end),
             is_class_constructor: false,
@@ -1157,10 +1158,9 @@ impl<'a, 's> Compiler<'a, 's> {
                 self_binding,
                 outer,
                 skip: crate::bytecode::SkipData::new(self.arena.skip_copy(lazy.skip)),
-                compiled: std::cell::OnceCell::new(),
+                decoded: std::sync::OnceLock::new(),
                 cached: None,
             })),
-            slack: crate::bytecode::Slack::default(),
         });
         crate::bytecode::stats::note_placeholder(&code);
         code
@@ -1175,9 +1175,9 @@ impl<'a, 's> Compiler<'a, 's> {
     pub fn compile_lazy(
         &mut self,
         func: &'s Function<'s>,
-        code: &FunctionCode,
+        code: &Code,
         lazy: &LazyCode,
-    ) -> CResult<Rc<FunctionCode>> {
+    ) -> CResult<Arc<Code>> {
         self.outer = Some(lazy.outer.clone());
         if lazy.self_binding {
             let src = self.source.clone();
@@ -1424,7 +1424,7 @@ impl<'a, 's> Compiler<'a, 's> {
     /// # Errors
     ///
     /// * A compile-time error (none are expected after parsing; reserved for limits).
-    pub fn compile_program(&mut self, program: &'s Program<'s>) -> CResult<Rc<FunctionCode>> {
+    pub fn compile_program(&mut self, program: &'s Program<'s>) -> CResult<Arc<Code>> {
         if program.module {
             return Err(SyntaxError::new("use compile_module for modules", 0));
         }
@@ -1459,7 +1459,7 @@ impl<'a, 's> Compiler<'a, 's> {
                 decls.lexical.push((self.atoms.intern_str(&n), is_const));
             }
         }
-        let idx = self.konst(Const::Globals(Rc::new(decls)));
+        let idx = self.konst(Const::Globals(Arc::new(decls)));
         self.emit(Instr::DeclareGlobals { idx });
         self.open_scope(ScopeKind::Script, &[], false);
         if is_eval {
@@ -1508,7 +1508,7 @@ impl<'a, 's> Compiler<'a, 's> {
         outer: &[EvalEnv],
         direct: bool,
         this_in_env: bool,
-    ) -> CResult<Rc<FunctionCode>> {
+    ) -> CResult<Arc<Code>> {
         let captures = self.analysis.captures(program.parsed, &[], program.body);
         // Outer runtime environments, outermost first.
         self.push_fn(FunctionKind::Normal, Captures::default(), program.strict);
@@ -1628,7 +1628,7 @@ impl<'a, 's> Compiler<'a, 's> {
         &mut self,
         func: &'s Function<'s>,
         name: Option<ConstStr>,
-    ) -> CResult<Rc<FunctionCode>> {
+    ) -> CResult<Arc<Code>> {
         self.compile_function_with(func, name, None)
     }
 }
@@ -1641,7 +1641,7 @@ impl<'s> Compiler<'_, 's> {
         func: &'s Function<'s>,
         name: Option<ConstStr>,
         class: Option<&class::ClassInfo>,
-    ) -> CResult<Rc<FunctionCode>> {
+    ) -> CResult<Arc<Code>> {
         let self_name = self.self_name.take();
         let field_name = self.field_name.take();
         if let Some(lazy) = &func.lazy
@@ -1962,7 +1962,7 @@ impl<'s> Compiler<'_, 's> {
         self.completion_reg = saved_completion;
         let mut code = code;
         // Only a mapped arguments object reads the parameter names.
-        if mapped && let Some(c) = Rc::get_mut(&mut code).and_then(|c| c.body.as_deref_mut()) {
+        if mapped && let Some(c) = Arc::get_mut(&mut code).and_then(|c| c.body.as_deref_mut()) {
             let names: Box<[crate::value::Atom]> = param_names
                 .iter()
                 .map(|(n, _)| self.atoms.intern_str(n))

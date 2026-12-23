@@ -1,6 +1,7 @@
 //! Script, eval and dynamic function entry points, and the test262 host hooks.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{Frame, JsError, Ret, Runtime};
 use crate::atoms::names;
@@ -113,9 +114,9 @@ impl Runtime {
                 &arena,
                 source,
                 std::sync::Arc::clone(source),
-                Rc::from(name),
+                std::sync::Arc::from(name),
             );
-            c.compile_program(&program)
+            c.compile_program(&program).map(FunctionCode::new)
         });
         self.put_arena(arena);
         r
@@ -328,9 +329,10 @@ impl Runtime {
                 &arena,
                 &src,
                 std::sync::Arc::from(src.as_str()),
-                Rc::from("eval"),
+                std::sync::Arc::from("eval"),
             );
             c.compile_eval(&program, &[], false, false)
+                .map(FunctionCode::new)
         });
         self.put_arena(arena);
         let code = match compiled {
@@ -421,8 +423,9 @@ impl Runtime {
         let mut env = caller.env;
         while let Some(e) = env {
             let en = self.heap.env(e);
+            let names = en.names().cloned();
             outer.push(EvalEnv {
-                names: en.names().cloned().unwrap_or_else(|| Rc::from(Vec::new())),
+                names: names.unwrap_or_else(|| Arc::from(Vec::new())),
                 is_with: en.with_object.is_some(),
             });
             env = en.parent;
@@ -433,17 +436,12 @@ impl Runtime {
             caller.callee,
             caller.new_target.clone(),
         );
-        let mut c = Compiler::new(
-            &mut self.atoms,
-            arena,
-            &src,
-            std::sync::Arc::from(src.as_str()),
-            Rc::from("eval"),
-        );
+        let (source, name) = (Arc::from(src.as_str()), Arc::from("eval"));
+        let mut c = Compiler::new(&mut self.atoms, arena, &src, source, name);
         let compiled = c.compile_eval(&program, &outer, true, desc.this_in_env);
         drop(c);
         let code = match compiled {
-            Ok(c) => c,
+            Ok(c) => FunctionCode::new(c),
             Err(e) => return self.syntax_error(&e.message),
         };
         if self.frames.len() >= self.max_call_depth {
@@ -565,9 +563,11 @@ impl Runtime {
             arena,
             &wrapped,
             std::sync::Arc::from(wrapped.as_str()),
-            Rc::from("anonymous"),
+            std::sync::Arc::from("anonymous"),
         );
-        let compiled = c.compile_function(func, Some(crate::string::ConstStr::from("anonymous")));
+        let compiled = c
+            .compile_function(func, Some(crate::string::ConstStr::from("anonymous")))
+            .map(FunctionCode::new);
         drop(c);
         let code = match compiled {
             Ok(c) => c,

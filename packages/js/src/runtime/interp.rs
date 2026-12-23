@@ -323,9 +323,7 @@ impl Runtime {
                 bytes.len(),
                 code.name.to_rust_string(),
                 code.lazy.is_some(),
-                code.lazy
-                    .as_ref()
-                    .is_some_and(|l| l.compiled.get().is_some())
+                code.compiled.get().is_some()
             );
             // SAFETY: `pc` is the start of a verified instruction (see `dec!`).
             let op = unsafe { *bytes.get_unchecked(pc) };
@@ -1319,19 +1317,23 @@ impl Runtime {
                     names: ni,
                     flags,
                 } => {
-                    let layout = match &code.consts[ni as usize] {
-                        Const::Names(l) => Rc::clone(l),
-                        _ => Rc::new(crate::bytecode::EnvLayout {
-                            names: Rc::from(Vec::new()),
-                            flags: Rc::from(Vec::new()),
-                        }),
+                    // Borrowed from the code (one count for the environment's reference).
+                    let empty;
+                    let layout = if let Const::Names(l) = &code.consts[ni as usize] {
+                        l
+                    } else {
+                        empty = std::sync::Arc::new(crate::bytecode::EnvLayout {
+                            names: std::sync::Arc::from(Vec::new()),
+                            flags: std::sync::Arc::from(Vec::new()),
+                        });
+                        &empty
                     };
                     let parent = self.frames[fi].env;
                     let e = self.heap.alloc_env(
                         Env {
                             slots: EnvSlots::EMPTY,
                             parent,
-                            layout: Some(Rc::clone(&layout)),
+                            layout: Some(std::sync::Arc::clone(layout)),
                             with_object: None,
                             extra_vars: None,
                             var_scope: flags & 1 != 0,
@@ -2095,9 +2097,9 @@ impl Runtime {
                     r!(dst) = Val::from(v);
                 }
                 Instr::NewClosure { dst, idx } => {
-                    let c = match &code.consts[idx as usize] {
-                        Const::Function(c) => c.clone(),
-                        _ => break 'body,
+                    // This runtime's instance of the function, shared by all its closures.
+                    let Some(c) = code.nested(idx as usize) else {
+                        break 'body;
                     };
                     let env = self.frames[fi].env;
                     let g = self.make_closure(c, env, None);
@@ -2123,13 +2125,16 @@ impl Runtime {
                         Const::Class(d) => d.clone(),
                         _ => break 'body,
                     };
+                    let Some(constructor) = code.nested(idx as usize) else {
+                        break 'body;
+                    };
                     let h = if heritage == u16::MAX {
                         None
                     } else {
                         Some(r!(heritage).get())
                     };
                     let env = self.frames[fi].env;
-                    let (ctor, proto) = self.create_class(&desc, h, env)?;
+                    let (ctor, proto) = self.create_class(&desc, constructor, h, env)?;
                     r!(dst) = Val::from(Value::Object(ctor));
                     r!(dst + 1) = Val::from(Value::Object(proto));
                 }
@@ -4332,7 +4337,7 @@ impl Runtime {
         home: Option<Gc>,
     ) -> Gc {
         use crate::ast::FunctionKind as K;
-        let compiled = code.lazy.as_ref().and_then(|l| l.compiled.get()).cloned();
+        let compiled = code.compiled.get().cloned();
         let code = compiled.unwrap_or(code);
         let i = &self.intrinsics;
         let proto = if code.is_async && code.is_generator {
@@ -4912,6 +4917,7 @@ impl Runtime {
     fn create_class(
         &mut self,
         desc: &crate::bytecode::ClassDesc,
+        constructor: Rc<FunctionCode>,
         heritage: Option<Value>,
         env: Option<Gc>,
     ) -> JsResult<(Gc, Gc)> {
@@ -4944,7 +4950,7 @@ impl Runtime {
         let proto = self
             .heap
             .alloc(Object::new(proto_parent, ObjectKind::Ordinary));
-        let code = desc.constructor.clone();
+        let code = constructor;
         let length = code.length;
         let ctor = self.heap.alloc_closure(
             Some(ctor_parent),

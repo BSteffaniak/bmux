@@ -49,7 +49,7 @@ struct Mark {
 }
 
 impl Mark {
-    const fn of(code: &crate::bytecode::FunctionCode) -> Self {
+    const fn of(code: &crate::bytecode::Code) -> Self {
         Self {
             span: code.span,
             kind: code.kind,
@@ -75,6 +75,10 @@ pub struct RealmImage {
     marks: Box<[Mark]>,
     /// Runtime state, cloned into each copy (behind a lock: shapes keep lookup counters).
     state: Mutex<State>,
+    /// The scripts' code as the latest copy loaded it: kept, so the next copy (often made
+    /// after the last one closed) runs the same decoded code instead of decoding it again
+    /// (copies' atoms for the bytes are the same ids, see [`crate::code_cache`]).
+    kept: Mutex<Vec<Arc<crate::bytecode::Code>>>,
 }
 
 /// The runtime state describing an image's realm.
@@ -279,6 +283,8 @@ fn load(
             return Err(options);
         }
     }
+    *image.kept.lock().unwrap_or_else(PoisonError::into_inner) =
+        tops.iter().map(|top| Arc::clone(top.shared())).collect();
     let mut rt = Runtime::with_heap(options, heap, atoms);
     image.apply(&mut rt);
     rt.template_cache = templates;
@@ -675,6 +681,7 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         templates: templates.into_boxed_slice(),
         marks,
         state: Mutex::new(state),
+        kept: Mutex::new(Vec::new()),
     })
 }
 
@@ -813,6 +820,51 @@ mod tests {
             run(&mut built, "typeof leaf + typeof Math"),
             "undefinedobject"
         );
+    }
+
+    #[test]
+    fn copies_share_their_scripts_code() {
+        const SRC: &str = "var mk = function () { let k = 10;
+            return function inner(n) { return function leaf() { return n + k; }; }; };
+            var a = mk(); var leaf = a(1); void 0;";
+        let cache = Rc::new(Cache::default());
+        let runtime = |base: Option<&Arc<AtomBase>>| {
+            let mut rt = Runtime::new(RuntimeOptions {
+                atom_base: base.cloned(),
+                realm_image: false,
+                ..RuntimeOptions::default()
+            });
+            rt.set_script_code_cache(Some(
+                Rc::clone(&cache) as Rc<dyn crate::runtime::ModuleCodeCache>
+            ));
+            rt
+        };
+        let mut first = runtime(None);
+        run(&mut first, SRC);
+        let base = Arc::new(first.freeze_atoms());
+        drop(first);
+        let mut captured = runtime(Some(&base));
+        run(&mut captured, SRC);
+        let image = captured.capture_realm_image().expect("captured");
+        drop(captured);
+        let options = || RuntimeOptions {
+            atom_base: Some(Arc::clone(&base)),
+            ..RuntimeOptions::default()
+        };
+        let shared = |rt: &Runtime| Arc::clone(rt.image_code[0].shared());
+        let mut one = Runtime::from_realm_image(options(), &image).expect("a copy");
+        let mut two = Runtime::from_realm_image(options(), &image).expect("a copy");
+        // One tree, each copy with its own instances of it.
+        assert!(Arc::ptr_eq(&shared(&one), &shared(&two)));
+        assert!(!Rc::ptr_eq(&one.image_code[0], &two.image_code[0]));
+        assert_eq!(run(&mut one, "leaf() + a(2)()"), "23");
+        assert_eq!(run(&mut two, "a(5)() + leaf()"), "26");
+        // The image keeps the code for the next copy once every copy closed.
+        let tree = shared(&one);
+        drop((one, two));
+        let mut three = Runtime::from_realm_image(options(), &image).expect("a copy");
+        assert!(Arc::ptr_eq(&tree, &shared(&three)));
+        assert_eq!(run(&mut three, "leaf()"), "11");
     }
 
     #[test]

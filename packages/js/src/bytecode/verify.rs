@@ -17,7 +17,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::{Const, FunctionCode, Instr, OperandKind, Variant, decode};
+use super::{Code, Const, Instr, OperandKind, Variant, decode};
 
 /// Why code was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ const fn ends_flow(v: Variant) -> bool {
 /// Checks one instruction's operands against `f`'s tables (collecting its jump targets):
 /// what is wrong, if anything.
 fn check_operands(
-    f: &FunctionCode,
+    f: &Code,
     i: &mut Instr,
     pc: usize,
     targets: &mut Vec<(usize, u32)>,
@@ -113,9 +113,9 @@ fn check_operands(
             OperandKind::Const => f.consts.get(*x as usize).is_some_and(|c| const_ok(v, c)),
             OperandKind::Ic => {
                 *x < if matches!(v, Variant::GetGlobal | Variant::SetGlobal) {
-                    f.feedback.globals
+                    f.ic_globals
                 } else {
-                    f.feedback.props
+                    f.ic_props
                 }
             }
             OperandKind::Label => {
@@ -164,7 +164,7 @@ const fn env_effect(i: &Instr) -> EnvEffect {
 }
 
 /// The code a closure-making constant holds.
-fn closure_code(c: Option<&Const>) -> Option<&FunctionCode> {
+fn closure_code(c: Option<&Const>) -> Option<&Code> {
     match c? {
         Const::Function(c) => Some(c),
         Const::Class(c) => Some(&c.constructor),
@@ -177,7 +177,7 @@ fn closure_code(c: Option<&Const>) -> Option<&FunctionCode> {
 /// # Errors
 ///
 /// Returns the first problem found.
-pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
+pub fn verify(f: &Code) -> Result<(), VerifyError> {
     check(f, None)
 }
 
@@ -200,7 +200,7 @@ pub fn verify(f: &FunctionCode) -> Result<(), VerifyError> {
 /// # Errors
 ///
 /// Returns the first problem found.
-pub fn verify_with_needs(f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
+pub fn verify_with_needs(f: &Code) -> Result<Option<EnvNeeds>, VerifyError> {
     let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
     let mut flow = Some(Flow::new(f, &mut scratch));
     let r = check(f, Some(&mut flow));
@@ -234,7 +234,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(f: &FunctionCode, scratch: &mut Scratch) -> Self {
+    fn new(f: &Code, scratch: &mut Scratch) -> Self {
         let mut flow = Self {
             st: Stacks::new(std::mem::take(&mut scratch.nodes)),
             at: std::mem::take(&mut scratch.at),
@@ -257,7 +257,7 @@ impl Flow {
 
     /// Starts following chains at `pc`: everything before ran with the closure's environment
     /// current (taken as reached), and the jumps (`earlier`) and handlers there lead with it.
-    fn follow(&mut self, f: &FunctionCode, pc: usize, earlier: &[(usize, u32)]) -> bool {
+    fn follow(&mut self, f: &Code, pc: usize, earlier: &[(usize, u32)]) -> bool {
         self.following = true;
         let len = f.code().len();
         self.at.clear();
@@ -311,7 +311,7 @@ impl Flow {
     /// `before` on this instruction's); false to leave the function to the full analysis.
     fn step(
         &mut self,
-        f: &FunctionCode,
+        f: &Code,
         i: &Instr,
         pc: usize,
         targets: &[(usize, u32)],
@@ -407,7 +407,7 @@ impl Flow {
 }
 
 /// [`verify`], following the environment chain (see [`verify_with_needs`]) when asked to.
-fn check(f: &FunctionCode, mut flow: Option<&mut Option<Flow>>) -> Result<(), VerifyError> {
+fn check(f: &Code, mut flow: Option<&mut Option<Flow>>) -> Result<(), VerifyError> {
     let code = f.code();
     if f.param_regs() > f.num_regs() {
         return Err(VerifyError {
@@ -569,8 +569,8 @@ thread_local! {
 /// The first instruction that can reach a missing environment or slot, pop an environment
 /// the function did not push, or meets a join with a different chain of environments.
 fn scopes(
-    f: &FunctionCode,
-    child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
+    f: &Code,
+    child: &dyn Fn(&Code) -> Result<Option<EnvNeeds>, VerifyError>,
 ) -> Result<EnvNeeds, VerifyError> {
     let mut scratch = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
     let mut st = Stacks::new(std::mem::take(&mut scratch.nodes));
@@ -585,8 +585,8 @@ fn scopes(
 
 /// [`scopes`] with its buffers.
 fn walk(
-    f: &FunctionCode,
-    child: &dyn Fn(&FunctionCode) -> Result<Option<EnvNeeds>, VerifyError>,
+    f: &Code,
+    child: &dyn Fn(&Code) -> Result<Option<EnvNeeds>, VerifyError>,
     st: &mut Stacks,
     scratch: &mut Scratch,
 ) -> Result<EnvNeeds, VerifyError> {
@@ -697,7 +697,7 @@ impl ScopeCheck {
     /// # Errors
     ///
     /// The first scope error in `f` or a function nested in it.
-    pub fn needs(&self, f: &FunctionCode) -> Result<Option<EnvNeeds>, VerifyError> {
+    pub fn needs(&self, f: &Code) -> Result<Option<EnvNeeds>, VerifyError> {
         if f.code().is_empty() {
             return Ok(None);
         }
@@ -717,7 +717,7 @@ impl ScopeCheck {
 /// # Errors
 ///
 /// The first scope error in `f` or a function nested in it.
-pub fn scope_needs(f: &FunctionCode) -> Result<EnvNeeds, VerifyError> {
+pub fn scope_needs(f: &Code) -> Result<EnvNeeds, VerifyError> {
     let check = ScopeCheck::default();
     scopes(f, &|c| check.needs(c))
 }

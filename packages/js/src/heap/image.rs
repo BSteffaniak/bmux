@@ -406,7 +406,7 @@ impl Heap {
         options: SpaceOptions,
         image: &HeapImage,
         codes: &[std::rc::Rc<crate::bytecode::FunctionCode>],
-        layouts: &[std::rc::Rc<crate::bytecode::EnvLayout>],
+        layouts: &[std::sync::Arc<crate::bytecode::EnvLayout>],
     ) -> Self {
         assert_eq!(
             codes.len(),

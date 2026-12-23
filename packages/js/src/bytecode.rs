@@ -1,7 +1,8 @@
 //! Register-based bytecode.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use crate::ast::FunctionKind;
 use crate::bigint::BigInt;
@@ -13,9 +14,9 @@ use crate::value::Atom;
 #[derive(Debug, Clone)]
 pub struct TemplateStrings {
     /// Cooked values (`None` for invalid escapes in tagged templates).
-    pub cooked: Vec<Option<Rc<[u16]>>>,
+    pub cooked: Vec<Option<Arc<[u16]>>>,
     /// Raw values.
-    pub raw: Vec<Rc<[u16]>>,
+    pub raw: Vec<Arc<[u16]>>,
 }
 pub mod encode;
 pub mod verify;
@@ -1778,12 +1779,12 @@ pub mod stats {
         META_BYTES.fetch_add(meta as u64, Ordering::Relaxed);
     }
 
-    pub(crate) fn note_placeholder(f: &super::FunctionCode) {
+    pub(crate) fn note_placeholder(f: &super::Code) {
         PLACEHOLDERS.fetch_add(1, Ordering::Relaxed);
         let lazy = f.lazy.as_ref().map_or(0, |l| {
             std::mem::size_of::<super::LazyCode>()
                 + l.outer.names.len() * std::mem::size_of::<(super::SourceName, super::OuterRef)>()
-                + l.outer.extra.len() * std::mem::size_of::<std::rc::Rc<str>>()
+                + l.outer.extra.len() * std::mem::size_of::<std::sync::Arc<str>>()
                 + l.outer.extra.iter().map(|n| n.len() + 16).sum::<usize>()
         });
         PLACEHOLDER_BYTES.fetch_add((f.meta_bytes() + lazy) as u64, Ordering::Relaxed);
@@ -1813,9 +1814,9 @@ pub mod stats {
 #[derive(Debug)]
 pub struct EnvLayout {
     /// Binding names, by slot.
-    pub names: Rc<[Atom]>,
+    pub names: Arc<[Atom]>,
     /// Binding flags, by slot (bit 0 const, bit 1 lexical / TDZ).
-    pub flags: Rc<[u8]>,
+    pub flags: Arc<[u8]>,
 }
 
 /// Constants referenced by instructions.
@@ -1826,21 +1827,21 @@ pub enum Const {
     /// A string.
     String(ConstStr),
     /// A `BigInt`.
-    BigInt(Rc<BigInt>),
+    BigInt(Arc<BigInt>),
     /// A nested function.
-    Function(Rc<FunctionCode>),
+    Function(Arc<Code>),
     /// Template strings (cached per site).
-    Template(Rc<TemplateStrings>),
+    Template(Arc<TemplateStrings>),
     /// A regular expression literal (pattern, flags).
     RegExp(ConstStr, ConstStr),
     /// Environment slot names and flags.
-    Names(Rc<EnvLayout>),
+    Names(Arc<EnvLayout>),
     /// Script declarations for `DeclareGlobals`.
-    Globals(Rc<GlobalDecls>),
+    Globals(Arc<GlobalDecls>),
     /// A scope descriptor for direct eval.
-    Scope(Rc<ScopeDesc>),
+    Scope(Arc<ScopeDesc>),
     /// A class definition.
-    Class(Rc<ClassDesc>),
+    Class(Arc<ClassDesc>),
     /// An import record: (module request index, import name or `None` for namespace).
     Import(u32, Option<Atom>),
 }
@@ -1875,7 +1876,7 @@ pub struct ScopeDesc {
     /// The caller's `this` lives in an environment slot named `%this`.
     pub this_in_env: bool,
     /// Private names visible to the caller.
-    pub private_names: Vec<Rc<str>>,
+    pub private_names: Vec<Arc<str>>,
     /// Number of runtime environments between the caller's current env and its function's
     /// variable scope (unused for global code).
     pub in_function: bool,
@@ -1891,7 +1892,7 @@ pub struct ScopeDesc {
 #[derive(Debug, Clone)]
 pub struct ClassDesc {
     /// The constructor code.
-    pub constructor: Rc<FunctionCode>,
+    pub constructor: Arc<Code>,
     /// The class name.
     pub name: ConstStr,
     /// Whether it extends something.
@@ -1922,10 +1923,214 @@ pub enum ThisMode {
     Sloppy,
 }
 
-/// Compiled function code.
+/// A function's code as a runtime runs it.
+///
+/// That is the shared, immutable [`Code`] and what only this runtime has: inline caches, slack
+/// tracking, the body it compiled or decoded for a placeholder, and its instances of the
+/// functions nested in it.
+///
+/// Closures and frames hold it (`Rc`, so calls never touch an atomic count); a runtime makes one
+/// per function it instantiates, and the compiled code behind it can serve every runtime of the
+/// process. It reads as its [`Code`] (`Deref`).
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Copies of the code's independent flags.
+pub struct FunctionCode {
+    /// The code.
+    code: Arc<Code>,
+    /// The code's body (`None` for a placeholder), which `code` keeps alive and never changes:
+    /// instructions and names are one load from a frame's code, as before code was shared.
+    body: Option<std::ptr::NonNull<Body>>,
+    /// Copies of the code's fields calls read on every call (one load from a frame's code;
+    /// see [`Code`] for each).
+    pub num_regs: u16,
+    /// See [`Code::param_regs`].
+    pub param_regs: u16,
+    /// See [`Code::needs_args`].
+    pub needs_args: bool,
+    /// See [`Code::kind`].
+    pub kind: FunctionKind,
+    /// See [`Code::is_async`].
+    pub is_async: bool,
+    /// See [`Code::is_generator`].
+    pub is_generator: bool,
+    /// See [`Code::strict`].
+    pub strict: bool,
+    /// See [`Code::this_mode`].
+    pub this_mode: ThisMode,
+    /// See [`Code::is_class_constructor`].
+    pub is_class_constructor: bool,
+    /// See [`Code::is_derived`].
+    pub is_derived: bool,
+    /// Inline caches, allocated once the function is warm.
+    pub feedback: Feedback,
+    /// Slack tracking for the objects this function makes as a constructor.
+    pub slack: Slack,
+    /// For a placeholder: this runtime's instance of its body, once decoded or compiled.
+    pub compiled: OnceCell<Rc<Self>>,
+    /// This runtime's instances of the functions in [`Code::consts`] (by constant index), made
+    /// on first use: every closure of one function shares its caches.
+    nested: OnceCell<Box<[OnceCell<Rc<Self>>]>>,
+}
+
+impl std::ops::Deref for FunctionCode {
+    type Target = Code;
+
+    #[inline]
+    fn deref(&self) -> &Code {
+        &self.code
+    }
+}
+
+impl FunctionCode {
+    /// A runtime's instance of `code`.
+    #[must_use]
+    pub fn new(code: Arc<Code>) -> Rc<Self> {
+        Rc::new(Self {
+            feedback: Feedback::new(code.ic_props, code.ic_globals),
+            body: code.body.as_deref().map(std::ptr::NonNull::from),
+            num_regs: code.num_regs,
+            param_regs: code.param_regs,
+            needs_args: code.needs_args,
+            kind: code.kind,
+            is_async: code.is_async,
+            is_generator: code.is_generator,
+            strict: code.strict,
+            this_mode: code.this_mode,
+            is_class_constructor: code.is_class_constructor,
+            is_derived: code.is_derived,
+            code,
+            slack: Slack::default(),
+            compiled: OnceCell::new(),
+            nested: OnceCell::new(),
+        })
+    }
+
+    /// The body, read through the kept pointer.
+    #[inline]
+    fn body(&self) -> Option<&Body> {
+        // SAFETY: `body` points into the `Box` of `self.code.body`: `self.code` keeps the code
+        // alive and shared code never changes, so the body lives as long as `self` at the same
+        // address.
+        self.body.map(|b| unsafe { b.as_ref() })
+    }
+
+    /// The encoded instructions (empty for a placeholder); see [`Code::code`].
+    #[inline]
+    #[must_use]
+    pub fn code(&self) -> &[u8] {
+        self.body().map_or(&[], |b| &b.code)
+    }
+
+    /// The encoded instructions of code that is running; see [`Code::running_code`].
+    ///
+    /// # Safety
+    ///
+    /// The function is compiled (it has a body): every frame's code is.
+    #[inline]
+    #[must_use]
+    pub unsafe fn running_code(&self) -> &[u8] {
+        debug_assert!(self.body.is_some(), "a running function is compiled");
+        // SAFETY: the caller guarantees the body exists; it lives as long as `self` (see
+        // `body`).
+        unsafe { &self.body.unwrap_unchecked().as_ref().code }
+    }
+
+    /// The names instructions refer to; see [`Code::names`].
+    #[inline]
+    #[must_use]
+    pub fn names(&self) -> &[Atom] {
+        self.body().map_or(&[], |b| &b.names)
+    }
+
+    /// Register count; see [`Code::num_regs`].
+    #[inline]
+    #[must_use]
+    pub const fn num_regs(&self) -> u16 {
+        self.num_regs
+    }
+
+    /// Parameter registers; see [`Code::param_regs`].
+    #[inline]
+    #[must_use]
+    pub const fn param_regs(&self) -> u16 {
+        self.param_regs
+    }
+
+    /// Whether frames keep their actual arguments; see [`Code::needs_args`].
+    #[inline]
+    #[must_use]
+    pub const fn needs_args(&self) -> bool {
+        self.needs_args
+    }
+
+    /// Whether this function can be called with `new`; see [`Code::is_constructor`].
+    #[inline]
+    #[must_use]
+    pub const fn is_constructor(&self) -> bool {
+        matches!(
+            self.kind,
+            FunctionKind::Normal
+                | FunctionKind::ClassConstructor
+                | FunctionKind::DerivedConstructor
+        ) && !self.is_async
+            && !self.is_generator
+    }
+
+    /// The shared code.
+    #[inline]
+    #[must_use]
+    pub const fn shared(&self) -> &Arc<Code> {
+        &self.code
+    }
+
+    /// This runtime's instance of the function constant `index` holds (a function or a class's
+    /// constructor), made on first use; `None` when the constant is neither.
+    #[must_use]
+    pub fn nested(&self, index: usize) -> Option<Rc<Self>> {
+        let code = match self.code.consts.get(index)? {
+            Const::Function(f) => f,
+            Const::Class(c) => &c.constructor,
+            _ => return None,
+        };
+        // A slot per constant up to the last function.
+        let slots = self.nested.get_or_init(|| {
+            let n = self
+                .code
+                .consts
+                .iter()
+                .rposition(|c| matches!(c, Const::Function(_) | Const::Class(_)))
+                .map_or(0, |i| i + 1);
+            (0..n).map(|_| OnceCell::new()).collect()
+        });
+        Some(Rc::clone(
+            slots
+                .get(index)?
+                .get_or_init(|| Self::new(Arc::clone(code))),
+        ))
+    }
+
+    /// This runtime's instance of the function constant `index` holds, if one was made.
+    #[must_use]
+    pub fn nested_made(&self, index: usize) -> Option<&Rc<Self>> {
+        self.nested.get()?.get(index)?.get()
+    }
+
+    /// The compiled code this runtime runs for the function: itself when compiled, else the
+    /// body it decoded or compiled for the placeholder, if any yet.
+    #[must_use]
+    pub fn body_made(self: &Rc<Self>) -> Option<Rc<Self>> {
+        if self.lazy.is_none() {
+            return Some(Rc::clone(self));
+        }
+        self.compiled.get().cloned()
+    }
+}
+
+/// Compiled function code, immutable once made and shared by every runtime that runs it (see
+/// [`FunctionCode`] for what each runtime keeps of its own).
 #[allow(clippy::struct_excessive_bools)] // Independent flags.
 #[derive(Debug)]
-pub struct FunctionCode {
+pub struct Code {
     /// The function's name (may be empty).
     pub name: ConstStr,
     /// What only compiled code has (instructions, names, registers, handlers, positions);
@@ -1952,10 +2157,12 @@ pub struct FunctionCode {
     pub strict: bool,
     /// `this` binding mode.
     pub this_mode: ThisMode,
-    /// Inline caches, allocated once the function is warm.
-    pub feedback: Feedback,
+    /// Inline cache sites: property sites.
+    pub ic_props: u32,
+    /// Inline cache sites: global name sites.
+    pub ic_globals: u32,
     /// The script or module the function belongs to (its source text and name).
-    pub script: Rc<Script>,
+    pub script: Arc<Script>,
     /// Byte range of this function in `source`.
     pub span: (u32, u32),
     /// Whether the function is a class constructor (`new` required).
@@ -1966,11 +2173,9 @@ pub struct FunctionCode {
     pub is_module: bool,
     /// For a function not compiled yet: how to parse and compile it on its first call.
     pub lazy: Option<Box<LazyCode>>,
-    /// Slack tracking for the objects this function makes as a constructor.
-    pub slack: Slack,
 }
 
-/// The parts of a [`FunctionCode`] only compiled code has.
+/// The parts of a [`Code`] only compiled code has.
 #[derive(Debug, Default, Clone)]
 pub struct Body {
     /// The encoded instructions (see [`define_instrs`]); verified before they run. Shared:
@@ -1985,13 +2190,14 @@ pub struct Body {
     pub positions: Positions,
 }
 
-// A body is plain data, so compiled code can be shared between runtimes (J5).
+// Compiled code is plain data, so it can be shared between runtimes on any thread (J5).
 const _: () = {
     const fn shareable<T: Send + Sync>() {}
     shareable::<Body>();
+    shareable::<Code>();
 };
 
-impl FunctionCode {
+impl Code {
     /// The encoded instructions (empty for a placeholder).
     #[inline]
     #[must_use]
@@ -2086,11 +2292,33 @@ pub struct LazyCode {
     /// Its nested lazy functions as skip data (taken when it is compiled; absent for code
     /// loaded from the code cache, which parses them again).
     pub skip: SkipData,
-    /// The compiled code, once compiled.
-    pub compiled: std::cell::OnceCell<Rc<FunctionCode>>,
+    /// The body decoded from [`LazyCode::cached`], with what it was checked to need, once a
+    /// runtime decoded it: for every runtime that shares this code (a body compiled from source
+    /// is the compiling runtime's own, [`FunctionCode::compiled`]).
+    pub decoded: OnceLock<(Arc<Code>, Arc<crate::code_cache::Checked>)>,
     /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
     /// (the other fields are then unused).
     pub cached: Option<crate::code_cache::CachedBody>,
+}
+
+impl LazyCode {
+    /// The body in the code-cache bytes, decoded by the first runtime that asks (`None` for a
+    /// placeholder compiled from source, or bytes that do not decode).
+    ///
+    /// No lock is held while decoding: runtimes that race decode it each, the first stored is
+    /// kept and the others are dropped, so a failed or panicking decode leaves the slot empty.
+    #[must_use]
+    pub fn decode(&self) -> Option<&(Arc<Code>, Arc<crate::code_cache::Checked>)> {
+        if let Some(d) = self.decoded.get() {
+            return Some(d);
+        }
+        let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
+        let decoded = self.cached.as_ref()?.decode();
+        drop(decoding);
+        let decoded = decoded?;
+        let _ = self.decoded.set(decoded);
+        self.decoded.get()
+    }
 }
 
 impl LazyCode {
@@ -2105,7 +2333,7 @@ impl LazyCode {
             self_binding: false,
             outer: OuterNames::default(),
             skip: SkipData::default(),
-            compiled: std::cell::OnceCell::new(),
+            decoded: OnceLock::new(),
             cached: Some(body),
         }
     }
@@ -2132,7 +2360,7 @@ pub enum BindingName {
         len: u32,
     },
     /// The decoded text.
-    Owned(Rc<str>),
+    Owned(Arc<str>),
 }
 
 impl BindingName {
@@ -2146,7 +2374,7 @@ impl BindingName {
         {
             return Self::Source { start, len };
         }
-        Self::Owned(Rc::from(name))
+        Self::Owned(Arc::from(name))
     }
 
     /// The name as a slice of `src` (the script source), or its owned text in `arena`.
@@ -2188,7 +2416,7 @@ pub struct SourceName {
 impl SourceName {
     /// The text, read from `src` (the source the name was parsed from) or `extra`.
     #[must_use]
-    pub fn text<'r>(self, src: &'r str, extra: &'r [Rc<str>]) -> &'r str {
+    pub fn text<'r>(self, src: &'r str, extra: &'r [Arc<str>]) -> &'r str {
         match self.start {
             u32::MAX => STATIC_NAMES.get(self.len as usize).copied().unwrap_or(""),
             s if s == u32::MAX - 1 => extra.get(self.len as usize).map_or("", |e| &**e),
@@ -2205,7 +2433,7 @@ pub struct OuterNames {
     /// Names that resolve to something other than `fallback`, sorted by their text.
     pub names: Box<[(SourceName, OuterRef)]>,
     /// Names in `names` the source does not spell as-is.
-    pub extra: Box<[Rc<str>]>,
+    pub extra: Box<[Arc<str>]>,
     /// How any other name resolves.
     pub fallback: OuterRef,
     /// An enclosing function is a derived constructor (`this` may be uninitialized).
@@ -2243,7 +2471,7 @@ pub enum OuterRef {
     },
 }
 
-impl FunctionCode {
+impl Code {
     /// Whether this function can be called with `new`.
     #[must_use]
     pub const fn is_constructor(&self) -> bool {
@@ -2398,16 +2626,16 @@ pub struct Script {
     /// The source text (for `Function.prototype.toString`, positions and lazy compilation).
     pub source: Option<std::sync::Arc<str>>,
     /// The script or module name, for errors.
-    pub name: Rc<str>,
+    pub name: Arc<str>,
     /// The code came from bytes (a code cache), so what is compiled later from its
     /// placeholders is verified before it runs (their recorded data may be damaged).
     pub from_cache: bool,
     /// For a script or module loaded from shared code-cache bytes: what its own body (the
     /// top level) was checked to be, so writing it again carries that over.
-    pub checked: std::cell::OnceCell<std::sync::Arc<crate::code_cache::Checked>>,
+    pub checked: OnceLock<std::sync::Arc<crate::code_cache::Checked>>,
 }
 
-impl FunctionCode {
+impl Code {
     /// The source text of the function's script.
     #[must_use]
     pub fn source(&self) -> Option<&std::sync::Arc<str>> {
@@ -2416,7 +2644,7 @@ impl FunctionCode {
 
     /// The name of the function's script.
     #[must_use]
-    pub fn script_name(&self) -> &Rc<str> {
+    pub fn script_name(&self) -> &Arc<str> {
         &self.script.name
     }
 
@@ -2435,7 +2663,7 @@ impl FunctionCode {
 
 /// Records a freshly compiled function in [`stats`] (and, in debug builds, checks the
 /// compiler's output with the verifier).
-pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) {
+pub(crate) fn note_compiled(f: &Code, instructions: usize, wide: usize) {
     #[cfg(debug_assertions)]
     if let Err(e) =
         verify::verify(f).and_then(|()| verify::ScopeCheck::default().needs(f).map(drop))
@@ -2459,7 +2687,7 @@ pub(crate) fn note_compiled(f: &FunctionCode, instructions: usize, wide: usize) 
     stats::note_function(instructions, f.code().len(), wide, f.meta_bytes());
 }
 
-impl FunctionCode {
+impl Code {
     /// Bytes this function's compiled form takes besides its instruction bytes and
     /// feedback: the record itself and its tables (not nested functions).
     #[must_use]
@@ -2478,27 +2706,36 @@ impl FunctionCode {
 
 /// Skip data (see `parser::skip`): the records of a lazily compiled function's nested lazy
 /// functions, taken once when it is compiled.
+///
+/// Behind a lock only so code is shareable: code compiled from source, the only code with skip
+/// data, is its runtime's own.
 #[derive(Default)]
-pub struct SkipData(std::cell::Cell<Option<Box<[u8]>>>);
+pub struct SkipData(std::sync::Mutex<Option<Box<[u8]>>>);
 
 impl SkipData {
     /// Skip data holding `bytes`.
     #[must_use]
     pub const fn new(bytes: Option<Box<[u8]>>) -> Self {
-        Self(std::cell::Cell::new(bytes))
+        Self(std::sync::Mutex::new(bytes))
     }
 
     /// Takes the bytes out (a compiled function frees them).
     pub fn take(&self) -> Option<Box<[u8]>> {
-        self.0.take()
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 }
 
 impl std::fmt::Debug for SkipData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let b = self.0.take();
-        let r = write!(f, "SkipData({:?} bytes)", b.as_ref().map(|b| b.len()));
-        self.0.set(b);
-        r
+        let len = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|b| b.len());
+        write!(f, "SkipData({len:?} bytes)")
     }
 }

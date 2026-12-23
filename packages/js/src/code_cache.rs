@@ -32,7 +32,7 @@ use crate::atoms::Atoms;
 use crate::bigint::BigInt;
 use crate::bytecode::TemplateStrings;
 use crate::bytecode::{
-    ClassDesc, Const, Feedback, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
+    ClassDesc, Code, Const, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
     Reader, ScopeDesc, ThisMode,
 };
 use crate::compiler::BindKind;
@@ -60,17 +60,18 @@ struct Writer<'a> {
 }
 
 /// Code-cache bytes and their atom table (see [`Writer::seed`]): the load they came from.
-type Seed = Rc<Origin>;
+type Seed = Arc<Origin>;
 
 /// What every placeholder from one load of code-cache bytes shares.
 struct Origin {
     /// The bytes.
     blob: Arc<[u8]>,
-    /// The bytes' atom table, interned in the runtime that loaded them.
-    atoms: Rc<[Atom]>,
+    /// The bytes' atom table, interned in the runtime that loaded them (the same ids in every
+    /// runtime that shares the load's code, see [`deserialize_shared`]).
+    atoms: Arc<[Atom]>,
     /// The script with its source, and without (for functions written without one).
-    script: Rc<crate::bytecode::Script>,
-    bare: Rc<crate::bytecode::Script>,
+    script: Arc<crate::bytecode::Script>,
+    bare: Arc<crate::bytecode::Script>,
     /// The bytes' bodies checked so far in this process, when the bytes are shared between
     /// runtimes (a code cache's).
     bodies: Option<Arc<BlobBodies>>,
@@ -80,7 +81,7 @@ struct Origin {
 /// function's first call (see the module docs).
 pub struct CachedBody {
     /// The load (bytes, atoms, script) every placeholder from it shares.
-    origin: Rc<Origin>,
+    origin: Arc<Origin>,
     /// The function's encoding: `blob[start..end]`.
     start: usize,
     end: usize,
@@ -99,12 +100,12 @@ impl CachedBody {
     /// The function, decoded and verified (its own nested functions stay placeholders), with
     /// what its encoding was checked to need; `None` when the bytes are damaged.
     #[must_use]
-    pub fn decode(&self) -> Option<(Rc<FunctionCode>, Arc<Checked>)> {
+    pub fn decode(&self) -> Option<(Arc<Code>, Arc<Checked>)> {
         let mut r = Reader::new(self.origin.blob.get(..self.end)?);
         r.take(self.start)?;
         let mut l = Loader {
             r,
-            origin: Rc::clone(&self.origin),
+            origin: Arc::clone(&self.origin),
             checked: None,
             scratch: Vec::new(),
         };
@@ -154,6 +155,9 @@ struct BlobBodies {
     /// exists, its address cannot be reused by other bytes).
     bytes: std::sync::Weak<[u8]>,
     bodies: Mutex<BTreeMap<usize, Arc<Checked>>>,
+    /// The script's tree of functions a load of the buffer made, with that load (weak: the
+    /// runtimes running it, and whoever keeps it for later ones, decide how long it lives).
+    tree: Mutex<Option<(std::sync::Weak<Code>, std::sync::Weak<Origin>)>>,
 }
 
 impl BlobBodies {
@@ -164,6 +168,32 @@ impl BlobBodies {
     fn insert(&self, start: usize, checked: Arc<Checked>) {
         lock(&self.bodies).insert(start, checked);
     }
+
+    /// The tree an earlier load made, if it lives, when a load whose atom table interned to
+    /// `atoms` with source `source` can run it.
+    ///
+    /// That is when the atoms are the same ids: every name in the tree is one of the table's
+    /// atoms, and the same id for the same text means the same name in both runtimes (atom ids
+    /// below a runtime's frozen base mean the same everywhere; ids after it are the runtime's
+    /// own, and match when it interned the same texts in the same order, as copies of a realm
+    /// image do). The source must be the same text, since spans index it.
+    fn tree(&self, atoms: &[Atom], source: &Arc<str>) -> Option<Arc<Code>> {
+        let (code, origin) = lock(&self.tree)
+            .as_ref()
+            .and_then(|(c, o)| Some((c.upgrade()?, o.upgrade()?)))?;
+        let same_source = origin.script.source.as_ref().is_some_and(|s| {
+            Arc::ptr_eq(s, source) || (s.len() == source.len() && **s == **source)
+        });
+        (same_source && *origin.atoms == *atoms).then_some(code)
+    }
+
+    /// Offers `code`, loaded as `origin`, to later loads (kept unless a live tree is there).
+    fn set_tree(&self, code: &Arc<Code>, origin: &Arc<Origin>) {
+        let mut tree = lock(&self.tree);
+        if tree.as_ref().is_none_or(|(c, _)| c.strong_count() == 0) {
+            *tree = Some((Arc::downgrade(code), Arc::downgrade(origin)));
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -172,6 +202,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Every shared code-cache byte buffer loaded in this process, by address.
 static BLOBS: Mutex<BTreeMap<usize, Arc<BlobBodies>>> = Mutex::new(BTreeMap::new());
+
+/// Loads of shared bytes that ran a tree an earlier load made.
+static TREES_SHARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many loads of shared code-cache bytes in this process ran the tree of functions an
+/// earlier load made instead of decoding their own (diagnostics and tests).
+#[must_use]
+pub fn shared_tree_loads() -> u64 {
+    TREES_SHARED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The process's table of `blob`'s checked bodies. Tables of buffers that are gone are dropped
 /// first; a remaining table at the same address is this buffer's, since its weak reference
@@ -184,6 +224,7 @@ fn bodies_of(blob: &Arc<[u8]>) -> Arc<BlobBodies> {
         Arc::new(BlobBodies {
             bytes: Arc::downgrade(blob),
             bodies: Mutex::new(BTreeMap::new()),
+            tree: Mutex::new(None),
         })
     }))
 }
@@ -234,11 +275,15 @@ impl Writer<'_> {
         self.u32(i);
     }
 
-    fn function(&mut self, f: &FunctionCode) {
+    /// Writes `f`, with the runtime's instance of it when it has one: a placeholder's body is
+    /// the one that runtime compiled or decoded, else one any runtime decoded, and nested
+    /// functions are written through the instance's own instances of them.
+    fn function(&mut self, f: &Code, inst: Option<&FunctionCode>) {
         let at = self.out.len();
-        if let Some(c) = f.lazy.as_ref().and_then(|l| l.compiled.get()) {
-            let c = c.clone();
-            self.function(&c);
+        let compiled = inst.and_then(|i| i.compiled.get());
+        if let Some(c) = compiled {
+            let c = Rc::clone(c);
+            self.function(&c, Some(&c));
             // Code decoded from shared bytes keeps what it was checked to be: its encoding
             // here is the same frame, instructions, names, constants and handlers.
             if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref())
@@ -251,9 +296,10 @@ impl Writer<'_> {
         if let Some(body) = f.lazy.as_ref().and_then(|l| l.cached.as_ref()) {
             // Never called here. From the bytes that seeded the atom table, its encoding is
             // copied as it is (its atom indices mean the same here); from other bytes it is
-            // decoded with their atoms and written again.
+            // decoded with their atoms (once per process, see `LazyCode::decode`) and written
+            // again.
             if let Some(origin) = &self.verbatim
-                && Rc::ptr_eq(origin, &body.origin)
+                && Arc::ptr_eq(origin, &body.origin)
                 && let Some(bytes) = origin.blob.get(body.start..body.end)
             {
                 self.out.extend_from_slice(bytes);
@@ -262,9 +308,10 @@ impl Writer<'_> {
                 }
                 return;
             }
-            match body.decode() {
+            match f.lazy.as_ref().and_then(|l| l.decode()) {
                 Some((c, checked)) => {
-                    self.function(&c);
+                    let (c, checked) = (Arc::clone(c), Arc::clone(checked));
+                    self.function(&c, None);
                     self.checked.push((at, checked));
                 }
                 None => self.failed = true,
@@ -294,8 +341,8 @@ impl Writer<'_> {
         });
         self.u16(f.num_regs());
         self.u16(f.param_regs());
-        self.u32(f.feedback.props);
-        self.u32(f.feedback.globals);
+        self.u32(f.ic_props);
+        self.u32(f.ic_globals);
         self.bool(f.source().is_some());
         self.u32(f.span.0);
         self.u32(f.span.1);
@@ -319,8 +366,8 @@ impl Writer<'_> {
             self.atom(*a);
         }
         self.len(f.consts.len());
-        for c in &f.consts {
-            self.konst(c);
+        for (i, c) in f.consts.iter().enumerate() {
+            self.konst(c, inst.and_then(|inst| inst.nested_made(i)).map(|n| &**n));
         }
         self.len(f.handlers().len());
         for h in f.handlers() {
@@ -401,7 +448,8 @@ impl Writer<'_> {
         }
     }
 
-    fn konst(&mut self, c: &Const) {
+    /// Writes `c`; `inst` is the runtime's instance of the function it holds, if any.
+    fn konst(&mut self, c: &Const, inst: Option<&FunctionCode>) {
         match c {
             Const::Number(n) => {
                 self.u8(0);
@@ -417,7 +465,7 @@ impl Writer<'_> {
             }
             Const::Function(f) => {
                 self.u8(3);
-                self.function(f);
+                self.function(f, inst);
             }
             Const::Template(t) => {
                 self.u8(4);
@@ -487,7 +535,7 @@ impl Writer<'_> {
             }
             Const::Class(c) => {
                 self.u8(9);
-                self.function(&c.constructor);
+                self.function(&c.constructor, inst);
                 self.units(c.name.units());
                 self.bool(c.derived);
             }
@@ -538,7 +586,7 @@ impl Writer<'_> {
         self.len(info.functions.len());
         for (slot, f) in &info.functions {
             self.u16(*slot);
-            self.function(f);
+            self.function(f, Some(f));
         }
         self.bool(info.has_tla);
     }
@@ -567,7 +615,7 @@ fn finish(
     };
     // Code loaded from a code cache is written again by copying the bodies nothing called
     // from those bytes, so the table starts as theirs. Their length is about the result's.
-    if let Some(body) = first_cached(code) {
+    if let Some(body) = first_cached(code, Some(code)) {
         w.seed(body);
         w.out
             .reserve_exact(body.origin.blob.len() + body.origin.blob.len() / 8);
@@ -576,7 +624,7 @@ fn finish(
     w.bool(info.is_some());
     w.text(code.script_name());
     let top = w.out.len();
-    w.function(code);
+    w.function(code, Some(code));
     // A top level loaded from checked shared bytes is written from what was checked.
     if code.lazy.is_none()
         && let Some(checked) = code.script.checked.get()
@@ -603,31 +651,48 @@ fn finish(
 /// The code-cache bytes `f`'s tree was loaded from (any of its functions left in them names
 /// the load), if it was.
 pub(crate) fn bytes_of(f: &FunctionCode) -> Option<Arc<[u8]>> {
+    bytes_in(f, Some(f))
+}
+
+/// [`bytes_of`] for `f`, with the runtime's instance of it if any.
+fn bytes_in(f: &Code, inst: Option<&FunctionCode>) -> Option<Arc<[u8]>> {
     if let Some(l) = &f.lazy {
         if let Some(body) = &l.cached {
             return Some(Arc::clone(&body.origin.blob));
         }
-        return l.compiled.get().and_then(|c| bytes_of(c));
+        return inst
+            .and_then(|i| i.compiled.get())
+            .and_then(|c| bytes_in(c, Some(c)));
     }
-    f.consts.iter().find_map(|c| match c {
-        Const::Function(g) => bytes_of(g),
-        Const::Class(c) => bytes_of(&c.constructor),
-        _ => None,
+    f.consts.iter().enumerate().find_map(|(i, c)| {
+        let nested = inst.and_then(|inst| inst.nested_made(i)).map(|n| &**n);
+        match c {
+            Const::Function(g) => bytes_in(g, nested),
+            Const::Class(c) => bytes_in(&c.constructor, nested),
+            _ => None,
+        }
     })
 }
 
-/// The first undecoded placeholder in `f`'s tree of functions.
-fn first_cached(f: &FunctionCode) -> Option<&CachedBody> {
+/// The first undecoded placeholder in `f`'s tree of functions (with the runtime's instance of
+/// `f`, if any: what it compiled or decoded is not a placeholder there).
+fn first_cached<'a>(f: &'a Code, inst: Option<&'a FunctionCode>) -> Option<&'a CachedBody> {
     if let Some(l) = &f.lazy {
-        if let Some(c) = l.compiled.get() {
-            return first_cached(c);
+        if let Some(c) = inst.and_then(|i| i.compiled.get()) {
+            return first_cached(c, Some(c));
+        }
+        if let Some((c, _)) = l.decoded.get() {
+            return first_cached(c, None);
         }
         return l.cached.as_ref();
     }
-    f.consts.iter().find_map(|c| match c {
-        Const::Function(g) => first_cached(g),
-        Const::Class(c) => first_cached(&c.constructor),
-        _ => None,
+    f.consts.iter().enumerate().find_map(|(i, c)| {
+        let nested = inst.and_then(|inst| inst.nested_made(i)).map(|n| &**n);
+        match c {
+            Const::Function(g) => first_cached(g, nested),
+            Const::Class(c) => first_cached(&c.constructor, nested),
+            _ => None,
+        }
     })
 }
 
@@ -644,7 +709,7 @@ impl Writer<'_> {
             }
             self.strings.push(a);
         }
-        self.verbatim = Some(Rc::clone(&body.origin));
+        self.verbatim = Some(Arc::clone(&body.origin));
     }
 }
 
@@ -708,7 +773,7 @@ struct Body {
 struct Loader<'a> {
     r: Reader<'a>,
     /// The load (kept by the placeholders this makes).
-    origin: Rc<Origin>,
+    origin: Arc<Origin>,
     /// What the function decoded eagerly was checked to be.
     checked: Option<Arc<Checked>>,
     /// Code units of the string being read, reused (no allocation per string).
@@ -772,7 +837,7 @@ impl Loader<'_> {
     /// A function: decoded when `eager`, else (when it has a body) a placeholder holding the
     /// body's place, decoded on its first call.
     #[allow(clippy::too_many_lines)] // One record, read field by field.
-    fn function(&mut self, eager: bool) -> Option<Rc<FunctionCode>> {
+    fn function(&mut self, eager: bool) -> Option<Arc<Code>> {
         let start = self.r.at();
         let name = self.const_str()?;
         let length = self.r.u32()?;
@@ -783,7 +848,7 @@ impl Loader<'_> {
         let this_mode = self.this_mode()?;
         let num_regs = self.r.u16()?;
         let param_regs = self.r.u16()?;
-        let feedback = Feedback::new(self.r.u32()?, self.r.u32()?);
+        let (ic_props, ic_globals) = (self.r.u32()?, self.r.u32()?);
         let has_source = self.bool()?;
         let span = (self.r.u32()?, self.r.u32()?);
         // Spans index the source (`Function.prototype.toString`, lazy compilation).
@@ -811,8 +876,8 @@ impl Loader<'_> {
                 let frame = [
                     u32::from(num_regs),
                     u32::from(param_regs),
-                    feedback.props,
-                    feedback.globals,
+                    ic_props,
+                    ic_globals,
                 ];
                 // What was checked holds for this load only with the same frame.
                 known = self
@@ -829,7 +894,7 @@ impl Loader<'_> {
             } else {
                 self.r.take(len)?;
                 Some(Box::new(LazyCode::cached(CachedBody {
-                    origin: Rc::clone(&self.origin),
+                    origin: Arc::clone(&self.origin),
                     start,
                     end,
                 })))
@@ -849,7 +914,7 @@ impl Loader<'_> {
                 b.kinds,
             ),
         };
-        let f = FunctionCode {
+        let f = Code {
             name,
             body,
             consts,
@@ -862,7 +927,8 @@ impl Loader<'_> {
             is_generator,
             strict,
             this_mode,
-            feedback,
+            ic_props,
+            ic_globals,
             script: if has_source {
                 self.origin.script.clone()
             } else {
@@ -873,7 +939,6 @@ impl Loader<'_> {
             is_derived,
             is_module,
             lazy,
-            slack: crate::bytecode::Slack::default(),
         };
         if let Some(checked) = known {
             // The same bytes, checked when they were first loaded: what the checks read (the
@@ -903,8 +968,8 @@ impl Loader<'_> {
                 frame: [
                     u32::from(f.num_regs),
                     u32::from(f.param_regs),
-                    f.feedback.props,
-                    f.feedback.globals,
+                    f.ic_props,
+                    f.ic_globals,
                 ],
                 handlers: f.handlers().into(),
             });
@@ -916,7 +981,7 @@ impl Loader<'_> {
             crate::bytecode::verify::verify(&f).ok()?;
         }
         crate::bytecode::stats::note_function(0, f.code().len(), 0, f.meta_bytes());
-        Some(Rc::new(f))
+        Some(Arc::new(f))
     }
 
     fn kind(&mut self) -> Option<FunctionKind> {
@@ -1022,7 +1087,7 @@ impl Loader<'_> {
                 source.get(start as usize..(start as usize).checked_add(len as usize)?)?;
                 Some(crate::bytecode::BindingName::Source { start, len })
             }
-            2 => Some(crate::bytecode::BindingName::Owned(Rc::from(
+            2 => Some(crate::bytecode::BindingName::Owned(Arc::from(
                 self.text()?.as_str(),
             ))),
             _ => return None,
@@ -1033,7 +1098,7 @@ impl Loader<'_> {
         let n = self.len()?;
         let mut extra = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            extra.push(Rc::<str>::from(self.text()?.as_str()));
+            extra.push(Arc::<str>::from(self.text()?.as_str()));
         }
         let n = self.len()?;
         let mut names = Vec::with_capacity(n.min(1 << 16));
@@ -1058,7 +1123,7 @@ impl Loader<'_> {
                 derived,
             },
             skip: crate::bytecode::SkipData::default(),
-            compiled: std::cell::OnceCell::new(),
+            decoded: std::sync::OnceLock::new(),
             cached: None,
         })
     }
@@ -1093,14 +1158,14 @@ impl Loader<'_> {
         Some(match self.r.u8()? {
             0 => Const::Number(f64::from_bits(self.r.u64()?)),
             1 => Const::String(self.const_str()?),
-            2 => Const::BigInt(Rc::new(BigInt::parse_digits(&self.text()?, 16)?)),
+            2 => Const::BigInt(Arc::new(BigInt::parse_digits(&self.text()?, 16)?)),
             3 => Const::Function(self.function(false)?),
             4 => {
                 let n = self.len()?;
                 let mut cooked = Vec::with_capacity(n.min(1 << 16));
                 for _ in 0..n {
                     cooked.push(if self.bool()? {
-                        Some(Rc::from(self.units()?))
+                        Some(Arc::from(self.units()?))
                     } else {
                         None
                     });
@@ -1108,18 +1173,18 @@ impl Loader<'_> {
                 let n = self.len()?;
                 let mut raw = Vec::with_capacity(n.min(1 << 16));
                 for _ in 0..n {
-                    raw.push(Rc::from(self.units()?));
+                    raw.push(Arc::from(self.units()?));
                 }
-                Const::Template(Rc::new(TemplateStrings { cooked, raw }))
+                Const::Template(Arc::new(TemplateStrings { cooked, raw }))
             }
             5 => Const::RegExp(self.const_str()?, self.const_str()?),
             6 => {
                 let names = self.atoms()?;
                 let n = self.len()?;
                 let flags = self.r.take(n)?.to_vec();
-                Const::Names(Rc::new(crate::bytecode::EnvLayout {
-                    names: Rc::from(names),
-                    flags: Rc::from(flags),
+                Const::Names(Arc::new(crate::bytecode::EnvLayout {
+                    names: Arc::from(names),
+                    flags: Arc::from(flags),
                 }))
             }
             7 => {
@@ -1131,7 +1196,7 @@ impl Loader<'_> {
                     lexical.push((self.atom()?, self.bool()?));
                 }
                 let eval = self.bool()?;
-                Const::Globals(Rc::new(GlobalDecls {
+                Const::Globals(Arc::new(GlobalDecls {
                     vars,
                     functions,
                     lexical,
@@ -1146,9 +1211,9 @@ impl Loader<'_> {
                 let n = self.len()?;
                 let mut private_names = Vec::with_capacity(n.min(1 << 16));
                 for _ in 0..n {
-                    private_names.push(Rc::from(self.text()?));
+                    private_names.push(Arc::from(self.text()?));
                 }
-                Const::Scope(Rc::new(ScopeDesc {
+                Const::Scope(Arc::new(ScopeDesc {
                     strict: b[0],
                     new_target: b[1],
                     super_property: b[2],
@@ -1165,7 +1230,7 @@ impl Loader<'_> {
                 let constructor = self.function(false)?;
                 let name = self.const_str()?;
                 let derived = self.bool()?;
-                Const::Class(Rc::new(ClassDesc {
+                Const::Class(Arc::new(ClassDesc {
                     constructor,
                     name,
                     derived,
@@ -1227,7 +1292,7 @@ impl Loader<'_> {
         let n = self.len()?;
         let mut functions = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            functions.push((self.r.u16()?, self.function(false)?));
+            functions.push((self.r.u16()?, FunctionCode::new(self.function(false)?)));
         }
         let has_tla = self.bool()?;
         Some(ModuleInfo {
@@ -1250,6 +1315,18 @@ fn load(
     source: &Arc<str>,
     share: bool,
 ) -> Option<(Rc<FunctionCode>, Option<ModuleInfo>)> {
+    let (code, info) = load_code(blob, atoms, source, share)?;
+    Some((FunctionCode::new(code), info))
+}
+
+/// [`load`] as shared code: the tree an earlier load of the same shared bytes made, when the
+/// runtime's atoms for them are that load's (see [`deserialize_shared`]), else decoded now.
+fn load_code(
+    blob: &Arc<[u8]>,
+    atoms: &mut Atoms,
+    source: &Arc<str>,
+    share: bool,
+) -> Option<(Arc<Code>, Option<ModuleInfo>)> {
     let bytes: &[u8] = blob;
     let table_at = bytes.len().checked_sub(4)?;
     let at = u32::from_le_bytes(bytes[table_at..].try_into().ok()?) as usize;
@@ -1270,31 +1347,36 @@ fn load(
         );
         table.push(atoms.intern(&units));
     }
+    let bodies = share.then(|| bodies_of(blob));
+    if let Some(top) = bodies.as_ref().and_then(|b| b.tree(&table, source)) {
+        TREES_SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Some((top, None));
+    }
     let mut r = Reader::new(bytes.get(..at)?);
     if r.u32()? != VERSION {
         return None;
     }
     let module = r.u8()? != 0;
     let n = r.u32()? as usize;
-    let name: Rc<str> = Rc::from(std::str::from_utf8(r.take(n)?).ok()?);
+    let name: Arc<str> = Arc::from(std::str::from_utf8(r.take(n)?).ok()?);
     let mut l = Loader {
         r,
-        origin: Rc::new(Origin {
+        origin: Arc::new(Origin {
             blob: Arc::clone(blob),
             atoms: table.into(),
-            script: Rc::new(crate::bytecode::Script {
+            script: Arc::new(crate::bytecode::Script {
                 source: Some(Arc::clone(source)),
                 name: name.clone(),
                 from_cache: true,
-                checked: std::cell::OnceCell::new(),
+                checked: std::sync::OnceLock::new(),
             }),
-            bare: Rc::new(crate::bytecode::Script {
+            bare: Arc::new(crate::bytecode::Script {
                 source: None,
                 name,
                 from_cache: true,
-                checked: std::cell::OnceCell::new(),
+                checked: std::sync::OnceLock::new(),
             }),
-            bodies: share.then(|| bodies_of(blob)),
+            bodies,
         }),
         checked: None,
         scratch: units,
@@ -1305,7 +1387,7 @@ fn load(
         return None;
     }
     let checked = l.checked.take()?;
-    if Rc::ptr_eq(&code.script, &l.origin.script) {
+    if Arc::ptr_eq(&code.script, &l.origin.script) {
         let _ = code.script.checked.set(Arc::clone(&checked));
     }
     let info = if module { Some(l.module_info()?) } else { None };
@@ -1323,7 +1405,15 @@ fn load(
     {
         return None;
     }
-    l.r.done().then_some((code, info))
+    l.r.done().then_some(())?;
+    // A script's tree serves later loads of the same bytes (modules keep their own: their
+    // records hold the runtime's names).
+    if info.is_none()
+        && let Some(b) = &l.origin.bodies
+    {
+        b.set_tree(&code, &l.origin);
+    }
+    Some((code, info))
 }
 
 /// Loads a script serialized by [`serialize`], interning its names in `atoms`.
@@ -1394,8 +1484,8 @@ mod tests {
         let arena = crate::arena::Arena::new();
         let program = parse(src, &arena, ParseOptions::default()).unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
-        let code = c.compile_program(&program).unwrap();
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Arc::from("t.js"));
+        let code = FunctionCode::new(c.compile_program(&program).unwrap());
         drop(c);
         let bytes = serialize(&code, &atoms);
         let mut fresh = Atoms::new();
@@ -1412,8 +1502,8 @@ mod tests {
         let arena = crate::arena::Arena::new();
         let program = parse(src, &arena, ParseOptions::default()).unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
-        let code = c.compile_program(&program).unwrap();
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Arc::from("t.js"));
+        let code = FunctionCode::new(c.compile_program(&program).unwrap());
         drop(c);
         let bytes = serialize(&code, &atoms);
         let mut fresh = Atoms::new();
@@ -1447,8 +1537,9 @@ mod tests {
         )
         .unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("m.js"));
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Arc::from("m.js"));
         let (code, info) = c.compile_module(&program).unwrap();
+        let code = FunctionCode::new(code);
         drop(c);
         let bytes = serialize_module(&code, &info, &atoms);
         let mut fresh = Atoms::new();
@@ -1463,10 +1554,47 @@ mod tests {
         let arena = crate::arena::Arena::new();
         let program = parse(src, &arena, ParseOptions::default()).unwrap();
         let mut atoms = Atoms::new();
-        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Rc::from("t.js"));
-        let code = c.compile_program(&program).unwrap();
+        let mut c = Compiler::new(&mut atoms, &arena, src, Arc::from(src), Arc::from("t.js"));
+        let code = FunctionCode::new(c.compile_program(&program).unwrap());
         drop(c);
         serialize(&code, &atoms).into()
+    }
+
+    #[test]
+    fn loads_with_the_same_atoms_share_one_tree() {
+        let src = "function f(a) { return function g() { return a + 1; }; } f";
+        let bytes = compiled(src);
+        let source: Arc<str> = Arc::from(src);
+        let (mut one, mut two, mut other) = (Atoms::new(), Atoms::new(), Atoms::new());
+        let a = deserialize_shared(&bytes, &mut one, &source).unwrap();
+        // The same ids for the bytes' names: the same tree, and bodies decoded once.
+        let b = deserialize_shared(&bytes, &mut two, &source).unwrap();
+        assert!(Arc::ptr_eq(a.shared(), b.shared()));
+        assert!(!Rc::ptr_eq(&a, &b));
+        let (fa, _) = first_cached(&a).unwrap().decode().unwrap();
+        let lazy = |f: &FunctionCode| {
+            f.consts
+                .iter()
+                .find_map(|c| match c {
+                    Const::Function(g) => Some(Arc::clone(g)),
+                    _ => None,
+                })
+                .expect("a function")
+        };
+        let (pa, pb) = (lazy(&a), lazy(&b));
+        assert!(Arc::ptr_eq(&pa, &pb));
+        let decoded = Arc::clone(&pa.lazy.as_ref().unwrap().decode().unwrap().0);
+        let again = Arc::clone(&pb.lazy.as_ref().unwrap().decode().unwrap().0);
+        assert!(Arc::ptr_eq(&decoded, &again));
+        assert_eq!(fa.code().as_ptr(), decoded.code().as_ptr());
+        // Other ids for them: a tree of its own.
+        other.intern_str("shift the atom numbering");
+        let c = deserialize_shared(&bytes, &mut other, &source).unwrap();
+        assert!(!Arc::ptr_eq(a.shared(), c.shared()));
+        // A tree no runtime holds is not kept.
+        let weak = Arc::downgrade(a.shared());
+        drop((a, b, pa, pb, decoded, again, fa));
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
@@ -1562,8 +1690,13 @@ mod tests {
         assert!(!Arc::ptr_eq(&checked, &own));
     }
 
+    /// The first undecoded placeholder in a runtime's tree.
+    fn first_cached(f: &FunctionCode) -> Option<&CachedBody> {
+        super::first_cached(f, Some(f))
+    }
+
     /// Every placeholder's body in `f`'s tree, decoded (with theirs) where it decodes.
-    fn decode_all(f: &FunctionCode, out: &mut usize) {
+    fn decode_all(f: &Code, out: &mut usize) {
         for c in &f.consts {
             let g = match c {
                 Const::Function(g) => g,
