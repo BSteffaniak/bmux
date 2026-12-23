@@ -436,6 +436,24 @@ impl Heap {
         self.obj_mut(g).put_named_packed(shapes, key, slot, attrs);
     }
 
+    /// [`Heap::put_named`] for a name `g` is known not to have (the caller looked it up): the
+    /// addition does not look it up again.
+    pub fn put_new_named(
+        &mut self,
+        g: Gc,
+        shapes: &mut crate::shape::Shapes,
+        key: Atom,
+        slot: Slot,
+        attrs: crate::shape::Attrs,
+    ) {
+        if self.obj(g).slots_full() {
+            self.reserve_slots(g, 1);
+        }
+        let slot = self.pack(slot);
+        self.obj_mut(g)
+            .put_new_named_packed(shapes, key, slot, attrs);
+    }
+
     /// Gives object `g` the shaped properties `slots` described by `shape` (a fresh object
     /// built in one step).
     pub fn set_shaped_slots(&mut self, g: Gc, slots: &[Slot], shape: crate::shape::ShapeId) {

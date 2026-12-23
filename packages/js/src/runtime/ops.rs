@@ -1289,31 +1289,15 @@ impl Runtime {
         }
         let proto = o.proto;
         // Whether no prototype has the name at all (what a cached transition promises).
-        let mut clean = true;
-        let mut cur = proto;
-        while let Some(p) = cur {
-            let po = self.heap.obj(p);
-            let ordinary = match po.kind {
-                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_) => true,
-                ObjectKind::Array { .. } => a != names::LENGTH,
-                _ => false,
-            };
-            if !ordinary {
-                return false;
-            }
-            if let Some((_, prop)) = po.get_named(&self.shapes, a) {
-                if prop.attrs & ACCESSOR != 0 || prop.attrs & WRITABLE == 0 {
-                    return false;
-                }
-                clean = false;
-                break;
-            }
-            cur = po.proto;
-        }
+        let clean = match self.chain_add(g, proto, a) {
+            ChainAdd::Clean => true,
+            ChainAdd::Shadowed => false,
+            ChainAdd::Slow => return false,
+        };
         let epoch = self.shapes.epoch();
         let before = cacheable.map(|shape| (shape, self.shapes.count(shape)));
         self.heap
-            .put_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
+            .put_new_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
         if clean
             && let Some((shape, count)) = before
             && let Some(next) = self.heap.obj(g).shape()
@@ -1335,6 +1319,111 @@ impl Runtime {
             );
         }
         true
+    }
+
+    /// `[[Set]]` of `a` on dictionary-mode ordinary object `g` as its own receiver, when it
+    /// needs no descriptor: an own writable data property is stored in place, and a name new
+    /// to an extensible `g` whose prototype chain has no accessor or read-only property of
+    /// that name is added. Returns false (doing nothing) when the general algorithm is
+    /// needed (or `g` is not a dictionary-mode ordinary object).
+    pub(super) fn try_set_dict(&mut self, g: Gc, a: Atom, v: &Value) -> bool {
+        let o = self.heap.obj(g);
+        if o.shape().is_some()
+            || !matches!(
+                o.kind,
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)
+            )
+        {
+            return false;
+        }
+        if let Some((index, own)) = o.get_named(&self.shapes, a) {
+            if own.attrs & (ACCESSOR | WRITABLE) != WRITABLE || !matches!(own.slot, Slot::Data(_)) {
+                return false;
+            }
+            return self
+                .heap
+                .obj_mut(g)
+                .dict_entry_mut(index, a)
+                .map(|(slot, _)| *slot = Slot::Data(Val::from(v)))
+                .is_some();
+        }
+        if !o.extensible() {
+            return false;
+        }
+        let proto = o.proto;
+        if self.chain_add(g, proto, a) == ChainAdd::Slow {
+            return false;
+        }
+        self.heap
+            .put_new_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
+        true
+    }
+
+    /// What `[[Set]]` of a name new to receiver `g` finds on `g`'s prototype chain (from
+    /// `proto`, `g`'s prototype): see [`ChainAdd`].
+    ///
+    /// A clean walk is recorded in the shared lookup cache as a "no prototype has this name"
+    /// entry (`chain_lacks`), so later additions of the name to any receiver with the same
+    /// prototype skip the walk within the prototype epoch. The epoch changes whenever any
+    /// object used as a prototype gains, loses or reconfigures a property or changes its own
+    /// prototype, and when a collection frees a prototype (whose cell index the entry names).
+    pub(super) fn chain_add(&mut self, g: Gc, proto: Option<Gc>, a: Atom) -> ChainAdd {
+        if self.chain_lacks(g, a) {
+            return ChainAdd::Clean;
+        }
+        let mut cur = proto;
+        while let Some(p) = cur {
+            let po = self.heap.obj(p);
+            let ordinary = match po.kind {
+                ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_) => true,
+                ObjectKind::Array { .. } => a != names::LENGTH,
+                _ => false,
+            };
+            if !ordinary {
+                return ChainAdd::Slow;
+            }
+            if let Some((_, prop)) = po.get_named(&self.shapes, a) {
+                if prop.attrs & ACCESSOR != 0 || prop.attrs & WRITABLE == 0 {
+                    return ChainAdd::Slow;
+                }
+                return ChainAdd::Shadowed;
+            }
+            cur = po.proto;
+        }
+        self.note_chain_lacks(proto, a);
+        ChainAdd::Clean
+    }
+
+    /// Whether the shared lookup cache holds, for receiver `g`'s prototype and `a` in the
+    /// current prototype epoch, a "no prototype has this name" entry: every object on the
+    /// prototype chain keeps its named properties in its own storage (no proxy or other
+    /// exotic object) and none has `a` (an array prototype counts only for names other than
+    /// `length`).
+    #[inline]
+    pub(super) fn chain_lacks(&self, g: Gc, a: Atom) -> bool {
+        self.set_cached(g, super::interp::CHAIN_SHAPE, a)
+            .is_some_and(|e| {
+                e.kind == crate::bytecode::IcKind::Absent && e.epoch == self.shapes.epoch()
+            })
+    }
+
+    /// Records [`Runtime::chain_lacks`]'s entry for prototype `proto` and `a` (the caller
+    /// walked the chain and found it clean).
+    pub(super) fn note_chain_lacks(&mut self, proto: Option<Gc>, a: Atom) {
+        let proto = super::interp::proto_key(proto);
+        let epoch = self.shapes.epoch();
+        self.note_set_cached(
+            super::interp::CHAIN_SHAPE,
+            proto,
+            a,
+            crate::bytecode::IcEntry {
+                kind: crate::bytecode::IcKind::Absent,
+                shape: super::interp::CHAIN_SHAPE + 1,
+                proto,
+                epoch,
+                ..crate::bytecode::IcEntry::default()
+            },
+        );
     }
 
     fn set_slow(&mut self, g: Gc, key: PropertyKey, v: Value, receiver: &Value) -> JsResult<bool> {
@@ -2465,6 +2554,19 @@ impl Runtime {
         };
         self.type_error(&format!("{s} is not a function"))
     }
+}
+
+/// What [`Runtime::chain_add`] found for a name new to an ordinary receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChainAdd {
+    /// No prototype has the name: `[[Set]]` adds it to the receiver.
+    Clean,
+    /// A prototype has it as a writable data property: `[[Set]]` still adds it to the
+    /// receiver, but the addition is not cacheable as one no prototype affects.
+    Shadowed,
+    /// A prototype has it as an accessor or read-only, or the chain has an exotic object: the
+    /// general algorithm decides.
+    Slow,
 }
 
 /// An index key for a `u64` index (strings for indices beyond u32 range).

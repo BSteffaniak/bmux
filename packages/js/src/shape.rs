@@ -204,6 +204,9 @@ impl Shapes {
             return next;
         }
         let next = ShapeId::try_from(self.shapes.len()).unwrap_or(ShapeId::MAX);
+        // Ids from `ShapeId::MAX - 1` up are reserved (the lookup cache's prototype-chain
+        // entries use one); a table that large would need hundreds of gigabytes.
+        debug_assert!(next < ShapeId::MAX - 1, "shape ids exhausted");
         let count = self.shapes[id as usize].count + 1;
         self.shapes.push(Shape {
             parent: id,

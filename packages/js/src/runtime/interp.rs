@@ -3213,6 +3213,10 @@ impl Runtime {
         let recv = self.heap.obj(g);
         let cacheable = ic_kind_ok(&recv.kind)
             && !(name == names::LENGTH && matches!(recv.kind, ObjectKind::Array { .. }));
+        if recv.shape().is_none() && self.try_set_dict(g, name, &v) {
+            return Ok(());
+        }
+        let recv = self.heap.obj(g);
         if let (Some(shape), true) = (recv.shape(), cacheable) {
             if let Some((slot, p)) = recv.get_named(&self.shapes, name) {
                 if matches!(p.slot, Slot::Data(_)) && p.attrs & WRITABLE != 0 {
@@ -3230,25 +3234,38 @@ impl Runtime {
                 }
             } else if recv.extensible() && !recv.is_proto() {
                 // Adding a property: cacheable when no prototype has the name.
+                // (A clean walk is remembered as the shared lookup cache's "no prototype has
+                // this name" entry; see `Runtime::chain_add`.)
                 let proto = recv.proto;
-                let mut cur = proto;
-                let mut clean = true;
-                while let Some(p) = cur {
-                    let o = self.heap.obj(p);
-                    if !ic_kind_ok(&o.kind)
-                        || matches!(o.kind, ObjectKind::Array { .. }) && name == names::LENGTH
-                        || o.get_named(&self.shapes, name).is_some()
-                    {
-                        clean = false;
-                        break;
+                let mut clean = self.chain_lacks(g, name);
+                if !clean {
+                    let mut cur = proto;
+                    clean = true;
+                    while let Some(p) = cur {
+                        let o = self.heap.obj(p);
+                        if !ic_kind_ok(&o.kind)
+                            || matches!(o.kind, ObjectKind::Array { .. }) && name == names::LENGTH
+                            || o.get_named(&self.shapes, name).is_some()
+                        {
+                            clean = false;
+                            break;
+                        }
+                        cur = o.proto;
                     }
-                    cur = o.proto;
+                    if clean {
+                        self.note_chain_lacks(proto, name);
+                    }
                 }
                 if clean {
                     let count = self.shapes.count(shape);
                     let epoch = self.shapes.epoch();
-                    self.heap
-                        .put_named(g, &mut self.shapes, name, Slot::Data(Val::from(v)), WEC);
+                    self.heap.put_new_named(
+                        g,
+                        &mut self.shapes,
+                        name,
+                        Slot::Data(Val::from(v)),
+                        WEC,
+                    );
                     self.heap.note_growth(24);
                     if let Some(next) = self.heap.obj(g).shape()
                         && self.shapes.count(next) == count + 1
@@ -5495,6 +5512,12 @@ fn lookup_insert(cache: &mut [(u32, u32, IcEntry)], entry: (u32, u32, IcEntry)) 
         cache[at] = entry;
     }
 }
+
+/// The shape under which [`Runtime::lookup_cache`] keeps "no prototype has this name" set
+/// entries (see `Runtime::chain_lacks`): they hold for any receiver with that prototype, so
+/// they name no receiver shape. No real shape reaches it (`Shapes::add` stops below it), and
+/// stored as shape + 1 it is `u32::MAX`, which no reader treats as empty (0 is empty).
+pub(super) const CHAIN_SHAPE: u32 = u32::MAX - 1;
 
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
 pub(super) const fn proto_key(proto: Option<Gc>) -> u32 {

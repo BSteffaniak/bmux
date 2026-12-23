@@ -1261,6 +1261,35 @@ impl Object {
         }
     }
 
+    /// [`Object::put_named_packed`] for a name the object is known not to have (the caller
+    /// looked it up): adds the property without looking it up again. Adding a shaped property
+    /// needs reserved slot capacity (see `Heap::put_new_named`).
+    pub(crate) fn put_new_named_packed(
+        &mut self,
+        shapes: &mut Shapes,
+        key: Atom,
+        slot: crate::heap::PackedSlot,
+        attrs: Attrs,
+    ) {
+        debug_assert!(self.get_named(shapes, key).is_none(), "an existing name");
+        if self.meta.is(META_PROTO) {
+            shapes.bump_epoch();
+        }
+        if let Props::Shaped(_) = &self.props
+            && shapes.count(self.meta.shape()) >= 64
+        {
+            self.make_dict(shapes);
+        }
+        match &mut self.props {
+            Props::Shaped(slots) => {
+                self.meta
+                    .set_shape(shapes.add(self.meta.shape(), key, attrs));
+                slots.push(slot);
+            }
+            Props::Dict(d) => d.push(key, slot.unpack(), attrs),
+        }
+    }
+
     /// [`Object::put_named`] with the slot already packed (an accessor has its pair cell).
     pub(crate) fn put_named_packed(
         &mut self,

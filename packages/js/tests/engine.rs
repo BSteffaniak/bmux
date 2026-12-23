@@ -1309,3 +1309,157 @@ fn step_limit_stops_straight_line_code_and_recursion_promptly() {
         "a loop ran {n} iterations on a 10 000-step budget"
     );
 }
+
+/// Receivers for the prototype-chain tests below: a shaped one and a dictionary-mode one
+/// (a deleted property that was not the last added turns an object into a dictionary).
+const CHAIN_HELPERS: &str = "
+    function shaped(p) { return p === undefined ? {} : Object.create(p); }
+    function dict(p) {
+      var o = p === undefined ? {} : Object.create(p);
+      o.a = 1; o.b = 2; delete o.a;
+      return o;
+    }
+    function addK(o, k, v) { o[k] = v; }
+    function addN(o, v) { o.zz = v; }
+    function warm(p) {
+      for (var i = 0; i < 300; i++) {
+        addK(shaped(p), 'zz', i); addN(shaped(p), i);
+        addK(dict(p), 'zz', i); addN(dict(p), i);
+      }
+    }
+    function own(o) { return Object.prototype.hasOwnProperty.call(o, 'zz'); }
+    function each(p, f) {
+      var out = [];
+      [shaped, dict].forEach(function (make) {
+        var o = make(p); addK(o, 'zz', 'k'); out.push(f(o));
+        var n = make(p); addN(n, 'n'); out.push(f(n));
+      });
+      return out.join(',');
+    }
+";
+
+#[test]
+fn cached_additions_see_a_setter_added_to_object_prototype_later() {
+    check(
+        &format!(
+            "{CHAIN_HELPERS}
+             warm();
+             var log = [];
+             Object.defineProperty(Object.prototype, 'zz',
+               {{ set(v) {{ log.push(v); }}, configurable: true }});
+             var r = each(undefined, own);
+             delete Object.prototype.zz;
+             warm();
+             [r, log.join(':'), each(undefined, own)].join('|')"
+        ),
+        "false,false,false,false|k:n:k:n|true,true,true,true",
+    );
+}
+
+#[test]
+fn cached_additions_see_read_only_and_accessor_names_deeper_in_the_chain() {
+    check(
+        &format!(
+            "{CHAIN_HELPERS}
+             var mid = {{}}, p = Object.create(mid);
+             warm(p);
+             Object.defineProperty(mid, 'zz', {{ value: 0, writable: false, configurable: true }});
+             var ro = each(p, own);
+             var strict = (function () {{
+               'use strict';
+               try {{ var o = Object.create(p); o.zz = 1; return 'added'; }}
+               catch (e) {{ return e instanceof TypeError; }}
+             }})();
+             delete mid.zz;
+             warm(p);
+             var hits = 0;
+             Object.defineProperty(mid, 'zz', {{ get() {{}}, set(v) {{ hits++; }}, configurable: true }});
+             var acc = each(p, own);
+             [ro, strict, acc, hits].join('|')"
+        ),
+        "false,false,false,false|true|false,false,false,false|4",
+    );
+}
+
+#[test]
+fn cached_additions_see_a_prototype_change_on_the_chain() {
+    // A proxy put on the chain after the additions were cached must see every later one.
+    check(
+        &format!(
+            "{CHAIN_HELPERS}
+             var mid = {{}}, p = Object.create(mid);
+             warm(p);
+             var log = [];
+             Object.setPrototypeOf(mid, new Proxy({{}}, {{
+               set(t, k, v, r) {{ log.push(String(k) + '=' + v); return true; }}
+             }}));
+             var viaProxy = each(p, own);
+             Object.setPrototypeOf(mid, Object.prototype);
+             warm(p);
+             [viaProxy, log.join(':'), each(p, own)].join('|')"
+        ),
+        // (`dict` receivers' own `a` and `b` go to the trap too.)
+        "false,false,false,false|zz=k:zz=n:a=1:b=2:zz=k:a=1:b=2:zz=n|true,true,true,true",
+    );
+}
+
+#[test]
+fn cached_additions_hold_through_frozen_and_non_extensible_prototypes() {
+    // Freezing or sealing a prototype that lacks the name changes nothing for receivers;
+    // one that has it read-only (after freezing) stops the additions.
+    check(
+        &format!(
+            "{CHAIN_HELPERS}
+             var p = {{}};
+             warm(p);
+             Object.freeze(p);
+             var frozenLacks = each(p, own);
+             var q = {{ zz: 1 }};
+             warm(q);
+             Object.freeze(q);
+             var frozenHas = each(q, own);
+             Object.preventExtensions(Object.prototype);
+             warm();
+             var sealedRoot = each(undefined, own);
+             [frozenLacks, frozenHas, sealedRoot].join('|')"
+        ),
+        "true,true,true,true|false,false,false,false|true,true,true,true",
+    );
+}
+
+#[test]
+fn cached_additions_never_answer_for_reused_prototype_cells() {
+    // Prototypes die young and their cells take new objects: an addition cached while a
+    // prototype lacked the name must not apply to a later prototype in the same cell
+    // that has a setter for it.
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.eval_script(
+        &format!(
+            "{CHAIN_HELPERS}
+             var bad = 0, hits = 0, expect = 0;
+             function round(withSetter) {{
+               for (var i = 0; i < 2000; i++) {{
+                 var p = {{}};
+                 if (withSetter) Object.defineProperty(p, 'zz', {{ set(v) {{ hits++; }} }});
+                 var a = shaped(p), b = dict(p), c = shaped(p), d = dict(p);
+                 addK(a, 'zz', 1); addK(b, 'zz', 1); addN(c, 1); addN(d, 1);
+                 var owned = [a, b, c, d].filter(own).length;
+                 if (owned !== (withSetter ? 0 : 4)) bad++;
+                 if (withSetter) expect += 4;
+               }}
+             }}"
+        ),
+        "t.js",
+    )
+    .unwrap();
+    for _ in 0..4 {
+        rt.eval_script("round(false)", "u.js").unwrap();
+        rt.collect_garbage();
+        rt.eval_script("round(true)", "v.js").unwrap();
+        rt.collect_garbage();
+    }
+    let v = rt
+        .eval_script("[bad, hits === expect].join()", "w.js")
+        .unwrap();
+    assert_eq!(rt.display_value(&v), "0,true");
+}
