@@ -27,6 +27,8 @@
 //!   pages lay out against a root window of the first 40 rows.
 //! * `relayout/multicol-2k/...`: the same steps on a page of about 2 000 elements in a
 //!   three-column multi-column container (column content is laid out whole and balanced).
+//!   `relayout/multicol-spanners-2k/...` (alternating, new-width and edit, run last): the
+//!   same with every tenth heading spanning the columns (sixteen column sets).
 //! * `print/PAGE/a4`: printing (`Document::paginate`) on A4 pages of 8x16 px cells: print
 //!   styles, a layout of its own and fragmentation onto pages, each page painted. Pages:
 //!   the docs page and the root-scrolled page of about 2 000 elements.
@@ -429,6 +431,17 @@ fn measure(options: &Options) -> Report {
             edit(&label, &source(), window, options, &mut report);
         }
     }
+    // Column sets around direct spanners (after the others, as above).
+    let spanned: [Page; 1] = [("multicol-spanners-2k", || multicol_spanners(150), false)];
+    for (name, source, window) in spanned {
+        if options.wants(&format!("relayout/{name}/"), &["alternating", "new-width"]) {
+            relayout(name, &source(), window, options, &mut report);
+        }
+        let label = format!("relayout/{name}/edit");
+        if options.keeps(&label) {
+            edit(&label, &source(), window, options, &mut report);
+        }
+    }
     report
 }
 
@@ -473,6 +486,20 @@ fn multicol(sections: usize) -> String {
             1,
         )
         .replacen("</body>", "</div></body>", 1)
+}
+
+/// [`multicol`] with every tenth section's heading spanning the columns (`column-span:
+/// all`, a direct child of the container): sixteen column sets around fifteen spanners.
+fn multicol_spanners(sections: usize) -> String {
+    let mut page = multicol(sections);
+    for index in (0..sections).step_by(10) {
+        page = page.replacen(
+            &format!("<h2 id=\"s{index}\">"),
+            &format!("<h2 id=\"s{index}\" style=\"column-span:all\">"),
+            1,
+        );
+    }
+    page
 }
 
 /// Printing a page: one `paginate` per step, after a screen layout.
