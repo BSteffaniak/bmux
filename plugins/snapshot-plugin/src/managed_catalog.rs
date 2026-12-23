@@ -4,11 +4,16 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bmux_plugin::filesystem;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
 use bmux_snapshot_runtime::{
     SnapshotOrchestratorError as Error, SnapshotOrchestratorResult as Result,
 };
 use serde_json::{Value, json};
+
+/// How often a save prepares the file again after another target's save got in
+/// first, before it writes with the lock held.
+const UNLOCKED_ATTEMPTS: usize = 5;
 
 pub(crate) struct ManagedCatalog {
     path: PathBuf,
@@ -39,6 +44,8 @@ impl ManagedCatalog {
         &self.path
     }
 
+    /// Take the writers' lock, shared by the servers of every target. Readers
+    /// need none: the file is only ever replaced whole.
     fn lock(&self) -> Result<File> {
         let parent = self
             .path
@@ -68,16 +75,25 @@ impl ManagedCatalog {
         }
     }
 
+    /// The file's contents, `None` when there is no file.
+    fn read_bytes(&self) -> Result<Option<Vec<u8>>> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io(&error)),
+        }
+    }
+
     fn read(&self) -> Result<Value> {
-        let bytes = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(json!({"version":1,"targets":{}}));
-            }
-            Err(error) => return Err(io(&error)),
+        Self::parse(self.read_bytes()?.as_deref())
+    }
+
+    fn parse(bytes: Option<&[u8]>) -> Result<Value> {
+        let Some(bytes) = bytes else {
+            return Ok(json!({"version":1,"targets":{}}));
         };
         let value: Value =
-            serde_json::from_slice(&bytes).map_err(|error| Error::Codec(error.to_string()))?;
+            serde_json::from_slice(bytes).map_err(|error| Error::Codec(error.to_string()))?;
         if value.as_object().is_none_or(|object| object.len() != 2)
             || value["version"].as_u64() != Some(1)
             || !value["targets"].is_object()
@@ -104,7 +120,6 @@ impl ManagedCatalog {
     }
 
     pub(crate) fn load(&self) -> Result<Option<CombinedSnapshotEnvelope>> {
-        let _transaction = self.lock()?;
         let catalog = self.read()?;
         let Some(entry) = catalog["targets"].get(&self.target) else {
             return Ok(None);
@@ -125,10 +140,42 @@ impl ManagedCatalog {
         Ok(())
     }
 
+    /// Merge this target's layout into the catalog.
+    ///
+    /// Writing and syncing took 20 to 40 ms each with four writers, and about
+    /// 100 ms on a busier machine. Doing that under the lock made another
+    /// target's save give up after its two seconds and lose its layout, so the
+    /// file is prepared first and the lock held only to check that it is still
+    /// current and to rename it.
     pub(crate) fn save(&self, envelope: &CombinedSnapshotEnvelope) -> Result<()> {
         envelope.validate()?;
-        let _transaction = self.lock()?;
-        let mut catalog = self.read()?;
+        for _ in 0..UNLOCKED_ATTEMPTS {
+            let seen = self.read_bytes()?;
+            let staged = self.stage(seen.as_deref(), envelope)?;
+            let transaction = self.lock()?;
+            if self.read_bytes()? == seen {
+                staged.replace().map_err(|error| io(&error))?;
+                drop(transaction);
+                return self.sync();
+            }
+        }
+        // Others keep saving in between: take a turn that cannot be lost.
+        let transaction = self.lock()?;
+        let seen = self.read_bytes()?;
+        self.stage(seen.as_deref(), envelope)?
+            .replace()
+            .map_err(|error| io(&error))?;
+        drop(transaction);
+        self.sync()
+    }
+
+    /// Write and sync the catalog `seen` with this target's entry replaced.
+    fn stage(
+        &self,
+        seen: Option<&[u8]>,
+        envelope: &CombinedSnapshotEnvelope,
+    ) -> Result<filesystem::Staged> {
+        let mut catalog = Self::parse(seen)?;
         if let Some(entry) = catalog["targets"].get(&self.target) {
             self.verify_entry(entry)?;
         }
@@ -136,13 +183,19 @@ impl ManagedCatalog {
             json!({"identity":self.identity,"envelope":envelope});
         let bytes =
             serde_json::to_vec_pretty(&catalog).map_err(|error| Error::Codec(error.to_string()))?;
-        super::orchestrator::write_bytes_atomic(&self.path, &bytes)
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| io(&error))?;
+        }
+        filesystem::stage(&self.path, &bytes).map_err(|error| io(&error))
+    }
+
+    fn sync(&self) -> Result<()> {
+        filesystem::sync_parent(&self.path).map_err(|error| io(&error))
     }
 
     /// Discovery is explicit even for a new target. Never choose a "latest"
     /// layout: another target's live processes and IDs are not ours to restore.
     pub(crate) fn discovery(&self) -> Result<String> {
-        let _transaction = self.lock()?;
         let catalog = self.read()?;
         let targets = catalog["targets"]
             .as_object()
@@ -207,6 +260,24 @@ mod tests {
         assert!(wrong.load().is_err());
         assert!(wrong.save(&envelope).is_err());
     }
+    /// Startup and status read the catalog; another server's save, however
+    /// slow, must not hold them up.
+    #[test]
+    fn reading_does_not_wait_for_a_writer() {
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let legacy = temp.path().join("legacy.json");
+        let catalog = ManagedCatalog::new(&legacy, "a".repeat(64), "{}").unwrap();
+        let envelope = CombinedSnapshotEnvelope::build(Vec::new()).unwrap();
+        catalog.save(&envelope).unwrap();
+        let writer = catalog.lock().unwrap();
+        assert!(catalog.load().unwrap().is_some());
+        assert!(catalog.discovery().unwrap().contains(&"a".repeat(64)));
+        // Writers still exclude each other, and give up rather than hang.
+        assert!(catalog.save(&envelope).is_err());
+        drop(writer);
+        catalog.save(&envelope).unwrap();
+    }
+
     #[test]
     fn independent_target_writers_merge_all_layouts() {
         let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();

@@ -31,22 +31,56 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// # Errors
 /// Returns staging, flush, or publication errors without accepting partial state.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(path, bytes)?.replace()?;
+    sync_parent(path)
+}
+
+/// Complete, flushed contents next to the file they will replace. Dropping it
+/// removes them.
+///
+/// Staging does the slow part of [`replace`], so a caller that serializes
+/// writers can hold its lock for [`Staged::replace`] alone.
+pub struct Staged {
+    stage: switchy_fs::standard::temp_dir::NamedTempFile,
+    path: std::path::PathBuf,
+}
+
+/// Write and flush `bytes` for `path` without publishing them.
+///
+/// # Errors
+/// Returns staging and flush errors.
+pub fn stage(path: &Path, bytes: &[u8]) -> io::Result<Staged> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
     let mut stage = switchy_fs::standard::temp_dir::NamedTempFile::new_in(parent)?;
     stage.write_all(bytes)?;
     stage.as_file().sync_all()?;
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
-        let stage = stage.into_temp_path();
-        windows_move(&stage, path, MOVEFILE_REPLACE_EXISTING)
-    }
-    #[cfg(not(windows))]
-    {
-        stage.persist(path).map_err(|error| error.error)?;
-        sync_parent(path)
+    Ok(Staged {
+        stage,
+        path: path.to_owned(),
+    })
+}
+
+impl Staged {
+    /// Atomically replace the file. Call [`sync_parent`] to make the new name durable.
+    ///
+    /// # Errors
+    /// Returns publication errors; the previous file is kept.
+    pub fn replace(self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
+            let stage = self.stage.into_temp_path();
+            windows_move(&stage, &self.path, MOVEFILE_REPLACE_EXISTING)
+        }
+        #[cfg(not(windows))]
+        {
+            self.stage
+                .persist(&self.path)
+                .map_err(|error| error.error)?;
+            Ok(())
+        }
     }
 }
 
@@ -111,13 +145,19 @@ pub fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(windows))]
-fn sync_parent(path: &Path) -> io::Result<()> {
-    std::fs::File::open(
-        path.parent()
-            .ok_or_else(|| io::Error::other("missing parent"))?,
-    )?
-    .sync_all()
+/// Make a published name durable. Windows moves are written through already.
+///
+/// # Errors
+/// Returns errors opening or flushing the parent directory.
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing parent"))?;
+    #[cfg(windows)]
+    let _ = parent;
+    #[cfg(not(windows))]
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -146,6 +186,20 @@ mod tests {
         assert!(replace(&directory, b"invalid").is_err());
         assert!(directory.is_dir());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn staged_contents_are_invisible_until_published_and_dropped_when_not() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = root.path().join("state");
+        replace(&path, b"original").unwrap();
+        drop(stage(&path, b"abandoned").unwrap());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        let staged = stage(&path, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        staged.replace().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]
