@@ -155,9 +155,9 @@ pub struct AtomBase {
     entries: Box<[BaseEntry]>,
     /// The texts of the string atoms and symbol descriptions.
     units: Box<[u16]>,
-    /// String atoms by content: ids plus one (0 for an empty slot), a power-of-two length
-    /// at least twice their count, probed linearly from the text's hash.
-    slots: Box<[u32]>,
+    /// String atoms by content (an [`Index`] like [`Atoms`]'s own, so one hash of a name looks
+    /// it up in both).
+    index: Index,
     registry: BTreeMap<Box<[u16]>, Atom>,
 }
 
@@ -204,59 +204,32 @@ impl AtomBase {
         }
     }
 
-    fn slot_of(units: &[u16], slots: usize) -> usize {
-        use std::hash::BuildHasher;
-        #[allow(clippy::cast_possible_truncation)] // Masked to the table.
-        let h = UnitsHashBuilder::default().hash_one(units) as usize;
-        h & (slots - 1)
-    }
-
-    /// The string atom whose text is `units`.
-    fn find(&self, units: &[u16]) -> Option<Atom> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        let mask = self.slots.len() - 1;
-        let mut i = Self::slot_of(units, self.slots.len());
-        loop {
-            let id = self.slots[i].checked_sub(1)?;
-            if self.string(id as usize) == Some(units) {
-                return Some(Atom(id));
-            }
-            i = (i + 1) & mask;
-        }
+    /// The string atom whose text is `units` (hashed `hash`, see [`units_hash`]).
+    fn find(&self, units: &[u16], hash: u32) -> Option<Atom> {
+        self.index
+            .find(hash, |id| self.string(id as usize) == Some(units))
+            .map(Atom)
     }
 
     /// A base of `entries` over `units`, indexing its string atoms.
     fn new(entries: Vec<BaseEntry>, units: Vec<u16>, registry: BTreeMap<Box<[u16]>, Atom>) -> Self {
-        let strings = entries
-            .iter()
-            .filter(|e| matches!(e, BaseEntry::Str(_)))
-            .count();
         let mut base = Self {
             entries: entries.into_boxed_slice(),
             units: units.into_boxed_slice(),
-            slots: Box::default(),
+            index: Index::default(),
             registry,
         };
-        if strings == 0 {
-            return base;
-        }
-        let len = (strings * 2).next_power_of_two();
-        let mut slots = vec![0u32; len];
+        let mut index = Index::default();
         for (id, e) in base.entries.iter().enumerate() {
-            let BaseEntry::Str(t) = e else {
-                continue;
-            };
-            let text = base.text(*t);
-            let mut i = Self::slot_of(text, len);
-            // Each text once (a table never interns one twice), so no duplicates to skip.
-            while slots[i] != 0 {
-                i = (i + 1) & (len - 1);
+            if let BaseEntry::Str(t) = e {
+                // Each text once (a table never interns one twice).
+                index.insert(
+                    units_hash(base.text(*t)),
+                    u32::try_from(id).unwrap_or(u32::MAX),
+                );
             }
-            slots[i] = u32::try_from(id + 1).unwrap_or(u32::MAX);
         }
-        base.slots = slots.into_boxed_slice();
+        base.index = index;
         base
     }
 }
@@ -269,10 +242,10 @@ pub struct Atoms {
     /// String atoms first interned from runtime strings (computed keys, JSON keys) and never
     /// used by compiled code or the host: collected when no live object has them as a key.
     collectable: Vec<bool>,
-    /// Interned strings by content. A hash map, not a `BTreeMap`: every computed property
-    /// key and parsed JSON key is looked up here, and ordered lookups cost one full string
-    /// comparison per tree level (a tenth of some page profiles).
-    map: std::collections::HashMap<ConstStr, Atom, UnitsHashBuilder>,
+    /// This table's own string atoms by content (see [`Index`]): hashed, not a `BTreeMap`,
+    /// since every computed property key and parsed JSON key is looked up here, and ordered
+    /// lookups cost one full string comparison per tree level (a tenth of some page profiles).
+    index: Index,
     registry: BTreeMap<Box<[u16]>, Atom>,
     /// The `malloc` bytes of the string atoms interned here (estimated; see
     /// [`Atoms::heap_bytes`]).
@@ -283,14 +256,126 @@ pub struct Atoms {
 }
 
 /// The estimated `malloc` bytes of one string atom of `units` code units: its string (one
-/// allocation of at least 64 bytes), its entry and its index slot.
+/// allocation of at least 64 bytes), its entry and its index slots (at most 3/4 full, and
+/// doubling).
 const fn atom_bytes(units: usize) -> usize {
     let text = if units * 2 + 24 > 64 {
         units * 2 + 24
     } else {
         64
     };
-    text + std::mem::size_of::<Entry>() + 2 * std::mem::size_of::<(ConstStr, Atom)>() + 5
+    text + std::mem::size_of::<Entry>() + 3 * std::mem::size_of::<u64>() + 1
+}
+
+/// The index of a table's own string atoms by content: an open-addressed table of
+/// `(hash, atom id + 1)` pairs packed into a `u64` (0 for an empty slot), linear probing, at
+/// most 3/4 full, deleting by backward shift (no tombstones).
+///
+/// Not a `BTreeMap` (see [`Atoms`]'s `index`), and not a `HashMap<ConstStr, Atom>` either: that
+/// took 16 bytes and a control byte a bucket at about half load, 136 KiB for react-todomvc's
+/// 4.4 K atoms, held twice while it grew. Here a slot is 8 bytes and keeps the hash, so a
+/// probe compares strings only on a matching hash and growing never rehashes a string.
+#[derive(Default)]
+struct Index {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+/// The hash of an atom's code units.
+fn units_hash(units: &[u16]) -> u32 {
+    use std::hash::Hasher as _;
+    let mut h = UnitsHasher::default();
+    for &u in units {
+        h.write_u16(u);
+    }
+    #[allow(clippy::cast_possible_truncation)] // The low half of a mixed hash.
+    let h = h.finish() as u32;
+    h
+}
+
+impl Index {
+    const fn mask(&self) -> usize {
+        self.slots.len().wrapping_sub(1)
+    }
+
+    const fn slot(hash: u32, id: u32) -> u64 {
+        ((hash as u64) << 32) | (id as u64 + 1)
+    }
+
+    /// The atom hashed `hash` for which `equal` holds.
+    fn find(&self, hash: u32, mut equal: impl FnMut(u32) -> bool) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.mask();
+        let mut i = hash as usize & mask;
+        loop {
+            let slot = self.slots[i];
+            if slot == 0 {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation)] // The packed halves.
+            let (h, id) = ((slot >> 32) as u32, (slot as u32) - 1);
+            if h == hash && equal(id) {
+                return Some(id);
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// Adds atom `id`, hashed `hash` (not in the index yet).
+    fn insert(&mut self, hash: u32, id: u32) {
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            self.grow();
+        }
+        let mask = self.mask();
+        let mut i = hash as usize & mask;
+        while self.slots[i] != 0 {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = Self::slot(hash, id);
+        self.len += 1;
+    }
+
+    fn grow(&mut self) {
+        let cap = (self.slots.len() * 2).max(64);
+        let old = std::mem::replace(&mut self.slots, vec![0; cap]);
+        let mask = cap - 1;
+        for slot in old.into_iter().filter(|s| *s != 0) {
+            let mut i = (slot >> 32) as usize & mask;
+            while self.slots[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            self.slots[i] = slot;
+        }
+    }
+
+    /// Removes atom `id`, hashed `hash` (in the index).
+    fn remove(&mut self, hash: u32, id: u32) {
+        let mask = self.mask();
+        let target = Self::slot(hash, id);
+        let mut hole = hash as usize & mask;
+        while self.slots[hole] != target {
+            hole = (hole + 1) & mask;
+        }
+        // Backward shift: a later slot of the run moves into the hole unless its home position
+        // lies after the hole (cyclically), so every probe still reaches it.
+        let mut j = hole;
+        loop {
+            j = (j + 1) & mask;
+            let slot = self.slots[j];
+            if slot == 0 {
+                break;
+            }
+            let ideal = (slot >> 32) as usize & mask;
+            if (j.wrapping_sub(ideal) & mask) >= (j.wrapping_sub(hole) & mask) {
+                self.slots[hole] = slot;
+                hole = j;
+            }
+        }
+        self.slots[hole] = 0;
+        self.len -= 1;
+    }
 }
 
 /// A fast, deterministic hasher for UTF-16 keys (FNV-1a over the code units, then a final
@@ -377,7 +462,7 @@ impl Atoms {
             entries: Vec::new(),
             base: None,
             collectable: Vec::new(),
-            map: std::collections::HashMap::default(),
+            index: Index::default(),
             registry: BTreeMap::new(),
             bytes: 0,
             cells: Vec::new(),
@@ -412,7 +497,7 @@ impl Atoms {
         Self {
             collectable: vec![false; entries.len()],
             entries,
-            map: std::collections::HashMap::default(),
+            index: Index::default(),
             registry: base.registry.clone(),
             bytes: 0,
             cells: Vec::new(),
@@ -457,9 +542,29 @@ impl Atoms {
         AtomBase::new(entries, units, self.registry.clone())
     }
 
-    /// The base's atom for `units`, if it has one.
-    fn in_base(&self, units: &[u16]) -> Option<Atom> {
-        self.base.as_ref().and_then(|b| b.find(units))
+    /// The base's atom for `units` (hashed `hash`), if it has one.
+    fn in_base(&self, units: &[u16], hash: u32) -> Option<Atom> {
+        self.base.as_ref().and_then(|b| b.find(units, hash))
+    }
+
+    /// This table's own string atom for `units` (hashed `hash`), if it has one.
+    fn own(&self, units: &[u16], hash: u32) -> Option<Atom> {
+        self.index
+            .find(
+                hash,
+                |id| matches!(&self.entries[id as usize], Entry::Str(s) if s.units() == units),
+            )
+            .map(Atom)
+    }
+
+    /// Adds a new string atom.
+    fn push_str(&mut self, s: ConstStr, hash: u32, collectable: bool) -> Atom {
+        let id = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        self.bytes += atom_bytes(s.units().len());
+        self.entries.push(Entry::Str(s));
+        self.collectable.push(collectable);
+        self.index.insert(hash, id);
+        Atom(id)
     }
 
     /// The string of base atom `a`.
@@ -474,42 +579,33 @@ impl Atoms {
 
     /// Interns UTF-16 text as a string atom.
     pub fn intern(&mut self, units: &[u16]) -> Atom {
-        if let Some(a) = self.in_base(units) {
+        let hash = units_hash(units);
+        if let Some(a) = self.in_base(units, hash) {
             return a;
         }
-        if let Some(&a) = self.map.get(units) {
+        if let Some(a) = self.own(units, hash) {
             self.pin(a);
             return a;
         }
-        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        let s = ConstStr::from_slice(units);
-        self.entries.push(Entry::Str(s.clone()));
-        self.collectable.push(false);
-        self.bytes += atom_bytes(units.len());
-        self.map.insert(s, atom);
-        atom
+        self.push_str(ConstStr::from_slice(units), hash, false)
     }
 
     /// Interns a compile-time string as a string atom, keeping `s` itself as the atom's
     /// string when the text is new (no copy).
     pub fn intern_const(&mut self, s: &ConstStr) -> Atom {
-        if let Some(a) = self.in_base(s.units()) {
+        let hash = units_hash(s.units());
+        if let Some(a) = self.in_base(s.units(), hash) {
             // The base atom's string, made on first use, can be `s` itself (no copy).
             if let Some(Entry::Base(cell)) = self.entries.get(a.0 as usize) {
                 let _ = cell.set(s.clone());
             }
             return a;
         }
-        if let Some(&a) = self.map.get(s.units()) {
+        if let Some(a) = self.own(s.units(), hash) {
             self.pin(a);
             return a;
         }
-        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        self.entries.push(Entry::Str(s.clone()));
-        self.collectable.push(false);
-        self.bytes += atom_bytes(s.units().len());
-        self.map.insert(s.clone(), atom);
-        atom
+        self.push_str(s.clone(), hash, false)
     }
 
     fn pin(&mut self, a: Atom) {
@@ -522,19 +618,14 @@ impl Atoms {
     /// New atoms made here are collectable (see [`Atoms::sweep`]) until compiled code or the
     /// host interns the same text with [`Atoms::intern`].
     pub fn intern_collectable(&mut self, units: &[u16]) -> Atom {
-        if let Some(a) = self.in_base(units) {
+        let hash = units_hash(units);
+        if let Some(a) = self.in_base(units, hash) {
             return a;
         }
-        if let Some(a) = self.map.get(units) {
-            return *a;
+        if let Some(a) = self.own(units, hash) {
+            return a;
         }
-        let atom = Atom(u32::try_from(self.entries.len()).unwrap_or(u32::MAX));
-        let s = ConstStr::from_slice(units);
-        self.entries.push(Entry::Str(s.clone()));
-        self.collectable.push(true);
-        self.bytes += atom_bytes(units.len());
-        self.map.insert(s, atom);
-        atom
+        self.push_str(ConstStr::from_slice(units), hash, true)
     }
 
     /// The string cell of an atom, if one was made.
@@ -563,9 +654,6 @@ impl Atoms {
             .map(|raw| crate::value::Gc::from_raw(*raw))
     }
 
-    /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
-    /// Returns how many were freed. Freed ids are never handed out again, so an id that
-    /// escaped marking can never come to name a different string.
     /// The `malloc` bytes of the string atoms interned since the table started (estimated:
     /// the strings, their entries and their index slots), which count against the heap bound.
     #[must_use]
@@ -573,12 +661,16 @@ impl Atoms {
         self.bytes
     }
 
+    /// Frees collectable string atoms whose `marks` entry is false (indexed by atom id).
+    /// Returns how many were freed. Freed ids are never handed out again, so an id that
+    /// escaped marking can never come to name a different string.
     pub fn sweep(&mut self, marks: &[bool]) -> usize {
         let mut freed = 0;
         for (i, c) in self.collectable.iter_mut().enumerate() {
             if *c && !marks.get(i).copied().unwrap_or(true) {
                 if let Entry::Str(s) = std::mem::replace(&mut self.entries[i], Entry::Free) {
-                    self.map.remove(s.units());
+                    #[allow(clippy::cast_possible_truncation)] // Atom ids are 32-bit.
+                    self.index.remove(units_hash(s.units()), i as u32);
                     self.bytes = self.bytes.saturating_sub(atom_bytes(s.units().len()));
                 }
                 if let Some(cell) = self.cells.get_mut(i) {
@@ -789,5 +881,37 @@ mod tests {
         let s = a.symbol_for(&ConstStr::from("k"));
         assert_eq!(a.symbol_for(&ConstStr::from("k")), s);
         assert_eq!(a.key_for(s).unwrap().to_rust_string(), "k");
+    }
+
+    #[test]
+    fn index_survives_growth_and_sweeps() {
+        let mut a = Atoms::new();
+        let units = |i: usize| format!("k{i}").encode_utf16().collect::<Vec<u16>>();
+        let ids: Vec<Atom> = (0..5000).map(|i| a.intern_collectable(&units(i))).collect();
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(a.intern_collectable(&units(i)), *id);
+        }
+        // Free every other one (backward-shift deletion must keep the rest reachable).
+        let mut marks = vec![true; a.len()];
+        for id in ids.iter().step_by(2) {
+            marks[id.0 as usize] = false;
+        }
+        assert_eq!(a.sweep(&marks), 2500);
+        for (i, id) in ids.iter().enumerate() {
+            if i % 2 == 1 {
+                assert_eq!(a.intern_collectable(&units(i)), *id, "kept atom {i}");
+                assert_eq!(a.string(*id).unwrap().units(), &units(i)[..]);
+            }
+        }
+        let again = a.intern_collectable(&units(0));
+        assert_ne!(again, ids[0], "a freed id is not reused");
+        assert_eq!(a.intern_str("length"), names::LENGTH);
+        // A base made from the table finds the same names (collectable ones are left out,
+        // so pin one first).
+        assert_eq!(a.intern(&units(1)), ids[1]);
+        let base = std::sync::Arc::new(a.freeze());
+        let mut b = Atoms::with_base(base);
+        assert_eq!(b.intern(&units(1)), ids[1]);
+        assert_eq!(b.intern_str("length"), names::LENGTH);
     }
 }
