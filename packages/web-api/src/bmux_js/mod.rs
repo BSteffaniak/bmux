@@ -20,9 +20,13 @@ use bmux_js::{Runtime, RuntimeOptions, Throw, Value};
 
 pub use bmux_js::bytecode::stats as code_stats;
 
+mod definitions;
 mod image_key;
 /// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
+/// Documents set up from the process's realm image of the prelude's definitions, and whether
+/// it has one (diagnostics).
+pub use definitions::stats as definitions_image_stats;
 pub use image_key::ImageKey;
 
 use crate::runtime::{
@@ -90,9 +94,20 @@ struct Shared {
     compile_hook: RefCell<Option<bmux_js::CompileHook>>,
     /// Emptied argument vectors of bound calls, for the next calls (see `bound_call`).
     arg_lists: RefCell<Vec<Vec<BmuxJsValue>>>,
+    /// The atom base the runtime started on (part of a definitions image's key).
+    start_base: Option<std::sync::Arc<bmux_js::atoms::AtomBase>>,
+    /// Whether scripts are profiled (part of the key).
+    script_profile: bool,
+    /// The prelude's definitions the realm was copied from ([`JsEngine::new_document`]).
+    defined: Option<std::sync::Arc<definitions::Definitions>>,
 }
 
 impl Shared {
+    /// The key a definitions image of this engine's realm is captured or restored under.
+    fn key(&self, hosts_events: bool) -> ImageKey {
+        image_key(self.start_base.clone(), hosts_events, self.script_profile)
+    }
+
     /// A handle to `value` in the current scope. Strings and `BigInt`s are heap cells too.
     fn local(&self, value: Value) -> BmuxJsValue {
         let handle = if value.as_cell().is_some() {
@@ -127,20 +142,103 @@ impl BmuxJsEngine {
     /// is the document's [`crate::WebHost::hosts_events`].
     #[must_use]
     pub fn image_key(&self, hosts_events: bool) -> ImageKey {
-        ImageKey {
-            atom_base: self.atom_base.borrow().clone(),
-            prelude: (
-                crate::platform::PRELUDE.as_ptr().addr(),
-                crate::platform::PRELUDE.len(),
-            ),
+        image_key(
+            self.atom_base.borrow().clone(),
             hosts_events,
-            // `JsRuntime::has_wrapper_table`.
-            wrapper_table: true,
+            self.profile_out.is_some(),
+        )
+    }
+
+    /// The runtime options of an engine with `limits`.
+    fn options(limits: EngineLimits) -> RuntimeOptions {
+        RuntimeOptions {
+            max_steps: None,
+            max_heap_bytes: Some(usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX)),
+            max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
+            clock: Some(Box::new(wall_clock)),
             tz_offset_minutes: TZ_OFFSET_MINUTES,
-            time_zone: None,
-            script_profile: self.profile_out.is_some(),
+            atom_base: ATOM_BASE.get().cloned(),
+            ..RuntimeOptions::default()
         }
     }
+
+    /// An engine over `runtime` (made with [`BmuxJsEngine::options`]; `defined`: copied from
+    /// the prelude's definitions).
+    fn with_runtime(
+        mut runtime: Box<Runtime>,
+        profile_out: Option<std::path::PathBuf>,
+        defined: Option<std::sync::Arc<definitions::Definitions>>,
+    ) -> Self {
+        let start_base = ATOM_BASE.get().cloned();
+        let atom_base = RefCell::new(start_base.clone());
+        let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
+        let modules = Rc::clone(&loader);
+        runtime.set_realm_module_loader(Box::new(move |realm, specifier, referrer| {
+            let loader = modules
+                .borrow()
+                .clone()
+                .ok_or_else(|| "modules are not supported".to_string())?;
+            let realm = RealmId(realm.index());
+            let url = loader.resolve_in(realm, referrer, specifier)?;
+            let source = loader.load_in(realm, &url)?;
+            Ok((url, source))
+        }));
+        // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
+        // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
+        runtime.set_rejection_tracking(true);
+        runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
+        if defined.is_none() {
+            runtime.set_script_code_cache(Some(Rc::new(ModuleCache)));
+        }
+        let shared = Rc::new(Shared {
+            roots: runtime.root_table(),
+            pending: RefCell::new(None),
+            compile_hook: RefCell::new(None),
+            arg_lists: RefCell::new(Vec::new()),
+            start_base,
+            script_profile: profile_out.is_some(),
+            defined,
+        });
+        let deadline = runtime.deadline_handle();
+        if profile_out.is_some() {
+            runtime.set_script_profile(true);
+        }
+        Self {
+            runtime: RefCell::new(runtime),
+            shared,
+            deadline,
+            loader,
+            profile_out,
+            atom_base,
+        }
+    }
+}
+
+/// The key of a definitions image of a realm started on `atom_base` (see [`ImageKey`]).
+fn image_key(
+    atom_base: Option<std::sync::Arc<bmux_js::atoms::AtomBase>>,
+    hosts_events: bool,
+    script_profile: bool,
+) -> ImageKey {
+    ImageKey {
+        atom_base,
+        prelude: (
+            crate::platform::PRELUDE.as_ptr().addr(),
+            crate::platform::PRELUDE.len(),
+        ),
+        hosts_events,
+        // `JsRuntime::has_wrapper_table`.
+        wrapper_table: true,
+        tz_offset_minutes: TZ_OFFSET_MINUTES,
+        time_zone: None,
+        script_profile,
+    }
+}
+
+/// Where the script profile goes (`BMUX_JS_SCRIPT_PROFILE`): benchmarks ask for a profile of
+/// where scripts spend their instructions.
+fn profile_out() -> Option<std::path::PathBuf> {
+    std::env::var_os("BMUX_JS_SCRIPT_PROFILE").map(std::path::PathBuf::from)
 }
 
 impl Drop for BmuxJsEngine {
@@ -183,53 +281,29 @@ impl JsEngine for BmuxJsEngine {
     type Runtime<'js> = BmuxJsRuntime<'js>;
 
     fn new(limits: EngineLimits) -> Result<Self, String> {
-        let mut runtime = Box::new(Runtime::new(RuntimeOptions {
-            max_steps: None,
-            max_heap_bytes: Some(usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX)),
-            max_call_depth: (limits.stack_bytes / STACK_BYTES_PER_CALL).clamp(64, 4000),
-            clock: Some(Box::new(wall_clock)),
-            tz_offset_minutes: TZ_OFFSET_MINUTES,
-            atom_base: ATOM_BASE.get().cloned(),
-            ..RuntimeOptions::default()
-        }));
-        let atom_base = RefCell::new(ATOM_BASE.get().cloned());
-        let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
-        let modules = Rc::clone(&loader);
-        runtime.set_realm_module_loader(Box::new(move |realm, specifier, referrer| {
-            let loader = modules
-                .borrow()
-                .clone()
-                .ok_or_else(|| "modules are not supported".to_string())?;
-            let realm = RealmId(realm.index());
-            let url = loader.resolve_in(realm, referrer, specifier)?;
-            let source = loader.load_in(realm, &url)?;
-            Ok((url, source))
-        }));
-        // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
-        // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
-        runtime.set_rejection_tracking(true);
-        runtime.set_module_code_cache(Some(Rc::new(ModuleCache)));
-        runtime.set_script_code_cache(Some(Rc::new(ModuleCache)));
-        let shared = Rc::new(Shared {
-            roots: runtime.root_table(),
-            pending: RefCell::new(None),
-            compile_hook: RefCell::new(None),
-            arg_lists: RefCell::new(Vec::new()),
-        });
-        let deadline = runtime.deadline_handle();
-        // Benchmarks ask for a profile of where scripts spend their instructions.
-        let profile_out = std::env::var_os("BMUX_JS_SCRIPT_PROFILE").map(std::path::PathBuf::from);
-        if profile_out.is_some() {
-            runtime.set_script_profile(true);
+        let runtime = Box::new(Runtime::new(Self::options(limits)));
+        Ok(Self::with_runtime(runtime, profile_out(), None))
+    }
+
+    fn new_document(limits: EngineLimits, hosts_events: bool) -> Result<(Self, bool), String> {
+        let profile = profile_out();
+        let key = image_key(ATOM_BASE.get().cloned(), hosts_events, profile.is_some());
+        if let Some(defined) = definitions::for_key(&key) {
+            let copy = Runtime::from_realm_image_with_cache(
+                Self::options(limits),
+                &defined.realm,
+                Rc::new(ModuleCache),
+            );
+            if let Some(runtime) = copy {
+                definitions::restored();
+                return Ok((
+                    Self::with_runtime(Box::new(runtime), profile, Some(defined)),
+                    true,
+                ));
+            }
         }
-        Ok(Self {
-            runtime: RefCell::new(runtime),
-            shared,
-            deadline,
-            loader,
-            profile_out,
-            atom_base,
-        })
+        let runtime = Box::new(Runtime::new(Self::options(limits)));
+        Ok((Self::with_runtime(runtime, profile, None), false))
     }
 
     fn set_deadline(&self, deadline: Option<Instant>) {
@@ -1121,7 +1195,7 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         true
     }
 
-    fn definitions_done(&self) {
+    fn definitions_done(&self, bindings: &crate::bindings::Bindings, hosts_events: bool) {
         // Diagnostics: what a realm image of the definitions would still decline on (a full
         // collection; benchmarks and tests only).
         static REPORT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1129,6 +1203,52 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
             let declines = self.with(Runtime::realm_image_declines);
             eprintln!("bmux_js image declines: {declines:?}");
         }
+        let key = self.shared.key(hosts_events);
+        if self.shared.defined.is_some() || !definitions::wanted(&key) {
+            return;
+        }
+        // Only a realm at rest on the base (not a frame's, which has a realm of its own) is
+        // worth a capture's collection.
+        if self.with(|rt| rt.realm_image_state()).is_err() {
+            return;
+        }
+        let Some(bindings) = bindings.export(|p: &BmuxJsPersistent| p.0.value()) else {
+            return;
+        };
+        match self.with(Runtime::capture_realm_image) {
+            Ok(realm) => definitions::keep(definitions::Definitions {
+                key,
+                realm,
+                bindings,
+            }),
+            // Bodies compiled from source (the bytes lacked them) or anything else: a later
+            // document tries again, a few times.
+            Err(_) => definitions::attempted(),
+        }
+    }
+
+    fn adopt_definitions(
+        &self,
+        state: &BoundState,
+        bindings: &crate::bindings::Bindings,
+    ) -> JsResult<()> {
+        let Some(defined) = &self.shared.defined else {
+            return Err(JsError::Message(
+                "the engine has no definitions to adopt".into(),
+            ));
+        };
+        // The natives read this document's state from the realm's host data (as
+        // `bound_id` sets it when the natives are made).
+        let realm = Rc::new(BoundRealm {
+            shared: Rc::clone(&self.shared),
+            state: Rc::clone(state),
+        });
+        self.with(|rt| rt.set_realm_host_data(realm));
+        let roots = &self.shared.roots;
+        bindings.import(&defined.bindings, |v: &Value| {
+            BmuxJsPersistent(roots.root(v.clone()))
+        });
+        Ok(())
     }
 
     fn new_host_object(&self, proto: &BmuxJsValue, data: u64) -> Option<BmuxJsValue> {

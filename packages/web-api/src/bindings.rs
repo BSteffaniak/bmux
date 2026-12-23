@@ -84,6 +84,124 @@ impl std::fmt::Debug for Hidden {
     }
 }
 
+impl Hidden {
+    /// The kept handle as `V` (`None`: none kept; `Err`: one of another type than `P`).
+    fn export<P: 'static, V>(&self, value: &impl Fn(&P) -> V) -> Result<Option<V>, ()> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(|b| b.downcast_ref::<P>().map(value).ok_or(()))
+            .transpose()
+    }
+
+    fn import<P: 'static, V>(v: Option<&V>, persist: &impl Fn(&V) -> P) -> Self {
+        Self(RefCell::new(
+            v.map(|v| Box::new(persist(v)) as Box<dyn std::any::Any>),
+        ))
+    }
+}
+
+/// What the bindings record while the prelude's definitions run, as a realm image of them
+/// keeps it: their tables, with each kept engine handle as a value `V` (see
+/// [`Bindings::export`]). A document restored from the image starts its bindings from it.
+#[derive(Debug, Clone)]
+pub struct BindingsImage<V> {
+    slow: bool,
+    next_listener: u64,
+    functions_key: Option<V>,
+    id_key: Option<V>,
+    classes: Option<V>,
+    reflected: Vec<(String, bool)>,
+    accessor_pairs: Vec<(Option<V>, Option<V>)>,
+    accessor_kinds: Vec<(usize, String)>,
+}
+
+impl Bindings {
+    /// The bindings' state as a realm image of the prelude's definitions keeps it, each kept
+    /// handle (an engine persistent `P`) as `value` gives it. `None` when they hold anything
+    /// of a document (listeners, handlers: never there after the definitions alone) or a
+    /// handle of another type.
+    pub fn export<P: 'static, V>(&self, value: impl Fn(&P) -> V) -> Option<BindingsImage<V>> {
+        let Self {
+            slow,
+            listened,
+            handlers,
+            registered,
+            listeners,
+            by_node,
+            next_listener,
+            functions_key,
+            id_key,
+            window_registered,
+            classes,
+            reflected,
+            accessor_pairs,
+            accessor_kinds,
+        } = self;
+        let documents = !listened.borrow().is_empty()
+            || !handlers.borrow().is_empty()
+            || !registered.borrow().is_empty()
+            || !listeners.borrow().is_empty()
+            || !by_node.borrow().is_empty()
+            || !window_registered.borrow().is_empty();
+        if documents {
+            return None;
+        }
+        let pairs = accessor_pairs
+            .borrow()
+            .iter()
+            .map(|(get, set)| Ok((get.export(&value)?, set.export(&value)?)))
+            .collect::<Result<Vec<_>, ()>>()
+            .ok()?;
+        Some(BindingsImage {
+            slow: slow.get(),
+            next_listener: next_listener.get(),
+            functions_key: functions_key.export(&value).ok()?,
+            id_key: id_key.export(&value).ok()?,
+            classes: classes.export(&value).ok()?,
+            reflected: reflected.borrow().clone(),
+            accessor_pairs: pairs,
+            accessor_kinds: accessor_kinds.borrow().clone(),
+        })
+    }
+
+    /// Starts a restored document's bindings from `image` ([`Bindings::export`] of the
+    /// document captured), each kept value kept again as `persist` makes it.
+    pub fn import<P: 'static, V>(&self, image: &BindingsImage<V>, persist: impl Fn(&V) -> P) {
+        self.slow.set(image.slow);
+        self.next_listener.set(image.next_listener);
+        let _ = self.functions_key.0.replace(
+            Hidden::import(image.functions_key.as_ref(), &persist)
+                .0
+                .into_inner(),
+        );
+        let _ = self.id_key.0.replace(
+            Hidden::import(image.id_key.as_ref(), &persist)
+                .0
+                .into_inner(),
+        );
+        let _ = self.classes.0.replace(
+            Hidden::import(image.classes.as_ref(), &persist)
+                .0
+                .into_inner(),
+        );
+        self.reflected.replace(image.reflected.clone());
+        self.accessor_pairs.replace(
+            image
+                .accessor_pairs
+                .iter()
+                .map(|(get, set)| {
+                    (
+                        Hidden::import(get.as_ref(), &persist),
+                        Hidden::import(set.as_ref(), &persist),
+                    )
+                })
+                .collect(),
+        );
+        self.accessor_kinds.replace(image.accessor_kinds.clone());
+    }
+}
+
 /// The first listener handle the bindings give out.
 const FIRST_LISTENER: u64 = 1 << 40;
 

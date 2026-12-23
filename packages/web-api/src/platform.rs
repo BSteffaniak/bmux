@@ -605,10 +605,29 @@ pub fn install_platform<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> Js
     crate::probe::in_stage(crate::probe::Stage::Definitions, || {
         rt.eval_script(PRELUDE, "bmux:prelude.js").map(|_| ())
     })?;
-    rt.definitions_done();
+    rt.definitions_done(&state.bindings, state.host.hosts_events());
+    attach_platform(rt)
+}
+
+/// The prelude's attach stage: what this document decides (see [`install_platform`]).
+fn attach_platform<'js, R: JsRuntime<'js>>(rt: &R) -> JsResult<()> {
     crate::probe::in_stage(crate::probe::Stage::Attach, || {
         engine_call(rt, "attach", Vec::new()).map(|_| ())
     })
+}
+
+/// Sets up the web platform in a realm that already holds the prelude's definitions
+/// ([`JsEngine::new_document`]): they get this document's state, then the attach stage runs
+/// as after [`install_platform`]'s definitions.
+///
+/// # Errors
+///
+/// * The engine has no definitions, or the attach stage throws.
+fn adopt_platform<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    let _prelude = crate::probe::phase(crate::probe::Phase::Prelude);
+    let bound: crate::runtime::BoundState = Rc::clone(state) as crate::runtime::BoundState;
+    rt.adopt_definitions(&bound, &state.bindings)?;
+    attach_platform(rt)
 }
 
 pub fn engine_call<'js, R: JsRuntime<'js>>(
@@ -647,10 +666,13 @@ impl<E: JsEngine> WebPlatform<E> {
     /// * The engine cannot be created or the platform fails to install.
     pub fn new(host: Rc<dyn WebHost>, limits: ResourceLimits) -> Result<Self, String> {
         let _platform = crate::probe::phase(crate::probe::Phase::Platform);
-        let engine = E::new(EngineLimits {
-            memory_bytes: limits.script_memory_bytes,
-            stack_bytes: MAX_STACK_BYTES,
-        })?;
+        let (engine, defined) = E::new_document(
+            EngineLimits {
+                memory_bytes: limits.script_memory_bytes,
+                stack_bytes: MAX_STACK_BYTES,
+            },
+            host.hosts_events(),
+        )?;
         let modules = Rc::new(PageModules::new(Rc::clone(&host)));
         let compile_active = Rc::new(std::cell::Cell::new(false));
         let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
@@ -672,7 +694,12 @@ impl<E: JsEngine> WebPlatform<E> {
         });
         state.frame.frames.register(&state);
         engine.enter(|rt| -> Result<(), String> {
-            install_platform(rt, &state).map_err(|error| exception_text(rt, error))
+            if defined {
+                adopt_platform(rt, &state)
+            } else {
+                install_platform(rt, &state)
+            }
+            .map_err(|error| exception_text(rt, error))
         })?;
         engine.setup_done();
         Ok(Self {

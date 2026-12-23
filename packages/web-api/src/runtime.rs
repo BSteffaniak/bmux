@@ -621,8 +621,31 @@ pub trait JsRuntime<'js>: Sized + 'js {
     }
 
     /// The prelude's definitions stage finished (its attach stage comes next): what every
-    /// document of the process sets up alike is in the realm now.
-    fn definitions_done(&self) {}
+    /// document of the process sets up alike is in the realm now, with what the native
+    /// bindings recorded of it. An engine may keep it for later documents of the process
+    /// ([`JsEngine::new_document`]); `hosts_events` is the document's
+    /// [`crate::WebHost::hosts_events`], which the definitions read.
+    fn definitions_done(&self, bindings: &crate::bindings::Bindings, hosts_events: bool) {
+        let _ = (bindings, hosts_events);
+    }
+
+    /// In an engine made with the prelude's definitions already in its realm
+    /// ([`JsEngine::new_document`]), gives them this document: its state behind the native
+    /// bindings (`state`) and the bindings' record of the definitions.
+    ///
+    /// # Errors
+    ///
+    /// * The engine was not made with the definitions.
+    fn adopt_definitions(
+        &self,
+        state: &BoundState,
+        bindings: &crate::bindings::Bindings,
+    ) -> JsResult<()> {
+        let _ = (state, bindings);
+        Err(JsError::Message(
+            "the engine has no definitions to adopt".into(),
+        ))
+    }
 
     /// A host object with prototype `proto` whose internal slot holds `data` (a DOM
     /// wrapper's node), or `None` when the engine has none.
@@ -731,6 +754,20 @@ pub trait JsEngine: Sized {
     ///
     /// * The engine cannot be created.
     fn new(limits: EngineLimits) -> Result<Self, String>;
+    /// A new engine for a document's platform, and whether its realm already holds the
+    /// prelude's definitions (kept by [`JsRuntime::definitions_done`] of an earlier document
+    /// of the process whose definitions read what this one's would: `hosts_events` is the
+    /// document's [`crate::WebHost::hosts_events`]). The platform then gives them the document
+    /// ([`JsRuntime::adopt_definitions`]) instead of installing its natives and running the
+    /// definitions. The default always installs.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot be created.
+    fn new_document(limits: EngineLimits, hosts_events: bool) -> Result<(Self, bool), String> {
+        let _ = hosts_events;
+        Ok((Self::new(limits)?, false))
+    }
     /// Interrupt running scripts once `deadline` passes (`None`: never).
     fn set_deadline(&self, deadline: Option<Instant>);
     /// Resolve and load module scripts through `loader`.
