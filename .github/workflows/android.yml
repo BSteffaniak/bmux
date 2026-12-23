@@ -91,6 +91,19 @@ jobs:
         shell: bash
         run: scripts/android.sh test
 
+      # No later step needs a running emulator (the failure log below is for the steps
+      # above), and the phone build's link wants the memory it holds. The Gradle and Kotlin
+      # daemons would idle on for hours; the phone build starts its own.
+      - name: Free the emulator's and the build daemons' memory
+        shell: bash
+        run: |
+          free -m
+          scripts/android.sh stop
+          scripts/android.sh gradle --stop
+          pkill -f KotlinCompileDaemon || true
+          sleep 5
+          free -m
+
       # Pushes to master build the signed phone APK, so a broken key or signing setup shows
       # up here before a release needs it; pull requests have no secrets and stop at an
       # unsigned build of the same thing.
@@ -110,6 +123,15 @@ jobs:
           BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
           BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          # This step has lost its runner with no word of why: log the memory as it goes.
+          # Names only, never arguments.
+          while true; do
+            date -u +%T
+            free -m || true
+            ps -eo rss,etimes,pid,comm --sort=-rss | sed -n 1,7p || true
+            sleep 15
+          done &
+          trap 'kill %1 2>/dev/null || true' EXIT
           scripts/android.sh release-apk dist
           rm -f "$RUNNER_TEMP/release.jks"
 
