@@ -48,7 +48,8 @@ mod stream_compat_tests;
 
 pub use model::{
     Cell, CommittedFrameSummary, ContentAnchor, ContentBudget, ContentCursor, ContentPosition,
-    ContentProjection, ContentRowSource, ContentRows, ContentSelectionRow, Cursor, FrameApplied,
+    ContentProjection, ContentRowSource, ContentRows, ContentSelectionRow, Cursor,
+    CursorAppearance, FrameApplied,
     FrameApplyError, FrameSummary, GridLimits, GridMode, GridRowWindow, HistoryLineAssembly,
     HistorySlice, HistorySliceEnd, HistorySliceError, MouseProtocolEncoding, MouseProtocolMode,
     PhysicalRow, ProjectedRows, ProtocolState, ReplicaCursor, ScreenRowSource, ScreenRows,
@@ -58,7 +59,7 @@ pub use model::{
 pub use parser::{
     ChunkMark, HeaderValues, IgnoreSequences, MAX_OBSERVED_DCS_BYTES, MAX_OBSERVED_OSC_BYTES,
     ProtocolProcessOutcome, SequenceHeader, SequenceObserver, StreamedString, TerminalGridStream,
-    TerminalProtocolTracker,
+    TerminalProtocolTracker, parse_color_spec,
 };
 pub use render::{
     content_text, full_screen_repaint_bytes, row_text, visible_text, visible_text_lines,

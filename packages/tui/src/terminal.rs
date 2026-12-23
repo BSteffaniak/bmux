@@ -358,6 +358,42 @@ pub struct Terminal<W> {
     synchronized_output: bool,
 }
 
+/// Have the terminal draw `cursor`'s style (`DECSCUSR` for its shape and blinking, `OSC 12`
+/// and `OSC 112` for its color) when it differs from the style the last frame showed
+/// (`shown`; `None` when unknown, taken as the terminal's default). A frame without a cursor
+/// leaves the style as it was.
+fn write_cursor_style<W: Write>(
+    writer: &mut W,
+    shown: Option<crate::frame::CursorStyle>,
+    cursor: Option<crate::frame::Cursor>,
+) -> io::Result<()> {
+    let Some(cursor) = cursor else {
+        return Ok(());
+    };
+    writer.write_all(&cursor_style_sequence(shown.unwrap_or_default(), cursor.style))
+}
+
+/// The bytes that change a terminal's cursor from `from` to `to`.
+#[must_use]
+pub fn cursor_style_sequence(
+    from: crate::frame::CursorStyle,
+    to: crate::frame::CursorStyle,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if (from.shape, from.blinking) != (to.shape, to.blinking) {
+        bytes.extend_from_slice(format!("\x1b[{} q", to.decscusr()).as_bytes());
+    }
+    if from.color != to.color {
+        match to.color {
+            Some([r, g, b]) => {
+                bytes.extend_from_slice(format!("\x1b]12;#{r:02x}{g:02x}{b:02x}\x1b\\").as_bytes());
+            }
+            None => bytes.extend_from_slice(b"\x1b]112\x1b\\"),
+        }
+    }
+    bytes
+}
+
 /// Image output positions the cursor at each image it places, after the frame's cells already
 /// left the cursor where the frame wants it: put the cursor back (position and visibility)
 /// whenever the frame has images, so a visible text cursor never stays at an image's corner.
@@ -1111,6 +1147,7 @@ impl<W: Write> Terminal<W> {
             ..self.output
         };
         let synchronized = self.synchronized_output;
+        let shown_cursor_style = self.state.cursor().map(|cursor| cursor.style);
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
         let no_delta = ImageSceneDelta::default();
@@ -1143,6 +1180,7 @@ impl<W: Write> Terminal<W> {
                     Result::is_ok,
                 )?;
                 writer.write_all(encoded)?;
+                write_cursor_style(writer, shown_cursor_style, cursor)?;
                 let written = if repaint {
                     Written::All
                 } else {
@@ -1285,6 +1323,7 @@ impl<W: Write> Terminal<W> {
         let depth = self.output;
         let synchronized = self.synchronized_output;
         let mut applied = Vec::new();
+        let shown_cursor_style = self.state.cursor().map(|cursor| cursor.style);
         let result = self
             .state
             .present_prepared(prepared, |prepared, previous| {
@@ -1323,6 +1362,7 @@ impl<W: Write> Terminal<W> {
                             Result::is_ok,
                         )?;
                         writer.write_all(encoded)?;
+                        write_cursor_style(writer, shown_cursor_style, prepared.cursor())?;
                         overlay(writer, prepared.image_scene(), prepared.image_delta())?;
                         restore_prepared_cursor(writer, prepared)?;
                         if let Some(transaction) = &transaction {
@@ -1662,6 +1702,42 @@ mod tests {
     use crate::semantic::SemanticRegion;
     use crate::style::Style;
     use std::io::{self, Write};
+
+    /// The terminal draws the cursor a frame asks for (`DECSCUSR`, `OSC 12`), and is told
+    /// only when that changes.
+    #[test]
+    fn cursor_styles_reach_the_terminal_when_they_change() {
+        use crate::frame::{CursorShape, CursorStyle};
+        let area = Rect::new(0, 0, 8, 2);
+        let mut terminal = Terminal::new(Vec::new(), area);
+        let bar = CursorStyle {
+            shape: CursorShape::Bar,
+            blinking: false,
+            color: Some([255, 0, 0]),
+        };
+        let mut draw = |terminal: &mut Terminal<Vec<u8>>, style: CursorStyle, text: &str| {
+            terminal.writer_mut().clear();
+            terminal
+                .draw(|cx| {
+                    cx.write_line(LocalRect::new(0, 0, 8, 1), &crate::text::Line::from(text));
+                    cx.set_cursor(Point::new(1, 1), true);
+                    cx.set_cursor_style(style);
+                })
+                .unwrap();
+            String::from_utf8_lossy(terminal.writer()).into_owned()
+        };
+        let first = draw(&mut terminal, bar, "a");
+        assert!(first.contains("\x1b[6 q"), "{first:?}");
+        assert!(first.contains("\x1b]12;#ff0000\x1b\\"), "{first:?}");
+        let same = draw(&mut terminal, bar, "b");
+        assert!(!same.contains(" q") && !same.contains("\x1b]12"), "{same:?}");
+        let reset = draw(&mut terminal, CursorStyle::DEFAULT, "c");
+        assert!(reset.contains("\x1b[0 q") && reset.contains("\x1b]112\x1b\\"), "{reset:?}");
+        assert_eq!(
+            super::cursor_style_sequence(CursorStyle::DEFAULT, CursorStyle::DEFAULT),
+            b""
+        );
+    }
 
     #[test]
     fn painting_nothing_over_the_last_frame_writes_nothing() {

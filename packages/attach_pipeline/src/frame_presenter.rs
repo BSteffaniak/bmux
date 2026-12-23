@@ -616,6 +616,7 @@ mod tests {
             x: 1,
             y: 1,
             visible: true,
+            style: bmux_tui::frame::CursorStyle::DEFAULT,
         });
         let Presented::Frame(first) = present(&mut presenter, true, Some((0, "hello")), cursor)
         else {
@@ -649,6 +650,7 @@ mod tests {
             x: 2,
             y: 0,
             visible: true,
+            style: bmux_tui::frame::CursorStyle::DEFAULT,
         });
         assert!(matches!(
             present(&mut presenter, false, None, moved),

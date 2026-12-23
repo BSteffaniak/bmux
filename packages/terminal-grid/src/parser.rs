@@ -1156,6 +1156,20 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
     }
 
     fn apply_osc(&mut self, params: &[&[u8]]) {
+        match params {
+            // OSC 12: the cursor color; a query (`?`) leaves it.
+            [b"12", spec, ..] if *spec != b"?" => {
+                if let Some(color) = parse_color_spec(spec) {
+                    self.grid.set_cursor_color(Some(color));
+                }
+                return;
+            }
+            [b"112", ..] => {
+                self.grid.set_cursor_color(None);
+                return;
+            }
+            _ => {}
+        }
         // OSC 8 ; params ; URI: the URI may itself hold `;`, which split it into parameters.
         if let [b"8", link_params, uri @ ..] = params {
             let uri = uri.join(&b';');
@@ -1190,6 +1204,11 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
         if !ignore && !intermediates.is_empty() {
             if is_soft_reset(params, intermediates, action) {
                 self.grid.soft_reset();
+                return;
+            }
+            // DECSCUSR: the cursor's shape.
+            if intermediates == b" " && action == 'q' {
+                self.grid.set_cursor_shape(decscusr_shape(params));
                 return;
             }
             if let Some(request) = keyboard_mode_request(params, intermediates, action) {
@@ -1571,6 +1590,55 @@ fn trailing_incomplete_sequence(bytes: &[u8]) -> Vec<u8> {
     let mut prefix = Vec::new();
     parser.write_replay_prefix(&mut prefix);
     prefix
+}
+
+
+/// The shape a `DECSCUSR` (`CSI Ps SP q`) asks for: its parameter, 0 when absent or unknown.
+fn decscusr_shape(params: &Params) -> u8 {
+    params
+        .iter()
+        .next()
+        .and_then(|group| group.first().copied())
+        .and_then(|shape| u8::try_from(shape).ok())
+        .filter(|shape| *shape <= 6)
+        .unwrap_or(0)
+}
+
+/// An X11 color specification as `OSC 4`, `10`, `11` and `12` take it: `#rgb`, `#rrggbb`,
+/// `#rrrgggbbb`, `#rrrrggggbbbb`, or `rgb:r/g/b` with 1 to 4 hex digits per component, each
+/// scaled to 8 bits. Color names are not known.
+#[must_use]
+pub fn parse_color_spec(spec: &[u8]) -> Option<[u8; 3]> {
+    let spec = std::str::from_utf8(spec).ok()?.trim();
+    let scale = |digits: &str| -> Option<u8> {
+        if digits.is_empty() || digits.len() > 4 {
+            return None;
+        }
+        let value = u32::from_str_radix(digits, 16).ok()?;
+        let max = (1_u32 << (4 * digits.len())) - 1;
+        u8::try_from((value * 255 + max / 2) / max).ok()
+    };
+    if let Some(hex) = spec.strip_prefix('#') {
+        if hex.is_empty() || hex.len() % 3 != 0 || hex.len() > 12 {
+            return None;
+        }
+        let width = hex.len() / 3;
+        return Some([
+            scale(hex.get(..width)?)?,
+            scale(hex.get(width..2 * width)?)?,
+            scale(hex.get(2 * width..)?)?,
+        ]);
+    }
+    let rest = spec
+        .strip_prefix("rgb:")
+        .or_else(|| spec.strip_prefix("RGB:"))?;
+    let mut parts = rest.split('/');
+    let color = [
+        scale(parts.next()?)?,
+        scale(parts.next()?)?,
+        scale(parts.next()?)?,
+    ];
+    parts.next().is_none().then_some(color)
 }
 
 #[cfg(test)]

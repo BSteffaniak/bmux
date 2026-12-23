@@ -1267,6 +1267,7 @@ fn with_pane_runtime_terminal(
             .unwrap_or(config.behavior.pane_shell_integration)
             .then(|| paths.state_dir().join("runtime").join("shell-integration")),
         scrollback_rows: config.general.scrollback_limit,
+        colors: reported_terminal_colors(&config.behavior.terminal_colors),
         images: PaneImageSettings {
             enabled: images.enabled,
             max_image_bytes: images.max_image_bytes,
@@ -1288,6 +1289,22 @@ fn with_pane_runtime_terminal(
     };
     settings.insert("terminal".to_owned(), terminal);
     Ok(config)
+}
+
+/// The colors panes report to programs (`behavior.terminal_colors`); a malformed color is
+/// reported once and left to the profile.
+fn reported_terminal_colors(
+    colors: &bmux_config::TerminalColorsConfig,
+) -> bmux_terminal_protocol::ReportedColors {
+    bmux_terminal_protocol::ReportedColors::parse(
+        colors.foreground.as_deref(),
+        colors.background.as_deref(),
+        &colors.palette,
+    )
+    .unwrap_or_else(|error| {
+        switchy_log::warn!(%error, "behavior.terminal_colors ignored");
+        bmux_terminal_protocol::ReportedColors::default()
+    })
 }
 
 fn resolve_pane_runtime_shell(config: &BmuxConfig) -> String {

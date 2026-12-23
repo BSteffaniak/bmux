@@ -369,6 +369,25 @@ pub struct ProtocolState {
     pub bracketed_paste: bool,
 }
 
+/// How a program asked for the cursor to be drawn: its `DECSCUSR` (`CSI Ps SP q`) shape and
+/// blinking, and its `OSC 12` color.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CursorAppearance {
+    /// The `DECSCUSR` parameter: 0 for the terminal's default, 1/2 blinking/steady block,
+    /// 3/4 underline, 5/6 bar.
+    pub shape: u8,
+    /// The cursor color as RGB; `None` for the terminal's.
+    pub color: Option<[u8; 3]>,
+}
+
+impl CursorAppearance {
+    /// Whether the program left the cursor as the terminal draws it.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        self.shape == 0 && self.color.is_none()
+    }
+}
+
 impl ProtocolState {
     #[must_use]
     pub const fn mouse_mode(self) -> MouseProtocolMode {
@@ -1156,6 +1175,8 @@ pub struct TerminalGrid {
     pending_wrap: bool,
     scroll_region: Option<(usize, usize)>,
     protocol: ProtocolState,
+    /// The cursor's shape and color as the program set them (`DECSCUSR`, `OSC 12`).
+    cursor_appearance: CursorAppearance,
     /// What replicas are sent frames from.
     damage: frame::Damage,
 }
@@ -1599,6 +1620,7 @@ impl TerminalGrid {
             pending_wrap: false,
             scroll_region: None,
             protocol: ProtocolState::default(),
+            cursor_appearance: CursorAppearance::default(),
             damage: frame::Damage::default(),
         })
     }
@@ -1713,6 +1735,7 @@ impl TerminalGrid {
                 keyboard_modes: snapshot.keyboard_modes,
                 ..snapshot.protocol
             },
+            cursor_appearance: snapshot.cursor_appearance,
             damage: frame::Damage::default(),
         };
         grid.restore_snapshot_saved_state(snapshot);
@@ -2009,6 +2032,29 @@ impl TerminalGrid {
             .pointer_shapes
             .apply(self.mode == GridMode::Alternate, operation)
         {
+            self.bump_revision();
+        }
+    }
+
+    /// The cursor's shape and color as the program set them.
+    #[must_use]
+    pub const fn cursor_appearance(&self) -> CursorAppearance {
+        self.cursor_appearance
+    }
+
+    /// `DECSCUSR` (`CSI Ps SP q`): the cursor's shape and blinking.
+    pub(crate) fn set_cursor_shape(&mut self, shape: u8) {
+        let shape = if shape <= 6 { shape } else { 0 };
+        if self.cursor_appearance.shape != shape {
+            self.cursor_appearance.shape = shape;
+            self.bump_revision();
+        }
+    }
+
+    /// `OSC 12` (`Some`) or `OSC 112` (`None`): the cursor's color.
+    pub(crate) fn set_cursor_color(&mut self, color: Option<[u8; 3]>) {
+        if self.cursor_appearance.color != color {
+            self.cursor_appearance.color = color;
             self.bump_revision();
         }
     }
@@ -4918,6 +4964,7 @@ impl TerminalGrid {
             pending_wrap: self.pending_wrap,
             scroll_region: self.scroll_region,
             protocol: self.protocol,
+            cursor_appearance: self.cursor_appearance,
             damage: self.damage.clone(),
         };
         // The clone's allocations may be tighter; what it evicts must be what it counted.

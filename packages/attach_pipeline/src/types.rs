@@ -46,6 +46,17 @@ pub struct AttachCursorState {
     pub x: u16,
     pub y: u16,
     pub visible: bool,
+    /// The shape and color the pane's program asked for.
+    pub style: bmux_tui::frame::CursorStyle,
+}
+
+/// The cursor style a pane's program set (`DECSCUSR`, `OSC 12`), as frames draw it.
+#[must_use]
+pub fn cursor_style(appearance: bmux_terminal_grid::CursorAppearance) -> bmux_tui::frame::CursorStyle {
+    bmux_tui::frame::CursorStyle {
+        color: appearance.color,
+        ..bmux_tui::frame::CursorStyle::default().with_decscusr(u16::from(appearance.shape))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

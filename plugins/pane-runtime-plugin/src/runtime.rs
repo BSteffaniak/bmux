@@ -1902,6 +1902,8 @@ struct SessionRuntimeManager {
     shell: String,
     pane_term: String,
     protocol_profile: ProtocolProfile,
+    /// The colors reported to programs that ask (`behavior.terminal_colors`).
+    reported_colors: bmux_terminal_protocol::ReportedColors,
     bracketed_paste_supported: bool,
     shell_integration_root: Option<std::path::PathBuf>,
     padding_config: PanePaddingConfig,
@@ -2796,6 +2798,8 @@ struct PaneReader {
     pointer_replies: Vec<u8>,
     /// What the chunk's program signalled beyond the screen (title, notifications, ...).
     signals: Vec<PaneSignal>,
+    /// Kitty desktop notifications (`OSC 99`) still arriving in parts, across chunks.
+    kitty_notifications: KittyNotifications,
     profile: ProtocolProfile,
     /// The output filters callers set ([`PaneRuntimeHost::output_filters`]), consulted as the grid
     /// parses each sequence.
@@ -2815,6 +2819,7 @@ impl PaneReader {
             held: Vec::new(),
             pointer_replies: Vec::new(),
             signals: Vec::new(),
+            kitty_notifications: KittyNotifications::new(),
             profile,
             filters: None,
             #[cfg(feature = "image-registry")]
@@ -2854,6 +2859,7 @@ impl PaneReader {
             replies,
             pointer_replies: &mut self.pointer_replies,
             signals: &mut self.signals,
+            kitty_notifications: &mut self.kitty_notifications,
             profile: self.profile,
             filters: NoFilters,
             images,
@@ -2870,6 +2876,7 @@ impl PaneReader {
                 replies: observer.replies,
                 pointer_replies: observer.pointer_replies,
                 signals: observer.signals,
+                kitty_notifications: observer.kitty_notifications,
                 profile: observer.profile,
                 filters,
                 images: observer.images,
@@ -3060,6 +3067,7 @@ struct ReaderObserver<'a, F, I> {
     replies: &'a mut Vec<u8>,
     pointer_replies: &'a mut Vec<u8>,
     signals: &'a mut Vec<PaneSignal>,
+    kitty_notifications: &'a mut KittyNotifications,
     profile: ProtocolProfile,
     /// Plugin output filters: [`NoFilters`] when none is registered.
     filters: F,
@@ -3249,6 +3257,94 @@ enum PaneSignal {
         selection: String,
         text: String,
     },
+}
+
+/// The most kitty notifications (`OSC 99`) assembled at once; a program that opens more loses
+/// its oldest.
+const MAX_KITTY_NOTIFICATIONS: usize = 8;
+
+/// The most bytes of one kitty notification's title or body kept.
+const MAX_KITTY_NOTIFICATION_BYTES: usize = 4096;
+
+/// Kitty desktop notifications (`OSC 99 ; metadata ; payload`) as they arrive: a notification's
+/// title and body may come in several parts (`d=0` until the last), each named by its `i` id,
+/// as text or base64 (`e=1`). A finished one is a [`PaneSignal::Notification`]. Queries (`p=?`)
+/// and parts other than the title and body (icons, buttons) are ignored.
+struct KittyNotifications {
+    /// Unfinished notifications by id, oldest first: id, title, body.
+    pending: VecDeque<(Vec<u8>, String, String)>,
+}
+
+impl KittyNotifications {
+    const fn new() -> Self {
+        Self {
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// Take one `OSC 99` part; returns the notification it finished, if any.
+    fn part(&mut self, metadata: &[u8], payload: &[u8]) -> Option<PaneSignal> {
+        let mut id: &[u8] = b"";
+        let mut done = true;
+        let mut base64 = false;
+        let mut kind: &[u8] = b"title";
+        for entry in metadata.split(|byte| *byte == b':') {
+            let Some(split) = entry.iter().position(|byte| *byte == b'=') else {
+                continue;
+            };
+            let (key, value) = (&entry[..split], &entry[split + 1..]);
+            match key {
+                b"i" => id = value,
+                b"d" => done = value != b"0",
+                b"e" => base64 = value == b"1",
+                b"p" => kind = value,
+                _ => {}
+            }
+        }
+        if !matches!(kind, b"title" | b"body") {
+            return None;
+        }
+        let text = if base64 {
+            String::from_utf8(decode_base64(std::str::from_utf8(payload).ok()?)?).ok()?
+        } else {
+            String::from_utf8_lossy(payload).into_owned()
+        };
+        let index = if let Some(index) = self.pending.iter().position(|(pending, ..)| pending == id)
+        {
+            index
+        } else {
+            if self.pending.len() >= MAX_KITTY_NOTIFICATIONS {
+                self.pending.pop_front();
+            }
+            self.pending
+                .push_back((id.to_vec(), String::new(), String::new()));
+            self.pending.len() - 1
+        };
+        let (_, title, body) = &mut self.pending[index];
+        let target = if kind == b"body" { body } else { title };
+        if target.len() + text.len() <= MAX_KITTY_NOTIFICATION_BYTES {
+            target.push_str(&text);
+        }
+        if !done {
+            return None;
+        }
+        let (_, title, body) = self.pending.remove(index)?;
+        if title.is_empty() && body.is_empty() {
+            return None;
+        }
+        Some(if body.is_empty() {
+            // A title alone is the notification's text.
+            PaneSignal::Notification {
+                title: None,
+                body: title,
+            }
+        } else {
+            PaneSignal::Notification {
+                title: (!title.is_empty()).then_some(title),
+                body,
+            }
+        })
+    }
 }
 
 /// The clipboard write an OSC 52 payload (`selection;base64`) carries, if any: a query (`?`)
@@ -3454,6 +3550,11 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
 
     fn osc(&mut self, grid: &TerminalGrid, params: &[&[u8]], _bell_terminated: bool) {
         self.engine.answer_osc(params, self.replies);
+        if let [b"99", metadata, payload @ ..] = params {
+            self.signals
+                .extend(self.kitty_notifications.part(metadata, &payload.join(&b';')));
+            return;
+        }
         let line = grid
             .total_scrolled_rows()
             .saturating_add(grid.cursor().row as u64);
@@ -8058,6 +8159,7 @@ impl SessionRuntimeManager {
             shell,
             pane_term,
             protocol_profile,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported,
             shell_integration_root,
             padding_config,
@@ -8570,6 +8672,7 @@ impl SessionRuntimeManager {
         let launch_resolution_error = resolved_launch.err().map(|error| error.to_string());
         let pane_term = self.pane_term.clone();
         let protocol_profile = self.protocol_profile;
+        let reported_colors = self.reported_colors.clone();
         let bracketed_paste_supported = self.bracketed_paste_supported;
         let pane_id = pane_meta.id;
         let replay_command = pane_meta.resurrection.active_command.clone();
@@ -9538,7 +9641,8 @@ impl SessionRuntimeManager {
                     let mut conpty_projection =
                         console_query.then(console_startup::PrefixQuery::default);
                     let mut protocol_engine = TerminalProtocolEngine::new(protocol_profile)
-                        .with_bracketed_paste_support(bracketed_paste_supported);
+                        .with_bracketed_paste_support(bracketed_paste_supported)
+                        .with_colors(reported_colors);
                     let mut capture_handshake =
                         crate::capture_handshake::CaptureHandshake::with_marker(shell_marker_token.clone());
                     let mut reader_state = PaneReader::new(
@@ -15993,6 +16097,7 @@ pub(crate) fn activate_pane_runtime(
         scrollback_rows: config.scrollback_rows,
     };
     manager.set_image_settings(config.images.clone());
+    manager.reported_colors = config.colors.clone();
     let manager = Arc::new(Mutex::new(manager));
     let adapter = ServerSessionRuntimeAdapter::new(Arc::clone(&manager));
     let pane_index = Arc::clone(&adapter.pane_input_index);
@@ -16074,6 +16179,7 @@ mod tests {
             shell_integration_root: None,
             scrollback_rows: 10_000,
             images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            colors: bmux_terminal_protocol::ReportedColors::default(),
         }
     }
 
@@ -16193,6 +16299,7 @@ mod tests {
                 shell_integration_root: None,
                 scrollback_rows: 10_000,
                 images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+                colors: bmux_terminal_protocol::ReportedColors::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -16268,6 +16375,7 @@ mod tests {
                 shell_integration_root: None,
                 scrollback_rows: 10_000,
                 images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+                colors: bmux_terminal_protocol::ReportedColors::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -20523,6 +20631,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -20693,6 +20802,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -20774,6 +20884,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -21597,6 +21708,43 @@ exit 7"#
                 },
             ]
         );
+    }
+
+    /// Kitty desktop notifications (`OSC 99`) are notifications too, assembled from their
+    /// parts across chunks (`d=0` until the last), as text or base64, by id.
+    #[test]
+    fn the_reader_assembles_kitty_notifications() {
+        let mut tracker = PaneCursorTracker::new(4, 40);
+        let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+        let mut feed = |bytes: &[u8]| {
+            let _ = protocol_reply_for_chunk(
+                &mut engine,
+                &mut tracker.reader,
+                &mut tracker.terminal_grid,
+                bytes,
+            );
+            std::mem::take(&mut tracker.reader.signals)
+        };
+        assert_eq!(
+            feed(b"\x1b]99;;Build done\x1b\\"),
+            [PaneSignal::Notification {
+                title: None,
+                body: "Build done".into(),
+            }]
+        );
+        assert_eq!(feed(b"\x1b]99;i=1:d=0;Claude\x1b\\"), []);
+        assert_eq!(feed(b"\x1b]99;i=2:d=0:p=title;Other\x1b\\"), []);
+        // "needs; you" in base64, the second part of notification 1.
+        assert_eq!(
+            feed(b"\x1b]99;i=1:p=body:e=1;bmVlZHM7IHlvdQ==\x1b\\"),
+            [PaneSignal::Notification {
+                title: Some("Claude".into()),
+                body: "needs; you".into(),
+            }]
+        );
+        // Queries and icons are not notifications.
+        assert_eq!(feed(b"\x1b]99;i=3:p=?;\x1b\\"), []);
+        assert_eq!(feed(b"\x1b]99;i=3:p=icon;abc\x1b\\"), []);
     }
 
     /// What a pane signals is retained as state: a reader that missed every
@@ -23880,6 +24028,7 @@ exit 7"#
                 shell_integration_root: None,
                 scrollback_rows: 10_000,
                 images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+                colors: bmux_terminal_protocol::ReportedColors::default(),
             },
             PanePaddingConfig::default(),
             viewport_owner::ViewportSettings::default(),
@@ -24472,6 +24621,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -24533,6 +24683,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -24583,6 +24734,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -24640,6 +24792,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,
@@ -24689,6 +24842,7 @@ exit 7"#
             shell: "sh".to_string(),
             pane_term: "xterm-256color".to_string(),
             protocol_profile: ProtocolProfile::Bmux,
+            reported_colors: bmux_terminal_protocol::ReportedColors::default(),
             bracketed_paste_supported: true,
             shell_integration_root: None,
             pane_exit_tx,

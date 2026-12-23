@@ -165,6 +165,7 @@ impl<'canvas, 'frame, 'buffer> Canvas<'canvas, 'frame, 'buffer> {
         if let Some(cursor) = cursor {
             self.cx
                 .set_cursor(Point::new(cursor.x, cursor.y), cursor.visible);
+            self.cx.set_cursor_style(cursor.style);
         }
     }
 

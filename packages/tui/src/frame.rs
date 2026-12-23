@@ -24,6 +24,74 @@ pub struct SurfaceMetadataAvailability {
     pub semantics: bool,
 }
 
+/// How a cursor is drawn, as programs ask for it with `DECSCUSR` (`CSI Ps SP q`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CursorShape {
+    /// Whatever the terminal (or window) is configured to draw.
+    #[default]
+    Default,
+    /// A filled cell.
+    Block,
+    /// A line under the cell.
+    Underline,
+    /// A line at the cell's left edge.
+    Bar,
+}
+
+/// A cursor's look: its shape, whether it blinks, and its color (`OSC 12`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CursorStyle {
+    pub shape: CursorShape,
+    /// Whether the program asked for a blinking cursor; meaningless with the
+    /// [`CursorShape::Default`] shape, which leaves blinking to the terminal too.
+    pub blinking: bool,
+    /// The color a program set (`OSC 12`), as RGB; `None` leaves it to the terminal.
+    pub color: Option<[u8; 3]>,
+}
+
+impl CursorStyle {
+    /// The terminal's own cursor: default shape, not blinking, its color.
+    pub const DEFAULT: Self = Self {
+        shape: CursorShape::Default,
+        blinking: false,
+        color: None,
+    };
+
+    /// The `DECSCUSR` parameter for this style: 0 for the default, else 1-6.
+    #[must_use]
+    pub const fn decscusr(self) -> u8 {
+        let steady = !self.blinking as u8;
+        match self.shape {
+            CursorShape::Default => 0,
+            CursorShape::Block => 1 + steady,
+            CursorShape::Underline => 3 + steady,
+            CursorShape::Bar => 5 + steady,
+        }
+    }
+
+    /// The style a `DECSCUSR` parameter asks for (0 and anything unknown is the default; the
+    /// color stays as it was).
+    #[must_use]
+    pub const fn with_decscusr(self, parameter: u16) -> Self {
+        let (shape, blinking) = match parameter {
+            1 => (CursorShape::Block, true),
+            2 => (CursorShape::Block, false),
+            3 => (CursorShape::Underline, true),
+            4 => (CursorShape::Underline, false),
+            5 => (CursorShape::Bar, true),
+            6 => (CursorShape::Bar, false),
+            _ => (CursorShape::Default, false),
+        };
+        Self {
+            shape,
+            blinking,
+            color: self.color,
+        }
+    }
+}
+
 /// Cursor requested by a rendered frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -32,6 +100,9 @@ pub struct Cursor {
     pub position: Point,
     /// Whether the cursor should be visible.
     pub visible: bool,
+    /// How the cursor is drawn.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub style: CursorStyle,
 }
 
 impl Cursor {
@@ -41,6 +112,7 @@ impl Cursor {
         Self {
             position,
             visible: true,
+            style: CursorStyle::DEFAULT,
         }
     }
 
@@ -50,6 +122,7 @@ impl Cursor {
         Self {
             position,
             visible: false,
+            style: CursorStyle::DEFAULT,
         }
     }
 }
@@ -66,6 +139,8 @@ impl Cursor {
 pub struct Frame<'buffer> {
     buffer: &'buffer mut Buffer,
     cursor: Option<Cursor>,
+    /// The style of the frame's cursor, whenever it is set.
+    cursor_style: CursorStyle,
     hits: HitMap,
     focus_scope: Option<FocusScopeId>,
     images: Vec<ImageContribution>,
@@ -431,6 +506,7 @@ impl<'buffer> Frame<'buffer> {
         Self {
             buffer,
             cursor: None,
+            cursor_style: CursorStyle::DEFAULT,
             hits: HitMap::new(),
             focus_scope: None,
             images: Vec::new(),
@@ -905,8 +981,17 @@ impl<'buffer> Frame<'buffer> {
         self.note_written(area);
     }
 
-    pub(crate) const fn set_cursor(&mut self, cursor: Cursor) {
+    pub(crate) const fn set_cursor(&mut self, mut cursor: Cursor) {
+        cursor.style = self.cursor_style;
         self.cursor = Some(cursor);
+    }
+
+    /// Draw the frame's cursor (set before or after) with `style`.
+    pub(crate) const fn set_cursor_style(&mut self, style: CursorStyle) {
+        self.cursor_style = style;
+        if let Some(cursor) = &mut self.cursor {
+            cursor.style = style;
+        }
     }
 
     pub(crate) fn push_hit(&mut self, mut region: HitRegion) {

@@ -91,6 +91,87 @@ pub struct TerminalProtocolEngine {
     pane_id: Option<u16>,
     trace: Option<SharedProtocolTraceBuffer>,
     bracketed_paste_supported: bool,
+    colors: ReportedColors,
+}
+
+/// The colors reported to programs that ask (`OSC 10`, `OSC 11`, `OSC 4`), where configured
+/// (`behavior.terminal_colors`): what frontends that draw cells themselves draw them in, so a
+/// program that picks its colors from the background it detects picks them for what is drawn.
+/// Unset, the profile's colors are reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReportedColors {
+    pub foreground: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
+    /// The 16 ANSI colors, by index; absent entries report [`DEFAULT_ANSI`].
+    pub palette: Vec<Option<[u8; 3]>>,
+}
+
+impl ReportedColors {
+    /// The colors in `foreground`, `background` and `palette` written as `#rrggbb` (or `#rgb`).
+    ///
+    /// # Errors
+    /// A color that is not hex, or more than 16 palette entries.
+    pub fn parse(
+        foreground: Option<&str>,
+        background: Option<&str>,
+        palette: &[String],
+    ) -> Result<Self, String> {
+        if palette.len() > 16 {
+            return Err("at most 16 palette colors".to_string());
+        }
+        let parse = |text: &str| parse_hex_color(text).ok_or_else(|| format!("invalid color '{text}'"));
+        Ok(Self {
+            foreground: foreground.map(parse).transpose()?,
+            background: background.map(parse).transpose()?,
+            palette: palette
+                .iter()
+                .map(|text| parse(text).map(Some))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The default 16 ANSI colors reported for `OSC 4` queries: those Bterm draws by default.
+pub const DEFAULT_ANSI: [[u8; 3]; 16] = [
+    [0, 0, 0],
+    [205, 49, 49],
+    [13, 188, 121],
+    [229, 229, 16],
+    [36, 114, 200],
+    [188, 63, 188],
+    [17, 168, 205],
+    [229, 229, 229],
+    [102, 102, 102],
+    [241, 76, 76],
+    [35, 209, 139],
+    [245, 245, 67],
+    [59, 142, 234],
+    [214, 112, 214],
+    [41, 184, 219],
+    [255, 255, 255],
+];
+
+/// `#rrggbb` or `#rgb` as RGB.
+#[must_use]
+pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
+    let hex = text.trim().strip_prefix('#')?;
+    let digit = |index: usize, width: usize| -> Option<u8> {
+        let part = hex.get(index * width..(index + 1) * width)?;
+        let value = u8::from_str_radix(part, 16).ok()?;
+        Some(if width == 1 { value * 17 } else { value })
+    };
+    let width = match hex.len() {
+        3 => 1,
+        6 => 2,
+        _ => return None,
+    };
+    Some([digit(0, width)?, digit(1, width)?, digit(2, width)?])
+}
+
+/// An `OSC` color reply's color: `rgb:rrrr/gggg/bbbb`.
+fn osc_rgb([r, g, b]: [u8; 3]) -> String {
+    format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}")
 }
 
 impl TerminalProtocolEngine {
@@ -101,7 +182,19 @@ impl TerminalProtocolEngine {
             pane_id: None,
             trace: None,
             bracketed_paste_supported: true,
+            colors: ReportedColors {
+                foreground: None,
+                background: None,
+                palette: Vec::new(),
+            },
         }
+    }
+
+    /// Report `colors` to programs that ask, instead of the profile's.
+    #[must_use]
+    pub fn with_colors(mut self, colors: ReportedColors) -> Self {
+        self.colors = colors;
+        self
     }
 
     #[must_use]
@@ -176,7 +269,7 @@ impl TerminalProtocolEngine {
 
     /// Answer an OSC string (split at `;`), appending any reply to `replies`.
     pub fn answer_osc(&self, params: &[&[u8]], replies: &mut Vec<u8>) {
-        if let Some((name, reply)) = osc_query_reply(params, self.profile) {
+        if let Some((name, reply)) = osc_query_reply(params, self.profile, &self.colors) {
             if self.trace.is_some() {
                 let query = params.join(&b';');
                 self.trace_event("osc", name, ProtocolDirection::Query, &query);
@@ -321,6 +414,7 @@ pub fn supported_query_names() -> &'static [&'static str] {
         #[cfg(feature = "kitty-keyboard")]
         "csi_kitty_keyboard_set",
         "osc_color_query",
+        "osc_palette_query",
         "dcs_xtgettcap_query",
         "dcs_decrqss_query",
     ]
@@ -473,16 +567,48 @@ fn dec_mode_status(profile: ProtocolProfile, mode: u16) -> u8 {
     }
 }
 
-fn osc_query_reply(params: &[&[u8]], profile: ProtocolProfile) -> Option<(&'static str, Vec<u8>)> {
+fn osc_query_reply(
+    params: &[&[u8]],
+    profile: ProtocolProfile,
+    colors: &ReportedColors,
+) -> Option<(&'static str, Vec<u8>)> {
     match params {
         [b"10", b"?"] => Some((
             "osc_color_query",
-            format!("\x1b]10;{}\x1b\\", osc_foreground_color(profile)).into_bytes(),
+            format!(
+                "\x1b]10;{}\x1b\\",
+                colors
+                    .foreground
+                    .map_or_else(|| osc_foreground_color(profile).to_string(), osc_rgb)
+            )
+            .into_bytes(),
         )),
         [b"11", b"?"] => Some((
             "osc_color_query",
-            format!("\x1b]11;{}\x1b\\", osc_background_color(profile)).into_bytes(),
+            format!(
+                "\x1b]11;{}\x1b\\",
+                colors
+                    .background
+                    .map_or_else(|| osc_background_color(profile).to_string(), osc_rgb)
+            )
+            .into_bytes(),
         )),
+        // OSC 4 ; index ; ? (several pairs may share one string): the 16 ANSI colors.
+        [b"4", pairs @ ..] if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+            let mut reply = Vec::new();
+            for pair in pairs.chunks(2) {
+                let [index, b"?"] = pair else {
+                    return None;
+                };
+                let index: usize = std::str::from_utf8(index).ok()?.parse().ok()?;
+                let color = *DEFAULT_ANSI.get(index)?;
+                let color = colors.palette.get(index).copied().flatten().unwrap_or(color);
+                reply.extend_from_slice(
+                    format!("\x1b]4;{index};{}\x1b\\", osc_rgb(color)).as_bytes(),
+                );
+            }
+            Some(("osc_palette_query", reply))
+        }
         _ => None,
     }
 }
@@ -710,6 +836,31 @@ mod tests {
         let mut replies = Vec::new();
         conservative.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, 0, &mut replies);
         assert_eq!(replies, b"\x1b[?2026;0$y");
+    }
+
+    #[test]
+    fn configured_colors_are_reported_and_palette_queries_answer() {
+        let colors =
+            ReportedColors::parse(Some("#102030"), None, &["#000000".into(), "#ff0000".into()])
+                .unwrap();
+        let engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux).with_colors(colors);
+        let mut replies = Vec::new();
+        engine.answer_osc(&[b"10", b"?"], &mut replies);
+        assert_eq!(replies, b"\x1b]10;rgb:1010/2020/3030\x1b\\");
+        replies.clear();
+        engine.answer_osc(&[b"11", b"?"], &mut replies);
+        assert_eq!(replies, b"\x1b]11;rgb:1a1a/1a1a/1a1a\x1b\\", "unset: the profile's");
+        replies.clear();
+        engine.answer_osc(&[b"4", b"1", b"?", b"2", b"?"], &mut replies);
+        assert_eq!(
+            replies,
+            b"\x1b]4;1;rgb:ffff/0000/0000\x1b\\\x1b]4;2;rgb:0d0d/bcbc/7979\x1b\\"
+        );
+        replies.clear();
+        engine.answer_osc(&[b"4", b"1", b"#00ff00"], &mut replies);
+        assert!(replies.is_empty(), "setting a color is no query");
+        assert!(ReportedColors::parse(Some("blue"), None, &[]).is_err());
+        assert_eq!(parse_hex_color("#abc"), Some([0xaa, 0xbb, 0xcc]));
     }
 
     #[test]

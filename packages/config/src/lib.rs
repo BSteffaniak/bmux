@@ -2508,6 +2508,10 @@ pub struct BehaviorConfig {
     /// IPC compression settings for image payloads.
     #[config_doc(nested)]
     pub compression: CompressionConfig,
+    /// The colors panes report to programs that ask, and that Bterm draws
+    /// cells in.
+    #[config_doc(nested)]
+    pub terminal_colors: TerminalColorsConfig,
     /// Pane text the attach client never shows: regular expressions whose
     /// matches are painted as `*` in every pane, one row at a time, so the
     /// text is never written to your terminal. A match must lie within one
@@ -2542,6 +2546,7 @@ impl Default for BehaviorConfig {
             event_coalescing: EventCoalescingBehaviorConfig::default(),
             images: ImageBehaviorConfig::default(),
             compression: CompressionConfig::default(),
+            terminal_colors: TerminalColorsConfig::default(),
             redact_patterns: Vec::new(),
         }
     }
@@ -2675,6 +2680,28 @@ impl Default for MouseBehaviorConfig {
             gesture_actions: BTreeMap::new(),
         }
     }
+}
+
+/// The terminal palette panes report to programs and Bterm draws cells in.
+///
+/// What panes report to programs that ask (`OSC 10`, `OSC 11`, `OSC 4`) is what
+/// Bterm draws default-colored and palette-colored cells in, so a program that
+/// picks its colors from the background it detects picks them for what is
+/// drawn. Colors are `#rrggbb` (or `#rgb`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
+#[config_doc(section = "behavior.terminal_colors")]
+#[serde(default)]
+pub struct TerminalColorsConfig {
+    /// Default foreground color. Unset, the pane terminal profile's
+    /// (`#bfbfbf` for bmux).
+    pub foreground: Option<String>,
+    /// Default background color. Unset, the pane terminal profile's
+    /// (`#1a1a1a` for bmux).
+    pub background: Option<String>,
+    /// The 16 ANSI colors, in order (black, red, green, yellow, blue, magenta,
+    /// cyan, white, then their bright versions); fewer leaves the rest at
+    /// the defaults.
+    pub palette: Vec<String>,
 }
 
 /// Terminal image protocol behavior.

@@ -496,6 +496,11 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
         self.cx.push_selection_fragment(fragment);
     }
 
+    /// Draw the frame's cursor with `style`.
+    fn set_cursor_style(&mut self, style: crate::frame::CursorStyle) {
+        self.cx.set_cursor_style(style);
+    }
+
     /// A cursor at terminal cell `position`; none outside the visible cells, as the context's clip
     /// would leave none.
     fn set_cursor(&mut self, position: Point, visible: bool) {
@@ -852,6 +857,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 && let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y))
             {
                 cx.set_cursor(Point::new(x, y), cursor.visible);
+                cx.set_cursor_style(cursor.style);
             }
         }
         if picture.images_declared() {

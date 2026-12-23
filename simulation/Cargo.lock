@@ -634,6 +634,7 @@ dependencies = [
  "bmux_ipc",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_terminal_protocol",
  "serde",
  "serde_json",
  "switchy_uuid",

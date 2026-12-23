@@ -1084,6 +1084,7 @@ impl AttachPromptState {
                     x: cursor.position.x,
                     y: cursor.position.y,
                     visible: cursor.visible,
+                    style: cursor.style,
                 })
         };
         active.hits = frame.hits().clone();
@@ -1483,6 +1484,7 @@ fn render_search_select(
             x: cursor.position.x,
             y: cursor.position.y,
             visible: cursor.visible,
+            style: cursor.style,
         })
     };
     active.hits = frame.hits().clone();

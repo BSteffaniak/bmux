@@ -4444,28 +4444,32 @@ fn queue_pane_content_for_surface(
             // Outside a synchronized update the grid's cursor is committed: a later sync-deferred
             // frame keeps showing it, whether or not the pane has focus now.
             let cursor = entry.terminal_grid.grid().cursor();
+            let style = crate::types::cursor_style(entry.terminal_grid.grid().cursor_appearance());
             let (row, col) = clamp_to_content(cursor.row, cursor.col);
             entry.last_committed_cursor = Some(AttachCursorState {
                 x: col,
                 y: row,
                 visible: cursor.visible,
+                style,
             });
         }
         if stage.focus {
             let content_cursor = if let Some(view) = scrollback {
                 let (row, col) = clamp_to_content(view.cursor.row, view.cursor.col);
-                Some((row, col, true))
+                // The scrollback cursor is bmux's, drawn as the terminal draws its own.
+                Some((row, col, true, bmux_tui::frame::CursorStyle::default()))
             } else {
                 // Sync-deferred or not, the committed cursor matches the rows the host shows.
                 entry.last_committed_cursor.map(|cursor| {
                     let (row, col) = clamp_to_content(usize::from(cursor.y), usize::from(cursor.x));
-                    (row, col, cursor.visible)
+                    (row, col, cursor.visible, cursor.style)
                 })
             };
-            cursor_state = content_cursor.map(|(row, col, visible)| AttachCursorState {
+            cursor_state = content_cursor.map(|(row, col, visible, style)| AttachCursorState {
                 x: stage.content.x.saturating_add(col),
                 y: stage.content.y.saturating_add(row),
                 visible,
+                style,
             });
             if let Some(trace) = render_trace.as_deref_mut() {
                 trace.push(AttachRenderTraceOp::Cursor {
@@ -10544,6 +10548,7 @@ mod tests {
                 x: 5,
                 y: 1,
                 visible: true,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             })
         );
 
@@ -10579,6 +10584,7 @@ mod tests {
                 x: 9,
                 y: 4,
                 visible: false,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             })
         );
     }
@@ -10659,6 +10665,7 @@ mod tests {
                 x: 5,
                 y: 2,
                 visible: true,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             }),
             "the committed cursor is shown at the pane's current rect"
         );

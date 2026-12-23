@@ -654,3 +654,52 @@ fn keyboard_flags_replicate_and_frames_without_them_keep_the_previous_encoding()
     assert_eq!(replica.grid.keyboard_flags(), 0);
     assert!(replica.grid.protocol_state().keyboard_modes.is_empty());
 }
+
+/// The cursor's shape (`DECSCUSR`) and color (`OSC 12`) reach replicas in a frame section of
+/// their own, present only while a program set them; a full reset clears both.
+#[test]
+fn cursor_appearance_replicates_and_frames_without_it_keep_the_previous_encoding() {
+    let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+    let mut replica = Replica::new();
+    source.process(b"plain");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 2, "no cursor appearance, version 2");
+    replica.sync(&mut source, "plain");
+
+    source.process(b"\x1b[5 q\x1b]12;rgb:ff/80/00\x1b\\");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 4, "a cursor appearance needs the section");
+    replica.sync(&mut source, "styled");
+    let appearance = replica.grid.cursor_appearance();
+    assert_eq!(appearance.shape, 5);
+    assert_eq!(appearance.color, Some([0xff, 0x80, 0x00]));
+
+    source.process(b"\x1b[2 q\x1b]112\x07");
+    replica.sync(&mut source, "steady block, color reset");
+    let appearance = replica.grid.cursor_appearance();
+    assert_eq!((appearance.shape, appearance.color), (2, None));
+
+    source.process(b"\x1b[0 q");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 2, "default again, the section is gone");
+    replica.sync(&mut source, "default");
+    assert!(replica.grid.cursor_appearance().is_default());
+
+    source.process(b"\x1b[6 q\x1bc");
+    assert!(
+        source.grid().cursor_appearance().is_default(),
+        "RIS restores the terminal's cursor"
+    );
+}
+
+#[test]
+fn color_specs_parse_as_x11_writes_them() {
+    use crate::parse_color_spec;
+    assert_eq!(parse_color_spec(b"#ff8000"), Some([255, 128, 0]));
+    assert_eq!(parse_color_spec(b"#f80"), Some([255, 136, 0]));
+    assert_eq!(parse_color_spec(b"rgb:ffff/8080/0000"), Some([255, 128, 0]));
+    assert_eq!(parse_color_spec(b"rgb:f/8/0"), Some([255, 136, 0]));
+    for bad in [&b"red"[..], b"#12345", b"rgb:1/2", b"rgb:1/2/3/4", b"#gg0000", b""] {
+        assert_eq!(parse_color_spec(bad), None);
+    }
+}

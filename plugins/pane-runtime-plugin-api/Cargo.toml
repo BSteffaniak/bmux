@@ -15,6 +15,8 @@ bmux_codec                = { workspace = true }
 bmux_ipc                  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
+# The colors reported to programs (`PaneRuntimePluginConfig::colors`).
+bmux_terminal_protocol    = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
 switchy_uuid              = { workspace = true, features = ["serde"] }
@@ -32,4 +34,5 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
 ]

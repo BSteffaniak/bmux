@@ -606,6 +606,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             Op::SetCursor { position, visible } => self.set_cursor(*position, *visible),
             Op::SetCursorLogical { x, y, visible } => self.set_cursor_logical(*x, *y, *visible),
             Op::HideCursor => self.hide_cursor(),
+            Op::SetCursorStyle(style) => self.set_cursor_style(*style),
             Op::SetFocusScope(scope) => self.set_focus_scope(scope.clone()),
             Op::DeclareMetadataAvailability {
                 area,

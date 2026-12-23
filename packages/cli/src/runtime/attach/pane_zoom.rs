@@ -689,6 +689,7 @@ impl PaneZoomProjection {
                     u16::try_from(position.row).ok()?,
                 ),
                 visible: cursor.visible,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             })
         } else {
             Some(fragment)

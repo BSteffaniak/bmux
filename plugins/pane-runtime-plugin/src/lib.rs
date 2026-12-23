@@ -334,8 +334,8 @@ impl lifecycle::Behavior for PaneRuntimePlugin {
 
 /// The terminal the panes run, from the activation's `terminal` settings
 /// (which a server host selects from its configuration): `shell`,
-/// `pane_term`, `bracketed_paste`, `shell_integration_root`, `scrollback_rows`
-/// and `images`. Unset, the shell is `$SHELL` (else the platform's baseline
+/// `pane_term`, `bracketed_paste`, `shell_integration_root`, `scrollback_rows`,
+/// `images` and `colors` (those reported to programs that ask). Unset, the shell is `$SHELL` (else the platform's baseline
 /// shell), the terminal `xterm-256color`, with bracketed paste, no shell
 /// integration, 10 000 lines of scrollback and the default image limits.
 fn terminal_settings(
@@ -351,6 +351,7 @@ fn terminal_settings(
         shell_integration_root: None,
         scrollback_rows: bmux_terminal_grid::GridLimits::default().scrollback_rows,
         images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+        colors: bmux_terminal_protocol::ReportedColors::default(),
     };
     let Some(table) = settings.and_then(|settings| settings.get("terminal")) else {
         return Ok(config);
@@ -387,6 +388,11 @@ fn terminal_settings(
             "images" => {
                 config.images = bmux_toml::from_value(value.clone()).map_err(|error| {
                     format!("pane runtime `terminal.images` settings are invalid: {error}")
+                })?;
+            }
+            "colors" => {
+                config.colors = bmux_toml::from_value(value.clone()).map_err(|error| {
+                    format!("pane runtime `terminal.colors` settings are invalid: {error}")
                 })?;
             }
             other => return Err(format!("unknown pane runtime `terminal` setting `{other}`")),

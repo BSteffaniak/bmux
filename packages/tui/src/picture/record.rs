@@ -217,6 +217,7 @@ pub enum Op {
         visible: bool,
     },
     HideCursor,
+    SetCursorStyle(crate::frame::CursorStyle),
     SetFocusScope(Option<FocusScopeId>),
     DeclareMetadataAvailability {
         area: LocalRect,
@@ -351,6 +352,7 @@ impl Op {
             | Self::SetCursor { .. }
             | Self::SetCursorLogical { .. }
             | Self::HideCursor
+            | Self::SetCursorStyle(_)
             | Self::DeclareMetadataAvailability { .. }
             | Self::Occlude(_)
             | Self::OccludeImages(_)

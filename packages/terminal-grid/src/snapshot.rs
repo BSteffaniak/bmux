@@ -141,6 +141,10 @@ pub struct GridSnapshot {
         skip_serializing_if = "bmux_terminal_protocol::keyboard_mode::KeyboardModeState::is_empty"
     )]
     pub keyboard_modes: bmux_terminal_protocol::keyboard_mode::KeyboardModeState,
+    /// The cursor's shape and color. Absent while default and in
+    /// snapshots taken before cursor styles, which restore the terminal's cursor.
+    #[serde(default, skip_serializing_if = "crate::CursorAppearance::is_default")]
+    pub cursor_appearance: crate::CursorAppearance,
     /// A synchronized update (DEC mode 2026) the program opened and has not finished. Legacy
     /// snapshots never carried it and restore with none open.
     #[serde(default)]
@@ -298,7 +302,6 @@ impl GridSnapshot {
         } else {
             "alternate"
         });
-        let cursor = cursor_snapshot(grid.cursor());
         Some(Self {
             terminal_state,
             retained_alt_rows,
@@ -313,7 +316,7 @@ impl GridSnapshot {
             ),
             total_scrolled_rows: Some(grid.total_scrolled_rows()),
             open_history_blanks: Some(grid.open_history_blanks()),
-            cursor,
+            cursor: cursor_snapshot(grid.cursor()),
             saved_cursor: cursor_snapshot(grid.saved_cursor()),
             saved_pending_wrap: grid.saved_pending_wrap(),
             characters: grid.characters,
@@ -329,6 +332,7 @@ impl GridSnapshot {
                 }),
             protocol: grid.protocol_state(),
             keyboard_modes: grid.protocol_state().keyboard_modes,
+            cursor_appearance: grid.cursor_appearance(),
             synchronized_update: grid.synchronized_update(),
             pending_bytes: Vec::new(),
             styles,

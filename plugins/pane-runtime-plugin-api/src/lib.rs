@@ -62,6 +62,9 @@ pub struct PaneRuntimePluginConfig {
     /// How panes keep the images their programs show.
     #[serde(default)]
     pub images: PaneImageSettings,
+    /// The colors reported to programs that ask (`behavior.terminal_colors`).
+    #[serde(default)]
+    pub colors: bmux_terminal_protocol::ReportedColors,
 }
 
 /// How panes keep the images their programs show (`behavior.images`).

@@ -15,7 +15,7 @@
 use crate::buffer::Buffer;
 use crate::component::{Component, Constraints, LayoutCx};
 use crate::focus::FocusScopeId;
-use crate::frame::{Cursor, Frame};
+use crate::frame::{Cursor, CursorStyle, Frame};
 use crate::geometry::{Point, Rect};
 use crate::hit::HitRegion;
 use crate::image::ImageContribution;
@@ -914,6 +914,21 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         } else {
             Cursor::hidden(position)
         });
+    }
+
+    /// Draw the frame's cursor with `style` (its shape, blinking and color), wherever it is
+    /// set from: a pane shows the cursor its program asked for this way.
+    pub fn set_cursor_style(&mut self, style: CursorStyle) {
+        if recording!(self) {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::SetCursorStyle(style),
+                |cx| cx.set_cursor_style(style),
+            );
+            return;
+        }
+        self.frame.set_cursor_style(style);
     }
 
     /// Request a hidden cursor at the top left of this context's visible area, wherever its clip

@@ -102,7 +102,7 @@ pub mod prelude {
         MouseModifiers,
     };
     pub use crate::focus::{FocusId, FocusKeyOutcome, FocusTrap};
-    pub use crate::frame::{Cursor, Frame};
+    pub use crate::frame::{Cursor, CursorShape, CursorStyle, Frame};
     pub use crate::geometry::{Insets, Point, Rect, Size};
     pub use crate::gesture::{ClickSlop, GestureRoute, PointerGesture, PointerGestureRecognizer};
     pub use crate::hit::{Hit, HitId, HitMap, HitRegion, HitRole};

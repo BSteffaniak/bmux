@@ -813,7 +813,8 @@ fn queue_restore<W: Write>(writer: &mut W, options: TerminalOptions) -> io::Resu
         writer.write_all(b"\x1b[?7h")?;
     }
     if options.alternate_screen {
-        writer.write_all(b"\x1b[?2026l\x1b[0m\x1b[?25h")?;
+        // The terminal's own cursor style and color again (panes may have set others).
+        writer.write_all(b"\x1b[?2026l\x1b[0m\x1b[0 q\x1b]112\x1b\\\x1b[?25h")?;
         queue!(writer, LeaveAlternateScreen)?;
     }
     Ok(())
