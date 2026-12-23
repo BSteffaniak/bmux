@@ -1,0 +1,28 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous", "command-line-interface"]
+description = "Things that change, as streams of their changes, however they are found out about"
+edition     = { workspace = true }
+keywords    = ["bmux", "events", "polling", "stream"]
+license     = { workspace = true }
+name        = "bmux_feeds"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+futures-util  = { workspace = true, features = ["std"] }
+switchy_async = { workspace = true, features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = [
+    "macros",
+    "native",
+    "sync",
+    "test-util",
+    "time",
+] }
+
+[features]
+default          = []
+fail-on-warnings = []

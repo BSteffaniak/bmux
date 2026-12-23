@@ -5919,6 +5919,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_feeds"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "futures-util",
+ "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
 name = "bmux_finder_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [

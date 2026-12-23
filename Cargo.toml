@@ -133,6 +133,7 @@ members = [
     "packages/html-parser",
     "packages/text-edit",
     "packages/wipe",
+    "packages/feeds",
     "packages/tui",
     "packages/tui-components",
     "packages/tui-runtime",
@@ -349,6 +350,7 @@ bmux_example_counter_plugin_api = { version = "0.0.1-alpha.5", default-features 
 bmux_example_native_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "examples/native-plugin" }
 bmux_example_traced_library = { version = "0.0.1-alpha.5", default-features = false, path = "examples/traced-library" }
 bmux_example_watcher_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "examples/watcher-plugin" }
+bmux_feeds = { version = "0.0.1-alpha.5", default-features = false, path = "packages/feeds" }
 bmux_fonts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/fonts" }
 bmux_gif = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gif" }
 bmux_gpu = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gpu" }
