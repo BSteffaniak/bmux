@@ -228,6 +228,28 @@ table.insert(cmds, {
 })
 ```
 
+Any paint command may also carry a `pulse`, a colour change the attached
+client runs by itself between scenes: its RGB colours breathe along a sine
+once every `period_ms`, scaled to `min` (0–1) at the trough and `max` at the
+crest, the foreground blending toward `crest` when given. The script is not
+rendered again for each frame of the breath, only when what it draws changes,
+and a client draws the breath only while someone can see it (its window
+visible and focused).
+
+```lua
+table.insert(cmds, {
+  kind = "box_border",
+  rect = pane.rect,
+  glyphs = "thick",
+  style = { fg = bmux.rgb(57, 255, 20), bold = true },
+  pulse = { period_ms = 2000, min = 0.6, max = 1, crest = bmux.rgb(0, 255, 200) },
+})
+```
+
+Animation ticks (`[animation] hz`) pause for an attached client nobody is
+watching: its window is covered, minimized or suspended, or its terminal lost
+focus (the clients plugin's `clients-watching-v1`).
+
 When `bmux_decoration_plugin_renderer` and the attach pipeline are built with
 `image-kitty` and the attached terminal reports Kitty graphics, alpha support,
 and cell pixel metrics, semantic borders emit pixel-backed border segments via

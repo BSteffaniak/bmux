@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bmux_clients_plugin_api::clients_watching_v1::Watching;
+use bmux_scene_protocol::scene_animations_v1::PaintPulse;
 use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::{DecorationEvent, PaneEvent};
 use bmux_decoration_plugin_api::decoration_state::{
@@ -128,6 +129,10 @@ impl std::fmt::Debug for ScriptComponentRuntime {
 struct State {
     /// Private scenes never enter the activation's plugin bus.
     recipient: Option<Uuid>,
+    /// The colour pulses of the scene built last (`build_scene`), and those
+    /// last pushed to the view's client: renderers run them by themselves.
+    built_pulses: BTreeMap<Uuid, Vec<PaintPulse>>,
+    published_pulses: Option<BTreeMap<Uuid, Vec<PaintPulse>>>,
     /// Nobody is looking at what this runtime decorates (the clients plugin's
     /// `clients-watching-v1`): animation ticks pause until someone is.
     unwatched: bool,
@@ -758,6 +763,7 @@ fn build_scene(state: &mut State) -> DecorationScene {
             },
         );
     }
+    state.built_pulses.clear();
     merge_script_paint_commands(state, &mut surfaces);
     merge_component_paint_commands(state, &mut surfaces);
     DecorationScene {
@@ -957,16 +963,25 @@ fn merge_script_paint_commands(
         }
     };
     record_script_perf(state, "render", outcome.duration);
-    for (pane_id, commands) in outcome.surfaces {
-        let Ok(pane_id) = pane_id.parse::<Uuid>() else {
-            switchy_log::warn!(target: "decoration.script", pane_id, "script returned unknown pane id");
+    let mut pulses = outcome.pulses;
+    for (pane_key, commands) in outcome.surfaces {
+        let Ok(pane_id) = pane_key.parse::<Uuid>() else {
+            switchy_log::warn!(target: "decoration.script", pane_id = pane_key, "script returned unknown pane id");
             continue;
         };
         commands_merged += commands.len();
         let surface = surfaces
             .entry(pane_id)
             .or_insert_with(|| empty_surface_for(state, pane_id));
+        let offset = surface.paint_commands.len();
         surface.paint_commands.extend(commands);
+        record_merged_pulses(
+            &mut state.built_pulses,
+            pane_id,
+            pulses.remove(&pane_key),
+            offset,
+            false,
+        );
     }
 
     if is_first_frame {
@@ -1114,21 +1129,54 @@ fn merge_component_paint_commands_for_id(
         }
     };
     record_component_script_perf(component, "render", outcome.duration, frame_budget);
-    for (pane_id, mut commands) in outcome.surfaces {
-        let Ok(pane_id) = pane_id.parse::<Uuid>() else {
-            switchy_log::warn!(target: "decoration.script", pane_id, component_id, "component returned unknown pane id");
+    let mut pulses = outcome.pulses;
+    for (pane_key, mut commands) in outcome.surfaces {
+        let Ok(pane_id) = pane_key.parse::<Uuid>() else {
+            switchy_log::warn!(target: "decoration.script", pane_id = pane_key, component_id, "component returned unknown pane id");
             continue;
         };
         normalize_component_command_z(&mut commands, order_index);
         let surface = surfaces
             .entry(pane_id)
             .or_insert_with(|| empty_surface_for(state, pane_id));
-        if below_pane_content {
-            surface.before_content_paint_commands.extend(commands);
+        let list = if below_pane_content {
+            &mut surface.before_content_paint_commands
         } else {
-            surface.paint_commands.extend(commands);
-        }
+            &mut surface.paint_commands
+        };
+        let offset = list.len();
+        list.extend(commands);
+        record_merged_pulses(
+            &mut state.built_pulses,
+            pane_id,
+            pulses.remove(&pane_key),
+            offset,
+            below_pane_content,
+        );
     }
+}
+
+/// Record a script's pulses for the commands it added to a surface's list at
+/// `offset` (its before-content list when `before_content`).
+fn record_merged_pulses(
+    built: &mut BTreeMap<Uuid, Vec<PaintPulse>>,
+    surface_id: Uuid,
+    pulses: Option<Vec<PaintPulse>>,
+    offset: usize,
+    before_content: bool,
+) {
+    let Some(pulses) = pulses.filter(|pulses| !pulses.is_empty()) else {
+        return;
+    };
+    let offset = u32::try_from(offset).unwrap_or(u32::MAX);
+    built
+        .entry(surface_id)
+        .or_default()
+        .extend(pulses.into_iter().map(|pulse| PaintPulse {
+            before_content,
+            index: pulse.index.saturating_add(offset),
+            pulse: pulse.pulse,
+        }));
 }
 
 fn json_array_is_empty(value: &serde_json::Value) -> bool {
@@ -1634,6 +1682,19 @@ fn publish_scene_if_changed(state: &mut State) -> bool {
         for hook in &mut scene.input_hooks {
             hook.id = format!("view:{}:{}", state.hook_scope, hook.id);
         }
+    }
+    // A view's client runs the pulses itself; they are pushed when they change.
+    if let Some(recipient) = state.recipient
+        && state.published_pulses.as_ref() != Some(&state.built_pulses)
+    {
+        state.published_pulses = Some(state.built_pulses.clone());
+        views::publish_animations(
+            state.scene_host.as_deref(),
+            recipient,
+            &bmux_scene_protocol::scene_animations_v1::SceneAnimations {
+                surfaces: state.built_pulses.clone(),
+            },
+        );
     }
     if state
         .last_published_scene
@@ -4505,6 +4566,7 @@ mod tests {
         ) -> Result<crate::scripting::DecorateOutcome, crate::scripting::ScriptError> {
             Ok(crate::scripting::DecorateOutcome {
                 surfaces: BTreeMap::new(),
+                pulses: BTreeMap::new(),
                 input_result: None,
                 duration: Duration::from_millis(0),
             })
@@ -4539,6 +4601,7 @@ mod tests {
             self.seen.lock().expect("seen lock").push(message.clone());
             Ok(crate::scripting::DecorateOutcome {
                 surfaces: BTreeMap::new(),
+                pulses: BTreeMap::new(),
                 input_result: None,
                 duration: Duration::from_millis(0),
             })
@@ -7276,6 +7339,34 @@ exited = ""
             !has_active_animation_demand(&state),
             "nobody looking: no ticks"
         );
+    }
+
+    /// A script's pulses follow its commands to where they land in the surface's lists.
+    #[test]
+    fn merged_pulses_index_the_commands_where_they_land() {
+        use bmux_scene_protocol::scene_animations_v1::ColorPulse;
+        let surface = Uuid::from_u128(4);
+        let pulse = |index| PaintPulse {
+            before_content: false,
+            index,
+            pulse: ColorPulse {
+                period_ms: 2000,
+                min_permille: 600,
+                max_permille: 1000,
+                crest: None,
+            },
+        };
+        let mut built = BTreeMap::new();
+        record_merged_pulses(&mut built, surface, Some(vec![pulse(0), pulse(2)]), 3, false);
+        record_merged_pulses(&mut built, surface, Some(vec![pulse(1)]), 1, true);
+        record_merged_pulses(&mut built, surface, Some(Vec::new()), 9, false);
+        record_merged_pulses(&mut built, Uuid::from_u128(5), None, 0, false);
+        let landed = built[&surface]
+            .iter()
+            .map(|pulse| (pulse.before_content, pulse.index))
+            .collect::<Vec<_>>();
+        assert_eq!(landed, [(false, 3), (false, 5), (true, 2)]);
+        assert_eq!(built.len(), 1);
     }
 
     /// A view is watched unless its client is unwatched; the shared runtime

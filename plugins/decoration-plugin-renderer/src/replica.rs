@@ -152,6 +152,7 @@ pub fn publish_relayed_scene_on(bus: &bmux_plugin::EventBus, scene: DecorationSc
 /// connection may number its revisions from the start (a restarted server does), and a scene
 /// held from the old connection would otherwise outrank every scene and delta the new one sends.
 pub fn forget_relayed_scene_on(bus: &bmux_plugin::EventBus) {
+    crate::forget_relayed_animations_on(bus);
     // Renderers subscribed to the held channel keep it: replace its value, never the channel.
     if bus
         .subscribe_state::<SceneReplica>(&REPLICA_STATE_KIND)

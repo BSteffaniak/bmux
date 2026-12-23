@@ -721,6 +721,14 @@ pub trait AttachRenderExtension: Send + Sync {
     /// unbounded operation.
     fn refresh_state(&self) {}
 
+    /// When this extension's output next changes by itself (an animation it draws on its own
+    /// clock), if it does. The host renders a frame then, after [`Self::refresh_state`], and
+    /// may skip that frame while nobody can see the view. The revisions the extension reports
+    /// must change with what it draws. The default, `None`, never asks for a frame.
+    fn next_frame_at(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Whether this extension painted, or will paint, cells inside `content` of the surface on
     /// `layer`. The host moves a pane's rows on the terminal with a scroll region only when no
     /// extension paints inside its content, since moving the rows would move those cells too.

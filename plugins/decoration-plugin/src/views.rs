@@ -176,6 +176,8 @@ pub(super) struct SceneOutbox {
 struct SceneSlot {
     latest: Option<Arc<DecorationScene>>,
     sent: Option<Arc<DecorationScene>>,
+    /// The connection's colour pulses (JSON `SceneAnimations`), until sent.
+    animations: Option<Vec<u8>>,
 }
 
 impl SceneOutbox {
@@ -195,6 +197,11 @@ impl SceneOutbox {
         let payload = serde_json::to_vec(&delta).ok()?;
         slot.sent = Some(latest);
         Some(payload)
+    }
+
+    /// The colour pulses the host can send `recipient` now, if they changed since last sent.
+    fn pull_animations(&self, recipient: Uuid) -> Option<Vec<u8>> {
+        self.slots().get_mut(&recipient)?.animations.take()
     }
 }
 
@@ -224,12 +231,22 @@ impl SceneHost {
     fn outbox(&self) -> Result<&SceneOutbox, String> {
         let registered = *self.outbox.registered.get_or_init(|| {
             let source = Arc::downgrade(&self.outbox);
+            let animations = Arc::downgrade(&self.outbox);
             self.sink
                 .register_pull_source(
                     bmux_scene_protocol::DELTA_KIND.to_string(),
                     Arc::new(move |recipient| source.upgrade()?.pull(recipient)),
                 )
                 .is_ok()
+                && self
+                    .sink
+                    .register_pull_source(
+                        bmux_scene_protocol::ANIMATIONS_KIND.to_string(),
+                        Arc::new(move |recipient| {
+                            animations.upgrade()?.pull_animations(recipient)
+                        }),
+                    )
+                    .is_ok()
         });
         if !registered {
             return Err("the host cannot deliver scenes by pull".to_string());
@@ -251,6 +268,26 @@ pub(super) fn publish_scene(host: Option<&SceneHost>, recipient: Uuid, scene: &D
         });
     if let Err(error) = result {
         switchy_log::warn!(%recipient, %error, "private decoration scene delivery failed; the scene remains queryable");
+    }
+}
+
+/// Make `animations` the colour pulses to send `recipient`, and ask the host to push them.
+pub(super) fn publish_animations(
+    host: Option<&SceneHost>,
+    recipient: Uuid,
+    animations: &bmux_scene_protocol::scene_animations_v1::SceneAnimations,
+) {
+    let result = host
+        .ok_or_else(|| "targeted scene delivery unavailable".to_string())
+        .and_then(|host| {
+            let payload = serde_json::to_vec(animations).map_err(|error| error.to_string())?;
+            host.outbox()?.slots().entry(recipient).or_default().animations = Some(payload);
+            host.sink
+                .wake(recipient)
+                .map_err(|error| format!("{error:?}"))
+        });
+    if let Err(error) = result {
+        switchy_log::debug!(%recipient, %error, "decoration animations not delivered");
     }
 }
 
@@ -597,12 +634,14 @@ impl ViewRegistry {
         let events = entry.state.events();
         let scene_host = entry.state.scene_host();
         let scene_revisions = Arc::clone(&entry.state.runtime.scene_revisions);
+        let watching = Arc::clone(&entry.state.runtime.watching);
         entry.state = SharedState {
             runtime: Arc::new(DecorationRuntime {
                 recipient: Some(caller),
                 events: Mutex::new(events),
                 scene_host: Mutex::new(scene_host),
                 scene_revisions,
+                watching,
                 ..DecorationRuntime::default()
             }),
         };

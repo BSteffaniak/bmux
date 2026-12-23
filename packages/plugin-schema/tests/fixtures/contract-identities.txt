@@ -12,6 +12,7 @@ packages/plugin-sdk/bpdl/host.bpdl host-plugins-events/v1 c426c37db01e7697af43ba
 packages/plugin-sdk/bpdl/host.bpdl host-installed-events/v1 428b644c0bcc073e5b6899438104d96f6c5bc87c86125726a36b8413ad522ad2
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-protocol b95c7f9a3cb0d81bb03a8d081079995e79632e1845532f713509d35a3c53f2ab
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-delta c9d8e427b9b958db5a681a8676dac904a1e757d3dd466dbbb0ba4a56ba015380
+packages/scene-protocol/bpdl/scene-protocol.bpdl scene-animations-v1/v1 04628198818afb771d1193f8f05c94281927ee35c513239af2e3ef0ea443c3f9
 packages/tui/bpdl/tui-input.bpdl tui-input eace78463fa8a6bff5bcd54aa9a2c3243e4291144591b3ab9219aaad29bf4490
 plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agent-states f19a6859dc71b2dea6391a16b0810501624926a502c8acf1442ca0e31790b51c
 plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agents-state b62b94e03d872fffd1354bc164bdd4fc1ab97facf6232f05937df87c627edc3e

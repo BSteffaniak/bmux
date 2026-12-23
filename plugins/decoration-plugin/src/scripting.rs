@@ -51,6 +51,7 @@
 )] // Bounded numeric casts + trait-method doc noise are out of scope for this module's style.
 
 use bmux_plugin::AttachInputResult;
+use bmux_scene_protocol::scene_animations_v1::PaintPulse;
 use bmux_scene_protocol::scene_protocol::PaintCommand;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
@@ -164,11 +165,15 @@ pub enum ScriptError {
 }
 
 /// Result of a `decorate(message)` invocation. `surfaces` maps pane ids to the
-/// paint commands the script wants applied; `duration` is the
-/// wall-clock time the invocation consumed (used for perf tracking).
+/// paint commands the script wants applied; `pulses` the colour pulses of
+/// some of them (indexes into that pane's commands), which renderers run by
+/// themselves (a command's `pulse = { period_ms, min, max, crest }`);
+/// `duration` is the wall-clock time the invocation consumed (used for perf
+/// tracking).
 #[derive(Debug)]
 pub struct DecorateOutcome {
     pub surfaces: BTreeMap<String, Vec<PaintCommand>>,
+    pub pulses: BTreeMap<String, Vec<PaintPulse>>,
     pub input_result: Option<AttachInputResult>,
     pub duration: Duration,
 }
@@ -338,9 +343,10 @@ mod lua_backend {
     //! theme / script file changes.
 
     use super::{
-        AttachInputResult, DecorateOutcome, ScriptBackend, ScriptError, ScriptEventDelivery,
+        AttachInputResult, DecorateOutcome, PaintPulse, ScriptBackend, ScriptError, ScriptEventDelivery,
         ScriptHostAccess, ScriptMessage, ScriptServiceCall, ScriptServiceGrant,
     };
+    use bmux_scene_protocol::scene_animations_v1::ColorPulse;
     use bmux_scene_protocol::scene_protocol::{
         Color, GradientAxis, NamedColor, PaintCommand, Rect, Style, TerminalCapability,
         TerminalCapabilityQuery,
@@ -587,10 +593,10 @@ mod lua_backend {
                     message: e.to_string(),
                 })?;
             let duration = started_at.elapsed();
-            let (surfaces, input_result) = match result {
-                Value::Nil => (BTreeMap::new(), None),
+            let (surfaces, pulses, input_result) = match result {
+                Value::Nil => (BTreeMap::new(), BTreeMap::new(), None),
                 Value::Table(t) => {
-                    let surfaces =
+                    let (surfaces, pulses) =
                         result_table_to_surfaces(&t).map_err(|e| ScriptError::Runtime {
                             path: path.clone(),
                             message: format!("converting result: {e}"),
@@ -600,7 +606,7 @@ mod lua_backend {
                             path: path.clone(),
                             message: format!("converting input result: {e}"),
                         })?;
-                    (surfaces, input_result)
+                    (surfaces, pulses, input_result)
                 }
                 other => {
                     return Err(ScriptError::Runtime {
@@ -611,6 +617,7 @@ mod lua_backend {
             };
             Ok(DecorateOutcome {
                 surfaces,
+                pulses,
                 input_result,
                 duration,
             })
@@ -915,16 +922,52 @@ mod lua_backend {
     /// typed `PaintCommand` enum. Scripts construct entries as plain
     /// tables with a `kind` string field plus the variant fields;
     /// unknown kinds are skipped with a warning log.
-    fn result_table_to_surfaces(t: &Table) -> mlua::Result<BTreeMap<String, Vec<PaintCommand>>> {
+    type ScriptSurfaces = (
+        BTreeMap<String, Vec<PaintCommand>>,
+        BTreeMap<String, Vec<PaintPulse>>,
+    );
+
+    fn result_table_to_surfaces(t: &Table) -> mlua::Result<ScriptSurfaces> {
         let mut out = BTreeMap::new();
+        let mut pulses = BTreeMap::new();
         let Some(surfaces): Option<Table> = t.get("surfaces")? else {
-            return Ok(out);
+            return Ok((out, pulses));
         };
         for pair in surfaces.pairs::<String, Table>() {
             let (pane_id, commands) = pair?;
-            out.insert(pane_id, table_to_paint_commands(&commands)?);
+            let (commands, pane_pulses) = table_to_paint_commands(&commands)?;
+            if !pane_pulses.is_empty() {
+                pulses.insert(pane_id.clone(), pane_pulses);
+            }
+            out.insert(pane_id, commands);
         }
-        Ok(out)
+        Ok((out, pulses))
+    }
+
+    /// A paint command's `pulse = { period_ms, min, max, crest }`: brightness
+    /// fractions at the trough and the crest (0..=1), and the foreground at
+    /// the crest.
+    fn pulse_from_table(t: &Table) -> Option<ColorPulse> {
+        let period_ms: f64 = t.get("period_ms").ok()?;
+        let min: f64 = t.get::<Option<f64>>("min").ok().flatten().unwrap_or(1.0);
+        let max: f64 = t.get::<Option<f64>>("max").ok().flatten().unwrap_or(1.0);
+        if !(period_ms.is_finite() && period_ms >= 1.0 && min.is_finite() && max.is_finite()) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped first.
+        let permille = |fraction: f64| (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped first.
+        let period_ms = period_ms.min(f64::from(u32::MAX)) as u32;
+        Some(ColorPulse {
+            period_ms,
+            min_permille: permille(min),
+            max_permille: permille(max),
+            crest: t
+                .get::<Option<Table>>("crest")
+                .ok()
+                .flatten()
+                .and_then(|crest| color_from_table(&crest)),
+        })
     }
 
     fn result_table_to_input_result(t: &Table) -> mlua::Result<Option<AttachInputResult>> {
@@ -961,10 +1004,12 @@ mod lua_backend {
         }))
     }
 
-    fn table_to_paint_commands(t: &Table) -> mlua::Result<Vec<PaintCommand>> {
+    fn table_to_paint_commands(t: &Table) -> mlua::Result<(Vec<PaintCommand>, Vec<PaintPulse>)> {
         let mut out = Vec::new();
+        let mut pulses = Vec::new();
         for pair in t.sequence_values::<Table>() {
             let entry = pair?;
+            let before = out.len();
             let kind: String = entry.get("kind").unwrap_or_default();
             let z: i16 = entry.get("z").unwrap_or(0);
             match kind.as_str() {
@@ -1040,8 +1085,21 @@ mod lua_backend {
                     );
                 }
             }
+            if out.len() > before
+                && let Some(pulse) = entry
+                    .get::<Option<Table>>("pulse")
+                    .ok()
+                    .flatten()
+                    .and_then(|pulse| pulse_from_table(&pulse))
+            {
+                pulses.push(PaintPulse {
+                    before_content: false,
+                    index: u32::try_from(before).unwrap_or(u32::MAX),
+                    pulse,
+                });
+            }
         }
-        Ok(out)
+        Ok((out, pulses))
     }
 
     fn semantic_border_from_table(entry: &Table, z: i16) -> mlua::Result<PaintCommand> {
@@ -1817,8 +1875,12 @@ mod tests {
                     r#"
                     local pane = { id = "p", focused = true, rect = {} }
                     local message = { kind = "render", time_ms = 500, panes = { pane } }
-                    local a = decorate(message).surfaces.p[1].style.fg
-                    assert(a.r == 0 and a.g == 255 and a.b == 200)
+                    local border = decorate(message).surfaces.p[1]
+                    local a = border.style.fg
+                    assert(a.r == 57 and a.g == 255 and a.b == 20)
+                    local crest = border.pulse.crest
+                    assert(crest.r == 0 and crest.g == 255 and crest.b == 200)
+                    assert(border.pulse.period_ms == 2000 and border.pulse.min == 1)
                     message.component = { settings = { ["color-source"] = "performance-colors-v1" } }
                     local b = decorate(message).surfaces.p[1].style.fg
                     assert(a.r == b.r and a.g == b.g and a.b == b.b)
@@ -1906,10 +1968,54 @@ mod tests {
             color(10_500, false);
             metrics(100, 0, 100);
             assert_eq!(color(500, true), rgb(255, 75, 35));
-            assert_eq!(color(1500, true), rgb(153, 45, 21));
+            // The renderer breathes it: the scene's colour stays put.
+            assert_eq!(color(1500, true), rgb(255, 75, 35));
             color(1500, false);
             metrics(0, 50, 0);
             assert_eq!(color(500, true), rgb(60, 220, 90));
+        }
+
+        /// A paint command's `pulse` reaches the outcome as the command's pulse,
+        /// in thousandths, with its crest colour; commands without one have none.
+        #[test]
+        fn paint_command_pulses_are_returned_with_their_command_index() {
+            use bmux_scene_protocol::scene_animations_v1::{ColorPulse, PaintPulse};
+            use bmux_scene_protocol::scene_protocol::Color;
+            let backend = make_backend(ScriptHostAccess::default());
+            backend
+                .compile(
+                    Path::new("pulses.lua"),
+                    r#"
+                    function decorate(message)
+                        local rect = { x = 0, y = 0, w = 4, h = 3 }
+                        return { surfaces = { p = {
+                            { kind = "text", col = 0, row = 0, text = "a", style = {} },
+                            { kind = "box_border", rect = rect, style = {},
+                              pulse = { period_ms = 2000, min = 0.6, max = 1,
+                                        crest = bmux.rgb(1, 2, 3) } },
+                            { kind = "text", col = 0, row = 1, text = "b", style = {},
+                              pulse = { min = 0.5 } },
+                        } } }
+                    end
+                    "#,
+                )
+                .expect("compile");
+            let outcome = backend.invoke(&render_message()).expect("render");
+            assert_eq!(outcome.surfaces["p"].len(), 3);
+            assert_eq!(
+                outcome.pulses["p"],
+                vec![PaintPulse {
+                    before_content: false,
+                    index: 1,
+                    pulse: ColorPulse {
+                        period_ms: 2000,
+                        min_permille: 600,
+                        max_permille: 1000,
+                        crest: Some(Color::Rgb { r: 1, g: 2, b: 3 }),
+                    },
+                }],
+                "a pulse without a period is ignored"
+            );
         }
 
         #[cfg(feature = "bundled-decoration-scripts")]

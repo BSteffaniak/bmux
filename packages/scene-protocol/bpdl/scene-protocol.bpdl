@@ -386,3 +386,35 @@ interface scene-delta {
         visual-adapters: list<scene-protocol.visual-adapter-request>,
     }
 }
+
+// Colour changes a renderer runs by itself between scenes, so a breathing
+// border needs no new scene each frame. A decoration view pushes its attach
+// client these beside its scene deltas (`bmux.scene/scene-animations`, JSON),
+// whole each time they change; they apply to the scene the client holds.
+@interface-version(1)
+interface scene-animations-v1 {
+    // A paint command's colours breathe once every `period-ms`, along a sine
+    // from the trough to the crest and back. At the trough they are the
+    // scene's colours scaled to `min-permille` thousandths; at the crest the
+    // foreground is `crest` (the scene's when absent) scaled to
+    // `max-permille`. Only RGB colours change.
+    record color-pulse {
+        period-ms: u32,
+        min-permille: u16,
+        max-permille: u16,
+        crest: scene-protocol.color?,
+    }
+
+    // The pulse of one paint command of a surface: `index` into its
+    // `paint-commands`, or into its `before-content-paint-commands` when
+    // `before-content` is set.
+    record paint-pulse {
+        before-content: bool,
+        index: u32,
+        pulse: color-pulse,
+    }
+
+    record scene-animations {
+        surfaces: map<uuid, list<paint-pulse>>,
+    }
+}

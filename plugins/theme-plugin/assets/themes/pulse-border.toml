@@ -53,7 +53,7 @@ running = "▶"
 script = "pulse"
 
 [plugins."bmux.decoration".components."pulse.border".animation]
-# A two-second breath stays smooth at 12 updates a second; every tick
-# repaints the border for every attached client, so faster costs CPU.
-hz   = 12
+# Each attached client breathes the border itself, at its own frame rate;
+# these ticks only ease a performance color source's color between samples.
+hz   = 4
 kind = "pulse"

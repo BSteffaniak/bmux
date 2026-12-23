@@ -22,11 +22,14 @@ local function render(message)
     local dim = number(settings, "brightness-min", 0.6, 0, 1)
     local bright = number(settings, "brightness-max", 1, dim, 1)
     local now = message.time_ms or 0
-    local t = 0.5 + 0.5 * math.sin((now % period) / period * 2 * math.pi)
+    -- The renderer breathes the border itself, between `dim` and `bright` once
+    -- every period: this only names the colour and how it breathes, and is
+    -- rendered again only when the colour changes.
     local surfaces, next_history = {}, {}
     for _, pane in ipairs(message.panes or {}) do
         if pane.focused or settings["all-panes"] == "true" then
             local r, g, b
+            local pulse = { period_ms = period, min = dim, max = bright }
             local snapshot = provider and latest[provider.state_channel]
             if provider and snapshot ~= nil then
                 local heat = provider.heat(snapshot, pane, settings)
@@ -38,15 +41,16 @@ local function render(message)
                 end
                 next_history[id] = { heat = heat, time_ms = now }
                 r, g, b = provider.color(heat)
-                local brightness = dim + (bright - dim) * t
-                r, g, b = r * brightness, g * brightness, b * brightness
             else
-                -- No provider snapshot: preserve the standalone demo colors.
-                r, g, b = 57 * (1 - t), 255, 20 + 180 * t
+                -- No provider snapshot: the standalone demo breathes from
+                -- lime-green to cyan.
+                r, g, b = 57, 255, 20
+                pulse = { period_ms = period, min = 1, max = 1, crest = bmux.rgb(0, 255, 200) }
             end
             surfaces[pane.id] = {{
                 kind = "box_border", rect = pane.rect, z = 10, glyphs = "thick",
                 style = { fg = bmux.rgb(math.floor(r), math.floor(g), math.floor(b)), bold = true },
+                pulse = pulse,
             }}
         end
     end

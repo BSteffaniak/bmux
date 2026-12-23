@@ -19,6 +19,9 @@ pub mod delta;
 /// The kind of the [`scene_delta::DecorationSceneDelta`] a decoration view pushes to its
 /// connection (JSON).
 pub const DELTA_KIND: &str = "bmux.scene/scene-delta";
+/// The kind of the [`scene_animations_v1::SceneAnimations`] a decoration view pushes to its
+/// connection (JSON), whole each time they change.
+pub const ANIMATIONS_KIND: &str = "bmux.scene/scene-animations";
 pub mod glyphs;
 
 bmux_plugin_schema_macros::schema! {

@@ -47,11 +47,16 @@ use bmux_scene_protocol_render::capabilities::{SceneRenderCapabilities, capabili
 use bmux_scene_protocol_render::paint::interpolate_style;
 use switchy_uuid::Uuid;
 
+mod animation;
 mod input;
 mod plain;
 mod raster_border;
 mod replica;
 
+pub use animation::{
+    ANIMATIONS_STATE_KIND, RelayedAnimations, forget_relayed_animations_on,
+    relay_scene_animations_on,
+};
 pub use input::input_codec;
 pub use plain::publish_plain_scene_on;
 pub use replica::{
@@ -74,6 +79,17 @@ struct DecorationRendererCache {
     /// after-content), hashed once per scene rather than at every frame's revision query.
     layer_revisions: BTreeMap<Uuid, [u64; 2]>,
     scene_rx: Option<switchy_async::sync::watch::Receiver<Arc<SceneReplica>>>,
+    /// The replica's surfaces as the server drew them; `surfaces` holds them as drawn now,
+    /// with their pulses applied.
+    base: BTreeMap<Uuid, Arc<SurfaceDecoration>>,
+    animations: Arc<RelayedAnimations>,
+    animations_rx: Option<switchy_async::sync::watch::Receiver<Arc<RelayedAnimations>>>,
+    /// The clock pulses are drawn on, from this renderer's start.
+    animation_epoch: Option<Instant>,
+    /// How often the pulses change what is drawn (none when nothing pulses), and the step
+    /// drawn last.
+    animation_step: Option<Duration>,
+    animation_frame: Option<u64>,
     visual_last_at: BTreeMap<String, Instant>,
     visual_last_revision: BTreeMap<String, u64>,
     visual_last_payload_hash: BTreeMap<String, u64>,
@@ -125,10 +141,57 @@ impl DecorationRendererCache {
     /// only new or changed surfaces are hashed again.
     fn replace(&mut self, scene: &SceneReplica) {
         self.revision = scene.revision;
+        self.base = scene.surfaces.clone();
+        self.animation_frame = None;
+        self.animate(Instant::now(), true);
+    }
+
+    /// Draw the pulsing surfaces at the step `now` falls in, when that is a new step (or
+    /// `force`d: a new scene or new pulses).
+    fn animate(&mut self, now: Instant, force: bool) {
+        let epoch = *self.animation_epoch.get_or_insert(now);
+        let frame = self.animation_step.map(|step| {
+            let elapsed = now.saturating_duration_since(epoch);
+            u64::try_from(elapsed.as_nanos() / step.as_nanos().max(1)).unwrap_or(u64::MAX)
+        });
+        if !force && frame == self.animation_frame {
+            return;
+        }
+        self.animation_frame = frame;
+        let elapsed = self
+            .animation_step
+            .zip(frame)
+            .map_or(Duration::ZERO, |(step, frame)| {
+                step.saturating_mul(u32::try_from(frame).unwrap_or(u32::MAX))
+            });
+        let surfaces = self
+            .base
+            .iter()
+            .map(|(id, surface)| {
+                let drawn = match self.animations.surfaces.get(id) {
+                    Some(pulses) => Arc::new(animation::pulsed_surface(surface, pulses, elapsed)),
+                    None => Arc::clone(surface),
+                };
+                (*id, drawn)
+            })
+            .collect();
+        self.hold(surfaces);
+    }
+
+    /// When the pulses change what is drawn next, if any pulse moves.
+    fn next_frame_at(&self) -> Option<Instant> {
+        let step = self.animation_step?;
+        let epoch = self.animation_epoch?;
+        let next = self.animation_frame?.saturating_add(1);
+        Some(epoch + step.saturating_mul(u32::try_from(next).unwrap_or(u32::MAX)))
+    }
+
+    /// Hold `surfaces` as drawn now. A surface whose pointer is unchanged keeps its layer
+    /// revisions; only new or changed surfaces are hashed again.
+    fn hold(&mut self, surfaces: BTreeMap<Uuid, Arc<SurfaceDecoration>>) {
         let previous = std::mem::take(&mut self.surfaces);
         let mut revisions = std::mem::take(&mut self.layer_revisions);
-        self.layer_revisions = scene
-            .surfaces
+        self.layer_revisions = surfaces
             .iter()
             .map(|(id, surface)| {
                 let unchanged = previous
@@ -149,7 +212,7 @@ impl DecorationRendererCache {
                 (*id, layers)
             })
             .collect();
-        self.surfaces = scene.surfaces.clone();
+        self.surfaces = surfaces;
     }
 
     /// The revision of a surface's layer: a hash of everything its scene is built from besides
@@ -170,13 +233,31 @@ impl DecorationRendererCache {
         self.scene_rx = Some(rx);
     }
 
+    fn set_animations_receiver(
+        &mut self,
+        rx: switchy_async::sync::watch::Receiver<Arc<RelayedAnimations>>,
+    ) {
+        self.animations_rx = Some(rx);
+    }
+
     fn refresh_from_state_channel(&mut self) {
-        let Some(rx) = self.scene_rx.as_mut() else {
-            return;
-        };
-        if let Ok(true) = rx.has_changed() {
-            let scene = rx.borrow_and_update().clone();
+        let mut changed = false;
+        if let Some(rx) = self.animations_rx.as_mut()
+            && let Ok(true) = rx.has_changed()
+        {
+            self.animations = rx.borrow_and_update().clone();
+            self.animation_step = self.animations.frame_step();
+            changed = true;
+        }
+        let scene = self
+            .scene_rx
+            .as_mut()
+            .filter(|rx| matches!(rx.has_changed(), Ok(true)))
+            .map(|rx| rx.borrow_and_update().clone());
+        if let Some(scene) = scene {
             self.replace(&scene);
+        } else {
+            self.animate(Instant::now(), changed);
         }
     }
 
@@ -186,6 +267,7 @@ impl DecorationRendererCache {
 
     fn forget_surface(&mut self, surface_id: &Uuid) {
         self.surfaces.remove(surface_id);
+        self.base.remove(surface_id);
         self.layer_revisions.remove(surface_id);
         let suffix = format!(":{surface_id}");
         self.visual_last_revision
@@ -239,6 +321,10 @@ impl AttachRenderExtension for DecorationRenderExtension {
         if let Ok(mut cache) = self.cache.lock() {
             cache.refresh_from_state_channel();
         }
+    }
+
+    fn next_frame_at(&self) -> Option<Instant> {
+        self.cache.lock().ok()?.next_frame_at()
     }
 
     fn render_layer_revision(&self, surface_id: Uuid, layer: RenderExtensionLayer) -> Option<u64> {
@@ -1907,6 +1993,19 @@ fn create_renderer(
         }
         Err(error) => switchy_log::warn!(%error, "decoration scene subscription failed"),
     }
+    if bus
+        .subscribe_state::<RelayedAnimations>(&ANIMATIONS_STATE_KIND)
+        .is_err()
+    {
+        let _ = bus.register_state_channel(ANIMATIONS_STATE_KIND, RelayedAnimations::default());
+    }
+    if let Ok((initial, rx)) = bus.subscribe_state::<RelayedAnimations>(&ANIMATIONS_STATE_KIND) {
+        let mut guard = cache.lock().expect("new decoration cache is not poisoned");
+        guard.animation_step = initial.frame_step();
+        guard.animations = initial;
+        guard.set_animations_receiver(rx);
+        guard.animate(Instant::now(), true);
+    }
     DecorationRenderExtension {
         name: "bmux.decoration.renderer".to_string(),
         cache,
@@ -2254,6 +2353,7 @@ mod tests {
             visual_adapter_cache: BTreeMap::new(),
             visual_stats: BTreeMap::new(),
             visual_adapters: Arc::default(),
+            ..DecorationRendererCache::default()
         }));
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
@@ -2328,6 +2428,7 @@ mod tests {
             visual_adapter_cache: BTreeMap::new(),
             visual_stats: BTreeMap::new(),
             visual_adapters: Arc::default(),
+            ..DecorationRendererCache::default()
         }));
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
@@ -2602,6 +2703,132 @@ mod tests {
         assert_eq!(stats.sent_updates, 1);
         assert_eq!(stats.duplicate_suppressed, 1);
         assert_eq!(stats.errors, 0);
+    }
+
+    fn orange_border(id: Uuid) -> SurfaceDecoration {
+        surface(
+            id,
+            vec![PaintCommand::BoxBorder {
+                rect: SceneRect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 3,
+                },
+                z: 0,
+                glyphs: SceneBorderGlyphs::Thick,
+                style: SceneStyle {
+                    fg: Some(SceneColor::Rgb {
+                        r: 250,
+                        g: 100,
+                        b: 50,
+                    }),
+                    ..scene_style()
+                },
+            }],
+        )
+    }
+
+    /// `surface`'s first command breathes between 0.6 and full brightness every 2 s.
+    fn breathing(surface: Uuid) -> bmux_scene_protocol::scene_animations_v1::SceneAnimations {
+        use bmux_scene_protocol::scene_animations_v1::{ColorPulse, PaintPulse, SceneAnimations};
+        SceneAnimations {
+            surfaces: BTreeMap::from([(
+                surface,
+                vec![PaintPulse {
+                    before_content: false,
+                    index: 0,
+                    pulse: ColorPulse {
+                        period_ms: 2000,
+                        min_permille: 600,
+                        max_permille: 1000,
+                        crest: None,
+                    },
+                }],
+            )]),
+        }
+    }
+
+    /// Relayed pulses recolour their surface step by step on the renderer's own clock: each
+    /// step is a new layer revision with the colour of that point in the breath, the host is
+    /// asked for the next step, and a surface without pulses keeps its revision. Without
+    /// pulses nothing asks for frames.
+    #[test]
+    fn relayed_pulses_redraw_their_surface_each_step() {
+        let (pulsing, still) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let bus = bmux_plugin::EventBus::new();
+        let renderer = create_renderer(&bus, Arc::default());
+        let border = orange_border;
+        bus.publish_state(
+            &REPLICA_STATE_KIND,
+            SceneReplica::from_scene(DecorationScene {
+                revision: 3,
+                surfaces: BTreeMap::from([(pulsing, border(pulsing)), (still, border(still))]),
+                animation: None,
+                input_hooks: Vec::new(),
+                visual_adapters: Vec::new(),
+            }),
+        )
+        .unwrap();
+        renderer.refresh_state();
+        assert_eq!(renderer.next_frame_at(), None, "nothing pulses yet");
+
+        relay_scene_animations_on(&bus, breathing(pulsing));
+        renderer.refresh_state();
+        let layer = RenderExtensionLayer::AfterPaneContent;
+        let fg = |renderer: &DecorationRenderExtension| {
+            let cache = renderer.cache.lock().unwrap();
+            match &cache.surface(&pulsing).unwrap().paint_commands[0] {
+                PaintCommand::BoxBorder { style, .. } => style.fg.clone(),
+                _ => None,
+            }
+        };
+        let (epoch, step) = {
+            let cache = renderer.cache.lock().unwrap();
+            (cache.animation_epoch.unwrap(), cache.animation_step.unwrap())
+        };
+        let first = renderer.render_layer_revision(pulsing, layer);
+        let still_revision = renderer.render_layer_revision(still, layer);
+        let next = renderer.next_frame_at().expect("asks for the next step");
+        assert!(next > epoch && next <= epoch + step * 2);
+
+        // A quarter period on, the breath is at its crest.
+        renderer
+            .cache
+            .lock()
+            .unwrap()
+            .animate(epoch + Duration::from_millis(500), false);
+        assert_ne!(renderer.render_layer_revision(pulsing, layer), first);
+        assert_eq!(renderer.render_layer_revision(still, layer), still_revision);
+        let early = fg(&renderer);
+        renderer
+            .cache
+            .lock()
+            .unwrap()
+            .animate(epoch + Duration::from_millis(1500), false);
+        assert_eq!(
+            fg(&renderer),
+            Some(SceneColor::Rgb {
+                r: 150,
+                g: 60,
+                b: 30
+            }),
+            "the trough"
+        );
+        assert_ne!(fg(&renderer), early);
+
+        forget_relayed_animations_on(&bus);
+        renderer.refresh_state();
+        assert_eq!(renderer.next_frame_at(), None);
+        assert_eq!(
+            fg(&renderer),
+            Some(SceneColor::Rgb {
+                r: 250,
+                g: 100,
+                b: 50
+            }),
+            "the scene's own colour again"
+        );
     }
 
     #[test]
@@ -3023,6 +3250,7 @@ mod tests {
             visual_adapter_cache: BTreeMap::new(),
             visual_stats: BTreeMap::new(),
             visual_adapters: Arc::default(),
+            ..DecorationRendererCache::default()
         }));
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
@@ -3231,6 +3459,7 @@ mod tests {
             visual_adapter_cache: BTreeMap::new(),
             visual_stats: BTreeMap::new(),
             visual_adapters: Arc::default(),
+            ..DecorationRendererCache::default()
         }));
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),

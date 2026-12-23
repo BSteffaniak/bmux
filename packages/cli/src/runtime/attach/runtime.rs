@@ -7911,6 +7911,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
+        let animation_deadline = extension_animation_deadline(&view_state);
         if std::mem::take(&mut view_state.producer_barriers_changed) {
             barrier_sync.changed();
         }
@@ -8494,6 +8495,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .observe_scheduling_lag(wake_now.saturating_duration_since(deadline), wake_now);
                 }
                 view_state.background_repaint_pacer.clear_deferred_deadline();
+            }
+            // Armed only while a render extension animates by itself and someone can see
+            // this view: the next step of its animation is drawn then.
+            () = async {
+                match animation_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                view_state
+                    .dirty
+                    .mark_extension_dirty(AttachDirtySource::SceneChanged);
             }
             // A background read of the input producer barriers came back: apply it.
             catalog = catalog_refresh.finished() => {
@@ -10192,6 +10205,39 @@ async fn relay_scene_delta(
     }
 }
 
+/// Relay the colour pulses the decoration view pushed: the renderer runs them by itself.
+#[cfg(feature = "decoration-renderer")]
+fn relay_scene_animations(view_state: &mut AttachViewState, payload: &[u8]) {
+    match serde_json::from_slice::<bmux_scene_protocol::scene_animations_v1::SceneAnimations>(
+        payload,
+    ) {
+        Ok(animations) => {
+            bmux_decoration_plugin_renderer::relay_scene_animations_on(
+                &view_state.presentation_events,
+                animations,
+            );
+            view_state
+                .dirty
+                .mark_extension_dirty(AttachDirtySource::SceneChanged);
+        }
+        Err(error) => switchy_log::warn!(%error, "decoding pushed decoration animations"),
+    }
+}
+
+/// When a render extension's animation next changes what it draws, while a person can see
+/// this view (its view visible and its terminal focused): nothing is drawn for nobody.
+fn extension_animation_deadline(view_state: &AttachViewState) -> Option<Instant> {
+    if !view_state.terminal_focused || !view_state.view_visibility.visible() {
+        return None;
+    }
+    view_state
+        .presentation_extensions
+        .snapshot()
+        .iter()
+        .filter_map(|extension| extension.next_frame_at())
+        .min()
+}
+
 /// Channels on an attachment's event bus that only the attachment publishes.
 const CLIENT_OWNED_CHANNEL_PREFIX: &str = "bmux.attach/";
 
@@ -10499,6 +10545,9 @@ async fn handle_attach_stream_server_event(
         } else if kind.as_str() == bmux_scene_protocol::DELTA_KIND {
             #[cfg(feature = "decoration-renderer")]
             relay_scene_delta(client, view_state, payload).await;
+        } else if kind.as_str() == bmux_scene_protocol::ANIMATIONS_KIND {
+            #[cfg(feature = "decoration-renderer")]
+            relay_scene_animations(view_state, payload);
         } else if kind.as_str() == bmux_contexts_plugin_api::contexts_events::EVENT_KIND.as_str() {
             match serde_json::from_slice::<bmux_contexts_plugin_api::contexts_events::ContextEvent>(
                 payload,
