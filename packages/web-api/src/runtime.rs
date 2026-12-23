@@ -620,6 +620,10 @@ pub trait JsRuntime<'js>: Sized + 'js {
         false
     }
 
+    /// The prelude's definitions stage finished (its attach stage comes next): what every
+    /// document of the process sets up alike is in the realm now.
+    fn definitions_done(&self) {}
+
     /// A host object with prototype `proto` whose internal slot holds `data` (a DOM
     /// wrapper's node), or `None` when the engine has none.
     fn new_host_object(&self, proto: &Self::Value, data: u64) -> Option<Self::Value> {

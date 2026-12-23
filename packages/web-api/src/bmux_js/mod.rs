@@ -1121,6 +1121,16 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         true
     }
 
+    fn definitions_done(&self) {
+        // Diagnostics: what a realm image of the definitions would still decline on (a full
+        // collection; benchmarks and tests only).
+        static REPORT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *REPORT.get_or_init(|| std::env::var_os("BMUX_JS_IMAGE_DECLINES").is_some()) {
+            let declines = self.with(Runtime::realm_image_declines);
+            eprintln!("bmux_js image declines: {declines:?}");
+        }
+    }
+
     fn new_host_object(&self, proto: &BmuxJsValue, data: u64) -> Option<BmuxJsValue> {
         let proto = proto.value();
         let v = self.with(|rt| rt.new_host_object(Some(&proto), HOST_NODE, data));

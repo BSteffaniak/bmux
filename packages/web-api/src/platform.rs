@@ -605,6 +605,7 @@ pub fn install_platform<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> Js
     crate::probe::in_stage(crate::probe::Stage::Definitions, || {
         rt.eval_script(PRELUDE, "bmux:prelude.js").map(|_| ())
     })?;
+    rt.definitions_done();
     crate::probe::in_stage(crate::probe::Stage::Attach, || {
         engine_call(rt, "attach", Vec::new()).map(|_| ())
     })
