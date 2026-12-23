@@ -13,8 +13,11 @@
 //!
 //! Pixels are `u32` from little-endian RGBA bytes with alpha 255 (opaque);
 //! zero is a transparent pixel, which quantization skips and mapping leaves to
-//! the caller. Everything is integer or IEEE arithmetic without fused
-//! operations, so results are the same on every system.
+//! the caller. Everything but NeuQuant is integer arithmetic, and that is IEEE
+//! arithmetic without fused operations, so results are the same on every system.
+//!
+//! [`Histogram`] and [`ColorMap::map_row`] do the same in pieces, for callers that
+//! stop between them or build a palette from some of the colours.
 
 use super::neuquant::NeuQuant;
 
@@ -69,7 +72,11 @@ impl Quantizer {
     pub fn palette(self, pixels: &[u32], colors: usize) -> Vec<[u8; 3]> {
         let colors = colors.clamp(1, 256);
         match self {
-            Self::Wu => wu(pixels, colors),
+            Self::Wu => {
+                let mut histogram = Histogram::new();
+                histogram.add(pixels);
+                histogram.palette(colors)
+            }
             Self::NeuQuant { sample_factor } => {
                 let opaque: Vec<u8> = pixels
                     .iter()
@@ -101,14 +108,132 @@ fn at(r: usize, g: usize, b: usize) -> usize {
     (r * SIDE + g) * SIDE + b
 }
 
-/// Cumulative moments over the colour cube: counts, channel sums, and the sum
-/// of squared magnitudes.
+/// How often each of 32 x 32 x 32 blocks of colours occurs, and the sums that give
+/// their mean colours: what [`Quantizer::Wu`] builds a palette from. Its size does not
+/// depend on the number of pixels.
+#[derive(Clone)]
+pub struct Histogram(Moments);
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Histogram {
+    /// No pixels yet.
+    #[must_use]
+    pub fn new() -> Self {
+        let cells = SIDE * SIDE * SIDE;
+        Self(Moments {
+            weight: vec![0; cells],
+            red: vec![0; cells],
+            green: vec![0; cells],
+            blue: vec![0; cells],
+            squares: vec![0; cells],
+        })
+    }
+
+    /// Count the opaque `pixels`.
+    pub fn add(&mut self, pixels: &[u32]) {
+        for run in pixels.chunk_by(|a, b| a == b) {
+            if run[0] != 0 {
+                self.add_run(run[0], run.len());
+            }
+        }
+    }
+
+    fn add_run(&mut self, pixel: u32, count: usize) {
+        let [r, g, b] = rgb(pixel);
+        let index = at(
+            usize::from(r >> 3) + 1,
+            usize::from(g >> 3) + 1,
+            usize::from(b >> 3) + 1,
+        );
+        let count = i64::try_from(count).unwrap_or(i64::MAX);
+        let (r, g, b) = (i64::from(r), i64::from(g), i64::from(b));
+        let moments = &mut self.0;
+        moments.weight[index] += count;
+        moments.red[index] += r * count;
+        moments.green[index] += g * count;
+        moments.blue[index] += b * count;
+        moments.squares[index] += (r * r + g * g + b * b) * count;
+    }
+
+    /// The mean colour and number of pixels of each block that has any, in ascending
+    /// (r, g, b) order of the blocks.
+    pub fn blocks(&self) -> impl Iterator<Item = ([u8; 3], u64)> {
+        let moments = &self.0;
+        (0..moments.weight.len())
+            .filter(|&index| moments.weight[index] > 0)
+            .map(|index| {
+                let weight = moments.weight[index];
+                let mean = |sums: &[i64]| channel_mean(sums[index], weight);
+                (
+                    [
+                        mean(&moments.red),
+                        mean(&moments.green),
+                        mean(&moments.blue),
+                    ],
+                    weight.unsigned_abs(),
+                )
+            })
+    }
+
+    /// Forget the blocks whose mean colour and number of pixels `keep` refuses.
+    pub fn retain(&mut self, mut keep: impl FnMut([u8; 3], u64) -> bool) {
+        let moments = &mut self.0;
+        for index in 0..moments.weight.len() {
+            let weight = moments.weight[index];
+            if weight == 0 {
+                continue;
+            }
+            let mean = [
+                channel_mean(moments.red[index], weight),
+                channel_mean(moments.green[index], weight),
+                channel_mean(moments.blue[index], weight),
+            ];
+            if !keep(mean, weight.unsigned_abs()) {
+                moments.weight[index] = 0;
+                moments.red[index] = 0;
+                moments.green[index] = 0;
+                moments.blue[index] = 0;
+                moments.squares[index] = 0;
+            }
+        }
+    }
+
+    /// A palette of at most `colors` (1 to 256) entries: [`Quantizer::Wu`]'s.
+    #[must_use]
+    pub fn palette(self, colors: usize) -> Vec<[u8; 3]> {
+        let mut moments = self.0;
+        moments.accumulate();
+        wu(&moments, colors.clamp(1, 256))
+    }
+}
+
+fn channel_mean(sum: i64, weight: i64) -> u8 {
+    u8::try_from((sum + weight / 2) / weight).unwrap_or(u8::MAX)
+}
+
+/// `sum`² / `weight`, rounded down.
+fn squared_over(sum: i64, weight: i64) -> i64 {
+    if let Ok(small) = u32::try_from(sum) {
+        let square = u64::from(small) * u64::from(small);
+        return i64::try_from(square / weight.unsigned_abs()).unwrap_or(i64::MAX);
+    }
+    i64::try_from(i128::from(sum) * i128::from(sum) / i128::from(weight)).unwrap_or(i64::MAX)
+}
+
+/// Moments over the colour cube, then cumulative ones: counts, channel sums, and
+/// the sum of squared magnitudes.
+#[derive(Clone)]
 struct Moments {
     weight: Vec<i64>,
     red: Vec<i64>,
     green: Vec<i64>,
     blue: Vec<i64>,
-    squares: Vec<f64>,
+    squares: Vec<i64>,
 }
 
 /// A box of histogram cells: lower bounds exclusive, upper inclusive.
@@ -136,40 +261,6 @@ enum Axis {
 }
 
 impl Moments {
-    fn new(pixels: &[u32]) -> Self {
-        let cells = SIDE * SIDE * SIDE;
-        let mut moments = Self {
-            weight: vec![0; cells],
-            red: vec![0; cells],
-            green: vec![0; cells],
-            blue: vec![0; cells],
-            squares: vec![0.0; cells],
-        };
-        for &pixel in pixels {
-            if pixel == 0 {
-                continue;
-            }
-            let [r, g, b] = rgb(pixel);
-            let index = at(
-                usize::from(r >> 3) + 1,
-                usize::from(g >> 3) + 1,
-                usize::from(b >> 3) + 1,
-            );
-            let (r, g, b) = (i64::from(r), i64::from(g), i64::from(b));
-            moments.weight[index] += 1;
-            moments.red[index] += r;
-            moments.green[index] += g;
-            moments.blue[index] += b;
-            // Exact in f64: at most 2^24 pixels of 3 * 255^2 each fit 53 bits.
-            #[allow(clippy::cast_precision_loss)]
-            {
-                moments.squares[index] += (r * r + g * g + b * b) as f64;
-            }
-        }
-        moments.accumulate();
-        moments
-    }
-
     /// Turn cell values into sums over the box from the origin.
     fn accumulate(&mut self) {
         for r in 1..SIDE {
@@ -177,10 +268,10 @@ impl Moments {
             let mut area_r = [0_i64; SIDE];
             let mut area_g = [0_i64; SIDE];
             let mut area_b = [0_i64; SIDE];
-            let mut area_2 = [0.0_f64; SIDE];
+            let mut area_2 = [0_i64; SIDE];
             for g in 1..SIDE {
                 let (mut line, mut line_r, mut line_g, mut line_b, mut line_2) =
-                    (0_i64, 0_i64, 0_i64, 0_i64, 0.0_f64);
+                    (0_i64, 0_i64, 0_i64, 0_i64, 0_i64);
                 for b in 1..SIDE {
                     let index = at(r, g, b);
                     line += self.weight[index];
@@ -269,23 +360,21 @@ impl Moments {
     }
 
     /// The weighted variance of `cube` (sum of squares minus squared sum over count).
-    #[allow(clippy::cast_precision_loss)] // Sums stay far below 2^53.
-    fn variance(&self, cube: &Cube) -> f64 {
+    fn variance(&self, cube: &Cube) -> i64 {
         let weight = Self::volume(cube, &self.weight);
         if weight == 0 {
-            return 0.0;
+            return 0;
         }
-        let r = Self::volume(cube, &self.red) as f64;
-        let g = Self::volume(cube, &self.green) as f64;
-        let b = Self::volume(cube, &self.blue) as f64;
-        let squares = Self::volume(cube, &self.squares);
-        squares - (r * r + g * g + b * b) / weight as f64
+        [&self.red, &self.green, &self.blue]
+            .into_iter()
+            .fold(Self::volume(cube, &self.squares), |rest, sums| {
+                rest - squared_over(Self::volume(cube, sums), weight)
+            })
     }
 
     /// The best cut of `cube` along `axis` in `first..last`: the position and
     /// the between-part sum it maximizes.
-    #[allow(clippy::cast_precision_loss)] // Sums stay far below 2^53.
-    fn maximize(&self, cube: &Cube, axis: Axis, first: usize, last: usize) -> (Option<usize>, f64) {
+    fn maximize(&self, cube: &Cube, axis: Axis, first: usize, last: usize) -> (Option<usize>, i64) {
         let whole = [
             Self::volume(cube, &self.red),
             Self::volume(cube, &self.green),
@@ -298,7 +387,7 @@ impl Moments {
             Self::bottom(cube, axis, &self.blue),
             Self::bottom(cube, axis, &self.weight),
         ];
-        let mut best = (None, 0.0);
+        let mut best = (None, 0);
         for position in first..last {
             let half = [
                 base[0] + Self::top(cube, axis, position, &self.red),
@@ -319,8 +408,9 @@ impl Moments {
                 continue;
             }
             let score = |part: [i64; 4]| {
-                let (r, g, b) = (part[0] as f64, part[1] as f64, part[2] as f64);
-                (r * r + g * g + b * b) / part[3] as f64
+                squared_over(part[0], part[3])
+                    + squared_over(part[1], part[3])
+                    + squared_over(part[2], part[3])
             };
             let total = score(half) + score(rest);
             if total > best.1 {
@@ -366,10 +456,7 @@ impl Moments {
     /// The mean colour of `cube`, rounded.
     fn mean(&self, cube: &Cube) -> [u8; 3] {
         let weight = Self::volume(cube, &self.weight).max(1);
-        let channel = |values: &[i64]| {
-            let sum = Self::volume(cube, values);
-            u8::try_from((sum + weight / 2) / weight).unwrap_or(u8::MAX)
-        };
+        let channel = |values: &[i64]| channel_mean(Self::volume(cube, values), weight);
         [
             channel(&self.red),
             channel(&self.green),
@@ -380,15 +467,14 @@ impl Moments {
 
 /// Wu's quantizer: cut the colour cube into at most `colors` boxes, each time
 /// splitting the box of greatest variance where the split reduces it most.
-fn wu(pixels: &[u32], colors: usize) -> Vec<[u8; 3]> {
-    let moments = Moments::new(pixels);
+fn wu(moments: &Moments, colors: usize) -> Vec<[u8; 3]> {
     let mut cubes = vec![Cube {
         r1: SIDE - 1,
         g1: SIDE - 1,
         b1: SIDE - 1,
         ..Cube::default()
     }];
-    let mut variances = vec![0.0_f64];
+    let mut variances = vec![0_i64];
     let mut next = 0;
     while cubes.len() < colors {
         let mut new = Cube::default();
@@ -397,25 +483,25 @@ fn wu(pixels: &[u32], colors: usize) -> Vec<[u8; 3]> {
             variances[next] = if old.volume() > 1 {
                 moments.variance(&old)
             } else {
-                0.0
+                0
             };
             variances.push(if new.volume() > 1 {
                 moments.variance(&new)
             } else {
-                0.0
+                0
             });
             cubes.push(new);
         } else {
-            variances[next] = 0.0;
+            variances[next] = 0;
         }
         // The box with the greatest variance is cut next; the first of equals.
-        let mut best = (0, 0.0);
+        let mut best = (0, 0);
         for (index, &variance) in variances.iter().enumerate() {
             if variance > best.1 {
                 best = (index, variance);
             }
         }
-        if best.1 <= 0.0 {
+        if best.1 <= 0 {
             break;
         }
         next = best.0;
@@ -435,6 +521,10 @@ fn wu(pixels: &[u32], colors: usize) -> Vec<[u8; 3]> {
 #[derive(Clone)]
 pub struct ColorMap {
     palette: Vec<[u8; 3]>,
+    /// The palette's colours and indices in ascending order of green.
+    by_green: Vec<([u8; 3], u8)>,
+    /// For each green, how many of `by_green` have less.
+    starts: Vec<u16>,
     keys: Vec<u32>,
     values: Vec<u8>,
 }
@@ -450,8 +540,26 @@ impl ColorMap {
         if palette.is_empty() {
             palette.push([0; 3]);
         }
+        let mut by_green: Vec<_> = (0..=u8::MAX)
+            .zip(&palette)
+            .map(|(index, &color)| (color, index))
+            .collect();
+        by_green.sort_unstable_by_key(|&([_, green, _], index)| (green, index));
+        let mut starts = Vec::with_capacity(256);
+        let mut below = 0_u16;
+        for green in 0..=u8::MAX {
+            while by_green
+                .get(usize::from(below))
+                .is_some_and(|&([_, entry, _], _)| entry < green)
+            {
+                below += 1;
+            }
+            starts.push(below);
+        }
         Self {
             palette,
+            by_green,
+            starts,
             keys: vec![0; Self::SLOTS],
             values: vec![0; Self::SLOTS],
         }
@@ -470,10 +578,42 @@ impl ColorMap {
         if self.keys[slot] == pixel && pixel != 0 {
             return self.values[slot];
         }
-        let index = nearest(&self.palette, rgb(pixel));
+        let (index, _) = self.nearest(rgb(pixel));
         self.keys[slot] = pixel;
         self.values[slot] = index;
         index
+    }
+
+    /// The index of the nearest entry to `color`, as [`Self::index_of`] gives it, and its squared
+    /// distance. Nothing is memoized.
+    ///
+    /// The search goes from the color's green both ways, until green alone is further than the
+    /// best entry.
+    #[must_use]
+    pub fn nearest(&self, color: [u8; 3]) -> (u8, u32) {
+        let square = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+        let mut best = (u8::MAX, u32::MAX);
+        let mut closer = |&([r, g, b], index): &([u8; 3], u8)| {
+            let green = square(g, color[1]);
+            if green > best.1 {
+                return false;
+            }
+            let distance = green + square(r, color[0]) + square(b, color[2]);
+            if distance < best.1 || (distance == best.1 && index < best.0) {
+                best = (index, distance);
+            }
+            true
+        };
+        let (below, above) = self
+            .by_green
+            .split_at(usize::from(self.starts[usize::from(color[1])]));
+        let (mut below, mut above) = (below.iter().rev(), above.iter());
+        let (mut down, mut up) = (true, true);
+        while down || up {
+            up = up && above.next().is_some_and(&mut closer);
+            down = down && below.next().is_some_and(&mut closer);
+        }
+        best
     }
 
     /// Map opaque pixels of a `width`-wide image to indices, dithering as asked;
@@ -488,10 +628,27 @@ impl ColorMap {
     ) {
         out.clear();
         out.reserve(pixels.len());
+        let mut diffusion = Diffusion::default();
+        for (y, row) in pixels.chunks(width.max(1)).enumerate() {
+            self.map_row(row, y, dither, &mut diffusion, transparent, out);
+        }
+    }
+
+    /// Map row `y` of an image as [`Self::map`] does, adding to `out`. `diffusion` carries
+    /// errors from row to row: rows come in order from the top, all of one width.
+    pub fn map_row(
+        &mut self,
+        row: &[u32],
+        y: usize,
+        dither: Dither,
+        diffusion: &mut Diffusion,
+        transparent: u8,
+        out: &mut Vec<u8>,
+    ) {
         match dither {
             Dither::None => {
                 let mut last = (0, transparent);
-                out.extend(pixels.iter().map(|&pixel| {
+                out.extend(row.iter().map(|&pixel| {
                     if pixel != last.0 {
                         let index = if pixel == 0 {
                             transparent
@@ -504,12 +661,11 @@ impl ColorMap {
                 }));
             }
             Dither::Ordered { strength } => {
-                for (index, &pixel) in pixels.iter().enumerate() {
+                for (x, &pixel) in row.iter().enumerate() {
                     if pixel == 0 {
                         out.push(transparent);
                         continue;
                     }
-                    let (x, y) = (index % width.max(1), index / width.max(1));
                     let threshold = i32::from(BAYER[y % 8][x % 8]) * 2 - 63;
                     let offset = threshold * i32::from(strength) / 128;
                     let [r, g, b] = rgb(pixel);
@@ -519,48 +675,52 @@ impl ColorMap {
                     out.push(self.index_of(opaque(shift(r), shift(g), shift(b))));
                 }
             }
-            Dither::FloydSteinberg => self.floyd_steinberg(pixels, width, transparent, out),
+            Dither::FloydSteinberg => self.diffuse_row(row, diffusion, transparent, out),
         }
     }
 
     /// Error diffusion in sixteenths, kept for this row and the next.
-    fn floyd_steinberg(
+    fn diffuse_row(
         &mut self,
-        pixels: &[u32],
-        width: usize,
+        row: &[u32],
+        Diffusion { current, below }: &mut Diffusion,
         transparent: u8,
         out: &mut Vec<u8>,
     ) {
-        let width = width.max(1);
-        let mut current = vec![[0_i32; 3]; width + 2];
-        let mut below = vec![[0_i32; 3]; width + 2];
-        for row in pixels.chunks(width) {
-            for (x, &pixel) in row.iter().enumerate() {
-                if pixel == 0 {
-                    out.push(transparent);
-                    continue;
-                }
-                let source = rgb(pixel);
-                let mut wanted = [0_u8; 3];
-                for channel in 0..3 {
-                    let value = i32::from(source[channel]) + current[x + 1][channel] / 16;
-                    wanted[channel] = u8::try_from(value.clamp(0, 255)).unwrap_or(0);
-                }
-                let index = self.index_of(opaque(wanted[0], wanted[1], wanted[2]));
-                out.push(index);
-                let got = self.palette[usize::from(index)];
-                for channel in 0..3 {
-                    let error = i32::from(wanted[channel]) - i32::from(got[channel]);
-                    current[x + 2][channel] += error * 7;
-                    below[x][channel] += error * 3;
-                    below[x + 1][channel] += error * 5;
-                    below[x + 2][channel] += error;
-                }
+        current.resize(row.len() + 2, [0; 3]);
+        below.clear();
+        below.resize(row.len() + 2, [0; 3]);
+        for (x, &pixel) in row.iter().enumerate() {
+            if pixel == 0 {
+                out.push(transparent);
+                continue;
             }
-            core::mem::swap(&mut current, &mut below);
-            below.iter_mut().for_each(|error| *error = [0; 3]);
+            let source = rgb(pixel);
+            let mut wanted = [0_u8; 3];
+            for channel in 0..3 {
+                let value = i32::from(source[channel]) + current[x + 1][channel] / 16;
+                wanted[channel] = u8::try_from(value.clamp(0, 255)).unwrap_or(0);
+            }
+            let index = self.index_of(opaque(wanted[0], wanted[1], wanted[2]));
+            out.push(index);
+            let got = self.palette[usize::from(index)];
+            for channel in 0..3 {
+                let error = i32::from(wanted[channel]) - i32::from(got[channel]);
+                current[x + 2][channel] += error * 7;
+                below[x][channel] += error * 3;
+                below[x + 1][channel] += error * 5;
+                below[x + 2][channel] += error;
+            }
         }
+        core::mem::swap(current, below);
     }
+}
+
+/// The errors [`Dither::FloydSteinberg`] still has to give to the next row.
+#[derive(Clone, Debug, Default)]
+pub struct Diffusion {
+    current: Vec<[i32; 3]>,
+    below: Vec<[i32; 3]>,
 }
 
 /// The 8x8 Bayer matrix, values 0 to 63.
@@ -574,22 +734,6 @@ const BAYER: [[u8; 8]; 8] = [
     [15, 47, 7, 39, 13, 45, 5, 37],
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
-
-fn nearest(palette: &[[u8; 3]], color: [u8; 3]) -> u8 {
-    let mut best = (u32::MAX, 0);
-    for (index, entry) in palette.iter().enumerate() {
-        let distance: u32 = (0..3)
-            .map(|channel| u32::from(entry[channel].abs_diff(color[channel])).pow(2))
-            .sum();
-        if distance < best.0 {
-            best = (distance, index);
-            if distance == 0 {
-                break;
-            }
-        }
-    }
-    u8::try_from(best.1).unwrap_or(u8::MAX)
-}
 
 #[cfg(test)]
 mod tests {
@@ -695,6 +839,34 @@ mod tests {
                 .unwrap();
             // 4096 colours in 256 entries: steps of 4 in two channels.
             assert!(worst <= bound, "{quantizer:?}: worst channel error {worst}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_entry_is_what_a_search_of_all_finds() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |mask: u8| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let [_, r, g, b, ..] = state.to_le_bytes();
+            [r & mask, g & mask, b & mask]
+        };
+        // Coarse colours have many ties and repeats.
+        for (len, mask) in [(1, 0xff), (7, 0xc0), (200, 0xe0), (256, 0xff), (256, 0x3c)] {
+            let palette: Vec<_> = (0..len).map(|_| next(mask)).collect();
+            let map = ColorMap::new(&palette);
+            for _ in 0..4_000 {
+                let color = next(0xff);
+                let all = palette.iter().zip(0..=u8::MAX).map(|(entry, index)| {
+                    let distance: u32 = (0..3)
+                        .map(|c| u32::from(entry[c].abs_diff(color[c])).pow(2))
+                        .sum();
+                    (distance, index)
+                });
+                let (distance, index) = all.min().unwrap();
+                assert_eq!(map.nearest(color), (index, distance), "{color:?}");
+            }
         }
     }
 
