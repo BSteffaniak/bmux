@@ -250,6 +250,39 @@ fn capture_declines_what_it_does_not_copy() {
     assert!(plain.realm_image_declines().is_empty());
 }
 
+#[test]
+fn bodies_compiled_from_source_are_captured() {
+    // The first runtime stays alive, so the cache keeps the bytes it wrote when it compiled
+    // the definitions (their top level only): the captured runtime compiles the bodies the
+    // definitions run from source. The capture writes its scripts' bytes again, with them.
+    let cache = Rc::new(Cache::default());
+    let mut first = runtime(&cache, None);
+    run(&mut first, DEFINITIONS);
+    let expected = run(&mut first, PROBE);
+    let base = Arc::new(first.freeze_atoms());
+    let mut captured = runtime(&cache, Some(&base));
+    run(&mut captured, DEFINITIONS);
+    let loaded = cache.lookup_shared(DEFINITIONS).unwrap().0;
+    let image = captured.capture_realm_image().expect("captured");
+    // The cache now holds the bytes the image does.
+    assert!(!Arc::ptr_eq(
+        &cache.lookup_shared(DEFINITIONS).unwrap().0,
+        &loaded
+    ));
+    let options = RuntimeOptions {
+        atom_base: Some(Arc::clone(&base)),
+        ..RuntimeOptions::default()
+    };
+    let mut copy = Runtime::from_realm_image_with_cache(
+        options,
+        &image,
+        Rc::clone(&cache) as Rc<dyn ModuleCodeCache>,
+    )
+    .expect("a copy");
+    assert_eq!(run(&mut copy, PROBE), expected);
+    drop(first);
+}
+
 thread_local! {
     /// Functions compiled from source on this thread (`bmux_js::probe`).
     static LAZY_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

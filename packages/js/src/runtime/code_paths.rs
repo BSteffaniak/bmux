@@ -38,10 +38,12 @@ pub struct ScriptNames {
     pub layouts: BTreeMap<usize, CodePath>,
 }
 
-/// Everything `top`'s tree names (see [`ScriptNames`]).
+/// Everything `top`'s tree names (see [`ScriptNames`]), through the compiled bodies its bytes
+/// hold: every one when `every_body` (bytes just written from the tree), else those it
+/// decoded from its bytes (a body compiled from source is not in them).
 #[must_use]
-pub fn script_names(top: &Rc<FunctionCode>) -> ScriptNames {
-    fn walk(f: &FunctionCode, path: &mut Vec<u32>, out: &mut ScriptNames) {
+pub fn script_names(top: &Rc<FunctionCode>, every_body: bool) -> ScriptNames {
+    fn walk(f: &FunctionCode, path: &mut Vec<u32>, out: &mut ScriptNames, every_body: bool) {
         for (j, c) in f.consts.iter().enumerate() {
             if let (Const::Names(layout), Ok(j)) = (c, u32::try_from(j)) {
                 let at = path.iter().copied().chain(std::iter::once(j)).collect();
@@ -64,16 +66,20 @@ pub fn script_names(top: &Rc<FunctionCode>) -> ScriptNames {
             match g.lazy.as_ref() {
                 // A compiled body has its placeholder's path, and its constants are the next
                 // level when the body is in the bytes (a copy decodes it; one compiled from
-                // source has no path to its functions).
+                // source after the bytes were written has no path to its functions).
                 Some(l) => {
-                    if let Some(body) = l.compiled.get().filter(|_| l.cached.is_some()) {
+                    if let Some(body) = l
+                        .compiled
+                        .get()
+                        .filter(|_| every_body || l.cached.is_some())
+                    {
                         out.codes
                             .insert(Rc::as_ptr(body).addr(), path.clone().into());
-                        walk(body, path, out);
+                        walk(body, path, out, every_body);
                     }
                 }
                 // Compiled in one piece with the function around it.
-                None => walk(g, path, out),
+                None => walk(g, path, out, every_body),
             }
             path.pop();
         }
@@ -81,7 +87,7 @@ pub fn script_names(top: &Rc<FunctionCode>) -> ScriptNames {
     let mut out = ScriptNames::default();
     out.codes
         .insert(Rc::as_ptr(top).addr(), CodePath::default());
-    walk(top, &mut Vec::new(), &mut out);
+    walk(top, &mut Vec::new(), &mut out, every_body);
     out
 }
 
@@ -214,7 +220,7 @@ mod tests {
             matches!(ran.eval_script(SCRIPT, "t.js"), Ok(crate::Value::Number(n)) if (n - 6.0).abs() < f64::EPSILON)
         );
         let top = ran.cached_code[0].code.clone().unwrap();
-        let paths = script_names(&top).codes;
+        let paths = script_names(&top, false).codes;
         // The top level, the IIFE (placeholder and body), its five functions (the class's
         // constructor and getter, `inner`, `deep`, `unused`), and `deep`'s compiled body.
         assert!(paths.len() >= 8, "{}", paths.len());

@@ -302,6 +302,17 @@ impl Runtime {
         capture(self, &base).map(Arc::new)
     }
 
+    /// The free checks [`Runtime::capture_realm_image`] makes before its collection: on a
+    /// frozen atom base and at rest.
+    ///
+    /// # Errors
+    ///
+    /// * Declined: the runtime's state, named for diagnostics.
+    pub fn realm_image_state(&self) -> Result<(), Declined> {
+        let base = self.atoms.base().ok_or(Declined::State("no atom base"))?;
+        check_state(self, base)
+    }
+
     /// A runtime whose realm is a copy of `image` ([`Runtime::capture_realm_image`]): its
     /// cells, its state, and its scripts' functions (loaded from the same code-cache bytes,
     /// their bodies decoded on first call). `None` unless `options` names the image's atom
@@ -491,11 +502,21 @@ fn collect_and_name(rt: &mut Runtime) -> Result<Named, Declined> {
         .iter()
         .filter(|top| !loaded.iter().any(|l| Rc::ptr_eq(l, top)));
     for code in loaded.iter().copied().chain(came_with) {
-        let (Some(source), Some(bytes)) = (code.source(), crate::code_cache::bytes_of(code)) else {
+        let Some(source) = code.source() else {
             continue;
         };
+        // Bytes written from the tree now hold every body compiled so far, from source too
+        // (as a runtime's offer when it drops): paths go through all of them. Else the bytes
+        // it loaded, through the bodies decoded from them.
+        let (bytes, every_body) = match crate::code_cache::serialize_shared(code, &rt.atoms) {
+            Some(bytes) => (bytes, true),
+            None => match crate::code_cache::bytes_of(code) {
+                Some(bytes) => (bytes, false),
+                None => continue,
+            },
+        };
         let index = u32::try_from(named.scripts.len()).map_err(|_| Declined::State("scripts"))?;
-        let tree = script_names(code);
+        let tree = script_names(code, every_body);
         let in_script = |path: &[u32]| std::iter::once(index).chain(path.iter().copied()).collect();
         for (addr, path) in tree.codes {
             named.codes.entry(addr).or_insert_with(|| in_script(&path));
@@ -579,6 +600,17 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
         own_atoms: rt.atoms.own_image(),
         regexp_fast,
     };
+    // The bytes the image holds go to the scripts' caches too: later runtimes (copies among
+    // them) load the same, with every body compiled so far.
+    for c in &rt.cached_code {
+        let at = c
+            .code
+            .as_ref()
+            .and_then(|code| named.tops.iter().position(|t| Rc::ptr_eq(t, code)));
+        if let Some((source, bytes)) = at.and_then(|i| scripts.get(i)) {
+            c.cache.store_blob(source, Arc::clone(bytes));
+        }
+    }
     Ok(RealmImage {
         base: Arc::clone(base),
         heap,
