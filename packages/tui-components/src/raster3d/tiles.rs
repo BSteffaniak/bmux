@@ -236,14 +236,21 @@ impl Tiles {
                     written: AtomicU64::new(0),
                 }
             });
-        // One frame, as most often, needs no allocation.
-        let (one, more);
-        let frames: &[Frame<'_>] = if frames.len() == 1 {
-            one = frames.next();
-            one.as_slice()
-        } else {
-            more = frames.collect::<Vec<_>>();
-            &more
+        // One frame, or a view's cells and its image, as most often, needs no allocation.
+        let (one, two, more);
+        let frames: &[Frame<'_>] = match frames.len() {
+            1 => {
+                one = frames.next();
+                one.as_slice()
+            }
+            2 => {
+                two = [(); 2].map(|()| frames.next().expect("two frames"));
+                &two
+            }
+            _ => {
+                more = frames.collect::<Vec<_>>();
+                &more
+            }
         };
         // Taken from the end.
         setups.reverse();
