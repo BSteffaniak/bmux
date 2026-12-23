@@ -117,6 +117,9 @@ fn runtimes_with_the_same_atoms_share_code_and_never_read_each_others_atoms() {
 #[test]
 fn runtimes_on_threads_share_code() {
     let store = store();
+    // A first load's tree, alive while the threads load theirs: each runs it (its bodies
+    // decoded by whichever thread calls them first).
+    let first = runtime(&store);
     let before = bmux_js::code_cache::shared_tree_loads();
     std::thread::scope(|scope| {
         for t in 0..4 {
@@ -136,5 +139,6 @@ fn runtimes_on_threads_share_code() {
             });
         }
     });
-    assert!(bmux_js::code_cache::shared_tree_loads() >= before + 3);
+    assert!(bmux_js::code_cache::shared_tree_loads() >= before + 4);
+    drop(first);
 }
