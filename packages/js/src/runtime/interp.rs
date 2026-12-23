@@ -2827,6 +2827,66 @@ impl Runtime {
         ic: u32,
         code: &FunctionCode,
     ) -> JsResult<Value> {
+        self.get_named_miss(g, obj, name, Some((ic, code)))
+    }
+
+    /// A keyed get (`obj[key]`) whose key is a string or symbol that is not an array index:
+    /// the shared lookup cache's entry for the receiver's shape, prototype and name, else the
+    /// named miss path, which records the lookup there. Keyed sites have no inline cache of
+    /// their own (a site sees many names), so the shared cache is their only cache.
+    fn get_keyed_named(&mut self, g: Gc, obj: &Value, name: Atom) -> JsResult<Value> {
+        // Dictionary-mode objects (bags of many keys) have no shape to cache by: their own
+        // data properties are read directly, and the lookup goes on at their prototype with
+        // `obj` still the receiver.
+        let mut cur = g;
+        for _ in 0..16 {
+            let o = self.heap.obj(cur);
+            if !ic_kind_ok(&o.kind)
+                || (name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
+            {
+                break;
+            }
+            let Some(shape) = o.shape() else {
+                match o.get_named(&self.shapes, name) {
+                    Some((_, p)) => {
+                        if let Slot::Data(v) = p.slot {
+                            return Ok(v.into_value());
+                        }
+                        break;
+                    }
+                    None => match o.proto {
+                        Some(p) => {
+                            cur = p;
+                            continue;
+                        }
+                        None => return Ok(Value::Undefined),
+                    },
+                }
+            };
+            if let Some(m) = self.lookup_cached(cur, shape, name)
+                && let Some(r) = self.ic_get_hit(cur, obj, m, name)
+            {
+                return r;
+            }
+            break;
+        }
+        self.get_named_miss(cur, obj, name, None)
+    }
+
+    /// [`Runtime::get_prop_miss`], recording the lookup in `site`'s inline cache too when
+    /// there is one.
+    fn get_named_miss(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        name: Atom,
+        site: Option<(u32, &FunctionCode)>,
+    ) -> JsResult<Value> {
+        let set_site = |e: IcEntry| {
+            if let Some((ic, code)) = site {
+                code.feedback.set_prop(ic, e);
+            }
+        };
         let recv = self.heap.obj(g);
         if name == names::LENGTH
             && let ObjectKind::Array { length, .. } = recv.kind
@@ -2863,13 +2923,13 @@ impl Runtime {
                                 IcKind::Proto
                             };
                             let e = entry(kind);
-                            code.feedback.set_prop(ic, e);
+                            set_site(e);
                             self.lookup_store(shape, proto, name, e);
                             Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
                             let e = entry(IcKind::Getter);
-                            code.feedback.set_prop(ic, e);
+                            set_site(e);
                             self.lookup_store(shape, proto, name, e);
                             self.call(&Value::Object(f), obj, &[])
                         }
@@ -2887,17 +2947,19 @@ impl Runtime {
                     };
                 }
                 let Some(p) = o.proto else {
-                    code.feedback.set_prop(
-                        ic,
-                        IcEntry {
-                            kind: IcKind::Absent,
-                            shape: shape + 1,
-                            slot: 0,
-                            holder: 0,
-                            proto,
-                            epoch: self.shapes.epoch(),
-                        },
-                    );
+                    let e = IcEntry {
+                        kind: IcKind::Absent,
+                        shape: shape + 1,
+                        slot: 0,
+                        holder: 0,
+                        proto,
+                        epoch: self.shapes.epoch(),
+                    };
+                    match site {
+                        Some((ic, code)) => code.feedback.set_prop(ic, e),
+                        // A keyed site has only the shared cache.
+                        None => self.lookup_store(shape, proto, name, e),
+                    }
                     return Ok(Value::Undefined);
                 };
                 cur = p;
@@ -3014,6 +3076,69 @@ impl Runtime {
         ic: u32,
         code: &FunctionCode,
     ) -> JsResult<()> {
+        self.set_named_miss(g, obj, name, v, Some((ic, code)), code.strict)
+    }
+
+    /// A keyed set (`obj[key] = v`) whose key is a string or symbol that is not an array
+    /// index: the shared lookup cache's write entry (an own writable data property, or an
+    /// addition) for the receiver's shape, prototype and name, else the named miss path,
+    /// which records the write there.
+    fn set_keyed_named(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        name: Atom,
+        v: Value,
+        strict: bool,
+    ) -> JsResult<()> {
+        let o = self.heap.obj(g);
+        if let Some(shape) = o.shape()
+            && ic_kind_ok(&o.kind)
+            && !(name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
+            && let Some(e) = self.set_cached(g, shape, name)
+        {
+            let epoch = self.shapes.epoch();
+            let live = self.shapes.is_live(e.holder);
+            let o = self.heap.obj_mut(g);
+            match e.kind {
+                IcKind::Own => {
+                    o.set_slot_at(e.slot, Val::from(&v));
+                    return Ok(());
+                }
+                IcKind::Transition
+                    if o.extensible()
+                        && !o.is_proto()
+                        && !o.slots_full()
+                        && e.epoch == epoch
+                        && proto_key(o.proto) == e.proto
+                        && live =>
+                {
+                    o.push_slot(e.holder, Val::from(&v));
+                    self.heap.note_growth(24);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.set_named_miss(g, obj, name, v, None, strict)
+    }
+
+    /// [`Runtime::set_prop_miss`], recording the write in `site`'s inline cache too when there
+    /// is one.
+    fn set_named_miss(
+        &mut self,
+        g: Gc,
+        obj: &Value,
+        name: Atom,
+        v: Value,
+        site: Option<(u32, &FunctionCode)>,
+        strict: bool,
+    ) -> JsResult<()> {
+        let set_site = |e: IcEntry| {
+            if let Some((ic, code)) = site {
+                code.feedback.set_prop(ic, e);
+            }
+        };
         let recv = self.heap.obj(g);
         let cacheable = ic_kind_ok(&recv.kind)
             && !(name == names::LENGTH && matches!(recv.kind, ObjectKind::Array { .. }));
@@ -3028,7 +3153,7 @@ impl Runtime {
                         slot,
                         ..IcEntry::default()
                     };
-                    code.feedback.set_prop(ic, e);
+                    set_site(e);
                     self.note_set_cached(shape, proto, name, e);
                     return Ok(());
                 }
@@ -3065,15 +3190,17 @@ impl Runtime {
                             proto: proto_key(proto),
                             epoch,
                         };
-                        code.feedback.set_prop(ic, e);
+                        set_site(e);
                         self.note_set_cached(shape, proto_key(proto), name, e);
                     }
                     return Ok(());
                 }
             }
         }
-        self.note_setter_ic(g, name, ic, code);
-        self.put_v(obj, PropertyKey::Atom(name), v, code.strict)
+        if let Some((ic, code)) = site {
+            self.note_setter_ic(g, name, ic, code);
+        }
+        self.put_v(obj, PropertyKey::Atom(name), v, strict)
     }
 
     #[allow(clippy::float_cmp)] // Exact IEEE comparisons are what the spec requires.
@@ -3110,6 +3237,9 @@ impl Runtime {
             return self.type_error(&format!("cannot read properties of {what} (reading '{k}')"));
         }
         let k = self.to_property_key(key)?;
+        if let (Value::Object(g), PropertyKey::Atom(name)) = (obj, k) {
+            return self.get_keyed_named(*g, obj, name);
+        }
         self.get_v(obj, k)
     }
 
@@ -3195,6 +3325,9 @@ impl Runtime {
             return self.type_error(&format!("cannot set properties of {what}"));
         }
         let k = self.to_property_key(key)?;
+        if let (Value::Object(g), PropertyKey::Atom(name)) = (obj, k) {
+            return self.set_keyed_named(*g, obj, name, v, strict);
+        }
         self.put_v(obj, k, v, strict)
     }
 

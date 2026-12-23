@@ -1172,3 +1172,33 @@ fn cached_lookups_survive_prototypes_dying_and_their_cells_being_reused() {
     let v = rt.eval_script("bad", "w.js").unwrap();
     assert_eq!(rt.display_value(&v), "0");
 }
+
+#[test]
+fn cached_writes_never_add_properties_to_exotic_receivers() {
+    // A proxy has the shape and prototype of `Object.create(null)`, and an array those of
+    // an array-like object made from `Array.prototype`: additions cached for the ordinary
+    // objects must not apply to them (the proxy's `set` trap runs, `length` truncates).
+    check(
+        "var out = [];
+         function setLen(o, v) { o.length = v; }
+         for (var i = 0; i < 300; i++) setLen(Object.create(Array.prototype), 5);
+         var arr = [1, 2, 3]; setLen(arr, 0);
+         out.push(arr.length, arr[0], Object.keys(arr).join(':'));
+         function setFoo(o, v) { o.foo = v; }
+         var log = [];
+         var p = new Proxy({}, { set: function (t, k, v) { log.push(String(k) + '=' + v); t[k] = v; return true; } });
+         for (var j = 0; j < 300; j++) setFoo(Object.create(null), j);
+         setFoo(p, 7);
+         out.push(log.join());
+         function setK(o, k, v) { o[k] = v; }
+         var log2 = [];
+         var p2 = new Proxy({}, { set: function (t, k, v) { log2.push(String(k) + '=' + v); t[k] = v; return true; } });
+         for (var j = 0; j < 300; j++) setK(Object.create(null), 'bar', j);
+         setK(p2, 'bar', 8);
+         for (var i = 0; i < 300; i++) setK(Object.create(Array.prototype), 'length', 5);
+         var arr2 = [1, 2, 3]; setK(arr2, 'length', 1);
+         out.push(log2.join(), arr2.length, arr2[1]);
+         out.join('|')",
+        "0|||foo=7|bar=8|1|",
+    );
+}

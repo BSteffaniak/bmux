@@ -173,7 +173,7 @@ pub(crate) struct GlobalLex {
 pub(crate) const PRIVATE_CACHE_SIZE: usize = 32;
 
 /// Entries in [`Runtime::key_cache`].
-const KEY_CACHE_SIZE: usize = 64;
+const KEY_CACHE_SIZE: usize = 512;
 
 /// Most entries in [`Runtime::lookup_cache`] (a power of two).
 pub(crate) const LOOKUP_CACHE_SIZE: usize = 1 << 11;
