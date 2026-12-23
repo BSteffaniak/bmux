@@ -77,6 +77,7 @@ mod choice {
     static SELECTION: OnceLock<Selection> = OnceLock::new();
 
     thread_local! {
+        #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
         static SCOPE: Cell<Option<Tiers>> = const { Cell::new(None) };
     }
 
