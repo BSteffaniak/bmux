@@ -94,10 +94,10 @@ pub trait BreakInfo {
     /// The break-related values of box `id`.
     fn breaks(&self, id: BoxId) -> BoxBreaks;
 
-    /// The unbroken column content of multi-column container `id`, when its layout kept it
-    /// (inside an outer fragmentation context): fragmenting the container plans its columns
-    /// again in each outer fragmentainer.
-    fn column_flow(&self, _id: BoxId) -> Option<&ColumnFlow> {
+    /// The unbroken column content of the multi-column container whose fragment is
+    /// `fragment`, when its layout kept it (inside an outer fragmentation context):
+    /// fragmenting the container plans its columns again in each outer fragmentainer.
+    fn column_flow(&self, _fragment: &Fragment) -> Option<&ColumnFlow> {
         None
     }
 }
@@ -657,7 +657,7 @@ fn box_breaks(info: &dyn BreakInfo, fragment: &Fragment) -> BoxBreaks {
 /// The kept column content of a multi-column container's fragment, when it matches the
 /// fragment (laid out at its content width).
 fn column_flow<'a>(fragment: &Fragment, info: &'a dyn BreakInfo) -> Option<&'a ColumnFlow> {
-    let flow = info.column_flow(fragment.box_id?)?;
+    let flow = info.column_flow(fragment)?;
     let content_width =
         fragment.size.width - fragment.border.horizontal() - fragment.padding.horizontal();
     ((flow.content_width - content_width).abs() < 0.5).then_some(flow)

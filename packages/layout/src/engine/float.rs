@@ -63,6 +63,9 @@ pub struct FloatContext {
     ceiling: f32,
     /// The lowest block position a query asked about since the probe was last started.
     probe: Cell<f32>,
+    /// The highest ceiling asked for since [`Self::start_raised`] (what a flow record
+    /// raises the ceiling to wherever it is replayed, whatever the ceiling was before).
+    raised: Cell<f32>,
 }
 
 impl Default for FloatContext {
@@ -72,6 +75,7 @@ impl Default for FloatContext {
             // Floats may sit above the context's top (in boxes pulled up by negative margins).
             ceiling: f32::NEG_INFINITY,
             probe: Cell::new(f32::INFINITY),
+            raised: Cell::new(f32::NEG_INFINITY),
         }
     }
 }
@@ -86,8 +90,14 @@ impl FloatContext {
 
     /// The bottom of the lowest float margin box.
     pub fn bottom(&self) -> Option<f32> {
-        self.note(f32::NEG_INFINITY);
+        self.note_every();
         self.lowest()
+    }
+
+    /// Record a query that every float bears on, wherever it is, and so would any float
+    /// placed before a replay of what asked (even when none is placed now).
+    pub fn note_every(&self) {
+        self.probe.set(f32::NEG_INFINITY);
     }
 
     /// The bottom of the lowest float margin box, without counting as a query.
@@ -98,11 +108,6 @@ impl FloatContext {
     /// How many floats were placed.
     pub const fn len(&self) -> usize {
         self.floats.len()
-    }
-
-    /// The position no float may be placed above.
-    pub const fn ceiling(&self) -> f32 {
-        self.ceiling
     }
 
     /// Record a query about position `y` (a query that can see floats).
@@ -202,8 +207,23 @@ impl FloatContext {
     }
 
     /// Raises the ceiling (floats after a line or block may not be placed above it).
-    pub const fn raise_ceiling(&mut self, y: f32) {
+    pub fn raise_ceiling(&mut self, y: f32) {
         self.ceiling = self.ceiling.max(y);
+        self.raised.set(self.raised.get().max(y));
+    }
+
+    /// Start tracking the ceilings asked for: returns those so far, to hand back to
+    /// [`Self::end_raised`].
+    pub const fn start_raised(&self) -> f32 {
+        self.raised.replace(f32::NEG_INFINITY)
+    }
+
+    /// End tracking: the highest ceiling asked for since [`Self::start_raised`], kept in
+    /// the enclosing tracking.
+    pub fn end_raised(&self, outer: f32) -> f32 {
+        let inner = self.raised.get();
+        self.raised.set(outer.max(inner));
+        inner
     }
 
     /// The position below which a box with `clear` must sit, if any float applies.

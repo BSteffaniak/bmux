@@ -396,7 +396,7 @@ pub struct Flow {
     /// The position and pending margins it left.
     pub(super) pos_out: f32,
     pub(super) margin_out: CollapsedMargin,
-    /// The float ceiling it raised to, if it did.
+    /// The highest float ceiling it asked for, if it did.
     pub(super) ceiling: Option<f32>,
     /// The lowest position its float queries asked about.
     pub(super) probe: f32,
@@ -562,6 +562,9 @@ pub(super) fn replay_flow(
     }
     if record.probe.is_finite() {
         bfc.floats.note(moved(record.probe));
+    } else if record.probe < 0.0 {
+        // It asked about every float (the lowest bottom).
+        bfc.floats.note_every();
     }
     true
 }
@@ -573,7 +576,7 @@ pub(super) struct FlowStart {
     margin: CollapsedMargin,
     settled: bool,
     floats: usize,
-    ceiling: f32,
+    outer_raised: f32,
     outer_probe: f32,
 }
 
@@ -584,7 +587,7 @@ impl FlowStart {
             margin: bfc.margin,
             settled: settled(bfc),
             floats: bfc.floats.len(),
-            ceiling: bfc.floats.ceiling(),
+            outer_raised: bfc.floats.start_raised(),
             outer_probe: bfc.floats.start_probe(),
         }
     }
@@ -608,6 +611,9 @@ impl FlowStart {
         (children, hoisted): (usize, usize),
     ) -> Option<Flow> {
         let probe = bfc.floats.end_probe(self.outer_probe);
+        // The highest ceiling its lines asked for, even below the one it started under (a
+        // replay elsewhere may start under a lower one).
+        let raised = bfc.floats.end_raised(self.outer_raised);
         let recordable = self.settled
             && settled(bfc)
             && bfc.floats.len() == self.floats
@@ -621,7 +627,7 @@ impl FlowStart {
             last_baseline: out.last_baseline,
             pos_out: bfc.pos,
             margin_out: bfc.margin,
-            ceiling: (bfc.floats.ceiling() > self.ceiling).then(|| bfc.floats.ceiling()),
+            ceiling: raised.is_finite().then_some(raised),
             probe,
         })
     }

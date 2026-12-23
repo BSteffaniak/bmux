@@ -936,6 +936,9 @@ pub fn layout_inline_content(
         && let [(point, line)] = lines.out.children.as_slice()
     {
         e.stats.cache_hits += 1;
+        // They hold while no float reaches below where they start (a flow record of what
+        // holds them must know).
+        bfc.floats.note(base.y);
         let mut line = Fragment::clone(line);
         line.size.width = cb.width;
         line.compute_overflow();
@@ -955,6 +958,7 @@ pub fn layout_inline_content(
     }
     if cacheable && let Some(lines) = cached {
         e.stats.cache_hits += 1;
+        bfc.floats.note(base.y);
         if let Some(last_top) = lines.last_visible_top {
             bfc.commit();
             bfc.pos = base.y + lines.end;

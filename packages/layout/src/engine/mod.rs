@@ -286,6 +286,10 @@ pub struct BoxCache {
     /// A multi-column container's column content, kept inside an outer fragmentation
     /// (`Engine::fragmenting`) for it to plan the columns again.
     pub columns: Option<Arc<crate::fragmentation::ColumnFlow>>,
+    /// The column content kept with each cached output that has some, with the output's
+    /// size (`columns` is the one of the output last returned: a cached output brings its
+    /// own back, and fragmentation finds a fragment's own by its size, see [`Kept`]).
+    kept_columns: Vec<(CacheKey, Size, Arc<crate::fragmentation::ColumnFlow>)>,
 }
 
 impl BoxCache {
@@ -323,6 +327,7 @@ impl BoxCache {
         self.lines = [None, None];
         self.grid = None;
         self.columns = None;
+        self.kept_columns.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }
 }
@@ -389,12 +394,15 @@ impl Engine<'_> {
     /// Lays out a box that establishes an independent formatting context.
     pub fn layout_box(&mut self, id: BoxId, input: Input) -> Output {
         let key = CacheKey::new(&input);
-        // Inside a fragmentation, a multi-column container laid out without keeping its column
-        // content lays out again to keep it.
-        let keep = self.fragmenting
-            && input.mode == Mode::Layout
-            && self.cache[id.index()].columns.is_none()
-            && is_multicol(self.tree, id);
+        // Inside a fragmentation, a multi-column container's cached output comes with the
+        // column content kept with it; one laid out without keeping it lays out again.
+        let fragmenting = self.fragmenting && input.mode == Mode::Layout;
+        let keep = fragmenting && is_multicol(self.tree, id) && {
+            let cache = &mut self.cache[id.index()];
+            let kept = cache.kept_columns.iter().find(|(k, _, _)| *k == key);
+            cache.columns = kept.map(|(_, _, columns)| Arc::clone(columns));
+            cache.columns.is_none()
+        };
         if !keep && let Some(output) = self.cache[id.index()].lookup(&key, input.mode) {
             self.stats.cache_hits += 1;
             return output.clone();
@@ -447,7 +455,19 @@ impl Engine<'_> {
             self.partial = outer.2;
         }
         if self.stopped == stopped {
-            self.cache[id.index()].store(key, output.clone(), &mut self.trash);
+            let cache = &mut self.cache[id.index()];
+            if fragmenting && let Some(columns) = &cache.columns {
+                cache.kept_columns.retain(|(k, _, _)| *k != key);
+                if cache.kept_columns.len() >= CACHE_ENTRIES {
+                    cache.kept_columns.remove(0);
+                }
+                cache.kept_columns.push((
+                    key,
+                    output.fragment.as_ref().map_or(output.size, |f| f.size),
+                    Arc::clone(columns),
+                ));
+            }
+            cache.store(key, output.clone(), &mut self.trash);
         }
         output
     }
@@ -791,7 +811,18 @@ impl crate::fragmentation::BreakInfo for Kept<'_> {
         crate::fragmentation::BreakInfo::breaks(self.tree, id)
     }
 
-    fn column_flow(&self, id: BoxId) -> Option<&crate::fragmentation::ColumnFlow> {
-        self.cache.get(id.index())?.columns.as_deref()
+    /// The column content kept with the output of `fragment`'s size (the layout of a
+    /// fragment replayed from a flow record may not be the box's latest).
+    fn column_flow(&self, fragment: &Fragment) -> Option<&crate::fragmentation::ColumnFlow> {
+        let cache = self.cache.get(fragment.box_id?.index())?;
+        if cache.kept_columns.is_empty() {
+            return cache.columns.as_deref();
+        }
+        cache
+            .kept_columns
+            .iter()
+            .rev()
+            .find(|(_, size, _)| *size == fragment.size)
+            .map(|(_, _, columns)| &**columns)
     }
 }
