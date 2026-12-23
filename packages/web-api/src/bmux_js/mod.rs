@@ -44,7 +44,9 @@ pub struct BmuxJsValue {
 
 #[derive(Debug, Clone)]
 enum Handle {
-    /// An immediate value (no heap cell).
+    /// An immediate value (no heap cell), or a native call's `this` or argument: the engine
+    /// roots those for the call (from the caller's registers, or its scratch roots), which
+    /// is as long as the call's scope and its handles last.
     None,
     /// A slot on the handle scope stack.
     Local(Rc<RootTable>, LocalSlot),
@@ -379,9 +381,14 @@ fn bound_call(
     let f = unsafe { std::mem::transmute::<usize, BoundFn<'_, BmuxJsRuntime<'_>>>(key) };
     let mark = realm.shared.roots.locals_mark();
     let scope = BmuxJsRuntime::new(rt, Rc::clone(&realm.shared));
+    // The engine roots `this` and the arguments for the call, so they need no local slots.
+    let arg = |value: &Value| BmuxJsValue {
+        value: value.clone(),
+        handle: Handle::None,
+    };
     let call = Call {
-        this: scope.wrap(this.clone()),
-        args: args.iter().map(|a| scope.wrap(a.clone())).collect(),
+        this: arg(this),
+        args: args.iter().map(arg).collect(),
     };
     let result = f(&scope, &realm.state, call, datum)
         .map(|v| v.value())

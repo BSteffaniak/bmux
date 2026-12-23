@@ -154,8 +154,9 @@ impl Runtime {
         self.scratch.push(Value::Object(callee));
         // Arguments may come from Rust locals rather than registers: root them for the call.
         self.scratch.push(this.clone());
+        // Every cell: strings and `BigInt`s are heap cells too.
         self.scratch
-            .extend(args.iter().filter(|a| a.is_object()).cloned());
+            .extend(args.iter().filter(|a| a.as_cell().is_some()).cloned());
         if let Some(nt) = new_target {
             self.scratch.push(nt.clone());
         }
