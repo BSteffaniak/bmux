@@ -34,6 +34,16 @@ pub(super) async fn run_doctor(as_json: bool) -> Result<u8> {
 async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
     let mut warnings = false;
 
+    // 0. This build: version and release build flavour (`bmux-flavour`).
+    print_info(
+        "build",
+        &format!(
+            "bmux {}, {} build",
+            env!("CARGO_PKG_VERSION"),
+            bmux_cli_schema::build_flavour().unwrap_or("plain")
+        ),
+    );
+
     // 1. Config file
     let config_path = paths.config_file();
     let config = if config_path.exists() {
@@ -211,6 +221,10 @@ struct DoctorReport {
 impl DoctorReport {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
+            "build": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "flavour": bmux_cli_schema::build_flavour().unwrap_or("plain"),
+            },
             "config": self.config.to_json(),
             "paths": self.paths.to_json(),
             "server": self.server.to_json(),

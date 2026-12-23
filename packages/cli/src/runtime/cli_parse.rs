@@ -788,7 +788,10 @@ mod tests {
             };
             assert_eq!(code, 0);
             assert!(!stderr);
-            assert_eq!(output.trim(), concat!("bmux ", env!("CARGO_PKG_VERSION")));
+            assert_eq!(
+                output.trim(),
+                format!("bmux {}", bmux_cli_schema::version())
+            );
         }
         // Anything else may belong to a plugin command and takes the full path.
         assert!(version_request(&argv(&["bmux", "plugin", "--version"])).is_none());

@@ -218,11 +218,29 @@ pub struct Cli {
 }
 }
 
+/// The release build flavour this binary was built as (`speed`, `lean`, `plain`, or `plain
+/// (fallback from …)`), as `bmux-flavour` (packages/build-flavour) labels its builds; `None`
+/// for an ordinary cargo build.
+#[must_use]
+pub fn build_flavour() -> Option<&'static str> {
+    option_env!("BMUX_BUILD_FLAVOUR").filter(|f| !f.is_empty())
+}
+
+/// What `bmux --version` prints after `bmux `: the package version, then the build flavour
+/// of a flavour build.
+#[must_use]
+pub fn version() -> String {
+    build_flavour().map_or_else(
+        || env!("CARGO_PKG_VERSION").to_string(),
+        |flavour| format!("{} ({flavour})", env!("CARGO_PKG_VERSION")),
+    )
+}
+
 impl bmux_cli_args::Parser for Cli {
     fn command() -> bmux_cli_args::Command {
         <Self as bmux_cli_args::Args>::augment_args(
             bmux_cli_args::Command::new("bmux")
-                .version(env!("CARGO_PKG_VERSION"))
+                .version(version())
                 .about("Server-backed terminal multiplexer CLI"),
         )
     }
@@ -976,6 +994,18 @@ pub enum TerminalCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_names_the_build_flavour() {
+        let version = super::version();
+        match super::build_flavour() {
+            Some(flavour) => assert_eq!(
+                version,
+                format!("{} ({flavour})", env!("CARGO_PKG_VERSION"))
+            ),
+            None => assert_eq!(version, env!("CARGO_PKG_VERSION")),
+        }
+    }
+
     #[test]
     fn device_seal_help_matches_build() {
         use bmux_cli_args::Parser as _;
