@@ -78,7 +78,7 @@ type RasterSignature = (u64, u16, u16, u16, u16, bmux_tui::image::ImageFit);
 /// Exact caller payload allocation plus its declared shape and validation limit.
 /// Retained entries hold the allocation, so its address cannot be reused while
 /// an identity is indexed.
-type ContentIdentity = (bool, usize, usize, u32, u32, u8, usize);
+pub(crate) type ContentIdentity = (bool, usize, usize, u32, u32, u8, usize);
 type SharedRaster = (ContentIdentity, u16, u16, u16, u16, u8);
 type SharedFit = (
     ContentIdentity,
@@ -575,6 +575,8 @@ impl TuiImageCompositor {
         host_caps: &HostImageCapabilities,
         config: &ImageConfig,
     ) -> Result<(), TuiImageError> {
+        #[cfg(feature = "sixel")]
+        self.kitty_state.set_sixel_options(config.sixel);
         self.kitty_state.begin_frame();
         if self.reset_pending {
             self.kitty_state.reset(out)?;
@@ -709,6 +711,8 @@ impl TuiImageCompositor {
                 self.trim_sources();
                 continue;
             }
+            #[cfg(feature = "sixel")]
+            let whole = Arc::clone(&source);
             let image = if placement.fit == bmux_tui::image::ImageFit::Contain
                 || placement.allocation.is_some()
             {
@@ -728,6 +732,18 @@ impl TuiImageCompositor {
                     self.raster_footprints.push(footprint);
                 }
             }
+            // Parts of one picture share its colours, so no edge shows between them.
+            #[cfg(feature = "sixel")]
+            if whole
+                .payload
+                .pixels
+                .as_ref()
+                .is_some_and(|pixels| pixels.format != PixelFormat::Png)
+            {
+                let identity = content_identity(&placement.payload, config.max_image_bytes);
+                self.kitty_state
+                    .set_sixel_source(Some((identity, whole.shared())));
+            }
             self.kitty_state.set_placement_layer(placement.z);
             let rendered = render_image_clipped(
                 out,
@@ -740,6 +756,8 @@ impl TuiImageCompositor {
                 Some(image.shared()),
             );
             self.kitty_state.set_placement_layer(0);
+            #[cfg(feature = "sixel")]
+            self.kitty_state.set_sixel_source(None);
             rendered?;
             self.trim_sources();
         }
@@ -4238,6 +4256,105 @@ mod tests {
             .render(&mut Vec::new(), &scene, terminal, &caps, &config)
             .unwrap();
         assert_eq!(candidate.work_counts(), (1, 1, 2));
+    }
+
+    /// The colours of the sixel images in `output`, by the cell each starts at.
+    #[cfg(feature = "sixel")]
+    fn sixel_images(output: &[u8]) -> std::collections::BTreeMap<String, crate::PixelBuffer> {
+        let output = String::from_utf8(output.to_vec()).unwrap();
+        output
+            .split("\u{1b}[")
+            .filter_map(|part| {
+                let (cell, body) = part.split_once("H\u{1b}Pq")?;
+                let pixels = crate::codec::sixel::decode(body.as_bytes()).unwrap();
+                Some((cell.to_owned(), pixels))
+            })
+            .collect()
+    }
+
+    /// Parts of one picture have the whole's colours, and the next frame keeps them where
+    /// nothing changed.
+    #[cfg(feature = "sixel")]
+    #[test]
+    fn sixel_parts_share_colours_and_animations_keep_them() {
+        let caps = HostImageCapabilities {
+            sixel: true,
+            cell_pixel_width: 8,
+            cell_pixel_height: 16,
+            ..HostImageCapabilities::default()
+        };
+        let terminal = PaneRect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 8,
+        };
+        // A smooth picture of 160 x 128, with a red square in it.
+        let payload = |square: usize| {
+            let level = |value: usize| u8::try_from(value.min(255)).unwrap();
+            let bytes: Vec<u8> = (0..160 * 128)
+                .flat_map(|at| {
+                    let (x, y) = (at % 160, at / 160);
+                    if (square..square + 10).contains(&x) && (90..100).contains(&y) {
+                        return [250, 10, 20, 255];
+                    }
+                    [
+                        level(x + y / 2),
+                        level(60 + y),
+                        level(250 - x / 2 - y / 4),
+                        255,
+                    ]
+                })
+                .collect();
+            ImagePayload::Pixels {
+                bytes: bytes.into(),
+                width: 160,
+                height: 128,
+                format: ImagePixelFormat::Rgba8,
+            }
+        };
+        let mut compositor = TuiImageCompositor::new();
+        let mut render = |payload: &ImagePayload, clips: &[Rect]| {
+            let mut scene = ImageScene::default();
+            let parts: Vec<_> = clips
+                .iter()
+                .enumerate()
+                .map(|(at, &clip)| {
+                    ImageContribution::Present(ImagePlacement {
+                        payload: payload.clone(),
+                        ..placement(&format!("part-{at}"), Rect::new(0, 0, 20, 8), clip, 1)
+                    })
+                })
+                .collect();
+            scene.reconcile(&parts);
+            let mut output = Vec::new();
+            compositor
+                .render(
+                    &mut output,
+                    &scene,
+                    terminal,
+                    &caps,
+                    &ImageConfig::default(),
+                )
+                .unwrap();
+            sixel_images(&output)
+        };
+        let first = payload(20);
+        let whole = render(&first, &[Rect::new(0, 0, 20, 8)])
+            .remove("1;1")
+            .unwrap();
+        let row = |image: &crate::PixelBuffer, x: usize, y: usize, len: usize| {
+            let from = (y * image.width as usize + x) * 4;
+            image.data[from..from + len * 4].to_vec()
+        };
+        let clips = [Rect::new(0, 0, 12, 8), Rect::new(12, 2, 8, 6)];
+        let parts = render(&first, &clips);
+        assert_eq!(row(&parts["1;1"], 0, 40, 96), row(&whole, 0, 40, 96));
+        assert_eq!(row(&parts["3;13"], 0, 8, 64), row(&whole, 96, 40, 64));
+        // The square moves; the rest stays.
+        let moved = render(&payload(60), &clips);
+        assert_eq!(row(&moved["1;1"], 0, 40, 96), row(&whole, 0, 40, 96));
+        assert_eq!(row(&moved["3;13"], 0, 60, 64), row(&whole, 96, 92, 64));
     }
 
     #[cfg(feature = "kitty")]

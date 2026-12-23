@@ -7,6 +7,8 @@
 
 mod cache;
 pub(crate) mod clipping;
+#[cfg(feature = "sixel")]
+mod palettes;
 #[cfg(feature = "kitty")]
 pub(crate) mod residency;
 #[cfg(all(test, any(feature = "kitty", feature = "sixel")))]
@@ -46,6 +48,8 @@ pub(crate) struct KittyHostState {
     #[cfg(feature = "kitty")]
     next_host_id: u32,
     cache: cache::Cache,
+    #[cfg(feature = "sixel")]
+    sixel: palettes::Palettes,
     protocol: Option<crate::model::ImageProtocol>,
     #[cfg(feature = "kitty")]
     content_bytes: std::collections::HashMap<u64, usize>,
@@ -78,6 +82,24 @@ impl KittyHostState {
     /// Place the images rendered next at Kitty layer `z` (negative below the cells' text).
     pub(crate) const fn set_placement_layer(&mut self, z: i16) {
         self.placement_z = z;
+    }
+
+    /// How sixel images get their colours. Images encoded another way are encoded again.
+    #[cfg(feature = "sixel")]
+    pub(crate) fn set_sixel_options(&mut self, options: crate::config::SixelOptions) {
+        if self.sixel.set_options(options) {
+            self.cache.clear();
+        }
+    }
+
+    /// Take the colours of the images rendered next from `source`, which `identity` names among
+    /// this frame's, rather than from each: they are its parts. `None` ends that.
+    #[cfg(feature = "sixel")]
+    pub(crate) fn set_sixel_source(
+        &mut self,
+        source: Option<(palettes::Identity, &std::sync::Arc<PaneImage>)>,
+    ) {
+        self.sixel.set_source(source);
     }
 
     pub(crate) fn set_cancellation(
@@ -424,6 +446,8 @@ impl KittyHostState {
     /// Remove stale placements and release inactive content beyond the host budget.
     /// Commit this candidate only after the enclosing output flush succeeds.
     pub fn finish_frame(&mut self, out: &mut impl Write) -> std::io::Result<()> {
+        #[cfg(feature = "sixel")]
+        self.sixel.finish_frame();
         self.emit_repair(out)?;
         #[cfg(feature = "kitty")]
         {
@@ -754,6 +778,8 @@ pub(crate) fn render_image_clipped(
         } else {
             let token = state.cancellation();
             let decoded = state.cache.decoded(image, shared, token.as_deref())?;
+            #[cfg(feature = "sixel")]
+            let whole = std::sync::Arc::clone(&decoded);
             let (prepared_pixels, pixel_size) = if visible != destination {
                 let mut payload = crate::model::ImagePayload {
                     raw: None,
@@ -780,6 +806,16 @@ pub(crate) fn render_image_clipped(
             };
             let mut encoded = Vec::new();
             if caps.preferred_protocol() != Some(crate::model::ImageProtocol::KittyGraphics) {
+                let mut raster = KittyHostState::default();
+                #[cfg(feature = "sixel")]
+                if caps.preferred_protocol() == Some(crate::model::ImageProtocol::Sixel) {
+                    raster.sixel = state.sixel.for_image(&whole, || {
+                        token
+                            .as_deref()
+                            .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire))
+                    })?;
+                    raster.set_cancellation(token);
+                }
                 emit_pixels(
                     &mut encoded,
                     &fragment,
@@ -787,7 +823,7 @@ pub(crate) fn render_image_clipped(
                     0,
                     0,
                     caps,
-                    &mut KittyHostState::default(),
+                    &mut raster,
                 )?;
                 // Position is placement state, never part of cached content.
                 if encoded.starts_with(b"\x1b[1;1H") {
@@ -930,9 +966,10 @@ fn emit_pixels(
             } else {
                 pixels
             };
-            if let Some(sixel_data) = crate::codec::sixel::encode_cancellable(pixels, || {
-                kitty_state.check_cancelled().is_err()
-            })? {
+            if let Some(sixel_data) = kitty_state
+                .sixel
+                .encode(pixels, || kitty_state.check_cancelled().is_err())?
+            {
                 out.write_all(b"\x1bPq")?;
                 out.write_all(&sixel_data)?;
                 out.write_all(b"\x1b\\")?;

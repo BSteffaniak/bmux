@@ -106,6 +106,64 @@ injected partial-output repair without time thresholds. Coordinator owns
 compilation, full validation,
 and benchmark execution in the reserved shared build resource.
 
+## Sixel colours
+
+Images for Sixel terminals get a palette of their own: an exact one
+of up to 256 registers where the colours fit, else 128 from Wu's quantizer,
+shared with `bmux_gif` (`ImageConfig::sixel` sets both numbers). `codec::sixel::SixelPalette` documents each step.
+Everything is whole numbers, so the bytes are the same on every system.
+
+- **Animations.** A palette is kept while it is nearly as good as a new one, then
+  extended in registers the picture does not use, or a few more, and only then replaced. All
+  parts of one picture in a frame share its palette.
+- **Size.** More registers mean shorter runs. 256 for pictures of more colours
+  (`SixelOptions::approximated`) are worth about 1 dB on the pictures below and 3 on a
+  gradient, for 7 to 57% more bytes. Runs go on over pixels that another register
+  writes later, which saves 15 to 25% without changing a pixel.
+- **Dithering** is off unless asked for (`SixelDither`). Error diffusion makes
+  still areas shimmer; the ordered pattern mostly stays still.
+- **Terminals with fewer registers.** Nothing here asks the terminal how many it
+  has. Set `SixelOptions::colors` for those.
+- **Cropped pane images** are encoded again without changing a colour.
+- `codec::sixel::encode` still writes the fixed 6 x 6 x 6 cube, byte for byte.
+  Only examples, tests and the benchmark use it.
+
+`examples/sixel_quality.rs` measures PNG frames given to it. Below: 20 frames of
+the racer, or 5 of the synthetic picture in `packages/raster/src/bench`, shifted
+a little each time. One thread of a Ryzen 9 7945HX at a load of about 26, so
+times vary by a third from run to run. "Still pixels changed" counts pixels that
+are the same in two frames but were shown in another colour.
+
+| Pictures | Colours | ms, median / worst | choosing them | KiB a frame | PSNR, dB | still pixels changed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| racer, day, 640 x 384 | fixed cube (before) | 1.7 / 1.9 |  | 22 | 25.1 | 0.00% |
+| racer, day, 640 x 384 | adaptive (now) | 4.4 / 5.3 | 2.8 | 28 | 48.9 | 0.07% |
+| racer, day, 640 x 384 | adaptive, ordered | 7.0 / 9.0 | 3.4 | 43 | 48.5 | 0.07% |
+| racer, day, 640 x 384 | adaptive, error diffusion | 9.9 / 12.1 | 2.4 | 105 | 43.0 | 15.12% |
+| racer, night, 640 x 384 | fixed cube (before) | 1.3 / 1.7 |  | 30 | 23.8 | 0.00% |
+| racer, night, 640 x 384 | adaptive (now) | 4.5 / 6.4 | 2.8 | 35 | 45.8 | 0.54% |
+| racer, night, 640 x 384 | adaptive, ordered | 8.4 / 9.0 | 3.7 | 75 | 44.4 | 3.01% |
+| racer, night, 640 x 384 | adaptive, error diffusion | 14.7 / 16.2 | 3.4 | 138 | 41.1 | 29.68% |
+| test picture, 640 x 384 | fixed cube (before) | 1.9 / 2.0 |  | 42 | 24.8 | 0.00% |
+| test picture, 640 x 384 | adaptive (now) | 14.5 / 15.6 | 4.9 | 196 | 42.1 | 0.90% |
+| test picture, 640 x 384 | adaptive, ordered | 15.0 / 17.2 | 4.6 | 233 | 40.6 | 0.96% |
+| test picture, 640 x 384 | adaptive, error diffusion | 21.8 / 22.6 | 3.9 | 252 | 40.6 | 38.65% |
+| racer, day, 1600 x 960 | fixed cube (before) | 9.8 / 10.8 |  | 56 | 25.1 | 0.00% |
+| racer, day, 1600 x 960 | adaptive (now) | 11.3 / 15.5 | 4.4 | 72 | 48.6 | 0.12% |
+| racer, day, 1600 x 960 | adaptive, ordered | 21.8 / 28.6 | 5.4 | 197 | 48.1 | 0.57% |
+| racer, day, 1600 x 960 | adaptive, error diffusion | 45.4 / 53.6 | 4.6 | 595 | 42.2 | 17.14% |
+| racer, night, 1600 x 960 | fixed cube (before) | 7.2 / 11.1 |  | 77 | 23.8 | 0.00% |
+| racer, night, 1600 x 960 | adaptive (now) | 16.8 / 19.8 | 6.9 | 90 | 45.9 | 0.50% |
+| racer, night, 1600 x 960 | adaptive, ordered | 21.8 / 29.0 | 5.5 | 324 | 44.5 | 2.43% |
+| racer, night, 1600 x 960 | adaptive, error diffusion | 57.1 / 63.3 | 6.4 | 749 | 40.5 | 32.00% |
+| test picture, 1600 x 960 | fixed cube (before) | 7.9 / 11.4 |  | 248 | 25.0 | 0.00% |
+| test picture, 1600 x 960 | adaptive (now) | 49.2 / 54.2 | 12.8 | 1126 | 41.8 | 0.00% |
+| test picture, 1600 x 960 | adaptive, ordered | 69.9 / 72.9 | 17.5 | 1294 | 40.4 | 0.00% |
+| test picture, 1600 x 960 | adaptive, error diffusion | 164.0 / 181.3 | 18.5 | 1524 | 40.1 | 39.89% |
+
+Quantizing on the GPU is not worth it: choosing the palette takes 3 to 7 ms of a
+racer frame, and the pixels must come back to be written as text anyway.
+
 ## Read-only transport/base64 audit
 
 Source observations from the initial ownership-v1 checkout (names are more

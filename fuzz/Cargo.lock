@@ -98,6 +98,7 @@ dependencies = [
  "bmux_attach_image_protocol",
  "bmux_cpu_dispatch",
  "bmux_fingerprint",
+ "bmux_gif",
  "bmux_ipc",
  "bmux_raster",
  "bmux_tui",

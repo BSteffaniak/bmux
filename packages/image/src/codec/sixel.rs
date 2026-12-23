@@ -6,9 +6,13 @@
 //! with `#` directives.  The data consists of characters in the range
 //! `0x3F`..`0x7E`, each representing a 6-bit column of pixels.
 
+mod adaptive;
+
 use std::io::Write as _;
 
 use crate::model::{ImagePixelSize, PixelBuffer, PixelFormat};
+
+pub use adaptive::{SixelPalette, encode_adaptive, encode_with};
 
 /// Estimate the pixel dimensions of a sixel image from its raw body data
 /// (the bytes between `ESC P q` and `ESC \`).
@@ -250,7 +254,8 @@ fn paint_sixel_column(
 /// Encode an RGB or RGBA pixel buffer as sixel DCS data (without the ESC P q / ESC \
 /// wrapper).
 ///
-/// Uses a fixed 216-color palette (6x6x6 RGB cube).
+/// Uses a fixed 216-color palette (6x6x6 RGB cube): the same bytes for the same pixels as
+/// ever, but gradients show bands. [`encode_adaptive`] picks the colors for the picture.
 pub fn encode(pixels: &PixelBuffer) -> Option<Vec<u8>> {
     encode_cancellable(pixels, || false).expect("uncancelled Sixel")
 }

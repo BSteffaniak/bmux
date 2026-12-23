@@ -1536,8 +1536,13 @@ fn encode_projected_payload(image: &PaneImage) -> std::io::Result<Vec<u8>> {
         .ok_or_else(|| std::io::Error::other("projected image has no pixels"))?;
     #[cfg(feature = "sixel")]
     if image.protocol == ImageProtocol::Sixel {
-        return crate::codec::sixel::encode(pixels)
-            .ok_or_else(|| std::io::Error::other("could not encode projected Sixel image"));
+        // With a register for each colour of the image it is cut from, so none changes.
+        return crate::codec::sixel::encode_adaptive(
+            pixels,
+            &crate::config::SixelOptions::default(),
+            || false,
+        )?
+        .ok_or_else(|| std::io::Error::other("could not encode projected Sixel image"));
     }
     let color = match pixels.format {
         crate::model::PixelFormat::Rgb8 => 3u8,

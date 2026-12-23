@@ -14,6 +14,8 @@ version     = { workspace = true }
 bmux_attach_image_protocol = { workspace = true }
 bmux_cpu_dispatch          = { workspace = true }
 bmux_fingerprint           = { workspace = true }
+# Its quantizer picks the colours of sixel images.
+bmux_gif                   = { workspace = true, optional = true }
 bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats", "threads"] }
 bmux_tui                   = { workspace = true }
@@ -48,6 +50,10 @@ harness           = false
 name              = "image_pipeline"
 required-features = ["kitty", "sixel", "iterm2"]
 
+[[example]]
+name              = "sixel_quality"
+required-features = ["sixel"]
+
 [features]
 compression-lz4 = ["bmux_ipc/compression-lz4"]
 compression-zstd = ["bmux_ipc/compression-zstd"]
@@ -56,6 +62,7 @@ fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_cpu_dispatch/fail-on-warnings",
     "bmux_fingerprint/fail-on-warnings",
+    "bmux_gif?/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
@@ -63,4 +70,4 @@ fail-on-warnings = [
 ]
 iterm2 = []
 kitty = ["dep:switchy_deflate"]
-sixel = []
+sixel = ["dep:bmux_gif"]

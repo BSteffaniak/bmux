@@ -19,7 +19,7 @@ pub mod registry;
 pub mod stream;
 pub mod tui;
 
-pub use config::ImageConfig;
+pub use config::{ImageConfig, SixelDither, SixelOptions};
 pub use host_caps::HostImageCapabilities;
 pub use intercept::{ImageInterceptor, InterceptResult};
 pub use model::*;

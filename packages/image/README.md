@@ -11,7 +11,8 @@ alongside text. Feature-gated per protocol.
 
 ## Features
 
-- **Sixel** graphics interception and registry (`sixel` feature)
+- **Sixel** graphics interception and registry, and images with a palette of
+  their own (`sixel` feature)
 - **Kitty** graphics protocol support (`kitty` feature)
 - **iTerm2** inline image protocol support (`iterm2` feature)
 - Host capability detection for negotiating supported protocols
