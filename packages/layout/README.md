@@ -39,13 +39,14 @@ is written for this engine (no Taffy dependency).
      filling, `column-span: all`, column rule geometry (`Fragment::column_rules`). Column
      content is fragmented (see below): boxes taller than a column break between their
      lines and children. Columns are no taller than `max-height` (the rest overflows into
-     more columns). Spanners split the content into column sets: a direct child spans
-     itself, and a spanner deeper in the container's formatting context
-     (`multicol::spans_columns`: block containers of that context all the way up) ends the
-     column content where it sits (its flow commits the margins and floats before it and
-     hoists it to the container), so the content is cut there into the sets before and after
-     it and the boxes around it are sliced. Static positions of absolutely positioned boxes
-     in columns move into the column holding them.
+     more columns). Spanners split the content into column sets: a spanner, a child of the
+     container or deeper in its formatting context (`multicol::spans_columns`: block
+     containers of that context all the way up), ends the column content where it sits (its
+     flow commits the margins and floats before it and hoists it to the container), so the
+     content is cut there into the sets before and after it and the boxes around it are
+     sliced. Static positions of absolutely positioned boxes in columns move into the set
+     they come in (one right before a spanner stays before it) and the column holding them;
+     sets and spanners give the container's baselines in the content's order.
    - **Inline**: white-space processing (collapse / preserve / pre-line / break-spaces, tabs),
      greedy line breaking on `TextMeasurer` segments with hanging spaces and emergency breaks
      (`overflow-wrap`), floats inside lines, atomic inlines with baselines, `vertical-align`
@@ -245,8 +246,8 @@ change does not reach:
   queries asked about (a query for the lowest float bottom, as a nested spanner's position
   makes, and lines reused from the line cache count too) and the highest float ceiling its
   lines asked for, which a replay raises the ceiling to wherever it starts.
-- **Multi-column.** A container whose children are one column set flows them with
-  `layout_flow_children` (records, groups, line cache, in its own cache), so a change lays
+- **Multi-column.** A container's children are one flow, its spanners hoisted from it,
+  laid out with `layout_flow_children` (records, groups, line cache, in its own cache), so a change lays
   out what changed; groups are looked through before fragmentation
   (`fragmentation::ungrouped`). Its column content's break points and flow index are
   collected per top-level box relative to its top (`fragmentation::analyze`) and kept

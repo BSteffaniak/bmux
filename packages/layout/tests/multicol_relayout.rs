@@ -394,8 +394,9 @@ fn mutate(
                 "break-before:column",
                 "break-inside:avoid",
                 "float:left;width:20px;height:15px",
+                "column-span:all;margin:3px 0",
                 "",
-            ][rng.below(6)];
+            ][rng.below(7)];
             let p = source.element(
                 None,
                 style_from_css(multicol_style.as_ref(), &format!("display:block;{css}")),
@@ -429,7 +430,8 @@ fn mutate(
                 "display:block;break-after:column;margin-bottom:4px",
                 "display:block;break-inside:avoid",
                 "display:block;width:60%",
-            ][rng.below(7)];
+                "display:block;column-span:all",
+            ][rng.below(8)];
             source.set_style(target, style_from_css(multicol_style.as_ref(), css));
             Change {
                 restyled: vec![target],

@@ -44,6 +44,42 @@ fn column_span_all_splits_the_columns() {
     assert_xywh(doc.xywh(0), (0.0, 0.0, 200.0, 40.0));
 }
 
+/// An absolutely positioned box right before a spanner (a child of the container or
+/// deeper) has its static position in the set before the spanner, after that set's
+/// content.
+#[test]
+fn a_static_position_before_a_spanner_stays_in_the_set_before() {
+    for (spanner, abs) in [
+        (
+            r#"<div style="position:absolute;width:5px;height:5px"></div><div style="column-span:all;height:10px"></div>"#,
+            3,
+        ),
+        (
+            r#"<div><div style="position:absolute;width:5px;height:5px"></div><div style="column-span:all;height:10px"></div></div>"#,
+            4,
+        ),
+    ] {
+        let doc = layout(
+            &format!(
+                r#"<div style="column-count:2;column-gap:0;width:200px;position:relative"><div style="height:20px"></div><div style="height:20px"></div>{spanner}<div style="height:10px"></div></div>"#
+            ),
+            400.0,
+        );
+        assert_xywh(doc.xywh(abs), (100.0, 20.0, 5.0, 5.0));
+    }
+}
+
+/// A container's first baseline comes from what comes first: a spanner before any line.
+#[test]
+fn a_spanner_before_the_lines_gives_the_first_baseline() {
+    let doc = layout(
+        r#"<div style="display:flex;align-items:baseline;font-size:10px;line-height:10px"><div style="column-count:2;column-gap:0;width:200px"><div><div style="column-span:all;padding-top:7px">a</div></div><div>b</div></div><div>c</div></div>"#,
+        400.0,
+    );
+    // The spanner's line sits 7px down: the item beside aligns to it.
+    assert_eq!(doc.xywh(5).1, 7.0);
+}
+
 #[test]
 fn column_fill_auto_fills_sequentially() {
     let doc = layout(

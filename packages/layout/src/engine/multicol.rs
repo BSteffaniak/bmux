@@ -7,17 +7,17 @@
 //! at any depth, slicing the boxes that straddle a break; monolithic content taller than a
 //! column overflows it.
 //!
-//! Spanners split the content into column sets. A direct child spans by itself; a spanner
-//! deeper in the container's formatting context ([`spans_columns`]) ends the column content
-//! where it sits (its flow hoists it to the container), and the content is cut there into
-//! the sets before and after it.
+//! Spanners split the content into column sets. A spanner, a child of the container or
+//! deeper in its formatting context ([`spans_columns`]), ends the column content where it
+//! sits (its flow hoists it to the container), and the content is cut there into the sets
+//! before and after it. The content is one flow either way, with its children's records.
 
 use std::sync::Arc;
 
-use bmux_css::properties::keywords::{ColumnFill, ColumnSpan};
+use bmux_css::properties::keywords::ColumnFill;
 use bmux_css::properties::values::Gap;
 
-use super::block::{Bfc, FlowCb, FlowOut, layout_flow_child, layout_flow_children, layout_spanner};
+use super::block::{Bfc, FlowCb, FlowOut, layout_flow_children, layout_spanner};
 use super::{Engine, Hoisted, inline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::Fragment;
@@ -58,10 +58,10 @@ pub fn column_geometry(count: Option<u32>, width: Option<f32>, u: f32, gap: f32)
     (n, w)
 }
 
-/// Whether in-flow block-level box `id` (with `column-span: all`) below a multi-column
-/// container's direct children spans its columns (§6.1): the nearest formatting context
-/// root above it is a multi-column container, reached through block containers of that
-/// container's formatting context.
+/// Whether in-flow block-level box `id` (with `column-span: all`) spans the columns of a
+/// multi-column container (§6.1): the nearest formatting context root above it is a
+/// multi-column container, reached through block containers of that container's
+/// formatting context (or it is the container's child).
 #[must_use]
 pub fn spans_columns(tree: &BoxTree, id: BoxId) -> bool {
     let mut at = tree.get(id).parent;
@@ -71,19 +71,11 @@ pub fn spans_columns(tree: &BoxTree, id: BoxId) -> bool {
             return false;
         }
         if b.establishes_independent_context() {
-            // A direct child spans as its own segment.
-            return super::is_multicol(tree, parent) && Some(parent) != tree.get(id).parent;
+            return super::is_multicol(tree, parent);
         }
         at = b.parent;
     }
     false
-}
-
-/// A run of column content, or a spanner (a direct block-level child with
-/// `column-span: all`).
-enum Segment {
-    Columns(Vec<BoxId>),
-    Spanner(BoxId),
 }
 
 /// The geometry and filling of a container's columns.
@@ -284,30 +276,6 @@ pub fn layout_multicol(
         height: None,
         mode: cb.mode,
     };
-    let mut segments: Vec<Segment> = Vec::new();
-    if b.inline_content {
-        segments.push(Segment::Columns(Vec::new()));
-    } else {
-        let mut current = Vec::new();
-        for &child in &b.children {
-            let cs = &tree.get(child).style;
-            if cs.reset.column_span == ColumnSpan::All
-                && !cs.is_floated()
-                && !cs.is_absolutely_positioned()
-            {
-                if !current.is_empty() {
-                    segments.push(Segment::Columns(std::mem::take(&mut current)));
-                }
-                segments.push(Segment::Spanner(child));
-            } else {
-                current.push(child);
-            }
-        }
-        if !current.is_empty() || segments.is_empty() {
-            segments.push(Segment::Columns(current));
-        }
-    }
-    let single_segment = segments.len() == 1;
     // Inside an outer fragmentation, keep the column sets' content and the spanners for it
     // (CSS Multi-column 1 §8): each set fills rows of columns per outer fragmentainer.
     let keep = e.fragmenting && cb.mode == super::Mode::Layout;
@@ -318,136 +286,131 @@ pub fn layout_multicol(
     // The break points of the column content's boxes the last layout had too are reused.
     let old_breaks = std::mem::take(&mut e.cache[id.index()].breaks);
     let mut memo = fragmentation::Reuse::new(&old_breaks);
-    for segment in segments {
-        match segment {
-            Segment::Spanner(child) => {
-                top += spanner(e, child, span_cb, top, &mut out, keep.then_some(&mut parts));
-            }
-            Segment::Columns(children) => {
-                let mut bfc = Bfc::default();
-                let mut part = FlowOut::default();
-                // Column content is fragmented: multi-column containers inside it keep their
-                // own column content for this one's fragmentation.
-                let outer = std::mem::replace(&mut e.fragmenting, true);
-                // Columns are filled from the whole content: it never stops early.
-                let progressive = std::mem::replace(&mut e.progressive, false);
-                if b.inline_content {
-                    inline::layout_inline_content(e, id, &mut bfc, column_cb, &mut part);
-                } else if single_segment {
-                    // All the children: flowed as a block container's are, with their
-                    // records (and groups) kept in the container's cache, so a change lays
-                    // out what changed and replays the rest.
-                    layout_flow_children(e, id, &mut bfc, column_cb, &mut part);
-                } else {
-                    for child in children {
-                        layout_flow_child(e, child, &mut bfc, column_cb, &mut part);
-                    }
-                }
-                e.progressive = progressive;
-                e.fragmenting = outer;
-                let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
-                // Fragmentation cuts the content's top-level boxes: groups (of a wide
-                // container's children) are looked through.
-                let items = fragmentation::ungrouped(std::mem::take(&mut part.children));
-                // Spanners deeper in the content end column sets where they sit.
-                let mut spanners = Vec::new();
-                if part
-                    .hoisted
-                    .iter()
-                    .any(|h| !tree.get(h.id).style.is_absolutely_positioned())
-                {
-                    let (inner, abs): (Vec<_>, Vec<_>) = std::mem::take(&mut part.hoisted)
-                        .into_iter()
-                        .partition(|h| !tree.get(h.id).style.is_absolutely_positioned());
-                    spanners = inner;
-                    part.hoisted = abs;
-                    spanners.sort_by(|a, b| a.static_pos.y.total_cmp(&b.static_pos.y));
-                }
-                let fragmenting = crate::probe::stage(crate::probe::Stage::Fragmentation);
-                let info = super::Kept {
-                    tree,
-                    cache: &*e.cache,
-                };
-                let mut sets = Vec::with_capacity(spanners.len() + 1);
-                if spanners.is_empty() {
-                    sets.push(fill(
-                        &cols,
-                        (items, total),
-                        &info,
-                        single_segment,
-                        std::mem::take(&mut part.hoisted),
-                        &mut memo,
-                    ));
-                } else {
-                    let end = total.max(fragmentation::content_end(&items));
-                    let mut hoisted = std::mem::take(&mut part.hoisted);
-                    let mut from = 0.0;
-                    let bounds: Vec<f32> = spanners.iter().map(|s| s.static_pos.y).collect();
-                    for (index, to) in bounds.iter().copied().chain([end]).enumerate() {
-                        let to = to.max(from);
-                        let last = index == bounds.len();
-                        let set_items = if to > from + EPSILON {
-                            fragmentation::cut(&items, &info, &fragmentation::Slice::new(from, to))
-                        } else {
-                            Vec::new()
-                        };
-                        let (here, rest): (Vec<_>, Vec<_>) = hoisted
-                            .into_iter()
-                            .partition(|h| last || h.static_pos.y < to - EPSILON);
-                        hoisted = rest;
-                        let here = here
-                            .into_iter()
-                            .map(|h| h.translated(Point::new(0.0, -from)))
-                            .collect();
-                        sets.push(fill(
-                            &cols,
-                            (set_items, to - from),
-                            &info,
-                            false,
-                            here,
-                            &mut memo,
-                        ));
-                        from = to;
-                    }
-                }
-                drop(fragmenting);
-                // Baselines stay in the first column.
-                if out.first_baseline.is_none() {
-                    out.first_baseline = part.first_baseline.map(|v| v + top);
-                }
-                if let Some(last) = part.last_baseline {
-                    out.last_baseline = Some(last + top);
-                }
-                for (index, (set, flow)) in sets.into_iter().enumerate() {
-                    if index > 0 {
-                        let child = spanners[index - 1].id;
-                        top +=
-                            spanner(e, child, span_cb, top, &mut out, keep.then_some(&mut parts));
-                    }
-                    let offset = Point::new(0.0, top);
-                    out.children
-                        .extend(set.children.into_iter().map(|(p, f)| (p + offset, f)));
-                    out.hoisted
-                        .extend(set.hoisted.into_iter().map(|h| h.translated(offset)));
-                    rules.extend(set.rules.into_iter().map(|r| r.translate(offset)));
-                    if keep && (set.height > EPSILON || !flow.items.is_empty()) {
-                        parts.push(fragmentation::ColumnPart::Set(Box::new(
-                            fragmentation::ColumnSet {
-                                top,
-                                height: set.height,
-                                items: flow.items,
-                                points: flow.points,
-                                end: flow.end,
-                                index: flow.index,
-                                // A set before a spanner balances.
-                                balance: true,
-                            },
-                        )));
-                    }
-                    top += set.height;
-                }
-            }
+    let mut bfc = Bfc::default();
+    let mut part = FlowOut::default();
+    // Column content is fragmented: multi-column containers inside it keep their own
+    // column content for this one's fragmentation.
+    let outer = std::mem::replace(&mut e.fragmenting, true);
+    // Columns are filled from the whole content: it never stops early.
+    let progressive = std::mem::replace(&mut e.progressive, false);
+    if b.inline_content {
+        inline::layout_inline_content(e, id, &mut bfc, column_cb, &mut part);
+    } else {
+        // Flowed as a block container's children are, with their records (and groups)
+        // kept in the container's cache, so a change lays out what changed and replays
+        // the rest. Spanners, its children or deeper, are hoisted where they sit.
+        layout_flow_children(e, id, &mut bfc, column_cb, &mut part);
+    }
+    e.progressive = progressive;
+    e.fragmenting = outer;
+    let total = bfc.commit().max(bfc.floats.bottom().unwrap_or(0.0));
+    // Fragmentation cuts the content's top-level boxes: groups (of a wide container's
+    // children) are looked through.
+    let items = fragmentation::ungrouped(std::mem::take(&mut part.children));
+    // Spanners end column sets where they sit; absolutely positioned boxes go to the set
+    // they come in (the content's order, so one right before a spanner stays before it).
+    let mut spanners = Vec::new();
+    let mut abs: Vec<Vec<Hoisted>> = vec![Vec::new()];
+    for h in std::mem::take(&mut part.hoisted) {
+        if tree.get(h.id).style.is_absolutely_positioned() {
+            abs[spanners.len()].push(h);
+        } else {
+            spanners.push(h);
+            abs.push(Vec::new());
         }
+    }
+    let fragmenting = crate::probe::stage(crate::probe::Stage::Fragmentation);
+    let info = super::Kept {
+        tree,
+        cache: &*e.cache,
+    };
+    let mut sets = Vec::with_capacity(spanners.len() + 1);
+    // Where each set starts in the content.
+    let mut froms = Vec::with_capacity(spanners.len() + 1);
+    if spanners.is_empty() {
+        froms.push(0.0);
+        sets.push(fill(
+            &cols,
+            (items, total),
+            &info,
+            true,
+            abs.pop().unwrap_or_default(),
+            &mut memo,
+        ));
+    } else {
+        let end = total.max(fragmentation::content_end(&items));
+        let mut ranges = Vec::with_capacity(spanners.len() + 1);
+        let mut from: f32 = 0.0;
+        for to in spanners.iter().map(|s| s.static_pos.y).chain([end]) {
+            let to = to.max(from);
+            ranges.push((from, to));
+            from = to;
+        }
+        let reaching = reaching_sets(&items, &ranges);
+        for ((&(from, to), here), set_items) in ranges.iter().zip(abs).zip(reaching) {
+            let set_items = if to > from + EPSILON {
+                fragmentation::cut(&set_items, &info, &fragmentation::Slice::new(from, to))
+            } else {
+                Vec::new()
+            };
+            let here = here
+                .into_iter()
+                .map(|h| h.translated(Point::new(0.0, -from)))
+                .collect();
+            froms.push(from);
+            sets.push(fill(
+                &cols,
+                (set_items, to - from),
+                &info,
+                false,
+                here,
+                &mut memo,
+            ));
+        }
+    }
+    drop(fragmenting);
+    // Baselines stay in the first column of the set holding them; sets and spanners give
+    // theirs in the content's order.
+    let in_set = |y: f32| {
+        let set = froms.partition_point(|&f| f <= y).saturating_sub(1);
+        (set, y - froms[set])
+    };
+    let first_baseline = part.first_baseline.map(in_set);
+    let last_baseline = part.last_baseline.map(in_set);
+    for (index, (set, flow)) in sets.into_iter().enumerate() {
+        if index > 0 {
+            let child = spanners[index - 1].id;
+            top += spanner(e, child, span_cb, top, &mut out, keep.then_some(&mut parts));
+        }
+        if let Some((_, y)) = first_baseline.filter(|&(s, _)| s == index)
+            && out.first_baseline.is_none()
+        {
+            out.first_baseline = Some(top + y);
+        }
+        if let Some((_, y)) = last_baseline.filter(|&(s, _)| s == index) {
+            out.last_baseline = Some(top + y);
+        }
+        let offset = Point::new(0.0, top);
+        out.children
+            .extend(set.children.into_iter().map(|(p, f)| (p + offset, f)));
+        out.hoisted
+            .extend(set.hoisted.into_iter().map(|h| h.translated(offset)));
+        rules.extend(set.rules.into_iter().map(|r| r.translate(offset)));
+        if keep && (set.height > EPSILON || !flow.items.is_empty()) {
+            parts.push(fragmentation::ColumnPart::Set(Box::new(
+                fragmentation::ColumnSet {
+                    top,
+                    height: set.height,
+                    items: flow.items,
+                    points: flow.points,
+                    end: flow.end,
+                    index: flow.index,
+                    // A set before a spanner balances.
+                    balance: true,
+                },
+            )));
+        }
+        top += set.height;
     }
     e.cache[id.index()].breaks = memo.finish();
     e.trash.breaks(old_breaks);
@@ -471,6 +434,27 @@ pub fn layout_multicol(
         end: top,
         rules,
     }
+}
+
+/// The content items each column set (`ranges` of the content, in order) may take a piece
+/// of: those whose box or overflow reaches into its range (an item reaching over a spanner
+/// goes to every set it reaches), in content order. Cutting a set from these alone gives
+/// what cutting it from all the items gives, at the cost of the items around it.
+fn reaching_sets(
+    items: &[(Point, Arc<Fragment>)],
+    ranges: &[(f32, f32)],
+) -> Vec<Vec<(Point, Arc<Fragment>)>> {
+    let mut sets = vec![Vec::new(); ranges.len()];
+    for (origin, fragment) in items {
+        let top = origin.y + fragment.overflow.y.min(0.0) - EPSILON;
+        let bottom = origin.y + fragment.overflow.bottom().max(fragment.size.height) + EPSILON;
+        let first = ranges.partition_point(|&(_, to)| to < top);
+        let last = ranges.partition_point(|&(from, _)| from <= bottom);
+        for set in &mut sets[first..last.max(first)] {
+            set.push((*origin, Arc::clone(fragment)));
+        }
+    }
+    sets
 }
 
 /// Lays out spanner `child` across the columns at `top` into `out` (and, when kept, its
