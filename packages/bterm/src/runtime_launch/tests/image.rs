@@ -3,10 +3,11 @@ use super::*;
 use crate::compatibility::TestBundle;
 
 fn spec(root: &Root, bundle: &TestBundle) -> RuntimeLaunchSpec {
-    // The shell reports which file it runs from, then stays until told to go.
+    // The shell reports which file it runs from, then stays until told to go, or
+    // until its directory is cleaned up (a failed test never tells it).
     let mut spec = shell_spec(
         root,
-        "readlink /proc/$$/exe > done; echo \"$0\" >> done; tr '\\0' '\\n' < /proc/$$/cmdline | head -n 1 >> done; : > ready; while [ ! -f release ]; do sleep 0.01; done",
+        "readlink /proc/$$/exe > done; echo \"$0\" >> done; tr '\\0' '\\n' < /proc/$$/cmdline | head -n 1 >> done; : > ready; while [ -f ready ] && [ ! -f release ]; do sleep 0.01; done",
     );
     spec.executable = bundle.companion();
     spec.image = Some(bundle.admitted());

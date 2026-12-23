@@ -176,6 +176,18 @@ fn probe_fixture_paths(root: &Root) -> bmux_config::ConfigPaths {
     )
 }
 
+/// Close a server's socket and wait until it refuses connections: another test's
+/// child may hold a copy of the listener until it executes.
+#[cfg(unix)]
+fn stop_listening(listener: std::os::unix::net::UnixListener, paths: &bmux_config::ConfigPaths) {
+    drop(listener);
+    let address = bmux_socket_path::address(&paths.server_socket()).unwrap();
+    bmux_test_support::wait::until("the closed socket to refuse connections", || {
+        std::os::unix::net::UnixStream::connect(&address)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+    });
+}
+
 #[cfg(unix)]
 #[switchy_async::test]
 async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
@@ -191,7 +203,7 @@ async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
         bmux_socket_path::address(&paths.server_socket()).unwrap(),
     )
     .unwrap();
-    drop(stale);
+    stop_listening(stale, &paths);
     assert!(
         probe_paths(&paths, Duration::from_millis(100))
             .await
@@ -361,7 +373,8 @@ async fn reconciliation_expiry_preserves_the_live_owner_claim() {
         Err(std::fs::TryLockError::WouldBlock)
     ));
     assert!(path.exists());
-    drop(owner);
+    // Not by closing it: another test's child may hold a copy until it executes.
+    owner.unlock().unwrap();
     waiter.try_lock().unwrap();
 }
 
@@ -460,7 +473,8 @@ async fn server_claim_survives_lost_frontend_startup_lock_before_readiness() {
         !spec.diagnostic_file.exists(),
         "must not launch while server owns pre-readiness claim"
     );
-    drop(server_claim);
+    // Not by closing it: another test's child may hold a copy until it executes.
+    server_claim.unlock().unwrap();
     assert_eq!(
         probe_paths(&paths, Duration::from_millis(100))
             .await
@@ -485,7 +499,7 @@ async fn owned_stopped_socket_is_reclaimable_but_frontend_never_unlinks() {
         format!("bmux-endpoint-v1 {} {}\n", metadata.dev(), metadata.ino()),
     )
     .unwrap();
-    drop(socket);
+    stop_listening(socket, &paths);
     assert_eq!(
         probe_paths(&paths, Duration::from_millis(100))
             .await
@@ -590,7 +604,8 @@ async fn ownership_contention_times_out_without_unlinking_lock() {
         .unwrap_err();
     assert!(error.to_string().contains("timed out"));
     assert!(spec.ownership_file.exists());
-    drop(lock);
+    // Not by closing it: another test's child may hold a copy until it executes.
+    lock.unlock().unwrap();
     assert!(
         OpenOptions::new()
             .write(true)

@@ -639,6 +639,8 @@ mod tests {
             verified.artifact_set_sha256,
             plugin_verified.artifact_set_sha256
         );
+        // A writer waits for a verified bundle's holders: let go first.
+        drop((verified, plugin_verified));
         // Same length, different bytes: executable metadata is not identity.
         std::fs::write(root.join("bmux"), b"replaced companion").unwrap();
         assert!(

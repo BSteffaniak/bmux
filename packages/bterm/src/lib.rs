@@ -9,6 +9,7 @@ pub mod configuration;
 #[cfg(target_os = "linux")]
 mod desktop;
 pub mod headless;
+mod held_lock;
 mod links;
 mod managed_storage;
 pub mod pane_zoom;

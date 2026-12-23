@@ -700,15 +700,15 @@ async fn probe_paths(paths: &bmux_config::ConfigPaths, timeout: Duration) -> Res
                 .write(true)
                 .open(&claim_path)
                 .context("inspect selected runtime lifetime claim")?;
-            match claim.try_lock() {
-                Ok(()) => {}
+            let claim = match crate::held_lock::HeldLock::try_new(claim) {
+                Ok(claim) => claim,
                 Err(std::fs::TryLockError::WouldBlock) => return Ok(RuntimeProbe::Starting),
                 Err(std::fs::TryLockError::Error(error)) => {
                     return Err(error).context("inspect selected lifetime ownership");
                 }
-            }
+            };
             #[cfg(unix)]
-            if let Some(state) = classify_stopped_unix(paths, &claim_path, claim, &error)? {
+            if let Some(state) = classify_stopped_unix(paths, &claim_path, &claim, &error)? {
                 return Ok(state);
             }
             #[cfg(windows)]
@@ -733,12 +733,11 @@ async fn probe_paths(paths: &bmux_config::ConfigPaths, timeout: Duration) -> Res
 fn classify_stopped_unix(
     paths: &bmux_config::ConfigPaths,
     claim_path: &std::path::Path,
-    claim: std::fs::File,
+    mut claim: &std::fs::File,
     error: &bmux_error::Error,
 ) -> Result<Option<RuntimeProbe>> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    let mut claim = claim;
     let named = std::fs::symlink_metadata(claim_path)?;
     let opened = claim.metadata()?;
     bmux_error::ensure!(

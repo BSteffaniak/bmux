@@ -1,3 +1,4 @@
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::process::Command;
 
@@ -83,6 +84,20 @@ impl Bundle {
 fn executable(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A child another test starts meanwhile holds a copy of the file just written
+    // until it executes, which would make this one busy to run and to lease.
+    let file = File::open(path).unwrap();
+    // SAFETY: fcntl on a borrowed open descriptor with integer arguments.
+    let lease = |kind| unsafe {
+        libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::c_int::from(kind)) == 0
+    };
+    bmux_test_support::wait::until("the new file to have no writer", || {
+        // Any other error: a file system without leases.
+        lease(libc::F_RDLCK)
+            || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
+    });
+    // Not by closing it: a copy of this file would keep the lease as well.
+    lease(libc::F_UNLCK);
 }
 
 fn output(program: &Path) -> String {

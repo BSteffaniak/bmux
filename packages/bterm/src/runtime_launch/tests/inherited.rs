@@ -110,5 +110,12 @@ async fn inherited_claim_is_a_regular_file_and_child_is_detached() {
         "detached fixture failed: {status}; diagnostics: {}",
         std::fs::read_to_string(&spec.diagnostic_file).unwrap()
     );
-    contender.try_lock().unwrap();
+    // Another test's child may hold a copy of the closed claim until it executes.
+    wait_for_reconciliation_claim(
+        &contender,
+        Instant::now() + HANG_GUARD,
+        Duration::from_millis(5),
+    )
+    .await
+    .unwrap();
 }

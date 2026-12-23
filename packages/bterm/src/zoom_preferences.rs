@@ -216,7 +216,7 @@ impl PreferenceStore {
             lock.metadata()?.is_file(),
             "zoom preference lock must be a regular file"
         );
-        lock.try_lock()
+        let _lock = crate::held_lock::HeldLock::try_new(lock)
             .context("zoom preferences are being saved by another window")?;
         let mut document = self.read_document()?;
         let mut entry = if let Some(index) = document
