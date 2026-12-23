@@ -424,7 +424,7 @@ impl<W: Write> AnimationEncoder<W> {
         height: u16,
         options: AnimationOptions,
     ) -> Result<Self, EncodeError> {
-        let pool = (options.threads > 1).then(|| Arc::new(WorkerPool::new(options.threads, None)));
+        let pool = (options.threads > 1).then(|| Arc::new(WorkerPool::new(options.threads)));
         Self::build(writer, width, height, options, pool)
     }
 

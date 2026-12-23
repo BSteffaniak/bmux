@@ -57,24 +57,11 @@ pub(crate) fn caller_environment() -> Vec<EnvironmentEntry> {
     entries
 }
 
-/// Let everything else go first: the calling thread runs below the others.
-/// Best effort.
-pub(crate) fn lower_export_thread_priority() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
-    };
-    // SAFETY: the pseudo-handle of the calling thread is always valid.
-    unsafe {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    }
-}
-
-/// Make a process an export starts give way like the export's threads do, and
-/// open no console window.
+/// Keep a process an export starts from opening a console window.
 pub(crate) fn prepare_export_child(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS};
-    command.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Whether NVENC could exist here; ffmpeg finds out.

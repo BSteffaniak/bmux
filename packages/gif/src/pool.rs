@@ -58,10 +58,10 @@ pub struct WorkerPool {
 }
 
 impl WorkerPool {
-    /// A pool of `threads` workers, each calling `on_start` first (to lower its
-    /// own priority, say). Workers the system refuses to start are left out.
+    /// A pool of `threads` workers. Those the system refuses to start are left
+    /// out.
     #[must_use]
-    pub fn new(threads: usize, on_start: Option<fn()>) -> Self {
+    pub fn new(threads: usize) -> Self {
         let shared = Arc::new(Shared::default());
         let workers = (0..threads)
             .map_while(|index| {
@@ -69,9 +69,6 @@ impl WorkerPool {
                 Builder::new()
                     .name(format!("gif-worker-{index}"))
                     .spawn(move || {
-                        if let Some(on_start) = on_start {
-                            on_start();
-                        }
                         while let Some(job) = shared.next() {
                             // A panicking job drops what it would have answered
                             // through, which its owner sees; the worker goes on.
@@ -179,7 +176,7 @@ mod tests {
     #[test]
     fn map_keeps_order_for_every_thread_count() {
         for threads in [0, 1, 2, 7, 16] {
-            let pool = WorkerPool::new(threads, None);
+            let pool = WorkerPool::new(threads);
             assert_eq!(pool.threads(), threads);
             for count in [0, 1, 2, 5, 100] {
                 let items: Vec<usize> = (0..count).collect();
@@ -190,22 +187,8 @@ mod tests {
     }
 
     #[test]
-    fn every_worker_runs_the_start_hook_before_any_job() {
-        static STARTED: AtomicUsize = AtomicUsize::new(0);
-        fn started() {
-            STARTED.fetch_add(1, Ordering::SeqCst);
-        }
-        let pool = WorkerPool::new(3, Some(started));
-        let (sender, receiver) = mpsc::channel();
-        pool.submit(move || sender.send(STARTED.load(Ordering::SeqCst)).unwrap());
-        assert!(receiver.recv().unwrap() > 0);
-        drop(pool);
-        assert_eq!(STARTED.load(Ordering::SeqCst), 3);
-    }
-
-    #[test]
     fn dropping_the_pool_discards_waiting_jobs_and_joins_running_ones() {
-        let pool = WorkerPool::new(1, None);
+        let pool = WorkerPool::new(1);
         let ran = Arc::new(AtomicUsize::new(0));
         let (started, running) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
@@ -232,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_panicking_job_does_not_take_its_worker_along() {
-        let pool = WorkerPool::new(1, None);
+        let pool = WorkerPool::new(1);
         pool.submit(|| panic!("expected by this test"));
         assert_eq!(pool.map(vec![1, 2, 3], |item| item + 1), [2, 3, 4]);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

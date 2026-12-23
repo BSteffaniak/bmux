@@ -210,8 +210,8 @@ pub(crate) const fn format_extension(format: RecordingExportFormat) -> &'static 
 }
 
 /// Worker threads for `settings`: rows are drawn and frames compressed on them
-/// while the export's own thread replays the recording. Half the cores, so an
-/// export leaves room even where priorities are not honoured.
+/// while the calling thread replays the recording. Half the cores, so an export
+/// leaves room for panes.
 fn worker_threads(settings: &RecordingExportSettings) -> usize {
     match settings.threads {
         0 => std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1)),
@@ -335,50 +335,48 @@ fn export_recording_for_recording_dir(
     let terminal_profile = recording_profile.as_ref().or(host_profile.as_ref());
 
     let format = resolve_format(settings, output);
-    let written = on_export_thread(|| {
-        export_frames(
-            &events,
-            output,
-            settings,
-            format,
-            speed,
-            fps,
-            max_duration,
-            max_frames,
-            terminal_profile,
-            recording_profile.as_ref(),
-            host_profile.as_ref(),
-            renderer,
-            cell_size,
-            cell_width,
-            cell_height,
-            scale_percent,
-            font_family,
-            font_size,
-            line_height,
-            font_path,
-            palette_source,
-            palette_foreground,
-            palette_background,
-            palette_color,
-            cursor,
-            cursor_shape,
-            cursor_blink,
-            cursor_blink_period_ms,
-            cursor_color,
-            cursor_profile,
-            cursor_solid_after_activity_ms,
-            cursor_solid_after_input_ms,
-            cursor_solid_after_output_ms,
-            cursor_solid_after_cursor_ms,
-            cursor_paint_mode,
-            cursor_text_mode,
-            cursor_bar_width_pct,
-            cursor_underline_height_pct,
-            export_metadata,
-            show_progress,
-        )
-    })?;
+    let written = export_frames(
+        &events,
+        output,
+        settings,
+        format,
+        speed,
+        fps,
+        max_duration,
+        max_frames,
+        terminal_profile,
+        recording_profile.as_ref(),
+        host_profile.as_ref(),
+        renderer,
+        cell_size,
+        cell_width,
+        cell_height,
+        scale_percent,
+        font_family,
+        font_size,
+        line_height,
+        font_path,
+        palette_source,
+        palette_foreground,
+        palette_background,
+        palette_color,
+        cursor,
+        cursor_shape,
+        cursor_blink,
+        cursor_blink_period_ms,
+        cursor_color,
+        cursor_profile,
+        cursor_solid_after_activity_ms,
+        cursor_solid_after_input_ms,
+        cursor_solid_after_output_ms,
+        cursor_solid_after_cursor_ms,
+        cursor_paint_mode,
+        cursor_text_mode,
+        cursor_bar_width_pct,
+        cursor_underline_height_pct,
+        export_metadata,
+        show_progress,
+    )?;
 
     switchy_log::info!(
         recording_id = %recording_id,
@@ -388,22 +386,6 @@ fn export_recording_for_recording_dir(
         "recording export completed"
     );
     Ok(written)
-}
-
-/// Run an export on a thread of its own that everything else preempts. The
-/// calling thread belongs to the host, and could not get its priority back.
-fn on_export_thread<T: Send>(export: impl FnOnce() -> Result<T> + Send) -> Result<T> {
-    switchy_thread::thread::scope(|scope| {
-        switchy_thread::thread::Builder::new()
-            .name("bmux-export".into())
-            .spawn_scoped(scope, || {
-                crate::platform::lower_export_thread_priority();
-                export()
-            })
-            .context("failed starting the export thread")?
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
 }
 
 fn ensure_supported_manifest(recording_dir: &Path) -> Result<()> {
@@ -1357,10 +1339,7 @@ fn export_frames(
     export_metadata: Option<&str>,
     show_progress: bool,
 ) -> Result<PathBuf> {
-    let workers = Arc::new(WorkerPool::new(
-        worker_threads(settings),
-        Some(crate::platform::lower_export_thread_priority),
-    ));
+    let workers = Arc::new(WorkerPool::new(worker_threads(settings)));
     let mut profiler = ExportProfiler::new(workers.threads());
     let speed = if speed <= 0.0 { 1.0 } else { speed };
     // Delays below 20ms are clamped by common GIF viewers. Sample less,

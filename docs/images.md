@@ -203,9 +203,8 @@ GIF exports write only the part of each frame that changed, with exact colours
 whenever a frame's changed area has at most 255 colours, and merge frames
 that show nothing new. At most two exports run at once; others wait.
 
-Exports run on half the machine's cores (`recording.export.threads` sets
-another number; the GIF is the same for any) at the lowest priority, so panes
-stay responsive meanwhile.
+Exports run on half the machine's cores, which leaves the others to panes.
+`recording.export.threads` sets another number; the GIF is the same for any.
 
 ### Video export
 

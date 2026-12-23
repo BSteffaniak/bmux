@@ -617,7 +617,7 @@ mod tests {
             (7, 20, 5, 9, 19),
             (1, 7, 4, 17, 34),
         ] {
-            let pool = Arc::new(WorkerPool::new(threads, None));
+            let pool = Arc::new(WorkerPool::new(threads));
             let (width, height) = (usize::from(cols * cell_w), usize::from(rows * cell_h));
             let mut renderer =
                 RowRenderer::new(width, height, rows, cell_w, cell_h, &options, pool).unwrap();

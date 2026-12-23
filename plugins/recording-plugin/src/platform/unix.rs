@@ -60,55 +60,8 @@ pub(crate) fn caller_environment() -> Vec<EnvironmentEntry> {
     entries
 }
 
-/// Let everything else go first: the calling thread, and on Linux what it starts
-/// (threads and processes), only take CPU time nobody else wants. Panes, clients
-/// and the server's own threads preempt an export at once. Best effort.
-pub(crate) fn lower_export_thread_priority() {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        const IOPRIO_WHO_PROCESS: libc::c_int = 1;
-        // `<linux/ioprio.h>`: the last level of the best-effort class.
-        const IOPRIO_LAST_BE: libc::c_int = (2 << 13) | 7;
-        // SAFETY: a zeroed `sched_param` is valid (priority 0, the only one
-        // `SCHED_IDLE` takes), and it outlives the call it is passed to. The
-        // rest takes scalars; `0` is the calling thread.
-        unsafe {
-            let parameters = core::mem::zeroed::<libc::sched_param>();
-            let idle = libc::pthread_setschedparam(
-                libc::pthread_self(),
-                libc::SCHED_IDLE,
-                &raw const parameters,
-            );
-            if idle != 0 {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
-            }
-            libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_LAST_BE);
-        }
-    }
-    #[cfg(target_vendor = "apple")]
-    // SAFETY: acts on the calling thread and takes scalars.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-}
-
-/// Make a process an export starts give way like the export's threads do.
-pub(crate) fn prepare_export_child(command: &mut std::process::Command) {
-    // Linux children inherit the policy of the thread that starts them.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let _ = command;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `setpriority` is a bare system call, safe between fork and exec.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
-    }
-}
+/// Unix has no console window to keep a child from opening.
+pub(crate) const fn prepare_export_child(_command: &mut std::process::Command) {}
 
 /// GPU render nodes that encode through VAAPI, in the system's order. NVIDIA's
 /// driver has no VAAPI encoder, so its nodes are left alone.
@@ -190,31 +143,5 @@ mod tests {
     fn caller_environment_is_sorted_by_wire_key() {
         let entries = caller_environment();
         assert!(entries.windows(2).all(|pair| pair[0].key <= pair[1].key));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn export_priority_changes_the_calling_thread_and_what_it_starts_only() {
-        // Fields 19 (nice) and 41 (policy) of a stat file, after `(name) `.
-        fn policy(stat: &str) -> i32 {
-            let fields = stat.rsplit_once(") ").unwrap().1;
-            fields.split(' ').nth(41 - 3).unwrap().parse().unwrap()
-        }
-        let own = || policy(&std::fs::read_to_string("/proc/thread-self/stat").unwrap());
-        let before = own();
-        let (lowered, child) = switchy_thread::thread::spawn(move || {
-            lower_export_thread_priority();
-            let output = std::process::Command::new("cat")
-                .arg("/proc/self/stat")
-                .output()
-                .unwrap();
-            (own(), policy(&String::from_utf8(output.stdout).unwrap()))
-        })
-        .join()
-        .unwrap();
-        assert_eq!((lowered, child), (libc::SCHED_IDLE, libc::SCHED_IDLE));
-        assert_eq!(own(), before);
-        let process = std::fs::read_to_string("/proc/self/stat").unwrap();
-        assert_ne!(policy(&process), libc::SCHED_IDLE);
     }
 }

@@ -791,7 +791,6 @@ impl VideoEncoder {
         Builder::new()
             .name("export-ffmpeg-input".into())
             .spawn(move || {
-                crate::platform::lower_export_thread_priority();
                 write_frames(input, &incoming, &done, &progress);
             })
             .context("failed starting the ffmpeg writer")?;
