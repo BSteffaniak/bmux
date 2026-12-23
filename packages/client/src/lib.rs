@@ -989,6 +989,119 @@ type PendingMap = Arc<
 
 type TimedOutMap = Arc<switchy_async::sync::Mutex<BTreeMap<u64, TimedOutRequest>>>;
 
+/// Server events a streaming client queues for its consumer (see
+/// [`StreamingBmuxClient::event_receiver`]).
+pub const EVENT_QUEUE_CAPACITY: usize = 1024;
+
+/// Events a streaming client reads past a full queue while it awaits replies; past these its
+/// consumer is taken to have stopped receiving, and the connection is closed.
+pub const EVENT_OVERFLOW_LIMIT: usize = 16 * 1024;
+
+/// Late replies remembered for timed-out requests (for their log line); older ones are
+/// forgotten.
+const TIMED_OUT_REMEMBERED: usize = 256;
+
+/// What a streaming client's reader hands replies and events to.
+struct ReaderQueues {
+    pending: PendingMap,
+    request_started: Arc<switchy_async::sync::Notify>,
+    timed_out: TimedOutMap,
+    event_tx: switchy_async::sync::mpsc::BoundedSender<ServerEvent>,
+}
+
+/// Hand a reply to the request awaiting it (a late or one-way reply is only logged).
+async fn deliver_response(pending: &PendingMap, timed_out: &TimedOutMap, envelope: &Envelope) {
+    let response_tx = pending.lock().await.remove(&envelope.request_id);
+    if let Some(tx) = response_tx {
+        match decode::<Response>(&envelope.payload) {
+            Ok(response) => {
+                let _ = tx.send(Ok(response));
+            }
+            Err(e) => {
+                let _ = tx.send(Err(ClientError::Serialization(e)));
+            }
+        }
+        return;
+    }
+    let timed_out_response = timed_out.lock().await.remove(&envelope.request_id);
+    if let Some(timed_out) = timed_out_response {
+        warn!(
+            request_id = envelope.request_id,
+            request = timed_out.request,
+            request_detail = timed_out.detail,
+            timed_out_elapsed_ms = timed_out.elapsed_ms,
+            "streaming client received late response after timeout"
+        );
+    } else {
+        // Expected when the caller used send_one_way() and the server predates
+        // `core.no_reply.v1`: it still answers, but nobody waits. Log at trace to avoid noise.
+        trace!(
+            request_id = envelope.request_id,
+            "streaming client received response for unknown request id"
+        );
+    }
+}
+
+/// What one turn of a streaming client's reader did.
+enum ReaderTurn {
+    /// Read an envelope (or failed to), handing the reader back.
+    Read(
+        StreamingClientReader,
+        std::result::Result<Envelope, IpcTransportError>,
+    ),
+    /// Forwarded a held event, or was woken: look again.
+    Again,
+}
+
+/// Read one envelope from `reader`, handing it back with the result.
+async fn read_one_envelope(
+    mut reader: StreamingClientReader,
+) -> (
+    StreamingClientReader,
+    std::result::Result<Envelope, IpcTransportError>,
+) {
+    let result = reader.recv_envelope().await;
+    (reader, result)
+}
+
+/// Hand `held` events on, in order, while the consumer's queue has room.
+fn forward_held_events(
+    event_tx: &switchy_async::sync::mpsc::BoundedSender<ServerEvent>,
+    held: &mut std::collections::VecDeque<ServerEvent>,
+) {
+    while let Some(event) = held.pop_front() {
+        match event_tx.try_send(event) {
+            Ok(()) => {}
+            Err(switchy_async::sync::mpsc::error::TrySendError::Full(event)) => {
+                held.push_front(event);
+                return;
+            }
+            Err(switchy_async::sync::mpsc::error::TrySendError::Closed(_)) => {
+                held.clear();
+                return;
+            }
+        }
+    }
+}
+
+/// End a streaming connection's reading for `reason`: record it, and fail every request
+/// awaiting a reply.
+async fn fail_streaming_reader(
+    pending: &PendingMap,
+    disconnect_reason: &Arc<StdMutex<Option<String>>>,
+    transport_failure: &TransportFailure,
+    kind: std::io::ErrorKind,
+    reason: String,
+) {
+    store_stream_disconnect_reason(disconnect_reason, reason.clone());
+    transport_failure.record(reason.clone());
+    let pending_requests = std::mem::take(&mut *pending.lock().await);
+    for (_, tx) in pending_requests {
+        let io_error = std::io::Error::new(kind, reason.clone());
+        let _ = tx.send(Err(ClientError::Transport(IpcTransportError::Io(io_error))));
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TimedOutRequest {
     request: &'static str,
@@ -1076,8 +1189,11 @@ pub struct StreamingBmuxClient {
     principal_id: Uuid,
     negotiated_protocol: Option<NegotiatedProtocol>,
     pending: PendingMap,
+    /// Wakes the reader when a request is registered: it reads replies again even while its
+    /// consumer leaves the event queue full.
+    request_started: Arc<switchy_async::sync::Notify>,
     timed_out: TimedOutMap,
-    event_rx: switchy_async::sync::mpsc::UnboundedReceiver<ServerEvent>,
+    event_rx: switchy_async::sync::mpsc::BoundedReceiver<ServerEvent>,
     disconnect_reason: Arc<StdMutex<Option<String>>>,
     transport_failure: TransportFailure,
     /// Reads the connection; it holds the read half, so it is ended with the client.
@@ -1189,19 +1305,24 @@ impl StreamingBmuxClient {
 
         let pending: PendingMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
         let timed_out: TimedOutMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
-        let (event_tx, event_rx) = switchy_async::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = switchy_async::sync::mpsc::channel(EVENT_QUEUE_CAPACITY);
         let disconnect_reason = Arc::new(StdMutex::new(None));
+        let request_started = Arc::new(switchy_async::sync::Notify::new());
 
         let reader_pending = Arc::clone(&pending);
+        let reader_request_started = Arc::clone(&request_started);
         let reader_timed_out = Arc::clone(&timed_out);
         let reader_disconnect_reason = Arc::clone(&disconnect_reason);
         let reader_failure = transport_failure.clone();
         let reader_task = spawn_task(async move {
             Self::reader_loop(
                 reader,
-                reader_pending,
-                reader_timed_out,
-                event_tx,
+                ReaderQueues {
+                    pending: reader_pending,
+                    request_started: reader_request_started,
+                    timed_out: reader_timed_out,
+                    event_tx,
+                },
                 reader_disconnect_reason,
                 reader_failure,
             )
@@ -1217,6 +1338,7 @@ impl StreamingBmuxClient {
             principal_id,
             negotiated_protocol,
             pending,
+            request_started,
             timed_out,
             event_rx,
             disconnect_reason,
@@ -1250,72 +1372,97 @@ impl StreamingBmuxClient {
 
     /// Background reader loop that demuxes incoming envelopes.
     async fn reader_loop(
-        mut reader: StreamingClientReader,
-        pending: PendingMap,
-        timed_out: TimedOutMap,
-        event_tx: switchy_async::sync::mpsc::UnboundedSender<ServerEvent>,
+        reader: StreamingClientReader,
+        queues: ReaderQueues,
         disconnect_reason: Arc<StdMutex<Option<String>>>,
         transport_failure: TransportFailure,
     ) {
+        let ReaderQueues {
+            pending,
+            request_started,
+            timed_out,
+            event_tx,
+        } = queues;
+        // Events read while the consumer's queue was full, in order.
+        let mut held = std::collections::VecDeque::new();
+        // The read in progress, kept across turns of the loop (a frame read is not
+        // cancellation safe): it is set aside, never dropped, while reading waits.
+        let mut reading = Box::pin(read_one_envelope(reader));
         loop {
-            let envelope = match reader.recv_envelope().await {
+            forward_held_events(&event_tx, &mut held);
+            // While events wait for room and no request awaits a reply, stop reading (the
+            // server holds or drops what it would send) until the consumer makes room or asks
+            // something. Held events go on as room is made, while reading too.
+            let read = held.is_empty() || !pending.lock().await.is_empty();
+            let turn = switchy_async::select! {
+                (returned, result) = &mut reading, if read => ReaderTurn::Read(returned, result),
+                permit = event_tx.reserve(), if !held.is_empty() => {
+                    if let Ok(permit) = permit {
+                        if let Some(event) = held.pop_front() {
+                            permit.send(event);
+                        }
+                    } else {
+                        held.clear();
+                    }
+                    ReaderTurn::Again
+                }
+                () = request_started.notified(), if !read => ReaderTurn::Again,
+            };
+            let ReaderTurn::Read(returned, result) = turn else {
+                continue;
+            };
+            reading = Box::pin(read_one_envelope(returned));
+            let envelope = match result {
                 Ok(envelope) => envelope,
                 Err(error) => {
                     let reason = format_stream_disconnect_reason(&error);
-                    store_stream_disconnect_reason(&disconnect_reason, reason.clone());
-                    transport_failure.record(reason.clone());
-                    // Connection closed or error — wake all pending requests.
-                    let pending_requests = std::mem::take(&mut *pending.lock().await);
-                    for (_, tx) in pending_requests {
-                        let io_error_kind = match &error {
-                            IpcTransportError::Io(io_error) => io_error.kind(),
-                            _ => std::io::ErrorKind::BrokenPipe,
-                        };
-                        let io_error = std::io::Error::new(io_error_kind, reason.clone());
-                        let _ =
-                            tx.send(Err(ClientError::Transport(IpcTransportError::Io(io_error))));
-                    }
+                    let kind = match &error {
+                        IpcTransportError::Io(io_error) => io_error.kind(),
+                        _ => std::io::ErrorKind::BrokenPipe,
+                    };
+                    fail_streaming_reader(
+                        &pending,
+                        &disconnect_reason,
+                        &transport_failure,
+                        kind,
+                        reason,
+                    )
+                    .await;
                     return;
                 }
             };
 
             match envelope.kind {
                 EnvelopeKind::Response => {
-                    let response_tx = pending.lock().await.remove(&envelope.request_id);
-                    if let Some(tx) = response_tx {
-                        match decode::<Response>(&envelope.payload) {
-                            Ok(response) => {
-                                let _ = tx.send(Ok(response));
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Err(ClientError::Serialization(e)));
-                            }
-                        }
-                    } else {
-                        let timed_out_response =
-                            timed_out.lock().await.remove(&envelope.request_id);
-                        if let Some(timed_out) = timed_out_response {
-                            warn!(
-                                request_id = envelope.request_id,
-                                request = timed_out.request,
-                                request_detail = timed_out.detail,
-                                timed_out_elapsed_ms = timed_out.elapsed_ms,
-                                "streaming client received late response after timeout"
-                            );
-                        } else {
-                            // Expected when the caller used send_one_way() and
-                            // the server predates `core.no_reply.v1`: it still
-                            // answers, but nobody waits. Log at trace to avoid noise.
-                            trace!(
-                                request_id = envelope.request_id,
-                                "streaming client received response for unknown request id"
-                            );
-                        }
-                    }
+                    deliver_response(&pending, &timed_out, &envelope).await;
                 }
                 EnvelopeKind::Event => match decode::<ServerEvent>(&envelope.payload) {
                     Ok(event) => {
-                        let _ = event_tx.send(event);
+                        if held.is_empty() {
+                            if let Err(
+                                switchy_async::sync::mpsc::error::TrySendError::Full(event),
+                            ) = event_tx.try_send(event)
+                            {
+                                held.push_back(event);
+                            }
+                        } else {
+                            held.push_back(event);
+                        }
+                        if held.len() > EVENT_OVERFLOW_LIMIT {
+                            fail_streaming_reader(
+                                &pending,
+                                &disconnect_reason,
+                                &transport_failure,
+                                std::io::ErrorKind::OutOfMemory,
+                                format!(
+                                    "server events overflowed: the client stopped receiving them \
+                                     ({EVENT_OVERFLOW_LIMIT} held past a full queue of \
+                                     {EVENT_QUEUE_CAPACITY})"
+                                ),
+                            )
+                            .await;
+                            return;
+                        }
                     }
                     Err(e) => {
                         warn!("streaming client failed to decode event: {e:#}");
@@ -1328,10 +1475,13 @@ impl StreamingBmuxClient {
         }
     }
 
-    /// Borrow the event receiver for use in `switchy_async::select!`.
+    /// Borrow the event receiver for use in `switchy_async::select!`. It holds at most
+    /// [`EVENT_QUEUE_CAPACITY`] events: while it is full the client stops reading its
+    /// connection (except for replies to requests it awaits), so a consumer that stops receiving
+    /// is not buffered without bound.
     pub const fn event_receiver(
         &mut self,
-    ) -> &mut switchy_async::sync::mpsc::UnboundedReceiver<ServerEvent> {
+    ) -> &mut switchy_async::sync::mpsc::BoundedReceiver<ServerEvent> {
         &mut self.event_rx
     }
 
@@ -1409,6 +1559,7 @@ impl StreamingBmuxClient {
             let mut map = self.pending.lock().await;
             map.insert(request_id, tx);
         }
+        self.request_started.notify_one();
 
         let send_started = std::time::Instant::now();
         self.send_pending_request(request_id, &envelope).await?;
@@ -1435,7 +1586,8 @@ impl StreamingBmuxClient {
                     );
                     drop(spawn_task(async move {
                         pending.lock().await.remove(&request_id);
-                        timed_out.lock().await.insert(
+                        let mut remembered = timed_out.lock().await;
+                        remembered.insert(
                             request_id,
                             TimedOutRequest {
                                 request: request_kind,
@@ -1443,6 +1595,11 @@ impl StreamingBmuxClient {
                                 elapsed_ms,
                             },
                         );
+                        // A reply that never comes is not remembered for ever.
+                        while remembered.len() > TIMED_OUT_REMEMBERED {
+                            remembered.pop_first();
+                        }
+                        drop(remembered);
                     }));
                     ClientError::Timeout(timeout)
                 })?
@@ -2643,6 +2800,184 @@ mod tests {
         let mut replacement = make_client(bmux_ipc::CAPABILITY_SERVICE_CONTRACT_V2);
         replacement.require_service_contracts().unwrap();
         assert!(bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&replacement));
+    }
+
+    /// A streaming client over an in-memory connection, and the server's end of it.
+    fn streaming_pair() -> (StreamingBmuxClient, ErasedIpcStream) {
+        let (bridge_stream, peer_stream) = switchy_async::io::duplex(64 * 1024);
+        let client = BmuxClient {
+            stream: ClientStream::Bridge(ErasedIpcStream::new(Box::new(bridge_stream))),
+            timeout: Duration::from_secs(30),
+            next_request_id: 1,
+            principal_id: Uuid::new_v4(),
+            negotiated_protocol: None,
+            checked_service_contracts: false,
+            transport_origin: None,
+            transport_failure: crate::TransportFailure::default(),
+        };
+        (
+            StreamingBmuxClient::from_client(client).unwrap(),
+            ErasedIpcStream::new(Box::new(peer_stream)),
+        )
+    }
+
+    fn numbered_event(index: usize) -> bmux_ipc::Envelope {
+        let event = bmux_ipc::Event::PluginBusEvent {
+            kind: index.to_string(),
+            payload: Vec::new(),
+        };
+        bmux_ipc::Envelope::new(
+            0,
+            bmux_ipc::EnvelopeKind::Event,
+            bmux_ipc::encode(&event).unwrap(),
+        )
+    }
+
+    fn event_number(event: &bmux_ipc::Event) -> usize {
+        match event {
+            bmux_ipc::Event::PluginBusEvent { kind, .. } => kind.parse().unwrap(),
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+
+    /// Answer the next request on `server` with a pong.
+    async fn answer_one(
+        reader: &mut bmux_ipc::transport::ErasedIpcStreamReader,
+        writer: &mut bmux_ipc::transport::ErasedIpcStreamWriter,
+    ) {
+        let request = reader.recv_envelope().await.unwrap();
+        let reply = bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::Pong);
+        writer
+            .send_envelope(&bmux_ipc::Envelope::new(
+                request.request_id,
+                bmux_ipc::EnvelopeKind::Response,
+                bmux_ipc::encode(&reply).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// A consumer that stops receiving events holds at most a full queue of them: the client
+    /// stops reading its connection, yet still reads the reply to a request it awaits, and every
+    /// event arrives, in order, once the consumer receives again.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_event_queue_holds_back_events_but_not_replies() {
+        let (mut client, server) = streaming_pair();
+        let (mut reader, mut writer) = server.into_split();
+        let sent = super::EVENT_QUEUE_CAPACITY + 500;
+        let server = switchy_async::task::spawn(async move {
+            for index in 0..sent {
+                writer.send_envelope(&numbered_event(index)).await.unwrap();
+            }
+            answer_one(&mut reader, &mut writer).await;
+            (reader, writer)
+        });
+        // The queue fills, and the client stops reading what the server sends past it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while client.event_rx.len() < super::EVENT_QUEUE_CAPACITY {
+            assert!(std::time::Instant::now() < deadline, "the queue never filled");
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
+        }
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+        assert!(!server.is_finished(), "the server is held back by the full queue");
+        // A request is still answered.
+        let reply = switchy_async::time::timeout(
+            Duration::from_secs(30),
+            client.request_raw(bmux_ipc::Request::Ping),
+        )
+        .await
+        .expect("the reply was read past the full queue")
+        .unwrap();
+        assert!(matches!(
+            reply,
+            bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::Pong)
+        ));
+        let _ends = server.await.unwrap();
+        for expected in 0..sent {
+            let event = client.event_receiver().recv().await.unwrap();
+            assert_eq!(event_number(&event), expected);
+        }
+    }
+
+    /// Events held past a full queue reach a consumer that makes room while a request is
+    /// still awaited, though the server sends nothing more.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn held_events_reach_the_consumer_while_a_reply_is_awaited() {
+        let (mut client, server) = streaming_pair();
+        let (mut reader, mut writer) = server.into_split();
+        let sent = super::EVENT_QUEUE_CAPACITY + 100;
+        let (release_tx, release_rx) = switchy_async::sync::oneshot::channel::<()>();
+        let server = switchy_async::task::spawn(async move {
+            let request = reader.recv_envelope().await.unwrap();
+            for index in 0..sent {
+                writer.send_envelope(&numbered_event(index)).await.unwrap();
+            }
+            // Hold the reply until the consumer received every event.
+            let _ = release_rx.await;
+            let reply = bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::Pong);
+            writer
+                .send_envelope(&bmux_ipc::Envelope::new(
+                    request.request_id,
+                    bmux_ipc::EnvelopeKind::Response,
+                    bmux_ipc::encode(&reply).unwrap(),
+                ))
+                .await
+                .unwrap();
+            (reader, writer)
+        });
+        let reply = client
+            .start_request(bmux_ipc::Request::Ping)
+            .await
+            .expect("the request is sent");
+        for expected in 0..sent {
+            let event = switchy_async::time::timeout(
+                Duration::from_secs(30),
+                client.event_receiver().recv(),
+            )
+            .await
+            .expect("held events arrive while the reply is awaited")
+            .unwrap();
+            assert_eq!(event_number(&event), expected);
+        }
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            reply.await.unwrap(),
+            bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::Pong)
+        ));
+        let _ends = server.await.unwrap();
+    }
+
+    /// A consumer that never receives while it keeps awaiting replies is disconnected once the
+    /// events read past its full queue reach the limit, rather than held without bound.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn events_overflowing_a_stalled_consumer_close_the_connection() {
+        let (mut client, server) = streaming_pair();
+        let (mut reader, mut writer) = server.into_split();
+        let sent = super::EVENT_QUEUE_CAPACITY + super::EVENT_OVERFLOW_LIMIT + 1;
+        let server = switchy_async::task::spawn(async move {
+            // The request arrives first: the client reads on while it awaits the reply.
+            let request = reader.recv_envelope().await.unwrap();
+            for index in 0..sent {
+                if writer.send_envelope(&numbered_event(index)).await.is_err() {
+                    break;
+                }
+            }
+            request.request_id
+        });
+        let error = switchy_async::time::timeout(
+            Duration::from_secs(60),
+            client.request_raw(bmux_ipc::Request::Ping),
+        )
+        .await
+        .expect("the request failed rather than hang")
+        .expect_err("the connection closed");
+        assert!(error.to_string().contains("overflowed"), "{error}");
+        assert!(
+            client
+                .disconnect_reason()
+                .is_some_and(|reason| reason.contains("overflowed"))
+        );
+        let _ = server.await;
     }
 
     #[switchy_async::test]
