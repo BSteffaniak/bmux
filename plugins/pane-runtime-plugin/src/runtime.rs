@@ -4711,6 +4711,12 @@ const fn shell_integration_bash_rcfile() -> &'static str {
   source "${HOME}/.bashrc"
 fi
 
+# Startup files may replace XDG_DATA_DIRS (NixOS's /etc/profile does when no
+# parent shell ran it). Nested Fish and Nushell find their hooks through it.
+if [[ -n "${BMUX_NESTED_SHARE:-}" && ":${XDG_DATA_DIRS:-}:" != *":${BMUX_NESTED_SHARE}:"* ]]; then
+  export XDG_DATA_DIRS="${BMUX_NESTED_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
   return
@@ -4815,6 +4821,12 @@ if [[ -f "${__bmux_orig_zdotdir}/.zshrc" ]]; then
   source "${__bmux_orig_zdotdir}/.zshrc"
 fi
 
+# Startup files may replace XDG_DATA_DIRS (NixOS's /etc/profile does when no
+# parent shell ran it). Nested Fish and Nushell find their hooks through it.
+if [[ -n "${BMUX_NESTED_SHARE:-}" && ":${XDG_DATA_DIRS:-}:" != *":${BMUX_NESTED_SHARE}:"* ]]; then
+  export XDG_DATA_DIRS="${BMUX_NESTED_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
   return
@@ -4885,6 +4897,16 @@ if test -f "$__bmux_orig_fish_config"
   source "$__bmux_orig_fish_config"
 end
 
+# Startup files may replace XDG_DATA_DIRS (NixOS's do when no parent shell ran
+# them). Nested Fish and Nushell find their hooks through it.
+if test -n "$BMUX_NESTED_SHARE"; and not contains -- "$BMUX_NESTED_SHARE" (string split : -- "$XDG_DATA_DIRS")
+  if test -n "$XDG_DATA_DIRS"
+    set -gx XDG_DATA_DIRS "$BMUX_NESTED_SHARE:$XDG_DATA_DIRS"
+  else
+    set -gx XDG_DATA_DIRS "$BMUX_NESTED_SHARE:/usr/local/share:/usr/share"
+  end
+end
+
 if not set -q __bmux_resurrection_hook_installed
   set -g __bmux_resurrection_hook_installed 1
 
@@ -4928,7 +4950,8 @@ fn pane_xdg_data_dirs(
     inherited: Option<std::ffi::OsString>,
 ) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![share];
-    match inherited {
+    // Unset and empty both mean the default.
+    match inherited.filter(|dirs| !dirs.is_empty()) {
         Some(inherited) => {
             dirs.extend(std::env::split_paths(&inherited).filter(|dir| !is_bmux_nested_share(dir)));
         }
@@ -4959,6 +4982,11 @@ const fn shell_integration_nested_nu() -> &'static str {
 # before the shell reads its next command or runs this one.
 if (($env.APPLICATION_RESURRECTION_HOST? | default '') != '') and (($env.BMUX_SHELL_CALLBACK? | default '') != '') and (($env.__BMUX_NESTED_PID? | default '') != ($nu.pid | into string)) {
   $env.__BMUX_NESTED_PID = ($nu.pid | into string)
+  # config.nu ran before this and may have replaced XDG_DATA_DIRS.
+  let __bmux_data_dirs = ($env.XDG_DATA_DIRS? | default '' | into string)
+  if (($env.BMUX_NESTED_SHARE? | default '') != '') and ($env.BMUX_NESTED_SHARE not-in ($__bmux_data_dirs | split row (char esep))) {
+    $env.XDG_DATA_DIRS = ([$env.BMUX_NESTED_SHARE (if ($__bmux_data_dirs | is-empty) { '/usr/local/share:/usr/share' } else { $__bmux_data_dirs })] | str join (char esep))
+  }
   $env.config = ($env.config
     | upsert hooks.pre_prompt (($env.config.hooks.pre_prompt? | default []) | append {||
         let cwd = (^$env.BMUX_SHELL_CALLBACK __shell-invocation location $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string))
@@ -4980,6 +5008,13 @@ const fn shell_integration_nu_config() -> &'static str {
     r#"const __bmux_user_config_path = ($nu.default-config-dir | path join "config.nu")
 const __bmux_user_config = if ($__bmux_user_config_path | path exists) { $__bmux_user_config_path } else { null }
 source $__bmux_user_config
+
+# The user's config may replace XDG_DATA_DIRS. Nested Fish and Nushell find
+# their hooks through it.
+let __bmux_data_dirs = ($env.XDG_DATA_DIRS? | default '' | into string)
+if (($env.BMUX_NESTED_SHARE? | default '') != '') and ($env.BMUX_NESTED_SHARE not-in ($__bmux_data_dirs | split row (char esep))) {
+  $env.XDG_DATA_DIRS = ([$env.BMUX_NESTED_SHARE (if ($__bmux_data_dirs | is-empty) { '/usr/local/share:/usr/share' } else { $__bmux_data_dirs })] | str join (char esep))
+}
 
 def __bmux_hook_list [value] {
   let kind = ($value | describe)
@@ -8724,6 +8759,7 @@ impl SessionRuntimeManager {
             command.env_remove("BMUX_ROOT_SHELL_PID");
             command.env_remove("BMUX_SHELL_CALLBACK");
             command.env_remove("__BMUX_NESTED_PID");
+            command.env_remove("BMUX_NESTED_SHARE");
             command.env("BMUX_SHELL_MARKER", &shell_marker_token);
             if let Some(root) = &shell_integration_root {
                 let share = root.join("nested-share");
@@ -8750,6 +8786,8 @@ impl SessionRuntimeManager {
                     }
                     None => unreachable!("shell integration requires a retained callback"),
                 }
+                // The integrations put it back if startup files replace the list.
+                command.env("BMUX_NESTED_SHARE", &share);
                 let dirs = pane_xdg_data_dirs(share, switchy_env::var_os("XDG_DATA_DIRS"));
                 if let Ok(value) = std::env::join_paths(dirs) {
                     command.env("XDG_DATA_DIRS", value);
@@ -25150,6 +25188,43 @@ exit 7"#
         assert_eq!(text.matches("633;bmux;prompt;").count(), 1);
     }
 
+    /// Startup files that replace `XDG_DATA_DIRS` do not cost nested shells their hooks.
+    // Runs a Unix bash from PATH.
+    #[cfg(unix)]
+    #[test]
+    fn bash_integration_restores_the_nested_share_after_startup_files() {
+        let run = |startup: &str| {
+            let home = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            std::fs::write(home.path().join(".bashrc"), startup).unwrap();
+            let output = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-c"])
+                .arg(format!(
+                    "{}\ntrap - DEBUG\nprintf 'dirs=%s\\n' \"$XDG_DATA_DIRS\"",
+                    shell_integration_bash_rcfile()
+                ))
+                .env("HOME", home.path())
+                .env("BMUX_NESTED_SHARE", "/pane/nested-share")
+                .env("XDG_DATA_DIRS", "/pane/nested-share:/usr/share")
+                .env_remove("BMUX_ROOT_SHELL_PID")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            text.lines()
+                .find_map(|line| line.split_once("dirs=").map(|(_, dirs)| dirs.to_owned()))
+                .unwrap()
+        };
+        assert_eq!(run(""), "/pane/nested-share:/usr/share");
+        assert_eq!(
+            run("export XDG_DATA_DIRS=/system/share"),
+            "/pane/nested-share:/system/share"
+        );
+        assert_eq!(
+            run("unset XDG_DATA_DIRS"),
+            "/pane/nested-share:/usr/local/share:/usr/share"
+        );
+    }
+
     #[test]
     fn nu_shell_integration_uses_once_per_command_prompt_hook() {
         let config = shell_integration_nu_config();
@@ -25177,6 +25252,10 @@ exit 7"#
                 std::path::PathBuf::from("/usr/share"),
                 std::path::PathBuf::from("/home/user/nested-share"),
             ]
+        );
+        assert_eq!(
+            pane_xdg_data_dirs(share.clone(), Some("".into())),
+            pane_xdg_data_dirs(share.clone(), None),
         );
         assert_eq!(
             pane_xdg_data_dirs(share.clone(), None),

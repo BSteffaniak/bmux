@@ -289,7 +289,11 @@ async fn nested_round_trip(
         format!(
             // First in PROMPT_COMMAND: the integration's DEBUG trap treats any
             // command run after its own prompt hook as the user's next command.
-            r#"__fixture_ready() {{ printf '%s\n' "$$" >> '{0}'; }}
+            // Startup files may replace XDG_DATA_DIRS, as NixOS's /etc/profile does
+            // for a server started outside a login environment; nested shells
+            // must still find their integration.
+            r#"export XDG_DATA_DIRS=/usr/local/share:/usr/share
+__fixture_ready() {{ printf '%s\n' "$$" >> '{0}'; }}
 PROMPT_COMMAND=(__fixture_ready)
 if [[ -n ${{BMUX_ROOT_SHELL_PID:-}} && $BMUX_ROOT_SHELL_PID != $$ && -n ${{BMUX_SHELL_CALLBACK:-}} ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
