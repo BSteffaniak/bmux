@@ -327,19 +327,42 @@ alternating runs:
 
 | Stream | Instructions per byte | Cycles per byte |
 | --- | --- | --- |
-| box drawing, repainted | 490.9 → 97.9 | 108.9 → 23.6 |
-| CJK, repainted | 554.5 → 109.5 | 116.3 → 29.0 |
-| box drawing, scrolling | 558.3 → 181.0 | 122.9 → 53.2 |
-| CJK, scrolling | 604.2 → 192.1 | 140.3 → 56.4 |
-| Latin with accents | 490.3 → 273.7 | 121.5 → 91.9 |
-| emoji and combining marks | 403.3 → 353.7 | 98.5 → 90.0 |
-| ASCII, repainted | 27.6 → 22.6 | 7.0 → 5.4 |
-| ASCII, scrolling | 212.9 → 207.7 | 63.8 → 60.2 |
-| ASCII, short lines | 256.5 → 253.4 | 68.1 → 66.8 |
-| ASCII, a style per word | 151.8 → 154.1 | 37.4 → 36.6 |
-| cursor moves and styles | 81.9 → 84.2 | 17.2 → 17.0 |
+| box drawing, repainted | 490.9 → 97.9 | 100.4 → 22.8 |
+| CJK, repainted | 554.5 → 109.6 | 112.4 → 28.3 |
+| box drawing, scrolling | 558.3 → 147.5 | 128.5 → 39.3 |
+| CJK, scrolling | 604.2 → 175.4 | 129.2 → 47.2 |
+| Latin with accents | 490.3 → 209.4 | 116.6 → 64.7 |
+| emoji and combining marks | 403.3 → 337.1 | 93.6 → 77.5 |
+| ASCII, repainted | 27.6 → 22.6 | 7.1 → 5.4 |
+| ASCII, scrolling | 212.9 → 82.9 | 64.7 → 21.5 |
+| ASCII, short lines | 256.5 → 134.3 | 70.6 → 31.5 |
+| ASCII, a style per word | 151.8 → 125.7 | 38.9 → 28.2 |
+| cursor moves and styles | 81.9 → 84.3 | 17.1 → 17.2 |
 
-Scrolling is mostly the cost of moving rows into scrollback.
+A row scrolled off the screen is encoded for history straight from its cells, a line of plain
+ASCII in one copy, and the rows of a line without wide cells are counted by division.
+
+### Full history
+
+A pane's scrollback is limited to its configured lines and to 8 MiB, counted as stored, including
+what each line costs besides its text. It used to be counted as decoded cells, which kept fewer than
+1,800 full lines of plain text at 190 columns. `tests/bench_history.rs`, 190x50 grid, the default
+10,000 lines, best of 15 with other work running:
+
+| Line | Lines kept | Memory, MiB | Copy mode opens, ms |
+| --- | --- | --- | --- |
+| plain ASCII | 1,766 → 10,000 | 0.7 → 3.3 | 0.25 → 0.67 |
+| ASCII, a few styles | 1,928 → 10,000 | 1.4 → 6.8 | 0.26 → 0.75 |
+| CJK | 3,187 → 10,000 | 2.5 → 7.6 | 0.36 → 0.87 |
+| a style in every cell | 4,793 | 8.4 | 1.7 |
+| a combining mark in each line | 8,004 | 8.1 | 1.4 |
+
+The last two were not measured before the change. Text that changes style in every cell keeps fewer
+lines than configured; of plain ASCII, about 29,000 would fit. Memory includes the screen.
+
+Attaching and resizing take as long as before (under 1 ms), and showing the top of history takes 1 ms
+instead of 12, since the lines below it are no longer decoded. Copy mode copies what a pane holds,
+and all such copies together may hold 48 MiB.
 
 The protocol tracker still looks for the next escape a byte at a time. `memchr` made plain ASCII
 about 20 times faster there, but text with an escape every few bytes 2 to 26% slower, at each of four

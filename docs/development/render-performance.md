@@ -224,8 +224,8 @@ Bytes written change only where intended (a moving raster image repairs its
 footprint, not the
 screen). Memory: the pane reader keeps one grid instead of two, history lines
 are stored compactly
-(a full 8 MiB history takes about 1 MB), and a client no longer keeps a parser
-per pane.
+(10,000 full lines of plain text, 190 columns wide, take 3.3 MiB; a pane keeps at most 8 MiB),
+and a client no longer keeps a parser per pane.
 
 What changed, each its own commit with its numbers:
 

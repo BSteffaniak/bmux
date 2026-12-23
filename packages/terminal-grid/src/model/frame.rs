@@ -23,7 +23,7 @@
 
 use super::{
     Cell, CellText, Cursor, GridMode, LogicalLine, PhysicalRow, TerminalGrid, ViewportScroll,
-    history_cells_bytes,
+    pending_cells_bytes,
 };
 use crate::snapshot::{CursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot};
 use crate::style::{Hyperlink, LinkId, Style, StyleId, StylePalette};
@@ -763,11 +763,11 @@ impl TerminalGrid {
             let mut pending = std::mem::take(&mut self.pending_history_cells);
             self.history_bytes = self
                 .history_bytes
-                .saturating_sub(history_cells_bytes(&pending));
+                .saturating_sub(pending_cells_bytes(&pending));
             read_line(input, &mut pending, palette)?;
             self.history_bytes = self
                 .history_bytes
-                .saturating_add(history_cells_bytes(&pending));
+                .saturating_add(pending_cells_bytes(&pending));
             self.pending_history_cells = pending;
         }
         Ok(())

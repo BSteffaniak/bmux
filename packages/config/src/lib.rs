@@ -2300,6 +2300,9 @@ pub struct GeneralConfig {
     /// environment variable or falls back to /bin/sh.
     pub default_shell: Option<String>,
     /// Maximum number of scrollback lines retained per pane. Must be at least 1.
+    /// A pane's scrollback is also limited to 8 MiB as stored: at 190 columns about
+    /// 29,000 full lines of plain text, or fewer when styles change often. Older
+    /// lines are dropped first
     pub scrollback_limit: usize,
     /// Server socket timeout in milliseconds. Must be at least 1.
     pub server_timeout: u64,

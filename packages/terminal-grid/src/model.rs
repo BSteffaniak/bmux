@@ -1160,6 +1160,12 @@ pub struct TerminalGrid {
     damage: frame::Damage,
 }
 
+/// Bytes an allocator adds to a line's allocation, for its header and rounding up.
+const LINE_ALLOCATION_OVERHEAD: usize = 16;
+
+/// The most bytes a grid's history may count for (see [`LogicalLine::history_bytes`]).
+const HISTORY_BYTE_BUDGET: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 struct LogicalLine {
     cells: LineCells,
@@ -1383,8 +1389,8 @@ impl CompactCells {
         )
     }
 
-    /// The bytes [`history_cells_bytes`] charges for the cells stored.
-    fn history_bytes(&self) -> usize {
+    /// The bytes [`history_cells_bytes`] charges for the cells once decoded.
+    fn decoded_bytes(&self) -> usize {
         (self.len as usize)
             .saturating_mul(std::mem::size_of::<Cell>())
             .saturating_add(self.text_len as usize)
@@ -1441,9 +1447,9 @@ impl LineCells {
     }
 
     /// The bytes [`history_cells_bytes`] charges for these cells, without decoding them.
-    fn history_bytes(&self) -> usize {
+    fn decoded_bytes(&self) -> usize {
         match self {
-            Self::Compact(compact) => compact.history_bytes(),
+            Self::Compact(compact) => compact.decoded_bytes(),
             Self::Cells(cells) => history_cells_bytes(cells),
         }
     }
@@ -1484,9 +1490,20 @@ impl LogicalLine {
         self.cells.get()
     }
 
-    /// The bytes [`history_cells_bytes`] charges for the line's cells.
+    /// What the line counts for in the history's byte budget: the bytes it stores, itself and its
+    /// allocation, so that empty lines count too. A line never changes, nor does its charge.
     fn history_bytes(&self) -> usize {
-        self.cells.history_bytes()
+        self.cells
+            .allocated_bytes()
+            .saturating_add(std::mem::size_of::<Self>() + LINE_ALLOCATION_OVERHEAD)
+    }
+
+    /// The cells that counting the line's rows looks at, at least one.
+    fn counting_work(&self) -> usize {
+        match &self.cells {
+            LineCells::Compact(compact) if compact.wide == 0 => 1,
+            cells => cells.len().max(1),
+        }
     }
 
     fn projected_row_count(&self, width: usize) -> usize {
@@ -1501,15 +1518,20 @@ impl LogicalLine {
         }
         // Cells are immutable, so concurrent misses may compute independently.
         // Only publishing the width/count pair needs the cache lock.
-        let rows = match &self.cells {
-            LineCells::Compact(compact) => compact.projected_row_count(width),
-            LineCells::Cells(cells) => projected_logical_line_row_count(cells, width),
-        };
+        let rows = self.count_rows(width);
         *self
             .cached_projection
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((width, rows));
         rows
+    }
+
+    /// [`Self::projected_row_count`] at a width the line is not kept at, so not remembered.
+    fn count_rows(&self, width: usize) -> usize {
+        match &self.cells {
+            LineCells::Compact(compact) => compact.projected_row_count(width),
+            LineCells::Cells(cells) => projected_logical_line_row_count(cells, width),
+        }
     }
 }
 
@@ -1641,7 +1663,7 @@ impl TerminalGrid {
                 .iter()
                 .map(LogicalLine::history_bytes)
                 .sum::<usize>()
-                .saturating_add(history_cells_bytes(&pending_history_cells)),
+                .saturating_add(pending_cells_bytes(&pending_history_cells)),
             history_truncated: snapshot.history_truncated.unwrap_or(true),
             relayed_history: 0,
             // Collection is the caller's runtime choice, not snapshotted state.
@@ -3365,14 +3387,12 @@ impl TerminalGrid {
         if self.evicted_text.is_none() {
             return;
         }
-        let lines: Vec<Vec<Cell>> = self
-            .main_history
-            .iter()
-            .map(|line| line.cells().into_owned())
-            .collect();
-        for cells in &lines {
-            self.hand_over_line(cells, true);
+        // One line decoded at a time.
+        let lines = std::mem::take(&mut self.main_history);
+        for line in &lines {
+            self.hand_over_line(&line.cells(), true);
         }
+        self.main_history = lines;
         let pending = self.pending_history_cells.clone();
         self.hand_over_line(&pending, false);
     }
@@ -3434,19 +3454,19 @@ impl TerminalGrid {
         let mut old_start = 0usize;
         let mut new_start = 0usize;
         for line in &self.main_history {
-            // Row counting and both anchor conversions each scan the line.
-            let charge = line
-                .cells
-                .len()
-                .max(1)
-                .checked_mul(8)
-                .ok_or(HistorySliceError::BudgetExhausted)?;
+            // Counted at both widths; a line passed over is not decoded.
+            let charge = line.counting_work().saturating_mul(2);
             *work = work
                 .checked_sub(charge)
                 .ok_or(HistorySliceError::BudgetExhausted)?;
-            let old_count = projected_logical_line_row_count(&line.cells(), self.width);
-            let new_count = projected_logical_line_row_count(&line.cells(), width);
+            let old_count = line.projected_row_count(self.width);
+            let new_count = line.count_rows(width);
             if row < old_start.saturating_add(old_count) {
+                // Both anchor conversions scan the line.
+                let charge = line.cells.len().max(1).saturating_mul(8);
+                *work = work
+                    .checked_sub(charge)
+                    .ok_or(HistorySliceError::BudgetExhausted)?;
                 let local_row = row - old_start;
                 let logical = crate::reflow::logical_column_for_row_retained(
                     &line.cells(),
@@ -3727,8 +3747,14 @@ impl TerminalGrid {
         }
         let mut projected_start = 0usize;
         for (index, line) in self.main_history.iter().enumerate() {
+            // Only the line asked for is decoded; the rows of those before it are counted.
+            let charge = if index == line_index {
+                line.cells.decoded_bytes()
+            } else {
+                line.counting_work()
+            };
             *budget = budget
-                .checked_sub(line.history_bytes())
+                .checked_sub(charge)
                 .ok_or(HistorySliceError::BudgetExhausted)?;
             if index == line_index {
                 return captured_line_position(
@@ -3740,7 +3766,7 @@ impl TerminalGrid {
                 );
             }
             projected_start = projected_start
-                .checked_add(line.projected_row_count(width))
+                .checked_add(line.count_rows(width))
                 .ok_or(HistorySliceError::BudgetExhausted)?;
         }
         *budget = budget
@@ -3964,11 +3990,11 @@ impl TerminalGrid {
         }
         self.history_bytes = self
             .history_bytes
-            .saturating_add(history_cells_bytes(&self.pending_history_cells[start..]));
+            .saturating_add(pending_cells_bytes(&self.pending_history_cells[start..]));
         if !wrapped {
             self.history_bytes = self
                 .history_bytes
-                .saturating_sub(history_cells_bytes(&self.pending_history_cells));
+                .saturating_sub(pending_cells_bytes(&self.pending_history_cells));
             let line =
                 LogicalLine::from_slice(without_trailing_blanks(&self.pending_history_cells));
             self.pending_history_cells.clear();
@@ -3992,6 +4018,29 @@ impl TerminalGrid {
             *count = count.saturating_add(line.projected_row_count(self.width));
         }
         self.main_history.push_back(line);
+    }
+
+    /// Every history line and how many rows it takes, the last first: `None` is the open line.
+    /// Nothing is decoded, so lines passed over cost little.
+    fn retained_lines_reversed(&self) -> impl Iterator<Item = (Option<&LogicalLine>, usize)> {
+        let pending = projected_pending_row_count(&self.pending_history_cells, self.width);
+        (pending > 0).then_some((None, pending)).into_iter().chain(
+            self.main_history
+                .iter()
+                .rev()
+                .map(|line| (Some(line), line.projected_row_count(self.width))),
+        )
+    }
+
+    /// The cells of a line of [`Self::retained_lines_reversed`].
+    fn retained_line_cells<'a>(
+        &'a self,
+        line: Option<&'a LogicalLine>,
+    ) -> std::borrow::Cow<'a, [Cell]> {
+        line.map_or(
+            std::borrow::Cow::Borrowed(self.pending_history_cells.as_slice()),
+            LogicalLine::cells,
+        )
     }
 
     fn history_projected_row_count(&self) -> usize {
@@ -4071,27 +4120,17 @@ impl TerminalGrid {
             }
             selected.push(try_clone_row_charged(row, remaining)?);
         }
-        let lines = std::iter::once((
-            std::borrow::Cow::Borrowed(self.pending_history_cells.as_slice()),
-            true,
-        ))
-        .filter(|(cells, _)| !cells.is_empty())
-        .chain(
-            self.main_history
-                .iter()
-                .rev()
-                .map(|line| (line.cells(), false)),
-        );
-        for (cells, pending) in lines {
-            let cells = &*cells;
+        for (line, count) in self.retained_lines_reversed() {
             if selected.len() == rows {
                 break;
             }
-            let count = projected_row_count(cells, self.width);
             if skip >= count {
                 skip -= count;
                 continue;
             }
+            let pending = line.is_none();
+            let cells = self.retained_line_cells(line);
+            let cells = &*cells;
             let end = count - skip;
             let start = end.saturating_sub(rows - selected.len());
             // Admit selected cells plus both the destination vector (already
@@ -4196,9 +4235,15 @@ impl TerminalGrid {
             if selected.len() >= requested_rows {
                 break;
             }
+            let count = line.projected_row_count(self.width);
+            // Passed over whole: not decoded.
+            if skipped.saturating_add(count) <= scrollback_offset {
+                *skipped += count;
+                continue;
+            }
             collect_projected_line_reversed(
                 &line.cells(),
-                line.projected_row_count(self.width),
+                count,
                 self.width,
                 scrollback_offset,
                 requested_rows,
@@ -4497,12 +4542,7 @@ impl TerminalGrid {
         // inside it, as a soft-wrapped row scrolling off keeps them.
         self.pending_history_cells = next_pending;
         self.log_pending_change();
-        self.history_bytes = self
-            .main_history
-            .iter()
-            .map(LogicalLine::history_bytes)
-            .sum::<usize>()
-            .saturating_add(history_cells_bytes(&self.pending_history_cells));
+        self.history_bytes = self.count_history_bytes();
         while next_rows.len() < new_height {
             next_rows.push_back(PhysicalRow::new());
         }
@@ -4724,21 +4764,16 @@ impl TerminalGrid {
                 }
                 needed -= 1;
             }
-            let lines = std::iter::once(std::borrow::Cow::Borrowed(
-                self.pending_history_cells.as_slice(),
-            ))
-            .filter(|cells| !cells.is_empty())
-            .chain(self.main_history.iter().rev().map(LogicalLine::cells));
-            for cells in lines {
-                let cells = &*cells;
+            for (line, count) in self.retained_lines_reversed() {
                 if needed == 0 {
                     break;
                 }
-                let count = projected_row_count(cells, self.width);
                 if skip >= count {
                     skip -= count;
                     continue;
                 }
+                let cells = self.retained_line_cells(line);
+                let cells = &*cells;
                 let end = count - skip;
                 let start = end.saturating_sub(needed);
                 crate::reflow::admit_logical_text(cells, self.width, start..end, &mut remaining)?;
@@ -4792,8 +4827,9 @@ impl TerminalGrid {
             self.terminal_state.tab_stops.as_ref().map_or(0, Vec::len),
             std::mem::size_of::<u16>(),
         )?;
+        // Compact lines clone as they are stored, not decoded.
         for line in &self.main_history {
-            charge(line.history_bytes(), 1)?;
+            charge(line.cells.allocated_bytes(), 1)?;
         }
         let cells = std::iter::once(self.pending_history_cells.as_slice()).chain(
             self.main_rows
@@ -4811,7 +4847,7 @@ impl TerminalGrid {
         main_history
             .try_reserve_exact(self.main_history.len())
             .ok()?;
-        // Charged above; a compact line clones as it is stored.
+        // Charged above.
         for line in &self.main_history {
             main_history.push_back(line.clone());
         }
@@ -4835,7 +4871,7 @@ impl TerminalGrid {
             copy.extend_from_slice(stops);
             terminal_state.tab_stops = Some(copy);
         }
-        let cloned = Self {
+        let mut cloned = Self {
             width: self.width,
             height: self.height,
             limits: self.limits,
@@ -4876,6 +4912,8 @@ impl TerminalGrid {
             protocol: self.protocol,
             damage: self.damage.clone(),
         };
+        // The clone's allocations may be tighter; what it evicts must be what it counted.
+        cloned.history_bytes = cloned.count_history_bytes();
         // Exact reservations may still receive excess capacity from an allocator.
         // Do not publish that capacity without charging the shared budget.
         *budget = budget.checked_sub(cloned.retained_capacity_bytes()?)?;
@@ -4926,12 +4964,22 @@ impl TerminalGrid {
         Some(bytes)
     }
 
-    fn evict_excess_history(&mut self) {
-        self.evict_history_to_budget(8 * 1024 * 1024);
+    /// What the retained history counts for, line by line.
+    fn count_history_bytes(&self) -> usize {
+        self.main_history
+            .iter()
+            .map(LogicalLine::history_bytes)
+            .fold(
+                pending_cells_bytes(&self.pending_history_cells),
+                usize::saturating_add,
+            )
     }
 
-    // Charge stored cell metadata and UTF-8 bytes, not physical projected rows.
-    // Evict completed lines first. An oversized open line loses its prefix as
+    fn evict_excess_history(&mut self) {
+        self.evict_history_to_budget(HISTORY_BYTE_BUDGET);
+    }
+
+    // Charge what is stored, not physical projected rows. Evict completed lines first. An oversized open line loses its prefix as
     // a whole; the truncation flag prevents presenting the suffix as complete.
     fn evict_history_to_budget(&mut self, max_bytes: usize) {
         while self.main_history.len() > self.limits.scrollback_rows
@@ -4964,6 +5012,16 @@ fn history_cells_bytes(cells: &[Cell]) -> usize {
         cells.len().saturating_mul(std::mem::size_of::<Cell>()),
         |bytes, cell| bytes.saturating_add(cell.text.len()),
     )
+}
+
+/// What the open line counts for in the history's byte budget: its cells as they are stored.
+/// The spare room of its buffer, used again by every line, is not counted.
+fn pending_cells_bytes(cells: &[Cell]) -> usize {
+    cells
+        .iter()
+        .fold(std::mem::size_of_val(cells), |bytes, cell| {
+            bytes.saturating_add(cell.text.capacity())
+        })
 }
 
 fn try_clone_cells(cells: &[Cell]) -> Option<Vec<Cell>> {
@@ -5303,11 +5361,11 @@ mod tests {
             }
             self.history_bytes = self
                 .history_bytes
-                .saturating_add(history_cells_bytes(&self.pending_history_cells[start..]));
+                .saturating_add(pending_cells_bytes(&self.pending_history_cells[start..]));
             if !wrapped {
                 self.history_bytes = self
                     .history_bytes
-                    .saturating_sub(history_cells_bytes(&self.pending_history_cells));
+                    .saturating_sub(pending_cells_bytes(&self.pending_history_cells));
                 let end = self
                     .pending_history_cells
                     .iter()
@@ -5364,6 +5422,7 @@ mod tests {
             );
         }
         assert_eq!(fast.history_bytes, reference.history_bytes, "{at}");
+        assert_eq!(fast.history_bytes, fast.count_history_bytes(), "{at}");
         assert_eq!(
             fast.pending_history_cells, reference.pending_history_cells,
             "{at}"
@@ -5455,6 +5514,170 @@ mod tests {
             }
         }
         assert!(whole > 1000 && open > 1000, "{whole} {open}");
+    }
+
+    /// Printed lines of `text`, more than `scrollback_rows` of them, in a grid `width` wide.
+    fn full_history(width: u16, scrollback_rows: usize, text: &str) -> TerminalGrid {
+        let limits = GridLimits { scrollback_rows };
+        let mut stream = crate::TerminalGridStream::new(width, 50, limits).unwrap();
+        let line = format!("{text}\r\n");
+        for _ in 0..scrollback_rows + 60 {
+            stream.process(line.as_bytes());
+        }
+        stream.grid().clone()
+    }
+
+    #[test]
+    fn a_wide_pane_keeps_its_configured_scrollback() {
+        let rows = GridLimits::default().scrollback_rows;
+        for text in ["x".repeat(190), "─".repeat(190), "界".repeat(95)] {
+            let grid = full_history(190, rows, &text);
+            assert_eq!(grid.main_history.len(), rows);
+            assert!(grid.history_bytes <= HISTORY_BYTE_BUDGET);
+        }
+        // Past the budget the oldest lines go: about 29 000 full ASCII lines fit.
+        let grid = full_history(190, 40_000, &"x".repeat(190));
+        assert!(grid.history_truncated());
+        assert_eq!(
+            grid.main_history.len(),
+            HISTORY_BYTE_BUDGET / grid.main_history[0].history_bytes()
+        );
+        assert!(grid.main_history.len() > 28_000);
+        // What is counted is what is held, but for the room its containers keep to grow.
+        let held = grid.retained_capacity_bytes().unwrap();
+        assert!(held < 2 * HISTORY_BYTE_BUDGET, "{held}");
+    }
+
+    /// Empty lines hold no cells, yet are held.
+    #[test]
+    fn empty_lines_count_for_the_budget() {
+        let grid = full_history(190, 200_000, "");
+        assert!(grid.main_history.len() < 200_000);
+        assert!(
+            grid.main_history.len() * std::mem::size_of::<LogicalLine>() <= HISTORY_BYTE_BUDGET
+        );
+    }
+
+    /// The open line counts for its cells and the text they hold on the heap, not text inside them.
+    #[test]
+    fn the_open_line_counts_for_its_cells_and_their_heap() {
+        let long = Cell::new("e\u{301}".repeat(12), StyleId::DEFAULT, 1);
+        assert!(long.text.capacity() >= 36);
+        let cells = [Cell::blank(StyleId::DEFAULT), long];
+        assert_eq!(
+            pending_cells_bytes(&cells),
+            2 * std::mem::size_of::<Cell>() + cells[1].text.capacity()
+        );
+    }
+
+    /// Whatever adds, evicts, reflows or copies lines, the count is the sum of what is held.
+    #[test]
+    fn history_bytes_are_the_sum_of_what_is_held() {
+        let lines = [
+            "plain",
+            "",
+            "a line that wraps over several rows of the screen",
+            "端末の描画端末の描画",
+            "e\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}\u{309}\u{310}",
+            "\x1b[31mred\x1b[44m on blue \x1b[0m",
+        ];
+        let limits = GridLimits {
+            scrollback_rows: 1000,
+        };
+        let mut stream = crate::TerminalGridStream::new(12, 4, limits).unwrap();
+        for step in 0..400_usize {
+            stream.process(lines[step * 7 % lines.len()].as_bytes());
+            if step % 3 != 0 {
+                stream.process(b"\r\n");
+            }
+            if step % 11 == 0 {
+                let width = u16::try_from(1 + step * 5 % 23).unwrap();
+                stream.resize(width, 4).unwrap();
+            }
+            let grid = stream.grid();
+            assert_eq!(grid.history_bytes, grid.count_history_bytes(), "{step}");
+            if step % 50 == 0 {
+                // A line stored as cells: longer than its cells need, as a buffer may be.
+                let mut cells = Vec::with_capacity(20);
+                cells.push(Cell::new("e\u{301}".repeat(12), StyleId::DEFAULT, 3));
+                let grid = stream.grid_mut();
+                grid.push_history_line(LogicalLine::new(cells));
+                assert_eq!(grid.history_bytes, grid.count_history_bytes(), "{step}");
+                let mut copy = grid.try_clone_charged(&mut (16 << 20)).unwrap();
+                assert_eq!(copy.history_bytes, copy.count_history_bytes(), "{step}");
+                let snapshot = GridSnapshot::from_grid(grid, 0, usize::MAX);
+                let restored = TerminalGrid::from_snapshot(&snapshot, limits).unwrap();
+                assert_eq!(restored.history_bytes, restored.count_history_bytes());
+                // Evicted to nothing by bytes, one line at a time, nothing stays charged.
+                while copy.history_line_count() > 0 {
+                    copy.evict_history_to_budget(copy.history_bytes - 1);
+                    assert_eq!(copy.history_bytes, copy.count_history_bytes(), "{step}");
+                }
+                assert_eq!(copy.history_bytes, 0);
+            }
+        }
+        let grid = stream.grid_mut();
+        grid.process(b"\x1b[3J");
+        assert_eq!(grid.history_bytes, 0);
+    }
+
+    /// A place deep in a full history maps to another width within the budget a pane's resize
+    /// has for it, and to the row counting every line gives.
+    #[test]
+    fn positions_deep_in_a_full_history_map_within_budget() {
+        for text in ["x".repeat(190), format!("{}界", "y".repeat(100))] {
+            let grid = full_history(190, 10_000, &text);
+            let rows = projected_row_count(&grid.main_history[0].cells(), 80);
+            let line = 9_990;
+            let mut budget = 8 * 1024 * 1024;
+            assert_eq!(
+                grid.history_position_at_width(line, 85, 80, &mut budget)
+                    .unwrap(),
+                (line * rows + 1, 5)
+            );
+            assert_eq!(
+                grid.captured_anchor_at_width(line, 85, 80, &mut budget)
+                    .unwrap(),
+                (line * rows + 1, 5)
+            );
+        }
+    }
+
+    /// Rows are the same whether the lines below them are decoded or only counted.
+    #[test]
+    fn windows_into_history_are_slices_of_all_of_it() {
+        let limits = GridLimits {
+            scrollback_rows: 1000,
+        };
+        let mut stream = crate::TerminalGridStream::new(9, 4, limits).unwrap();
+        for index in 0..40 {
+            let text = ["", "short", "wraps over a few rows", "端末の描画性能"][index % 4];
+            stream.process(format!("{index}{text}\r\n").as_bytes());
+        }
+        stream.process("an open line that goes on and on, into the history of it".as_bytes());
+        let grid = stream.grid();
+        assert_ne!(grid.pending_history_cells, []);
+        let all = grid.main_content_rows_unbounded();
+        for offset in 0..=all.len() {
+            for rows in [1, 4, 7] {
+                let end = all.len() - offset;
+                let expected = &all[end.saturating_sub(rows)..end];
+                let cells = |rows: &[PhysicalRow]| -> Vec<(Vec<Cell>, bool)> {
+                    rows.iter()
+                        .map(|row| (row.cells.clone(), row.wrapped))
+                        .collect()
+                };
+                assert_eq!(
+                    cells(&grid.main_display_rows(offset, rows)),
+                    cells(expected)
+                );
+                assert_eq!(
+                    cells(&grid.try_display_rows(offset, rows, true).unwrap()),
+                    cells(expected),
+                    "{offset} {rows}"
+                );
+            }
+        }
     }
 
     /// Compact storage is the documented layout, byte for byte, whichever way it was written.
@@ -5646,7 +5869,7 @@ mod tests {
                 "width {width}"
             );
         }
-        assert_eq!(line.history_bytes(), history_cells_bytes(&cells));
+        assert_eq!(line.cells.decoded_bytes(), history_cells_bytes(&cells));
         assert_eq!(line.cells.len(), cells.len());
         let ascii: Vec<Cell> = "plain text"
             .chars()
@@ -5738,7 +5961,7 @@ mod tests {
         );
 
         grid.pending_history_cells = vec![Cell::new("oversized", style, 1)];
-        grid.history_bytes += history_cells_bytes(&grid.pending_history_cells);
+        grid.history_bytes += pending_cells_bytes(&grid.pending_history_cells);
         grid.evict_history_to_budget(1);
         assert_eq!(grid.history_line_count(), 0);
         assert_eq!(grid.pending_history_cells.capacity(), 0);

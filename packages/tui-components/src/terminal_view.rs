@@ -33,8 +33,8 @@ use std::ops::Range;
 
 pub use bmux_terminal_grid::{ContentAnchor, ContentRowSource, SelectionCell};
 use bmux_terminal_grid::{
-    ContentBudget, ContentProjection, GridLimits, GridMode, PhysicalRow, TerminalGrid,
-    TerminalGridStream,
+    ContentBudget, ContentProjection, GridLimits, GridMode, HistorySliceError, PhysicalRow,
+    TerminalGrid, TerminalGridStream,
 };
 use bmux_tui::component::{
     ChildLayout, Component, ComponentRevision, Constraints, LayoutCx, LayoutId, LayoutNode,
@@ -57,6 +57,21 @@ const REFLOW_BUDGET: ContentBudget = ContentBudget {
     cells: 16_000_000,
     bytes: 64 * 1024 * 1024,
 };
+
+/// The newest `lines` lines of `grid`, or as many of them as [`REFLOW_BUDGET`] allows: a history
+/// is stored far smaller than it is here.
+fn capture_newest(
+    grid: &TerminalGrid,
+    capture: u128,
+    mut lines: usize,
+) -> Result<ContentProjection, HistorySliceError> {
+    loop {
+        match grid.capture_content(capture, lines, REFLOW_BUDGET) {
+            Err(HistorySliceError::BudgetExhausted) if lines > 1 => lines /= 2,
+            result => return result,
+        }
+    }
+}
 
 /// Whether the program is still running, or how it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -353,7 +368,7 @@ impl TerminalState {
             self.captures.set(capture);
             let all = grid.height().saturating_add(grid.max_scrollback_offset());
             let projection = match scope {
-                Scope::Lines(lines) => grid.capture_content(capture, lines.min(all), REFLOW_BUDGET),
+                Scope::Lines(lines) => capture_newest(grid, capture, lines.min(all)),
                 Scope::Viewport => grid.capture_viewport(capture, REFLOW_BUDGET),
             };
             *cache = projection.ok().map(|projection| Reflowed {
@@ -443,7 +458,12 @@ impl TerminalState {
                 total,
                 sources: window.sources,
                 selection,
-                history_truncated: truncated || window.history_truncated,
+                // All output was wanted, and older lines did not fit in the capture.
+                history_truncated: truncated
+                    || window.history_truncated
+                    || (matches!(scope, Scope::Lines(usize::MAX))
+                        && range.start == 0
+                        && window.has_more_above),
             })
         })
         .flatten()
@@ -852,6 +872,27 @@ mod tests {
         let buffer = paint(&TerminalViewComponent::new("t", &finished), tight(10, 3));
         let cell = buffer.get(Point::new(3, 1)).unwrap();
         assert!(!cell.style.modifiers.contains(Modifier::REVERSED));
+    }
+
+    /// Output too large to lay out whole shows its newest lines, marked as cut, not nothing.
+    #[test]
+    fn output_past_the_reflow_budget_shows_its_newest_lines() {
+        let mut state = TerminalState::new(1000, 4, 4000);
+        let line = "x".repeat(990);
+        for index in 0..4000 {
+            state.feed(format!("{index:04} {line}\r\n").as_bytes());
+        }
+        assert!(!state.grid().history_truncated());
+        let row = |start| {
+            state
+                .window(1000, TerminalRows::Range { start, count: 1 })
+                .unwrap()
+        };
+        let first = row(0);
+        assert!(first.total >= 1000 && first.total < 4000);
+        assert!(first.history_truncated);
+        let last = row(first.total - 1);
+        assert!(last.lines[0].spans[0].content.starts_with("3999 "));
     }
 
     #[test]
