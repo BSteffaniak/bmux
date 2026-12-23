@@ -1463,3 +1463,89 @@ fn cached_additions_never_answer_for_reused_prototype_cells() {
         .unwrap();
     assert_eq!(rt.display_value(&v), "0,true");
 }
+
+#[test]
+fn cached_proxy_traps_follow_their_handlers() {
+    // Traps are cached by handler shape only when they are own data properties: a new
+    // value, a getter, an inherited trap, a proxy handler and a deleted trap all show.
+    check(
+        "var out = [];
+         function read(p) { return p.x; }
+         function warm(p) { for (var i = 0; i < 200; i++) read(p); return read(p); }
+         var h = { get(t, k) { return 'a'; } };
+         var p = new Proxy({}, h);
+         out.push(warm(p));
+         h.get = function (t, k) { return 'b'; };
+         out.push(warm(p));
+         var reads = 0;
+         var h2 = { get get() { reads++; return function () { return 'c'; }; } };
+         out.push(warm(new Proxy({}, h2)), reads);
+         class H { get(t, k) { return 'd'; } }
+         var p3 = new Proxy({}, new H());
+         out.push(warm(p3));
+         H.prototype.get = function () { return 'e'; };
+         out.push(warm(p3));
+         var asked = [];
+         var meta = new Proxy({ get(t, k) { return 'f'; } }, {
+           get(t, k, r) { asked.push(String(k)); return t[k]; }
+         });
+         out.push(warm(new Proxy({}, meta)), asked.length);
+         var h4 = { get(t, k) { return 'g'; } };
+         var p4 = new Proxy({ x: 'target' }, h4);
+         out.push(warm(p4));
+         delete h4.get;
+         out.push(warm(p4));
+         // Handlers of other shapes keep their traps in other slots.
+         var p5 = new Proxy({}, { get(t, k) { return 'h'; } });
+         var p6 = new Proxy({}, { x: function () { return 'wrong'; }, get(t, k) { return 'i'; } });
+         for (var i = 0; i < 200; i++) { read(p5); read(p6); }
+         out.push(read(p5), read(p6));
+         out.join()",
+        "a,b,c,201,d,e,f,201,g,target,h,i",
+    );
+}
+
+#[test]
+fn cached_proxy_target_checks_follow_their_targets() {
+    // The invariant checks are skipped by target shape only while the target's property
+    // is absent or configurable: making it non-configurable, freezing the target or
+    // turning it into a dictionary must bring the checks back.
+    check(
+        "var out = [];
+         function read(p) { return p.x; }
+         function has(p) { return 'x' in p; }
+         function attempt(f, p) {
+           try { for (var i = 0; i < 200; i++) f(p); return String(f(p)); }
+           catch (e) { return e instanceof TypeError ? 'TypeError' : 'other'; }
+         }
+         var lie = { get() { return 'lie'; }, has() { return false; } };
+         var t1 = { x: 1 };
+         var p1 = new Proxy(t1, lie);
+         out.push(attempt(read, p1), attempt(has, p1));
+         Object.defineProperty(t1, 'x', { configurable: false });
+         out.push(attempt(read, p1), attempt(has, p1));
+         var t2 = { x: 1, y: 2 };
+         var p2 = new Proxy(t2, lie);
+         out.push(attempt(read, p2));
+         Object.freeze(t2);
+         out.push(attempt(read, p2));
+         var t3 = { x: 1 };
+         var p3 = new Proxy(t3, lie);
+         out.push(attempt(has, p3));
+         Object.preventExtensions(t3);
+         out.push(attempt(has, p3));
+         var t4 = { a: 0, x: 1 };
+         var p4 = new Proxy(t4, lie);
+         out.push(attempt(read, p4));
+         delete t4.a;
+         Object.defineProperty(t4, 'x', { writable: false, configurable: false });
+         out.push(attempt(read, p4));
+         // Shaped targets of other shapes: one configurable, one fixed from the start.
+         var t5 = { x: 1 };
+         var t6 = Object.defineProperty({}, 'x', { value: 1 });
+         var p5 = new Proxy(t5, lie), p6 = new Proxy(t6, lie);
+         out.push(attempt(has, p5), attempt(has, p6), attempt(read, p6));
+         out.join()",
+        "lie,false,lie,TypeError,lie,TypeError,false,TypeError,lie,TypeError,false,TypeError,TypeError",
+    );
+}

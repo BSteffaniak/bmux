@@ -482,6 +482,14 @@ pub struct Runtime {
     /// shape whole (see `builtins::object::assign_clone`): source shape + 1, the target's
     /// prototype + 1, prototype epoch.
     pub(crate) assign_clone_cache: [[u32; 3]; 16],
+    /// Proxy traps found as own data properties of ordinary shaped handlers (see
+    /// `Runtime::trap`): handler shape + 1, trap name, the property's slot.
+    pub(crate) trap_cache: [[u32; 3]; 16],
+    /// What shaped proxy targets have for a name, by target shape (see
+    /// `Runtime::trap_unconstrained`): shape + 1, name, `TARGET_ABSENT` /
+    /// `TARGET_CONFIGURABLE` / `TARGET_FIXED`. Shape ids are never reused, and a shape
+    /// fixes its objects' named properties and their attributes.
+    pub(crate) target_cache: [std::cell::Cell<[u32; 3]>; 32],
     /// Where `Array.prototype.constructor` and `%Array%[@@species]` are (see
     /// `builtins::array::plain_species`): `Array.prototype`'s shape + 1, its slot, `%Array%`'s
     /// shape + 1, its slot.
@@ -641,6 +649,8 @@ impl Runtime {
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
             assign_clone_cache: [[0; 3]; 16],
+            trap_cache: [[0; 3]; 16],
+            target_cache: Default::default(),
             species_slots: std::cell::Cell::new([0; 4]),
             literal_atoms: [None; 3],
             lookup_stores: 0,

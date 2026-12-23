@@ -291,13 +291,67 @@ impl Runtime {
         if !plain {
             return false;
         }
-        o.get_own(&self.shapes, key).is_none_or(|p| {
-            p.attrs & crate::shape::CONFIGURABLE != 0 && (!hidden || o.extensible())
-        })
+        let state = match (key, o.shape()) {
+            // A shaped target's named properties and their attributes are its shape's, so
+            // what it has for a name is cached by shape (ids are never reused).
+            (PropertyKey::Atom(a), Some(shape)) => {
+                let cell = &self.target_cache[cache_index(shape, a, self.target_cache.len())];
+                let [s, n, state] = cell.get();
+                if s == shape + 1 && n == a.0 {
+                    state
+                } else {
+                    let state = Self::target_state(o.get_own(&self.shapes, key).as_ref());
+                    cell.set([shape + 1, a.0, state]);
+                    state
+                }
+            }
+            _ => Self::target_state(o.get_own(&self.shapes, key).as_ref()),
+        };
+        match state {
+            TARGET_ABSENT => true,
+            TARGET_CONFIGURABLE => !hidden || o.extensible(),
+            _ => false,
+        }
+    }
+
+    /// What a proxy target's own property (if any) means for the trap invariants.
+    const fn target_state(own: Option<&crate::object::OwnProperty>) -> u32 {
+        match own {
+            None => TARGET_ABSENT,
+            Some(p) if p.attrs & crate::shape::CONFIGURABLE != 0 => TARGET_CONFIGURABLE,
+            Some(_) => TARGET_FIXED,
+        }
+    }
+
+    /// The trap `name` of a proxy handler when the handler is an ordinary shaped object that
+    /// has it as an own data property: reading it then runs no code and has no other
+    /// observable effect, so the property's slot is cached by the handler's shape (which
+    /// fixes the slot and that it holds data). `None` leaves anything else (an accessor, an
+    /// inherited or absent trap, a proxy or exotic handler) to the full `[[Get]]`.
+    fn own_data_trap(&mut self, handler: Gc, name: Atom) -> Option<Value> {
+        let obj = self.heap.obj(handler);
+        if !matches!(obj.kind, ObjectKind::Ordinary) {
+            return None;
+        }
+        let shape = obj.shape()?;
+        let at = cache_index(shape, name, self.trap_cache.len());
+        let [cached_shape, cached_name, cached_slot] = self.trap_cache[at];
+        if cached_shape == shape + 1 && cached_name == name.0 {
+            return obj.data_at(cached_slot).map(Val::into_value);
+        }
+        let (slot, own) = obj.get_named(&self.shapes, name)?;
+        let Slot::Data(value) = own.slot else {
+            return None;
+        };
+        self.trap_cache[at] = [shape + 1, name.0, slot];
+        Some(value.into_value())
     }
 
     fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
-        let f = self.get(handler, name.into())?;
+        let f = match self.own_data_trap(handler, name) {
+            Some(f) => f,
+            None => self.get(handler, name.into())?,
+        };
         if f.is_nullish() {
             return Ok(None);
         }
@@ -2567,6 +2621,25 @@ pub(super) enum ChainAdd {
     /// A prototype has it as an accessor or read-only, or the chain has an exotic object: the
     /// general algorithm decides.
     Slow,
+}
+
+/// A proxy target with no own property of the name (see `Runtime::trap_unconstrained`).
+const TARGET_ABSENT: u32 = 0;
+/// A proxy target with a configurable own property of the name.
+const TARGET_CONFIGURABLE: u32 = 1;
+/// A proxy target with a non-configurable own property of the name (the trap's result is
+/// checked against it).
+const TARGET_FIXED: u32 = 2;
+
+/// The entry of (shape, name) in a direct-mapped cache of `len` entries (a power of two):
+/// the top bits of the pair multiplied by a Fibonacci-hashing constant.
+const fn cache_index(shape: u32, name: Atom, len: usize) -> usize {
+    let key = (name.0 as u64) << 32 | shape as u64;
+    let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // The top `log2(len)` bits: below `len`, so the cast keeps them.
+    #[allow(clippy::cast_possible_truncation)]
+    let at = (h >> (64 - len.trailing_zeros())) as usize;
+    at
 }
 
 /// An index key for a `u64` index (strings for indices beyond u32 range).
