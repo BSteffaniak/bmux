@@ -5,7 +5,7 @@ use crate::atoms::{names, symbols};
 use crate::object::{ObjectKind, Slot};
 use crate::runtime::Runtime;
 use crate::runtime::ops::PropDesc;
-use crate::shape::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
+use crate::shape::{ACCESSOR, CONFIGURABLE, ENUMERABLE, ROOT, WEC, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Gc, JsResult, PropertyKey, Value};
 
@@ -83,22 +83,140 @@ fn object_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
 
 fn assign(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let to = rt.to_object(&arg(args, 0))?;
+    let target = Value::Object(to);
     for src in args.iter().skip(1) {
         if src.is_nullish() {
             continue;
         }
         let from = rt.to_object(src)?;
+        if assign_clone(rt, to, from) {
+            continue;
+        }
+        if let Some(keys) = plain_own_keys(rt, from) {
+            assign_keys(rt, &target, from, &keys)?;
+            continue;
+        }
         let keys = rt.own_property_keys(from)?;
         for k in keys {
             if let Some(d) = rt.get_own_property(from, k)?
                 && d.enumerable == Some(true)
             {
                 let v = rt.get(from, k)?;
-                rt.put_v(&Value::Object(to), k, v, true)?;
+                rt.put_v(&target, k, v, true)?;
             }
         }
     }
-    Ok(Value::Object(to))
+    Ok(target)
+}
+
+/// `Object.assign(to, from)` when `to` is an ordinary extensible object without named
+/// properties that is no prototype, and `from` an ordinary shaped object without elements
+/// whose properties are all enumerable, writable and configurable string-keyed data
+/// properties: the spec's steps then define each of `from`'s properties on `to` in `from`'s
+/// order, with its value and the default attributes (no prototype of `to` has a setter or a
+/// read-only property of one of the names, checked once per source shape, target prototype
+/// and prototype epoch), so `to` takes `from`'s shape and a copy of its slots. No script
+/// runs. Returns false, changing nothing, for any other pair.
+fn assign_clone(rt: &mut Runtime, to: Gc, from: Gc) -> bool {
+    let (t, f) = (rt.heap.obj(to), rt.heap.obj(from));
+    let (Some(shape), Some(ROOT)) = (f.shape(), t.shape()) else {
+        return false;
+    };
+    if shape == ROOT
+        || !matches!(f.kind, ObjectKind::Ordinary)
+        || !matches!(t.kind, ObjectKind::Ordinary)
+        || from == rt.intrinsics.global
+        || to == rt.intrinsics.global
+        || f.element_slots() != 0
+        || !t.extensible()
+        || t.is_proto()
+    {
+        return false;
+    }
+    let target_proto = t.proto;
+    let entry = [
+        shape + 1,
+        target_proto.map_or(0, |p| p.index() + 1),
+        rt.shapes.epoch(),
+    ];
+    let at = (shape as usize).wrapping_mul(0x9E37_79B9) >> 7 & (rt.assign_clone_cache.len() - 1);
+    if rt.assign_clone_cache[at] != entry {
+        let protos_allow = |rt: &Runtime, a: crate::value::Atom| {
+            let mut cur = target_proto;
+            while let Some(p) = cur {
+                let po = rt.heap.obj(p);
+                let ordinary = match po.kind {
+                    ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_) => true,
+                    ObjectKind::Array { .. } => a != names::LENGTH,
+                    _ => false,
+                };
+                if !ordinary {
+                    return false;
+                }
+                if let Some((_, prop)) = po.get_named(&rt.shapes, a) {
+                    return prop.attrs & (ACCESSOR | WRITABLE) == WRITABLE;
+                }
+                cur = po.proto;
+            }
+            true
+        };
+        let fits = rt
+            .shapes
+            .keys(shape)
+            .into_iter()
+            .all(|(a, attrs)| attrs == WEC && !rt.atoms.is_symbol(a) && protos_allow(rt, a));
+        if !fits {
+            return false;
+        }
+        rt.assign_clone_cache[at] = entry;
+    }
+    rt.heap.copy_shaped_slots(to, from)
+}
+
+/// The own property keys of an object with ordinary storage, in `[[OwnPropertyKeys]]` order
+/// (`None` for exotic objects).
+fn plain_own_keys(rt: &Runtime, g: Gc) -> Option<Vec<PropertyKey>> {
+    let o = rt.heap.obj(g);
+    if !matches!(
+        o.kind,
+        ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)
+    ) {
+        return None;
+    }
+    Some(rt.ordinary_own_keys(g))
+}
+
+/// `Object.assign`'s copy of `from`'s own enumerable properties (`keys`, its own keys at the
+/// start) onto `target`, for a `from` with ordinary storage: each property is read straight
+/// from its storage instead of through a descriptor, and set with `[[Set]]`. A setter or
+/// getter that runs may change `from`; every key is still looked up again when it is
+/// reached, as the spec's `[[GetOwnProperty]]` does.
+fn assign_keys(rt: &mut Runtime, target: &Value, from: Gc, keys: &[PropertyKey]) -> JsResult<()> {
+    for &k in keys {
+        rt.force_lazy_prototype(from, k);
+        let Some(p) = rt.heap.obj(from).get_own(&rt.shapes, k) else {
+            continue;
+        };
+        if p.attrs & ENUMERABLE == 0 {
+            continue;
+        }
+        let v = match p.slot {
+            Slot::Data(v) => {
+                let v = v.get();
+                if matches!(v, Value::Empty) {
+                    return rt.reference_error("Cannot access binding before initialization");
+                }
+                v
+            }
+            Slot::Accessor { get: Some(f), .. } => {
+                rt.call(&Value::Object(f), &Value::Object(from), &[])?
+            }
+            Slot::Accessor { get: None, .. } => Value::Undefined,
+            Slot::LazyPrototype | Slot::LazyBuiltin(_) => rt.materialize_slot(from, k),
+        };
+        rt.put_v(target, k, v, true)?;
+    }
+    Ok(())
 }
 
 fn create(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {

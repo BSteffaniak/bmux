@@ -1067,3 +1067,48 @@ fn typeof_tests_in_conditions() {
         "u,o,b,n,n,s,y,g,o,o,f,f,f,f,f,o|true|true|3",
     );
 }
+
+/// `Object.assign`'s fast paths (a shaped source copied whole onto an empty object, sources
+/// read from their storage, cached property additions) keep the specification's order and
+/// observable steps: setters and read-only properties on the target's prototypes, getters on
+/// the source that change it, symbols after strings, non-enumerable properties skipped, the
+/// same source shape assigned again after a prototype changed.
+#[test]
+fn object_assign_paths() {
+    check(
+        "var out = [];
+         var src = { a: 1, b: 2, c: 3 };
+         var r1 = Object.assign({}, src); r1.a = 9;
+         out.push(JSON.stringify(r1), JSON.stringify(src), Object.keys(r1).join());
+         var P = { set b(v) { out.push('setter ' + v); } };
+         var r2 = Object.assign(Object.create(P), src);
+         out.push(Object.keys(r2).join());
+         var Q = {}; Object.defineProperty(Q, 'c', { value: 0, writable: false });
+         try { Object.assign(Object.create(Q), src); } catch (e) { out.push(e instanceof TypeError); }
+         var r3 = Object.assign({}, src);
+         Object.defineProperty(Object.prototype, 'a', { set(v) { out.push('proto ' + v); }, configurable: true });
+         var r4 = Object.assign({}, src);
+         out.push(Object.keys(r3).join(), Object.keys(r4).join());
+         delete Object.prototype.a;
+         var s = Symbol('s');
+         var g = { get x() { delete this.y; return 'x'; }, y: 'y', [s]: 'sym', z: 'z' };
+         Object.defineProperty(g, 'h', { value: 'hidden', enumerable: false });
+         var r5 = Object.assign({}, g);
+         out.push(Object.keys(r5).join(), r5[s], 'h' in r5);
+         var log = [];
+         var t = { set q(v) { log.push(v); } };
+         Object.assign(t, { q: 1 }, null, { q: 2 }, 'ab');
+         out.push(log.join(), t[0] + t[1]);
+         var frozen = Object.freeze({});
+         try { Object.assign(frozen, { a: 1 }); } catch (e) { out.push(e instanceof TypeError); }
+         function F() {} F.k = 1;
+         out.push(JSON.stringify(Object.assign({}, F)));
+         var r6 = Object.assign({ pre: 0 }, src);
+         out.push(Object.keys(r6).join());
+         var big = {}; for (var i = 0; i < 30; i++) big['k' + i] = i;
+         var r7 = Object.assign({}, big);
+         out.push(r7.k29, Object.keys(r7).length);
+         out.join('|')",
+        "{\"a\":9,\"b\":2,\"c\":3}|{\"a\":1,\"b\":2,\"c\":3}|a,b,c|setter 2|a,c|true|proto 1|a,b,c|b,c|x,z|sym|false|1,2|ab|true|{\"k\":1}|pre,a,b,c|29|30",
+    );
+}

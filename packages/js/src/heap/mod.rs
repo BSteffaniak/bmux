@@ -432,6 +432,46 @@ impl Heap {
         self.obj_mut(g).set_shape_id(shape);
     }
 
+    /// Gives the shaped object `dst`, which has no named properties, a copy of the shaped
+    /// object `src`'s slots and its shape (`Object.assign` onto an empty object). Returns
+    /// false, changing nothing, unless every slot of `src` is a data slot.
+    pub fn copy_shaped_slots(&mut self, dst: Gc, src: Gc) -> bool {
+        let (shape, len) = {
+            let Some(o) = self.space.object(src) else {
+                return false;
+            };
+            let Props::Shaped(s) = &o.props else {
+                return false;
+            };
+            if s.as_slice().iter().any(|p| p.as_data().is_none()) {
+                return false;
+            }
+            (o.shape_id(), s.len())
+        };
+        let fits =
+            matches!(&self.obj(dst).props, Props::Shaped(s) if s.is_empty() && s.capacity() >= len);
+        if fits {
+            for i in 0..len {
+                let Props::Shaped(s) = &self.obj(src).props else {
+                    unreachable!("checked above")
+                };
+                let packed = s.as_slice()[i];
+                if let Props::Shaped(d) = &mut self.obj_mut(dst).props {
+                    d.push(packed);
+                }
+            }
+            self.note_growth(len * std::mem::size_of::<PackedSlot>());
+        } else {
+            let Some(Props::Shaped(s)) = self.space.object(src).map(|o| &o.props) else {
+                unreachable!("checked above")
+            };
+            let fresh = self.space.alloc_slots(s.as_slice(), len);
+            self.obj_mut(dst).props = Props::Shaped(fresh);
+        }
+        self.obj_mut(dst).set_shape_id(shape);
+        true
+    }
+
     /// Flags `p` as used as a prototype.
     fn mark_proto(&mut self, p: Gc) {
         if let Some(po) = self.space.object_mut(p) {

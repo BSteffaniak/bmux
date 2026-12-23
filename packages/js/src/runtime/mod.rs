@@ -458,6 +458,10 @@ pub struct Runtime {
     /// `instanceof` constructor checks by constructor (see `plain_has_instance_prototype`):
     /// shape + 1, prototype + 1, prototype epoch, `prototype` slot.
     pub(crate) instanceof_cache: [std::cell::Cell<[u32; 4]>; 16],
+    /// Source shapes whose copy by `Object.assign` onto an empty ordinary object may take the
+    /// shape whole (see `builtins::object::assign_clone`): source shape + 1, the target's
+    /// prototype + 1, prototype epoch.
+    pub(crate) assign_clone_cache: [[u32; 3]; 16],
     /// Stores into `lookup_cache` since it last grew.
     pub(crate) lookup_stores: u32,
     /// Private element slots by shape and private name (see `Runtime::private_lookup`):
@@ -576,6 +580,7 @@ impl Runtime {
             lookup_cache: vec![(0, 0, crate::bytecode::IcEntry::default()); LOOKUP_CACHE_START]
                 .into_boxed_slice(),
             instanceof_cache: Default::default(),
+            assign_clone_cache: [[0; 3]; 16],
             lookup_stores: 0,
             #[cfg(test)]
             lookup_stats: std::cell::Cell::new((0, 0)),

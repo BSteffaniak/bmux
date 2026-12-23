@@ -1219,6 +1219,11 @@ impl Runtime {
     /// `[[Set]]` of a new property on an ordinary extensible object whose prototype chain
     /// (of ordinary objects) has no accessor or read-only property with that name: adds the
     /// property. Returns false (doing nothing) when the general algorithm is needed.
+    ///
+    /// Additions to shaped objects that are not prototypes go through the shared set cache
+    /// (`Runtime::set_cached`, the entries the interpreter's polymorphic set sites use): a
+    /// transition recorded for the object's shape, prototype and the name in the current
+    /// prototype epoch means the name is new to the shape and no prototype has it.
     fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value) -> bool {
         let o = self.heap.obj(g);
         if !o.extensible()
@@ -1226,11 +1231,31 @@ impl Runtime {
                 o.kind,
                 ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)
             )
-            || o.get_named(&self.shapes, a).is_some()
         {
             return false;
         }
-        let mut cur = o.proto;
+        let cacheable = o.shape().filter(|_| !o.is_proto());
+        if let Some(shape) = cacheable
+            && let Some(e) = self.set_cached(g, shape, a)
+            && e.kind == crate::bytecode::IcKind::Transition
+            && e.epoch == self.shapes.epoch()
+            && self.shapes.is_live(e.holder)
+        {
+            if o.slots_full() {
+                self.heap.reserve_slots(g, 1);
+            }
+            self.heap.obj_mut(g).push_slot(e.holder, Val::from(v));
+            self.heap.note_growth(24);
+            return true;
+        }
+        let o = self.heap.obj(g);
+        if o.get_named(&self.shapes, a).is_some() {
+            return false;
+        }
+        let proto = o.proto;
+        // Whether no prototype has the name at all (what a cached transition promises).
+        let mut clean = true;
+        let mut cur = proto;
         while let Some(p) = cur {
             let po = self.heap.obj(p);
             let ordinary = match po.kind {
@@ -1245,12 +1270,35 @@ impl Runtime {
                 if prop.attrs & ACCESSOR != 0 || prop.attrs & WRITABLE == 0 {
                     return false;
                 }
+                clean = false;
                 break;
             }
             cur = po.proto;
         }
+        let epoch = self.shapes.epoch();
+        let before = cacheable.map(|shape| (shape, self.shapes.count(shape)));
         self.heap
             .put_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
+        if clean
+            && let Some((shape, count)) = before
+            && let Some(next) = self.heap.obj(g).shape()
+            && self.shapes.count(next) == count + 1
+        {
+            let proto = super::interp::proto_key(proto);
+            self.note_set_cached(
+                shape,
+                proto,
+                a,
+                crate::bytecode::IcEntry {
+                    kind: crate::bytecode::IcKind::Transition,
+                    shape: shape + 1,
+                    slot: count,
+                    holder: next,
+                    proto,
+                    epoch,
+                },
+            );
+        }
         true
     }
 

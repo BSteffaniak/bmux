@@ -2627,14 +2627,14 @@ impl Runtime {
     /// an own writable data property or an add transition. Set entries live in the same
     /// table as get entries under the complemented name, so the two never alias.
     #[inline]
-    fn set_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
+    pub(super) fn set_cached(&self, g: Gc, shape: u32, name: Atom) -> Option<IcEntry> {
         let proto = proto_key(self.heap.obj(g).proto);
         let key = Atom(!name.0);
         lookup_probe(&self.lookup_cache, shape, proto, key)
     }
 
     /// Records a set entry for [`Runtime::set_cached`].
-    fn note_set_cached(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
+    pub(super) fn note_set_cached(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
         let key = Atom(!name.0);
         self.lookup_store(shape, proto, key, IcEntry { proto, ..e });
     }
@@ -5288,7 +5288,7 @@ fn lookup_insert(cache: &mut [(u32, u32, IcEntry)], entry: (u32, u32, IcEntry)) 
 }
 
 /// A prototype as stored in inline cache entries: its cell index + 1, or 0 for none.
-const fn proto_key(proto: Option<Gc>) -> u32 {
+pub(super) const fn proto_key(proto: Option<Gc>) -> u32 {
     match proto {
         Some(g) => g.index() + 1,
         None => 0,
