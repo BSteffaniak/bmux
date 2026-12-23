@@ -74,22 +74,48 @@ impl FrameReader {
     }
 
     /// Receive the next frame. Cancellation safe: see the module.
-    pub(super) async fn recv<T>(
+    pub(super) async fn recv<T>(&mut self, stream: &mut T) -> Result<Envelope, IpcTransportError>
+    where
+        T: AsyncRead + Unpin,
+    {
+        let received = self.receive(stream).await?;
+        Ok(self.decode(received)?)
+    }
+
+    /// [`Self::recv`], timed. Reading the clock is a system call on some machines.
+    pub(super) async fn recv_with_timing<T>(
         &mut self,
         stream: &mut T,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError>
     where
         T: AsyncRead + Unpin,
     {
-        let read_started = Instant::now();
-        let received = loop {
+        let started = Instant::now();
+        let received = self.receive(stream).await?;
+        let read = Instant::now();
+        let envelope = self.decode(received)?;
+        Ok((
+            envelope,
+            IpcReadTiming {
+                socket_read_us: (read - started).as_micros(),
+                frame_decode_us: read.elapsed().as_micros(),
+            },
+        ))
+    }
+
+    async fn receive<T>(&mut self, stream: &mut T) -> Result<Received, IpcTransportError>
+    where
+        T: AsyncRead + Unpin,
+    {
+        loop {
             if let Some(received) = self.next_received()? {
-                break received;
+                return Ok(received);
             }
             self.fill(stream).await?;
-        };
-        let socket_read_us = read_started.elapsed().as_micros();
-        let decode_started = Instant::now();
+        }
+    }
+
+    fn decode(&mut self, received: Received) -> Result<Envelope, FrameDecodeError> {
         let payload = match received {
             Received::Buffered(range) => &self.buffer[range],
             Received::Large(len) => &self.large[..len],
@@ -100,13 +126,7 @@ impl FrameReader {
             decode_envelope_payload(payload)
         };
         self.release_large_when_unused();
-        Ok((
-            decoded?,
-            IpcReadTiming {
-                socket_read_us,
-                frame_decode_us: decode_started.elapsed().as_micros(),
-            },
-        ))
+        decoded
     }
 
     /// Hand bytes read ahead to a raw reader of the same stream; false when there are none.

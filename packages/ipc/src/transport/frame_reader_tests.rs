@@ -71,7 +71,7 @@ type Received = Result<Envelope, IpcTransportError>;
 fn recv_once(reader: &mut FrameReader, stream: &mut Scripted) -> Option<Received> {
     let mut cx = Context::from_waker(Waker::noop());
     match pin!(reader.recv(stream)).poll(&mut cx) {
-        Poll::Ready(result) => Some(result.map(|(envelope, _)| envelope)),
+        Poll::Ready(result) => Some(result),
         Poll::Pending => None,
     }
 }

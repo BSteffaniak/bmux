@@ -61,7 +61,7 @@ enum ListenerInner {
 #[derive(Debug)]
 pub struct LocalIpcStream {
     inner: StreamInner,
-    reader: FrameReader,
+    reader: Box<FrameReader>,
 }
 
 /// Trait alias for erased async duplex streams used by framed IPC wrappers.
@@ -80,7 +80,7 @@ pub type HoldBackReporter = Arc<dyn Fn(bool) + Send + Sync>;
 /// Framed IPC stream backed by an erased async duplex transport.
 pub struct ErasedIpcStream {
     inner: ErasedInner,
-    reader: FrameReader,
+    reader: Box<FrameReader>,
     /// The transport's [`HoldBackReporter`], when it takes reports.
     hold_back: Option<HoldBackReporter>,
     /// Optional frame compression codec (Layer 2).
@@ -295,7 +295,7 @@ impl std::fmt::Debug for ErasedIpcStreamWriter {
 /// Read half of a split [`LocalIpcStream`].
 pub struct IpcStreamReader {
     inner: LocalReadHalf,
-    reader: FrameReader,
+    reader: Box<FrameReader>,
 }
 
 impl std::fmt::Debug for IpcStreamReader {
@@ -307,7 +307,7 @@ impl std::fmt::Debug for IpcStreamReader {
 /// Read half of a split [`ErasedIpcStream`].
 pub struct ErasedIpcStreamReader {
     inner: ErasedReadHalf,
-    reader: FrameReader,
+    reader: Box<FrameReader>,
 }
 
 /// Per-frame client/server send attribution in microseconds.
@@ -453,9 +453,7 @@ impl IpcStreamReader {
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope(&mut self) -> Result<Envelope, IpcTransportError> {
-        self.recv_envelope_with_timing()
-            .await
-            .map(|(envelope, _)| envelope)
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Receive a framed envelope and return socket/decode timing.
@@ -469,7 +467,7 @@ impl IpcStreamReader {
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        self.reader.recv(&mut self.inner).await
+        self.reader.recv_with_timing(&mut self.inner).await
     }
 
     /// Enable compressed frame format for all subsequent `recv_envelope` calls.
@@ -491,9 +489,7 @@ impl ErasedIpcStreamReader {
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope(&mut self) -> Result<Envelope, IpcTransportError> {
-        self.recv_envelope_with_timing()
-            .await
-            .map(|(envelope, _)| envelope)
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Receive a framed envelope and return socket/decode timing.
@@ -507,7 +503,7 @@ impl ErasedIpcStreamReader {
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        self.reader.recv(&mut self.inner).await
+        self.reader.recv_with_timing(&mut self.inner).await
     }
 
     /// Enable compressed frame format for all subsequent `recv_envelope` calls.
@@ -520,7 +516,7 @@ impl LocalIpcStream {
     fn new(inner: StreamInner) -> Self {
         Self {
             inner,
-            reader: FrameReader::default(),
+            reader: Box::default(),
         }
     }
 
@@ -605,9 +601,7 @@ impl LocalIpcStream {
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope(&mut self) -> Result<Envelope, IpcTransportError> {
-        self.recv_envelope_with_timing()
-            .await
-            .map(|(envelope, _)| envelope)
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Receive a framed envelope and return socket/decode timing.
@@ -621,7 +615,7 @@ impl LocalIpcStream {
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        self.reader.recv(&mut self.inner).await
+        self.reader.recv_with_timing(&mut self.inner).await
     }
 }
 
@@ -642,7 +636,7 @@ impl ErasedIpcStream {
     pub fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
         Self {
             inner: ErasedInner::Dyn(inner),
-            reader: FrameReader::default(),
+            reader: Box::default(),
             hold_back: None,
             frame_codec: None,
         }
@@ -709,9 +703,7 @@ impl ErasedIpcStream {
     ///
     /// Returns an error if frame reads fail or the frame is invalid.
     pub async fn recv_envelope(&mut self) -> Result<Envelope, IpcTransportError> {
-        self.recv_envelope_with_timing()
-            .await
-            .map(|(envelope, _)| envelope)
+        self.reader.recv(&mut self.inner).await
     }
 
     /// Receive a framed envelope and return socket/decode timing.
@@ -725,7 +717,7 @@ impl ErasedIpcStream {
     pub async fn recv_envelope_with_timing(
         &mut self,
     ) -> Result<(Envelope, IpcReadTiming), IpcTransportError> {
-        self.reader.recv(&mut self.inner).await
+        self.reader.recv_with_timing(&mut self.inner).await
     }
 
     /// Enable frame-level compression for all subsequent sends.

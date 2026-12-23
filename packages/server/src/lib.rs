@@ -4232,7 +4232,12 @@ async fn read_request_envelopes(
     >,
 ) {
     loop {
-        let received = reader.recv_envelope_with_timing().await;
+        let received = if PhaseChannel::Ipc.enabled() {
+            reader.recv_envelope_with_timing().await
+        } else {
+            let received = reader.recv_envelope().await;
+            received.map(|envelope| (envelope, bmux_ipc::transport::IpcReadTiming::default()))
+        };
         let failed = received.is_err();
         if envelopes.send(received).await.is_err() || failed {
             return;
@@ -5662,10 +5667,14 @@ fn resolve_frame_codec_from_capabilities(
 /// client connection.
 fn is_frame_too_large_error(err: &bmux_error::Error) -> bool {
     for cause in err.chain() {
-        if let Some(IpcTransportError::FrameEncode(
-            bmux_ipc::frame::FrameEncodeError::PayloadTooLarge { .. },
-        )) = cause.downcast_ref::<IpcTransportError>()
-        {
+        // Bare from encoding a queued frame, wrapped from sending on a stream.
+        let encode = cause
+            .downcast_ref::<bmux_ipc::frame::FrameEncodeError>()
+            .or_else(|| match cause.downcast_ref::<IpcTransportError>() {
+                Some(IpcTransportError::FrameEncode(error)) => Some(error),
+                _ => None,
+            });
+        if let Some(bmux_ipc::frame::FrameEncodeError::PayloadTooLarge { .. }) = encode {
             return true;
         }
     }
@@ -6249,7 +6258,8 @@ mod tests {
     /// A connected, handshaken raw client of a live connection, and what
     /// the lane test handlers record. `slow` (a command) waits for `release`;
     /// `fast` (a command) and `read` (a query) answer at once; `deadline` (a
-    /// query) answers whether its context carries a request deadline.
+    /// query) answers whether its context carries a request deadline; `huge` (a
+    /// query) answers more than a frame holds.
     #[cfg(unix)]
     struct LaneFixture {
         peer: LocalIpcStream,
@@ -6269,7 +6279,7 @@ mod tests {
 
     #[cfg(unix)]
     fn lane_kind(operation: &str) -> bmux_ipc::InvokeServiceKind {
-        if matches!(operation, "read" | "deadline" | "reply") {
+        if matches!(operation, "read" | "deadline" | "reply" | "huge") {
             bmux_ipc::InvokeServiceKind::Query
         } else {
             bmux_ipc::InvokeServiceKind::Command
@@ -6311,6 +6321,9 @@ mod tests {
                             if operation == "deadline" {
                                 return Ok(vec![u8::from(context.request_deadline().is_some())]);
                             }
+                            if operation == "huge" {
+                                return Ok(vec![0; bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE]);
+                            }
                             if operation == "reply" {
                                 let expected = context.reply_expected();
                                 log.lock().unwrap().push(if expected {
@@ -6331,7 +6344,7 @@ mod tests {
                 )
                 .unwrap();
         };
-        for operation in ["slow", "fast", "read", "deadline", "reply"] {
+        for operation in ["slow", "fast", "read", "deadline", "reply", "huge"] {
             route(operation);
         }
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
@@ -6404,6 +6417,24 @@ mod tests {
             .await
             .expect("the request started");
         }
+    }
+
+    /// A reply no frame can hold fails its request, not the connection.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reply_too_large_for_a_frame_is_an_error_reply() {
+        let mut fixture = lane_fixture().await;
+        fixture.send(2, &lane_request("huge")).await;
+        let (request_id, response) = fixture.reply().await;
+        assert_eq!(request_id, 2);
+        assert!(
+            matches!(&response, Response::Err(error) if error.message == "response too large"),
+            "not an error reply"
+        );
+        fixture.send(3, &lane_request("read")).await;
+        let (request_id, response) = fixture.reply().await;
+        assert_eq!(request_id, 3);
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
     }
 
     /// A request its client will not read is run, its provider is told so,
