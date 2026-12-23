@@ -411,9 +411,7 @@ impl TerminalGrid {
                 | (u8::from(!links.is_empty()) * FLAG_LINKS),
         );
         for cursor in [base, next] {
-            put(out, cursor.epoch);
-            put(out, cursor.history);
-            put(out, u64::from(cursor.styles));
+            put_cursor(out, cursor);
         }
         put(out, self.revision);
         put(out, self.content_revision);
@@ -1057,6 +1055,12 @@ fn put(out: &mut Vec<u8>, mut value: u64) {
 /// Append `value` zigzag-encoded.
 fn put_signed(out: &mut Vec<u8>, value: i64) {
     put(out, ((value << 1) ^ (value >> 63)).cast_unsigned());
+}
+
+fn put_cursor(out: &mut Vec<u8>, cursor: ReplicaCursor) {
+    put(out, cursor.epoch);
+    put(out, cursor.history);
+    put(out, u64::from(cursor.styles));
 }
 
 /// Reserve room for a count written later by [`patch`]: a fixed four bytes.
