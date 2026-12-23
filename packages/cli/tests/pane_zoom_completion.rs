@@ -283,6 +283,8 @@ fn native_key(
 ) -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical,
         phase: KeyPhase::Press,
         modifiers,

@@ -352,6 +352,8 @@ async fn wait_attached(handle: &NativeAttachHandle, session: Uuid, label: &str) 
 fn key(character: char, alt: bool, control: bool) -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Character(character.to_string()),
         phase: KeyPhase::Press,
         modifiers: Modifiers {
@@ -371,6 +373,8 @@ fn character(character: char) -> NativeAttachEvent {
 fn enter() -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Named(bmux_frontend_runtime::input::NamedKey::Enter),
         phase: KeyPhase::Press,
         modifiers: Modifiers::default(),

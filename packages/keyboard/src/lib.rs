@@ -9,11 +9,13 @@
 //! - Kitty keyboard protocol (CSI u) encoding and decoding ([`csi_u`]) (behind the `csi-u` feature)
 //! - Legacy VT/xterm encoding and decoding ([`legacy`])
 //! - Unified encoding entry point ([`encode`])
+//! - Keypad, media and lone modifier keys ([`functional`])
 //! - Pasted text, sanitized for bracketed paste ([`paste`])
 
 #[cfg(feature = "csi-u")]
 pub mod csi_u;
 pub mod encode;
+pub mod functional;
 pub mod legacy;
 pub mod parse;
 pub mod paste;

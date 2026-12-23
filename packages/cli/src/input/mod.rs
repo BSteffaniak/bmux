@@ -2413,6 +2413,56 @@ mod tests {
         processor
     }
 
+    /// Keypad keys type their characters, or `SS3` sequences in application keypad mode
+    /// (`DECKPAM`), or their own key numbers for a kitty-protocol pane; media keys and modifiers
+    /// alone reach only panes that asked for them.
+    #[test]
+    fn keypad_media_and_lone_modifier_keys_encode_for_the_panes_mode() {
+        use bmux_terminal::event::{MediaKeyCode, ModifierKeyCode};
+        let keypad = |code| {
+            Event::Key(KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::KEYPAD,
+            })
+        };
+        let mut processor = kitty_processor(0);
+        assert_eq!(
+            forwarded(processor.process_terminal_event(keypad(KeyCode::Char('1')))),
+            b"1"
+        );
+        processor.set_pane_input_mode(false, true, 0);
+        assert_eq!(
+            forwarded(processor.process_terminal_event(keypad(KeyCode::Char('1')))),
+            b"\x1bOq"
+        );
+        assert_eq!(
+            forwarded(processor.process_terminal_event(keypad(KeyCode::Enter))),
+            b"\x1bOM"
+        );
+        let media = key_event(KeyCode::Media(MediaKeyCode::PlayPause), KeyModifiers::NONE);
+        let shift = key_event(
+            KeyCode::Modifier(ModifierKeyCode::LeftShift),
+            KeyModifiers::SHIFT,
+        );
+        assert!(forwarded(processor.process_terminal_event(media)).is_empty());
+        assert!(forwarded(processor.process_terminal_event(shift)).is_empty());
+        let mut kitty = kitty_processor(0b1001);
+        assert_eq!(
+            forwarded(kitty.process_terminal_event(keypad(KeyCode::Char('1')))),
+            b"\x1b[57400u"
+        );
+        assert_eq!(
+            forwarded(kitty.process_terminal_event(media)),
+            b"\x1b[57430u"
+        );
+        assert_eq!(
+            forwarded(kitty.process_terminal_event(shift)),
+            b"\x1b[57441;2u"
+        );
+    }
+
     /// Held keys reach a pane that pushed `CSI > 3 u` as kitty sends them: W press, D press,
     /// D release, W release, each in order, repeats as text.
     #[test]

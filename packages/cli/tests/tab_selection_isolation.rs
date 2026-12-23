@@ -220,6 +220,8 @@ async fn wait_attached(
 fn alt_digit(digit: char) -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Character(digit.to_string()),
         phase: KeyPhase::Press,
         modifiers: Modifiers {

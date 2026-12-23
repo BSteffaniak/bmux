@@ -612,6 +612,8 @@ impl NativeTerminalView {
         for phase in [KeyPhase::Press, KeyPhase::Release] {
             self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
                 physical: PhysicalKey::Unidentified,
+                location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                unmodified: None,
                 logical: LogicalKey::Named(named),
                 phase,
                 modifiers,
@@ -630,6 +632,8 @@ impl NativeTerminalView {
         for phase in [KeyPhase::Press, KeyPhase::Release] {
             self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
                 physical: PhysicalKey::Unidentified,
+                location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                unmodified: None,
                 logical: LogicalKey::Character(character.to_string()),
                 phase,
                 modifiers,
@@ -747,6 +751,10 @@ impl NativeTerminalView {
                 NativeClipboardRequest::ReadText => clipboard
                     .read_text()
                     .map_err(|error| bmux_error::err!("{error}")),
+                // A phone has no primary selection.
+                NativeClipboardRequest::WritePrimary(_) | NativeClipboardRequest::ReadPrimary => {
+                    Err(bmux_error::err!("no primary selection"))
+                }
             });
         }
         *lock(&self.handle) = Some(handle);

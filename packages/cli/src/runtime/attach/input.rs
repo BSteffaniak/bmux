@@ -382,7 +382,13 @@ pub fn native_key_event(key: &bmux_frontend_runtime::input::KeyEvent) -> Option<
             NamedKey::PrintScreen => TerminalKeyCode::PrintScreen,
             NamedKey::Pause => TerminalKeyCode::Pause,
             NamedKey::Menu => TerminalKeyCode::Menu,
-            NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super => return None,
+            NamedKey::Shift
+            | NamedKey::Control
+            | NamedKey::Alt
+            | NamedKey::AltGraph
+            | NamedKey::Super
+            | NamedKey::Hyper
+            | NamedKey::Media(_) => return None,
         },
         LogicalKey::Dead(_) | LogicalKey::Unidentified => return None,
     };
@@ -401,6 +407,82 @@ pub fn native_key_event(key: &bmux_frontend_runtime::input::KeyEvent) -> Option<
             hyper: false,
             meta: false,
         },
+    })
+}
+
+/// A native key as the terminal key event the attach reducer takes, keeping what a terminal
+/// would report beyond the key: that it is on the keypad, which side a modifier is on, and
+/// media keys. Keys with no terminal code (dead keys, multi-character text) are `None`.
+#[must_use]
+pub fn native_terminal_key(
+    key: &bmux_frontend_runtime::input::KeyEvent,
+) -> Option<bmux_terminal::event::KeyEvent> {
+    use bmux_frontend_runtime::input::{KeyLocation, LogicalKey, MediaKey, NamedKey};
+    use bmux_terminal::event::{KeyEventState, MediaKeyCode, ModifierKeyCode};
+    let right = key.location == KeyLocation::Right;
+    let side = |left, right_key| if right { right_key } else { left };
+    let code = match &key.logical {
+        LogicalKey::Named(NamedKey::Shift) => KeyCode::Modifier(side(
+            ModifierKeyCode::LeftShift,
+            ModifierKeyCode::RightShift,
+        )),
+        LogicalKey::Named(NamedKey::Control) => KeyCode::Modifier(side(
+            ModifierKeyCode::LeftControl,
+            ModifierKeyCode::RightControl,
+        )),
+        LogicalKey::Named(NamedKey::Alt) => KeyCode::Modifier(side(
+            ModifierKeyCode::LeftAlt,
+            ModifierKeyCode::RightAlt,
+        )),
+        LogicalKey::Named(NamedKey::Super) => KeyCode::Modifier(side(
+            ModifierKeyCode::LeftSuper,
+            ModifierKeyCode::RightSuper,
+        )),
+        LogicalKey::Named(NamedKey::Hyper) => KeyCode::Modifier(side(
+            ModifierKeyCode::LeftHyper,
+            ModifierKeyCode::RightHyper,
+        )),
+        LogicalKey::Named(NamedKey::AltGraph) => KeyCode::Modifier(ModifierKeyCode::IsoLevel3Shift),
+        LogicalKey::Named(NamedKey::Media(media)) => KeyCode::Media(match media {
+            MediaKey::Play => MediaKeyCode::Play,
+            MediaKey::Pause => MediaKeyCode::Pause,
+            MediaKey::PlayPause => MediaKeyCode::PlayPause,
+            MediaKey::Stop => MediaKeyCode::Stop,
+            MediaKey::FastForward => MediaKeyCode::FastForward,
+            MediaKey::Rewind => MediaKeyCode::Rewind,
+            MediaKey::TrackNext => MediaKeyCode::TrackNext,
+            MediaKey::TrackPrevious => MediaKeyCode::TrackPrevious,
+            MediaKey::Record => MediaKeyCode::Record,
+            MediaKey::LowerVolume => MediaKeyCode::LowerVolume,
+            MediaKey::RaiseVolume => MediaKeyCode::RaiseVolume,
+            MediaKey::MuteVolume => MediaKeyCode::MuteVolume,
+        }),
+        _ => {
+            let mut event = native_key_event(key)?.to_terminal()?;
+            if key.location == KeyLocation::Numpad {
+                event.state = KeyEventState::KEYPAD;
+            }
+            return Some(event);
+        }
+    };
+    let phase = match key.phase {
+        bmux_frontend_runtime::input::KeyPhase::Press => TerminalKeyPhase::Press,
+        bmux_frontend_runtime::input::KeyPhase::Repeat => TerminalKeyPhase::Repeat,
+        bmux_frontend_runtime::input::KeyPhase::Release => TerminalKeyPhase::Release,
+    };
+    Some(KeyEvent {
+        code,
+        modifiers: TerminalModifiers {
+            shift: key.modifiers.shift,
+            control: key.modifiers.control,
+            alt: key.modifiers.alt,
+            super_key: key.modifiers.super_key,
+            hyper: false,
+            meta: false,
+        }
+        .to_terminal(),
+        kind: phase.to_terminal(),
+        state: KeyEventState::NONE,
     })
 }
 
@@ -426,7 +508,9 @@ mod tests {
             KeyEvent as NativeKey, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey,
         };
         let mut key = NativeKey {
-            physical: PhysicalKey::Code("KeyQ".into()),
+            physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::KeyQ),
+            location: bmux_frontend_runtime::input::KeyLocation::Standard,
+            unmodified: None,
             logical: LogicalKey::Character("A".into()),
             phase: KeyPhase::Repeat,
             modifiers: Modifiers {
@@ -450,6 +534,61 @@ mod tests {
         assert!(super::native_key_event(&key).is_none());
     }
 
+    /// Native keys keep what a terminal reports beyond the key: keypad keys are keypad keys,
+    /// modifiers alone name their side, media keys are media keys.
+    #[test]
+    fn native_keys_keep_keypad_side_and_media() {
+        use bmux_frontend_runtime::input::{
+            KeyCode as NativeCode, KeyEvent as NativeKey, KeyLocation, KeyPhase, LogicalKey,
+            MediaKey, Modifiers, NamedKey, PhysicalKey,
+        };
+        use bmux_terminal::event::{
+            KeyCode, KeyEventState, MediaKeyCode, ModifierKeyCode,
+        };
+        let key = |logical, location| NativeKey {
+            physical: PhysicalKey::Code(NativeCode::Numpad1),
+            location,
+            unmodified: None,
+            logical,
+            phase: KeyPhase::Press,
+            modifiers: Modifiers::default(),
+            text: None,
+        };
+        let keypad = super::native_terminal_key(&key(
+            LogicalKey::Character("1".into()),
+            KeyLocation::Numpad,
+        ))
+        .unwrap();
+        assert_eq!(keypad.code, KeyCode::Char('1'));
+        assert!(keypad.state.contains(KeyEventState::KEYPAD));
+        let main = super::native_terminal_key(&key(
+            LogicalKey::Character("1".into()),
+            KeyLocation::Standard,
+        ))
+        .unwrap();
+        assert!(!main.state.contains(KeyEventState::KEYPAD));
+        let right_shift = super::native_terminal_key(&key(
+            LogicalKey::Named(NamedKey::Shift),
+            KeyLocation::Right,
+        ))
+        .unwrap();
+        assert_eq!(right_shift.code, KeyCode::Modifier(ModifierKeyCode::RightShift));
+        let left_control = super::native_terminal_key(&key(
+            LogicalKey::Named(NamedKey::Control),
+            KeyLocation::Left,
+        ))
+        .unwrap();
+        assert_eq!(left_control.code, KeyCode::Modifier(ModifierKeyCode::LeftControl));
+        let play = super::native_terminal_key(&key(
+            LogicalKey::Named(NamedKey::Media(MediaKey::PlayPause)),
+            KeyLocation::Standard,
+        ))
+        .unwrap();
+        assert_eq!(play.code, KeyCode::Media(MediaKeyCode::PlayPause));
+        // Bindings never see a lone modifier as a key.
+        assert!(super::native_key_event(&key(LogicalKey::Named(NamedKey::Shift), KeyLocation::Left)).is_none());
+    }
+
     #[test]
     fn native_super_control_alt_are_not_lost() {
         use bmux_frontend_runtime::input::{
@@ -457,6 +596,8 @@ mod tests {
         };
         let key = NativeKey {
             physical: PhysicalKey::Unidentified,
+            location: bmux_frontend_runtime::input::KeyLocation::Standard,
+            unmodified: None,
             logical: LogicalKey::Named(NamedKey::Left),
             phase: KeyPhase::Press,
             text: None,

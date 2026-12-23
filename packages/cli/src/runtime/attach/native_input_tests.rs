@@ -1018,6 +1018,8 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
     let native = |character: &str, phase, modifiers| {
         AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(NativeKey {
             physical: PhysicalKey::Unidentified,
+            location: bmux_frontend_runtime::input::KeyLocation::Standard,
+            unmodified: None,
             logical: LogicalKey::Character(character.into()),
             phase,
             modifiers,
@@ -1087,7 +1089,9 @@ fn native_key(character: &str, phase: KeyPhase, modifiers: Modifiers) -> AttachH
         InputEvent, KeyEvent as NativeKey, LogicalKey, PhysicalKey,
     };
     AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(NativeKey {
-        physical: PhysicalKey::Code(format!("Key{}", character.to_ascii_uppercase())),
+        physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Character(character.into()),
         phase,
         modifiers,

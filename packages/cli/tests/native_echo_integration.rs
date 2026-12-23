@@ -410,6 +410,8 @@ fn key(logical: LogicalKey, text: Option<String>) -> NativeAttachEvent {
 fn key_in_phase(logical: LogicalKey, phase: KeyPhase, text: Option<String>) -> NativeAttachEvent {
     NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
         physical: PhysicalKey::Unidentified,
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical,
         phase,
         modifiers: Modifiers::default(),
