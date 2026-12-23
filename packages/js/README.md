@@ -475,6 +475,27 @@ regular expressions, `BigInt`s), and its runtime then simply builds its realm as
 `RuntimeOptions::realm_image = false` turns copying off. A bare realm is some 500 cells (128
 builtin functions, the rest made on first use).
 
+Script images (design, being built). A realm can also be captured after scripts ran, when
+their code came from code-cache bytes (`Runtime::capture_realm_image`, then
+`Runtime::from_realm_image`): the web platform's prelude definitions are the case it is for.
+A closure's code is named by its path in the tree of functions its script's bytes load to
+(the constant index at each level, through compiled bodies), not by address, so an image
+never holds code: each copy loads the same bytes (the image keeps them) and points its
+closures at the placeholders at those paths, which decode on their first call as any loaded
+function does. Function bodies the image's cells need compiled (an environment's layout,
+code nothing called yet) are decoded when copying; owned fields grow to element buffers,
+`Map` / `Set` data, class elements and bound arguments; regular expressions recompile from
+source and flags. Capture declines code that is not in the tree (`eval`, `Function`), host
+closures, generators and pending jobs.
+
+Paths keep the image independent of where a runtime's code lives, which is what sharing the
+code itself needs next. A copied realm still decodes and verifies-by-verdict the bodies it
+calls, per document (most of a warm page's `js-lazy-decode` phase, the same for page scripts
+an image cannot hold since they read their document). The follow-up (J2): code trees shared
+by every runtime of the process (`Arc` instead of `Rc`, with feedback, quickened state and
+slack already kept outside `FunctionCode`), so a body decoded once serves all documents and
+a path resolves to the shared function instead of a per-runtime copy.
+
 ## Bytecode (Track J2)
 
 The compiler emits the in-memory `Instr` enum through `emit` / `here` / `patch` /
