@@ -1029,6 +1029,38 @@ impl OutputPush {
     }
 }
 
+/// Runs of left-button presses on one cell of one pane: a second press there soon after
+/// selects the word, a third the line.
+#[derive(Debug, Clone, Default)]
+pub struct PaneClickCounter {
+    last: Option<(Uuid, bmux_attach_pipeline::AttachScrollbackPosition, Instant, u8)>,
+}
+
+impl PaneClickCounter {
+    /// Count a press on `position` in `pane` at `now`: its place in the run (1, 2 or 3; a
+    /// fourth press starts a new run).
+    pub fn press(
+        &mut self,
+        pane: Uuid,
+        position: bmux_attach_pipeline::AttachScrollbackPosition,
+        now: Instant,
+    ) -> u8 {
+        let count = match self.last {
+            Some((last_pane, last_position, at, count))
+                if last_pane == pane
+                    && last_position == position
+                    && now.saturating_duration_since(at) <= ClickCounter::INTERVAL
+                    && count < 3 =>
+            {
+                count + 1
+            }
+            _ => 1,
+        };
+        self.last = Some((pane, position, now, count));
+        count
+    }
+}
+
 /// Counts presses of one button on one region in quick succession: double and
 /// triple clicks, timed by the host for every producer.
 #[derive(Debug, Default)]
@@ -1456,6 +1488,8 @@ pub struct AttachMouseState {
     pub hover_focus: Option<HoverFocus>,
     /// Most recent left-button press cell and time, used to detect double clicks.
     pub last_click: Option<(u16, u16, Instant)>,
+    /// Presses in a pane's text, for double (word) and triple (line) click selection.
+    pub pane_clicks: PaneClickCounter,
     pub last_focused_pane_id: Option<Uuid>,
     pub resize_drag: Option<AttachMouseResizeDrag>,
     pub floating_drag: Option<AttachMouseFloatingDrag>,

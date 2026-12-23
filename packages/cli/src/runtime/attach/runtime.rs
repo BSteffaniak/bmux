@@ -502,6 +502,9 @@ pub enum NativeAttachEvent {
         action: bmux_tui::semantic::SemanticAction,
     },
     PasteFromClipboard,
+    /// Copy the selection to the clipboard (the platform's copy shortcut). With nothing
+    /// selected it does nothing: the shortcut never reaches the pane.
+    CopySelection,
     RetryPresentation {
         viewport_generation: u64,
     },
@@ -758,6 +761,11 @@ impl NativeAttachHandle {
 pub enum NativeClipboardRequest {
     WriteText(String),
     ReadText,
+    /// Own the primary selection (what middle-click pastes) with the selected text.
+    /// Hosts without one refuse.
+    WritePrimary(String),
+    /// The primary selection's text, for a middle-click paste.
+    ReadPrimary,
 }
 type NativeClipboardCallback =
     Arc<Mutex<Box<dyn FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send>>>;
@@ -857,7 +865,12 @@ pub struct NativeAttachHost {
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
     reconnect: Option<super::reconnect::AttachReconnect>,
     presentation_events_tap: Option<PresentationEventsTap>,
+    alerts: Option<NativeAlertHandler>,
 }
+
+/// Shows what the alert gate admitted (the bell, desktop notifications) for a native host.
+pub type NativeAlertHandler =
+    Box<dyn FnMut(&bmux_attach_pipeline::alerts::AdmittedAlerts) -> Result<()> + Send>;
 
 /// Receives an attachment's presentation event bus once it exists.
 pub type PresentationEventsTap = Box<dyn FnOnce(Arc<bmux_plugin::EventBus>) + Send>;
@@ -938,6 +951,18 @@ impl NativeAttachHost {
     /// of `BMUX_CLIENT_NAME` or the host name. Call before starting attach.
     pub fn set_client_label(&mut self, label: impl Into<String>) {
         self.client_label = Some(label.into());
+    }
+
+    /// Ring the bell and show notifications with `handler` (a native window has no terminal
+    /// to write `BEL` or `OSC 9` to): it gets what the alert gate admitted, bursts already
+    /// reduced. Without one, alerts are dropped. Call before starting attach.
+    pub fn set_alert_handler(
+        &mut self,
+        handler: impl FnMut(&bmux_attach_pipeline::alerts::AdmittedAlerts) -> Result<()>
+        + Send
+        + 'static,
+    ) {
+        self.alerts = Some(Box::new(handler));
     }
 
     /// Install application-lifetime clipboard IO. Call before starting attach.
@@ -1066,6 +1091,7 @@ impl NativeAttachHost {
                 embedder_frontend: None,
                 reconnect: None,
                 presentation_events_tap: None,
+                alerts: None,
             },
         ))
     }
@@ -1246,6 +1272,12 @@ impl AttachHost for NativeAttachHost {
             Ok(Some(AttachHostEvent::Native(event)))
         })
     }
+    fn alert(&mut self, admitted: &bmux_attach_pipeline::alerts::AdmittedAlerts) -> Result<()> {
+        match &mut self.alerts {
+            Some(handler) if !admitted.is_empty() => handler(admitted),
+            _ => Ok(()),
+        }
+    }
     fn restore_after_attach_ui(&mut self) -> Result<()> {
         Ok(())
     }
@@ -1387,8 +1419,7 @@ async fn native_attach_input(
     }
     match event {
         NativeAttachEvent::Input(InputEvent::Key(key)) => {
-            if let Some(key) = TerminalKeyEvent::from_native(&key).and_then(|key| key.to_terminal())
-            {
+            if let Some(key) = super::input::native_terminal_key(&key) {
                 // The existing reducer handles bindings, plugin capture, prompt
                 // editing, and mode-aware encoding exactly once.
                 return Ok(Some(Event::Key(key)));
@@ -1479,7 +1510,8 @@ async fn native_attach_input(
         | NativeAttachEvent::Resize { .. }
         | NativeAttachEvent::Accessibility { .. }
         | NativeAttachEvent::RetryPresentation { .. }
-        | NativeAttachEvent::PasteFromClipboard => {}
+        | NativeAttachEvent::PasteFromClipboard
+        | NativeAttachEvent::CopySelection => {}
     }
     Ok(None)
 }
@@ -7297,6 +7329,7 @@ fn banner_input(event: &AttachHostEvent) -> BannerInput {
             | NativeAttachEvent::Motion { .. }
             | NativeAttachEvent::Scroll { .. }
             | NativeAttachEvent::PasteFromClipboard
+            | NativeAttachEvent::CopySelection
             | NativeAttachEvent::Accessibility { .. },
         ) => BannerInput::Drop,
         AttachHostEvent::Native(NativeAttachEvent::Close) => BannerInput::Close,
@@ -8051,6 +8084,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             break 'host_input;
                         };
                         event
+                    }
+                    AttachHostEvent::Native(NativeAttachEvent::CopySelection) => {
+                        copy_native_selection(&mut view_state, Instant::now());
+                        break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::RetryPresentation { viewport_generation }) => {
                         request_native_presentation_retry(&mut view_state, terminal.viewport_generation(), viewport_generation);
@@ -12933,6 +12970,16 @@ pub fn copy_attach_selection_at(
     }
 }
 
+/// The platform's copy shortcut: copy what is selected, if anything, and keep it selected.
+fn copy_native_selection(view_state: &mut AttachViewState, now: Instant) {
+    if selected_attach_text(view_state).is_some_and(|text| !text.is_empty()) {
+        copy_attach_selection_at(view_state, false, now);
+        view_state
+            .dirty
+            .mark_overlay_dirty(AttachDirtySource::Selection);
+    }
+}
+
 pub fn confirm_attach_scrollback_at(view_state: &mut AttachViewState, now: Instant) {
     copy_attach_selection_at(view_state, true, now);
 }
@@ -15803,6 +15850,7 @@ fn render_attach_frame_inner(
                 x,
                 y,
                 visible: true,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             })
         } else {
             cursor_state.map(|mut cursor| {
@@ -21174,6 +21222,7 @@ async fn handle_attach_mouse_event_at(
         if !target_context
             .focus_target
             .is_some_and(|pane_id| view_state.scrollback_active_for(pane_id))
+            && !shift_selects_over_pane_mouse(mouse_event)
             && pane_mouse_protocol_reports_event(
                 view_state,
                 target_context.focus_target,
@@ -21395,6 +21444,20 @@ async fn handle_attach_mouse_event_at(
                         .await?;
                     }
                 }
+            }
+        }
+        // Middle-click pastes the primary selection, where the host has one and the pane's
+        // program does not take the button.
+        MouseEventKind::Down(MouseButton::Middle)
+            if !pane_mouse_protocol_reports_event(
+                view_state,
+                target_context.focus_target,
+                mouse_event.kind,
+            ) && let Some(Ok(Some(text))) =
+                native_clipboard_request(NativeClipboardRequest::ReadPrimary) =>
+        {
+            if let Some(bytes) = pane_paste_bytes(view_state, &text) {
+                send_attach_bytes_to_focused(client, view_state, bytes).await?;
             }
         }
         MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
@@ -22239,6 +22302,19 @@ pub fn attach_pane_uses_alternate_screen(view_state: &AttachViewState, pane_id: 
         .is_some_and(|buffer| buffer.protocol_tracker.alternate_screen())
 }
 
+/// Whether `mouse_event` selects text even over a pane whose program takes the mouse (an
+/// editor, `htop`): Shift with the left button, as in other terminals. The program never
+/// sees it.
+const fn shift_selects_over_pane_mouse(mouse_event: MouseEvent) -> bool {
+    mouse_event.modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(
+            mouse_event.kind,
+            MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left)
+                | MouseEventKind::Up(MouseButton::Left)
+        )
+}
+
 pub fn maybe_begin_attach_mouse_selection_drag(
     view_state: &mut AttachViewState,
     focus_target: Option<Uuid>,
@@ -22263,6 +22339,7 @@ pub fn maybe_begin_attach_mouse_selection_drag(
     // owns navigation and selection even though the protocol tracker still
     // reports the application's alternate-screen and mouse modes.
     if !view_state.scrollback_active_for(focus_target)
+        && !shift_selects_over_pane_mouse(mouse_event)
         && (pane_mouse_protocol_reports_event(view_state, Some(focus_target), mouse_event.kind)
             || attach_pane_uses_alternate_screen(view_state, focus_target))
     {
@@ -22282,12 +22359,144 @@ pub fn maybe_begin_attach_mouse_selection_drag(
         return false;
     };
 
+    let now = view_state.mouse.last_event_at.unwrap_or_else(Instant::now);
+    let clicks = view_state.mouse.pane_clicks.press(focus_target, anchor, now);
+    if clicks >= 2 && select_attach_word_or_line(view_state, focus_target, anchor, clicks == 3, now)
+    {
+        return true;
+    }
+
     view_state.mouse.prepare_pointer_owner_acquisition();
     view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
         pane_id: focus_target,
         anchor,
         active: false,
     });
+    true
+}
+
+/// How a character groups when a double click selects a word: word characters (letters,
+/// digits and those paths and URLs are made of, so a click selects a whole path), blanks,
+/// and everything else, each run of one kind a word.
+fn selection_word_class(text: &str) -> u8 {
+    match text.chars().next() {
+        None => 0,
+        Some(character) if character.is_whitespace() => 0,
+        Some(character) if character.is_alphanumeric() || "_-./~:@%+#?=&".contains(character) => {
+            1
+        }
+        Some(_) => 2,
+    }
+}
+
+/// The first and last columns of the word at `column` in `cells` (each column's text, empty
+/// for the second half of a wide character, which goes with its first).
+fn selection_word_bounds(cells: &[&str], column: usize) -> (usize, usize) {
+    if cells.is_empty() {
+        return (0, 0);
+    }
+    let class_at = |index: usize| {
+        let mut index = index;
+        while index > 0 && cells[index].is_empty() {
+            index -= 1;
+        }
+        selection_word_class(cells[index])
+    };
+    let column = column.min(cells.len() - 1);
+    let class = class_at(column);
+    let mut start = column;
+    while start > 0 && class_at(start - 1) == class {
+        start -= 1;
+    }
+    let mut end = column;
+    while end + 1 < cells.len() && class_at(end + 1) == class {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Select the word (`line` false) or the whole line at `position` in `pane_id`: what a second
+/// and a third press of a click run do. The selection stays a drag, so moving extends it and
+/// releasing copies it as a dragged selection would be.
+fn select_attach_word_or_line(
+    view_state: &mut AttachViewState,
+    pane_id: Uuid,
+    position: AttachScrollbackPosition,
+    line: bool,
+    now: Instant,
+) -> bool {
+    let was_scrollback_active = view_state.scrollback_active();
+    if !enter_attach_scrollback_for(view_state, pane_id) {
+        return false;
+    }
+    let Some((_, inner_h)) = attach_pane_inner_size(view_state, pane_id) else {
+        return false;
+    };
+    let view = view_state.scrollback_for(pane_id);
+    let Some(buffer) = view_state.pane_buffers.get(&pane_id) else {
+        return false;
+    };
+    let (rows, base) = buffer.scrollback_render_window(view.as_ref(), inner_h);
+    let width = buffer.terminal_grid.grid().width();
+    let Some(row) = base
+        .viewport_row_for_line(position.line, rows.len())
+        .and_then(|index| rows.get(index))
+    else {
+        return false;
+    };
+    let cells: Vec<&str> = (0..width)
+        .map(|column| {
+            row.cells().get(column).map_or(" ", |cell| {
+                if cell.is_wide_continuation() {
+                    ""
+                } else {
+                    cell.text()
+                }
+            })
+        })
+        .collect();
+    let (start, end) = if line {
+        let last = cells
+            .iter()
+            .rposition(|text| selection_word_class(text) != 0)
+            .unwrap_or(0);
+        (0, last)
+    } else {
+        selection_word_bounds(&cells, position.col)
+    };
+    let anchor = AttachScrollbackPosition {
+        line: position.line,
+        col: start,
+    };
+    if let Some(view) = view_state.scrollback_for_mut(pane_id) {
+        view.captured_selection = None;
+        view.selection_anchor = Some(anchor);
+    }
+    let _ = set_attach_scrollback_cursor_to_position(
+        view_state,
+        AttachScrollbackPosition {
+            line: position.line,
+            col: end,
+        },
+    );
+    publish_primary_selection(view_state);
+    view_state.mouse.prepare_pointer_owner_acquisition();
+    view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
+        pane_id,
+        anchor,
+        active: true,
+    });
+    view_state.set_transient_status(
+        ATTACH_SELECTION_STARTED_STATUS,
+        now,
+        ATTACH_TRANSIENT_STATUS_TTL,
+    );
+    mark_pane_scrollback_or_selection_dirty(
+        view_state,
+        pane_id,
+        was_scrollback_active,
+        AttachDirtySource::Selection,
+    );
     true
 }
 
@@ -22420,11 +22629,20 @@ fn update_attach_mouse_selection_drag_at(
     true
 }
 
+/// Make what is selected the primary selection, where the host has one (Linux), so a
+/// middle click pastes it elsewhere.
+fn publish_primary_selection(view_state: &mut AttachViewState) {
+    if let Some(text) = selected_attach_text(view_state).filter(|text| !text.is_empty()) {
+        let _ = native_clipboard_request(NativeClipboardRequest::WritePrimary(text));
+    }
+}
+
 fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: Instant) -> bool {
     let Some(drag) = view_state.mouse.selection_drag.take() else {
         return false;
     };
     if drag.active {
+        publish_primary_selection(view_state);
         let was_scrollback_active = view_state.scrollback_active();
         match view_state.mouse.config.selection_release {
             bmux_config::MouseSelectionReleaseBehavior::Select => {}
@@ -23442,7 +23660,11 @@ mod tests {
                     seen.lock().unwrap().push(text);
                     Ok(None)
                 }
-                NativeClipboardRequest::ReadText => Err(bmux_error::err!("clipboard read refused")),
+                NativeClipboardRequest::ReadText
+                | NativeClipboardRequest::WritePrimary(_)
+                | NativeClipboardRequest::ReadPrimary => {
+                    Err(bmux_error::err!("clipboard read refused"))
+                }
             })));
         let scope = NativeAttachScope {
             clipboard: Some(callback),
@@ -25539,6 +25761,7 @@ mod tests {
                 x: 7,
                 y: 3,
                 visible: true,
+                style: bmux_tui::frame::CursorStyle::DEFAULT,
             });
             state.last_cursor_state = prior_cursor;
             let now = Instant::now();
@@ -26466,7 +26689,9 @@ mod tests {
                 InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), enhanced);
             for control in [true, false] {
                 let key = NativeKeyEvent {
-                    physical: PhysicalKey::Code("Enter".to_string()),
+                    physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Enter),
+                    location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                    unmodified: None,
                     logical: LogicalKey::Named(NamedKey::Enter),
                     phase: KeyPhase::Press,
                     modifiers: Modifiers {
@@ -30402,6 +30627,74 @@ mod tests {
         assert!(view_state.scrollback_active());
         assert_eq!(view_state.mouse.selection_drag, None);
         assert!(view_state.selection_active());
+    }
+
+    /// A double click selects the word under it, a triple click the line; the selection is
+    /// the dragged kind, so releasing finishes it.
+    #[test]
+    fn double_and_triple_clicks_select_the_word_and_the_line() {
+        let mut view_state = attach_view_state_with_scrollback_fixture();
+        let pane_id = focused_attach_pane_id(&view_state).expect("focused pane");
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 2,
+            modifiers: KeyModifiers::empty(),
+        };
+        let now = Instant::now();
+        let press = |view_state: &mut AttachViewState| {
+            view_state.mouse.last_event_at = Some(now);
+            maybe_begin_attach_mouse_selection_drag(view_state, Some(pane_id), down)
+        };
+        assert!(press(&mut view_state));
+        assert!(!view_state.scrollback_active(), "one click selects nothing yet");
+        assert!(press(&mut view_state));
+        assert!(view_state.scrollback_active());
+        let word = selected_attach_text(&mut view_state).expect("a word is selected");
+        assert!(!word.is_empty() && !word.contains(' '), "word: {word:?}");
+        assert!(press(&mut view_state));
+        let line = selected_attach_text(&mut view_state).expect("the line is selected");
+        assert!(line.contains(word.trim()), "line {line:?} holds word {word:?}");
+        assert!(line.len() >= word.len());
+    }
+
+    #[test]
+    fn selection_words_group_path_characters_and_split_at_blanks() {
+        let text: Vec<String> = "  see /tmp/a-b.txt, ok".chars().map(String::from).collect();
+        let cells: Vec<&str> = text.iter().map(String::as_str).collect();
+        let column = |needle: &str| "  see /tmp/a-b.txt, ok".find(needle).unwrap();
+        assert_eq!(selection_word_bounds(&cells, column("tmp")), (6, 17));
+        assert_eq!(selection_word_bounds(&cells, column("see")), (2, 4));
+        assert_eq!(selection_word_bounds(&cells, 0), (0, 1), "blanks are a word of blanks");
+        // A wide character's second half goes with its first.
+        let wide = ["a", "界", "", "b", " "];
+        assert_eq!(selection_word_bounds(&wide, 2), (0, 3));
+    }
+
+    #[test]
+    fn shift_selects_over_a_pane_that_takes_the_mouse() {
+        let event = |kind, modifiers| MouseEvent {
+            kind,
+            column: 0,
+            row: 0,
+            modifiers,
+        };
+        assert!(shift_selects_over_pane_mouse(event(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::SHIFT
+        )));
+        assert!(shift_selects_over_pane_mouse(event(
+            MouseEventKind::Drag(MouseButton::Left),
+            KeyModifiers::SHIFT
+        )));
+        assert!(!shift_selects_over_pane_mouse(event(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE
+        )));
+        assert!(!shift_selects_over_pane_mouse(event(
+            MouseEventKind::ScrollUp,
+            KeyModifiers::SHIFT
+        )));
     }
 
     #[test]
