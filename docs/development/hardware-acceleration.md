@@ -310,6 +310,39 @@ machine's RTX 4070 was in an error state (`nvidia-smi`: "GPU requires reset") an
 its Vulkan driver did not load. Discrete ranking is covered by unit tests over
 adapter lists.
 
+## HW4: IPC transport
+
+### Reading frames
+
+`FrameReader` (`packages/ipc/src/transport/frame_reader.rs`) reads into a 64 KiB buffer it keeps, and
+decodes frames where they lie. A longer frame is read into a second buffer, reused while long frames
+keep coming. Everything received stays in the reader, never in the future, so a receive dropped by a
+timeout or `select!` loses nothing. The two halves of a split Unix stream share no lock around their
+reads and writes; dropping the write half now ends the stream for the peer.
+
+### Frame read times
+
+`scripts/bench-ipc-transport.sh OLD NEW` runs two builds of
+`packages/client/benches/ipc_transport.rs` alternately. Seven rounds on a busy Linux machine (load 16
+to 24), old being `c65a2a538`; the receiver's cost per frame, lowest / median:
+
+| Frame | Old CPU | New CPU | Old user cycles | New user cycles |
+| --- | ---: | ---: | ---: | ---: |
+| 100 B | 6.85 / 7.21 us | 1.02 / 1.23 us | 1,981 / 2,024 | 524 / 568 |
+| 16 KB | 8.87 / 10.28 us | 3.20 / 3.81 us | 3,954 / 4,290 | 1,979 / 2,333 |
+| 1 MB | 923 / 1,093 us | 128 / 141 us | 342,436 / 356,765 | 106,419 / 112,307 |
+
+Part of this is not the buffer: the old reader read the clock four times a frame, and this machine's
+clock source (`hpet`) makes each a system call. Frames are now timed only when IPC timing is traced.
+Expect less on a machine whose clock source is `tsc`. The frames were sent without pause; a frame that
+arrives alone gains less, since there is nothing to read with it.
+
+`recvfrom` calls per frame fell from 2 to 0.006 (100 B) and 0.25 (16 KB), and rose from 3.8 to 6.1 for
+1 MB frames, counted under strace.
+
+Images hardly change: 30 images a second of 1920x1080 cost the client 6.10 / 6.82 ms each before and
+6.43 / 6.65 ms after. Compression and JSON are nearly all of that.
+
 ## HW5: CRC-32 and Adler-32
 
 `switchy_deflate` (in MoosicBox) checksums PNG chunks, zlib and gzip streams and
