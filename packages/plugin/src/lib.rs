@@ -111,7 +111,7 @@ pub use event_bus::{
 pub use extension_points::{
     Extension, ExtensionInvoker, ExtensionPoints, ExtensionSet, OwnedContribution,
 };
-pub use host_builtins::{InvocationHostBuiltins, is_host_builtin};
+pub use host_builtins::{AdvertisedServices, InvocationHostBuiltins, is_host_builtin};
 pub use host_runtime::{
     HostRuntimeApi, InvocationKernelDispatch, InvocationKernelPort, ServiceCaller,
 };

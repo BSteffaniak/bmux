@@ -559,6 +559,11 @@ impl<'a> PluginHost<'a> {
 
     fn adopt_facts(&self, plan: &Plan) {
         self.facts.set(Arc::clone(&plan.facts));
+        // Running plugins may call a service that appeared after them.
+        let services = plan.facts.services();
+        for plugin in self.live.snapshot().iter() {
+            plugin.advertise(&services);
+        }
         replace_server_command_state(plan.facts.command_state.clone());
     }
 

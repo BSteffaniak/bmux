@@ -2372,6 +2372,11 @@ impl HostFacts {
             plugin_settings_map: config.plugin_settings_map(),
         })
     }
+
+    /// The services these plugins and the host serve.
+    pub fn services(&self) -> Arc<[RegisteredService]> {
+        self.services.as_slice().into()
+    }
 }
 
 /// Serve the core CLI bridge: run one plugin command on this host.

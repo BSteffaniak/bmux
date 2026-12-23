@@ -138,7 +138,7 @@ mod tests {
                 declaration: Arc::new(declaration()),
                 instance: owner.id(),
                 authority: None,
-                services: Arc::from(Vec::new()),
+                services: Vec::new().into(),
                 builtins: Arc::new(std::sync::OnceLock::new()),
                 command_route: None,
                 runtime: test_runtime(),
@@ -187,7 +187,7 @@ mod tests {
             declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Arc::from(Vec::new()),
+            services: Vec::new().into(),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -326,7 +326,7 @@ mod tests {
             declaration: Arc::new(declaration),
             instance: instance.id(),
             authority: None,
-            services: Arc::from(services),
+            services: services.into(),
             builtins,
             command_route: None,
             runtime: test_runtime(),
@@ -389,7 +389,7 @@ mod tests {
             declaration: Arc::new(declaration),
             instance: owner.id(),
             authority: None,
-            services: Arc::from(Vec::new()),
+            services: Vec::new().into(),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
@@ -441,7 +441,7 @@ mod tests {
             declaration: Arc::new(declaration),
             instance: owner.id(),
             authority: None,
-            services: Arc::from(Vec::new()),
+            services: Vec::new().into(),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
@@ -504,7 +504,7 @@ mod tests {
             declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Arc::from(Vec::new()),
+            services: Vec::new().into(),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -548,7 +548,7 @@ mod tests {
             declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Arc::from(Vec::new()),
+            services: Vec::new().into(),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -785,13 +785,26 @@ mod tests {
             kernel_grant: None,
             lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
-            cached_services: Arc::new(std::sync::OnceLock::new()),
+            services: Arc::new(std::sync::OnceLock::new()),
         };
 
         let authority = crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::new(
             server.host_service_context(),
         );
         assert!(plugin.can_dispatch_direct_async(&authority));
+
+        // The host's calls resolve in one list, which follows the host's
+        // plugins while this instance runs.
+        plugin.advertise(&Arc::default());
+        assert!(plugin.services.get().is_none(), "bound by its activation");
+        let selected = plugin.advertised(&[]);
+        plugin.advertise(&Arc::from([RegisteredService {
+            capability: HostScope::new("example.later").unwrap(),
+            kind: ServiceKind::Query,
+            interface_id: "later/v1".into(),
+            provider: ProviderId::Plugin("example.later".into()),
+        }]));
+        assert_eq!(selected.get()[0].interface_id, "later/v1");
 
         let service_ctx = NativeServiceContext {
             plugin_id: "example.static-async".into(),

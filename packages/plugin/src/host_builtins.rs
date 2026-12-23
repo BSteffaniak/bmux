@@ -17,7 +17,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::Instant,
 };
 use switchy_log::{debug, error, info, trace, warn};
@@ -28,14 +28,43 @@ fn protocol(details: impl Into<String>) -> PluginError {
     }
 }
 
-/// Immutable selected-host bindings plus instance-local volatile storage.
+/// The services a host advertises to one plugin instance.
+///
+/// Clones share one list. The host replaces it when its set of plugins
+/// changes, so a running plugin reaches a service whose provider started
+/// after it, and is refused one whose provider is gone.
+#[derive(Clone, Debug, Default)]
+pub struct AdvertisedServices(Arc<RwLock<Arc<[RegisteredService]>>>);
+
+impl AdvertisedServices {
+    // Only a whole `Arc` is ever stored, so a poisoned lock holds a complete
+    // list.
+    /// The list as it is now. Later changes do not affect it.
+    #[must_use]
+    pub fn get(&self) -> Arc<[RegisteredService]> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set(&self, services: Arc<[RegisteredService]>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = services;
+    }
+}
+
+impl From<Vec<RegisteredService>> for AdvertisedServices {
+    fn from(services: Vec<RegisteredService>) -> Self {
+        Self(Arc::new(RwLock::new(services.into())))
+    }
+}
+
+/// Selected-host bindings plus instance-local volatile storage. Only the
+/// advertised services change while the instance runs.
 ///
 /// Construct once per selected plugin instance, then share with its invocations.
 /// CLI callbacks are host-private executors, not a plugin kernel grant.
 pub struct InvocationHostBuiltins {
     owner: PluginId,
     connection: HostConnectionInfo,
-    services: Vec<RegisteredService>,
+    services: AdvertisedServices,
     granted: Vec<HostScope>,
     settings: BTreeMap<String, bmux_toml::Value>,
     cli: Option<PluginHostServices>,
@@ -51,7 +80,7 @@ impl InvocationHostBuiltins {
     pub fn new(
         owner: PluginId,
         connection: HostConnectionInfo,
-        services: Vec<RegisteredService>,
+        services: impl Into<AdvertisedServices>,
         granted_capabilities: Vec<HostScope>,
         settings: BTreeMap<String, bmux_toml::Value>,
         kernel: Option<PluginHostServices>,
@@ -70,7 +99,7 @@ impl InvocationHostBuiltins {
         Ok(Self {
             owner,
             connection,
-            services,
+            services: services.into(),
             granted: granted_capabilities,
             settings,
             cli: kernel,
@@ -118,8 +147,8 @@ impl InvocationHostBuiltins {
                 "host builtin capability not granted by selected instance",
             ));
         }
-        let service = self
-            .services
+        let services = self.services.get();
+        let service = services
             .iter()
             .find(|service| {
                 service.capability.as_str() == request.capability
@@ -634,6 +663,18 @@ mod tests {
         .unwrap()
     }
 
+    /// Advertise the storage query alone, changed by `change`.
+    fn advertise_first(host: &InvocationHostBuiltins, change: impl FnOnce(&mut RegisteredService)) {
+        let mut service = RegisteredService {
+            capability: HostScope::new("bmux.storage").unwrap(),
+            kind: ServiceKind::Query,
+            interface_id: "storage-query/v1".into(),
+            provider: ProviderId::Host,
+        };
+        change(&mut service);
+        host.services.set(Arc::from([service]));
+    }
+
     fn read(
         host: &InvocationHostBuiltins,
         invocation: &InvocationScope,
@@ -723,7 +764,8 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
-        host.services[0].provider = ProviderId::Plugin("example.provider".into());
+        let advertised = host.services.clone();
+        advertised.set(Arc::default());
         let payload =
             encode_service_message(&StorageGetRequest::new(StorageKey::new("value").unwrap()))
                 .unwrap();
@@ -736,7 +778,18 @@ mod tests {
                 &payload,
             )
         };
+        assert!(host.try_invoke(&invocation, &request()).is_err());
+        // A provider that starts while this instance runs is reached.
+        advertise_first(&host, |service| {
+            service.provider = ProviderId::Plugin("example.provider".into());
+        });
         assert_eq!(host.try_invoke(&invocation, &request()).unwrap(), None);
+        // One that stopped is refused again.
+        advertised.set(Arc::default());
+        assert!(host.try_invoke(&invocation, &request()).is_err());
+        advertise_first(&host, |service| {
+            service.provider = ProviderId::Plugin("example.provider".into());
+        });
         host.granted.clear();
         assert!(host.try_invoke(&invocation, &request()).is_err());
         invocation.drain().await.unwrap();
@@ -747,18 +800,17 @@ mod tests {
 
     #[switchy_async::test]
     async fn cli_builtin_requires_explicit_private_executor_without_storage_fallback() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
         let cap = HostScope::new(bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY).unwrap();
-        host.services[0].capability = cap.clone();
+        advertise_first(&host, |service| {
+            service.capability = cap.clone();
+            service.interface_id = CORE_CLI_COMMAND_INTERFACE_V1.into();
+            service.kind = ServiceKind::Command;
+        });
         host.granted = vec![cap];
-        host.services[0].interface_id = CORE_CLI_COMMAND_INTERFACE_V1.into();
-        host.services[0].kind = ServiceKind::Command;
         let request = || {
             HostServiceRequest::new(
                 bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY,

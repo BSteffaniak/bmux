@@ -47,7 +47,8 @@ pub(in crate::runtime) struct ProductionPlugin {
     lifecycle_authority:
         Arc<std::sync::OnceLock<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>>,
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
-    cached_services: Arc<std::sync::OnceLock<Arc<[bmux_plugin_sdk::RegisteredService]>>>,
+    /// What the host advertises to this instance, once it is bound.
+    services: Arc<std::sync::OnceLock<bmux_plugin::AdvertisedServices>>,
     /// Shared by this instance's handles; each running call holds one more
     /// reference to the token inside.
     calls: Arc<CallToken>,
@@ -142,7 +143,7 @@ struct KernelServices {
     declaration: Arc<bmux_plugin::PluginDeclaration>,
     instance: bmux_plugin_runtime::PluginInstanceId,
     authority: Option<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
-    services: Arc<[bmux_plugin_sdk::RegisteredService]>,
+    services: bmux_plugin::AdvertisedServices,
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     command_route: Option<crate::runtime::plugin_kernel::CommandDispatch>,
     /// The instance's selected host reactor, never the polling thread's.
@@ -201,7 +202,7 @@ impl KernelServices {
                 .authority
                 .clone()
                 .map(|authority| authority.with_callback_parent(entry)),
-            services: Arc::clone(&self.services),
+            services: self.services.clone(),
             builtins: Arc::clone(&self.builtins),
             command_route: self
                 .command_route
@@ -322,7 +323,8 @@ impl KernelServices {
                 .await;
         }
 
-        let selected_service = self.services.iter().find(|service| {
+        let services = self.services.get();
+        let selected_service = services.iter().find(|service| {
             service.capability.as_str() == request.capability
                 && service.kind == request.kind
                 && service.interface_id == request.interface
@@ -550,7 +552,8 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
         {
             return self.invoke_nested_cli_command(invocation, request);
         }
-        let selected_service = self.services.iter().find(|service| {
+        let services = self.services.get();
+        let selected_service = services.iter().find(|service| {
             service.capability.as_str() == request.capability
                 && service.kind == request.kind
                 && service.interface_id == request.interface
@@ -719,7 +722,7 @@ impl ProductionPlugin {
             kernel_grant,
             lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
             builtins,
-            cached_services: Arc::new(std::sync::OnceLock::new()),
+            services: Arc::new(std::sync::OnceLock::new()),
             calls: Arc::default(),
         })
     }
@@ -789,14 +792,26 @@ impl ProductionPlugin {
             && authority.runtime_is_multi_thread()
     }
 
-    fn services_arc(
+    /// The list this instance's host calls resolve in, which starts as
+    /// `services`.
+    fn advertised(
         &self,
         services: &[bmux_plugin_sdk::RegisteredService],
-    ) -> Arc<[bmux_plugin_sdk::RegisteredService]> {
-        Arc::clone(
-            self.cached_services
-                .get_or_init(|| Arc::from(services.to_vec())),
-        )
+    ) -> bmux_plugin::AdvertisedServices {
+        self.services
+            .get_or_init(|| services.to_vec().into())
+            .clone()
+    }
+
+    /// Replace what the host advertises to this running instance. One that
+    /// is not bound yet takes the list of the context it is activated with.
+    pub(in crate::runtime) fn advertise(
+        &self,
+        services: &Arc<[bmux_plugin_sdk::RegisteredService]>,
+    ) {
+        if let Some(advertised) = self.services.get() {
+            advertised.set(Arc::clone(services));
+        }
     }
 
     async fn observe_direct(
@@ -937,7 +952,7 @@ impl ProductionPlugin {
         let primitives = bmux_plugin::InvocationHostBuiltins::new(
             bmux_plugin::PluginId::new(self.declaration.id.as_str())?,
             connection.clone(),
-            services.to_vec(),
+            self.advertised(services),
             granted,
             settings.clone(),
             cli,
@@ -1035,7 +1050,7 @@ impl ProductionPlugin {
                     declaration: Arc::clone(&self.declaration_arc),
                     instance: execution.scope().id(),
                     authority: self.lifecycle_authority.get().cloned(),
-                    services: self.services_arc(&context.services),
+                    services: self.advertised(&context.services),
                     builtins: Arc::clone(&self.builtins),
                     command_route: None,
                     runtime: host_runtime(execution)?,
@@ -1242,7 +1257,7 @@ impl ProductionPlugin {
             declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: self.lifecycle_authority.get().cloned(),
-            services: self.services_arc(&context.services),
+            services: self.advertised(&context.services),
             builtins: Arc::clone(&self.builtins),
             command_route: command_route.cloned(),
             runtime: host_runtime(execution)?,
@@ -1386,7 +1401,7 @@ impl ProductionPlugin {
                     declaration: Arc::clone(&self.declaration_arc),
                     instance: execution.scope().id(),
                     authority: authority.or_else(|| self.lifecycle_authority.get().cloned()),
-                    services: self.services_arc(&context.services),
+                    services: self.advertised(&context.services),
                     builtins: Arc::clone(&self.builtins),
                     command_route: command_route.cloned(),
                     runtime,
@@ -1456,7 +1471,7 @@ impl ProductionPlugin {
             declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: Some(authority),
-            services: self.services_arc(&context.services),
+            services: self.advertised(&context.services),
             builtins: Arc::clone(&self.builtins),
             command_route: None,
             runtime: host_runtime(execution)?,
@@ -1586,7 +1601,7 @@ impl ProductionPlugin {
             declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: Some(authority),
-            services: self.services_arc(&service.services),
+            services: self.advertised(&service.services),
             builtins: Arc::clone(&self.builtins),
             command_route: None,
             runtime: host_runtime(execution)?,
