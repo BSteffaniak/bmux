@@ -678,8 +678,6 @@ pub struct InteractiveOptions {
     pub shell: Option<String>,
     /// How long the session may last; no limit by default.
     pub session_timeout: Option<Duration>,
-    /// Folders of installed plugins the sandbox may load.
-    pub plugin_search_roots: Vec<std::path::PathBuf>,
 }
 
 /// Entry point for `bmux playbook interactive`.
@@ -699,7 +697,6 @@ pub async fn run_interactive(
         viewport: (viewport_cols, viewport_rows),
         shell,
         session_timeout,
-        plugin_search_roots,
     } = options;
     let plugins = super::types::PluginConfig::default();
 
@@ -722,7 +719,7 @@ pub async fn run_interactive(
         binary: None,
         sandbox_config_file: None,
         bundled_plugin_ids: &[],
-        plugin_search_roots: &plugin_search_roots,
+        installed_plugins: Some(&crate::host::installed_plugins(host.as_ref())?),
         recording_requested: record,
     })
     .await

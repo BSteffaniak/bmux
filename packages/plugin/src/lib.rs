@@ -121,6 +121,7 @@ pub use installed::{
     PLUGIN_SELECTION_FILE, PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents,
     SelectedVersion, SelectionOrigin, discover_installed_artifacts, discover_installed_components,
     discover_installed_plugins, read_plugin_selection, selected_version_artifacts,
+    share_installed_plugins,
 };
 pub use loader::scoped::{
     ActivationBinder, CallbackBinding, CallbackEntryLease, CallbackReentry, DefinitionArtifact,

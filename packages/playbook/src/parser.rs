@@ -203,7 +203,7 @@ fn resolve_includes(
 ///
 /// Fields that are **not** merged (they remain parent-only):
 /// `name`, `description`, `viewport`, `timeout`, `record`, `verbose`,
-/// `render_trace`, `binary`, `bundled_plugin_ids`, `plugin_search_roots`.
+/// `render_trace`, `binary`, `bundled_plugin_ids`.
 fn merge_included_config(parent: &mut types::PlaybookConfig, included: &types::PlaybookConfig) {
     // shell: fill if parent hasn't set one (first include wins).
     if parent.shell.is_none() && included.shell.is_some() {

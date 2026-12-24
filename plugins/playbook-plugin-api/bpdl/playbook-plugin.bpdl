@@ -69,6 +69,8 @@ world playbook {
     provide playbook-commands;
 
     provide feature bmux.playbook;
+    // `run --export-gif` runs the recording plugin's export.
+    require capability bmux.commands;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

@@ -2199,7 +2199,7 @@ async fn run_playbook_inner(
             binary: playbook.config.binary.as_deref(),
             sandbox_config_file: playbook.config.sandbox_config_file.as_deref(),
             bundled_plugin_ids: &playbook.config.bundled_plugin_ids,
-            plugin_search_roots: &playbook.config.plugin_search_roots,
+            installed_plugins: Some(&crate::host::installed_plugins(host.as_ref())?),
         })
         .await
         .context("failed starting sandbox server")?;

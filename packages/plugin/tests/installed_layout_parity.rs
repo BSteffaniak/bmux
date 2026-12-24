@@ -13,7 +13,7 @@ use std::process::Command;
 use bmux_plugin::{
     ARTIFACT_RECEIPT_FILE, InstalledArtifactError, PLUGIN_SELECTION_FILE,
     discover_installed_artifacts, discover_installed_components, discover_installed_plugins,
-    read_plugin_selection, selected_version_artifacts,
+    read_plugin_selection, selected_version_artifacts, share_installed_plugins,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use serde_json::{Value, json};
@@ -521,4 +521,55 @@ fn a_broken_selection_is_that_plugins_error_only() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_shared_plugin_outlives_the_installation_it_came_from() {
+    let from = temp_dir();
+    let to = temp_dir();
+    let first = installation(from.path());
+    let second = publish(
+        from.path(),
+        "example.one",
+        "backend",
+        (3, 2047),
+        b"second backend",
+    );
+    select(
+        from.path(),
+        "example.one",
+        &json!({"version": "1.0.0", "components": {"backend": directory_name(&second)}, "compatibility": "other build"}),
+    );
+    let shared = share_installed_plugins(from.path(), to.path(), |id| id == "example.one").unwrap();
+    assert_eq!(shared, ["example.one"]);
+
+    // Only the active version of the one asked for.
+    let plugins = discover_installed_plugins(to.path()).unwrap();
+    assert_eq!(plugins.len(), 1);
+    let plugin = plugins["example.one"].as_ref().unwrap();
+    assert_eq!(plugin.active.len(), 1);
+    assert!(
+        !to.path()
+            .join("example.one/backend")
+            .join(directory_name(&first))
+            .exists()
+    );
+    assert!(plugin.check_compatibility().is_err());
+
+    // Dropping the copy leaves the original whole, and the other way around.
+    std::fs::remove_dir_all(to.path().join("example.one")).unwrap();
+    discover_installed_plugins(from.path()).unwrap()["example.one"]
+        .as_ref()
+        .unwrap()
+        .active[0]
+        .verify_library()
+        .unwrap();
+    share_installed_plugins(from.path(), to.path(), |id| id == "example.one").unwrap();
+    std::fs::remove_dir_all(from.path().join("example.one")).unwrap();
+    discover_installed_plugins(to.path()).unwrap()["example.one"]
+        .as_ref()
+        .unwrap()
+        .active[0]
+        .verify_library()
+        .unwrap();
 }

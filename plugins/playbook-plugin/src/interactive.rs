@@ -37,13 +37,15 @@ pub(super) async fn run(
     )
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let failed = |e: bmux_error::Error| PluginCommandError::failed(format!("{e:#}"));
+    if args.record {
+        super::batch::require_recorder(&ctx).map_err(failed)?;
+    }
     let options = InteractiveOptions {
         viewport: bmux_playbook::parse_viewport_string(&args.viewport).map_err(failed)?,
         socket: args.socket,
         record: args.record,
         shell: args.shell,
         session_timeout: args.timeout.map(std::time::Duration::from_secs),
-        plugin_search_roots: super::batch::plugin_search_roots(&ctx),
     };
     let result = run_interactive(host, options).await;
     // A dynamic library has its own standard output buffer, which nothing

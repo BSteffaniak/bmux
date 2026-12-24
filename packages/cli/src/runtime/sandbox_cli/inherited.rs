@@ -157,6 +157,12 @@ pub async fn run_inherited_sandbox(
         &sandbox.config_paths.config_file(),
         bmux_toml::to_string(&config)?.as_bytes(),
     )?;
+    // Installed plugins are part of the setup it inherits.
+    bmux_plugin::share_installed_plugins(
+        &ConfigPaths::default().installed_plugins_dir(),
+        &sandbox.config_paths.installed_plugins_dir(),
+        |_| true,
+    )?;
     private_write(
         &sandbox.root_dir.join("bterm-configuration.json"),
         &bterm_snapshot,

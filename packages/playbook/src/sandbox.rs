@@ -56,9 +56,9 @@ pub struct SandboxStartOptions<'a> {
     pub binary: Option<&'a Path>,
     pub sandbox_config_file: Option<&'a Path>,
     pub bundled_plugin_ids: &'a [String],
-    /// Folders of installed plugins the sandbox may load, but never writes to.
-    /// Being there enables nothing.
-    pub plugin_search_roots: &'a [PathBuf],
+    /// Where the plugins installed beside this bmux are. The sandbox gets the ones
+    /// its configuration enables.
+    pub installed_plugins: Option<&'a Path>,
 }
 
 impl SandboxServer {
@@ -541,7 +541,7 @@ pub(crate) fn write_sandbox_config_with_options(
         recording_requested,
         sandbox_config_file,
         bundled_plugin_ids,
-        plugin_search_roots,
+        installed_plugins,
         ..
     } = *options;
     let config_path = paths.config_file();
@@ -609,15 +609,8 @@ pub(crate) fn write_sandbox_config_with_options(
         let disabled = build_plugin_disabled_list(&effective_plugins, bundled_plugin_ids);
         let enabled = build_plugin_enabled_list(&effective_plugins);
 
-        if !disabled.is_empty() || !enabled.is_empty() || !plugin_search_roots.is_empty() {
+        if !disabled.is_empty() || !enabled.is_empty() {
             toml.push_str("\n[plugins]\n");
-            if !plugin_search_roots.is_empty() {
-                let roots = plugin_search_roots
-                    .iter()
-                    .map(|root| bmux_toml::Value::String(root.to_string_lossy().into_owned()))
-                    .collect();
-                writeln!(toml, "search_paths = {}", bmux_toml::Value::Array(roots))?;
-            }
             if !disabled.is_empty() {
                 let quoted: Vec<String> = disabled.iter().map(|id| format!("'{id}'")).collect();
                 let _ = writeln!(toml, "disabled = [{}]", quoted.join(", "));
@@ -641,7 +634,17 @@ pub(crate) fn write_sandbox_config_with_options(
         )?;
     }
     std::fs::write(&config_path, toml)
-        .with_context(|| format!("failed writing sandbox config {}", config_path.display()))
+        .with_context(|| format!("failed writing sandbox config {}", config_path.display()))?;
+    if let Some(installed) = installed_plugins {
+        let enabled = bmux_config::BmuxConfig::load_from_path(&config_path)?
+            .plugins
+            .enabled;
+        bmux_plugin::share_installed_plugins(installed, &paths.installed_plugins_dir(), |id| {
+            enabled.iter().any(|enabled| enabled == id)
+        })
+        .context("failed sharing installed plugins with the sandbox")?;
+    }
+    Ok(())
 }
 
 fn read_sandbox_config(source: Option<&Path>) -> Result<String> {
@@ -1095,7 +1098,7 @@ mod tests {
                 binary: None,
                 sandbox_config_file,
                 bundled_plugin_ids,
-                plugin_search_roots: &[],
+                installed_plugins: None,
             },
         )
     }
@@ -1119,7 +1122,7 @@ mod tests {
                 binary: None,
                 sandbox_config_file: source,
                 bundled_plugin_ids: bundled,
-                plugin_search_roots: &[],
+                installed_plugins: None,
             },
         )
     }
@@ -1131,40 +1134,6 @@ mod tests {
             root.join("d"),
             root.join("s"),
         )
-    }
-
-    #[test]
-    fn a_sandbox_may_load_installed_plugins_but_enables_only_what_it_is_told() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let paths = test_paths(root.path());
-        let installed = PathBuf::from("/data/bmux's \"plugins\"");
-        let plugins = PluginConfig {
-            enable: vec!["example.installed".into()],
-            disable: Vec::new(),
-        };
-        write_sandbox_config_with_options(
-            &paths,
-            &SandboxStartOptions {
-                shell: None,
-                input_profile: None,
-                plugin_config: &plugins,
-                recording_requested: false,
-                startup_timeout: Duration::from_secs(1),
-                env: &std::collections::BTreeMap::new(),
-                env_mode: super::super::types::SandboxEnvMode::Clean,
-                binary: None,
-                sandbox_config_file: None,
-                bundled_plugin_ids: &[],
-                plugin_search_roots: std::slice::from_ref(&installed),
-            },
-        )
-        .unwrap();
-        let config = bmux_config::BmuxConfig::load_from_path(&paths.config_file()).unwrap();
-        assert_eq!(config.plugins.search_paths, [installed]);
-        let mut expected: Vec<String> = REQUIRED_SANDBOX_PLUGINS.map(str::to_owned).to_vec();
-        expected.push("example.installed".into());
-        expected.sort();
-        assert_eq!(config.plugins.enabled, expected);
     }
 
     #[test]

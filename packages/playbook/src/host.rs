@@ -230,6 +230,15 @@ pub trait HostAdapter: std::fmt::Debug + Send + Sync {
     fn simulation(&self, cols: u16, rows: u16) -> Result<Box<dyn AttachSimulation>>;
 }
 
+/// Where the plugins installed beside `host` are.
+#[cfg(feature = "runtime")]
+pub(crate) fn installed_plugins(host: &dyn HostAdapter) -> Result<PathBuf> {
+    Ok(host
+        .selected_runtime()?
+        .map_or_else(ConfigPaths::default, |(_, paths)| paths)
+        .installed_plugins_dir())
+}
+
 /// The time left until `deadline`.
 fn remaining(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())

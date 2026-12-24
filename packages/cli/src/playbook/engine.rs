@@ -994,7 +994,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
-            plugin_search_roots: &[],
+            installed_plugins: None,
             recording_requested: false,
         })
         .await
@@ -1046,7 +1046,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
-            plugin_search_roots: &[],
+            installed_plugins: None,
             recording_requested: false,
         })
         .await
@@ -1117,7 +1117,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
-            plugin_search_roots: &[],
+            installed_plugins: None,
             recording_requested: false,
         })
         .await
@@ -1212,7 +1212,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
-            plugin_search_roots: &[],
+            installed_plugins: None,
             recording_requested: false,
         })
         .await

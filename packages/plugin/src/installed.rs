@@ -328,6 +328,58 @@ pub fn discover_installed_plugins(
     Ok(plugins)
 }
 
+/// Let another installation under `to`, such as a sandbox's, use the active
+/// version of each plugin under `from` that `wanted` names. Returns their ids.
+///
+/// The artifacts are shared as hard links, or copied where the file system has
+/// none: they never change once installed, and either installation may drop its
+/// own without the other noticing. A plugin that cannot be read is left out.
+///
+/// # Errors
+///
+/// Returns an error when `from` cannot be listed or `to` cannot be written.
+pub fn share_installed_plugins(
+    from: &Path,
+    to: &Path,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, InstalledArtifactError> {
+    let mut shared = Vec::new();
+    for (plugin_id, plugin) in discover_installed_plugins(from)? {
+        let Ok(plugin) = plugin else { continue };
+        if plugin.active.is_empty() || !wanted(&plugin_id) {
+            continue;
+        }
+        let directory = to.join(&plugin_id);
+        for artifact in &plugin.active {
+            let target = directory
+                .join(role_name(artifact.component))
+                .join(directory_name(&artifact.directory));
+            fs::create_dir_all(&target).map_err(io(&target))?;
+            for file in [
+                &artifact.receipt_path,
+                &artifact.declaration_path,
+                &artifact.library_path,
+            ] {
+                let target = target.join(directory_name(file));
+                if fs::hard_link(file, &target).is_err() {
+                    fs::copy(file, &target).map_err(io(&target))?;
+                }
+            }
+        }
+        // It says which bmux the version was built for.
+        if let Some(mut selection) = plugin.selection {
+            selection.previous = None;
+            selection.staged = None;
+            let path = directory.join(PLUGIN_SELECTION_FILE);
+            let selection = serde_json::to_vec(&selection)
+                .map_err(|error| invalid(&path, error.to_string()))?;
+            fs::write(&path, selection).map_err(io(&path))?;
+        }
+        shared.push(plugin_id);
+    }
+    Ok(shared)
+}
+
 fn read_installed_plugin(plugin_dir: &Path) -> Result<InstalledPlugin, InstalledArtifactError> {
     let plugin_id = directory_name(plugin_dir);
     let selection = read_selection(plugin_dir)?;

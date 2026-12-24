@@ -6,8 +6,9 @@ use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCliCommandRequest, PluginCommandError};
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::time::Duration;
+const RECORDER: &str = "bmux.recording";
+
 bmux_cli_args::args! {
 struct Args {
     /// Path to playbook file, or `-` for stdin
@@ -93,9 +94,15 @@ pub(super) async fn run(
         .map_err(failed)
 }
 
-/// Where the invoking bmux finds plugins, for a sandbox of the same build.
-pub(super) fn plugin_search_roots(ctx: &NativeCommandContext) -> Vec<PathBuf> {
-    ctx.plugin_search_roots.iter().map(PathBuf::from).collect()
+/// Recording is another plugin's, which may not be there.
+pub(super) fn require_recorder(ctx: &NativeCommandContext) -> Result<()> {
+    bmux_error::ensure!(
+        ctx.registered_plugins
+            .iter()
+            .any(|plugin| plugin.id == RECORDER),
+        "recording needs the recording plugin; get it with `bmux plugin install {RECORDER}`"
+    );
+    Ok(())
 }
 
 fn failed(error: bmux_error::Error) -> PluginCommandError {
@@ -180,6 +187,11 @@ fn read(ctx: &NativeCommandContext, args: Args) -> Result<Option<Prepared>> {
         }
     }
 
+    // Another bmux may have plugins this one has not.
+    if playbook.config.record && !target_server && playbook.config.binary.is_none() {
+        require_recorder(ctx)?;
+    }
+
     // Populate bundled plugin IDs so the sandbox can configure plugins.
     playbook.config.bundled_plugin_ids = ctx
         .registered_plugins
@@ -187,7 +199,6 @@ fn read(ctx: &NativeCommandContext, args: Args) -> Result<Option<Prepared>> {
         .filter(|info| info.bundled_static)
         .map(|info| info.id.clone())
         .collect();
-    playbook.config.plugin_search_roots = plugin_search_roots(ctx);
     playbook.config.verbose = verbose;
 
     let speed =
@@ -219,7 +230,7 @@ impl Report {
                 ];
                 let export = ctx
                     .plugin_command_run(&PluginCliCommandRequest::new(
-                        "bmux.recording".into(),
+                        RECORDER.into(),
                         "recording-export".into(),
                         args,
                     ))

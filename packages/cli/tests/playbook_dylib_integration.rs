@@ -27,7 +27,9 @@ fn workspace_root() -> PathBuf {
 /// Directories of a bmux whose playbook plugin is a library.
 fn installed() -> support::TempDirGuard {
     let root = support::TempDirGuard::new("playbook-dylib");
-    for dir in ["config", "runtime", "data", "state", "logs", "plugin"] {
+    for dir in [
+        "config", "runtime", "data", "state", "logs", "plugin", "tmp",
+    ] {
         std::fs::create_dir_all(root.path().join(dir)).expect("create directory");
     }
     let built = packaging::package_plugin_component(
@@ -59,8 +61,18 @@ fn playbook(root: &Path, args: &[&str]) -> Command {
         .env("BMUX_DATA_DIR", root.join("data"))
         .env("BMUX_STATE_DIR", root.join("state"))
         .env("BMUX_LOG_DIR", root.join("logs"))
+        .env("TMPDIR", root.join("tmp"))
         .env("BMUX_PLAYBOOK_ENV_MODE", "clean");
     command
+}
+
+/// No sandbox and no private copy of a library outlives the command.
+fn assert_nothing_left(root: &Path) {
+    let left = std::fs::read_dir(root.join("tmp"))
+        .expect("read temporary directory")
+        .map(|entry| entry.expect("directory entry").file_name())
+        .collect::<Vec<_>>();
+    assert!(left.is_empty(), "left behind: {left:?}");
 }
 
 #[test]
@@ -86,12 +98,18 @@ fn an_installed_playbook_plugin_runs_every_driver() {
         assert_eq!(result["pass"], true, "{fixture}: {result:#}");
         assert!(output.status.success(), "{fixture}: {:?}", output.status);
     }
+    assert_nothing_left(root.path());
 }
 
 #[test]
 fn an_installed_playbook_plugin_serves_an_interactive_session() {
     let root = installed();
+    // Near enough to the root for a plain connect, in a directory the listener
+    // makes private.
+    let socket = root.path().join("ipc/s");
     let mut session = playbook(root.path(), &["interactive", "--shell", "sh"])
+        .arg("--socket")
+        .arg(&socket)
         .stdout(Stdio::piped())
         .spawn()
         .expect("start bmux playbook interactive");
@@ -100,9 +118,8 @@ fn an_installed_playbook_plugin_serves_an_interactive_session() {
         .read_line(&mut ready)
         .expect("read the ready line");
     let ready: serde_json::Value = serde_json::from_str(&ready).expect("ready line");
-    let sandbox = PathBuf::from(ready["sandbox_root"].as_str().expect("sandbox root"));
-    let mut stream = UnixStream::connect(ready["socket"].as_str().expect("socket"))
-        .expect("connect to the session");
+    assert_eq!(ready["status"], "ready", "{ready:#}");
+    let mut stream = UnixStream::connect(&socket).expect("connect to the session");
     let mut replies = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut request = |body: serde_json::Value| {
         let mut body = body;
@@ -128,5 +145,5 @@ fn an_installed_playbook_plugin_serves_an_interactive_session() {
     }
     request(serde_json::json!({"op": "quit"}));
     assert!(session.wait().expect("session ends").success());
-    assert!(!sandbox.exists(), "{} is left behind", sandbox.display());
+    assert_nothing_left(root.path());
 }

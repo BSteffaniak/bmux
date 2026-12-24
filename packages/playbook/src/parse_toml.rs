@@ -104,7 +104,6 @@ fn parse_config(raw: Option<RawPlaybookConfig>) -> Result<PlaybookConfig> {
         binary: None,
         sandbox_config_file: raw.sandbox_config_file.map(Into::into),
         bundled_plugin_ids: Vec::new(),
-        plugin_search_roots: Vec::new(),
         verbose: false,
         render_trace: raw.render_trace.unwrap_or(false),
         driver: super::types::PlaybookDriver::Sandbox,
