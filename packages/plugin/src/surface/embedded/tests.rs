@@ -450,10 +450,7 @@ fn frame_state_outside_the_output_is_rejected() {
     surface.surface.interactive_regions[0].rect = ExtensionRect::new(3, 0, 2, 1);
     assert_eq!(surface.validate(limits), Err(EmbeddedSurfaceError::Invalid));
     let mut surface = snapshot(1);
-    surface.frame.cursor = Some(Cursor {
-        position: Point::new(0, 2),
-        visible: true,
-    });
+    surface.frame.cursor = Some(Cursor::visible(Point::new(0, 2)));
     assert_eq!(surface.validate(limits), Err(EmbeddedSurfaceError::Invalid));
     let mut surface = snapshot(1);
     surface.frame.modal_scopes = vec![HitId::new("same"), HitId::new("same")];
