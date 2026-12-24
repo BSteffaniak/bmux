@@ -408,6 +408,40 @@ It could keep the list.
 
 Images hardly change: 30 images a second of 1920x1080 cost the client 6.10 / 6.82 ms each before and
 6.43 / 6.65 ms after. Compression and JSON are nearly all of that.
+That benchmark sends raw pixels. A real server encodes a Kitty program's pixels as PNG first, so these
+two numbers do not describe an image in a pane.
+
+### Fetching images
+
+The server announces images; the client fetches their bytes in parts of at most 240 KiB
+(`packages/cli/src/runtime/attach/image_fetch.rs`), apart from keys and frames. What it has asked for
+and not received is bounded (`image_pace.rs`): a constant 480 KiB on the same machine, and to other
+machines a window that starts at 64 KiB, grows while parts come back in time, shrinks when they wait
+in a queue, and never exceeds 960 KiB.
+
+**Simulated, not measured on a network**: the module's own model of a link that sends one part after
+another, for 20 seconds, without the first two. "Echo waits" is how long the echo of a key would wait
+behind image parts, longest (mean). The simpler variant is a constant window of 256 KiB, in parts of
+32 KiB.
+
+| Round trip, rate | Used, adapting | Echo waits, adapting | Used, constant | Echo waits, constant |
+| --- | ---: | ---: | ---: | ---: |
+| 20 ms, 1 Mbit/s | 100% | 45 (45) ms | 100% | 1,815 (1,815) ms |
+| 20 ms, 2 Mbit/s | 100% | 111 (54) ms | 100% | 897 (897) ms |
+| 20 ms, 5 Mbit/s | 100% | 77 (40) ms | 100% | 347 (347) ms |
+| 20 ms, 10 Mbit/s | 100% | 52 (30) ms | 100% | 163 (163) ms |
+| 20 ms, 20 Mbit/s | 100% | 57 (31) ms | 100% | 71 (71) ms |
+| 20 ms, 50 Mbit/s | 100% | 54 (29) ms | 100% | 16 (16) ms |
+| 150 ms, 1 Mbit/s | 97% | 243 (87) ms | 100% | 1,685 (1,685) ms |
+| 150 ms, 2 Mbit/s | 92% | 116 (44) ms | 100% | 767 (767) ms |
+| 150 ms, 5 Mbit/s | 96% | 137 (30) ms | 100% | 217 (217) ms |
+| 150 ms, 10 Mbit/s | 94% | 89 (18) ms | 100% | 33 (33) ms |
+| 150 ms, 20 Mbit/s | 92% | 80 (14) ms | 64% | 0 (0) ms |
+| 150 ms, 50 Mbit/s | 71% | 4 (0) ms | 27% | 0 (0) ms |
+
+The window adapts because the constant one holds up typing for 0.2 to 1.8 s on slow links and leaves
+most of a fast, distant one unused. The constant one is better where it happens to fit, as at 150 ms
+and 10 Mbit/s.
 
 ## HW5: CRC-32 and Adler-32
 
