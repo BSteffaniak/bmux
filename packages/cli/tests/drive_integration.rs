@@ -223,8 +223,8 @@ fn a_wait_outlasts_a_server_that_answers_late() {
     assert!(waited.status.success(), "{}", shown(&waited));
 }
 
-/// A server that stops answering for good ends a wait at the wait's own deadline, not a
-/// whole timeout after the last request.
+/// A server that stops answering for good ends a wait soon after the wait's own deadline,
+/// not a whole timeout after the last request.
 #[test]
 fn a_wait_ends_at_its_deadline_when_the_server_never_answers() {
     let home = Home::new();
@@ -232,19 +232,22 @@ fn a_wait_ends_at_its_deadline_when_the_server_never_answers() {
     let started = Instant::now();
     let (waited, took) = std::thread::scope(|scope| {
         let wait = scope.spawn(|| {
-            let waited = home.drive(&["wait", "--text", "never", "--timeout", "20", "--no-screen"]);
+            let waited = home.drive(&["wait", "--text", "never", "--timeout", "40", "--no-screen"]);
             (waited, started.elapsed())
         });
-        std::thread::sleep(Duration::from_secs(12));
+        std::thread::sleep(Duration::from_secs(30));
         server.signal("-STOP");
         let ended = wait.join();
         server.signal("-CONT");
         ended.expect("wait for the text")
     });
     assert!(!waited.status.success(), "{}", shown(&waited));
-    // Asked again with the whole timeout, the last request would end after 32 seconds.
+    // The request the server leaves unanswered at 30 seconds ends at the deadline, 40. If
+    // that was the one for the title, which may fail, the wait then asks what the program is
+    // doing: two more requests of the configured 5 seconds, so 50 at most. With the whole
+    // timeout for each request it would end at 30 + 40 = 70 or later.
     assert!(
-        (Duration::from_secs(20)..Duration::from_secs(30)).contains(&took),
+        (Duration::from_secs(40)..Duration::from_secs(60)).contains(&took),
         "took {took:?}: {}",
         shown(&waited)
     );
