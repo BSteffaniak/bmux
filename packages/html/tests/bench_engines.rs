@@ -997,7 +997,9 @@ mod gates {
     /// `--turn-memory-child`: turns of `name` until the `nth` (not a gate), then what that
     /// turn's document cost in memory: its Rust heap peak over what was live before it, what it
     /// left live after it closed (the process keeps it: code cache, images, shared code), the
-    /// code it loaded or compiled (`bmux_js` builds), and the process's anonymous resident set.
+    /// code it loaded or compiled (`bmux_js` builds), and the process's anonymous resident set;
+    /// then what the code cache counts against its bound next to the heap it frees when that
+    /// becomes 0.
     pub fn turn_memory_child(name: &str, nth: usize) {
         println!("ENGINE {ENGINE}");
         for _ in 1..nth.max(1) {
@@ -1028,6 +1030,14 @@ mod gates {
                 now.placeholders - code.placeholders,
                 (now.placeholder_bytes - code.placeholder_bytes) / 1024,
                 (now.feedback_bytes - code.feedback_bytes) / 1024,
+            );
+            let counted = bmux_web_api::bmux_js::code_cache_bytes();
+            let live = bmux_bench::allocations::live_bytes();
+            bmux_web_api::bmux_js::set_code_cache_limit(0);
+            println!(
+                "CACHE counted-KiB {} freed-KiB {}",
+                counted / 1024,
+                live.saturating_sub(bmux_bench::allocations::live_bytes()) / 1024,
             );
         }
     }
