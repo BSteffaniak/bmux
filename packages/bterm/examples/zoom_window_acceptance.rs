@@ -604,6 +604,9 @@ fn main() -> Result<()> {
     native.zoom.remember = false;
     native.zoom.step = 1.25;
     native.zoom.wheel.sensitivity = 1.0;
+    // The wheel zooms a pane by default; this checks the window's zoom.
+    native.zoom.wheel.scope = ZoomScope::Window;
+    native.zoom.wheel.modifiers = vec![ZoomModifier::Primary];
     // Nonzero spacing detects font-only rather than whole-window scaling.
     native.typography.letter_spacing = 0.5;
     for (key, size) in [("s", 17.75), ("f", 20.25)] {
