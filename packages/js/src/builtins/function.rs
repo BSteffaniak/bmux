@@ -165,10 +165,11 @@ fn to_string(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
     let g = *g;
     match &rt.heap.obj(g).kind {
         ObjectKind::Function(c) => {
-            if let Some(src) = c.code().source() {
+            if let Some(src) = c.code().source().cloned() {
                 let (a, b) = c.code().span;
                 if let Some(text) = src.get(a as usize..b as usize) {
-                    let text = text.to_string();
+                    // (Up to two bytes a character, and the string that holds them.)
+                    rt.check_heap_room(2 * text.len())?;
                     return Ok(Value::string_in(text, &mut rt.heap));
                 }
             }

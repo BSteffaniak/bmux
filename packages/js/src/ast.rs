@@ -2,6 +2,16 @@
 
 pub use crate::lexer::Span;
 
+/// Where the first name that repeats an earlier one is.
+#[must_use]
+pub fn first_repeat<T>(names: &[(Name<'_>, T)]) -> Option<usize> {
+    if names.len() <= 32 {
+        return (1..names.len()).find(|&i| names[..i].iter().any(|(n, _)| *n == names[i].0));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    names.iter().position(|(n, _)| !seen.insert(*n))
+}
+
 /// An identifier name: a slice of the source, or of the parse's arena when the source spells
 /// it with escapes. Copying one copies a pointer and a length.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

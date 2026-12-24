@@ -548,6 +548,7 @@ impl<'s> Compiler<'_, 's> {
                 };
                 self.emit(Instr::NewArray { dst, cap });
                 for it in *items {
+                    self.checkpoint_if_due();
                     match it {
                         None => {
                             self.emit(Instr::ArrayPushHole { arr: dst });
@@ -1204,6 +1205,7 @@ impl<'s> Compiler<'_, 's> {
         };
         self.emit(Instr::NewObject { dst: obj, slots });
         for p in props {
+            self.checkpoint_if_due();
             let pm = self.mark();
             match p {
                 Prop::KeyValue(key, value) => {

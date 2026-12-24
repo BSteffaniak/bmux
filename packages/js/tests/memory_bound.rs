@@ -38,7 +38,15 @@ const CASES: &[&str] = &[
     "const hoard = []; for (;;) hoard.push(new RegExp('a(b|c)*d' + hoard.length));",
     "const hoard = []; for (;;) hoard.push(1n << 100000n);",
     "const hoard = []; for (;;) hoard.push(new Error('x'));",
+    // Compiled code and the source it keeps, however little of it stays reachable.
+    "const k = []; for (;;) k.push(Function('return [' + 'a+a,'.repeat(2000) + k.length + ']'));",
+    "const k = []; for (;;) k.push(Function('/*' + 'x'.repeat(1e5) + k.length + '*/ return () => 1')());",
+    "const k = []; for (;;) k.push((0, eval)('/*' + 'x'.repeat(1e5) + k.length + '*/ (() => 1)'));",
     // What compiling, parsing, matching and replacing build before they have a result.
+    "Function('a;'.repeat(2e6));",
+    "Function('a=a+a;'.repeat(4e5));",
+    "Function('return [' + '1,'.repeat(2e6) + ']');",
+    "Function('return () => { ' + 'a;'.repeat(2e6) + '}')()();",
     "JSON.parse('[' + '{},'.repeat(1e6) + '1]');",
     "new RegExp('[a-z]b|'.repeat(4e5));",
     "'a'.repeat(1e5).replaceAll('a', '$`');",
@@ -56,6 +64,8 @@ const WITHIN: &[&str] = &[
     "const m = new Map(); for (let i = 0; i < 2e6; i++) { m.set(i, i); m.delete(i - 100); }",
     "const m = new Map(); for (let i = 0; i < 1e6; i++) { m.set(i, i); if (m.size > 100) m.delete(m.keys().next().value); }",
     "const s = new Set(); for (let i = 0; i < 1e6; i++) { s.add(i); if (i % 100 === 0) s.clear(); }",
+    // Each function goes with its source once nothing uses it.
+    "for (let i = 0; i < 2000; i++) Function('/*' + 'x'.repeat(1e5) + i + '*/ return () => 1')();",
     "let f = (...a) => a.length; for (let i = 0; i < 2e4; i++) f = f.bind(null, i); if (f() !== 2e4) throw 0;",
     "for (let i = 0; i < 200; i++) JSON.parse('[' + '{},'.repeat(2e4) + '1]');",
     // Native code that makes a lot does not find what the last such call made still rooted.

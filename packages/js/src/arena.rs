@@ -65,6 +65,10 @@ pub struct Arena {
     current: Cell<usize>,
     /// Bytes used in the current chunk.
     used: Cell<usize>,
+    /// Bytes in all chunks.
+    reserved: Cell<usize>,
+    /// The most bytes chunks may take before the parse is stopped ([`Arena::set_budget`]).
+    budget: Cell<Option<usize>>,
     /// Skip data of the lazy functions parsed into this arena (see [`crate::parser::skip`]).
     skip: RefCell<Vec<u8>>,
     /// The front end's working buffers, kept between parses (see [`Spare`]).
@@ -108,6 +112,30 @@ impl Arena {
         Self::default()
     }
 
+    /// Limits the memory of the parse about to start: past `bytes` ([`None`]: no limit) it
+    /// and what compiles its tree fail ([`crate::stack::exhaust`]).
+    pub(crate) fn set_budget(&self, bytes: Option<usize>) {
+        self.budget.set(bytes);
+    }
+
+    /// Counts a new chunk.
+    fn charge(&self, bytes: usize) {
+        self.reserved.set(self.reserved.get() + bytes);
+        self.check_room(0);
+    }
+
+    /// Ends the parse when `bytes` more, held outside the arena, do not fit the budget.
+    #[cold]
+    pub(crate) fn check_room(&self, bytes: usize) {
+        if self
+            .budget
+            .get()
+            .is_some_and(|most| self.reserved.get() + bytes > most)
+        {
+            crate::stack::exhaust();
+        }
+    }
+
     /// Room for `size` bytes aligned to `align` (a power of two at most [`CHUNK_ALIGN`]).
     fn bump(&self, size: usize, align: usize) -> NonNull<u8> {
         debug_assert!(align <= CHUNK_ALIGN && align.is_power_of_two());
@@ -130,11 +158,13 @@ impl Arena {
                     continue;
                 }
                 let grown = (chunk.size * 2).clamp(FIRST_CHUNK, MAX_CHUNK).max(size);
+                self.charge(grown);
                 chunks.insert(i + 1, Chunk::new(grown));
                 self.current.set(i + 1);
                 self.used.set(0);
                 continue;
             }
+            self.charge(FIRST_CHUNK.max(size));
             chunks.push(Chunk::new(FIRST_CHUNK.max(size)));
             self.current.set(chunks.len() - 1);
             self.used.set(0);
@@ -254,7 +284,9 @@ impl Arena {
         // Keep the first chunk only, so one big parse does not pin its memory for the
         // runtime's lifetime (keeping more was measured: it raised the pages' peaks more than
         // it saved in allocator calls).
-        self.chunks.get_mut().truncate(1);
+        let chunks = self.chunks.get_mut();
+        chunks.truncate(1);
+        self.reserved.set(chunks.iter().map(|c| c.size).sum());
     }
 
     /// The front end's buffers kept between parses.

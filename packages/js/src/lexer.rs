@@ -34,6 +34,9 @@ pub struct SyntaxError {
     /// Not the source's fault: it nests deeper than the stack allows (see [`crate::stack`]),
     /// which scripts see as a `RangeError`.
     pub too_deep: bool,
+    /// Not the source's fault either: compiling it takes more memory than the heap bound
+    /// leaves, which ends the script like any allocation past the bound.
+    pub out_of_memory: bool,
 }
 
 impl SyntaxError {
@@ -42,6 +45,7 @@ impl SyntaxError {
     pub fn too_deep(offset: u32) -> Self {
         Self {
             too_deep: true,
+            out_of_memory: crate::stack::exhausted(),
             ..Self::new(crate::stack::TOO_DEEP, offset)
         }
     }
@@ -53,6 +57,7 @@ impl SyntaxError {
             message: message.into(),
             offset,
             too_deep: false,
+            out_of_memory: false,
         }
     }
 }

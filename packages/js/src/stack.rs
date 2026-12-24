@@ -19,6 +19,8 @@ pub const TOO_DEEP: &str = "Maximum call stack size exceeded";
 thread_local! {
     /// The lowest address checks accept (`0`: no limit).
     static LIMIT: Cell<usize> = const { Cell::new(0) };
+    /// [`LIMIT`] as it was before memory ran out ([`exhaust`]), while it is.
+    static BEFORE: Cell<Option<usize>> = const { Cell::new(None) };
     /// A walk stopped early since the last [`start`].
     static STOPPED: Cell<bool> = const { Cell::new(false) };
 }
@@ -38,6 +40,27 @@ pub fn set_thread_stack(bytes: usize) {
 fn here() -> usize {
     let mark = 0_u8;
     std::ptr::from_ref(&mark).addr()
+}
+
+/// Ends the parse or compilation under way: its memory is used up
+/// ([`Arena::set_budget`](crate::arena::Arena::set_budget)). Every check fails until
+/// [`recover`], so what recurses with the source needs no second check.
+pub(crate) fn exhaust() {
+    if BEFORE.get().is_none() {
+        BEFORE.set(Some(LIMIT.replace(usize::MAX)));
+    }
+}
+
+/// Whether memory ran out ([`exhaust`]).
+pub(crate) fn exhausted() -> bool {
+    BEFORE.get().is_some()
+}
+
+/// Checks the stack alone again, after [`exhaust`].
+pub(crate) fn recover() {
+    if let Some(limit) = BEFORE.take() {
+        LIMIT.set(limit);
+    }
 }
 
 /// Whether the stack is used up to its reserve.

@@ -112,6 +112,38 @@ impl Runtime {
         Throw::Value(self.make_error(p, msg))
     }
 
+    /// Compiles a module's source, which its code keeps as `shared`.
+    fn compile_module(
+        &mut self,
+        source: &str,
+        shared: &std::sync::Arc<str>,
+        name: &str,
+    ) -> Result<(Rc<crate::bytecode::FunctionCode>, ModuleInfo), JsError> {
+        let arena = self.take_arena();
+        let compiled = parse(
+            source,
+            &arena,
+            ParseOptions {
+                module: true,
+                lazy: true,
+                ..ParseOptions::default()
+            },
+        )
+        .and_then(|program| {
+            let mut c = Compiler::new(
+                &mut self.atoms,
+                &arena,
+                source,
+                std::sync::Arc::clone(shared),
+                std::sync::Arc::from(name),
+            );
+            c.compile_module(&program)
+                .map(|(code, info)| (crate::bytecode::FunctionCode::new(code), info))
+        });
+        self.put_arena(arena);
+        compiled.map_err(Self::compile_failure)
+    }
+
     /// Parses, compiles and records a module and (recursively) its dependencies.
     fn load_module(&mut self, name: &str, source: &str) -> Result<usize, JsError> {
         if let Some(&i) = self.modules.by_name.get(&(self.realm, name.to_string())) {
@@ -134,29 +166,7 @@ impl Runtime {
         let (code, info) = if let Some(hit) = cached {
             hit
         } else {
-            let arena = self.take_arena();
-            let compiled = parse(
-                source,
-                &arena,
-                ParseOptions {
-                    module: true,
-                    lazy: true,
-                    ..ParseOptions::default()
-                },
-            )
-            .and_then(|program| {
-                let mut c = Compiler::new(
-                    &mut self.atoms,
-                    &arena,
-                    source,
-                    std::sync::Arc::clone(&shared),
-                    std::sync::Arc::from(name),
-                );
-                c.compile_module(&program)
-                    .map(|(code, info)| (crate::bytecode::FunctionCode::new(code), info))
-            });
-            self.put_arena(arena);
-            let (code, info) = compiled.map_err(JsError::Syntax)?;
+            let (code, info) = self.compile_module(source, &shared, name)?;
             if let Some(cache) = &cache
                 && let Some(bytes) =
                     crate::code_cache::serialize_module_shared(&code, &info, &self.atoms)
@@ -165,6 +175,7 @@ impl Runtime {
             }
             (code, info)
         };
+        self.note_code(&code);
         let idx = self.modules.records.len();
         let nimports = info.imports.len();
         if let Some(cache) = cache {

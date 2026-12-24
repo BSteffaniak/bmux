@@ -201,6 +201,13 @@ pub(crate) const PRIVATE_CACHE_SIZE: usize = 32;
 /// Entries in [`Runtime::key_cache`].
 const KEY_CACHE_SIZE: usize = 512;
 
+/// The bytes of code and source at which the scripts still in use are first measured
+/// (`Runtime::note_code`).
+const SCRIPTS_DUE: usize = 4 << 20;
+/// What a script takes besides its code and its source: its record, and this runtime's entry
+/// for it.
+const SCRIPT_BYTES: usize = 256;
+
 /// Strings this long (code units) check the heap bound before they are made or copied.
 pub const LONG_TEXT: usize = 32 * 1024;
 
@@ -527,6 +534,14 @@ pub struct Runtime {
     /// Argument lists calls under way hold outside the value stack, in bytes (long ones only:
     /// recursion through `apply` and bound functions keeps one per level).
     pub(crate) held_args: usize,
+    /// The scripts compiled or loaded here, by address, with the bytes of their source and of
+    /// the code compiled from them ([`Self::note_code`]). Runtimes share scripts loaded from
+    /// one code cache, so each counts its own.
+    scripts: BTreeMap<usize, (std::sync::Weak<crate::bytecode::Script>, usize)>,
+    /// The bytes of `scripts` when last measured, and of the code added since.
+    script_bytes: usize,
+    /// The `script_bytes` at which the scripts still alive are measured again.
+    scripts_due: usize,
     pub(crate) in_native: bool,
     /// The heap's pin count when the innermost interpreter activation started (see
     /// `Heap::pins`).
@@ -722,6 +737,9 @@ impl Runtime {
             jobs: VecDeque::new(),
             scratch: Vec::new(),
             held_args: 0,
+            scripts: BTreeMap::new(),
+            script_bytes: 0,
+            scripts_due: SCRIPTS_DUE,
             in_native: true,
             pin_base: 0,
             typeof_atoms,
@@ -1362,7 +1380,38 @@ impl Runtime {
             .saturating_add(self.stack.capacity() * size_of::<Val>())
             .saturating_add(self.scratch.capacity() * size_of::<Value>())
             .saturating_add(self.held_args)
+            .saturating_add(self.script_bytes)
             .saturating_add(self.regexp_fast.compiled_bytes())
+    }
+
+    /// Counts `code`, just compiled or loaded, for the heap bound, with its script's source.
+    pub(crate) fn note_code(&mut self, code: &crate::bytecode::Code) {
+        let mut bytes = code.tree_bytes();
+        let script = &code.script;
+        let (_, counted) = self
+            .scripts
+            .entry(std::sync::Arc::as_ptr(script).addr())
+            .or_insert_with(|| {
+                bytes += SCRIPT_BYTES
+                    + script.name.len()
+                    + script.source.as_ref().map_or(0, |s| s.len());
+                (std::sync::Arc::downgrade(script), 0)
+            });
+        *counted += bytes;
+        self.script_bytes += bytes;
+        if self.script_bytes > self.scripts_due {
+            // A safe point collects soon, and measures what is left (`measure_scripts`).
+            self.heap.request_collection();
+        }
+    }
+
+    /// Measures the scripts something still uses, after a full collection.
+    fn measure_scripts(&mut self) {
+        self.scripts
+            .retain(|_, (script, _)| script.strong_count() > 0);
+        self.script_bytes = self.scripts.values().map(|(_, bytes)| bytes).sum();
+        let half = self.max_heap.map_or(SCRIPTS_DUE, |max| max / 2);
+        self.scripts_due = (self.script_bytes * 2).max(SCRIPTS_DUE.min(half));
     }
 
     /// Counts a call's long argument list, kept while the call runs
@@ -1628,6 +1677,7 @@ impl Runtime {
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
         let major = full
             || self.heap.major_due()
+            || self.script_bytes > self.scripts_due
             || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
         // (Before marking: objects count their share of the patterns still cached.)
         self.regexp_fast
@@ -1637,6 +1687,12 @@ impl Runtime {
         let freed_cells = self.heap.finish_collection();
         if self.heap.take_freed_proto() {
             self.shapes.bump_epoch();
+        }
+        if major
+            && (self.script_bytes > self.scripts_due
+                || self.max_heap.is_some_and(|max| self.bound_bytes() > max))
+        {
+            self.measure_scripts();
         }
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
@@ -1848,10 +1904,21 @@ impl Runtime {
     /// The error scripts see for source that did not compile: a `SyntaxError`, or the
     /// `RangeError` of a call stack too deep for source nested deeper than the stack allows.
     pub(crate) fn compile_error<T>(&mut self, e: &crate::lexer::SyntaxError) -> JsResult<T> {
-        if e.too_deep {
+        if e.out_of_memory {
+            Err(Throw::Terminate(Termination::HeapLimit))
+        } else if e.too_deep {
             self.range_error(&e.message)
         } else {
             self.syntax_error(&e.message)
+        }
+    }
+
+    /// The host's error for source that did not compile.
+    pub(crate) fn compile_failure(e: crate::lexer::SyntaxError) -> JsError {
+        if e.out_of_memory {
+            JsError::Terminated(Termination::HeapLimit)
+        } else {
+            JsError::Syntax(e)
         }
     }
 
@@ -1996,12 +2063,20 @@ impl Runtime {
     /// The arena for one parse and compile; give it back with [`Self::put_arena`] so its
     /// memory is reused (a nested parse meanwhile gets a fresh one).
     pub(crate) fn take_arena(&mut self) -> crate::arena::Arena {
-        std::mem::take(&mut self.arena)
+        let arena = std::mem::take(&mut self.arena);
+        // Half of what is left, as the code made from the tree takes about as much again; at
+        // least a share of the bound, as garbage no collection freed yet counts too.
+        arena.set_budget(
+            self.max_heap
+                .map(|max| (max.saturating_sub(self.used_bytes()) / 2).max(max / 8)),
+        );
+        arena
     }
 
     /// Returns the arena taken with [`Self::take_arena`], emptied.
     pub(crate) fn put_arena(&mut self, mut arena: crate::arena::Arena) {
         arena.reset();
+        crate::stack::recover();
         self.arena = arena;
     }
 

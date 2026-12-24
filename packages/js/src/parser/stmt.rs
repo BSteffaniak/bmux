@@ -106,11 +106,16 @@ impl<'a> Parser<'a> {
         names: &[(Name<'a>, crate::lexer::Span)],
         kind: VarKind,
     ) -> Result<(), SyntaxError> {
+        let repeat = if kind == VarKind::Var {
+            None
+        } else {
+            crate::ast::first_repeat(names)
+        };
         for (i, (name, span)) in names.iter().enumerate() {
             if kind == VarKind::Var {
                 self.declare_var(name, span.start)?;
             } else {
-                if names[..i].iter().any(|(n, _)| n == name) {
+                if repeat == Some(i) {
                     return self.error(format!("duplicate binding `{name}`"), span.start);
                 }
                 self.declare_lexical(name, span.start)?;
@@ -530,8 +535,9 @@ impl<'a> Parser<'a> {
                     let p = self.parse_binding_target()?;
                     let mut names = Vec::new();
                     p.bound_names(&mut names);
+                    let repeat = crate::ast::first_repeat(&names);
                     for (i, (n, s)) in names.iter().enumerate() {
-                        if names[..i].iter().any(|(m, _)| m == n) {
+                        if repeat == Some(i) {
                             return self.error(format!("duplicate catch binding `{n}`"), s.start);
                         }
                         self.declare_lexical(n, s.start)?;

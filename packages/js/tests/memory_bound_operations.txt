@@ -193,6 +193,34 @@ date parse	Date.parse(R('1 ',B/16))
 errors	{const k=[];for(;;)k.push(new Error(R('a',100)))}
 error stack deep	{const k=[];const f=n=>n?f(n-1):new Error('x');for(;;)k.push(f(500))}
 error cause	{let e;for(;;)e=new Error('x',{cause:e})}
+aggregate	new AggregateError(new Array(B/16).fill(1))
+template	{const k=[];for(let i=0;;i++)k.push(Function('return (x=>x)`'+i+'`'))}
+fn toString	{const f=Function('/*'+R('a',B/8)+'*/');const k=[];for(;;)k.push(f.toString())}
+fn params	Function(Array.from({length:6e4},(_,i)=>'a'+i).join(),'')
+fn names	{const k=[];for(let i=0;;i++)k.push({['n'+R('a',1000)+i]:()=>1})}
+eval vars	{for(let i=0;;i++)(0,eval)('var v'+i+'='+i)}
+eval lets	{for(let i=0;;i++)(0,eval)('let v'+i+'='+i)}
+src strings	Function('return ['+R('"abcdefghijklmnop",',B/128)+']')
+src unique strings	Function('return ['+Array.from({length:B/256},(_,i)=>'"s'+i+'"').join()+']')
+src regexes	Function('return ['+R('/a(b)c/,',B/64)+']')()
+src regexes unique	Function('return ['+Array.from({length:B/512},(_,i)=>'/a'+i+'/').join()+']')()
+src templates	Function('return ['+R('`a${1}b`,',B/64)+']')
+src objects	Function('return ['+R('{a:1,b:2},',B/64)+']')
+src functions	Function('return ['+R('()=>{},',B/64)+']')
+src functions run	Function('return ['+R('()=>{},',B/64)+']')()
+src classes	Function(R('class A{a(){}}',B/128).replace(/class A/g,()=>'(class')+')')
+src vars	Function('var '+Array.from({length:B/256},(_,i)=>'v'+i).join())
+src lets	Function('let '+Array.from({length:B/256},(_,i)=>'v'+i).join())
+src blocks	Function(R('{let a=1;()=>a}',B/64))
+src calls	Function('f',R('f(1,2,3);',B/64))
+src comments	Function('/*'+R('a',B/4)+'*/')
+src bigints	Function('return '+R('1',B/64)+'n')
+src numbers	Function('return ['+Array.from({length:B/256},(_,i)=>i+'.5').join()+']')
+src switch	Function('a','switch(a){'+Array.from({length:B/512},(_,i)=>'case '+i+':a++;').join('')+'}')
+src labels	Function(Array.from({length:B/512},(_,i)=>'l'+i+':{break l'+i+'}').join(''))
+src try	Function(R('try{a}catch(e){b}finally{c}',B/128))
+src lazy nested	Function(R('function f(){function g(){a}}',B/128))
+src destructure	Function('a','var ['+R('a,',B/64)+']=a')
 big join	new Array(1000).fill(R('a',B/40)).join()
 big join sep	new Array(1000).fill('').join(R('a',B/40))
 big stringify	JSON.stringify(new Array(1000).fill(R('a',B/40)))
@@ -207,6 +235,7 @@ big rope split	{let s='a';for(let i=0;i<24;i++)s+=s;s.split('')}
 big rope upper	{let s='é';for(let i=0;i<26;i++)s+=s;s.toUpperCase()}
 big rope symbol	{let s='a';for(let i=0;i<28;i++)s+=s;Symbol.for(s)}
 big rope map key	{let s='\u1234';for(let i=0;i<27;i++)s+=s;new Map().set(s,1)}
+big rope function	{let s='a;';for(let i=0;i<26;i++)s+=s;Function(s)}
 big rope number	{let s='1';for(let i=0;i<28;i++)s+=s;+s}
 big rope bigint	{let s='1';for(let i=0;i<22;i++)s+=s;BigInt(s)}
 big rope date	{let s='1 ';for(let i=0;i<26;i++)s+=s;Date.parse(s)}
@@ -250,6 +279,7 @@ x fn bind	{const k=[];const f=()=>1;for(;;)k.push(f.bind(null,1,2,3))}
 x private	{const k=[];class A{#a=1;#b=2;#c=3};for(;;)k.push(new A)}
 x dict	{const k=[];for(;;){const o={};for(let i=0;i<200;i++)o['k'+i]=i;delete o.k5;k.push(o)}}
 x symbols keys	{const o={};for(;;)o[Symbol()]=1}
+x realm code	{const k=[];for(let i=0;;i++)k.push(Function('a','b','return a+b+'+i))}
 x gen deep	{function*g(n){if(n)yield*g(n-1);yield 1}const k=[];for(;;){const i=g(200);i.next();k.push(i)}}
 x async deep	{const k=[];async function f(){await new Promise(()=>{})}for(;;)k.push(f())}
 x throw keep	{const k=[];for(;;)try{null.x}catch(e){k.push(e)}}

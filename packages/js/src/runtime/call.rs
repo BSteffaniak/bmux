@@ -582,7 +582,10 @@ impl Runtime {
             .insert(std::sync::Arc::as_ptr(&source).cast::<u8>() as usize);
         self.compiled_since_offer += (code.span.1 - code.span.0) as usize;
         match compiled {
-            Ok(c) => Ok(c),
+            Ok(c) => {
+                self.note_code(&c);
+                Ok(c)
+            }
             Err(e) => self.compile_error(&e),
         }
     }

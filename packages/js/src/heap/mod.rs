@@ -328,6 +328,11 @@ impl Heap {
         self.allocated_since_gc += size;
     }
 
+    /// Makes the next safe point collect.
+    pub(crate) const fn request_collection(&mut self) {
+        self.allocated_since_gc += self.gc_threshold;
+    }
+
     /// Bytes allocated since the last collection: cells (exact) plus `malloc` memory noted for
     /// them.
     #[inline]

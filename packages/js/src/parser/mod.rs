@@ -738,6 +738,16 @@ impl<'a> Parser<'a> {
         T::pool(&self.pools).borrow_mut().pop().unwrap_or_default()
     }
 
+    /// Called before a push to a list that grows with the source: ends the parse when the list
+    /// is about to outgrow the memory left (lists move to the arena, which has the budget,
+    /// only once complete).
+    #[inline]
+    pub fn grown<T>(&self, list: &Vec<T>) {
+        if list.len() == list.capacity() && list.len() >= 1024 {
+            self.arena.check_room(list.len() * 3 * size_of::<T>());
+        }
+    }
+
     /// A name for text that is not a slice of the source.
     pub fn name_str(&self, text: &str) -> Name<'a> {
         Name(self.arena.alloc_str(text))
@@ -1081,6 +1091,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.parse_statement_list_item()?
             };
+            self.grown(&body);
             body.push(item);
         }
         if module {
@@ -1170,6 +1181,7 @@ impl<'a> Parser<'a> {
                 octal_before.get_or_insert(at);
             }
             let stmt = self.parse_statement()?;
+            self.grown(body);
             body.push(stmt);
         }
         Ok(found_strict)

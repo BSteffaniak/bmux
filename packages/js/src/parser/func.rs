@@ -741,11 +741,16 @@ impl<'a> Parser<'a> {
         allow_duplicates: bool,
         recheck_names: bool,
     ) -> Result<(), SyntaxError> {
+        let repeat = if allow_duplicates && !self.ctx.strict {
+            None
+        } else {
+            crate::ast::first_repeat(names)
+        };
         for (i, (n, s)) in names.iter().enumerate() {
             if recheck_names {
                 self.check_identifier(n.0, s.start, true)?;
             }
-            if names[..i].iter().any(|(m, _)| m == n) && (!allow_duplicates || self.ctx.strict) {
+            if repeat == Some(i) {
                 return self.error(format!("duplicate parameter `{n}`"), s.start);
             }
             if let Some(scope) = self.scopes.last_mut() {
@@ -810,6 +815,7 @@ impl<'a> Parser<'a> {
             self.check_params(&params, false, true)?;
         }
         while !self.is(Punct::RBrace) {
+            self.grown(&body);
             body.push(self.parse_statement_list_item()?);
         }
         self.advance()?;
@@ -902,6 +908,7 @@ impl<'a> Parser<'a> {
                     self.check_params(&params, false, true)?;
                 }
                 while !self.is(Punct::RBrace) {
+                    self.grown(&body);
                     body.push(self.parse_statement_list_item()?);
                 }
                 self.advance()?;
@@ -1314,6 +1321,7 @@ impl<'a> Parser<'a> {
             self.expect(Punct::LBrace)?;
             let mut body = self.take_vec();
             while !self.is(Punct::RBrace) {
+                self.grown(&body);
                 body.push(self.parse_statement_list_item()?);
             }
             self.advance()?;

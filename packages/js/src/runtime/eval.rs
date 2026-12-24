@@ -119,6 +119,9 @@ impl Runtime {
             c.compile_program(&program).map(FunctionCode::new)
         });
         self.put_arena(arena);
+        if let Ok(code) = &r {
+            self.note_code(code);
+        }
         r
     }
 
@@ -177,12 +180,13 @@ impl Runtime {
                     Some(code)
                 });
                 let code = if let Some(code) = cached {
+                    self.note_code(&code);
                     code
                 } else {
                     let shared = std::sync::Arc::<str>::from(source);
                     let code = self
                         .compile_script_shared(&shared, name)
-                        .map_err(JsError::Syntax)?;
+                        .map_err(Self::compile_failure)?;
                     if let Some(bytes) = crate::code_cache::serialize_shared(&code, &self.atoms) {
                         cache.store_blob(&shared, bytes);
                     }
@@ -195,7 +199,9 @@ impl Runtime {
                 });
                 code
             }
-            None => self.compile_script(source, name).map_err(JsError::Syntax)?,
+            None => self
+                .compile_script(source, name)
+                .map_err(Self::compile_failure)?,
         };
         drop(compiling);
         let _running = crate::probe::phase(crate::probe::Phase::Run);
@@ -219,7 +225,9 @@ impl Runtime {
     ///
     /// * The script has a syntax error.
     pub fn compile_script_bytes(&mut self, source: &str, name: &str) -> Result<Vec<u8>, JsError> {
-        let code = self.compile_script(source, name).map_err(JsError::Syntax)?;
+        let code = self
+            .compile_script(source, name)
+            .map_err(Self::compile_failure)?;
         Ok(crate::code_cache::serialize(&code, &self.atoms))
     }
 
@@ -233,7 +241,7 @@ impl Runtime {
         self.enter_host_call();
         let code = match self.compile_script(source, name) {
             Ok(code) => code,
-            Err(e) => return (Err(JsError::Syntax(e)), None),
+            Err(e) => return (Err(Self::compile_failure(e)), None),
         };
         let bytes = crate::code_cache::serialize(&code, &self.atoms);
         let this = Value::Object(self.intrinsics.global);
@@ -344,6 +352,7 @@ impl Runtime {
             Ok(c) => c,
             Err(e) => return self.compile_error(&e),
         };
+        self.note_code(&code);
         let this = Value::Object(self.intrinsics.global);
         self.push_code_frame(code, None, this, Ret::Native)?;
         self.run(None)
@@ -449,6 +458,7 @@ impl Runtime {
             Ok(c) => FunctionCode::new(c),
             Err(e) => return self.compile_error(&e),
         };
+        self.note_code(&code);
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
@@ -578,6 +588,7 @@ impl Runtime {
             Ok(c) => c,
             Err(e) => return self.compile_error(&e),
         };
+        self.note_code(&code);
         let nt = nt
             .cloned()
             .or_else(|| self.current_callee().map(Value::Object));

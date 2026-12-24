@@ -108,6 +108,7 @@ impl<'a> Parser<'a> {
         let mut items = self.take_vec();
         items.push(first);
         while self.eat(Punct::Comma)? {
+            self.grown(&items);
             items.push(self.parse_assignment()?);
         }
         Ok(Expr::Seq(self.slice(items), self.span_from(start)))
@@ -992,6 +993,7 @@ impl<'a> Parser<'a> {
                 self.eager_fn = (eager && !spread).then(|| self.start());
                 let expr = self.parse_assignment()?;
                 self.eager_fn = None;
+                self.grown(&args);
                 args.push(ExprOrSpread { expr, spread });
                 if !self.eat(Punct::Comma)? {
                     self.expect(Punct::RParen)?;
@@ -1313,6 +1315,7 @@ impl<'a> Parser<'a> {
                         let target_start = self.start();
                         let target = self.parse_binding_target()?;
                         let expr = pattern_to_expr(self.arena, target, target_start);
+                        self.grown(&items);
                         items.push(ExprOrSpread { expr, spread: true });
                         arrow_only = true;
                         self.expect(Punct::RParen)?;
@@ -1320,6 +1323,7 @@ impl<'a> Parser<'a> {
                     }
                     self.defer_cover = true;
                     let e = self.parse_assignment()?;
+                    self.grown(&items);
                     items.push(ExprOrSpread {
                         expr: e,
                         spread: false,
@@ -1379,12 +1383,14 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if self.eat(Punct::Comma)? {
+                    self.grown(&elems);
                     elems.push(None);
                     continue;
                 }
                 let spread = self.eat(Punct::Ellipsis)?;
                 self.defer_cover = true;
                 let expr = self.parse_assignment()?;
+                self.grown(&elems);
                 elems.push(Some(ExprOrSpread { expr, spread }));
                 if self.eat(Punct::Comma)? {
                     if spread {
@@ -1481,6 +1487,7 @@ impl<'a> Parser<'a> {
             while !self.eat(Punct::RBrace)? {
                 if self.eat(Punct::Ellipsis)? {
                     self.defer_cover = true;
+                    self.grown(&props);
                     props.push(Prop::Spread(self.parse_assignment()?));
                 } else {
                     let prop_start = self.start();
@@ -1491,6 +1498,7 @@ impl<'a> Parser<'a> {
                         }
                         has_proto = true;
                     }
+                    self.grown(&props);
                     props.push(prop);
                 }
                 if !self.eat(Punct::Comma)? {

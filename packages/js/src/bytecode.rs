@@ -2965,6 +2965,36 @@ pub(crate) const fn allocated(n: usize) -> usize {
 }
 
 impl Code {
+    /// [`Self::allocated_bytes`] and the instructions of this function and those nested in it.
+    #[must_use]
+    pub(crate) fn tree_bytes(&self) -> usize {
+        let mut bytes = 0;
+        let mut left = vec![self];
+        while let Some(code) = left.pop() {
+            bytes += code.allocated_bytes()
+                + code.instance_bytes()
+                + code.code().len()
+                + code.positions().map_or(0, |p| p.bytes().len());
+            left.extend(code.consts.iter().filter_map(|c| match c {
+                Const::Function(f) => Some(&**f),
+                _ => None,
+            }));
+        }
+        bytes
+    }
+
+    /// What a runtime's instance of this function takes once it runs, its inline caches
+    /// allocated (nothing for a function not compiled yet: a closure makes do without one).
+    fn instance_bytes(&self) -> usize {
+        if self.lazy.is_some() {
+            return 0;
+        }
+        let nested = self.consts.len() * size_of::<NestedSlot>();
+        let sites = self.ic_props as usize + self.ic_globals as usize;
+        let feedback = sites * size_of::<IcEntry>();
+        allocated(ARC + size_of::<FunctionCode>()) + allocated(nested) + allocated(feedback)
+    }
+
     /// The bytes this function's own allocations take (its record, tables and constants;
     /// nested functions count their own, and instructions and positions, which loads of the
     /// same bytes share, count with what they were checked to be).

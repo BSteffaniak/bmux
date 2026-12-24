@@ -11,6 +11,7 @@ mod module;
 mod pattern;
 mod stmt;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use analysis::{Analysis, CALLEE, Captures, HOME, NEW_TARGET, THIS};
@@ -1764,7 +1765,12 @@ impl<'s> Compiler<'_, 's> {
                 }
             }
         }
-        fn_names.retain(|(n, _)| !pre_bound.contains(n));
+        if pre_bound.len() <= 32 {
+            fn_names.retain(|(n, _)| !pre_bound.contains(n));
+        } else {
+            let bound: BTreeSet<_> = pre_bound.iter().collect();
+            fn_names.retain(|(n, _)| !bound.contains(n));
+        }
         let remaining = fn_names;
         self.open_scope(ScopeKind::Function, &remaining, true);
         self.give_names(pre_bound);
@@ -1815,13 +1821,9 @@ impl<'s> Compiler<'_, 's> {
         }
         // Simple parameters captured in the environment: copy from argument registers.
         if simple {
-            let mut seen: Vec<&Name<'s>> = Vec::new();
+            let mut seen = BTreeSet::new();
             for (i, (n, _)) in param_names.iter().enumerate().rev() {
-                if seen.contains(&n) {
-                    continue;
-                }
-                seen.push(n);
-                if self.is_captured(n) {
+                if self.is_captured(n) && seen.insert(*n) {
                     self.init_name(n, u16::try_from(i).unwrap_or(0));
                 }
             }
