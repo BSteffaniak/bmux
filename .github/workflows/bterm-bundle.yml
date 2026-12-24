@@ -1,15 +1,51 @@
 name: Bterm bundle
 on:
-  pull_request:
-    paths:
-      - 'packages/bterm/**'
-      - 'packages/bterm-native-platform/**'
-      - 'packages/bterm-native-renderer/**'
+  push:
+    branches: [master]
+    # What decides whether the window opens and works. bterm and its bmux link most of the
+    # workspace; the rest (web renderer, scripts engine, other plugins) is left to ci.yml.
+    paths: &paths
+      - 'packages/bterm*/**'
       - 'packages/frontend-runtime/**'
+      - 'packages/attach*/**'
+      - 'packages/raster/**'
+      - 'packages/render-policy/**'
+      - 'packages/scene-protocol*/**'
+      - 'packages/presentation-*/**'
+      - 'packages/terminal*/**'
+      - 'packages/fonts/**'
+      - 'packages/text/**'
+      - 'packages/keyboard/**'
+      - 'packages/keybind/**'
+      - 'packages/clipboard/**'
+      - 'packages/image/**'
+      - 'packages/tui/**'
+      - 'packages/cli/**'
+      - 'packages/client/**'
+      - 'packages/ipc/**'
+      - 'packages/server/**'
+      - 'packages/config/**'
+      - 'packages/pty/**'
+      - 'packages/session*/**'
+      - 'packages/plugin/**'
+      - 'packages/plugin-sdk/**'
+      - 'packages/plugin-runtime/**'
+      - 'packages/pane-runtime-state/**'
+      - 'plugins/pane-runtime-plugin*/**'
+      - 'plugins/clients-plugin*/**'
+      - 'plugins/contexts-plugin*/**'
+      - 'plugins/sessions-plugin*/**'
+      - 'plugins/tabs-plugin*/**'
+      - 'plugins/theme-plugin*/**'
       - 'xtask/**'
+      - 'scripts/smoke-bterm.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'flake.lock'
+      - '.github/workflows/rust-version.yml'
       - '.github/workflows/bterm-bundle.yml'
+  pull_request:
+    paths: *paths
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,22 +66,40 @@ jobs:
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+    # One group per system, so a slow one doesn't hold up the others. A push lets the running
+    # job finish and replaces the waiting one; a pull request replaces both.
+    concurrency:
+      group: bterm-bundle-${{ matrix.target }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ${{ matrix.os }}
+    env:
+      # bterm and its server hash and copy bmux when they start. With debug information it is
+      # 6 GB on Linux; strip it as release builds are.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: symbols
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-14
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
+      # The dependencies' builds, about 2 GB a system of GitHub's 10 GB; only master writes them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: bterm-bundle-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Linux native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libegl1-mesa-dev libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libegl1-mesa-dev libvulkan-dev libxkbcommon-x11-0 mesa-vulkan-drivers xdotool xvfb
       - name: Bundle fixtures (all layouts)
         run: cargo test --locked -p xtask bterm::tests
       - name: Build actual frontend and companion
         shell: bash
-        run: |
-          cargo xtask build --target '${{ matrix.target }}'
-          cargo build --locked --target '${{ matrix.target }}' -p bterm --bin bterm
+        # One command, as `cargo xtask bterm build` does: bterm's window needs the theme plugin's
+        # contract, which bterm's own manifest doesn't enable but bmux_cli's default features do.
+        run: >-
+          cargo build --locked --target '${{ matrix.target }}'
+          -p bmux_cli --bin bmux -p bmux_gpu_probe --bin bmux-gpu-probe
+          -p xtask --bin xtask -p bterm --bin bterm
       - name: Stage and verify installed artifacts
         shell: bash
         run: |
@@ -61,3 +115,13 @@ jobs:
         with:
           name: Bterm-${{ matrix.target }}
           path: dist/Bterm
+      - name: Window smoke test${{ runner.os == 'Windows' && ' (bterm does not run on Windows yet)' || '' }}
+        shell: bash
+        timeout-minutes: 8
+        run: python3 scripts/smoke-bterm.py --bundle dist/Bterm --out smoke-bterm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Bterm-smoke-${{ matrix.target }}
+          path: smoke-bterm
+          if-no-files-found: ignore

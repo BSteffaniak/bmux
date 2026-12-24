@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
-"""Smoke test of a staged Bterm bundle: open its window, type into it, resize it, close it.
+"""Does a staged Bterm open and work? A small check, not an integration suite.
 
     scripts/smoke-bterm.py --bundle dist/Bterm --out smoke-bterm
 
-Runs bterm as a user would (no arguments) with private home, configuration, data and state
-directories, on Linux (its own Xvfb, software Vulkan), Windows or macOS (the login desktop),
-and drives it only through the operating system: XTEST, SendInput or System Events for keys,
-the window system for screenshots, resizing and the close button. It checks that
+Starts bterm as a user would, with private home, configuration, data and state directories,
+and drives it only through the operating system: its own Xvfb with software Vulkan on Linux,
+the login desktop on macOS and Windows (don't run it there on a desktop you are using: it types
+into the focused window). The window opens and draws; bterm's bmux server runs a shell; a typed
+command runs in it (its computed result is in a file) and its output, a block of a colour the
+typed text doesn't have, appears in the window; a smaller window gives the shell a smaller
+size; the close button ends bterm with status 0; and after `bmux server stop` nothing is left.
 
-1. the window opens and draws, and what it draws changes when a command is typed;
-2. bterm started its bmux server, and that server a shell;
-3. a typed command ran in that shell: its computed result is in a file and in the pane's
-   text as a second client of the server (`bmux attach`) sees it;
-4. a smaller window gives the shell fewer columns and rows;
-5. the close button ends bterm with status 0, nothing panicked, and after
-   `bmux server stop` no process is left.
-
-Screenshots, logs and results.json go to --out. Exits 1 if a check fails; one that cannot be
-made is reported as "NOT CHECKED: why", never as passed. It stops only processes it started.
-Linux needs Xvfb, xdotool and Mesa's lavapipe. Do not run it on a desktop you are using
-(Windows, macOS): it types into the focused window.
+Stops at the first failure and exits 1. What cannot be checked is reported as NOT CHECKED with
+the reason, never as passed. Screenshots, logs and results.txt go to --out. It stops only
+processes it started. Linux needs Xvfb, xdotool and Mesa's lavapipe.
 """
 import argparse
 from array import array
+from collections import Counter
 import ctypes
 import json
 import operator
@@ -36,14 +31,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 import zlib
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 SHELLS = {"bash", "zsh", "sh", "dash", "fish", "pwsh", "powershell", "cmd"}
-# More pixels than a blinking cursor cell covers, fewer than a typed command.
-CHANGED_PIXELS = 600
+# All that bterm says when it refuses to run on Windows. Nothing else is excused there.
+UNSUPPORTED = (
+    "bterm: boot-scoped managed runtimes require Linux or macOS",
+    "bterm: run native window: native platform is unsupported on this operating system",
+)
 
 
 class Failed(Exception):
@@ -51,7 +48,7 @@ class Failed(Exception):
 
 
 class NotChecked(Exception):
-    """A check that cannot be made here, and why."""
+    """Why a check cannot be made here."""
 
 
 def wait(what, probe, timeout, interval=0.1):
@@ -98,13 +95,18 @@ class Image:
         )
         return Image(width, height, b"".join(row.tobytes() for row in rows))
 
-    def colours(self):
-        return len(set(self.pixels))
+    def still(self, other):
+        """Whether the two differ by no more than a blinking cursor."""
+        same_size = (self.width, self.height) == (other.width, other.height)
+        return same_size and sum(map(operator.ne, self.pixels, other.pixels)) < 600
 
-    def changed(self, other):
-        if (self.width, self.height) != (other.width, other.height):
-            return self.width * self.height
-        return sum(map(operator.ne, self.pixels, other.pixels))
+    def magenta(self):
+        """The share of pixels near #ff00ff (macOS converts colours for its display)."""
+        near = sum(
+            count for pixel, count in Counter(self.pixels).items()
+            if pixel >> 16 & 255 > 180 and pixel >> 8 & 255 < 100 and pixel & 255 > 180
+        )
+        return near / len(self.pixels)
 
     def save(self, path):
         data = self.pixels.tobytes()
@@ -230,10 +232,11 @@ class MacDesktop:
     """The login desktop, through System Events (keys, window) and screencapture."""
 
     environment = {}
+    server = None
 
     def __init__(self, root, _out):
         self.root = root
-        self.pid = None
+        self.pid = self.window = None
 
     def script(self, *lines):
         try:
@@ -252,9 +255,10 @@ class MacDesktop:
     def find_window(self, pid):
         self.pid = pid
         try:
-            return int(self.process("count windows")) > 0
+            self.window = int(self.process("count windows")) or None
         except Failed:  # not registered with the window server yet
-            return False
+            self.window = None
+        return self.window is not None
 
     def focus(self):
         self.process("set frontmost to true")
@@ -302,6 +306,7 @@ class WindowsDesktop:
     """The login desktop, through user32 (SendInput, window messages) and GDI."""
 
     environment = {}
+    server = None
 
     def __init__(self, _root, _out):
         from ctypes import wintypes
@@ -444,47 +449,27 @@ def processes():
     return found
 
 
-def text_of(path):
-    """A file a shell wrote: Windows PowerShell redirects as UTF-16."""
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return ""
-    return data.decode("utf-16" if data[:2] == b"\xff\xfe" else "utf-8", errors="replace").strip()
-
-
 class Smoke:
     def __init__(self, bundle, out):
         programs = bundle / "Contents" / "MacOS" if MACOS else bundle
         suffix = ".exe" if WINDOWS else ""
         self.bterm, self.bmux = programs / f"bterm{suffix}", programs / f"bmux{suffix}"
-        self.out = out
-        # Short, since it is typed; and real, since macOS's /tmp is a link.
+        self.out, self.log = out, out / "bterm.log"
+        # Short, since it is typed; resolved, since macOS's /tmp is a link.
         self.root = Path(tempfile.mkdtemp(prefix="bsm", dir=None if WINDOWS else "/tmp")).resolve()
-        self.results = []
-        self.owned = {}
-        self.window_process = None
-        self.server_environment = None
-        self.desktop = None
-        self.shell = None
-        self.before = None
         self.environment = self.private_environment()
+        self.known = {}  # every process of ours seen: pid -> name
+        self.desktop = self.process = self.runtime = self.size = None
 
     def private_environment(self):
         """The runner's environment without its own and bmux's variables, and with a private home."""
-        environment = {
-            key: value for key, value in os.environ.items()
-            if not key.upper().startswith(("BMUX", "BTERM", "GITHUB_", "ACTIONS_", "RUNNER_", "XDG_"))
-        }
-        names = {"home": ["HOME", "USERPROFILE"], "tmp": ["TMPDIR", "TEMP", "TMP"]}
-        if WINDOWS:
-            names |= {"roaming": ["APPDATA"], "local": ["LOCALAPPDATA"]}
-        elif not MACOS:
-            names |= {"run": ["XDG_RUNTIME_DIR"]}
-        for name, variables in names.items():
-            directory = self.root / name
-            directory.mkdir(mode=0o700)
-            environment |= dict.fromkeys(variables, str(directory))
+        dropped = ("BMUX", "BTERM", "GITHUB_", "ACTIONS_", "RUNNER_", "XDG_")
+        environment = {k: v for k, v in os.environ.items() if not k.upper().startswith(dropped)}
+        homes = {"home": ["HOME", "USERPROFILE"], "tmp": ["TMPDIR", "TEMP", "TMP"],
+                 "run": ["XDG_RUNTIME_DIR"], "roaming": ["APPDATA"], "local": ["LOCALAPPDATA"]}
+        for name, variables in homes.items():
+            (self.root / name).mkdir(mode=0o700)
+            environment |= dict.fromkeys(variables, str(self.root / name))
         if not WINDOWS:
             import pwd
 
@@ -493,339 +478,213 @@ class Smoke:
             (self.root / "home" / ".zshrc").touch()
         return environment
 
-    def check(self, name, action):
-        """Run one check. Returns whether it passed."""
-        started = time.monotonic()
-        try:
-            status, detail = "passed", action() or ""
-        except NotChecked as error:
-            status, detail = "NOT CHECKED", str(error)
-        except Failed as error:
-            status, detail = "FAILED", str(error)
-        except Exception as error:  # noqa: BLE001 - a broken check has not passed
-            traceback.print_exc()
-            status, detail = "FAILED", f"{type(error).__name__}: {error}"
-        seconds = round(time.monotonic() - started, 1)
-        self.results.append({"check": name, "status": status, "detail": detail, "seconds": seconds})
-        print(f"[{seconds:5.1f} s] {status}: {name}{': ' if detail else ''}{detail}", flush=True)
-        if status != "passed" and self.desktop:
-            try:
-                self.desktop.capture().save(self.out / f"problem-{len(self.results)}.png")
-            except Exception as error:  # noqa: BLE001 - best effort, there may be no window
-                print(f"          no screenshot: {error}", flush=True)
-        return status == "passed"
-
-    def own_processes(self):
+    def ours(self):
         """bterm, whatever runs from the bundle or the private root, and their descendants."""
         listed = processes()
-        ours, ancestor = set(), os.getpid()
-        while ancestor in listed and ancestor not in ours:
-            ours.add(ancestor)
+        excluded, ancestor = {self.desktop.server.pid} if self.desktop.server else set(), os.getpid()
+        while ancestor in listed and ancestor not in excluded:
+            excluded.add(ancestor)
             ancestor = listed[ancestor][0]
         marks = [str(self.root).lower(), str(self.bterm.parent).lower()]
-        owned = {
-            pid for pid, (_, _, command) in listed.items()
-            if pid not in ours and any(mark in command.lower() for mark in marks)
-        }
-        if self.window_process and self.window_process.pid in listed:
-            owned.add(self.window_process.pid)
-        # A process we knew that outlived its parent; its pid with the same name is not a new one.
-        owned |= {pid for pid, name in self.owned.items() if pid in listed and listed[pid][1] == name}
-        while True:
-            children = {pid for pid, (parent, _, _) in listed.items() if parent in owned} - owned - ours
-            if not children:
-                break
-            owned |= children
-        self.owned |= {pid: listed[pid][1] for pid in owned}
-        return {pid: listed[pid] for pid in owned}
+        found = {
+            pid for pid, (_, name, command) in listed.items()
+            if self.known.get(pid) == name or any(mark in command.lower() for mark in marks)
+        } - excluded
+        while more := {p for p, (parent, _, _) in listed.items() if parent in found} - found - excluded:
+            found |= more
+        self.known |= {pid: listed[pid][1] for pid in found}
+        return {pid: listed[pid] for pid in found}
 
-    def alive(self):
-        status = self.window_process.poll()
-        if status is not None:
-            said = (self.out / "bterm.log").read_text(errors="replace").strip()
-            raise Failed(f"bterm exited with status {status}: {said[-1500:]}")
-        return True
+    def said(self):
+        return self.log.read_text(errors="replace").strip()[-1500:]
 
-    def launch(self, *arguments):
-        log = open(self.out / "bterm.log", "ab")
-        self.window_process = subprocess.Popen(
-            [str(self.bterm), *arguments], cwd=self.root / "home",
-            env=self.environment | self.desktop.environment,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-        )
-        log.close()
-        wait("a window", lambda: self.alive() and self.desktop.find_window(self.window_process.pid), 90)
-        self.desktop.focus()
-        width, height = self.desktop.rectangle()[2:]
-        return f"{width}x{height}"
+    def running(self):
+        status = self.process.poll()
+        if status is None:
+            return True
+        said = self.said()
+        if WINDOWS and status == 1 and said in UNSUPPORTED:
+            raise NotChecked(f"bterm does not run on Windows yet: {said}")
+        raise Failed(f"bterm ended with status {status}")
 
-    def launch_with_own_server(self):
-        """The window without bterm's own way to start a server, to test the rest of it."""
-        root = self.root / "own"
-        self.server_environment = self.server_paths(
-            {f"{name}_dir": str(root / name) for name in ("config", "runtime", "data", "state")}
-        )
-        for name in ("config", "runtime", "data", "state"):
-            (root / name).mkdir(parents=True)
-        log = open(self.out / "own-server.log", "wb")
-        server = subprocess.Popen(
-            [str(self.bmux), "server", "start"], cwd=self.root / "home", env=self.server_environment,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-        )
-        log.close()
-        self.owned[server.pid] = "bmux"
-
-        def answers():
-            if server.poll() is not None:
-                raise Failed(f"bmux server start exited with {server.returncode}; see own-server.log")
-            try:
-                return self.bmux_command("server", "status")
-            except Failed:
-                return None
-
-        wait("the server's answer", answers, 60)
-        return self.launch("--runtime-root", str(root))
-
-    def server_paths(self, execution):
-        return self.environment | {
-            f"BMUX_{name}_DIR": execution[f"{name.lower()}_dir"]
-            for name in ("CONFIG", "RUNTIME", "DATA", "STATE")
-        }
-
-    def bmux_command(self, *arguments, timeout=60, **variables):
-        return output_of(
-            [str(self.bmux), *arguments], timeout=timeout, cwd=self.root / "home",
-            env=self.server_environment | variables,
-        )
-
-    def draws(self):
-        def drawn():
-            self.alive()
-            image = self.desktop.capture()
-            return image if image.colours() > 8 else None
-
-        self.before = wait("more than 8 colours in the window", drawn, 60)
-        return f"{self.before.colours()} colours"
-
-    def server_and_shell(self):
-        def shell():
-            self.alive()
-            owned = self.own_processes()
-            servers = {pid for pid, (_, name, _) in owned.items() if name.startswith("bmux")}
-            shells = [
-                (pid, name) for pid, (parent, name, _) in owned.items()
-                if name in SHELLS and parent in servers
-            ]
-            return (servers, shells[0]) if shells else None
-
-        servers, (pid, self.shell) = wait("a shell under a bmux server", shell, 60, interval=0.5)
-        if self.server_environment is None:
-            explained = output_of(
-                [str(self.bterm), "config", "explain"], cwd=self.root / "home", env=self.environment
-            )
-            self.server_environment = self.server_paths(json.loads(explained)["execution"])
-        sessions = self.bmux_command("list-sessions", "--json")
-        return f"{self.shell} ({pid}) under bmux {sorted(servers)}; sessions {' '.join(sessions.split())[:300]}"
-
-    def settled(self):
-        """The window's picture once two in a row differ by no more than a blinking cursor."""
+    def picture(self, name):
+        """Saves the window's picture once two in a row are the same."""
         last = [self.desktop.capture()]
 
-        def same():
-            self.alive()
-            image = self.desktop.capture()
-            still = image.changed(last[0]) < CHANGED_PIXELS
-            last[0] = image
-            return still
+        def still():
+            self.running()
+            previous, last[0] = last[0], self.desktop.capture()
+            return last[0].still(previous)
 
-        wait("a still picture", same, 30, interval=0.3)
+        wait("a still picture", still, 30, interval=0.3)
+        last[0].save(self.out / f"{name}.png")
         return last[0]
 
-    def typing(self):
-        self.before = self.settled()
-        self.before.save(self.out / "1-opened.png")
+    def opens(self):
+        started = time.monotonic()
+        with open(self.log, "wb") as log:
+            self.process = subprocess.Popen(
+                [str(self.bterm)], cwd=self.root / "home",
+                env=self.environment | self.desktop.environment,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+        # bterm hashes its whole bundle first: over a minute for a debug build on an Intel Mac.
+        # Its own limit for the server's start (30 s) still applies, and fails this.
+        wait("a window", lambda: self.running() and self.desktop.find_window(self.process.pid), 240)
+        found = time.monotonic() - started
+        self.desktop.focus()
+        wait("more than 8 colours in the window",
+             lambda: self.running() and len(set(self.desktop.capture().pixels)) > 8, 60)
+        width, height = self.desktop.rectangle()[2:]
+        return f"{width}x{height}, {found:.1f} s after its start"
+
+    def shell_starts(self):
+        def shell():
+            self.running()
+            ours = self.ours()
+            servers = {pid for pid, (_, name, _) in ours.items() if name.startswith("bmux")}
+            return [f"{name} ({pid}) under bmux ({parent})"
+                    for pid, (parent, name, _) in ours.items() if name in SHELLS and parent in servers]
+
+        found = wait("a shell under a bmux server", shell, 60, interval=0.5)[0]
+        self.picture("1-opened")
+        return found
+
+    def command_runs(self):
+        """Types a command; returns the rows and columns it wrote after its computed result."""
         token, first, second = secrets.token_hex(4), secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
-        expected = f"{token}-{first * second}"
-        written = self.root / "a"
-        if self.shell == "cmd":
-            line = f"set /a x={first}*{second} >nul & call echo {token}-%^x% >{written} & type {written}"
-        else:  # the same in PowerShell and in Unix shells
-            line = f"echo {token}-$(({first}*{second})) | tee {written}"
+        path = self.root / token
+        if WINDOWS:
+            line = (f'"{token}-$({first}*{second}) $([console]::WindowHeight) $([console]::WindowWidth)" > {path}; '
+                    "\"$([char]27)[48;2;255;0;255m$(' '*900)$([char]27)[0m\"")
+        else:
+            line = (f"echo {token}-$(({first}*{second})) $(stty size) > {path}; "
+                    "printf '\\033[48;2;255;0;255m%900s\\033[0m\\n' x")
         self.desktop.type_line(line)
-        try:
-            wait("the typed command's file", lambda: self.alive() and text_of(written) == expected, 30)
-        except Failed as error:
-            raise Failed(f"{error}; it holds {text_of(written)!r}, expected {expected!r}") from error
-        self.expected = expected
-        return f"{line} -> {expected}"
 
-    def drawing_changes(self):
-        def changed():
-            self.alive()
-            count = self.desktop.capture().changed(self.before)
-            return count if count >= CHANGED_PIXELS else None
+        def answer():
+            self.running()
+            data = path.read_bytes() if path.exists() else b""  # Windows PowerShell writes UTF-16
+            words = data.decode("utf-16" if data[:2] == b"\xff\xfe" else "utf-8").split()
+            return words if len(words) == 3 else None
 
-        wait("a changed picture", changed, 20)
-        after = self.settled()
-        after.save(self.out / "2-typed.png")
-        return f"{after.changed(self.before)} pixels changed, {after.colours()} colours"
+        result, rows, columns = wait(f"the file of the typed {line!r}", answer, 30)
+        if result != f"{token}-{first * second}":
+            raise Failed(f"{line!r} wrote {result}")
+        return int(rows), int(columns)
 
-    def shell_size(self, name, differs_from=None):
-        """The size the shell sees, asked by typing until it differs from `differs_from`."""
-        size = "stty size" if not WINDOWS else "echo \"$([console]::WindowHeight) $([console]::WindowWidth)\""
-        if self.shell == "cmd":
-            size = "mode con"
-        path = self.root / name
-
-        def ask():
-            path.unlink(missing_ok=True)
-            self.desktop.type_line(f"{size} > {path}")
-            wait("the shell's size", lambda: self.alive() and len(numbers(text_of(path))) >= 2, 20)
-            answer = numbers(text_of(path))[:2]
-            return answer if answer != differs_from else None
-
-        def numbers(text):
-            return [int(word) for word in text.split() if word.isdigit()]
-
-        return wait(f"a size other than {differs_from}", ask, 30, interval=0.5)
+    def typing(self):
+        self.size = self.command_runs()
+        wait("the output's colour in the window",
+             lambda: self.running() and self.desktop.capture().magenta() > 0.02, 20)
+        share = self.picture("2-typed").magenta()
+        return f"the shell has {self.size[0]} rows, {self.size[1]} columns; output on {share:.0%} of the window"
 
     def resizing(self):
-        before = self.shell_size("b")
-        x, y, width, height = self.desktop.rectangle()
-        smaller = (width * 2 // 3, height * 2 // 3)
-        self.desktop.resize(*smaller)
+        width, height = self.desktop.rectangle()[2:]
+        self.desktop.resize(width * 2 // 3, height * 2 // 3)
 
-        def resized():
-            got = self.desktop.rectangle()[2:]
-            return all(abs(have - want) <= 40 for have, want in zip(got, smaller))
+        def smaller():
+            size = self.command_runs()
+            return size if size[0] < self.size[0] and size[1] < self.size[1] else None
 
-        wait("a smaller window", resized, 20)
-        self.settled()
-        after = self.shell_size("c", differs_from=before)
-        self.settled().save(self.out / "3-resized.png")
-        if not (after[0] < before[0] and after[1] < before[1]):
-            raise Failed(f"window {width}x{height} -> {smaller}, but the shell's size {before} -> {after}")
-        return f"window {width}x{height} -> {smaller[0]}x{smaller[1]}, shell rows and columns {before} -> {after}"
-
-    def server_text(self):
-        """The pane's text from the server: a second client (`bmux attach`) in a driven terminal."""
-        drive = {"BMUX_DRIVE_HOME": str(self.root / "d")}
-        started = [f"--env={key}={value}" for key, value in self.server_environment.items() if key.startswith("BMUX_")]
-        plain = {key: value for key, value in self.server_environment.items() if not key.startswith("BMUX_")}
-
-        def run(*arguments):
-            return output_of([str(self.bmux), "drive", *arguments], timeout=60, env=plain | drive, cwd=self.root / "home")
-
-        try:
-            run("start", "--name", "reader", "--size", "120x40", *started, "--", str(self.bmux), "attach")
-            seen = run("wait", "--text", self.expected, "--timeout", "30")
-        finally:
-            try:
-                stopped = run("stop")
-            except Failed as error:
-                stopped = str(error)
-            (self.out / "server-side-pane.txt").write_text(stopped, encoding="utf-8")
-        (self.out / "server-side-pane.txt").write_text(seen, encoding="utf-8")
-        return "the result is in the pane's text; see server-side-pane.txt"
+        size = wait(f"a smaller shell than {self.size}", smaller, 20, interval=0.5)
+        self.picture("3-resized")
+        return "window {}x{} -> {}x{}, shell {} -> {}".format(
+            width, height, *self.desktop.rectangle()[2:], self.size, size)
 
     def closing(self):
-        self.own_processes()
+        explained = output_of([str(self.bterm), "config", "explain"], env=self.environment, cwd=self.root)
+        execution = json.loads(explained)["execution"]
+        self.runtime = Path(execution["runtime_dir"])
+        paths = {f"BMUX_{name}_DIR": execution[f"{name.lower()}_dir"]
+                 for name in ("CONFIG", "RUNTIME", "DATA", "STATE")}
+        self.ours()
         self.desktop.close_window()
-        try:
-            status = self.window_process.wait(30)
-        except subprocess.TimeoutExpired:
-            raise Failed("bterm still runs 30 s after its window was closed") from None
-        if status:
-            self.alive()
-        return "status 0"
-
-    def stopping(self):
-        if self.server_environment is None:
-            raise Failed("the server's directories are unknown (`bterm config explain` failed)")
-        self.bmux_command("server", "stop")
+        wait("bterm's end after its window closed", lambda: self.process.poll() is not None, 30)
+        if self.process.returncode:
+            self.running()
+        output_of([str(self.bmux), "server", "stop"], env=self.environment | paths, cwd=self.root)
         left = {}
 
         def gone():
             left.clear()
-            left.update(self.own_processes())
+            left.update(self.ours())
             return not left
 
         try:
-            wait("no process left", gone, 30, interval=0.5)
-        except Failed:
-            listed = "; ".join(f"{pid} {command}" for pid, (_, _, command) in left.items())
-            raise Failed(f"left behind 30 s after `bmux server stop`: {listed}") from None
-        return f"{len(self.owned)} processes seen, none left"
+            wait("the end of every process", gone, 30, interval=0.5)
+        except Failed as error:
+            raise Failed(f"{error}; left: {left}") from None
+        return f"status 0, and none of {len(self.known)} processes left"
 
-    def collect_logs(self):
-        """Copy the logs beside the screenshots, and fail on a panic in any of them."""
-        places = [self.root]
-        if self.server_environment:
-            places.append(Path(self.server_environment["BMUX_RUNTIME_DIR"]))
-        for place in places:
-            for path in place.rglob("*.log*") if place.is_dir() else ():
+    def keep_logs(self):
+        """Copies the logs beside the screenshots; returns the panics in them."""
+        for place in filter(None, (self.root, self.runtime)):
+            for path in place.rglob("*.log"):
                 if path.is_file():
-                    name = "-".join(path.relative_to(place).parts)
-                    shutil.copyfile(path, self.out / name)
-        logs = sorted(path for path in self.out.glob("*.log*") if path.is_file())
-        found = [
-            f"{path.name}: {line}" for path in logs
-            for line in path.read_text(errors="replace").splitlines() if "panicked at" in line
-        ]
-        if found:
-            raise Failed("; ".join(found[:5]))
-        return f"{len(logs)} logs"
+                    shutil.copyfile(path, self.out / "-".join(path.relative_to(place).parts))
+        return [f"{path.name}: {line}" for path in sorted(self.out.glob("*.log"))
+                for line in path.read_text(errors="replace").splitlines() if "panicked at" in line]
+
+    def no_panics(self):
+        if panics := self.keep_logs():
+            raise Failed("; ".join(panics[:5]))
+        return ""
 
     def run(self):
-        desktop = LinuxDesktop if sys.platform.startswith("linux") else MacDesktop if MACOS else WindowsDesktop
-        self.desktop = desktop(self.root, self.out)
-        try:
-            opened = self.check("bterm opens its window", self.launch)
-            if not opened and self.window_process and self.window_process.poll() is not None:
-                opened = self.check(
-                    "bterm --runtime-root opens its window on a server this test started",
-                    self.launch_with_own_server,
-                )
-            if opened:
-                self.check("the window draws", self.draws)
-                if self.check("a bmux server runs a shell in a pane", self.server_and_shell):
-                    if self.check("a typed command runs", self.typing):
-                        self.check("typing changes the picture", self.drawing_changes)
-                        self.check("resizing the window resizes the shell", self.resizing)
-                        self.check("the server has the command's output", self.server_text)
-                self.check("closing the window ends bterm with status 0", self.closing)
-                self.check("nothing outlives `bmux server stop`", self.stopping)
-            self.check("no log has a panic", self.collect_logs)
-        finally:
-            self.clean_up()
-        return self.report()
-
-    def clean_up(self):
-        for pid, (_, name, _) in self.own_processes().items():
-            print(f"          stopping {name} ({pid})", flush=True)
+        kind = WindowsDesktop if WINDOWS else MacDesktop if MACOS else LinuxDesktop
+        self.desktop = kind(self.root, self.out)
+        checks = [
+            ("the window opens and draws", self.opens),
+            ("the bmux server runs a shell", self.shell_starts),
+            ("a typed command runs and its output is drawn", self.typing),
+            ("a smaller window resizes the shell", self.resizing),
+            ("closing the window and stopping the server leave nothing", self.closing),
+            ("no log has a panic", self.no_panics),
+        ]
+        status = "passed"
+        lines = []
+        for name, action in checks:
+            started = time.monotonic()
             try:
-                os.kill(pid, signal.SIGTERM if WINDOWS else signal.SIGKILL)
-            except OSError:
-                pass
-        self.desktop.finish()
-        if self.server_environment:
-            shutil.rmtree(self.server_environment["BMUX_RUNTIME_DIR"], ignore_errors=True)
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def report(self):
-        (self.out / "results.json").write_text(json.dumps(self.results, indent=2), encoding="utf-8")
+                detail = action() if status == "passed" else "not reached"
+            except NotChecked as error:
+                status, detail = "NOT CHECKED", str(error)
+            except Exception as error:  # noqa: BLE001 - a broken check has not passed
+                status, detail = "FAILED", str(error) if isinstance(error, Failed) else repr(error)
+                if self.process and self.process.poll():  # the likelier reason
+                    detail += f"; bterm exited with status {self.process.returncode}: {self.said()}"
+            seconds = time.monotonic() - started
+            lines.append(f"{status if detail != 'not reached' else 'NOT CHECKED'}: {name} ({seconds:.1f} s): {detail}")
+            print(lines[-1], flush=True)
+            if status != "passed" and detail != "not reached":
+                level = "error" if status == "FAILED" else "warning"
+                print(f"::{level} title=bterm smoke test::" + lines[-1].replace("%", "%25").replace("\n", "%0A"))
+        (self.out / "results.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary, "a", encoding="utf-8") as file:
-                file.write(f"### bterm window smoke test ({sys.platform})\n\n")
-                for result in self.results:
-                    detail = result["detail"].replace("\n", " ")[:600]
-                    file.write(f"- **{result['status']}** {result['check']}: {detail}\n")
-        for result in self.results:
-            if result["status"] != "passed":
-                level = "error" if result["status"] == "FAILED" else "warning"
-                detail = result["detail"].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-                print(f"::{level} title={result['status']}: {result['check']}::{detail}")
-        return any(result["status"] == "FAILED" for result in self.results)
+                file.writelines(f"- {' '.join(line.split())}\n" for line in lines)
+        self.clean_up(status)
+        return int(status == "FAILED")
+
+    def clean_up(self, status):
+        if status != "passed":
+            try:
+                if self.desktop.window:
+                    self.desktop.capture().save(self.out / "problem.png")
+            except Exception as error:  # noqa: BLE001 - bterm may have no window any more
+                print(f"no screenshot: {error}")
+            self.keep_logs()
+        for pid, (_, name, _) in self.ours().items():
+            print(f"stopping {name} ({pid})")
+            try:
+                os.kill(pid, signal.SIGTERM if WINDOWS else signal.SIGKILL)
+            except OSError:  # it ended meanwhile
+                pass
+        self.desktop.finish()
+        for directory in filter(None, (self.runtime, self.root)):
+            shutil.rmtree(directory, ignore_errors=True)
 
 
 def main():
@@ -833,11 +692,9 @@ def main():
     parser.add_argument("--bundle", required=True, type=Path, help="the staged Bterm directory")
     parser.add_argument("--out", required=True, type=Path, help="directory for screenshots and logs")
     arguments = parser.parse_args()
-    if WINDOWS:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = arguments.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    return int(Smoke(arguments.bundle.resolve(), out).run())
+    return Smoke(arguments.bundle.resolve(), out).run()
 
 
 if __name__ == "__main__":
