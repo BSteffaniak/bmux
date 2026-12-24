@@ -1,7 +1,7 @@
 //! The actions on panes: opening, typing, resizing, interrupting, splitting, restarting and
 //! closing them, and the invariants each checks.
 
-use std::sync::{Arc, atomic::Ordering}; // simulation-safe: the run's own server generation
+use std::sync::{Arc, PoisonError, atomic::Ordering}; // simulation-safe: the run's own server generation
 
 use bmux_pane_runtime_plugin::simulation::{Pane, Panes, Restarted};
 use bmux_simvar_tui::Tone;
@@ -14,7 +14,11 @@ use sim_support::{
 };
 use switchy_pty::simulator;
 
-use super::{Opening, Shared, draw, event, ledger::Opened, random_size};
+use super::{
+    Opening, Shared, draw, event,
+    ledger::{Opened, State},
+    random_size,
+};
 use crate::{
     invariants::Invariant,
     telemetry::{Board, PaneView},
@@ -160,20 +164,9 @@ impl Shared {
             return;
         };
         let scripted = state.targets.get(&driver).and_then(|step| step.line);
-        // A program that is not reading gets long lines now and then, so what is typed fills
-        // its terminal and the pane's writes wait on it (drawn only for one: other runs draw
-        // as before). Each stays below the smallest terminal (macOS holds 1024 bytes): a line
-        // longer than its terminal holds can never be read whole.
-        let deaf = state.open.get(&pane).is_some_and(|opened| {
-            crate::programs::kind_of(opened.serial) == Some(crate::programs::Kind::Deaf)
-        });
         let line: String = scripted.map_or_else(
             || {
-                if deaf && draw(3) == 0 {
-                    (0..256 + draw(700))
-                        .map(|_| char::from(b'a' + u8::try_from(draw(26)).unwrap_or(0)))
-                        .collect()
-                } else if draw(5) == 0 {
+                let line = if draw(5) == 0 {
                     "bg".to_owned()
                 } else if draw(20) == 0 {
                     // The shell ends: the pane stays, its program exited.
@@ -182,7 +175,8 @@ impl Shared {
                     (0..=draw(20))
                         .map(|_| char::from(b'a' + u8::try_from(draw(26)).unwrap_or(0)))
                         .collect()
-                }
+                };
+                long_line_for_deaf(&state, pane).unwrap_or(line)
             },
             str::to_owned,
         );
@@ -837,4 +831,26 @@ fn delivery_problem(written: &[u8], chunks: &[Vec<u8>]) -> Option<String> {
         }
     }
     None
+}
+
+/// A long line in place of a drawn one, now and then, if `pane`'s program is one that is not
+/// reading: what is typed fills its terminal, and the pane's writes wait on it. Each stays below
+/// the smallest terminal (macOS holds 1024 bytes): a line longer than its terminal holds can
+/// never be read whole.
+///
+/// Drawn from a stream of its own. What a pane's program is becomes known only once it starts,
+/// sooner on one system than another, so draws that depend on it would shift every later action
+/// of the workload and make the personalities' runs incomparable (`--metamorphic`).
+fn long_line_for_deaf(state: &State, pane: Pane) -> Option<String> {
+    let opened = state.open.get(&pane)?;
+    if crate::programs::kind_of(opened.serial) != Some(crate::programs::Kind::Deaf) {
+        return None;
+    }
+    let stream = switchy_simulation::stream("pane_runtime_deaf_lines");
+    let mut stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
+    (stream.below(3) == 0).then(|| {
+        (0..256 + stream.below(700))
+            .map(|_| char::from(b'a' + u8::try_from(stream.below(26)).unwrap_or(0)))
+            .collect()
+    })
 }
