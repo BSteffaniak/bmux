@@ -211,17 +211,17 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "switchy_deflate"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 
 [[package]]
 name = "switchy_log"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 
 [[package]]
 name = "switchy_random"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 dependencies = [
  "libm",
  "switchy_log",
@@ -231,12 +231,12 @@ dependencies = [
 [[package]]
 name = "switchy_simulation"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 
 [[package]]
 name = "switchy_thread"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 dependencies = [
  "switchy_time",
 ]
@@ -244,7 +244,7 @@ dependencies = [
 [[package]]
 name = "switchy_time"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#fa003c6f71da8d924a866d3bf1271f0de893f435"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#2bf7fcae579c9476ea749ae4e8d0fef1d0bb2fea"
 dependencies = [
  "switchy_random",
  "switchy_simulation",
