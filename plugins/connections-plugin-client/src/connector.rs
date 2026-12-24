@@ -6,7 +6,7 @@ use crate::config::RemoteSettings;
 use bmux_client::{BmuxClient, ClientError, TransportConnectFuture, TransportConnector};
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
 use bmux_error::{Context, Result};
-use bmux_remote_transport::identity::DeviceKey;
+use bmux_remote_transport::identity::{DeviceKey, HostKey};
 use bmux_remote_transport::known_hosts::{KnownHost, KnownHosts, host_key_changed};
 use bmux_remote_transport::transport::manager::{
     ClientTransport, ConnectionManager, HostRoute, Refused, refused,
@@ -74,8 +74,18 @@ impl SavedHostConnector {
         self.open_known(alias, known, client_name).await
     }
 
+    /// Whether saved host record `known` pins this machine's own host key.
+    #[must_use]
+    pub fn is_this_machine(&self, known: &KnownHost) -> bool {
+        matches!(
+            HostKey::existing_public(&self.paths.state_dir),
+            Ok(Some(own)) if own.to_string() == known.host_key
+        )
+    }
+
     /// Open a client for saved host `alias`, whose record the caller has
-    /// already read as `known`.
+    /// already read as `known`. A saved host that is this machine is reached
+    /// over its local socket: it is not paired with itself.
     ///
     /// Every read of the known-hosts store syncs it (and its directory) to
     /// disk, and recording the route takes the store's exclusive lock. A
@@ -90,6 +100,11 @@ impl SavedHostConnector {
         known: KnownHost,
         client_name: &str,
     ) -> Result<BmuxClient> {
+        if self.is_this_machine(&known) {
+            return BmuxClient::connect_with_paths(&self.paths, client_name)
+                .await
+                .map_err(|error| bmux_error::Error::new(error).context(alias.to_owned()));
+        }
         let host_key: bmux_plugin_sdk::rt::quic::PublicKey = known
             .host_key
             .parse()

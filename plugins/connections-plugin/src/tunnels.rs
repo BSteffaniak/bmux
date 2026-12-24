@@ -36,7 +36,7 @@ pub async fn open(
         Ok(None) => return Err(TunnelError::HostNotFound),
         Err(error) => return Err(unreachable(error)),
     };
-    if crate::invoke::is_this_machine(&connector, paths, alias) {
+    if connector.is_this_machine(&known) {
         return Err(TunnelError::ThisMachine);
     }
     let host_key = known

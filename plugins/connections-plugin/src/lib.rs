@@ -191,7 +191,11 @@ impl Plugin for ConnectionsInstance {
             .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpConnect)
             .host_io(bmux_plugin_sdk::rt::io::HostIo::Udp)
             // Forward tunnels offer a loopback port.
-            .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpListen);
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpListen)
+            // This machine's own server: calls to a saved host that is this
+            // machine, and the commands that administer it.
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::UnixConnect)
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::NamedPipeConnect);
         d.provide::<dyn connections_commands::v1::ConnectionsCommands>()
             .provide::<dyn saved_hosts_state::v1::SavedHostsState>()
             .provide::<dyn hosting_commands::v1::HostingCommands>()

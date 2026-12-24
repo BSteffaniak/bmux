@@ -158,6 +158,22 @@ fn assert_pairing_is_not_cluster_authority(node: &Host, target: &str) {
     });
 }
 
+/// `cluster create` saves this machine as a host, which `attach cluster://`
+/// connects to when a pane runs here.
+#[test]
+#[serial]
+fn the_first_member_reaches_itself_by_its_cluster_name() {
+    let node = host("alone");
+    node.ok(
+        &["cluster", "create", "solo", "--node-name", "alone"],
+        "create a cluster of one",
+    );
+    node.ok(
+        &["--target", "alone", "list-sessions"],
+        "reach this machine by its name in the cluster",
+    );
+}
+
 #[test]
 #[serial]
 fn paired_join_and_leave_require_real_mutual_peer_authentication() {
