@@ -954,6 +954,7 @@ fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
     }
     let r = (|| {
         let mut out: Vec<u16> = Vec::new();
+        let mut checked = 0;
         for k in 0..len {
             if k > 0 {
                 sep.append_to(&mut out, &rt.heap);
@@ -966,7 +967,8 @@ fn join_impl(rt: &mut Runtime, o: Gc, len: u64, sep: JsStr) -> JsResult<JsStr> {
             if out.len() > (1 << 30) {
                 return rt.range_error("Invalid string length");
             }
-            rt.loop_tick_building(k, out.len() * 2)?;
+            rt.building(out.len(), &mut checked)?;
+            rt.loop_tick_building(k, out.len() * 4)?;
         }
         Ok(JsStr::from_units(out, &mut rt.heap))
     })();

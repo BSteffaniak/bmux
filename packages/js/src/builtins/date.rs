@@ -5,6 +5,7 @@ use crate::atoms::{names, symbols};
 use crate::object::ObjectKind;
 use crate::runtime::Runtime;
 use crate::shape::CONFIGURABLE;
+use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 
 const MS_PER_DAY: f64 = 86_400_000.0;
@@ -273,7 +274,7 @@ fn date_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) ->
             } else {
                 let p = rt.to_primitive(v, None)?;
                 if let Value::String(s) = &p {
-                    parse_date(&s.to_rust_string(&rt.heap), rt)
+                    date_text(rt, *s)
                 } else {
                     rt.to_number(&p)?
                 }
@@ -322,7 +323,15 @@ fn utc(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
-    Ok(Value::Number(parse_date(&s.to_rust_string(&rt.heap), rt)))
+    Ok(Value::Number(date_text(rt, s)))
+}
+
+/// The time value of a date's text (`NaN` past any length a date has).
+fn date_text(rt: &Runtime, s: JsStr) -> f64 {
+    if s.len(&rt.heap) > 4096 {
+        return f64::NAN;
+    }
+    parse_date(&s.to_rust_string(&rt.heap), rt)
 }
 
 fn parse_date(s: &str, rt: &Runtime) -> f64 {

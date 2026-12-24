@@ -6,7 +6,7 @@ use super::call::Suspend;
 use super::ops::PropDesc;
 use super::{GlobalLex, Realm, Ret, Runtime};
 use crate::atoms::{names, symbols};
-use crate::bigint::BigInt;
+use crate::bigint::{BigInt, MAX_BITS};
 use crate::bytecode::{
     BinOp, Const, ErrorKind, Fold, FunctionCode, GlobalIc, IcEntry, IcKind, ImmOp, Instr, UnOp,
     decode, op,
@@ -1640,12 +1640,7 @@ impl Runtime {
                             _ => return self.type_error("Concat operand is not a string"),
                         }
                     }
-                    let Some(s) = self
-                        .heap
-                        .concat_many_within(&parts, super::MAX_STRING_UNITS)
-                    else {
-                        return self.range_error("Invalid string length");
-                    };
+                    let s = self.concat_all(&parts)?;
                     r!(dst) = Val::string(s);
                 }
                 Instr::Jmp { target } => {
@@ -3537,6 +3532,9 @@ impl Runtime {
         let r = match op {
             BinOp::Add => x.add(y),
             BinOp::Sub => x.sub(y),
+            BinOp::Mul if x.bit_len() + y.bit_len() > MAX_BITS + 1 => {
+                return self.range_error("Maximum BigInt size exceeded");
+            }
             BinOp::Mul => x.mul(y),
             BinOp::Div => match x.divrem(y) {
                 Some((q, _)) => q,
@@ -3563,7 +3561,7 @@ impl Runtime {
                     return self.range_error("Maximum BigInt size exceeded");
                 }
                 let e = u64::try_from(y.to_i64_wrapping()).unwrap_or(0);
-                if x.bit_len() as u64 * e > 1 << 30 {
+                if (x.bit_len() as u64).saturating_sub(1) * e > MAX_BITS as u64 {
                     return self.range_error("Maximum BigInt size exceeded");
                 }
                 x.pow(e)
@@ -3590,7 +3588,7 @@ impl Runtime {
                 if left == neg {
                     x.shr_floor(n)
                 } else {
-                    if n > 1 << 30 && !x.is_zero() {
+                    if n > MAX_BITS && !x.is_zero() {
                         return self.range_error("Maximum BigInt size exceeded");
                     }
                     if x.is_zero() {
@@ -3608,6 +3606,9 @@ impl Runtime {
             BinOp::BitXor => x.xor(y),
             _ => return self.type_error("invalid BigInt operation"),
         };
+        if r.bit_len() > MAX_BITS {
+            return self.range_error("Maximum BigInt size exceeded");
+        }
         Ok(Value::bigint_in(r, &mut self.heap))
     }
 

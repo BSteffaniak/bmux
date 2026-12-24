@@ -51,10 +51,13 @@ const URI_UNESCAPED_EXTRA: &str = "-_.!~*'()";
 
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn encode(rt: &mut Runtime, s: JsStr, keep: &str) -> JsResult<Value> {
+    rt.text_room(s, 4)?;
     let u = s.units(&rt.heap);
     let mut out = String::new();
+    let mut checked = 0;
     let mut i = 0;
     while i < u.len() {
+        rt.building(out.len(), &mut checked)?;
         let c = u[i];
         if c < 0x80 {
             let ch = char::from(u8::try_from(c).unwrap_or(0));
@@ -80,6 +83,7 @@ fn encode(rt: &mut Runtime, s: JsStr, keep: &str) -> JsResult<Value> {
 
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn decode(rt: &mut Runtime, s: JsStr, reserved: &str) -> JsResult<Value> {
+    rt.text_room(s, 6)?;
     let u = s.units(&rt.heap);
     let mut out: Vec<u16> = Vec::new();
     let mut i = 0;
@@ -171,8 +175,11 @@ fn decode_uri_component(
 
 fn escape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
+    rt.text_room(s, 4)?;
     let mut out = String::new();
+    let mut checked = 0;
     for &c in s.units(&rt.heap) {
+        rt.building(out.len(), &mut checked)?;
         if c < 0x80 {
             let ch = char::from(u8::try_from(c).unwrap_or(0));
             if ch.is_ascii_alphanumeric() || "@*_+-./".contains(ch) {
@@ -191,6 +198,7 @@ fn escape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsR
 
 fn unescape(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = rt.to_string(&arg(args, 0))?;
+    rt.text_room(s, 6)?;
     let u = s.units(&rt.heap);
     let hexv = |c: u16| char::from_u32(u32::from(c)).and_then(|c| c.to_digit(16));
     let mut out = Vec::with_capacity(u.len());

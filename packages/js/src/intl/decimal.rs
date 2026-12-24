@@ -106,6 +106,9 @@ impl Num {
                 if d.is_empty() || !d.chars().all(|c| c.is_digit(radix)) {
                     return None;
                 }
+                if crate::bigint::too_long(d, radix) {
+                    return Some(Self::Inf(false));
+                }
                 return Some(Self::from_bigint(&BigInt::parse_digits(d, radix)?));
             }
         }
@@ -142,6 +145,9 @@ impl Num {
         }
         let digits = format!("{int}{frac}");
         let digits = digits.trim_start_matches('0');
+        if crate::bigint::too_long(digits, 10) {
+            return Some(Self::Inf(neg));
+        }
         let n = if digits.is_empty() {
             BigInt::from_u64(0)
         } else {

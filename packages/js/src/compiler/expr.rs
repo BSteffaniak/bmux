@@ -481,6 +481,12 @@ impl<'s> Compiler<'_, 's> {
             }
             Expr::Number(n, _) => self.load_number(*n, dst),
             Expr::BigInt(d, _) => {
+                if crate::bigint::too_long(d, 10) {
+                    return Err(crate::lexer::SyntaxError::new(
+                        "BigInt literal is too long",
+                        0,
+                    ));
+                }
                 let v = crate::bigint::BigInt::parse_digits(d, 10).unwrap_or_default();
                 let c = self.konst(Const::BigInt(Arc::new(v)));
                 self.emit(Instr::LoadConst { dst, idx: c });

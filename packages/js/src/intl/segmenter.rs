@@ -413,6 +413,10 @@ fn sentence_break(cps: &[u32], i: usize) -> bool {
     false
 }
 
+/// The bytes [`Segmenter::segment_at`] takes per code unit: UTF-16, code points, their offsets
+/// and the boundaries.
+const SEGMENT_ROOM: usize = 24;
+
 impl Segmenter {
     /// Boundary offsets (UTF-16) of `units`, including 0 and the length.
     #[must_use]
@@ -608,6 +612,7 @@ fn containing(
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Range-checked.
     let index = n as usize;
+    rt.text_room(string, SEGMENT_ROOM)?;
     match s.segment_at(string.units(&rt.heap), index) {
         Some((a, b)) => segment_data(rt, &s, string, a, b),
         None => Ok(Value::Undefined),
@@ -655,6 +660,7 @@ fn iterator_next(
     if pos >= text.len(&rt.heap) {
         return Ok(rt.iter_result(Value::Undefined, true));
     }
+    rt.text_room(*text, SEGMENT_ROOM)?;
     let Some((a, b)) = s.segment_at(text.units(&rt.heap), pos) else {
         return Ok(rt.iter_result(Value::Undefined, true));
     };

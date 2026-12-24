@@ -145,11 +145,13 @@ fn raw(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
     let literals = rt.to_object(&r)?;
     let len = rt.length_of_array_like(literals)?;
     let mut out: Vec<u16> = Vec::new();
+    let mut checked = 0;
     for i in 0..len {
         rt.native_tick()?;
         let k = crate::runtime::ops::index_key(i, &mut rt.atoms);
         let seg = rt.get(literals, k)?;
         rt.to_string(&seg)?.append_to(&mut out, &rt.heap);
+        rt.building(out.len(), &mut checked)?;
         if i + 1 == len {
             break;
         }
@@ -389,6 +391,7 @@ fn to_well_formed(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = this_str(rt, this, "toWellFormed")?;
+    rt.text_room(s, 6)?;
     let mut out = Vec::with_capacity(s.len(&rt.heap));
     let u = s.units(&rt.heap);
     let mut i = 0;
@@ -518,6 +521,14 @@ fn normalize(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     else {
         return rt.range_error("The normalization form should be one of NFC, NFD, NFKC, NFKD.");
     };
+    // One unit decomposes to at most 18, in the compatibility forms, and to at most 4
+    // otherwise (Unicode's own bounds for UTF-16).
+    let most = match form {
+        _ if matches!(rt.heap.str_units(s), crate::heap::StrUnits::Latin1(_)) => 2,
+        switchy_unicode_normalization::Form::Nfkc | switchy_unicode_normalization::Form::Nfkd => 18,
+        _ => 4,
+    };
+    rt.text_room(s, 2 + 4 * most)?;
     Ok(
         match switchy_unicode_normalization::normalize_utf16(s.units(&rt.heap), form) {
             std::borrow::Cow::Borrowed(_) => Value::String(s),
@@ -615,10 +626,12 @@ pub fn get_substitution(
 ) -> JsResult<JsStr> {
     let r: Vec<u16> = rt.heap.str_units(replacement).iter().collect();
     let mut out: Vec<u16> = Vec::new();
+    let mut checked = 0;
     let m = captures.len();
     let tail = (position + matched.len(&rt.heap)).min(s.len(&rt.heap));
     let mut i = 0;
     while i < r.len() {
+        rt.building(out.len(), &mut checked)?;
         let c = r[i];
         if c != u16::from(b'$') || i + 1 >= r.len() {
             out.push(c);
@@ -741,6 +754,7 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
     let adv = search.len(&rt.heap).max(1);
     let mut p = s.find_str(search, 0, &rt.heap);
     while let Some(pos) = p {
+        rt.native_tick_building(positions.capacity() * size_of::<usize>())?;
         positions.push(pos);
         if !all {
             break;
@@ -748,6 +762,7 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
         p = s.find_str(search, pos + adv, &rt.heap);
     }
     let mut out: Vec<u16> = Vec::new();
+    let mut checked = 0;
     let mut end = 0;
     for pos in positions {
         rt.heap.extend_units(s, end, pos, &mut out);
@@ -767,6 +782,7 @@ fn replace_impl(rt: &mut Runtime, this: &Value, args: &[Value], all: bool) -> Js
             get_substitution(rt, search, s, pos, &[], &Value::Undefined, replace_str)?
         };
         rep.append_to(&mut out, &rt.heap);
+        rt.building(out.len(), &mut checked)?;
         end = pos + search.len(&rt.heap);
     }
     out.extend_from_slice(&s.units(&rt.heap)[end.min(s.len(&rt.heap))..]);
@@ -841,6 +857,7 @@ fn split(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     let mut out = Vec::new();
     if r.is_empty(&rt.heap) {
         for i in 0..s.len(&rt.heap).min(lim as usize) {
+            rt.loop_tick_building(i as u64, out.capacity() * size_of::<Value>())?;
             out.push(Value::String(s.slice(i, i + 1, &mut rt.heap)));
         }
         return Ok(Value::Object(rt.new_array(out)));
@@ -850,6 +867,7 @@ fn split(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     }
     let mut p = 0;
     while let Some(q) = s.find_str(r, p, &rt.heap) {
+        rt.native_tick_building(out.capacity() * size_of::<Value>())?;
         out.push(Value::String(s.slice(p, q, &mut rt.heap)));
         if out.len() >= lim as usize {
             return Ok(Value::Object(rt.new_array(out)));
@@ -933,15 +951,12 @@ pub fn case_map_units(u: &[u16], upper: bool) -> Vec<u16> {
             .collect();
     }
     let mut out: Vec<u16> = Vec::with_capacity(u.len());
-    let mut cps = Vec::new();
-    let mut i = 0;
-    while i < u.len() {
-        let (cp, n) = crate::string::code_point_at(u, i).unwrap_or((0xFFFD, 1));
-        cps.push((cp, i, n));
-        i += n;
-    }
     let mut mapped = Vec::new();
-    for (idx, &(cp, _, _)) in cps.iter().enumerate() {
+    let mut next = 0;
+    while next < u.len() {
+        let at = next;
+        let (cp, n) = crate::string::code_point_at(u, at).unwrap_or((0xFFFD, 1));
+        next = at + n;
         mapped.clear();
         if upper {
             crate::unicode::full_upper(cp, &mut mapped);
@@ -955,17 +970,33 @@ pub fn case_map_units(u: &[u16], upper: bool) -> Vec<u16> {
                 crate::unicode::binary_property("Case_Ignorable")
                     .is_some_and(|r| crate::unicode::ranges_contain(r, c))
             };
-            let before = cps[..idx]
-                .iter()
-                .rev()
-                .map(|x| x.0)
-                .find(|&c| !is_ignorable(c))
-                .is_some_and(is_cased);
-            let after = cps[idx + 1..]
-                .iter()
-                .map(|x| x.0)
-                .find(|&c| !is_ignorable(c))
-                .is_some_and(is_cased);
+            let point = |i: usize| crate::string::code_point_at(u, i).unwrap_or((0xFFFD, 1));
+            let mut i = at;
+            let before = loop {
+                if i == 0 {
+                    break false;
+                }
+                i -= 1;
+                // Back over the whole pair a low surrogate ends.
+                if i > 0 && point(i - 1).1 == 2 {
+                    i -= 1;
+                }
+                let c = point(i).0;
+                if !is_ignorable(c) {
+                    break is_cased(c);
+                }
+            };
+            let mut i = next;
+            let after = loop {
+                if i >= u.len() {
+                    break false;
+                }
+                let (c, n) = point(i);
+                if !is_ignorable(c) {
+                    break is_cased(c);
+                }
+                i += n;
+            };
             mapped.push(if before && !after { 0x03C2 } else { 0x03C3 });
         } else {
             crate::unicode::full_lower(cp, &mut mapped);
@@ -984,6 +1015,7 @@ fn to_lower_case(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = this_str(rt, this, "toLowerCase")?;
+    rt.text_room(s, 6)?;
     Ok(Value::String(case_map(s, false, &mut rt.heap)))
 }
 
@@ -994,6 +1026,7 @@ fn to_upper_case(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let s = this_str(rt, this, "toUpperCase")?;
+    rt.text_room(s, 6)?;
     Ok(Value::String(case_map(s, true, &mut rt.heap)))
 }
 

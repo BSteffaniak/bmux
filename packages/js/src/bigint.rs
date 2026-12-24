@@ -60,6 +60,21 @@ fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+/// The most bits a script's `BigInt` has: operations past it throw a `RangeError`.
+///
+/// Other engines have such a limit too (`JavaScriptCore` and `QuickJS` this one). The slowest
+/// operations on values this long take about a second, and nothing can interrupt them.
+pub const MAX_BITS: usize = 1 << 20;
+
+/// Whether `digits` (in `radix`, 2..=36) are certainly more than [`MAX_BITS`] long.
+#[must_use]
+pub fn too_long(digits: &str, radix: u32) -> bool {
+    // Each digit after the first is at least this many bits.
+    let least = radix.ilog2() as usize;
+    digits.len() > MAX_BITS / least + 1
+        && digits.trim_start_matches('0').len() > MAX_BITS / least + 1
+}
+
 const fn low32(v: u64) -> u32 {
     (v & 0xFFFF_FFFF) as u32
 }
@@ -510,19 +525,29 @@ impl BigInt {
         if digits.is_empty() {
             return None;
         }
+        // As many digits at a time as fit 32 bits.
         let mut mag: Vec<u32> = Vec::new();
-        for c in digits.chars() {
-            let d = c.to_digit(radix)?;
-            let mut carry = u64::from(d);
+        let (mut chunk, mut scale) = (0_u64, 1_u64);
+        let mut take = |chunk: u64, scale: u64| {
+            let mut carry = chunk;
             for l in &mut mag {
-                let v = u64::from(*l) * u64::from(radix) + carry;
+                let v = u64::from(*l) * scale + carry;
                 *l = low32(v);
                 carry = v >> 32;
             }
             if carry != 0 {
                 mag.push(low32(carry));
             }
+        };
+        for c in digits.chars() {
+            chunk = chunk * u64::from(radix) + u64::from(c.to_digit(radix)?);
+            scale *= u64::from(radix);
+            if scale * u64::from(radix) > u64::from(u32::MAX) {
+                take(chunk, scale);
+                (chunk, scale) = (0, 1);
+            }
         }
+        take(chunk, scale);
         Some(Self::from_parts(false, mag))
     }
 

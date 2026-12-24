@@ -96,6 +96,13 @@ struct Parser<'a, U> {
     wide: Vec<u16>,
     /// Scratch for number text.
     num: String,
+    /// What was allocated since the last collection when the parse started: the rest is the
+    /// parse's, which nothing collects (and so nothing measures) until it ends.
+    before: usize,
+    /// The bytes of the long arrays under way, whose elements are not in the heap yet.
+    lists: usize,
+    /// What ended the parse, when it was not the text (a limit).
+    stopped: Option<crate::Throw>,
     /// The first key of the last object and the shape it led to (objects in a JSON document
     /// mostly repeat the same keys, and after the first key the shape's single transition
     /// predicts the next).
@@ -366,6 +373,11 @@ impl<U: Unit> Parser<'_, U> {
         if depth > 5000 {
             return Err("nesting too deep".into());
         }
+        let built = rt.heap.allocated_since_gc().saturating_sub(self.before) + self.lists;
+        if let Err(limit) = rt.native_tick_building(built) {
+            self.stopped = Some(limit);
+            return Err(String::new());
+        }
         self.ws();
         let Some(c) = self.peek() else {
             return Err("unexpected end of JSON input".into());
@@ -382,13 +394,22 @@ impl<U: Unit> Parser<'_, U> {
                 if self.eat(b']') {
                     return Ok(Value::Object(rt.new_array(items)));
                 }
+                let mut counted = 0;
                 loop {
-                    items.push(self.value(rt, depth + 1)?);
+                    let item = self.value(rt, depth + 1)?;
+                    if items.len() == items.capacity() && items.len() >= 1024 {
+                        // It is copied to twice its size, and then to the heap.
+                        self.lists -= counted;
+                        counted = 3 * items.len() * size_of::<Value>();
+                        self.lists += counted;
+                    }
+                    items.push(item);
                     self.ws();
                     if self.eat(b',') {
                         continue;
                     }
                     if self.eat(b']') {
+                        self.lists -= counted;
                         return Ok(Value::Object(rt.new_array(items)));
                     }
                     return Err("expected ',' or ']'".into());
@@ -408,11 +429,17 @@ impl<U: Unit> Parser<'_, U> {
     }
 
     /// Parses the whole text.
-    fn document(&mut self, rt: &mut Runtime) -> Result<Value, String> {
-        let v = self.value(rt, 0)?;
+    fn document(&mut self, rt: &mut Runtime) -> JsResult<Result<Value, String>> {
+        self.before = rt.heap.allocated_since_gc();
+        let v = self.value(rt, 0);
+        if let Some(limit) = self.stopped.take() {
+            return Err(limit);
+        }
         self.ws();
-        if self.i != self.s.len() {
-            return Err("unexpected non-whitespace character after JSON data".into());
+        if v.is_ok() && self.i != self.s.len() {
+            return Ok(Err(
+                "unexpected non-whitespace character after JSON data".into()
+            ));
         }
         Ok(v)
     }
@@ -428,16 +455,22 @@ fn settle(rt: &mut Runtime, o: Gc, shape: ShapeId, slots: &[Slot]) {
 
 fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let text = rt.to_string(&arg(args, 0))?;
+    // The values take more than the text does: collect garbage first when they may not fit,
+    // since nothing is collected while they are built.
+    let len = text.len(&rt.heap);
+    if len >= 4096 {
+        rt.make_room(len * 8);
+    }
     let units = text.units(&rt.heap);
     let parsed = if units.iter().all(|&c| c < 0x100) {
         let bytes: Vec<u8> = units
             .iter()
             .map(|&c| u8::try_from(c).unwrap_or(0))
             .collect();
-        new_parser(&bytes).document(rt)
+        new_parser(&bytes).document(rt)?
     } else {
         let units = units.to_vec();
-        new_parser(&units).document(rt)
+        new_parser(&units).document(rt)?
     };
     let v = match parsed {
         Ok(v) => v,
@@ -459,6 +492,9 @@ const fn new_parser<U>(s: &[U]) -> Parser<'_, U> {
         scratch: Vec::new(),
         wide: Vec::new(),
         num: String::new(),
+        before: 0,
+        lists: 0,
+        stopped: None,
         first: None,
     }
 }
@@ -542,6 +578,8 @@ struct Stringifier {
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: Vec<Gc>,
+    /// The length of the text when it last checked the heap bound.
+    checked: usize,
     /// Prototypes known (in the recorded prototype epoch) to have no `toJSON` anywhere on
     /// their chain.
     no_to_json: Vec<(Gc, u32)>,
@@ -550,6 +588,15 @@ struct Stringifier {
 /// `QuoteJSONString`.
 pub fn quote(s: JsStr, out: &mut Vec<u16>, heap: &crate::heap::Heap) {
     heap.with_units(s, |u| quote_units(u, out));
+}
+
+/// The most code units [`quote_units`] makes of the unit `c`.
+const fn quoted_len(c: u16) -> usize {
+    match c {
+        0x22 | 0x5C => 2,
+        0..0x20 | 0xD800..=0xDFFF => 6,
+        _ => 1,
+    }
 }
 
 /// `QuoteJSONString` of UTF-16 text: runs that need no escape are copied whole.
@@ -699,7 +746,14 @@ impl Stringifier {
         match &v {
             Value::Null => push_ascii(out, "null"),
             Value::Bool(b) => push_ascii(out, if *b { "true" } else { "false" }),
-            Value::String(s) => quote(*s, out, &rt.heap),
+            Value::String(s) => {
+                if s.len(&rt.heap) >= crate::runtime::LONG_TEXT {
+                    let quoted = rt.heap.str_units(*s).iter().map(quoted_len).sum::<usize>();
+                    rt.check_heap_room(4 * (out.len() + quoted))?;
+                }
+                quote(*s, out, &rt.heap);
+                rt.building(out.len(), &mut self.checked)?;
+            }
             Value::Number(n) => {
                 if n.is_finite() {
                     push_number(out, *n);
@@ -774,7 +828,10 @@ impl Stringifier {
             self.open_item(out, !any);
             match k {
                 PropertyKey::Atom(a) => match rt.atoms.string(a) {
-                    Some(text) => quote_units(text.units(), out),
+                    Some(text) => {
+                        quote_units(text.units(), out);
+                        rt.building(out.len(), &mut self.checked)?;
+                    }
                     None => continue,
                 },
                 PropertyKey::Index(i) => {
@@ -819,7 +876,7 @@ impl Stringifier {
         let len = rt.length_of_array_like(g)?;
         out.push(u16::from(b'['));
         for i in 0..len {
-            rt.native_tick_building(out.len() * 2)?;
+            rt.native_tick_building(out.len() * 4)?;
             self.open_item(out, i == 0);
             // Dense elements of a real array are read directly; holes and anything else go
             // through [[Get]].
@@ -861,6 +918,7 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
         gap: Vec::new(),
         indent: Vec::new(),
         stack: Vec::new(),
+        checked: 0,
         no_to_json: Vec::new(),
     };
     if rt.is_callable(&replacer) {

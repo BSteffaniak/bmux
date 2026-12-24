@@ -228,6 +228,7 @@ fn locale_compare(
     } else {
         Rc::new(Collator::new(rt, &locales, &options)?)
     };
+    Collator::check_room(rt, s, t)?;
     Ok(Value::Number(
         match c.compare(s.units(&rt.heap), t.units(&rt.heap)) {
             std::cmp::Ordering::Less => -1.0,
@@ -312,6 +313,7 @@ fn transform_case(rt: &mut Runtime, this: &Value, args: &[Value], upper: bool) -
             &mut rt.heap,
         )));
     }
+    rt.text_room(s, 12)?;
     let units = s.units(&rt.heap);
     let mut cps: Vec<u32> = Vec::with_capacity(units.len());
     let mut i = 0;

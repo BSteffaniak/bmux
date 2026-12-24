@@ -9,6 +9,7 @@ use super::{IntlKind, KeySpec, coerce_options, plain_object, sv};
 use crate::builtins::arg;
 use crate::object::NativeImpl;
 use crate::runtime::Runtime;
+use crate::string::JsStr;
 use crate::unicode;
 use crate::value::{Gc, JsResult, Value};
 use std::cmp::Ordering;
@@ -134,6 +135,20 @@ impl Collator {
             }
         }
         out
+    }
+
+    /// Checks the heap bound for the elements [`Self::compare`] makes of long strings.
+    ///
+    /// # Errors
+    ///
+    /// * They would not fit.
+    pub(crate) fn check_room(rt: &mut Runtime, a: JsStr, b: JsStr) -> JsResult<()> {
+        let units = a.len(&rt.heap) + b.len(&rt.heap);
+        if units < crate::runtime::LONG_TEXT {
+            return Ok(());
+        }
+        // Its UTF-16 form and its decomposition (up to twice as long), and as many elements.
+        rt.reserve_heap(units * (2 + 2 * (2 + size_of::<Element>())))
     }
 
     /// `CompareStrings`.
@@ -285,6 +300,7 @@ fn bound_compare(
     let (_, c) = this_collator(rt, &target, "compare")?;
     let a = rt.to_string(&arg(args, 0))?;
     let b = rt.to_string(&arg(args, 1))?;
+    Collator::check_room(rt, a, b)?;
     Ok(Value::Number(
         match c.compare(a.units(&rt.heap), b.units(&rt.heap)) {
             Ordering::Less => -1.0,

@@ -224,7 +224,13 @@ fn parse_int(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
     } else if r.is_power_of_two() {
         crate::lexer::radix_to_f64(&digits, r)
     } else {
-        BigInt::parse_digits(&digits, r).map_or(f64::NAN, |b| b.to_f64())
+        // More than 1024 digits past the leading zeros are over 2^1024, in any radix.
+        let digits = digits.trim_start_matches('0');
+        match digits.len() {
+            0 => 0.0,
+            1026.. => f64::INFINITY,
+            _ => BigInt::parse_digits(digits, r).map_or(f64::NAN, |b| b.to_f64()),
+        }
     };
     Ok(Value::Number(sign * v))
 }
@@ -379,6 +385,10 @@ fn bigint_ctor(rt: &mut Runtime, _: &Value, args: &[Value], nt: Option<&Value>) 
 fn as_int_n(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let bits = rt.to_index(&arg(args, 0))?;
     let b = rt.to_bigint(&arg(args, 1))?;
+    if bits > crate::bigint::MAX_BITS as u64 {
+        // Every value is in range.
+        return Ok(Value::BigInt(b));
+    }
     Ok(Value::bigint_in(
         b.get(&rt.heap).as_int_n(bits),
         &mut rt.heap,
@@ -388,6 +398,12 @@ fn as_int_n(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> J
 fn as_uint_n(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let bits = rt.to_index(&arg(args, 0))?;
     let b = rt.to_bigint(&arg(args, 1))?;
+    if bits > crate::bigint::MAX_BITS as u64 {
+        if b.get(&rt.heap).is_negative() {
+            return rt.range_error("Maximum BigInt size exceeded");
+        }
+        return Ok(Value::BigInt(b));
+    }
     Ok(Value::bigint_in(
         b.get(&rt.heap).as_uint_n(bits),
         &mut rt.heap,

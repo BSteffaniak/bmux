@@ -38,6 +38,10 @@ const CASES: &[&str] = &[
     "const hoard = []; for (;;) hoard.push(new RegExp('a(b|c)*d' + hoard.length));",
     "const hoard = []; for (;;) hoard.push(1n << 100000n);",
     "const hoard = []; for (;;) hoard.push(new Error('x'));",
+    // What compiling, parsing, matching and replacing build before they have a result.
+    "JSON.parse('[' + '{},'.repeat(1e6) + '1]');",
+    "'a'.repeat(1e5).replaceAll('a', '$`');",
+    "'a'.repeat(1e6).replace('a', \"$'\".repeat(1e5));",
     // Argument lists of calls under way.
     "const big = new Array(1e5).fill('s'); const g = () => Reflect.apply(g, null, big); g();",
     "const big = new Array(1e5).fill('s'); (function f(...a) { f(...a); })(...big);",
@@ -51,6 +55,7 @@ const WITHIN: &[&str] = &[
     "const m = new Map(); for (let i = 0; i < 1e6; i++) { m.set(i, i); if (m.size > 100) m.delete(m.keys().next().value); }",
     "const s = new Set(); for (let i = 0; i < 1e6; i++) { s.add(i); if (i % 100 === 0) s.clear(); }",
     "let f = (...a) => a.length; for (let i = 0; i < 2e4; i++) f = f.bind(null, i); if (f() !== 2e4) throw 0;",
+    "for (let i = 0; i < 200; i++) JSON.parse('[' + '{},'.repeat(2e4) + '1]');",
     // Native code that makes a lot does not find what the last such call made still rooted.
     "const m = new Map([...Array(2e4).keys()].map((k) => [k, k])); for (let i = 0; i < 100; i++) { let x = [...m]; }",
     "const a = [...Array(3e4).keys()]; for (let i = 0; i < 100; i++) a.map((v) => [v, v]);",

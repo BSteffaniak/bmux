@@ -2685,7 +2685,7 @@ pub const TYPEOF_NAMES: [&str; 8] = [
     "function",
 ];
 
-/// `StringToBigInt`.
+/// `StringToBigInt` (`None` also for more digits than a `BigInt` holds).
 #[must_use]
 pub fn string_to_bigint(s: JsStr, heap: &crate::heap::Heap) -> Option<BigInt> {
     let t = crate::number::trim_whitespace(s.units(heap));
@@ -2710,11 +2710,15 @@ pub fn string_to_bigint(s: JsStr, heap: &crate::heap::Heap) -> Option<BigInt> {
             Some(b'+') => (false, &digits[1..]),
             _ => (false, digits),
         };
-        if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
+        if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) || crate::bigint::too_long(d, 10)
+        {
             return None;
         }
         let v = BigInt::parse_digits(d, 10)?;
         return Some(if neg { v.neg() } else { v });
+    }
+    if crate::bigint::too_long(digits, radix) {
+        return None;
     }
     BigInt::parse_digits(digits, radix)
 }

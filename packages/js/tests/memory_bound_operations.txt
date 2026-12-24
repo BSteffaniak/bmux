@@ -29,10 +29,40 @@
 #                             (its arena takes at most half of the room left)
 #   Intl, dates, wrappers     C at a fixed estimate each; L their formats
 
+str alone	R('a',B/2)
+str concat rope	{let s='a';for(;;)s+=s}
+str concat keep	{const k=[];let s='';for(;;){s+='abcdefgh';k.push(s)}}
+str flatten many	{const k=[];let s=R('a',1e5);for(;;){s+='b';s.charCodeAt(5);k.push(s)}}
+str split	R('a',B/8).split('')
+str spread	[...R('a',B/8)]
+str upper	R('ß',B/8).toUpperCase()
+str lower	R('A',B/4).toLowerCase()
+str localeUpper	R('i',B/8).toLocaleUpperCase('tr')
+str normalize	R('\ufdfa',B/64).normalize('NFKD')
+str normalize small	R('é',B/16).normalize('NFD')
+str padStart	'a'.padStart(B*2,'b')
+str repeat	R('ab',B)
+str wellFormed	R('\ud800',B/8).toWellFormed()
+str escape	escape(R('é',B/16))
+str encodeURI	encodeURIComponent(R('é',B/16))
+str decodeURI	decodeURIComponent(R('%41',B/16))
+str unescape	unescape(R('%41',B/16))
+str trim	(' '+R('a',B/4)+' ').trim()
+str replaceAll	R('a',B/64).replaceAll('a','bbbbbbbbbbbbbbbbbbbb')
+str replace fn	R('a',B/64).replace(/a/g,()=>'bbbbbbbbbbbbbbbbbbbb')
+str replaceAll positions	R('a',B/4).replaceAll('a','')
+str localeCompare	R('a',B/16).localeCompare(R('a',B/16)+'b')
+str html	R('"',B/16).anchor(R('"',B/16))
+str raw	String.raw({raw:R('a',B/64)},...[])
+str fromCodePoint	String.fromCodePoint(...new Array(1e6).fill(0x1F600))
+arr join	new Array(B/64).fill('0123456789012345678901234567890123456789').join('0123456789')
+arr join nested	{let a=['0123456789'];for(let i=0;i<40;i++)a=[a,a];a.join()}
+arr holes join	new Array(B).join('ab')
 arr length huge	{const a=[];a.length=4294967295;a.join('')}
 arr flat	{let a=new Array(1000).fill(new Array(B/2000).fill(1));a.flat()}
 arr flat nested	{let a=[1];for(let i=0;i<40;i++)a=[a,a];a.flat(Infinity)}
 arr concat	{const a=new Array(B/16).fill(1);a.concat(a,a,a,a,a,a,a,a)}
+arr toString	new Array(B/32).fill(1).toString()
 arr sort	new Array(B/16).fill('x').sort()
 arr toSorted	new Array(B/20).fill('x').toSorted()
 arr toSpliced	{const a=new Array(B/20).fill('x');a.toSpliced(0,0,...a.slice(0,1e6))}
@@ -67,9 +97,28 @@ obj proto chain	{let o={};for(;;)o=Object.create(o)}
 reflect ownKeys	Reflect.ownKeys(new Uint8Array(B/64))
 for in	for(const k in new Uint8Array(B/64)){break}
 for in str	for(const k in Object(R('a',B/64))){break}
+json parse nums	JSON.parse('['+R('1,',B/8)+'1]')
+json parse strs	JSON.parse('['+R('"ab",',B/16)+'1]')
+json parse esc	JSON.parse('"'+R('\\u0041',B/16)+'"')
+json parse objs	JSON.parse('['+R('{"a":1},',B/32)+'1]')
+json parse keys	JSON.parse('{'+Array.from({length:B/512},(_,i)=>'"k'+i+'":1').join()+'}')
+json parse nest	JSON.parse(R('[',4000)+R(']',4000))
+json reviver	JSON.parse('['+R('1,',B/64)+'1]',(k,v)=>v)
+json stringify	JSON.stringify(new Array(B/64).fill('0123456789'))
+json stringify gap	JSON.stringify(new Array(B/64).fill(1),null,'          ')
+json stringify dag	{let a=['0123456789'];for(let i=0;i<40;i++)a=[a,a];JSON.stringify(a)}
+json stringify esc	JSON.stringify(R('\u0001',B/8))
+json stringify allow	JSON.stringify({a:1},new Array(B/64).fill('a'))
+json raw	JSON.rawJSON&&JSON.rawJSON('"'+R('a',B/4)+'"')
 sym many	{const k=[];for(let i=0;;i++)k.push(Symbol('s'+i))}
 sym for	{for(let i=0;;i++)Symbol.for('s'+i)}
 sym desc	Symbol(R('a',B/4)).toString()
+bigint shift	1n<<BigInt(B*16)
+bigint pow	{let a=3n;for(;;)a*=a}
+bigint toString	(1n<<4000000n).toString()
+bigint parse	BigInt('0x'+R('f',B/8))
+bigint asUintN	BigInt.asUintN(1e9,-1n)
+num toFixed	(1e21).toString(2)
 promise chain	{let p=Promise.resolve();for(;;)p=p.then(()=>{})}
 microtasks	{for(;;)queueMicrotask?.(()=>{})}
 async gens	{const k=[];async function*g(){yield 1}for(;;)k.push(g())}
@@ -86,12 +135,50 @@ finreg	{const r=new FinalizationRegistry(()=>{}),k=[];for(;;){const o={};k.push(
 set union	{const a=new Set(new Array(B/512).fill(0).map((_, i)=>i));a.union(new Set(a)).union(a)}
 set keep big keys	{const s=new Set();for(let i=0;;i++)s.add(R('a',1000)+i)}
 map big keys	{const m=new Map();for(let i=0;;i++)m.set(R('\u1234',1000)+i,1)}
+date many	{const k=[];for(;;)k.push(new Date())}
+date parse	Date.parse(R('1 ',B/16))
 errors	{const k=[];for(;;)k.push(new Error(R('a',100)))}
 error stack deep	{const k=[];const f=n=>n?f(n-1):new Error('x');for(;;)k.push(f(500))}
 error cause	{let e;for(;;)e=new Error('x',{cause:e})}
+big join	new Array(1000).fill(R('a',B/40)).join()
+big join sep	new Array(1000).fill('').join(R('a',B/40))
+big stringify	JSON.stringify(new Array(1000).fill(R('a',B/40)))
+big stringify obj	JSON.stringify(Object.fromEntries(Array.from({length:1000},(_,i)=>[i,R('a',B/40)])))
+big toString nested	String(new Array(1000).fill([R('a',B/40)]))
+big flatten rope	{let s='a';for(let i=0;i<28;i++)s+=s;s.charCodeAt(5)}
+big flatten rope wide	{let s='\u1234';for(let i=0;i<28;i++)s+=s;s.charCodeAt(5)}
+big rope key	{let s='a';for(let i=0;i<28;i++)s+=s;({})[s]=1}
+big rope eq	{let s='a',t='a';for(let i=0;i<28;i++){s+=s;t+=t}s===t}
+big rope split	{let s='a';for(let i=0;i<24;i++)s+=s;s.split('')}
+big rope upper	{let s='é';for(let i=0;i<26;i++)s+=s;s.toUpperCase()}
+big rope symbol	{let s='a';for(let i=0;i<28;i++)s+=s;Symbol.for(s)}
+big rope map key	{let s='\u1234';for(let i=0;i<27;i++)s+=s;new Map().set(s,1)}
+big rope number	{let s='1';for(let i=0;i<28;i++)s+=s;+s}
+big rope bigint	{let s='1';for(let i=0;i<22;i++)s+=s;BigInt(s)}
+big rope date	{let s='1 ';for(let i=0;i<26;i++)s+=s;Date.parse(s)}
+big rope json	{let s='1';for(let i=0;i<28;i++)s+=s;JSON.parse(s)}
+big rope slice	{let s='a';for(let i=0;i<28;i++)s+=s;s.slice(1)}
+big rope concat keep	{const k=[];for(let j=0;;j++){let s='a'+j;for(let i=0;i<12;i++)s+=s;s.charCodeAt(1);k.push(s)}}
+big error msg	{let s='a';for(let i=0;i<27;i++)s+=s;null[s]}
+big raw	String.raw({raw:new Array(1000).fill(R('a',B/40))})
+big flat big	{const a=new Array(B/100).fill(1);new Array(1000).fill(a).flat()}
+big concat big	{const a=new Array(B/100).fill(1);[].concat(...new Array(1000).fill(a))}
+big push big	{const a=new Array(B/200).fill(1),k=[];for(;;)k.push(...a)}
+big fromEntries	Object.fromEntries(new Array(B/64).fill(['a',1]))
+big replace str	'a'.repeat(1000).replaceAll('a',()=>R('b',B/40))
+x bigint keep	{const k=[];for(let i=0n;;i++)k.push(2n**100000n+i)}
+x bigint mul big	{const a=1n<<100000000n;a*a}
+x bigint div big	{const a=(1n<<20000000n)+1n,b=(1n<<10000000n)+1n;a/b}
+x bigint str big	(1n<<2000000n).toString().length
+x bigint parse dec	BigInt(R('9',1e6))
+x bigint pow big	3n**5000000n
 x iter map	Array.from(new Map(Array.from({length:B/512},(_, i)=>[i,i])))
 x iter set	[...new Set(Array.from({length:B/256},(_, i)=>i))].length
 x ns proxies	{const k=[];for(;;)k.push(new Proxy({},{}))}
+x dates fmt	{const k=[];for(;;)k.push(new Intl.NumberFormat('en',{style:'currency',currency:'EUR'}))}
+x dtf	{const k=[];for(;;)k.push(new Intl.DateTimeFormat('de'))}
+x segmenter	[...new Intl.Segmenter('en').segment(R('ab ',200))].length
+x segmenter big	{const i=new Intl.Segmenter('en').segment(R('é ',B/64))[Symbol.iterator]();i.next()}
 x strings wrap	{const k=[];for(;;)k.push(new String('abc'))}
 x fn bind	{const k=[];const f=()=>1;for(;;)k.push(f.bind(null,1,2,3))}
 x private	{const k=[];class A{#a=1;#b=2;#c=3};for(;;)k.push(new A)}
@@ -100,6 +187,7 @@ x symbols keys	{const o={};for(;;)o[Symbol()]=1}
 x gen deep	{function*g(n){if(n)yield*g(n-1);yield 1}const k=[];for(;;){const i=g(200);i.next();k.push(i)}}
 x async deep	{const k=[];async function f(){await new Promise(()=>{})}for(;;)k.push(f())}
 x throw keep	{const k=[];for(;;)try{null.x}catch(e){k.push(e)}}
+x label str	{const k=[];for(let i=0;;i++)k.push(('x'+i).padStart(40))}
 x slice keep	{const k=[],s=R('abcdefgh',1e4);for(let i=0;;i=(i+1)%1000)k.push(s.slice(i,i+5e4))}
 x arr of arr	{const k=[];for(;;)k.push([])}
 x arr of 1	{const k=[];for(;;)k.push([1])}

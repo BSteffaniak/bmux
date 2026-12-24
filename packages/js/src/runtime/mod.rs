@@ -201,6 +201,9 @@ pub(crate) const PRIVATE_CACHE_SIZE: usize = 32;
 /// Entries in [`Runtime::key_cache`].
 const KEY_CACHE_SIZE: usize = 512;
 
+/// Strings this long (code units) check the heap bound before they are made or copied.
+pub const LONG_TEXT: usize = 32 * 1024;
+
 /// Argument lists this long count against the heap bound while a call holds them.
 const LONG_ARGS: usize = 256;
 
@@ -1386,6 +1389,30 @@ impl Runtime {
         self.held_args -= bytes;
     }
 
+    /// Checks the heap bound for text of `units` code units being built outside the heap, each
+    /// time it grew by a good deal since the last check, `checked`: the buffer, and the string
+    /// copied from it at the end.
+    #[inline]
+    pub(crate) fn building(&self, units: usize, checked: &mut usize) -> JsResult<()> {
+        if units >= *checked + 32 * 1024 {
+            self.check_heap_room(units * 4)?;
+            *checked = units;
+        }
+        Ok(())
+    }
+
+    /// Checks the heap bound for a built-in about to read the string `s` into buffers of
+    /// `per_unit` bytes for each of its code units, collecting first when they would not fit.
+    /// Every value the caller holds must be rooted.
+    #[inline]
+    pub(crate) fn text_room(&mut self, s: JsStr, per_unit: usize) -> JsResult<()> {
+        let units = s.len(&self.heap);
+        if units < LONG_TEXT {
+            return Ok(());
+        }
+        self.reserve_heap(units.saturating_mul(per_unit))
+    }
+
     /// Whether [`Runtime::maybe_gc`] would collect.
     #[inline]
     pub(crate) fn gc_due(&self) -> bool {
@@ -1534,12 +1561,41 @@ impl Runtime {
         self.native_bound(steps, 0)
     }
 
-    /// `a + b` for strings: a `RangeError` past the longest string (2^30 code units).
+    /// `a + b` for strings: a `RangeError` past the longest string (2^30 code units), and the
+    /// heap bound where the text (which a rope takes only when it is read) would not fit.
+    #[inline]
     pub(crate) fn concat_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
-        let Some(s) = self.heap.concat_str_within(a, b, MAX_STRING_UNITS) else {
+        if let Some(s) = self.heap.concat_str_within(a, b, LONG_TEXT) {
+            return Ok(s);
+        }
+        self.concat_long_strings(a, b)
+    }
+
+    #[cold]
+    fn concat_long_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
+        self.check_long_text(a.len(&self.heap) + b.len(&self.heap))?;
+        Ok(self.heap.concat_str(a, b))
+    }
+
+    /// [`Self::concat_strings`] of several strings.
+    #[inline]
+    pub(crate) fn concat_all(&mut self, parts: &[JsStr]) -> JsResult<JsStr> {
+        if let Some(s) = self.heap.concat_many_within(parts, LONG_TEXT) {
+            return Ok(s);
+        }
+        self.check_long_text(parts.iter().map(|p| p.len(&self.heap)).sum())?;
+        Ok(self.heap.concat_many(parts))
+    }
+
+    /// Whether a string of `units` code units may be made: it is no longer than the longest
+    /// string, and its flat text fits the heap bound with a buffer a built-in reads it into
+    /// (as `String.prototype.repeat` checks).
+    #[cold]
+    fn check_long_text(&mut self, units: usize) -> JsResult<()> {
+        if units > MAX_STRING_UNITS {
             return self.range_error("Invalid string length");
-        };
-        Ok(s)
+        }
+        self.check_heap_room(4 * units)
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {
