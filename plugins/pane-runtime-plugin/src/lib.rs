@@ -301,6 +301,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_state::v3::AttachRuntimeState>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_paced_frames_v1::v1::AttachPacedFramesV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_capture_slices_v1::v1::AttachCaptureSlicesV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1>()
             // The snapshot plugin saves and restores the pane runtime through
             // its participant point.
             .extend::<participant::Point>()

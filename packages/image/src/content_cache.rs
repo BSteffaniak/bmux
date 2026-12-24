@@ -104,8 +104,8 @@ impl ContentCache {
     ///
     /// Reads all of them the first time (their fingerprint, and a comparison when it is known).
     pub fn intern(&self, raw: &ImageBytes) -> ContentId {
-        if let Some(content) = raw.content() {
-            return ContentId(content);
+        if let Some(id) = raw.content_id() {
+            return id;
         }
         let fingerprint = fingerprint(raw);
         // Clones of the candidates' pointers: a long comparison must not hold the others up.

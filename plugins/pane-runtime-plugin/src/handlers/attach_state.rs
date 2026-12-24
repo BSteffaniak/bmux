@@ -356,7 +356,7 @@ mod tests {
     }
 }
 
-fn caller_client_id(ctx: &NativeServiceContext) -> ClientId {
+pub(super) fn caller_client_id(ctx: &NativeServiceContext) -> ClientId {
     ctx.caller_client_id
         .map_or_else(|| ClientId(Uuid::nil()), ClientId)
 }

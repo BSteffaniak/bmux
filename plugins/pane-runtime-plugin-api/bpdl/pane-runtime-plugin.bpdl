@@ -1739,8 +1739,6 @@ interface attach-paced-frames-v1 {
 // `attach-pane-images` returns both as JSON in one reply, which a large image does not fit; it
 // stays for older clients. A client asks for the bytes of the contents it does not hold, in parts,
 // a few at a time, so that images wait for output and keystrokes and not the other way round.
-//
-// Not advertised yet: no provider implements it.
 @capability(ATTACH_RUNTIME_READ)
 @access(observe)
 interface attach-image-contents-v1 {
@@ -2035,6 +2033,7 @@ world pane-runtime {
     provide attach-client-restrictions-v1;
     provide attach-runtime-state;
     provide attach-paced-frames-v1;
+    provide attach-image-contents-v1;
     provide attach-capture-slices-v1;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;

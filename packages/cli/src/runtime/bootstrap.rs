@@ -1281,6 +1281,7 @@ fn with_pane_runtime_terminal(
             max_images_per_pane: images.max_images_per_pane,
             max_pane_image_bytes: images.max_pane_image_bytes,
             max_total_image_bytes: images.max_total_image_bytes,
+            compression_level: config.behavior.compression.level,
         },
     };
     let terminal = bmux_toml::to_value(&plugin_config).map_err(|error| {

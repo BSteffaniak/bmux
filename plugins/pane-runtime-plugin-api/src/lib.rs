@@ -82,6 +82,9 @@ pub struct PaneImageSettings {
     pub max_pane_image_bytes: u64,
     /// Bytes every pane's images may hold together (0: unlimited).
     pub max_total_image_bytes: u64,
+    /// The zstd level images are sent to other machines with
+    /// (`behavior.compression.level`).
+    pub compression_level: i32,
 }
 
 impl Default for PaneImageSettings {
@@ -92,6 +95,7 @@ impl Default for PaneImageSettings {
             max_images_per_pane: 100,
             max_pane_image_bytes: 32 * 1024 * 1024,
             max_total_image_bytes: 256 * 1024 * 1024,
+            compression_level: 3,
         }
     }
 }

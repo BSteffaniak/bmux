@@ -8,6 +8,13 @@ pub(crate) mod execution;
 pub(crate) mod human_input;
 #[cfg(test)]
 mod ingest_bench;
+#[cfg(feature = "image-registry")]
+pub(crate) mod image_contents;
+#[cfg(not(feature = "image-registry"))]
+#[path = "runtime/no_image_contents.rs"]
+// The same interface as the module it stands in for.
+#[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+pub(crate) mod image_contents;
 pub(crate) mod input_authority;
 pub(crate) mod input_delivery;
 pub(crate) mod live_presentation;
@@ -207,6 +214,8 @@ pub(crate) struct PaneRuntimeHost {
     wire_sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    /// The image contents this activation gives its clients.
+    pub(crate) image_contents: image_contents::ImageContents,
     /// The host's attach tokens, when it offered them.
     attach_tokens: Option<bmux_attach_token_state::AttachTokenPort>,
     /// This activation's output-push subscriptions.
@@ -282,6 +291,7 @@ impl PaneRuntimeHost {
             focus_revision: Arc::new(AtomicU64::new(0)),
             wire_sink: None,
             principals: None,
+            image_contents: image_contents::ImageContents::default(),
             attach_tokens: None,
             output_push: Arc::default(),
             readiness: Arc::default(),
@@ -606,6 +616,7 @@ impl PaneRuntimeHost {
             .map(bmux_plugin::wire_events::WireEventPort::into_sink);
         self.principals =
             bmux_plugin::connection_principals::PrincipalPort::for_activation(capabilities);
+        self.image_contents.take_ports(capabilities);
         self.attach_tokens = bmux_attach_token_state::AttachTokenPort::for_activation(capabilities);
         self
     }
@@ -22637,8 +22648,14 @@ exit 7"#
                 payload,
             );
             let bulk = interface_id == "attach-capture-slices-v1";
+            let contents = interface_id == "attach-image-contents-v1";
             async move {
-                let response = if bulk {
+                let response = if contents {
+                    serve_provider::<
+                        dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1,
+                    >(&host, context)
+                    .await
+                } else if bulk {
                     serve_provider::<
                         dyn bmux_pane_runtime_plugin_api::attach_capture_slices_v1::v1::AttachCaptureSlicesV1,
                     >(&host, context)
@@ -22801,6 +22818,141 @@ exit 7"#
             .attach_input(&zero_rpc_call(observer), session.0, b"nope".to_vec())
             .await;
         assert!(observer_result.is_err());
+    }
+
+    /// A client gets exactly what its panes show, in bounded parts, compressed when its
+    /// connection agreed to that, and nothing it was not told of.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn image_contents_are_fetched_in_parts_by_the_clients_told_of_them() {
+        use bmux_attach_image_protocol::CompressionId;
+        use bmux_image::{ImagePixelSize, ImagePosition};
+        use bmux_ipc::compression_policy::{
+            CompressionPolicy, ConnectionLocality, compression_capabilities,
+        };
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
+            ContentCompression, ContentError, client,
+        };
+
+        let session = SessionId(crate::ids::new_uuid());
+        let (local, remote) = (ClientId(Uuid::from_u128(1)), ClientId(Uuid::from_u128(2)));
+        let pane = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane]);
+        runtime.attached_clients.extend([local, remote]);
+        let images = Arc::clone(&runtime.panes[&pane].image_registry);
+        let manager = Arc::new(Mutex::new(manager_with_runtime(session, runtime)));
+        let mut host = PaneRuntimeHost::detached();
+        host.image_contents.set_capabilities(Arc::new(move |client| {
+            let locality = if client == remote.0 {
+                ConnectionLocality::Remote(CompressionPolicy::default())
+            } else {
+                ConnectionLocality::Local
+            };
+            Some(compression_capabilities(locality).into())
+        }));
+        host.install_runtime(|handles| {
+            handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&manager)));
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                ServerSessionRuntimeAdapter::new(manager),
+            ));
+        });
+        let show = |raw: Vec<u8>| {
+            images.lock().unwrap().handle_event(
+                bmux_image::ImageEvent::SixelImage {
+                    data: raw,
+                    position: ImagePosition { row: 0, col: 0 },
+                    pixel_size: ImagePixelSize {
+                        width: 8,
+                        height: 16,
+                    },
+                    filtered_byte_offset: 0,
+                },
+                8,
+                16,
+            );
+        };
+        // Larger than any reply may be.
+        let sixel: Vec<u8> = (0..=255_u8).flat_map(|byte| [byte; 6000]).collect();
+        show(sixel.clone());
+        for (caller, compression) in [
+            (local, ContentCompression::None),
+            (remote, ContentCompression::Zstd),
+        ] {
+            let mut dispatch = HistoryDispatch(caller.0, host.clone());
+            let early =
+                client::content_part(&mut dispatch, session.0, Uuid::nil(), 1, 0, 1000).await;
+            assert_eq!(early.unwrap(), Err(ContentError::Gone));
+            let told = client::image_deltas(&mut dispatch, session.0, vec![pane], vec![0])
+                .await
+                .unwrap()
+                .unwrap();
+            let [image] = told.deltas[0].added.as_slice() else {
+                panic!("one image is shown");
+            };
+            let content = &image.content;
+            assert_eq!(content.length, sixel.len() as u64);
+            let mut sent = Vec::new();
+            loop {
+                let part = client::content_part(
+                    &mut dispatch,
+                    session.0,
+                    told.epoch,
+                    content.id,
+                    sent.len() as u64,
+                    u32::MAX,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(part.compression, compression);
+                assert!(part.data.len() <= image_contents::MAX_PART_BYTES);
+                sent.extend_from_slice(&part.data);
+                if part.data.is_empty() || sent.len() as u64 == part.sent_length {
+                    break;
+                }
+            }
+            if compression == ContentCompression::Zstd {
+                assert!(sent.len() < sixel.len() / 10);
+                sent = bmux_ipc::compression::decompress_by_id_bounded(
+                    &sent,
+                    CompressionId::Zstd,
+                    sixel.len(),
+                )
+                .unwrap();
+            }
+            assert!(sent == sixel, "the content arrives whole");
+            assert_eq!(bmux_image::ImageBytes::from(sent).checksum(), content.checksum);
+
+            // Replaced meanwhile, it is still served from the cache; after the next deltas
+            // it is not, and what a client was told of another client's is no use to it.
+            let get = async |dispatch: &mut HistoryDispatch, epoch, id| {
+                client::content_part(dispatch, session.0, epoch, id, 0, 10)
+                    .await
+                    .unwrap()
+                    .map(|part| part.data.len())
+            };
+            images.lock().unwrap().reset();
+            assert_eq!(get(&mut dispatch, told.epoch, content.id).await, Ok(10));
+            let wrong_epoch = get(&mut dispatch, Uuid::nil(), content.id).await;
+            assert_eq!(wrong_epoch, Err(ContentError::Gone));
+            show(b"another".to_vec());
+            client::image_deltas(&mut dispatch, session.0, vec![pane], vec![0])
+                .await
+                .unwrap()
+                .unwrap();
+            let replaced = get(&mut dispatch, told.epoch, content.id).await;
+            assert_eq!(replaced, Err(ContentError::Gone));
+            let mut stranger = HistoryDispatch(Uuid::from_u128(3), host.clone());
+            let refused = get(&mut stranger, told.epoch, content.id).await;
+            assert_eq!(refused, Err(ContentError::NotAttached));
+            images.lock().unwrap().reset();
+            show(sixel.clone());
+        }
+        host.image_contents.forget_client(remote);
+        let mut dispatch = HistoryDispatch(remote.0, host.clone());
+        let forgotten =
+            client::content_part(&mut dispatch, session.0, Uuid::nil(), 2, 0, 1000).await;
+        assert_eq!(forgotten.unwrap(), Err(ContentError::Gone));
     }
 
     #[cfg(feature = "image-registry")]

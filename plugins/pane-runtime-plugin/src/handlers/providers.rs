@@ -9,6 +9,9 @@
 use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{
     self as capture_slices_api, CaptureRegion, CaptureSlices,
 };
+use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
+    self as contents_api, ContentError, ContentPart, PaneImageDeltas,
+};
 use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::{
     self as paced_frames_api, PacedFrameSubscription,
 };
@@ -53,6 +56,7 @@ use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::{
 use bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1 as view_size_api;
 use bmux_plugin_sdk::ServiceResponse;
 use bmux_plugin_sdk::author::{self, Call};
+use bmux_session_models::SessionId;
 use switchy_uuid::Uuid;
 
 use super::attach_commands::settled_admitted;
@@ -65,6 +69,7 @@ use super::attach_state::{
     ObservePaneFramesResetArgs, ObservedPaneArg, PaneGridSnapshotArgs, PaneOutputCursorArgs,
 };
 use super::pane_commands::settled;
+use crate::runtime::image_contents;
 use super::{execution, human_input, live_presentation, pointer_grid, spawn};
 
 /// A request the service boundary refused (an unsupported representation,
@@ -114,6 +119,48 @@ impl environment_api::v1::PaneRuntimeEnvironmentV1 for crate::PaneRuntimePlugin 
 }
 
 type AttachState<T> = author::Result<Result<T, AttachStateError>>;
+
+impl contents_api::v1::AttachImageContentsV1 for crate::PaneRuntimePlugin {
+    async fn image_deltas(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_ids: Vec<Uuid>,
+        since_sequences: Vec<u64>,
+    ) -> author::Result<Result<PaneImageDeltas, AttachStateError>> {
+        settled(self, cx, move |host, ctx| {
+            image_contents::deltas(
+                host,
+                SessionId(session_id),
+                &pane_ids,
+                &since_sequences,
+                attach_state::caller_client_id(ctx),
+            )
+        })
+        .await
+    }
+
+    async fn content_part(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        epoch: Uuid,
+        id: u64,
+        offset: u64,
+        max_bytes: u32,
+    ) -> author::Result<Result<ContentPart, ContentError>> {
+        settled(self, cx, move |host, ctx| {
+            image_contents::part(
+                host,
+                (SessionId(session_id), epoch, id),
+                offset,
+                max_bytes,
+                attach_state::caller_client_id(ctx),
+            )
+        })
+        .await
+    }
+}
 
 impl capture_slices_api::v1::AttachCaptureSlicesV1 for crate::PaneRuntimePlugin {
     async fn read_capture_slices(

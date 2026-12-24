@@ -327,6 +327,7 @@ pub(crate) fn client_connected(host: &crate::runtime::PaneRuntimeHost, client: C
 /// observer identity is reclaimed.
 pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
     super::output_push::forget_client(host, client.0);
+    host.image_contents.forget_client(client);
     with_restrictions(host, |r| {
         r.input_denied.remove(&client);
         r.pinned.remove(&client);

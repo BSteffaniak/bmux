@@ -51,7 +51,13 @@ impl ImageBytes {
         checksum
     }
 
-    pub(crate) fn content(&self) -> Option<u64> {
+    /// The id a cache gave these bytes, if it did.
+    #[must_use]
+    pub fn content_id(&self) -> Option<crate::content_cache::ContentId> {
+        self.content().map(crate::content_cache::ContentId)
+    }
+
+    fn content(&self) -> Option<u64> {
         // Acquire: whoever reads the number sees what the cache wrote before giving it.
         Some(self.0.content.load(Ordering::Acquire)).filter(|content| *content != 0)
     }
