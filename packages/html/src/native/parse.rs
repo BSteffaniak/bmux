@@ -172,6 +172,10 @@ impl PausingParser {
         loop {
             match status {
                 ParseStatus::NeedInput => status = self.parser.finish(),
+                // (Cut off by the memory limit, it does not run.)
+                ParseStatus::Script(_) if self.parser.sink_mut().dom.memory_full() => {
+                    status = self.parser.resume();
+                }
                 ParseStatus::Script(script) => {
                     std::mem::swap(&mut self.parser.sink_mut().dom, dom);
                     return Some(script);

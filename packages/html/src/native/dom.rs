@@ -17,6 +17,8 @@ pub struct NativeDom {
     pub adopted: std::collections::BTreeMap<u64, Vec<String>>,
     /// Bumped whenever `adopted` changes.
     pub adopted_generation: u64,
+    /// The bytes of the text in `adopted`.
+    adopted_bytes: usize,
 }
 
 impl NativeDom {
@@ -241,7 +243,22 @@ impl Dom for NativeDom {
                 self.adopted.insert(root.0, sheets);
             }
             self.adopted_generation += 1;
+            self.adopted_bytes = self.adopted.values().flatten().map(String::len).sum();
         }
+    }
+
+    fn memory_bytes(&self) -> u64 {
+        (self.dom.memory_bytes() + self.adopted_bytes) as u64
+    }
+
+    fn set_memory_limit(&mut self, bytes: u64) {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self.dom
+            .set_memory_limit(bytes.saturating_sub(self.adopted_bytes));
+    }
+
+    fn memory_full(&self) -> bool {
+        self.dom.memory_full()
     }
 
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {

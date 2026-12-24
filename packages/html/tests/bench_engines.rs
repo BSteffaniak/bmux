@@ -28,6 +28,9 @@
 //! # a profile of one workload grouped by subsystem (needs perf and symbols)
 //! scripts/bench-js-engines.sh cargo test --profile profiling -p bmux_html \
 //!     --features native,bmux_js --test bench_engines -- --profile react-todomvc
+//! # how much of `ResourceLimits::page_memory_bytes` the pages (or HTML files named) take:
+//! cargo test --release -p bmux_html --features native,bmux_js,canvas --test bench_engines \
+//!     -- --page-memory [page.html ...]
 //! # who owns each page's peak memory: resident set by mapping, the live Rust heap at its peak
 //! # by owner (allocation call stacks; slow, not a gate, needs the `profiling` profile's symbols)
 //! # (call stacks need the `peak-sites` feature; without it, or with `--no-stacks`, the resident
@@ -741,6 +744,36 @@ mod gates {
         (wall, c1.saturating_sub(c0), i1.saturating_sub(i0))
     }
 
+    /// `--page-memory`: the most bytes each page holds outside its script heap, as counted
+    /// for `ResourceLimits::page_memory_bytes`: the pages `--turns` loads, or HTML `files`
+    /// (without their subresources).
+    pub fn page_memory(files: &[String]) {
+        println!("| page ({ENGINE}) | source KiB | page memory KiB |");
+        println!("| --- | ---: | ---: |");
+        let peak = |document: &bmux_html::Document| {
+            let _ = document.layout(Viewport::new(80, 40));
+            frameworks::settle(document, &mut 0);
+            let _ = document.layout(Viewport::new(80, 40));
+            document.peak_page_memory().expect("a count") / 1024
+        };
+        if files.is_empty() {
+            for name in TURN_PAGES {
+                println!("| {name} | | {} |", peak(&turn_document(name)));
+            }
+        }
+        for file in files {
+            let source = std::fs::read(file).expect("an HTML file");
+            let source = String::from_utf8_lossy(&source);
+            let mut policy = PagePolicy::default();
+            policy.limits.page_memory_bytes = u64::MAX;
+            let document = HtmlEngine::native()
+                .load(&source, None, policy)
+                .expect("load");
+            let (size, bytes) = (source.len() / 1024, peak(&document));
+            println!("| {file} | {size} | {bytes} |");
+        }
+    }
+
     /// The turns `--turn-child` measures, in order.
     const TURN_KINDS: [&str; 4] = ["cold", "warm", "third", "fourth"];
 
@@ -1305,6 +1338,10 @@ fn main() {
                 "regressions against {path}:\n{}",
                 regressions.join("\n")
             );
+            return;
+        }
+        if let Some(at) = args.iter().position(|a| a == "--page-memory") {
+            gates::page_memory(&args[at + 1..]);
             return;
         }
         if args.iter().any(|a| a == "--cache-growth") {

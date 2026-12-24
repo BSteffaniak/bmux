@@ -36,6 +36,61 @@ pub struct Canvas2d {
     paints: Vec<Style>,
     /// The last image drawn, by pixel buffer, so repeated draws do not re-premultiply it.
     image_cache: Option<(Arc<[u8]>, Image)>,
+    held: Held,
+}
+
+/// About how many bytes a path keeps for one drawing command (arcs are several curves).
+const COMMAND_BYTES: u64 = 128;
+/// About how many bytes a saved state takes, without its clip.
+const STATE_BYTES: u64 = 512;
+
+/// What a canvas holds besides its bitmap, in bytes.
+#[derive(Default)]
+struct Held {
+    path: u64,
+    patterns: u64,
+    cached_image: u64,
+    /// The clip mask of each saved state, then of the current one: 0 when it has none of
+    /// its own.
+    clips: Vec<u64>,
+    /// The sum of `clips`, with the states.
+    states: u64,
+    /// The clip mask of the current state, when it is its own.
+    clip: u64,
+}
+
+impl Held {
+    /// Notes a call of a context method on a canvas of `pixels`.
+    fn note(&mut self, method: &str, pixels: u64) {
+        match method {
+            "beginPath" => self.path = 0,
+            "moveTo" | "lineTo" | "quadraticCurveTo" | "bezierCurveTo" | "rect" | "roundRect"
+            | "arc" | "ellipse" | "arcTo" | "closePath" => self.path += COMMAND_BYTES,
+            "clip" | "clipPath" => {
+                self.states = self.states - self.clip + pixels;
+                self.clip = pixels;
+            }
+            "save" => {
+                self.clips.push(self.clip);
+                self.clip = 0;
+                self.states += STATE_BYTES;
+            }
+            "restore" => {
+                if let Some(saved) = self.clips.pop() {
+                    self.states -= STATE_BYTES + self.clip;
+                    self.clip = saved;
+                }
+            }
+            "reset" => {
+                *self = Self {
+                    patterns: self.patterns,
+                    cached_image: self.cached_image,
+                    ..Self::default()
+                };
+            }
+            _ => {}
+        }
+    }
 }
 
 impl std::fmt::Debug for Canvas2d {
@@ -221,7 +276,15 @@ impl Canvas2d {
             },
             paints: Vec::new(),
             image_cache: None,
+            held: Held::default(),
         }
+    }
+
+    /// About how many bytes the canvas holds.
+    #[must_use]
+    pub const fn memory_bytes(&self) -> u64 {
+        let held = &self.held;
+        self.size.area() * 4 + held.path + held.patterns + held.cached_image + held.states
     }
 
     /// The bitmap size.
@@ -352,6 +415,7 @@ impl Canvas2d {
     fn add_paint(&mut self, style: Style) -> usize {
         if self.paints.len() >= MAX_PAINTS {
             self.paints.clear();
+            self.held.patterns = 0;
         }
         self.paints.push(style);
         self.paints.len() - 1
@@ -370,7 +434,9 @@ impl Canvas2d {
         let mut pattern = self.context.create_pattern(&source, repetition).ok()?;
         let [xx, yx, xy, yy, x0, y0] = transform;
         pattern.set_transform(Matrix::new(xx, yx, xy, yy, x0, y0));
-        Some(self.add_paint(Style::Pattern(Arc::new(pattern))))
+        let id = self.add_paint(Style::Pattern(Arc::new(pattern)));
+        self.held.patterns += image.size.area() * 4;
+        Some(id)
     }
 
     /// The bitmap encoded as a `data:` URL (PNG, the one format offered; `data:,` for an
@@ -399,6 +465,8 @@ impl Canvas2d {
                 return;
             };
             self.image_cache = Some((Arc::clone(&image.rgba), source.clone()));
+            // (The pixels as they came, and premultiplied.)
+            self.held.cached_image = image.size.area() * 8;
             source
         };
         let [sx, sy, sw, sh, dx, dy, dw, dh] = rect;
@@ -421,6 +489,7 @@ impl Canvas2d {
                 FillRule::NonZero
             }
         };
+        self.held.note(method, self.size.area());
         let context = &mut self.context;
         match method {
             "save" => context.save(),

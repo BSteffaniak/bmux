@@ -424,6 +424,10 @@ pub struct ResourceLimits {
     /// Largest heap, in bytes, a page's script runtime may allocate. A page
     /// that exceeds it stops running scripts; its last render stays.
     pub script_memory_bytes: u64,
+    /// Most bytes a page (with its frames) may hold outside its script heap: elements, text
+    /// and attributes, canvases, decoded images, blobs. Scripts of a page past it stop and
+    /// markup past it is left out; what it shows stays.
+    pub page_memory_bytes: u64,
     /// Longest CPU time, in milliseconds, one script turn may run: one
     /// script element, one timer or animation frame, or one event's
     /// listeners. The turn is interrupted; later turns still run.
@@ -439,6 +443,8 @@ impl ResourceLimits {
     pub const DEFAULT_MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
     /// The default script heap bound (256 MiB).
     pub const DEFAULT_SCRIPT_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+    /// The default page memory bound (256 MiB).
+    pub const DEFAULT_PAGE_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
     /// The default CPU time of one script turn (10 s). Large libraries take
     /// seconds to evaluate the first time; later loads use cached bytecode.
     pub const DEFAULT_SCRIPT_TURN_MS: u64 = 10_000;
@@ -452,6 +458,7 @@ impl Default for ResourceLimits {
             island_max_px: Self::DEFAULT_ISLAND_MAX_PX,
             max_asset_bytes: Self::DEFAULT_MAX_ASSET_BYTES,
             script_memory_bytes: Self::DEFAULT_SCRIPT_MEMORY_BYTES,
+            page_memory_bytes: Self::DEFAULT_PAGE_MEMORY_BYTES,
             script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
             storage_bytes: Self::DEFAULT_STORAGE_BYTES,
         }

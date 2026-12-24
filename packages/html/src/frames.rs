@@ -28,6 +28,8 @@ pub struct Subdocument {
     pub id: FrameId,
     /// The frame document's page.
     pub page: SharedPage,
+    /// What goes when the frame does (its part of the page's memory).
+    pub held: Option<std::rc::Rc<dyn std::any::Any>>,
 }
 
 impl std::fmt::Debug for Subdocument {

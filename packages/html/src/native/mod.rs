@@ -285,7 +285,15 @@ impl NativePage {
     /// script; [`Page::next_parser_script`] drives it on (any other use finishes it).
     #[must_use]
     pub fn load(source: &str, assets: AssetLoader, scripting: bool) -> Self {
+        let memory = assets.policy().limits.page_memory_bytes;
+        Self::load_within(source, assets, scripting, memory)
+    }
+
+    /// [`Self::load`] with at most `memory` bytes for the document.
+    #[must_use]
+    pub fn load_within(source: &str, assets: AssetLoader, scripting: bool, memory: u64) -> Self {
         let mut native = NativeDom::default();
+        native.set_memory_limit(memory);
         let document = native.dom.document();
         native.dom.set_document_url(document, assets.base());
         let (parser, pause) = PausingParser::new(source, scripting, &mut native.dom);
@@ -2446,6 +2454,18 @@ impl Dom for NativePage {
     fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
         self.native.set_adopted_style_sheets(root, sheets);
     }
+
+    fn memory_bytes(&self) -> u64 {
+        self.native.memory_bytes()
+    }
+
+    fn set_memory_limit(&mut self, bytes: u64) {
+        self.native.set_memory_limit(bytes);
+    }
+
+    fn memory_full(&self) -> bool {
+        self.native.memory_full()
+    }
 }
 
 impl StyleEngine for NativePage {
@@ -3347,6 +3367,7 @@ mod tests {
             crate::frames::Subdocument {
                 id: crate::models::FrameId(3),
                 page: std::rc::Rc::clone(&child),
+                held: None,
             },
         );
         (parent, element, child)
@@ -3888,6 +3909,7 @@ mod tests {
             crate::frames::Subdocument {
                 id: frame,
                 page: std::rc::Rc::clone(&child),
+                held: None,
             },
         );
         let snapshot = parent.relayout(Viewport::new(40, 12)).expect("layout");

@@ -6,6 +6,8 @@
 //! calls). Hosts implement it over their own engine seams; nothing here names
 //! a DOM, layout, or JavaScript engine type.
 
+use std::rc::Rc;
+
 use bmux_html_models::{
     ConsoleLevel, DispatchFlags, DispatchInit, DispatchStep, EventTargetId, ListenOptions, NodeId,
     Viewport,
@@ -128,6 +130,25 @@ pub enum UrlChange {
 /// given a node that no longer exists return `None`, an empty value, or an
 /// error.
 pub trait WebHost {
+    // ---- memory ----
+
+    /// Has the host call `stop` once when the page exceeds its memory bound
+    /// ([`bmux_html_models::ResourceLimits::page_memory_bytes`]): it interrupts scripts.
+    fn watch_memory(&self, stop: Rc<dyn Fn()>) {
+        let _ = stop;
+    }
+    /// Whether the page exceeded its memory bound (it stays so).
+    fn memory_over(&self) -> bool {
+        false
+    }
+    /// Whether the page holds so much that it is worth collecting the script heap, whose
+    /// garbage may be all that refers to much of it.
+    fn wants_collection(&self) -> bool {
+        false
+    }
+    /// Notes that garbage was collected and what it held released.
+    fn collected(&self) {}
+
     // ---- tree ----
 
     /// The document node.

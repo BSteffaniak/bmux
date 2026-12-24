@@ -236,6 +236,22 @@ pub trait Dom {
     fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
         let _ = (root, sheets);
     }
+
+    /// The bytes the document's nodes, attributes and text hold (0: not counted).
+    fn memory_bytes(&self) -> u64 {
+        0
+    }
+
+    /// Leave out what markup (the document's own, or [`Self::set_inner_html`]) would add
+    /// past `bytes` of [`Self::memory_bytes`]. The default has no limit.
+    fn set_memory_limit(&mut self, bytes: u64) {
+        let _ = bytes;
+    }
+
+    /// Whether markup may have been left out for the memory limit.
+    fn memory_full(&self) -> bool {
+        false
+    }
 }
 
 /// The cascade over a [`Dom`].
@@ -981,6 +997,12 @@ pub trait ScriptEngine {
 
     /// Whether canvas pixels changed since the last call.
     fn take_painted(&mut self) -> bool;
+
+    /// The most bytes the page and its frames held at once outside the script heap, as
+    /// counted for [`crate::models::ResourceLimits::page_memory_bytes`].
+    fn peak_page_memory(&self) -> u64 {
+        0
+    }
 
     /// Whether scripts laid the document out themselves since the last call (a geometry query
     /// after a change), so the host's latest layout no longer shows the document.

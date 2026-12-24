@@ -323,6 +323,10 @@ impl JsEngine for BmuxJsEngine {
         self.deadline.set(deadline);
     }
 
+    fn deadline(&self) -> Rc<Cell<Option<Instant>>> {
+        Rc::clone(&self.deadline)
+    }
+
     fn setup_done(&self) {
         // The second setup of the process freezes its table (a process that opens one
         // document never pays for a base it would not use).

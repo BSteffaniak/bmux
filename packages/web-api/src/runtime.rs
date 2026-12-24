@@ -7,6 +7,7 @@
 //! implements them (`QuickJS` today, an owned engine later) runs the same web
 //! platform unchanged.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -770,6 +771,8 @@ pub trait JsEngine: Sized {
     }
     /// Interrupt running scripts once `deadline` passes (`None`: never).
     fn set_deadline(&self, deadline: Option<Instant>);
+    /// The deadline, to interrupt scripts from within a call they make.
+    fn deadline(&self) -> Rc<Cell<Option<Instant>>>;
     /// Resolve and load module scripts through `loader`.
     fn set_module_loader(&self, loader: Rc<dyn ModuleLoader>);
     /// Run `body` in the engine.

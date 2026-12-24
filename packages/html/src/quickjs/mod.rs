@@ -26,6 +26,7 @@ use crate::models::{
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, PixelSize,
     RasterImage, ResourceLimits, Viewport,
 };
+use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, NodeKind, ScriptEngine, ScriptRequest, ScrollAlign, SharedPage, script_stopped,
@@ -37,6 +38,12 @@ use crate::seams::{
 type Engine = bmux_web_api::bmux_js::BmuxJsEngine;
 #[cfg(all(feature = "quickjs", not(feature = "bmux_js")))]
 type Engine = bmux_web_api::quickjs::QuickJsEngine;
+
+/// The error of whatever would grow a page past its memory bound (its scripts stop then).
+const MEMORY_FULL: &str = "the page exceeded its memory bound";
+
+/// About what a frame takes besides its document.
+const FRAME_BYTES: u32 = 512 * 1024;
 
 /// Decoded images scripts load (by URL), with handles canvases draw from.
 #[derive(Default)]
@@ -87,8 +94,9 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
 }
 
 /// Makes the page of a frame's document with the same backend as its parent: its HTML
-/// source, parsed to the end (the web platform runs its scripts), under `assets`.
-pub type FramePages = Rc<dyn Fn(&str, AssetLoader) -> SharedPage>;
+/// source, parsed to the end (the web platform runs its scripts), under `assets`, with at
+/// most the bytes of memory given for its document.
+pub type FramePages = Rc<dyn Fn(&str, AssetLoader, u64) -> SharedPage>;
 
 impl PageHost {
     /// The source, URL, whether it inherits its parent's origin, and response of a frame's
@@ -243,6 +251,17 @@ pub struct PageHost {
     #[cfg(feature = "canvas")]
     pub canvases: RefCell<BTreeMap<NodeId, crate::canvas::Canvas2d>>,
     pub canvas_sizes: RefCell<BTreeMap<NodeId, PixelSize>>,
+    /// What the page and its frames hold, with this document's part.
+    pub memory: MemoryShare,
+    /// What `canvases` hold.
+    pub canvas_bytes: Cell<u64>,
+    /// The sizes of the blobs with URLs, by URL.
+    pub blobs: RefCell<BTreeMap<String, u64>>,
+    /// What `blobs` hold.
+    pub blob_bytes: Cell<u64>,
+    /// What the document of a frame held once loaded, which counts apart (as long as its
+    /// page shows the frame).
+    pub loaded_bytes: u64,
     /// A geometry query laid the changed document out during a turn, so the host's last
     /// layout is stale even though the page no longer needs one.
     pub relaid: Cell<bool>,
@@ -258,7 +277,12 @@ pub struct PageHost {
 impl PageHost {
     /// Show `page` (a frame's document) in the `<iframe>` `element`, under a new frame id
     /// (past `FrameId::MAX` frames a frame runs but does not show).
-    fn show_frame(&self, element: NodeId, page: &SharedPage) -> bmux_html_models::FrameId {
+    fn show_frame(
+        &self,
+        element: NodeId,
+        page: &SharedPage,
+        held: Rc<MemoryShare>,
+    ) -> bmux_html_models::FrameId {
         let id = self.frame_ids.get().saturating_add(1);
         if id > bmux_html_models::FrameId::MAX {
             return bmux_html_models::FrameId::TOP;
@@ -270,6 +294,7 @@ impl PageHost {
                 crate::frames::Subdocument {
                     id: bmux_html_models::FrameId(id),
                     page: Rc::clone(page),
+                    held: Some(held),
                 },
             );
         }
@@ -282,9 +307,63 @@ impl PageHost {
             .borrow_mut()
             .retain(|node, _| page.kind(*node).is_some());
         #[cfg(feature = "canvas")]
-        self.canvases
-            .borrow_mut()
-            .retain(|node, _| page.kind(*node).is_some());
+        {
+            let mut bytes = 0;
+            self.canvases.borrow_mut().retain(|node, canvas| {
+                let kept = page.kind(*node).is_some();
+                if kept {
+                    bytes += canvas.memory_bytes();
+                }
+                kept
+            });
+            self.canvas_bytes.set(bytes);
+        }
+    }
+
+    /// What this document holds outside the script heap, in bytes.
+    fn memory_bytes(&self) -> u64 {
+        let requests = self.requests.borrow().len() * size_of::<ScriptRequest>();
+        let document = self.page.borrow().memory_bytes();
+        document.saturating_sub(self.loaded_bytes)
+            + self.images.borrow().bytes as u64
+            + self.canvas_bytes.get()
+            + self.blob_bytes.get()
+            + requests as u64
+    }
+
+    /// Whether the page may grow by `bytes`. Past its bound its scripts are stopped, and
+    /// nothing may grow it any more.
+    fn may_grow(&self, bytes: usize) -> bool {
+        self.memory.admits(self.memory_bytes(), bytes as u64)
+    }
+
+    /// Has the host do `activation`, whose strings hold `bytes`.
+    fn ask(&self, activation: Activation, bytes: usize) {
+        let bytes = bytes + size_of::<Activation>();
+        if self.may_grow(bytes) {
+            self.memory.page.ask(bytes as u64);
+            self.activations.borrow_mut().push(activation);
+        }
+    }
+
+    /// Runs `body` on the canvas of `node`, if it has one, and counts what it holds then.
+    #[cfg(feature = "canvas")]
+    fn on_canvas<T>(
+        &self,
+        node: NodeId,
+        body: impl FnOnce(&mut crate::canvas::Canvas2d) -> T,
+    ) -> Option<T> {
+        if !self.may_grow(0) {
+            return None;
+        }
+        let mut canvases = self.canvases.borrow_mut();
+        let canvas = canvases.get_mut(&node)?;
+        let before = canvas.memory_bytes();
+        let result = body(canvas);
+        self.canvas_bytes
+            .set(self.canvas_bytes.get() + canvas.memory_bytes() - before);
+        drop(canvases);
+        Some(result)
     }
 
     /// The pixels of an image handle, or of another canvas when `from_canvas`.
@@ -383,18 +462,29 @@ impl WebHost for PageHost {
     }
 
     fn create_element(&self, tag: &str) -> NodeId {
+        // (Past the bound the scripts are being stopped; an ordinary name costs nothing.)
+        let tag = if self.may_grow(0) || tag.len() < 32 {
+            tag
+        } else {
+            "span"
+        };
         self.page.borrow_mut().create_element(tag)
     }
 
     fn create_element_ns(&self, namespace: &str, tag: &str) -> NodeId {
+        if !self.may_grow(0) {
+            return self.create_element(tag);
+        }
         self.page.borrow_mut().create_element_ns(namespace, tag)
     }
 
     fn create_text(&self, text: &str) -> NodeId {
+        let text = if self.may_grow(text.len()) { text } else { "" };
         self.page.borrow_mut().create_text(text)
     }
 
     fn create_comment(&self, text: &str) -> NodeId {
+        let text = if self.may_grow(text.len()) { text } else { "" };
         self.page.borrow_mut().create_comment(text)
     }
 
@@ -404,6 +494,8 @@ impl WebHost for PageHost {
         child: NodeId,
         before: Option<NodeId>,
     ) -> Result<(), String> {
+        // (Changes are held until the next style flush.)
+        self.may_grow(0);
         self.page
             .borrow_mut()
             .insert_before(parent, child, before)
@@ -424,6 +516,9 @@ impl WebHost for PageHost {
     }
 
     fn set_attribute(&self, node: NodeId, name: &str, value: &str) -> Result<(), String> {
+        if !self.may_grow(name.len() + value.len()) {
+            return Err(MEMORY_FULL.to_string());
+        }
         self.page
             .borrow_mut()
             .set_attribute(node, name, value)
@@ -443,14 +538,24 @@ impl WebHost for PageHost {
     }
 
     fn set_text_content(&self, node: NodeId, text: &str) {
-        let _ = self.page.borrow_mut().set_text_content(node, text);
+        if self.may_grow(text.len()) {
+            let _ = self.page.borrow_mut().set_text_content(node, text);
+        }
     }
 
     fn set_inner_html(&self, node: NodeId, html: &str) -> Result<(), String> {
-        self.page
-            .borrow_mut()
-            .set_inner_html(node, html)
-            .map_err(|error| error.message)
+        if !self.may_grow(0) {
+            return Err(MEMORY_FULL.to_string());
+        }
+        let result = {
+            let mut page = self.page.borrow_mut();
+            let limit = page.memory_bytes().saturating_add(self.memory.page.left());
+            page.set_memory_limit(limit);
+            page.set_inner_html(node, html)
+        };
+        // (Markup may hold less than its length, or far more.)
+        self.may_grow(0);
+        result.map_err(|error| error.message)
     }
 
     fn element_by_id(&self, id: &str) -> Option<NodeId> {
@@ -496,6 +601,9 @@ impl WebHost for PageHost {
         callback: u64,
         options: ListenOptions,
     ) -> bool {
+        if !self.may_grow(event_type.len()) {
+            return false;
+        }
         self.page
             .borrow_mut()
             .listen(target, event_type, callback, options)
@@ -524,6 +632,9 @@ impl WebHost for PageHost {
     }
 
     fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
+        if !self.may_grow(0) {
+            return Err("NotSupportedError".to_string());
+        }
         self.page
             .borrow_mut()
             .attach_shadow(host, mode != "closed")
@@ -535,9 +646,11 @@ impl WebHost for PageHost {
     }
 
     fn set_adopted_style_sheets(&self, root: NodeId, sheets: Vec<String>) {
-        self.page
-            .borrow_mut()
-            .set_adopted_style_sheets(root, sheets);
+        if self.may_grow(sheets.iter().map(String::len).sum()) {
+            self.page
+                .borrow_mut()
+                .set_adopted_style_sheets(root, sheets);
+        }
     }
 
     fn node_rect(&self, node: NodeId) -> Option<[f64; 4]> {
@@ -624,7 +737,7 @@ impl WebHost for PageHost {
     }
 
     fn open_window(&self, href: &str, target: &str, noopener: bool, handle: u64) -> bool {
-        self.activations.borrow_mut().push(Activation::OpenWindow {
+        let activation = Activation::OpenWindow {
             href: if href.is_empty() {
                 String::new()
             } else {
@@ -633,22 +746,22 @@ impl WebHost for PageHost {
             target: target.to_string(),
             noopener,
             handle,
-        });
+        };
+        self.ask(activation, href.len() + target.len());
         true
     }
 
     fn post_to_window(&self, handle: u64, data: &str, target_origin: &str) {
-        self.activations.borrow_mut().push(Activation::PostMessage {
+        let activation = Activation::PostMessage {
             handle,
             data: data.to_string(),
             target_origin: target_origin.to_string(),
-        });
+        };
+        self.ask(activation, data.len() + target_origin.len());
     }
 
     fn close_window(&self, handle: u64) {
-        self.activations
-            .borrow_mut()
-            .push(Activation::CloseWindow { handle });
+        self.ask(Activation::CloseWindow { handle }, 0);
     }
 
     fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
@@ -696,8 +809,16 @@ impl WebHost for PageHost {
                 return None;
             }
         };
-        let page = pages(&source, assets.clone());
-        let frame = self.show_frame(element, &page);
+        if !self.may_grow(FRAME_BYTES as usize) {
+            return None;
+        }
+        let page = pages(&source, assets.clone(), self.memory.page.left());
+        // The document as it loads counts while the page shows it, with scripts or without;
+        // what it grows by, while its scripts are there.
+        let loaded = page.borrow().memory_bytes();
+        let held = MemoryShare::new(Rc::clone(&self.memory.page));
+        held.count(u64::from(FRAME_BYTES) + loaded);
+        let frame = self.show_frame(element, &page, Rc::new(held));
         let host = Rc::new(Self {
             page,
             assets,
@@ -719,6 +840,11 @@ impl WebHost for PageHost {
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(BTreeMap::new()),
             images: RefCell::new(Images::default()),
+            memory: MemoryShare::new(Rc::clone(&self.memory.page)),
+            canvas_bytes: Cell::new(0),
+            blobs: RefCell::new(BTreeMap::new()),
+            blob_bytes: Cell::new(0),
+            loaded_bytes: loaded,
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
@@ -750,9 +876,9 @@ impl WebHost for PageHost {
     }
 
     fn navigate(&self, href: &str) {
-        self.activations.borrow_mut().push(Activation::Navigate {
-            href: self.assets.resolve_href(href),
-        });
+        let href = self.assets.resolve_href(href);
+        let bytes = href.len();
+        self.ask(Activation::Navigate { href }, bytes);
     }
 
     fn url_changed(&self, href: &str, _change: UrlChange) {
@@ -771,7 +897,11 @@ impl WebHost for PageHost {
 
     fn submit(&self, form: NodeId, submitter: Option<NodeId>) {
         match crate::controls::submission(&*self.page.borrow(), &self.assets, form, submitter) {
-            Some(activation) => self.activations.borrow_mut().push(activation),
+            Some(activation) => {
+                // (About what the form's controls hold.)
+                let bytes = format!("{activation:?}").len();
+                self.ask(activation, bytes);
+            }
             None => self.log(
                 ConsoleLevel::Error,
                 "refused to submit a form: its action violates the page's Content Security \
@@ -791,15 +921,35 @@ impl WebHost for PageHost {
 
     fn bridge_call(&self, global: &str, method: &str, payload: &str) -> Option<String> {
         let bridge = self.hooks.bridges.iter().find(|b| b.global == global)?;
-        self.activations.borrow_mut().push(Activation::HostMessage {
+        let activation = Activation::HostMessage {
             bridge: global.to_string(),
             method: method.to_string(),
             payload: payload.to_string(),
-        });
+        };
+        self.ask(activation, global.len() + method.len() + payload.len());
         bridge
             .handler
             .as_ref()
             .and_then(|handler| handler.call(global, method, payload))
+    }
+
+    fn watch_memory(&self, stop: Rc<dyn Fn()>) {
+        self.memory.page.on_stop(stop);
+    }
+
+    fn memory_over(&self) -> bool {
+        !self.may_grow(0)
+    }
+
+    fn wants_collection(&self) -> bool {
+        self.memory.count(self.memory_bytes());
+        self.memory.page.wants_collection()
+    }
+
+    fn collected(&self) {
+        self.sweep_canvases();
+        self.memory.count(self.memory_bytes());
+        self.memory.page.collected();
     }
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -917,10 +1067,21 @@ impl WebHost for PageHost {
     }
 
     fn register_blob(&self, url: &str, bytes: Vec<u8>, content_type: &str) {
+        let size = bytes.len() + url.len();
+        if !self.may_grow(size) {
+            return;
+        }
+        let size = size as u64;
+        let old = self.blobs.borrow_mut().insert(url.to_string(), size);
+        self.blob_bytes
+            .set(self.blob_bytes.get() + size - old.unwrap_or(0));
         self.assets.register_blob(url, bytes, content_type);
     }
 
     fn revoke_blob(&self, url: &str) {
+        if let Some(size) = self.blobs.borrow_mut().remove(url) {
+            self.blob_bytes.set(self.blob_bytes.get() - size);
+        }
         self.assets.revoke_blob(url);
     }
 
@@ -984,6 +1145,9 @@ impl WebHost for PageHost {
             .fetch_for(url, bmux_web_fetch::Destination::Image)
             .map_err(|error| error.message)?;
         let image = decode_image(&bytes).ok_or("the image cannot be decoded")?;
+        if !self.may_grow(image.rgba.len()) {
+            return Err(MEMORY_FULL.to_string());
+        }
         let size = image.size;
         let handle = self.images.borrow_mut().insert(url, image);
         Ok(LoadedImage {
@@ -999,11 +1163,21 @@ impl WebHost for PageHost {
 
         let size = pixel_size(width, height);
         let max_pixels = self.limits.island_max_px.saturating_mul(4);
-        let mut canvases = self.canvases.borrow_mut();
-        let same = canvases
+        let old = self
+            .canvases
+            .borrow()
             .get(&node)
-            .is_some_and(|canvas| canvas.size() == size);
-        if reset || !same {
+            .map(|canvas| (canvas.size(), canvas.memory_bytes()));
+        if reset || old.is_none_or(|(old, _)| old != size) {
+            let bytes = if size.area() > max_pixels {
+                0
+            } else {
+                size.area() * 4
+            };
+            let old = old.map_or(0, |(_, bytes)| bytes);
+            if bytes > old && !self.may_grow(usize::try_from(bytes - old).unwrap_or(usize::MAX)) {
+                return;
+            }
             let canvas = Canvas2d::new(size, max_pixels);
             if canvas.size() != size {
                 self.log(
@@ -1014,7 +1188,9 @@ impl WebHost for PageHost {
                     ),
                 );
             }
-            canvases.insert(node, canvas);
+            self.canvas_bytes
+                .set(self.canvas_bytes.get() + canvas.memory_bytes() - old);
+            self.canvases.borrow_mut().insert(node, canvas);
         }
         self.canvas_sizes.borrow_mut().insert(node, size);
     }
@@ -1036,8 +1212,7 @@ impl WebHost for PageHost {
     ) -> Option<Vec<f64>> {
         #[cfg(feature = "canvas")]
         {
-            let mut canvases = self.canvases.borrow_mut();
-            canvases.get_mut(&node)?.call(method, args, text)
+            self.on_canvas(node, |canvas| canvas.call(method, args, text))?
         }
         #[cfg(not(feature = "canvas"))]
         {
@@ -1107,11 +1282,10 @@ impl WebHost for PageHost {
             #[allow(clippy::cast_precision_loss)]
             // Paint indexes are bounded (see `create_pattern`).
             let index = image.and_then(|image| {
-                self.canvases
-                    .borrow_mut()
-                    .get_mut(&node)?
-                    .create_pattern(&image, repetition, transform)
-                    .map(|index| index as f64)
+                self.on_canvas(node, |canvas| {
+                    canvas.create_pattern(&image, repetition, transform)
+                })?
+                .map(|index| index as f64)
             });
             index.unwrap_or(-1.0)
         }
@@ -1144,9 +1318,8 @@ impl WebHost for PageHost {
         #[cfg(feature = "canvas")]
         {
             let image = self.canvas_source(source, from_canvas);
-            if let (Some(image), Some(canvas)) = (image, self.canvases.borrow_mut().get_mut(&node))
-            {
-                canvas.draw_image(&image, rect);
+            if let Some(image) = image {
+                self.on_canvas(node, |canvas| canvas.draw_image(&image, rect));
             }
         }
         #[cfg(not(feature = "canvas"))]
@@ -1256,6 +1429,11 @@ impl QuickJs {
             requests: RefCell::new(Vec::new()),
             storage: RefCell::new(storage),
             images: RefCell::new(Images::default()),
+            memory: MemoryShare::new(PageMemory::new(limits.page_memory_bytes)),
+            canvas_bytes: Cell::new(0),
+            blobs: RefCell::new(BTreeMap::new()),
+            blob_bytes: Cell::new(0),
+            loaded_bytes: 0,
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
@@ -1456,7 +1634,7 @@ impl QuickJs {
                 "__bmux.setCurrentScript(-1); __bmux.scriptDone({id}, {ok}, {external}); \
                  __bmuxParserWrites.end()"
             ))?;
-            if !written.is_empty() {
+            if !written.is_empty() && self.host.may_grow(written.len()) {
                 self.host.page.borrow_mut().parser_write(&written);
             }
         }
@@ -1589,6 +1767,7 @@ impl ScriptEngine for QuickJs {
     }
 
     fn take_activations(&mut self) -> Vec<Activation> {
+        self.host.memory.page.answered();
         std::mem::take(&mut *self.host.activations.borrow_mut())
     }
 
@@ -1598,6 +1777,11 @@ impl ScriptEngine for QuickJs {
 
     fn take_console(&mut self) -> Vec<ConsoleMessage> {
         self.host.console.borrow_mut().take()
+    }
+
+    fn peak_page_memory(&self) -> u64 {
+        self.host.memory.count(self.host.memory_bytes());
+        self.host.memory.page.peak()
     }
 
     fn take_relaid(&mut self) -> bool {

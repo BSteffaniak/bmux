@@ -165,6 +165,10 @@ impl JsEngine for QuickJsEngine {
         self.deadline.set(deadline);
     }
 
+    fn deadline(&self) -> Rc<Cell<Option<Instant>>> {
+        Rc::clone(&self.deadline)
+    }
+
     fn set_module_loader(&self, loader: Rc<dyn ModuleLoader>) {
         *self.loader.borrow_mut() = Some(loader);
     }

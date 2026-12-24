@@ -65,6 +65,8 @@ pub struct Hosted {
     pub hooks: ScriptHooks,
     /// Activations not yet reported.
     pub activations: Vec<Activation>,
+    /// The most the page held outside its script heap, once its scripts are gone.
+    pub peak_page_memory: u64,
     /// Console messages not yet taken.
     pub console: ConsoleBuffer,
     /// Script requests not yet carried out.
@@ -106,6 +108,7 @@ impl Hosted {
             script: None,
             hooks: ScriptHooks::default(),
             activations: Vec::new(),
+            peak_page_memory: 0,
             console: ConsoleBuffer::default(),
             requests: Vec::new(),
             pressed: None,
@@ -139,7 +142,7 @@ impl Hosted {
         self.log(ConsoleLevel::Error, text.to_string());
     }
 
-    fn log(&mut self, level: ConsoleLevel, text: String) {
+    pub(crate) fn log(&mut self, level: ConsoleLevel, text: String) {
         let message = bounded(ConsoleMessage { level, text });
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
@@ -197,6 +200,9 @@ impl Hosted {
 
     fn drop_script(&mut self) {
         let engine = self.script.take();
+        if let Some(engine) = &engine {
+            self.peak_page_memory = engine.peak_page_memory();
+        }
         let _ = catch_unwind(AssertUnwindSafe(move || drop(engine)));
         // Most often the page filled its memory bound: do not keep that much for the process.
         #[cfg(feature = "bmux_js")]
@@ -532,8 +538,26 @@ impl Document {
         self.with_page(|hosted| std::mem::take(&mut hosted.activations))
     }
 
+    /// The most bytes the page held at once outside its script heap, as counted for
+    /// [`crate::models::ResourceLimits::page_memory_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn peak_page_memory(&self) -> Result<u64, HtmlError> {
+        self.with_page(|hosted| {
+            hosted.script.as_ref().map_or_else(
+                || {
+                    let now = hosted.page.borrow().memory_bytes();
+                    hosted.peak_page_memory.max(now)
+                },
+                |script| script.peak_page_memory(),
+            )
+        })
+    }
+
     /// Console messages logged since the last call (at most the latest
-    /// thousand).
+    /// thousand, and the latest two megabytes of text).
     ///
     /// # Errors
     ///

@@ -684,6 +684,13 @@ impl<E: JsEngine> WebPlatform<E> {
             },
             host.hosts_events(),
         )?;
+        let deadline = engine.deadline();
+        host.watch_memory(Rc::new(move || {
+            // (Only while scripts run: the next turn sees the bound itself.)
+            if deadline.get().is_some() {
+                deadline.set(Some(Instant::now()));
+            }
+        }));
         let modules = Rc::new(PageModules::new(Rc::clone(&host)));
         let compile_active = Rc::new(std::cell::Cell::new(false));
         let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
@@ -749,6 +756,31 @@ impl<E: JsEngine> WebPlatform<E> {
         Stopped(reason.to_string())
     }
 
+    fn stop_for_page_memory(&mut self) -> Stopped {
+        self.stop(&format!(
+            "the page exceeded its {} byte page memory bound",
+            self.limits.page_memory_bytes
+        ))
+    }
+
+    /// Collects garbage and releases the detached nodes only it referred to.
+    fn release_garbage(&self) {
+        let state = &self.state;
+        // (Some engines run finalizers as jobs, after the collection that found them.)
+        for _ in 0..2 {
+            self.engine.collect_garbage();
+            self.engine.enter(|rt| {
+                for thrown in rt.perform_microtask_checkpoint() {
+                    report_exception(rt, state, rt.throw(thrown));
+                }
+                if let Err(error) = crate::frames::release_wrappers(rt, state) {
+                    report_exception(rt, state, error);
+                }
+            });
+        }
+        state.host.collected();
+    }
+
     /// Run one turn: `body` under the CPU budget, then pending microtasks. An
     /// uncaught exception is reported to the console; exceeding a bound is
     /// reported and, when repeated (or for memory), stops scripts.
@@ -757,6 +789,9 @@ impl<E: JsEngine> WebPlatform<E> {
         body: impl for<'js> FnOnce(&E::Runtime<'js>, &Rc<State>) -> JsResult<T>,
     ) -> Result<T, Stopped> {
         self.check_running()?;
+        if self.state.host.memory_over() {
+            return Err(self.stop_for_page_memory());
+        }
         let deadline = Instant::now() + Duration::from_millis(self.limits.script_turn_ms);
         self.engine.set_deadline(Some(deadline));
         let state = Rc::clone(&self.state);
@@ -814,7 +849,13 @@ impl<E: JsEngine> WebPlatform<E> {
         });
         failures.extend(self.state.fault.borrow_mut().take());
         let overran = Instant::now() >= deadline;
+        if self.state.host.wants_collection() {
+            self.release_garbage();
+        }
         self.engine.set_deadline(None);
+        if self.state.host.memory_over() {
+            return Err(self.stop_for_page_memory());
+        }
         if failures.iter().any(|text| text.contains("out of memory")) {
             return Err(self.stop(&format!(
                 "the page exceeded its {} byte script memory bound",

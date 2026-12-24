@@ -64,6 +64,8 @@ mod console;
 mod controls;
 mod document;
 pub mod frames;
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+mod page_memory;
 mod raster;
 mod script;
 mod seams;
@@ -309,7 +311,7 @@ impl HtmlEngine {
                     );
                     #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                     let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
-                        move |source: &str, assets: AssetLoader| {
+                        move |source: &str, assets: AssetLoader, _memory: u64| {
                             let page =
                                 simulator::SimulatorPage::load(source, assets.clone(), &options);
                             apply_document_metadata(&page, &assets, MetadataUntil::End);
@@ -332,15 +334,17 @@ impl HtmlEngine {
                 let mut hosted =
                     document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
                 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
-                let frames: Option<quickjs::FramePages> =
-                    Some(std::rc::Rc::new(|source: &str, assets: AssetLoader| {
+                let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
+                    |source: &str, assets: AssetLoader, memory: u64| {
                         // Parsed to the end: the web platform runs the frame's scripts.
-                        let mut page = native::NativePage::load(source, assets.clone(), false);
+                        let mut page =
+                            native::NativePage::load_within(source, assets.clone(), false, memory);
                         while page.next_parser_script().is_some() {}
                         apply_document_metadata(&page, &assets, MetadataUntil::End);
                         let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                         page
-                    }));
+                    },
+                ));
                 #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
                 let frames = None;
                 start_scripts(&mut hosted, hooks, frames);
@@ -352,6 +356,13 @@ impl HtmlEngine {
                         &hosted.assets,
                         MetadataUntil::End,
                     );
+                    if hosted.page.borrow().memory_full() {
+                        let bound = hosted.assets.policy().limits.page_memory_bytes;
+                        hosted.log(
+                            models::ConsoleLevel::Error,
+                            format!("the page is cut off at its {bound} byte page memory bound"),
+                        );
+                    }
                 }
                 Ok(hosted)
             }),
