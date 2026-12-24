@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use bmux_error::Result;
 use serde_json::{Value, json};
-use switchy_async::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use std::io::Write as _;
 
 use super::cli;
 use super::{Driver, ScreenDetail};
@@ -24,9 +24,7 @@ assertions, `screenshot` to see colors and layout, `stop` to quit and check the 
 the terminal, and `script` to get a replayable regression test of the session.";
 
 pub async fn serve(driver: Driver) -> Result<()> {
-    let mut lines = BufReader::new(switchy_async::io::stdin()).lines();
-    let mut stdout = switchy_async::io::stdout();
-    while let Some(line) = lines.next_line().await? {
+    while let Some(line) = crate::rt::stdin_line().await? {
         if line.trim().is_empty() {
             continue;
         }
@@ -41,8 +39,9 @@ pub async fn serve(driver: Driver) -> Result<()> {
         if let Some(response) = response {
             let mut text = serde_json::to_string(&response)?;
             text.push('\n');
-            stdout.write_all(text.as_bytes()).await?;
-            stdout.flush().await?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(text.as_bytes())?;
+            stdout.flush()?;
         }
     }
     Ok(())

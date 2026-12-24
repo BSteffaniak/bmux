@@ -84,7 +84,7 @@ pub(crate) async fn wait(
         let _ = credit.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             Some(value.saturating_add(millis).min(3_600_000))
         });
-        switchy_async::time::sleep(slice).await;
+        crate::rt::sleep(slice).await;
         elapsed += slice;
     }
 }
@@ -95,7 +95,7 @@ pub(crate) async fn deadline(base: Instant, credit: &AtomicU64) {
         if remaining.is_zero() {
             return;
         }
-        switchy_async::time::sleep(remaining).await;
+        crate::rt::sleep(remaining).await;
     }
 }
 

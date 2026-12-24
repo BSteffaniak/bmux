@@ -2254,13 +2254,10 @@ async fn run_playbook_inner(
     let playbook_start = Instant::now();
     let deadline = playbook_start + playbook.config.timeout;
     let previous_perf_settings = if should_record {
-        switchy_async::time::timeout_at(
-            switchy_async::time::Instant::from_std(deadline),
-            set_playbook_perf_recording_level(&mut client),
-        )
-        .await
-        .ok()
-        .flatten()
+        crate::rt::timeout_at(deadline, set_playbook_perf_recording_level(&mut client))
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -2345,10 +2342,8 @@ async fn run_playbook_inner(
         if let Some(control) = managed.as_mut() {
             control.action(step.action.name(), total_steps);
             control.publish("running", step_position, session_id, false, None)?;
-            if let Err(error) = switchy_async::time::timeout_at(
-                switchy_async::time::Instant::from_std(
-                    deadline + super::pacing::overhead(&pacing_credit),
-                ),
+            if let Err(error) = crate::rt::timeout_at(
+                deadline + super::pacing::overhead(&pacing_credit),
                 control.permission(),
             )
             .await
@@ -3105,7 +3100,7 @@ async fn visual_wait_for_step_permission(
             return Ok(InteractivePromptDecision::RunNextStep);
         }
 
-        switchy_async::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
+        crate::rt::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
     }
 }
 
@@ -3141,7 +3136,7 @@ async fn visual_checkpoint_during_step(
             return Ok(());
         }
 
-        switchy_async::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
+        crate::rt::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
     }
 }
 
@@ -3444,7 +3439,7 @@ async fn requested_recording_start(
         Instant::now() < deadline,
         "requested recording could not start: playbook deadline exceeded before recording admission"
     );
-    switchy_async::time::timeout_at(switchy_async::time::Instant::from_std(deadline), start)
+    crate::rt::timeout_at(deadline, start)
         .await
         .map_err(|_| {
             bmux_error::err!(
@@ -3955,7 +3950,7 @@ async fn execute_step_paced(
                 if chunk.is_zero() {
                     break;
                 }
-                switchy_async::time::sleep(chunk).await;
+                crate::rt::sleep(chunk).await;
                 if let Some(real_attach) = real_attach_runtime {
                     real_attach.record_pending_output(display_track);
                 }
@@ -4057,7 +4052,7 @@ async fn execute_step_paced(
                         *attached,
                     )
                     .await?;
-                    switchy_async::time::sleep(poll_delay).await;
+                    crate::rt::sleep(poll_delay).await;
                     poll_delay = (poll_delay * 2).min(Duration::from_millis(200));
                 };
 
@@ -4277,7 +4272,7 @@ async fn execute_step_paced(
                     Instant::now() < until,
                     "wait-rendered timed out waiting for {expected:?}"
                 );
-                switchy_async::time::sleep(Duration::from_millis(25)).await;
+                crate::rt::sleep(Duration::from_millis(25)).await;
             }
             Ok(None)
         }
@@ -4425,7 +4420,7 @@ async fn execute_step_paced(
                     *attached,
                 )
                 .await?;
-                switchy_async::time::sleep(poll_delay).await;
+                crate::rt::sleep(poll_delay).await;
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(250));
             }
         }
@@ -5058,16 +5053,16 @@ pub async fn drain_output_with_threshold(
 
         if drain.had_activity {
             idle_polls = 0;
-            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            crate::rt::sleep(Duration::from_millis(10)).await;
         } else if !drain.output_still_pending && !drain.any_sync_update_active {
             idle_polls += 1;
             if idle_polls >= idle_threshold {
                 break;
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            crate::rt::sleep(Duration::from_millis(25)).await;
         } else {
             idle_polls = 0;
-            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            crate::rt::sleep(Duration::from_millis(10)).await;
         }
     }
 

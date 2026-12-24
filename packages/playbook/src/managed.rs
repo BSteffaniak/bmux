@@ -155,7 +155,7 @@ impl ManagedRun {
                 self.stepping.store(true, Ordering::Relaxed);
                 return Ok(());
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            crate::rt::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -165,7 +165,7 @@ impl ManagedRun {
                 Ok(control) if !control.stop => {}
                 _ => return,
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            crate::rt::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -210,7 +210,7 @@ impl ManagedRun {
             if control.stop || control.finish {
                 return Ok(());
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            crate::rt::sleep(Duration::from_millis(25)).await;
         }
     }
 }

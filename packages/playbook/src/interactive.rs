@@ -721,7 +721,7 @@ pub async fn run_interactive(
     //    the inner future (which owns references to the sandbox).
     let result = switchy_async::select! {
         result = run_interactive_session_managed(host, &sandbox, &endpoint, record, viewport_cols, viewport_rows, session_timeout) => result,
-        _ = switchy_async::signal::ctrl_c() => {
+        _ = crate::rt::ctrl_c() => {
             info!("interactive session interrupted by signal");
             Ok(130)
         }
@@ -769,7 +769,7 @@ async fn run_interactive_session_managed(
     // Accept a single client connection with optional timeout.
     let accept_fut = listener.accept();
     let stream = if let Some(timeout_dur) = session_timeout {
-        switchy_async::time::timeout(timeout_dur, accept_fut)
+        crate::rt::timeout(timeout_dur, accept_fut)
             .await
             .context("timed out waiting for agent connection")?
             .map_err(|e| bmux_error::err!("accept failed: {e}"))?
@@ -800,12 +800,9 @@ async fn run_interactive_session_managed(
     // deadline before any DSL effects or successful command acknowledgement.
     if record {
         let started = if let Some(deadline) = deadline {
-            switchy_async::time::timeout_at(
-                switchy_async::time::Instant::from_std(deadline),
-                start_recording(&mut client, None),
-            )
-            .await
-            .context("requested recording start exceeded session deadline")?
+            crate::rt::timeout_at(deadline, start_recording(&mut client, None))
+                .await
+                .context("requested recording start exceeded session deadline")?
         } else {
             start_recording(&mut client, None).await
         };
@@ -889,7 +886,7 @@ async fn run_repl(
 
     let (server_event_tx, mut server_event_rx) =
         switchy_async::sync::mpsc::channel::<bmux_client::ServerEvent>(64);
-    let mut server_event_task: Option<switchy_async::task::JoinHandle<()>> = None;
+    let mut server_event_task: Option<crate::rt::JoinHandle<()>> = None;
     let mut subscription = LiveSubscription::default();
     let mut pane_cache = std::collections::HashMap::<u32, PaneCapture>::new();
     let mut sequencer = MessageSequencer::new();
@@ -901,7 +898,7 @@ async fn run_repl(
         let loop_event = switchy_async::select! {
             () = async {
                 if let Some(dl) = deadline {
-                    switchy_async::time::sleep_until(switchy_async::time::Instant::from_std(dl)).await;
+                    crate::rt::sleep_until(dl).await;
                 } else {
                     std::future::pending::<()>().await;
                 }
@@ -1162,7 +1159,7 @@ async fn run_repl(
                                 continue;
                             }
                             let tx = server_event_tx.clone();
-                            server_event_task = Some(switchy_async::task::spawn(async move {
+                            server_event_task = Some(crate::rt::spawn(async move {
                                 server_event_poll_loop(&mut event_client, tx).await;
                             }));
                         }
@@ -2055,7 +2052,7 @@ async fn handle_json_command<W: switchy_async::io::AsyncWrite + Unpin>(
     session_id: &Option<Uuid>,
     attached: &bool,
     subscription: &mut LiveSubscription,
-    server_event_task: &mut Option<switchy_async::task::JoinHandle<()>>,
+    server_event_task: &mut Option<crate::rt::JoinHandle<()>>,
     server_event_tx: &switchy_async::sync::mpsc::BoundedSender<bmux_client::ServerEvent>,
     pane_cache: &mut std::collections::HashMap<u32, PaneCapture>,
     sandbox: &super::sandbox::SandboxServer,
@@ -2117,7 +2114,7 @@ async fn handle_json_command<W: switchy_async::io::AsyncWrite + Unpin>(
                             return Ok(true);
                         }
                         let tx = server_event_tx.clone();
-                        *server_event_task = Some(switchy_async::task::spawn(async move {
+                        *server_event_task = Some(crate::rt::spawn(async move {
                             server_event_poll_loop(&mut event_client, tx).await;
                         }));
                     }
@@ -2819,7 +2816,7 @@ async fn server_event_poll_loop(
                 }
             }
             Ok(_) => {
-                switchy_async::time::sleep(POLL_INTERVAL).await;
+                crate::rt::sleep(POLL_INTERVAL).await;
             }
             Err(error) => {
                 warn!("server event poll error: {error}");

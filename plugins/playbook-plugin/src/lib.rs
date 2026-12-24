@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use bmux_playbook_plugin_api::playbook_types::{Attempt, PlaybookError, Preparation};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
+use bmux_plugin_sdk::rt::io::HostIo;
 
 use crate::declaration::provides::{playbook_commands, playbook_state};
 
@@ -97,9 +98,8 @@ impl declaration::Commands for PlaybookPlugin {
         run_sync(cx, "interactive", move || interactive::run(host, &context)).await
     }
 
-    async fn drive(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        let host = self.interactive_host.clone();
-        run_sync(cx, "drive", move || drive::run(host, &context)).await
+    async fn drive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        drive::run(context).await
     }
 }
 
@@ -228,6 +228,11 @@ impl Plugin for PlaybookPlugin {
         d.provide::<dyn playbook_commands::v1::PlaybookCommands>()
             .provide::<dyn playbook_state::v1::PlaybookState>()
             .commands::<dyn declaration::Commands>();
+        // `drive` and `playbook` connect to the servers they start, and end
+        // cleanly on Ctrl-C.
+        d.host_io(HostIo::UnixConnect)
+            .host_io(HostIo::NamedPipeConnect)
+            .host_io(HostIo::Signal);
     }
 
     // Starting the poller only spawns its thread; nothing here suspends.

@@ -1,18 +1,18 @@
-//! `bmux drive`: agent-facing terminal driving, executed in the invoking
-//! process. Arguments pass through whole; the drive runtime parses them, so
-//! its help is written for the agents that read it.
-use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
+//! `bmux drive`: argv goes to the driver, which owns its own sessions. It needs
+//! nothing of the program that loaded the plugin but its executable, so it runs
+//! the same built in and installed.
+use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
+use std::io::Write as _;
 
-pub(super) fn run(
-    host: Option<super::ExecutionHost>,
-    ctx: &NativeCommandContext,
-) -> Result<i32, PluginCommandError> {
-    let host = host.ok_or_else(|| {
-        PluginCommandError::unavailable(
-            "`bmux drive` needs a bmux with the playbook plugin built in, not installed",
-        )
+pub(super) async fn run(ctx: NativeCommandContext) -> Result<i32, PluginCommandError> {
+    let bmux = std::env::current_exe().map_err(|error| {
+        PluginCommandError::failed(format!("failed resolving the bmux executable: {error}"))
     })?;
-    host.run_drive(ctx.arguments.clone())
+    let result = bmux_playbook::drive::cli::run(bmux, ctx.arguments).await;
+    // A dynamic library has its own standard output buffer, which nothing
+    // flushes when the program exits.
+    let _ = std::io::stdout().flush();
+    result
         .map(i32::from)
-        .map_err(|e| PluginCommandError::failed(format!("{e:#}")))
+        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))
 }

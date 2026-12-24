@@ -132,8 +132,8 @@ that most people want come first in the marketplace: name them in `featured` in
 
 One plugin loses something when it is installed instead of built in: the
 playbook plugin validates and compares playbooks, but `playbook run`,
-`playbook interactive`, `playbook cleanup` and `drive` use bmux's own attach
-code and say that they need a build with the plugin.
+`playbook interactive` and `playbook cleanup` use bmux's own attach code and say
+that they need a build with the plugin.
 
 Nothing is published until the signing key exists. To set it up, once:
 

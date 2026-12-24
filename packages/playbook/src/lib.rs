@@ -23,6 +23,8 @@ pub mod parse_toml;
 pub mod parser;
 mod report;
 #[cfg(feature = "runtime")]
+mod rt;
+#[cfg(feature = "runtime")]
 pub mod sandbox;
 #[cfg(feature = "runtime")]
 pub mod screen;

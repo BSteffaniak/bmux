@@ -268,7 +268,7 @@ impl SandboxServer {
         // Bounds only a hung server: retirement and shutdown finish on their
         // own, however slowly a loaded machine runs them, and the server
         // bounds its own exit (`server stop` waits at most 120 s by default).
-        switchy_async::time::timeout(SANDBOX_STOP_BOUND, cleanup).await??;
+        crate::rt::timeout(SANDBOX_STOP_BOUND, cleanup).await??;
         if let ServerHandle::Foreground { child, .. } = &mut self.handle {
             let timeout = SANDBOX_STOP_BOUND;
             let status = wait_for_child_exit(child, timeout).await?;
@@ -311,7 +311,7 @@ impl SandboxServer {
                 Instant::now() < deadline,
                 "sandbox lifetime fence remains held"
             );
-            switchy_async::time::sleep(Duration::from_millis(20)).await;
+            crate::rt::sleep(Duration::from_millis(20)).await;
         }
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             paths.runtime_dir.join("shutdown-result.json"),
@@ -894,7 +894,7 @@ pub(crate) async fn wait_for_server_ready(
                 {
                     bmux_error::bail!("sandbox server exited before ready (status: {status})");
                 }
-                switchy_async::time::sleep(poll_delay).await;
+                crate::rt::sleep(poll_delay).await;
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(250));
             }
             Err(error) => {
@@ -926,7 +926,7 @@ async fn wait_for_child_exit(
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        switchy_async::time::sleep(Duration::from_millis(80)).await;
+        crate::rt::sleep(Duration::from_millis(80)).await;
     }
     Ok(child.try_wait()?)
 }
