@@ -330,7 +330,13 @@ pub struct Styles {
     inline_generation: u64,
     /// The media type styles apply for (`print` while a document is paginated).
     media: bmux_css::media::MediaType,
+    /// How many styles are held when freed elements' are next dropped
+    /// ([`Self::drop_freed`]).
+    sweep_at: usize,
 }
+
+/// The fewest styles held before freed elements' are looked for.
+const SWEEP_MIN: usize = 1024;
 
 /// Whether style attributes apply under the document's CSP (`style-src-attr`): values a
 /// script wrote through the CSSOM always do.
@@ -502,7 +508,29 @@ impl Styles {
             inline_decisions: BTreeMap::new(),
             inline_generation: 0,
             media: bmux_css::media::MediaType::Screen,
+            sweep_at: SWEEP_MIN,
         }
+    }
+
+    /// How many styles, pending restyles and generated texts are held.
+    pub fn held(&self) -> usize {
+        self.map.len() + self.page_map.len() + self.nodes.len() + self.generated.len()
+    }
+
+    /// Drop what is held of elements the DOM freed: a page that keeps adding and removing
+    /// elements would otherwise hold a style for every element it ever had. Looks only once
+    /// twice as much is held as was left last time, so it costs little per element styled.
+    fn drop_freed(&mut self, dom: &Arena) {
+        if self.held() < self.sweep_at {
+            return;
+        }
+        let alive = |bits: u64| Id::from_bits(bits).is_some_and(|id| dom.is_alive(id));
+        self.map.retain(alive);
+        self.page_map.retain(alive);
+        self.nodes.retain(|&bits, _| alive(bits));
+        self.generated
+            .retain(|&key, _| alive(key & !GENERATED_MASK));
+        self.sweep_at = (self.held() * 2).max(SWEEP_MIN);
     }
 
     /// Take the changes recorded since the last call.
@@ -604,6 +632,7 @@ impl Styles {
                 self.page_map.invalidate(id, hint);
             }
         }
+        self.drop_freed(dom);
         let document = dom.document();
         let Some(root) = dom.document_element(document) else {
             let changed = !self.nodes.is_empty();

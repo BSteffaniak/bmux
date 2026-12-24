@@ -4282,6 +4282,56 @@ mod tests {
         );
     }
 
+    /// A page that keeps adding and removing elements holds styles for the ones it has, not
+    /// for every one it had.
+    #[test]
+    fn styles_of_freed_elements_are_dropped() {
+        let viewport = Viewport::new(80, 24);
+        let mut page = page("<body><ul id=list></ul></body>");
+        let list = element(&page, "list");
+        let mut most = 0;
+        for round in 0..400 {
+            let old_rows = page.children(list);
+            for &old in &old_rows {
+                page.remove(old).unwrap();
+                // Half go before the next layout sees them removed, half after one.
+                if round % 2 == 0 {
+                    page.release(old);
+                }
+            }
+            for _ in 0..20 {
+                let item = page.create_element("li");
+                page.set_text_content(item, "row").unwrap();
+                page.insert_before(list, item, None).unwrap();
+                if round % 2 == 1 {
+                    let gone = page.create_element("li");
+                    page.insert_before(list, gone, None).unwrap();
+                    let _ = page.layout(viewport).expect("layout");
+                    page.remove(gone).unwrap();
+                    let _ = page.layout(viewport).expect("layout");
+                    page.release(gone);
+                }
+            }
+            let _ = page.layout(viewport).expect("layout");
+            if round % 2 == 1 {
+                for old in old_rows {
+                    page.release(old);
+                }
+            }
+            most = most.max(page.styles.held());
+        }
+        assert!(most < 4096, "{most} styles held at once");
+        let snapshot = page.layout(viewport).expect("layout");
+        assert_eq!(
+            snapshot
+                .runs
+                .iter()
+                .filter(|run| run.text.contains("row"))
+                .count(),
+            20
+        );
+    }
+
     /// Structural changes, made after a first layout (rebuilding subtrees) and before one
     /// (a fresh box tree), lay out the same.
     #[test]

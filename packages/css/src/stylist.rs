@@ -874,6 +874,24 @@ impl StyleMap {
         self.pending.remove(&id);
     }
 
+    /// How many styles and pending invalidations it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.styles.len() + self.pending.len()
+    }
+
+    /// Whether it holds no style and no pending invalidation of an element.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.pending.is_empty()
+    }
+
+    /// Forgets the elements `keep` says no to (those freed since they were styled).
+    pub fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        self.styles.retain(|&id, _| keep(id));
+        self.pending.retain(|&id, _| keep(id));
+    }
+
     /// Requests a full restyle.
     pub const fn invalidate_all(&mut self) {
         self.full = true;
