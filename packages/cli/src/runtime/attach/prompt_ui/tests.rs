@@ -35,6 +35,7 @@ fn modified_key_event(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         modifiers,
         kind: KeyEventKind::Press,
         state: KeyEventState::NONE,
+        alternates: bmux_terminal::event::KeyAlternates::default(),
     }
 }
 

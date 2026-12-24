@@ -417,7 +417,7 @@ pub fn native_key_event(key: &bmux_frontend_runtime::input::KeyEvent) -> Option<
 pub fn native_terminal_key(
     key: &bmux_frontend_runtime::input::KeyEvent,
 ) -> Option<bmux_terminal::event::KeyEvent> {
-    use bmux_frontend_runtime::input::{KeyLocation, LogicalKey, MediaKey, NamedKey};
+    use bmux_frontend_runtime::input::{KeyLocation, LogicalKey, MediaKey, NamedKey, PhysicalKey};
     use bmux_terminal::event::{KeyEventState, MediaKeyCode, ModifierKeyCode};
     let right = key.location == KeyLocation::Right;
     let side = |left, right_key| if right { right_key } else { left };
@@ -430,10 +430,9 @@ pub fn native_terminal_key(
             ModifierKeyCode::LeftControl,
             ModifierKeyCode::RightControl,
         )),
-        LogicalKey::Named(NamedKey::Alt) => KeyCode::Modifier(side(
-            ModifierKeyCode::LeftAlt,
-            ModifierKeyCode::RightAlt,
-        )),
+        LogicalKey::Named(NamedKey::Alt) => {
+            KeyCode::Modifier(side(ModifierKeyCode::LeftAlt, ModifierKeyCode::RightAlt))
+        }
         LogicalKey::Named(NamedKey::Super) => KeyCode::Modifier(side(
             ModifierKeyCode::LeftSuper,
             ModifierKeyCode::RightSuper,
@@ -462,6 +461,21 @@ pub fn native_terminal_key(
             if key.location == KeyLocation::Numpad {
                 event.state = KeyEventState::KEYPAD;
             }
+            let character = |key: &LogicalKey| match key {
+                LogicalKey::Character(text) => {
+                    let mut characters = text.chars();
+                    characters.next().filter(|_| characters.next().is_none())
+                }
+                _ => None,
+            };
+            event.alternates = bmux_terminal::event::KeyAlternates {
+                unshifted: key.unmodified.as_ref().and_then(character),
+                base_layout: match key.physical {
+                    PhysicalKey::Code(code) => code.base_layout_char(),
+                    PhysicalKey::Unidentified => None,
+                },
+                shift: key.modifiers.shift,
+            };
             return Some(event);
         }
     };
@@ -483,6 +497,7 @@ pub fn native_terminal_key(
         .to_terminal(),
         kind: phase.to_terminal(),
         state: KeyEventState::NONE,
+        alternates: bmux_terminal::event::KeyAlternates::default(),
     })
 }
 
@@ -542,9 +557,7 @@ mod tests {
             KeyCode as NativeCode, KeyEvent as NativeKey, KeyLocation, KeyPhase, LogicalKey,
             MediaKey, Modifiers, NamedKey, PhysicalKey,
         };
-        use bmux_terminal::event::{
-            KeyCode, KeyEventState, MediaKeyCode, ModifierKeyCode,
-        };
+        use bmux_terminal::event::{KeyCode, KeyEventState, MediaKeyCode, ModifierKeyCode};
         let key = |logical, location| NativeKey {
             physical: PhysicalKey::Code(NativeCode::Numpad1),
             location,
@@ -572,21 +585,51 @@ mod tests {
             KeyLocation::Right,
         ))
         .unwrap();
-        assert_eq!(right_shift.code, KeyCode::Modifier(ModifierKeyCode::RightShift));
+        assert_eq!(
+            right_shift.code,
+            KeyCode::Modifier(ModifierKeyCode::RightShift)
+        );
         let left_control = super::native_terminal_key(&key(
             LogicalKey::Named(NamedKey::Control),
             KeyLocation::Left,
         ))
         .unwrap();
-        assert_eq!(left_control.code, KeyCode::Modifier(ModifierKeyCode::LeftControl));
+        assert_eq!(
+            left_control.code,
+            KeyCode::Modifier(ModifierKeyCode::LeftControl)
+        );
         let play = super::native_terminal_key(&key(
             LogicalKey::Named(NamedKey::Media(MediaKey::PlayPause)),
             KeyLocation::Standard,
         ))
         .unwrap();
         assert_eq!(play.code, KeyCode::Media(MediaKeyCode::PlayPause));
+        // The key is also known by what it types unshifted and on a US keyboard.
+        let underscore = super::native_terminal_key(&NativeKey {
+            physical: PhysicalKey::Code(NativeCode::Minus),
+            unmodified: Some(LogicalKey::Character("-".into())),
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+            ..key(LogicalKey::Character("_".into()), KeyLocation::Standard)
+        })
+        .unwrap();
+        assert_eq!(underscore.code, KeyCode::Char('_'));
+        assert_eq!(
+            underscore.alternates,
+            bmux_terminal::event::KeyAlternates {
+                unshifted: Some('-'),
+                base_layout: Some('-'),
+                shift: true,
+            }
+        );
         // Bindings never see a lone modifier as a key.
-        assert!(super::native_key_event(&key(LogicalKey::Named(NamedKey::Shift), KeyLocation::Left)).is_none());
+        assert!(
+            super::native_key_event(&key(LogicalKey::Named(NamedKey::Shift), KeyLocation::Left))
+                .is_none()
+        );
     }
 
     #[test]

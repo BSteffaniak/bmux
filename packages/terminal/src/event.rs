@@ -236,6 +236,8 @@ flags! {
     }
 }
 
+pub use bmux_keyboard::encode::KeyAlternates;
+
 /// Whether a key was pressed, repeated, or released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum KeyEventKind {
@@ -384,6 +386,9 @@ pub struct KeyEvent {
     pub kind: KeyEventKind,
     /// Extra kitty keyboard protocol state.
     pub state: KeyEventState,
+    /// The key by other names than the character it typed, where known. Not
+    /// part of the event's identity: equality and hashing leave it out.
+    pub alternates: KeyAlternates,
 }
 
 impl KeyEvent {
@@ -412,6 +417,11 @@ impl KeyEvent {
             modifiers,
             kind,
             state,
+            alternates: KeyAlternates {
+                unshifted: None,
+                base_layout: None,
+                shift: false,
+            },
         }
     }
 

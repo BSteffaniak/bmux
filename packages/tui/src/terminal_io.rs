@@ -538,6 +538,7 @@ mod tests {
             modifiers: bmux_terminal::event::KeyModifiers::CONTROL,
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         };
 
         let stroke = key_from_terminal(key).expect("key should convert");
@@ -554,6 +555,7 @@ mod tests {
                 modifiers: bmux_terminal::event::KeyModifiers::SHIFT,
                 kind: KeyEventKind::Press,
                 state: KeyEventState::NONE,
+                alternates: bmux_terminal::event::KeyAlternates::default(),
             };
             let stroke = key_from_terminal(key).expect("key should convert");
             assert_eq!(stroke.key, bmux_keyboard::KeyCode::Char('J'));
@@ -568,6 +570,7 @@ mod tests {
             modifiers: bmux_terminal::event::KeyModifiers::NONE,
             kind: KeyEventKind::Release,
             state: KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         };
 
         assert_eq!(key_from_terminal(key), None);
@@ -581,6 +584,7 @@ mod tests {
                 | bmux_terminal::event::KeyModifiers::META,
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         };
 
         let stroke = key_from_terminal(key).expect("key should convert");

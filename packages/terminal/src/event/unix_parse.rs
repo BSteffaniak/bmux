@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 
 use super::reader::InternalEvent;
 use super::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MediaKeyCode,
-    ModifierKeyCode, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyAlternates, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
+    MediaKeyCode, ModifierKeyCode, MouseButton, MouseEvent, MouseEventKind,
 };
 
 /// Outcome of classifying the accumulated bytes.
@@ -435,23 +435,33 @@ fn parse_csi_u(buffer: &[u8], raw_mode: bool) -> Parsed {
         };
         modifiers.insert(held);
     }
-    // With alternate keys reported, a shifted key carries the shifted
-    // character, which replaces the base key and absorbs Shift.
-    if modifiers.contains(KeyModifiers::SHIFT)
-        && let Some(shifted) = codepoints
+    let mut alternate = || {
+        codepoints
             .next()
             .and_then(|codepoint| codepoint.parse::<u32>().ok())
             .and_then(char::from_u32)
+    };
+    let (shifted, base_layout) = (alternate(), alternate());
+    let alternates = match code {
+        KeyCode::Char(character) if key_state == KeyEventState::NONE => KeyAlternates {
+            unshifted: Some(character),
+            base_layout,
+            shift: modifiers.contains(KeyModifiers::SHIFT),
+        },
+        _ => KeyAlternates::default(),
+    };
+    // With alternate keys reported, a shifted key carries the shifted
+    // character, which replaces the base key and absorbs Shift.
+    if modifiers.contains(KeyModifiers::SHIFT)
+        && let Some(shifted) = shifted
     {
         code = KeyCode::Char(shifted);
         modifiers.remove(KeyModifiers::SHIFT);
     }
-    key(KeyEvent::new_with_kind_and_state(
-        code,
-        modifiers,
-        kind,
-        key_state | mask_state,
-    ))
+    key(KeyEvent {
+        alternates,
+        ..KeyEvent::new_with_kind_and_state(code, modifiers, kind, key_state | mask_state)
+    })
 }
 
 /// `CSI number [; mask[:kind]] ~`.
@@ -749,6 +759,19 @@ mod tests {
                 KeyModifiers::NONE
             )))]
         );
+    }
+
+    /// The names a terminal gives a key beside the character it typed are kept.
+    #[test]
+    fn alternate_keys_are_kept() {
+        let key = one_key(b"\x1b[45:95;6u");
+        assert_eq!(key.code, KeyCode::Char('_'));
+        assert_eq!(key.alternates.unshifted, Some('-'));
+        assert!(key.alternates.shift);
+        let key = one_key(b"\x1b[1089::99;5u");
+        assert_eq!(key.code, KeyCode::Char('с'));
+        assert_eq!(key.alternates.base_layout, Some('c'));
+        assert!(!key.alternates.shift);
     }
 
     #[test]

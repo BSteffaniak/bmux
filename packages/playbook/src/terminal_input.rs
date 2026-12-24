@@ -93,6 +93,7 @@ pub fn terminal_event_from_stroke(stroke: KeyStroke) -> TermEvent {
         modifiers,
         kind: KeyEventKind::Press,
         state: KeyEventState::NONE,
+        alternates: bmux_terminal::event::KeyAlternates::default(),
     })
 }
 

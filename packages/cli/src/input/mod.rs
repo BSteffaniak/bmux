@@ -79,6 +79,9 @@ pub struct DecodedStroke {
     kind: bmux_terminal::event::KeyEventKind,
     stroke: KeyStroke,
     raw: Vec<u8>,
+    /// What the key's release sends to a pane that asked for releases, where only the event
+    /// knows it (a keypad key, a key with alternates).
+    release: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +105,9 @@ pub struct InputProcessor {
     /// keyboard flag 2), with how they were encoded: only their releases are forwarded, so a
     /// release of a key a binding consumed never reaches the pane.
     held: BTreeMap<KeyCode, HeldKey>,
+    /// The same for keys that make no stroke (modifiers alone, media keys): the release each
+    /// is owed.
+    held_alone: BTreeMap<bmux_terminal::event::KeyCode, Vec<u8>>,
     /// The pane `held` keys were pressed in ([`Self::retarget`]).
     target: Option<switchy_uuid::Uuid>,
     /// Where chord timeouts read the time; tests substitute a manual clock.
@@ -109,9 +115,10 @@ pub struct InputProcessor {
 }
 
 /// A key held down in the pane: its press, and the pane's modes as it was forwarded.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct HeldKey {
     stroke: KeyStroke,
+    release: Option<Vec<u8>>,
     modes: KeyEncodingModes,
     keyboard_flags: u8,
 }
@@ -695,6 +702,7 @@ impl InputProcessor {
             key_encoding_modes: KeyEncodingModes::default(),
             keyboard_flags: 0,
             held: BTreeMap::new(),
+            held_alone: BTreeMap::new(),
             target: None,
             now: Instant::now,
         }
@@ -739,6 +747,25 @@ impl InputProcessor {
         ) else {
             return actions;
         };
+        if let InputEvent::RawBytes(_) = &input_event
+            && let Event::Key(key) = &event
+            && self.keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES != 0
+        {
+            // A key that makes no stroke. As for others, a pane gets the release of a press it
+            // got, wherever input goes by then.
+            if key.kind == bmux_terminal::event::KeyEventKind::Release {
+                if self.held_alone.remove(&key.code).is_none() {
+                    return actions;
+                }
+            } else if let Some(release) = terminal_adapter::release_bytes(
+                key,
+                self.enhanced,
+                self.key_encoding_modes,
+                self.keyboard_flags,
+            ) {
+                self.held_alone.insert(key.code, release);
+            }
+        }
         if let InputEvent::Key(decoded) = &input_event
             && decoded.kind == bmux_terminal::event::KeyEventKind::Release
         {
@@ -782,6 +809,7 @@ impl InputProcessor {
                     decoded.stroke.binding().key,
                     HeldKey {
                         stroke: decoded.stroke,
+                        release: decoded.release,
                         modes: self.key_encoding_modes,
                         keyboard_flags: self.keyboard_flags,
                     },
@@ -811,18 +839,25 @@ impl InputProcessor {
         }
         let previous = std::mem::replace(&mut self.target, target);
         let held = std::mem::take(&mut self.held);
+        let held_alone = std::mem::take(&mut self.held_alone);
         let previous = previous?;
         let mut bytes = Vec::new();
         for key in held.into_values() {
-            if let Some(release) = encode_key_event(
-                &key.stroke,
-                StrokeEventKind::Release,
-                self.enhanced,
-                key.modes,
-                key.keyboard_flags,
-            ) {
+            if let Some(release) = key.release.or_else(|| {
+                encode_key_event(
+                    &key.stroke,
+                    bmux_keyboard::encode::KeyAlternates::default(),
+                    StrokeEventKind::Release,
+                    self.enhanced,
+                    key.modes,
+                    key.keyboard_flags,
+                )
+            }) {
                 bytes.extend_from_slice(&release);
             }
+        }
+        for release in held_alone.into_values() {
+            bytes.extend_from_slice(&release);
         }
         (!bytes.is_empty()).then_some((previous, bytes))
     }
@@ -1046,6 +1081,7 @@ impl InputProcessor {
         self.keyboard_flags = keyboard_flags;
         if keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES == 0 {
             self.held.clear();
+            self.held_alone.clear();
         }
     }
 }
@@ -1388,6 +1424,7 @@ mod tests {
             modifiers,
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         })
     }
 
@@ -2392,6 +2429,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
             kind,
             state: KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         })
     }
 
@@ -2425,6 +2463,7 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
                 kind: KeyEventKind::Press,
                 state: KeyEventState::KEYPAD,
+                alternates: bmux_terminal::event::KeyAlternates::default(),
             })
         };
         let mut processor = kitty_processor(0);
@@ -2529,6 +2568,7 @@ mod tests {
                 modifiers: KeyModifiers::CONTROL,
                 kind,
                 state: KeyEventState::NONE,
+                alternates: bmux_terminal::event::KeyAlternates::default(),
             })
         };
         assert_eq!(
@@ -2574,6 +2614,7 @@ mod tests {
                 modifiers: KeyModifiers::CONTROL,
                 kind,
                 state: KeyEventState::NONE,
+                alternates: bmux_terminal::event::KeyAlternates::default(),
             })
         };
         let _ = processor.process_terminal_event(ctrl_a(KeyEventKind::Press));
@@ -2608,6 +2649,38 @@ mod tests {
             processor
                 .process_terminal_event(key_with_kind(KeyCode::Char('w'), KeyEventKind::Release)),
             Vec::<RuntimeAction>::new()
+        );
+    }
+
+    /// Modifiers held alone, and keypad keys, are released in the pane that got their press, as
+    /// the keys they are.
+    #[test]
+    fn retargeting_releases_modifiers_and_keypad_keys() {
+        use bmux_terminal::event::ModifierKeyCode;
+        let first = switchy_uuid::Uuid::from_u128(1);
+        let second = switchy_uuid::Uuid::from_u128(2);
+        let mut processor = kitty_processor(0b1011);
+        assert_eq!(processor.retarget(Some(first)), None);
+        let control = KeyCode::Modifier(ModifierKeyCode::LeftControl);
+        assert_eq!(
+            forwarded(
+                processor.process_terminal_event(key_with_kind(control, KeyEventKind::Press))
+            ),
+            b"\x1b[57442u"
+        );
+        let mut one = KeyEvent::from(KeyCode::Char('1'));
+        one.state = KeyEventState::KEYPAD;
+        let _ = processor.process_terminal_event(Event::Key(one));
+        let (pane, releases) = processor.retarget(Some(second)).expect("releases");
+        assert_eq!(pane, first);
+        assert_eq!(
+            String::from_utf8(releases).unwrap(),
+            "\x1b[57400;1:3u\x1b[57442;1:3u"
+        );
+        assert_eq!(
+            processor.process_terminal_event(key_with_kind(control, KeyEventKind::Release)),
+            Vec::<RuntimeAction>::new(),
+            "the second pane never got the press"
         );
     }
 }

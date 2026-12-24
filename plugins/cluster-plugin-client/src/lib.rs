@@ -2304,6 +2304,7 @@ fn encode_cluster_key(
 ) -> Result<Vec<u8>, AttachSessionError> {
     bmux_keyboard::encode::encode_key_event(
         stroke,
+        bmux_keyboard::encode::KeyAlternates::default(),
         kind,
         enhanced,
         bmux_keyboard::encode::KeyEncodingModes {

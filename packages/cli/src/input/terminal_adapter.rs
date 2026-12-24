@@ -51,7 +51,29 @@ fn key_event_to_input_event(
         kind: key.kind,
         stroke,
         raw,
+        release: (key.kind != KeyEventKind::Release)
+            .then(|| release_bytes(key, enhanced, modes, keyboard_flags))
+            .flatten(),
     }))
+}
+
+/// The bytes releasing `key` sends, for a pane that asked for releases.
+pub(super) fn release_bytes(
+    key: &TermKeyEvent,
+    enhanced: bool,
+    modes: KeyEncodingModes,
+    keyboard_flags: u8,
+) -> Option<Vec<u8>> {
+    if keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES == 0 {
+        return None;
+    }
+    let release = TermKeyEvent {
+        kind: KeyEventKind::Release,
+        ..*key
+    };
+    functional_key_bytes(&release, enhanced, modes, keyboard_flags)
+        .or_else(|| key_event_to_bytes(&release, enhanced, modes, keyboard_flags))
+        .filter(|bytes| !bytes.is_empty())
 }
 
 /// The bytes of a keypad, media or lone modifier key, which encode differently from the
@@ -135,8 +157,7 @@ fn functional_key_bytes(
         _ => return None,
     };
     Some(
-        encode_keypad(keypad, modifiers, kind, enhanced, modes, keyboard_flags)
-            .unwrap_or_default(),
+        encode_keypad(keypad, modifiers, kind, enhanced, modes, keyboard_flags).unwrap_or_default(),
     )
 }
 
@@ -173,5 +194,12 @@ fn key_event_to_bytes(
         KeyEventKind::Repeat => StrokeEventKind::Repeat,
         KeyEventKind::Release => StrokeEventKind::Release,
     };
-    encode_key_event(&stroke, kind, enhanced, modes, keyboard_flags)
+    encode_key_event(
+        &stroke,
+        key.alternates,
+        kind,
+        enhanced,
+        modes,
+        keyboard_flags,
+    )
 }

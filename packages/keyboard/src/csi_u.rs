@@ -377,7 +377,7 @@ fn parse_params(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-pub use crate::encode::flags;
+pub use crate::encode::{KeyAlternates, flags};
 
 /// Encode a key event as a kitty-protocol terminal does for a program that pushed
 /// `keyboard_flags`.
@@ -396,17 +396,39 @@ pub use crate::encode::flags;
 ///   `CSI 1 ; modifiers X`, the tilde keys `CSI n ; modifiers ~`). Without it, they send their
 ///   legacy bytes and only their releases are escape codes.
 /// - Repeats and releases are `:2` and `:3` on the modifiers (`CSI 119 ; 1 : 3 u`).
-/// - Alternate keys add the shifted key of a shifted letter (`CSI 97 : 65 ; 2 u`); the base
-///   layout key is not known here and is left out.
+/// - Alternate keys add the shifted key of a shifted letter (`CSI 97 : 65 ; 2 u`), and what
+///   [`encode_progressive_key`]'s alternates know.
 /// - Associated text (with all keys as escape codes) adds a press's or repeat's text
 ///   (`CSI 97 ; 2 ; 65 u`).
 ///
 /// A key's code is its unshifted form for ASCII letters; other characters arrive as the text
 /// they type (`!`, not Shift+`1`), so they are reported by that character, the same on press
-/// and release.
+/// and release, unless [`encode_progressive_key`] is told the key.
 #[must_use]
 pub fn encode_progressive(
     stroke: &KeyStroke,
+    kind: KeyEventKind,
+    keyboard_flags: u8,
+    application_cursor: bool,
+) -> Option<Vec<u8>> {
+    encode_progressive_key(
+        stroke,
+        KeyAlternates::default(),
+        kind,
+        keyboard_flags,
+        application_cursor,
+    )
+}
+
+/// [`encode_progressive`] for a key whose `alternates` are known.
+///
+/// A symbol typed with Shift is then reported as the protocol names it, by its unshifted key
+/// with Shift (Ctrl+Shift+`-` is `CSI 45 ; 6 u`, with alternate keys `CSI 45 : 95 ; 6 u`), and
+/// alternate keys add the US layout's key where it differs (`CSI 1089 : : 99 ; 5 u`).
+#[must_use]
+pub fn encode_progressive_key(
+    stroke: &KeyStroke,
+    alternates: KeyAlternates,
     kind: KeyEventKind,
     keyboard_flags: u8,
     application_cursor: bool,
@@ -447,13 +469,46 @@ pub fn encode_progressive(
         && text_key)
         .then(|| typed_char(stroke))
         .flatten();
-    let shifted = (keyboard_flags & flags::REPORT_ALTERNATE_KEYS != 0 && mods.shift)
-        .then(|| match stroke.key {
-            KeyCode::Char(ch) => Some(ch.to_uppercase().next().filter(|upper| *upper != ch)?),
-            _ => None,
-        })
-        .flatten();
-    escape_code(stroke.key, modifier_param(mods), kind, shifted, text)
+    let KeyCode::Char(ch) = stroke.key else {
+        return escape_code(
+            stroke.key,
+            modifier_param(mods),
+            kind,
+            Alternates::NONE,
+            text,
+        );
+    };
+    let unshifted = alternates
+        .unshifted
+        .filter(|unshifted| alternates.shift && !mods.shift && *unshifted != ch);
+    let (key, shifted, mods) = unshifted.map_or_else(
+        || {
+            let upper = ch.to_uppercase().next().filter(|upper| *upper != ch);
+            (ch, upper.filter(|_| mods.shift), mods)
+        },
+        |unshifted| {
+            let mods = Modifiers {
+                shift: true,
+                ..mods
+            };
+            (unshifted, Some(ch), mods)
+        },
+    );
+    let reported = if keyboard_flags & flags::REPORT_ALTERNATE_KEYS == 0 {
+        Alternates::NONE
+    } else {
+        Alternates {
+            shifted,
+            base_layout: alternates.base_layout.filter(|base| *base != key),
+        }
+    };
+    escape_code(
+        KeyCode::Char(key),
+        modifier_param(mods),
+        kind,
+        reported,
+        text,
+    )
 }
 
 /// The text a text-producing key types: a shifted letter is its uppercase.
@@ -504,13 +559,27 @@ fn key_number_and_final(key: KeyCode) -> Option<(u32, char)> {
     })
 }
 
-/// `CSI number[:shifted] ; modifiers[:event] ; text final`, each part left out when it is the
+/// The alternate keys an escape code reports beside the key.
+#[derive(Clone, Copy)]
+struct Alternates {
+    shifted: Option<char>,
+    base_layout: Option<char>,
+}
+
+impl Alternates {
+    const NONE: Self = Self {
+        shifted: None,
+        base_layout: None,
+    };
+}
+
+/// `CSI number[:shifted[:base]] ; modifiers[:event] ; text final`, each part left out when it is the
 /// default and nothing after it is present (`CSI A`, `CSI 97 u`).
 fn escape_code(
     key: KeyCode,
     modifier: u8,
     kind: KeyEventKind,
-    shifted: Option<char>,
+    alternates: Alternates,
     text: Option<char>,
 ) -> Option<Vec<u8>> {
     use std::fmt::Write as _;
@@ -525,8 +594,16 @@ fn escape_code(
     if number != 1 || final_char == 'u' || modifiers_needed || text.is_some() {
         let _ = write!(out, "{number}");
     }
-    if let Some(shifted) = shifted {
+    if let Some(shifted) = alternates.shifted {
         let _ = write!(out, ":{}", u32::from(shifted));
+    }
+    if let Some(base) = alternates.base_layout {
+        let empty = if alternates.shifted.is_none() {
+            ":"
+        } else {
+            ""
+        };
+        let _ = write!(out, "{empty}:{}", u32::from(base));
     }
     if modifiers_needed {
         let _ = write!(out, ";{modifier}");
@@ -684,6 +761,50 @@ mod tests {
                 "flags {flags} {key:?} {mods:?} {kind:?}"
             );
         }
+    }
+
+    /// A key whose alternates are known is named by its unshifted key, and with alternate keys
+    /// by its shifted and US-layout keys too; text and legacy presses are as without them.
+    #[test]
+    fn known_alternates_name_the_key_the_protocol_does() {
+        let encode = |flags, key: char, modifiers, alternates| {
+            let bytes = encode_progressive_key(
+                &KeyStroke::with_modifiers(KeyCode::Char(key), modifiers),
+                alternates,
+                KeyEventKind::Press,
+                flags,
+                false,
+            );
+            String::from_utf8(bytes.unwrap()).unwrap()
+        };
+        let minus = KeyAlternates {
+            unshifted: Some('-'),
+            base_layout: Some('-'),
+            shift: true,
+        };
+        assert_eq!(encode(1, '_', CTRL, minus), "\x1b[45;6u");
+        assert_eq!(encode(5, '_', CTRL, minus), "\x1b[45:95;6u");
+        assert_eq!(encode(1, '_', Modifiers::NONE, minus), "_");
+        assert_eq!(encode(28, '_', Modifiers::NONE, minus), "\x1b[45:95;2;95u");
+        let cyrillic = KeyAlternates {
+            unshifted: Some('с'),
+            base_layout: Some('c'),
+            shift: false,
+        };
+        assert_eq!(encode(1, 'с', CTRL, cyrillic), "\x1b[1089;5u");
+        assert_eq!(encode(5, 'с', CTRL, cyrillic), "\x1b[1089::99;5u");
+        let shifted = KeyAlternates {
+            shift: true,
+            ..cyrillic
+        };
+        assert_eq!(encode(5, 'С', CTRL, shifted), "\x1b[1089:1057:99;6u");
+        // A character another level types (AltGr) stays the key's name.
+        let at = KeyAlternates {
+            unshifted: Some('q'),
+            base_layout: Some('q'),
+            shift: false,
+        };
+        assert_eq!(encode(8, '@', Modifiers::NONE, at), "\x1b[64u");
     }
 
     /// What the progressive encoder writes, the decoder reads back as the same event.

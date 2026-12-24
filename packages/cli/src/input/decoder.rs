@@ -54,6 +54,7 @@ fn decode_one(bytes: &[u8]) -> Option<(DecodedStroke, usize)> {
                 kind: KeyEventKind::Press,
                 stroke,
                 raw,
+                release: None,
             },
             1,
         ));
@@ -65,6 +66,7 @@ fn decode_one(bytes: &[u8]) -> Option<(DecodedStroke, usize)> {
                 kind: KeyEventKind::Press,
                 stroke: KeyStroke::simple(KeyCode::Escape),
                 raw: vec![0x1b],
+                release: None,
             },
             1,
         ));
@@ -82,6 +84,7 @@ fn decode_one(bytes: &[u8]) -> Option<(DecodedStroke, usize)> {
                 },
                 stroke: result.stroke,
                 raw: bytes[..result.consumed].to_vec(),
+                release: None,
             },
             result.consumed,
         ));
@@ -94,6 +97,7 @@ fn decode_one(bytes: &[u8]) -> Option<(DecodedStroke, usize)> {
                 kind: KeyEventKind::Press,
                 stroke: result.stroke,
                 raw: result.raw,
+                release: None,
             },
             result.consumed,
         ));
@@ -115,6 +119,7 @@ fn decode_one(bytes: &[u8]) -> Option<(DecodedStroke, usize)> {
             kind: KeyEventKind::Press,
             stroke: decoded_stroke,
             raw,
+            release: None,
         },
         2,
     ))

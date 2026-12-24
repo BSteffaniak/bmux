@@ -31,6 +31,18 @@ pub struct KeyEncodingModes {
     pub application_keypad: bool,
 }
 
+/// What else is known of a character key's press than the character it types, as the kitty
+/// keyboard protocol reports it. All unknown (the default) reports the character alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct KeyAlternates {
+    /// What the key types without modifiers (`-` for the key that typed `_`).
+    pub unshifted: Option<char>,
+    /// What the key in this place types on a US keyboard (`c` for a Cyrillic layout's `с`).
+    pub base_layout: Option<char>,
+    /// Whether Shift was held: a [`KeyStroke`] of a symbol does not say (`_` has no Shift).
+    pub shift: bool,
+}
+
 /// Encode a key stroke to raw bytes for writing to a PTY.
 ///
 /// When `enhanced` is true and the key event has modifiers that cannot be
@@ -67,12 +79,13 @@ pub fn encode_key_with_modes(
 ///
 /// A program that pushed kitty keyboard flags (`keyboard_flags`, the progressive enhancement
 /// flags of `CSI > flags u`; see [`flags`]) gets the encoding it asked for
-/// ([`csi_u::encode_progressive`]). Any other (`keyboard_flags` 0) gets exactly what
+/// ([`csi_u::encode_progressive_key`]), `alternates` included. Any other (`keyboard_flags` 0) gets exactly what
 /// [`encode_key_with_modes`] gives a press for presses and repeats, and nothing for releases:
 /// legacy terminals report no releases.
 #[must_use]
 pub fn encode_key_event(
     stroke: &KeyStroke,
+    alternates: KeyAlternates,
     kind: KeyEventKind,
     enhanced: bool,
     modes: KeyEncodingModes,
@@ -80,10 +93,16 @@ pub fn encode_key_event(
 ) -> Option<Vec<u8>> {
     #[cfg(feature = "csi-u")]
     if keyboard_flags != 0 {
-        return csi_u::encode_progressive(stroke, kind, keyboard_flags, modes.application_cursor);
+        return csi_u::encode_progressive_key(
+            stroke,
+            alternates,
+            kind,
+            keyboard_flags,
+            modes.application_cursor,
+        );
     }
     #[cfg(not(feature = "csi-u"))]
-    let _ = keyboard_flags;
+    let _ = (keyboard_flags, alternates);
     if kind == KeyEventKind::Release {
         return None;
     }

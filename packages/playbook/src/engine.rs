@@ -5511,6 +5511,7 @@ mod tests {
             modifiers,
             kind: KeyEventKind::Press,
             state: bmux_terminal::event::KeyEventState::NONE,
+            alternates: bmux_terminal::event::KeyAlternates::default(),
         };
 
         assert_eq!(
