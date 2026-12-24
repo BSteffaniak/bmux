@@ -825,9 +825,11 @@ async fn retarget_attach_stream(
     };
 
     match retarget_result {
-        Err(error @ SessionRuntimeError::ResponseBudgetExceeded) => {
-            Err(failed(error.to_string()).into())
-        }
+        Err(
+            error @ (SessionRuntimeError::ResponseBudgetExceeded
+            | SessionRuntimeError::FrozenScrollbackFull
+            | SessionRuntimeError::FrozenScrollbackTooLarge),
+        ) => Err(failed(error.to_string()).into()),
         Ok(viewport) => {
             if let Some(prev) = previous_to_detach {
                 runtime
@@ -1171,9 +1173,11 @@ async fn begin_open_attach(
     };
 
     match begin_result {
-        Err(error @ SessionRuntimeError::ResponseBudgetExceeded) => {
-            Err(failed(error.to_string()).into())
-        }
+        Err(
+            error @ (SessionRuntimeError::ResponseBudgetExceeded
+            | SessionRuntimeError::FrozenScrollbackFull
+            | SessionRuntimeError::FrozenScrollbackTooLarge),
+        ) => Err(failed(error.to_string()).into()),
         Ok(()) => Ok(session_id),
         Err(SessionRuntimeError::NotFound | SessionRuntimeError::Closed) => {
             Err(AttachCommandError::SessionNotFound.into())
@@ -1343,7 +1347,11 @@ pub fn attach_input(
     }
     let data_len = req.data.len();
     match runtime.0.write_input(session_id, client_id, req.data) {
-        Err(error @ SessionRuntimeError::ResponseBudgetExceeded) => Err(failed(error.to_string())),
+        Err(
+            error @ (SessionRuntimeError::ResponseBudgetExceeded
+            | SessionRuntimeError::FrozenScrollbackFull
+            | SessionRuntimeError::FrozenScrollbackTooLarge),
+        ) => Err(failed(error.to_string())),
         Ok((bytes, _pane_id)) => Ok(
             bmux_pane_runtime_plugin_api::attach_runtime_commands::AttachInputAccepted {
                 bytes: u32::try_from(bytes)
@@ -1374,7 +1382,11 @@ pub fn attach_output(
         .read_output(session_id, client_id, req.max_bytes as usize)
     {
         Ok(data) => Ok(AttachOutputRecord { data }),
-        Err(error @ SessionRuntimeError::ResponseBudgetExceeded) => Err(failed(error.to_string())),
+        Err(
+            error @ (SessionRuntimeError::ResponseBudgetExceeded
+            | SessionRuntimeError::FrozenScrollbackFull
+            | SessionRuntimeError::FrozenScrollbackTooLarge),
+        ) => Err(failed(error.to_string())),
         Err(SessionRuntimeError::NotFound | SessionRuntimeError::Closed) => {
             Err(AttachCommandError::SessionNotFound)
         }

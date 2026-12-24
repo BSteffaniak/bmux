@@ -233,6 +233,8 @@ pub struct ServerEnv {
     shell_home: Option<PathBuf>,
     /// Bounds how long the server waits for plugins to stop.
     pub teardown_timeout_secs: Option<u64>,
+    /// What the server logs, if not its default level.
+    pub log_level: Option<&'static str>,
 }
 
 impl ServerEnv {
@@ -277,6 +279,7 @@ impl ServerEnv {
             server_child: None,
             shell_home: None,
             teardown_timeout_secs: None,
+            log_level: None,
         }
     }
 
@@ -462,8 +465,12 @@ impl ServerEnv {
         );
         let stdout = std::fs::File::create(&self.server_stdout).expect("create server stdout log");
         let stderr = std::fs::File::create(&self.server_stderr).expect("create server stderr log");
+        // An argument, not the environment, which panes would inherit.
+        let level = self.log_level.map(|level| ["--log-level", level]);
+        let mut args: Vec<_> = level.iter().flatten().copied().collect();
+        args.extend(["server", "start", "--foreground-internal"]);
         let child = self
-            .command(&["server", "start", "--foreground-internal"])
+            .command(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))

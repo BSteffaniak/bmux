@@ -5157,6 +5157,13 @@ pub async fn attach_pane_scrollback_pin_streaming(
                 stream_end: pin.stream_end,
             })
         }
+        // The reason is for the user: why the pane shows live scrollback instead.
+        Ok(Err(AttachState::AttachStateError::Failed { reason })) => {
+            Err(ClientError::ServerError {
+                code: ErrorCode::Internal,
+                message: reason,
+            })
+        }
         Ok(Err(err)) => typed_server_error("attach-pane-scrollback-pin", &err),
         Err(err) => typed_dispatch_error("attach-pane-scrollback-pin", &err),
     }

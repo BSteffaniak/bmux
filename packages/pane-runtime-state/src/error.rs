@@ -15,6 +15,12 @@ pub enum SessionRuntimeError {
     /// A response cannot fit within the runtime's encoded payload budget.
     #[error("session runtime response budget exceeded")]
     ResponseBudgetExceeded,
+    /// Frozen scrollback of other panes leaves too little room for this pane's.
+    #[error("too much scrollback is frozen; leave copy mode in another pane to free some")]
+    FrozenScrollbackFull,
+    /// The pane's scrollback and images do not fit even with nothing else frozen.
+    #[error("this pane's scrollback is too large to freeze")]
+    FrozenScrollbackTooLarge,
     /// Pane or session is closed / shutting down.
     #[error("session runtime is closed")]
     Closed,

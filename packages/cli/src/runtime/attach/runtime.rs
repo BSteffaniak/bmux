@@ -8945,13 +8945,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         let scrollback_config = &attach_config.behavior.scrollback;
         let now = Instant::now();
-        for (pane_id, pin) in expired_scrollback_pins(
+        for (pane_id, _) in expired_scrollback_pins(
             &view_state,
             epoch_secs_now(),
             scrollback_config.auto_unfreeze_after,
         ) {
-            unpin_scrollback(&mut client, view_state.attached_id, pane_id, pin).await;
-            view_state.scrollback_replay_pending = true;
             let was_scrollback_active = view_state.scrollback_active();
             view_state.exit_scrollback_for(pane_id);
             mark_pane_scrollback_or_selection_dirty(
@@ -8968,6 +8966,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // The keys of a focused pane go to it again.
             attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         }
+        // Every way out of a view frees its capture by here, however it was left.
+        free_left_scrollback(&mut client, &mut view_state).await;
 
         // Content plugin surfaces embed joins the layout the server sends, so a
         // change of it refreshes the layout.
@@ -17158,7 +17158,6 @@ async fn handle_attach_mouse_scrollback_with_window(
         view_state.scrollback_fetch = None;
         view_state.scrollback_cache.invalidate(pane_id);
     }
-    let previous_pin = view_state.scrollback_for(pane_id).and_then(|view| view.pin);
     let before_offset = view_state.requested_scroll_offset(pane_id).unwrap_or(0);
     let scroll_lines =
         isize::try_from(view_state.mouse.config.scroll_lines_per_tick.max(1)).unwrap_or(isize::MAX);
@@ -17166,13 +17165,7 @@ async fn handle_attach_mouse_scrollback_with_window(
     if !consumed {
         return Ok(false);
     }
-    if was_active
-        && !view_state.scrollback_active_for(pane_id)
-        && let Some(pin) = previous_pin
-    {
-        unpin_scrollback(client, view_state.attached_id, pane_id, pin).await;
-        view_state.scrollback_replay_pending = true;
-    }
+    free_left_scrollback(client, view_state).await;
 
     if matches!(kind, MouseEventKind::ScrollUp)
         && !was_active
@@ -17198,7 +17191,7 @@ async fn handle_attach_mouse_scrollback_with_window(
                     }
                 }
                 Err(error) => view_state.set_transient_status(
-                    format!("frozen scrollback unavailable; using live scrollback: {error}"),
+                    live_scrollback_status(&error),
                     Instant::now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 ),
@@ -17349,7 +17342,7 @@ async fn pin_focused_scrollback_if_configured(
             }
         }
         Err(error) => view_state.set_transient_status(
-            format!("frozen scrollback unavailable; using live scrollback: {error}"),
+            live_scrollback_status(&error),
             now,
             ATTACH_TRANSIENT_STATUS_TTL,
         ),
@@ -17360,6 +17353,14 @@ fn epoch_secs_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
+}
+
+/// Why a pane shows live scrollback although frozen is configured.
+fn live_scrollback_status(error: &ClientError) -> String {
+    match error {
+        ClientError::ServerError { message, .. } => format!("showing live scrollback: {message}"),
+        error => format!("showing live scrollback: {error}"),
+    }
 }
 
 fn expired_scrollback_pins(
@@ -17402,13 +17403,18 @@ fn next_scrollback_unfreeze(
         .min()
 }
 
-async fn unpin_scrollback(
-    client: &mut StreamingBmuxClient,
-    session_id: Uuid,
-    pane_id: Uuid,
-    pin: ScrollbackPin,
-) {
-    let _ = attach_pane_scrollback_unpin_streaming(client, session_id, pane_id, pin.pin_id).await;
+/// Free the server's captures of the scrollback views left, and follow live output again.
+async fn free_left_scrollback(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+    for (pane_id, pin) in std::mem::take(&mut view_state.left_scrollback_pins) {
+        let _ = attach_pane_scrollback_unpin_streaming(
+            client,
+            view_state.attached_id,
+            pane_id,
+            pin.pin_id,
+        )
+        .await;
+        view_state.scrollback_replay_pending = true;
+    }
 }
 
 async fn handle_attach_ui_action_with_scrollback(
@@ -17417,12 +17423,6 @@ async fn handle_attach_ui_action_with_scrollback(
     view_state: &mut AttachViewState,
     now: Instant,
 ) -> std::result::Result<(), ClientError> {
-    let active_pin_before = view_state.focused_pane_id().and_then(|pane_id| {
-        view_state
-            .scrollback_for(pane_id)
-            .and_then(|view| view.pin)
-            .map(|pin| (pane_id, pin))
-    });
     let entering =
         matches!(action, RuntimeAction::EnterScrollMode) && !view_state.scrollback_active();
     let needs_max_before = matches!(
@@ -17438,12 +17438,7 @@ async fn handle_attach_ui_action_with_scrollback(
 
     handle_attach_ui_action_at(action, view_state, now);
 
-    if let Some((pane_id, pin)) = active_pin_before
-        && !view_state.scrollback_active_for(pane_id)
-    {
-        unpin_scrollback(client, view_state.attached_id, pane_id, pin).await;
-        view_state.scrollback_replay_pending = true;
-    }
+    free_left_scrollback(client, view_state).await;
     if entering
         && view_state.scrollback_active()
         && !view_state
@@ -17471,6 +17466,10 @@ async fn hydrate_attach_state_from_snapshot_mode(
         Ok(()) => hydrate_embedded_content(client, view_state).await,
         failed => failed,
     };
+    // Not left to the loop's next pass: nothing else may wake it.
+    if hydrated.is_ok() {
+        free_left_scrollback(client, view_state).await;
+    }
     if hydrated.is_ok() {
         view_state.link.note_round_trip();
     } else {
@@ -17543,7 +17542,7 @@ async fn hydrate_attach_state_from_snapshot_once(
         view_state.pane_input_mode_hints.clear();
         // A different session or a full resync invalidates every cached view.
         view_state.captured_alternate.clear();
-        view_state.pane_scrollback.clear();
+        view_state.leave_all_scrollback(session_changed);
         view_state.decoded_history.clear();
         view_state.history_prefetch.clear();
         view_state.pending_scroll.clear();
@@ -21037,12 +21036,6 @@ async fn handle_attach_mouse_event_at(
             let focused_pane_before = view_state.focused_pane_id();
             let scrollback_active_before = focused_pane_before
                 .is_some_and(|pane_id| view_state.scrollback_active_for(pane_id));
-            let pinned_before = focused_pane_before.and_then(|pane_id| {
-                view_state
-                    .scrollback_for(pane_id)
-                    .and_then(|view| view.pin)
-                    .map(|pin| (pane_id, pin))
-            });
             if let AttachPointerContinuation::Owned(reduction) =
                 continue_attach_builtin_pointer_owner(
                     view_state,
@@ -21060,12 +21053,7 @@ async fn handle_attach_mouse_event_at(
                 )
                 .await?;
             }
-            if let Some((pane_id, pin)) = pinned_before
-                && !view_state.scrollback_active_for(pane_id)
-            {
-                unpin_scrollback(client, view_state.attached_id, pane_id, pin).await;
-                view_state.scrollback_replay_pending = true;
-            }
+            free_left_scrollback(client, view_state).await;
             if !scrollback_active_before
                 && let Some(pane_id) = focused_pane_before
                 && view_state.scrollback_active_for(pane_id)

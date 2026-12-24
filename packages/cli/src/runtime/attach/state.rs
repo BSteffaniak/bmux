@@ -1258,6 +1258,8 @@ pub struct AttachViewState {
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
     pub scrollback_replay_pending: bool,
+    /// Captures of views left since the server was last told to free them.
+    pub left_scrollback_pins: Vec<(Uuid, ScrollbackPin)>,
     pub prompt: AttachPromptState,
     pub transient_status: Option<String>,
     pub transient_status_until: Option<Instant>,
@@ -1911,6 +1913,7 @@ impl AttachViewState {
             scrollback_fetch: None,
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
             scrollback_replay_pending: false,
+            left_scrollback_pins: Vec::new(),
             prompt: AttachPromptState::default(),
             transient_status: None,
             transient_status_until: None,
@@ -2361,7 +2364,24 @@ impl AttachViewState {
         {
             self.scrollback_fetch = None;
         }
-        self.pane_scrollback.remove(&pane_id).is_some()
+        let Some(view) = self.pane_scrollback.remove(&pane_id) else {
+            return false;
+        };
+        self.left_scrollback_pins
+            .extend(view.pin.map(|pin| (pane_id, pin)));
+        true
+    }
+
+    /// Leave every scrollback view. Detaching from a session frees its captures; within one,
+    /// the server must be told.
+    pub fn leave_all_scrollback(&mut self, session_changed: bool) {
+        let left = std::mem::take(&mut self.pane_scrollback);
+        if !session_changed {
+            self.left_scrollback_pins.extend(
+                left.into_iter()
+                    .filter_map(|(pane_id, view)| view.pin.map(|pin| (pane_id, pin))),
+            );
+        }
     }
 
     /// Leave scrollback for the focused pane only.
@@ -2471,6 +2491,45 @@ mod tests {
         // A replacement owes its own full display time.
         state.set_transient_status("next", late, ttl);
         assert!(!state.clear_expired_transient_status(late + ttl * 3));
+    }
+
+    /// Leaving a view by any way hands its capture over to be freed, unless detaching did.
+    #[test]
+    fn leaving_scrollback_hands_over_its_capture() {
+        let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: Uuid::new_v4(),
+            context_id: None,
+            can_write: true,
+        });
+        let pane = Uuid::from_u128(1);
+        let pin = ScrollbackPin {
+            capture: None,
+            pin_id: 7,
+            total_scrolled_rows: 0,
+            max_scrollback_offset: 0,
+            stream_end: 0,
+            created_epoch_secs: 0,
+        };
+        let view = PaneScrollbackView {
+            offset: 1,
+            cursor: AttachScrollbackCursor { row: 0, col: 0 },
+            selection_anchor: None,
+            captured_selection: None,
+            pin: Some(pin),
+        };
+        let mut left = |leave: &dyn Fn(&mut AttachViewState)| {
+            state.pane_scrollback.insert(pane, view);
+            leave(&mut state);
+            assert!(!state.scrollback_active_for(pane));
+            std::mem::take(&mut state.left_scrollback_pins)
+        };
+        let exit = left(&|state| assert!(state.exit_scrollback_for(pane)));
+        assert_eq!(exit, [(pane, pin)]);
+        assert_eq!(
+            left(&|state| state.leave_all_scrollback(false)),
+            [(pane, pin)]
+        );
+        assert_eq!(left(&|state| state.leave_all_scrollback(true)), []);
     }
 
     #[test]

@@ -4811,12 +4811,12 @@ impl TerminalGrid {
         self.try_clone_charged(&mut max_bytes)
     }
 
-    /// Clone and debit a shared payload budget only on successful allocation.
-    /// The remaining budget can admit temporary storage coexisting with this clone.
-    pub fn try_clone_charged(&self, budget: &mut usize) -> Option<Self> {
-        let mut remaining = budget.checked_sub(std::mem::size_of::<Self>())?;
+    /// Bytes a copy by [`Self::try_clone_charged`] is charged for.
+    #[must_use]
+    pub fn clone_bytes(&self) -> Option<usize> {
+        let mut bytes = std::mem::size_of::<Self>();
         let mut charge = |count: usize, size: usize| -> Option<()> {
-            remaining = remaining.checked_sub(count.checked_mul(size)?)?;
+            bytes = bytes.checked_add(count.checked_mul(size)?)?;
             Some(())
         };
         charge(self.main_history.len(), std::mem::size_of::<LogicalLine>())?;
@@ -4843,6 +4843,14 @@ impl TerminalGrid {
                 charge(cell.text.len(), 1)?;
             }
         }
+        Some(bytes)
+    }
+
+    /// Clone and debit a shared payload budget only on successful allocation.
+    /// The remaining budget can admit temporary storage coexisting with this clone.
+    pub fn try_clone_charged(&self, budget: &mut usize) -> Option<Self> {
+        // Refused before anything is allocated; charged below for what the copy holds.
+        budget.checked_sub(self.clone_bytes()?)?;
         let mut main_history = VecDeque::new();
         main_history
             .try_reserve_exact(self.main_history.len())

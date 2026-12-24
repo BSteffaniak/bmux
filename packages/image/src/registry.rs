@@ -266,11 +266,10 @@ impl ImageRegistry {
             .is_empty()
     }
 
-    /// Copy retained placements only after charging their complete allocation.
-    /// The caller must capture text under the same execution-state lock boundary.
-    pub fn capture_history(&self, budget: &mut usize) -> std::io::Result<ImageHistorySnapshot> {
+    /// Bytes [`Self::capture_history`] charges for a capture made now.
+    pub fn history_capture_bytes(&self) -> std::io::Result<usize> {
         let source = self.normal_screen.as_deref().unwrap_or(self);
-        let bytes = source
+        source
             .history
             .values()
             .try_fold(std::mem::size_of::<ImageRegistry>(), |total, (image, _)| {
@@ -289,7 +288,14 @@ impl ImageRegistry {
                         )
                     })
             })
-            .ok_or_else(|| std::io::Error::other("image capture size overflow"))?;
+            .ok_or_else(|| std::io::Error::other("image capture size overflow"))
+    }
+
+    /// Copy retained placements only after charging their complete allocation.
+    /// The caller must capture text under the same execution-state lock boundary.
+    pub fn capture_history(&self, budget: &mut usize) -> std::io::Result<ImageHistorySnapshot> {
+        let source = self.normal_screen.as_deref().unwrap_or(self);
+        let bytes = self.history_capture_bytes()?;
         let remaining = budget
             .checked_sub(bytes)
             .ok_or_else(|| std::io::Error::other("image capture budget exhausted"))?;

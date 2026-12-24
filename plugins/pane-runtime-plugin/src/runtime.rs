@@ -66,7 +66,7 @@ use std::path::Path;
 use std::time::Duration;
 use switchy_async::sync::watch;
 use switchy_async::sync::{mpsc, oneshot};
-use switchy_log::{trace, warn};
+use switchy_log::{debug, trace, warn};
 use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_time::Instant;
@@ -2150,28 +2150,40 @@ struct PinReservation {
 }
 
 impl PinReservation {
-    fn shrink(&mut self, bytes: usize) -> Result<(), SessionRuntimeError> {
-        let released = self
-            .bytes
-            .checked_sub(bytes)
-            .ok_or(SessionRuntimeError::ResponseBudgetExceeded)?;
-        self.used.fetch_sub(released, Ordering::AcqRel);
+    /// Charge exactly `bytes`, what a finished copy turned out to hold.
+    fn settle(&mut self, bytes: usize) -> Result<(), SessionRuntimeError> {
+        if let Some(more) = bytes.checked_sub(self.bytes) {
+            self.used
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    current
+                        .checked_add(more)
+                        .filter(|&next| next <= RETAINED_PIN_BUDGET)
+                })
+                .map_err(|_| SessionRuntimeError::FrozenScrollbackFull)?;
+        } else {
+            self.used.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+        }
         self.bytes = bytes;
         Ok(())
     }
 
-    /// Reserve all retained-pin headroom but `keep` (room for a working set),
-    /// for a capture whose size is known only once it is copied; the capture
-    /// shrinks it to what it holds.
-    fn acquire_headroom(used: &Arc<AtomicUsize>, keep: usize) -> Result<Self, SessionRuntimeError> {
-        let mut bytes = 0;
+    /// Reserve `bytes` for a capture, leaving `keep` free (room for a working set).
+    fn acquire_capture(
+        used: &Arc<AtomicUsize>,
+        bytes: usize,
+        keep: usize,
+    ) -> Result<Self, SessionRuntimeError> {
+        let needed = bytes
+            .checked_add(keep)
+            .filter(|&needed| needed <= RETAINED_PIN_BUDGET)
+            .ok_or(SessionRuntimeError::FrozenScrollbackTooLarge)?;
         used.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            bytes = RETAINED_PIN_BUDGET
-                .checked_sub(current)?
-                .checked_sub(keep)?;
-            (bytes > 0).then_some(current + bytes)
+            current
+                .checked_add(needed)
+                .filter(|&next| next <= RETAINED_PIN_BUDGET)
+                .map(|_| current + bytes)
         })
-        .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
+        .map_err(|_| SessionRuntimeError::FrozenScrollbackFull)?;
         Ok(Self {
             used: Arc::clone(used),
             bytes,
@@ -2215,7 +2227,7 @@ impl CapturedPinGrid {
             #[cfg(feature = "image-registry")]
             images: None,
         };
-        captured.reservation.shrink(
+        captured.reservation.settle(
             captured
                 .grid
                 .retained_capacity_bytes()
@@ -14203,12 +14215,6 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .and_then(|mut panes| panes.pop().ok_or(SessionRuntimeError::NotFound))
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
-        // A capture copies the pane's whole retained history, so it is bounded
-        // by the retained-pin budget (less one read's working set), not by
-        // one response's size: a wide pane's full scrollback must pin.
-        let reservation =
-            PinReservation::acquire_headroom(&self.retained_pin_bytes, 2 * RESPONSE_OUTPUT_BUDGET)?;
-        let mut capture_budget = reservation.bytes;
         // Same order as the PTY writer: image state, grid, then output.
         #[cfg(feature = "image-registry")]
         let image_guard = pane
@@ -14216,28 +14222,49 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .lock()
             .map_err(|_| SessionRuntimeError::Closed)?;
         #[cfg(feature = "image-registry")]
-        let image_budget_before = capture_budget;
-        #[cfg(feature = "image-registry")]
-        let captured_images = image_guard
-            .capture_history(&mut capture_budget)
-            .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
-        #[cfg(feature = "image-registry")]
-        let image_bytes = image_budget_before - capture_budget;
-        let (captured_grid, stream_end) = {
+        let image_bytes = image_guard
+            .history_capture_bytes()
+            .map_err(|_| SessionRuntimeError::FrozenScrollbackTooLarge)?;
+        #[cfg(not(feature = "image-registry"))]
+        let image_bytes = 0;
+        let (captured_grid, stream_end, reservation) = {
             let grid = pane
                 .terminal_grid
                 .lock()
                 .map_err(|_| SessionRuntimeError::Closed)?;
+            // A capture copies the pane's whole retained history, so it is bounded
+            // by the retained-pin budget (less one read's working set), not by
+            // one response's size: a wide pane's full scrollback must pin. Only what
+            // it holds is reserved: another capture may start meanwhile.
+            let grid_bytes = grid
+                .grid()
+                .clone_bytes()
+                .ok_or(SessionRuntimeError::FrozenScrollbackTooLarge)?;
+            let reservation = PinReservation::acquire_capture(
+                &self.retained_pin_bytes,
+                grid_bytes
+                    .checked_add(image_bytes)
+                    .ok_or(SessionRuntimeError::FrozenScrollbackTooLarge)?,
+                2 * RESPONSE_OUTPUT_BUDGET,
+            )?;
+            // An allocator may round the copy up: it is charged for what it holds below.
             let captured_grid = grid
                 .grid()
-                .try_clone_charged(&mut capture_budget)
+                .try_clone_with_budget(RETAINED_PIN_BUDGET)
                 .ok_or(SessionRuntimeError::ResponseBudgetExceeded)?;
             let stream_end = pane
                 .output_buffer
                 .lock()
                 .map_err(|_| SessionRuntimeError::Closed)?
                 .end_offset();
-            (captured_grid, stream_end)
+            (captured_grid, stream_end, reservation)
+        };
+        #[cfg(feature = "image-registry")]
+        let captured_images = {
+            let mut budget = image_bytes;
+            image_guard
+                .capture_history(&mut budget)
+                .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?
         };
         #[cfg(feature = "image-registry")]
         drop(image_guard);
@@ -14260,7 +14287,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .and_then(|bytes| bytes.checked_add(image_bytes))
                 .ok_or(SessionRuntimeError::ResponseBudgetExceeded)?;
             let mut reservation = reservation;
-            reservation.shrink(bytes)?;
+            reservation.settle(bytes)?;
             Arc::new(CapturedPinGrid {
                 grid: captured_grid,
                 images: Some(captured_images),
@@ -14271,7 +14298,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         // so the whole capture is never projected or encoded here.
         let retained_bytes = captured.reservation.bytes;
         self.with_lock_named("attach_scrollback_pin.store", |manager| {
-            admit_retained_pin(manager, session_id, client_id, pane_id, &captured.grid)?;
+            admit_retained_pin(manager, session_id, client_id, pane_id, &captured.grid)
+                .map_err(|_| SessionRuntimeError::FrozenScrollbackFull)?;
             let runtime = manager
                 .runtimes
                 .get_mut(&session_id)
@@ -14310,13 +14338,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .filter(|((pin_client_id, _), _)| *pin_client_id == client_id)
                 .map(|(_, pin)| pin.retained_bytes)
                 .sum::<usize>();
-            trace!(
+            let total = self.retained_pin_bytes.load(Ordering::Acquire);
+            debug!(
                 %pane_id,
                 client_id = %client_id.0,
                 pin_id,
                 retained_bytes,
                 client_pinned_bytes,
-                "captured frozen scrollback pin"
+                "captured frozen scrollback; {total} bytes held in all"
             );
             Ok(bmux_pane_runtime_state::AttachPaneScrollbackPin {
                 width,
@@ -14359,13 +14388,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .scrollback_pins
                     .remove(&(client_id, pane_id))
                     .is_some();
-            trace!(
+            let total = self.retained_pin_bytes.load(Ordering::Acquire);
+            debug!(
                 %pane_id,
                 client_id = %client_id.0,
                 pin_id,
                 retained_bytes = removed_pin,
                 released,
-                "released frozen scrollback pin"
+                "released frozen scrollback; {total} bytes held in all"
             );
             Ok(bmux_pane_runtime_state::AttachPaneScrollbackUnpinAck {
                 pane_id,
@@ -21000,7 +21030,7 @@ exit 7"#
             bmux_pane_runtime_state::SessionRuntimeManagerApi::attach_scrollback_pin(
                 &adapter, session_id, client_id, pane_id,
             ),
-            Err(SessionRuntimeError::ResponseBudgetExceeded)
+            Err(SessionRuntimeError::FrozenScrollbackFull)
         ));
         assert_eq!(grid.lock().unwrap().grid().revision(), revision);
         let request = bmux_pane_runtime_state::AttachPaneGridWindowRequest {
@@ -21069,7 +21099,7 @@ exit 7"#
         let mut reservation =
             PinReservation::acquire(&first.retained_pin_bytes, RETAINED_PIN_BUDGET).unwrap();
         assert!(PinReservation::acquire(&second.retained_pin_bytes, 1).is_err());
-        reservation.shrink(100).unwrap();
+        reservation.settle(100).unwrap();
         assert_eq!(second.retained_pin_bytes.load(Ordering::Acquire), 100);
         let reader = Arc::new(reservation);
         let retired = Arc::clone(&reader);
@@ -23260,6 +23290,109 @@ exit 7"#
                 )
                 .is_err()
         );
+    }
+
+    /// Captures started together both succeed while what they hold fits.
+    #[switchy_async::test]
+    async fn captures_started_at_the_same_moment_both_fit() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let session = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let panes = [crate::ids::new_uuid(), crate::ids::new_uuid()];
+        let mut runtime = runtime_with_panes(&panes);
+        runtime.attached_clients.insert(client);
+        for pane in runtime.panes.values() {
+            set_pane_grid(pane, 190, 50);
+            let line = format!("{}\r\n", "x".repeat(189));
+            let mut grid = pane.terminal_grid.lock().unwrap();
+            grid.process(line.repeat(5000).as_bytes());
+        }
+        let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
+        for _ in 0..20 {
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let captures = panes.map(|pane| {
+                let (adapter, barrier) = (adapter.clone(), Arc::clone(&barrier));
+                switchy_thread::thread::spawn(move || {
+                    barrier.wait();
+                    adapter.attach_scrollback_pin(session, client, pane)
+                })
+            });
+            for (capture, pane) in captures.into_iter().zip(panes) {
+                let pin = capture.join().unwrap().expect("both fit");
+                adapter
+                    .attach_scrollback_unpin(session, client, pane, pin.pin_id)
+                    .unwrap();
+            }
+            assert_eq!(adapter.retained_pin_bytes.load(Ordering::Acquire), 0);
+        }
+    }
+
+    /// Captures until no more fit: the next is refused, those held stay, and leaving one makes
+    /// room for it at once.
+    #[switchy_async::test]
+    async fn leaving_one_capture_makes_room_for_a_refused_one() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let session = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let panes: Vec<_> = (0..4).map(|_| crate::ids::new_uuid()).collect();
+        let mut runtime = runtime_with_panes(&panes);
+        runtime.attached_clients.insert(client);
+        for pane in runtime.panes.values() {
+            // A screen alone of about 15 MiB, so three fit beside a read's room.
+            set_pane_grid(pane, 1000, 640);
+            let mut grid = pane.terminal_grid.lock().unwrap();
+            grid.process("x".repeat(640_000).as_bytes());
+        }
+        let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
+        let pins: Vec<_> = panes[..3]
+            .iter()
+            .map(|&pane| {
+                adapter
+                    .attach_scrollback_pin(session, client, pane)
+                    .unwrap()
+            })
+            .collect();
+        let held = adapter.retained_pin_bytes.load(Ordering::Acquire);
+        assert!(matches!(
+            adapter.attach_scrollback_pin(session, client, panes[3]),
+            Err(SessionRuntimeError::FrozenScrollbackFull)
+        ));
+        assert_eq!(adapter.retained_pin_bytes.load(Ordering::Acquire), held);
+        for pin in &pins {
+            let kept = (pin.pin_id, pin.capture_id);
+            adapter
+                .attach_main_row_slice(session, client, pin.pane_id, kept, (0, 0), (2, 100))
+                .expect("a refused capture leaves the others alone");
+        }
+        adapter
+            .attach_scrollback_unpin(session, client, panes[0], pins[0].pin_id)
+            .unwrap();
+        adapter
+            .attach_scrollback_pin(session, client, panes[3])
+            .expect("room was made");
+    }
+
+    /// A pane no room is enough for is told so, not to leave copy mode elsewhere.
+    #[switchy_async::test]
+    async fn a_capture_larger_than_all_the_room_says_so() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let session = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let pane = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane]);
+        runtime.attached_clients.insert(client);
+        set_pane_grid(&runtime.panes[&pane], 2100, 1000);
+        runtime.panes[&pane]
+            .terminal_grid
+            .lock()
+            .unwrap()
+            .process("x".repeat(2_100_000).as_bytes());
+        let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
+        assert!(matches!(
+            adapter.attach_scrollback_pin(session, client, pane),
+            Err(SessionRuntimeError::FrozenScrollbackTooLarge)
+        ));
+        assert_eq!(adapter.retained_pin_bytes.load(Ordering::Acquire), 0);
     }
 
     #[switchy_async::test]
