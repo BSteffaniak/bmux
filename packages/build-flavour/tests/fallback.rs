@@ -76,8 +76,15 @@ fn label_of(exe: &Path) -> String {
     text.rsplit_once(' ').unwrap().0.to_string()
 }
 
-/// Whether this machine can make `speed` builds at all (rustc's `llvm-profdata`).
+/// Whether this machine can make `speed` builds at all (rustc's `llvm-profdata`), and whether
+/// this run lets them: under `cargo llvm-cov` the programs would be instrumented for coverage
+/// too, which rustc refuses together with a profile, and their profiles would go to its
+/// `LLVM_PROFILE_FILE`. CI's flavour job runs these tests without coverage.
 fn speed_available() -> bool {
+    if std::env::var_os("CARGO_LLVM_COV").is_some() {
+        eprintln!("skipped: no speed builds under coverage");
+        return false;
+    }
     let rustc = tools::rustc().unwrap();
     let explicit = std::env::var_os("LLVM_PROFDATA").map(PathBuf::from);
     match tools::profdata(&rustc, explicit.as_deref()) {
