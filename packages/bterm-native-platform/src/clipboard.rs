@@ -62,8 +62,8 @@ impl Clipboard {
         if self.closed {
             return Err(ClipboardError::Closed);
         }
-        let text = bmux_clipboard::native_text::read_primary()
-            .map_err(|_| ClipboardError::Unavailable)?;
+        let text =
+            bmux_clipboard::native_text::read_primary().map_err(|_| ClipboardError::Unavailable)?;
         if let Some(text) = &text {
             validate_text(text)?;
         }

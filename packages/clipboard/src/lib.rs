@@ -9,16 +9,6 @@ mod native;
 /// Direct desktop clipboard operations. Unlike the application-level helpers,
 /// these never start a clipboard command or redirect to a different desktop.
 pub mod native_text {
-    /// Publish text using the native backend.
-    ///
-    /// # Errors
-    /// Returns the native backend error if ownership cannot be acquired.
-    pub use super::native::copy_text as write;
-    /// Read the native text flavor, distinguishing absence from empty text.
-    ///
-    /// # Errors
-    /// Returns the native backend error if the clipboard cannot be read.
-    pub use super::native::read_text as read;
     /// Own the primary selection (what middle-click pastes on Linux) with text. Platforms
     /// without one refuse.
     ///
@@ -26,12 +16,22 @@ pub mod native_text {
     /// Returns the native backend error, or unavailability where there is no primary
     /// selection.
     pub use super::native::copy_primary_text as write_primary;
+    /// Publish text using the native backend.
+    ///
+    /// # Errors
+    /// Returns the native backend error if ownership cannot be acquired.
+    pub use super::native::copy_text as write;
     /// Read the primary selection's text (what middle-click pastes on Linux).
     ///
     /// # Errors
     /// Returns the native backend error, or unavailability where there is no primary
     /// selection.
     pub use super::native::read_primary_text as read_primary;
+    /// Read the native text flavor, distinguishing absence from empty text.
+    ///
+    /// # Errors
+    /// Returns the native backend error if the clipboard cannot be read.
+    pub use super::native::read_text as read;
 }
 use std::ffi::OsString;
 use std::io::Write;

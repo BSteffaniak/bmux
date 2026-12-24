@@ -247,9 +247,10 @@ impl DesktopNotifications {
         let Some(connection) = &self.connection else {
             return;
         };
-        let hints = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::from([
-            ("desktop-entry", zbus::zvariant::Value::from("bterm")),
-        ]);
+        let hints = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::from([(
+            "desktop-entry",
+            zbus::zvariant::Value::from("bterm"),
+        )]);
         let result = connection.call_method(
             Some("org.freedesktop.Notifications"),
             "/org/freedesktop/Notifications",

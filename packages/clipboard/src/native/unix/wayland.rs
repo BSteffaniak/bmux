@@ -652,7 +652,11 @@ impl W {
             return Err(error("no active seats"));
         }
         let choice = self.seats.iter().find_map(|seat| {
-            let selection = if primary { &seat.primary } else { &seat.selection };
+            let selection = if primary {
+                &seat.primary
+            } else {
+                &seat.selection
+            };
             let offer = self.offers.get(selection.as_ref()?)?;
             choose(&offer.mimes, image).map(|mime| (offer.proxy.clone(), mime.to_string()))
         });

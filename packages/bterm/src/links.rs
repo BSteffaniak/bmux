@@ -399,7 +399,9 @@ mod tests {
 
     #[test]
     fn plain_urls_are_found_under_the_pointer_without_trailing_punctuation() {
-        let line: Vec<char> = "see (https://example.com/a_(b)?q=1), or mailto:me@x.org.".chars().collect();
+        let line: Vec<char> = "see (https://example.com/a_(b)?q=1), or mailto:me@x.org."
+            .chars()
+            .collect();
         let at = |needle: &str| {
             let byte = "see (https://example.com/a_(b)?q=1), or mailto:me@x.org."
                 .find(needle)
@@ -417,7 +419,14 @@ mod tests {
             Some("mailto:me@x.org")
         );
         assert_eq!(super::plain_url_at(&line, at("see")), None);
-        assert_eq!(super::plain_url_at(&line, at("(https")), None, "before the URL");
-        assert_eq!(super::plain_url_at(&"https://".chars().collect::<Vec<_>>(), 2), None);
+        assert_eq!(
+            super::plain_url_at(&line, at("(https")),
+            None,
+            "before the URL"
+        );
+        assert_eq!(
+            super::plain_url_at(&"https://".chars().collect::<Vec<_>>(), 2),
+            None
+        );
     }
 }

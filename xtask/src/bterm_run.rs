@@ -37,10 +37,17 @@ fn profile_directory(profile: &str) -> &str {
 /// companion's (the web host among them) into it.
 fn build_arguments(target: &str, profile: &str) -> Result<[Vec<String>; 2]> {
     let profile = self::profile(Some(profile))?;
-    let companion =
-        crate::build::arguments(target, profile, &crate::build::Features::default())?;
+    let companion = crate::build::arguments(target, profile, &crate::build::Features::default())?;
     let frontend = [
-        "build", "--locked", "--target", target, "--profile", profile, "-p", "bterm", "--bin",
+        "build",
+        "--locked",
+        "--target",
+        target,
+        "--profile",
+        profile,
+        "-p",
+        "bterm",
+        "--bin",
         "bterm",
     ]
     .into_iter()

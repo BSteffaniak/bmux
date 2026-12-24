@@ -1010,12 +1010,9 @@ impl NativeRenderer {
             )?;
         }
         if let Some(kind) = cell.style.modifiers.underline_kind() {
-            let line = cell
-                .style
-                .underline_color
-                .map_or(fg, |underline| {
-                    underline_color(underline, cell.style, &self.palette)
-                });
+            let line = cell.style.underline_color.map_or(fg, |underline| {
+                underline_color(underline, cell.style, &self.palette)
+            });
             for rect in underline_rects(kind, [x, y, cell_width, ch], scale) {
                 self.gpu.quad(rect, None, line, clip)?;
             }
@@ -1207,11 +1204,11 @@ impl NativeRenderer {
                     continue;
                 }
                 let (_, bg) = colors(
-                        cell.style.fg,
-                        cell.style.bg,
-                        cell.style.modifiers,
-                        &self.palette,
-                    );
+                    cell.style.fg,
+                    cell.style.bg,
+                    cell.style.modifiers,
+                    &self.palette,
+                );
                 self.gpu.quad(
                     [origin[0] + x * cw, origin[1] + y * ch, cw, ch],
                     None,
@@ -1282,7 +1279,15 @@ impl NativeRenderer {
                     ch,
                 ];
                 let mut uploaded = HashMap::new();
-                self.draw_cursor(cursor, cell, rect, scale, &clips, &mut uploaded, measurement)?;
+                self.draw_cursor(
+                    cursor,
+                    cell,
+                    rect,
+                    scale,
+                    &clips,
+                    &mut uploaded,
+                    measurement,
+                )?;
             }
         }
         measurement.stage(Some(Stage::Image));
@@ -1352,7 +1357,15 @@ impl NativeRenderer {
                 ch,
             ];
             let mut uploaded = HashMap::new();
-            self.draw_cursor(cursor, cell, rect, 1.0, &[screen], &mut uploaded, measurement)?;
+            self.draw_cursor(
+                cursor,
+                cell,
+                rect,
+                1.0,
+                &[screen],
+                &mut uploaded,
+                measurement,
+            )?;
         }
         Ok(())
     }
@@ -1744,7 +1757,12 @@ mod tests {
             [0.0, 0.0, 0.0, 1.0]
         );
         assert_eq!(color(Color::Indexed(231), [1; 3], &palette), [1.0; 4]);
-        let normal = colors(Some(Color::Red), Some(Color::Blue), Modifier::EMPTY, &palette);
+        let normal = colors(
+            Some(Color::Red),
+            Some(Color::Blue),
+            Modifier::EMPTY,
+            &palette,
+        );
         let reverse = colors(
             Some(Color::Red),
             Some(Color::Blue),

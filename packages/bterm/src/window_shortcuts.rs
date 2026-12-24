@@ -67,7 +67,12 @@ fn parse(text: &str) -> Result<Shortcut> {
 }
 
 impl Shortcut {
-    fn matches(&self, logical: &LogicalKey, unmodified: Option<&LogicalKey>, modifiers: Modifiers) -> bool {
+    fn matches(
+        &self,
+        logical: &LogicalKey,
+        unmodified: Option<&LogicalKey>,
+        modifiers: Modifiers,
+    ) -> bool {
         if modifiers != self.modifiers {
             return false;
         }
@@ -221,7 +226,14 @@ mod tests {
 
     #[test]
     fn shortcut_text_is_validated() {
-        for bad in ["", "ctrl+", "hyper+f1", "ctrl+ctrl+a", "ctrl+f99", "ctrl+nope"] {
+        for bad in [
+            "",
+            "ctrl+",
+            "hyper+f1",
+            "ctrl+ctrl+a",
+            "ctrl+f99",
+            "ctrl+nope",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(WindowShortcuts::validate(&default_fullscreen(), &default_maximize()).is_ok());

@@ -10,10 +10,9 @@ pub use bmux_plugin::prompt::PromptPort;
 
 pub use crate::runtime::attach::runtime::{
     NativeAlertHandler, NativeAttachEvent, NativeAttachHandle, NativeAttachHost,
-    NativeClipboardRequest,
-    NativeOfferError, NativePanePointer, NativePaneZoomRefresh, NativePaneZoomRequestReceipt,
-    NativePaneZoomRequestStatus, NativePaneZoomTarget, PresentationEventsTap, QueueLatencySnapshot,
-    QueueMetricsSnapshot, run_native_with_client,
+    NativeClipboardRequest, NativeOfferError, NativePanePointer, NativePaneZoomRefresh,
+    NativePaneZoomRequestReceipt, NativePaneZoomRequestStatus, NativePaneZoomTarget,
+    PresentationEventsTap, QueueLatencySnapshot, QueueMetricsSnapshot, run_native_with_client,
 };
 
 /// Install the same configured client plugin adapters as the standalone CLI,

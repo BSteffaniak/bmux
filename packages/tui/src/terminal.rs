@@ -370,7 +370,10 @@ fn write_cursor_style<W: Write>(
     let Some(cursor) = cursor else {
         return Ok(());
     };
-    writer.write_all(&cursor_style_sequence(shown.unwrap_or_default(), cursor.style))
+    writer.write_all(&cursor_style_sequence(
+        shown.unwrap_or_default(),
+        cursor.style,
+    ))
 }
 
 /// The bytes that change a terminal's cursor from `from` to `to`.
@@ -1715,7 +1718,7 @@ mod tests {
             blinking: false,
             color: Some([255, 0, 0]),
         };
-        let mut draw = |terminal: &mut Terminal<Vec<u8>>, style: CursorStyle, text: &str| {
+        let draw = |terminal: &mut Terminal<Vec<u8>>, style: CursorStyle, text: &str| {
             terminal.writer_mut().clear();
             terminal
                 .draw(|cx| {
@@ -1730,9 +1733,15 @@ mod tests {
         assert!(first.contains("\x1b[6 q"), "{first:?}");
         assert!(first.contains("\x1b]12;#ff0000\x1b\\"), "{first:?}");
         let same = draw(&mut terminal, bar, "b");
-        assert!(!same.contains(" q") && !same.contains("\x1b]12"), "{same:?}");
+        assert!(
+            !same.contains(" q") && !same.contains("\x1b]12"),
+            "{same:?}"
+        );
         let reset = draw(&mut terminal, CursorStyle::DEFAULT, "c");
-        assert!(reset.contains("\x1b[0 q") && reset.contains("\x1b]112\x1b\\"), "{reset:?}");
+        assert!(
+            reset.contains("\x1b[0 q") && reset.contains("\x1b]112\x1b\\"),
+            "{reset:?}"
+        );
         assert_eq!(
             super::cursor_style_sequence(CursorStyle::DEFAULT, CursorStyle::DEFAULT),
             b""

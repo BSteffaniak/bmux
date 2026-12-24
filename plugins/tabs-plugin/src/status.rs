@@ -542,15 +542,10 @@ impl StatusBoard {
         let bells = tabs
             .iter()
             .map(|tab| {
-                let seen = || {
-                    tab.panes
-                        .iter()
-                        .filter_map(|pane| self.seen.get(&pane.id))
-                };
+                let seen = || tab.panes.iter().filter_map(|pane| self.seen.get(&pane.id));
                 // An agent's notifications are the agents plugin's to alert for.
-                let notifying = || {
-                    seen().filter(|signals| !self.agents.contains_key(&signals.pane_id))
-                };
+                let notifying =
+                    || seen().filter(|signals| !self.agents.contains_key(&signals.pane_id));
                 TabBells {
                     tab_id: tab.tab_id,
                     bells: seen().map(|signals| signals.bells).sum(),

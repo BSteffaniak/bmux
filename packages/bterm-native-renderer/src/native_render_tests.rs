@@ -726,8 +726,11 @@ fn malformed_images_show_a_placeholder_and_the_frame_still_draws() {
 }
 
 /// A frame of blank cells with the cursor at (2, 1) drawn in `style`.
-fn cursor_frame(area: Rect, style: bmux_tui::frame::CursorStyle) -> std::sync::Arc<PreparedPresentation> {
-    let mut state = PresentationState::new(area);
+fn cursor_frame(
+    area: Rect,
+    style: bmux_tui::frame::CursorStyle,
+) -> std::sync::Arc<PreparedPresentation> {
+    let state = PresentationState::new(area);
     std::sync::Arc::new(
         state
             .prepare(Damage::Full, |cx| {
@@ -775,7 +778,7 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
         blinking: false,
         color: None,
     };
-    let mut probe = |renderer: &mut NativeRenderer, frame| {
+    let probe = |renderer: &mut NativeRenderer, frame| {
         renderer.present_shared(frame).unwrap();
         cursor_probes(renderer, &renderer.readback().unwrap())
     };
@@ -785,7 +788,10 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
         "block"
     );
     assert_eq!(
-        probe(&mut renderer, cursor_frame(area, style(CursorShape::Underline))),
+        probe(
+            &mut renderer,
+            cursor_frame(area, style(CursorShape::Underline))
+        ),
         (background, green, background),
         "underline"
     );
@@ -799,17 +805,25 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
         color: Some([255, 0, 0]),
         ..style(CursorShape::Block)
     };
-    assert_eq!(probe(&mut renderer, cursor_frame(area, red)).0, [255, 0, 0, 255]);
+    assert_eq!(
+        probe(&mut renderer, cursor_frame(area, red)).0,
+        [255, 0, 0, 255]
+    );
     // Left to the terminal: the configured default shape.
     renderer.set_cursor_options(crate::palette::CursorOptions {
         shape: crate::palette::DefaultCursorShape::Bar,
         blinking: false,
     });
     let default = cursor_frame(area, CursorStyle::DEFAULT);
-    assert_eq!(probe(&mut renderer, default.clone()), (background, background, green));
+    assert_eq!(
+        probe(&mut renderer, default.clone()),
+        (background, background, green)
+    );
     // Unfocused: a hollow box, repainted by an exposure without a new frame.
     renderer.set_cursor_options(crate::palette::CursorOptions::default());
-    renderer.present_shared(cursor_frame(area, style(CursorShape::Block))).unwrap();
+    renderer
+        .present_shared(cursor_frame(area, style(CursorShape::Block)))
+        .unwrap();
     renderer.set_focused(false);
     let blocked = cursor_frame(area, style(CursorShape::Block));
     renderer.present_exposure(blocked.clone()).unwrap();
@@ -828,12 +842,21 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
     assert!(renderer.cursor_blinks(&blinking));
     renderer.set_cursor_blink_on(false);
     renderer.present_exposure(blinking.clone()).unwrap();
-    assert_eq!(cursor_probes(&renderer, &renderer.readback().unwrap()).0, background);
+    assert_eq!(
+        cursor_probes(&renderer, &renderer.readback().unwrap()).0,
+        background
+    );
     renderer.set_cursor_blink_on(true);
     renderer.present_exposure(blinking.clone()).unwrap();
-    assert_eq!(cursor_probes(&renderer, &renderer.readback().unwrap()).0, green);
+    assert_eq!(
+        cursor_probes(&renderer, &renderer.readback().unwrap()).0,
+        green
+    );
     renderer.set_focused(false);
-    assert!(!renderer.cursor_blinks(&blinking), "an unfocused cursor is steady");
+    assert!(
+        !renderer.cursor_blinks(&blinking),
+        "an unfocused cursor is steady"
+    );
 }
 
 /// Default-colored cells and the window's edge are drawn in the palette's background, and the
@@ -848,7 +871,7 @@ fn the_palette_background_and_the_visual_bell_are_drawn() {
         background: [40, 0, 80],
         ..crate::palette::TerminalPalette::default()
     });
-    let mut state = PresentationState::new(area);
+    let state = PresentationState::new(area);
     let blank = std::sync::Arc::new(
         state
             .prepare(Damage::Full, |cx| {

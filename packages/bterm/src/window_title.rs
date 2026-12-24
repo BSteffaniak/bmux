@@ -102,20 +102,20 @@ pub fn follow(
         }
     };
     let selection_kind = &tabs_local_view::STATE_KIND;
-    let mut selection = match events.subscribe_state::<tabs_local_view::TabSelection>(selection_kind)
-    {
-        Ok((_, feed)) => feed,
-        Err(_) => {
-            events.register_state_channel(
-                selection_kind.clone(),
-                tabs_local_view::TabSelection { context_id: None },
-            );
-            match events.subscribe_state::<tabs_local_view::TabSelection>(selection_kind) {
-                Ok((_, feed)) => feed,
-                Err(_) => return,
+    let mut selection =
+        match events.subscribe_state::<tabs_local_view::TabSelection>(selection_kind) {
+            Ok((_, feed)) => feed,
+            Err(_) => {
+                events.register_state_channel(
+                    selection_kind.clone(),
+                    tabs_local_view::TabSelection { context_id: None },
+                );
+                match events.subscribe_state::<tabs_local_view::TabSelection>(selection_kind) {
+                    Ok((_, feed)) => feed,
+                    Err(_) => return,
+                }
             }
-        }
-    };
+        };
     let _task = bmux_plugin_sdk::rt::spawn_named("bterm-window-title", async move {
         let mut shown: Option<String> = None;
         loop {

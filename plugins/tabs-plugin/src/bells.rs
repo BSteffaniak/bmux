@@ -167,7 +167,12 @@ mod tests {
     use super::*;
 
     fn snapshot(tabs: &[(u128, u64)]) -> tabs_bells::TabBellsSnapshot {
-        notifying(&tabs.iter().map(|(tab, bells)| (*tab, *bells, 0)).collect::<Vec<_>>())
+        notifying(
+            &tabs
+                .iter()
+                .map(|(tab, bells)| (*tab, *bells, 0))
+                .collect::<Vec<_>>(),
+        )
     }
 
     fn notifying(tabs: &[(u128, u64, u64)]) -> tabs_bells::TabBellsSnapshot {
@@ -198,9 +203,8 @@ mod tests {
             (AttachBellPolicy::Other, 0, 2),
         ] {
             let mut watch = BellWatch::default();
-            let mut observe = |tabs: &[(u128, u64)]| {
-                watch.observe(&snapshot(tabs), shown, true, policy).bells
-            };
+            let mut observe =
+                |tabs: &[(u128, u64)]| watch.observe(&snapshot(tabs), shown, true, policy).bells;
             assert_eq!(observe(&[(1, 5), (2, 9)]), 0);
             assert_eq!(observe(&[(1, 6), (2, 9)]), from_shown, "{policy:?} shown");
             assert_eq!(observe(&[(1, 6), (2, 11)]), from_other, "{policy:?} other");

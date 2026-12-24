@@ -13,6 +13,6 @@ pub use winit::window::CursorIcon;
 
 pub use geometry::{LogicalSize, PhysicalRect, PhysicalSize, WindowMetrics};
 pub use window::{
-    Attention, NativeEventLoop, PlatformError, PlatformEvent, PlatformProxy, SurfaceTarget, WindowApplication,
-    WindowContext, WindowOptions, run,
+    Attention, NativeEventLoop, PlatformError, PlatformEvent, PlatformProxy, SurfaceTarget,
+    WindowApplication, WindowContext, WindowOptions, run,
 };

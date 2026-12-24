@@ -1033,7 +1033,12 @@ impl OutputPush {
 /// selects the word, a third the line.
 #[derive(Debug, Clone, Default)]
 pub struct PaneClickCounter {
-    last: Option<(Uuid, bmux_attach_pipeline::AttachScrollbackPosition, Instant, u8)>,
+    last: Option<(
+        Uuid,
+        bmux_attach_pipeline::AttachScrollbackPosition,
+        Instant,
+        u8,
+    )>,
 }
 
 impl PaneClickCounter {

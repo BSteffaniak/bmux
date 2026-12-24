@@ -230,8 +230,7 @@ impl RuntimeRoots {
             config_dir: paths.config_dir,
             runtime_dir: paths.runtime_dir,
             data_dir: paths.data_dir,
-            state_dir: std::env::var_os("BMUX_STATE_DIR")
-                .map_or(paths.state_dir, PathBuf::from),
+            state_dir: std::env::var_os("BMUX_STATE_DIR").map_or(paths.state_dir, PathBuf::from),
         })
     }
 

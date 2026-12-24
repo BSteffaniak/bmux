@@ -1097,7 +1097,9 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let owner = std::thread::spawn(move || {
             let mut owner = X::new().unwrap();
-            owner.set(b"saved through manager".to_vec(), false, false).unwrap();
+            owner
+                .set(b"saved through manager".to_vec(), false, false)
+                .unwrap();
             ready_tx.send(()).unwrap();
             let result = owner.handoff();
             drop(owner);
