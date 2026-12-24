@@ -47,6 +47,7 @@ pub mod observer;
 pub mod parse;
 pub mod query;
 pub mod range;
+mod selector_cache;
 pub mod shadow;
 pub mod style;
 pub mod traversal;

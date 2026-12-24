@@ -131,7 +131,7 @@ impl Dom {
     /// * [`DomError::Syntax`] when the selectors do not parse.
     pub fn query_selector(&self, root: NodeId, selectors: &str) -> DomResult<Option<NodeId>> {
         self.check(root)?;
-        let list = Self::parse_selector_list(selectors)?;
+        let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
         Ok(self
             .descendants(root)
@@ -145,7 +145,7 @@ impl Dom {
     /// * [`DomError::Syntax`] when the selectors do not parse.
     pub fn query_selector_all(&self, root: NodeId, selectors: &str) -> DomResult<Vec<NodeId>> {
         self.check(root)?;
-        let list = Self::parse_selector_list(selectors)?;
+        let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
         Ok(self
             .descendants(root)
@@ -160,7 +160,7 @@ impl Dom {
     /// * [`DomError::Syntax`] when the selectors do not parse.
     pub fn matches(&self, element: NodeId, selectors: &str) -> DomResult<bool> {
         self.check(element)?;
-        let list = Self::parse_selector_list(selectors)?;
+        let list = self.selectors.parse(selectors)?;
         Ok(self.matches_list(&list, element, Some(element)))
     }
 
@@ -171,7 +171,7 @@ impl Dom {
     /// * [`DomError::Syntax`] when the selectors do not parse.
     pub fn closest(&self, element: NodeId, selectors: &str) -> DomResult<Option<NodeId>> {
         self.check(element)?;
-        let list = Self::parse_selector_list(selectors)?;
+        let list = self.selectors.parse(selectors)?;
         Ok(self
             .inclusive_ancestors(element)
             .filter(|&a| self.node(a).is_element())

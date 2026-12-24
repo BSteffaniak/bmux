@@ -13,6 +13,7 @@ use crate::node::{
 };
 use crate::observer::{ObserverData, ObserverId, Registration};
 use crate::range::{RangeData, RangeId, SelectionData};
+use crate::selector_cache::SelectorCache;
 use crate::shadow::{SlotState, SlottableState};
 use crate::style::Invalidation;
 use crate::traversal::{IteratorData, IteratorId};
@@ -102,6 +103,8 @@ pub struct Dom {
     /// Elements that had a top-layer or target state set ([`Dom::top_layer_and_targets`]);
     /// entries whose state was cleared or that were removed are dropped when listed.
     pub(crate) flagged: std::collections::BTreeSet<NodeId>,
+    /// What the selector texts queries used lately parse to.
+    pub(crate) selectors: SelectorCache,
 }
 
 /// Atoms of element names the hot paths compare against.
@@ -177,6 +180,7 @@ impl Dom {
             order_version: 0,
             activations: Vec::new(),
             flagged: std::collections::BTreeSet::new(),
+            selectors: SelectorCache::default(),
         };
         let document = dom.create_document(true);
         if let NodeData::Document(data) = &mut dom.node_mut(document).data {
