@@ -280,9 +280,17 @@ dependencies = [
 name = "bmux_test_support"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_test_tmp",
  "bmux_toml",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bmux_test_tmp"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

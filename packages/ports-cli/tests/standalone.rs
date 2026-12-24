@@ -27,14 +27,6 @@ fn bmux_ports(state: &Path) -> Command {
     command
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// An HTTP server answering every request with `body`, on `port`.
 fn serve_body(listener: TcpListener, body: &'static str) {
     std::thread::spawn(move || {
@@ -83,9 +75,9 @@ fn apps_started_with_run_or_exposed_are_reached_by_name() {
     let state = std::env::temp_dir().join(format!(
         "bmux-ports-test-{}-{}",
         std::process::id(),
-        free_port()
+        bmux_test_support::port::reserve()
     ));
-    let gateway = free_port();
+    let gateway = bmux_test_support::port::reserve();
     std::fs::create_dir_all(&state).unwrap();
     let log_path = state.join("serve.log");
     let _serve = Running(

@@ -1612,29 +1612,27 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
 // Gate 11: apps on a paired host by name through this machine's ports gateway.
 // ---------------------------------------------------------------------------------------
 
-/// A free loopback TCP port, for a gateway to listen on.
+/// Wait until `host`'s gateway listens on `port`. A gateway that can't only says so in
+/// `ports list`, and whatever holds its port would answer in its place.
 #[cfg(feature = "bundled-plugin-ports")]
-fn free_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("reserve a tcp port")
+fn gateway_listens(host: &Host, port: u16) {
+    let deadline = Instant::now() + STEP;
+    while let Err(error) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+        let listed = host.ok(&["ports", "list"], "list the apps");
+        assert!(!listed.contains("gateway: "), "{listed}");
+        assert!(Instant::now() < deadline, "gateway on {port}: {error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listed = host.ok(&["ports", "list"], "list the apps");
+    assert!(!listed.contains("gateway: "), "{listed}");
 }
 
 /// One HTTP/1.1 request to the gateway on `port` for `host`; the whole response.
 #[cfg(feature = "bundled-plugin-ports")]
 fn gateway_get(port: u16, host: &str) -> String {
     use std::io::{Read as _, Write as _};
-    let deadline = Instant::now() + STEP;
-    let mut stream = loop {
-        match std::net::TcpStream::connect(("127.0.0.1", port)) {
-            Ok(stream) => break stream,
-            Err(error) => {
-                assert!(Instant::now() < deadline, "gateway on {port}: {error}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    };
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to the gateway");
     stream.set_read_timeout(Some(STEP)).expect("read timeout");
     write!(
         stream,
@@ -1676,7 +1674,10 @@ fn serve_http(body: &'static str) -> u16 {
 #[cfg(feature = "bundled-plugin-ports")]
 fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
     let gateway = |port: u16| format!("[plugins.settings.\"bmux.ports\".gateway]\nport = {port}\n");
-    let (a_gateway, b_gateway) = (free_tcp_port(), free_tcp_port());
+    let (a_gateway, b_gateway) = (
+        bmux_test_support::port::reserve(),
+        bmux_test_support::port::reserve(),
+    );
     let node_a = Host::start_with(
         "ports-a",
         RemoteSettings::loopback_host(reserve_udp_port()),
@@ -1687,6 +1688,8 @@ fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
         RemoteSettings::loopback_host(reserve_udp_port()),
         &gateway(b_gateway),
     );
+    gateway_listens(&node_a, a_gateway);
+    gateway_listens(&node_b, b_gateway);
     // Node B's owner saves node A as `node-a`.
     pair_only(&node_a, &node_b, "node-a", "node-b", Role::Full);
     let app_port = serve_http("hello from node a");
@@ -1976,7 +1979,7 @@ fn gate12_a_shared_app_is_reached_through_its_public_link() {
     let relay = ShareRelay::start();
     let config = format!(
         "[plugins.settings.\"bmux.ports\".gateway]\nport = {}\n\n[plugins.settings.\"bmux.ports\".share]\nrelay = \"{}\"\n",
-        free_tcp_port(),
+        bmux_test_support::port::reserve(),
         relay.address
     );
     let mut host = Host::start_with(
@@ -2053,7 +2056,12 @@ fn token_of(url: &str) -> &str {
 #[cfg(feature = "bundled-plugin-ports")]
 fn gate12_a_share_follows_its_link_when_the_relay_makes_it_anew() {
     let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
-    let relay = ShareRelay::start_with(secret.clone(), "127.0.0.1:0".parse().unwrap(), Some(12));
+    let relay = ShareRelay::start_with(
+        secret.clone(),
+        // Reserved: the relay comes back at this address below.
+        SocketAddr::from(([127, 0, 0, 1], bmux_test_support::port::reserve())),
+        Some(12),
+    );
     let bound: SocketAddr = relay
         .address
         .rsplit_once('@')
@@ -2061,7 +2069,7 @@ fn gate12_a_share_follows_its_link_when_the_relay_makes_it_anew() {
         .expect("the relay's address");
     let config = format!(
         "[plugins.settings.\"bmux.ports\".gateway]\nport = {}\n\n[plugins.settings.\"bmux.ports\".share]\nrelay = \"{}\"\n",
-        free_tcp_port(),
+        bmux_test_support::port::reserve(),
         relay.address
     );
     let host = Host::start_with(

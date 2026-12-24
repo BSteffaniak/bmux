@@ -7,19 +7,11 @@ mod support;
 
 use support::ServerEnv;
 
-/// A free loopback TCP port, for the gateway.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("reserve a tcp port")
-}
-
 fn server(label: &str) -> ServerEnv {
     let env = ServerEnv::new(label);
     env.write_config(&format!(
         "[plugins.settings.\"bmux.ports\".gateway]\nport = {}\n",
-        free_port()
+        bmux_test_support::port::reserve()
     ));
     env
 }

@@ -11,13 +11,14 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml  = { workspace = true }
-serde      = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-
-[dev-dependencies]
 bmux_test_tmp = { workspace = true }
+bmux_toml     = { workspace = true }
+serde         = { workspace = true, features = ["derive"] }
+serde_json    = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = ["bmux_toml/fail-on-warnings"]
+fail-on-warnings = [
+    "bmux_test_tmp/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
+]

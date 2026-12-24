@@ -331,15 +331,6 @@ use bmux_test_support::wait::HANG_GUARD as DEADLINE;
 use std::sync::Arc;
 
 #[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
-/// A loopback port nothing listens on right now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("reserve a loopback port")
-        .port()
-}
-
-#[cfg(unix)] // Only the standalone commands use it; they stop on SIGINT.
 /// A private (0600) file, as credentials and TLS keys must be.
 fn private_file(path: &std::path::Path, contents: &[u8]) {
     std::fs::write(path, contents).expect("write a private file");
@@ -461,7 +452,7 @@ async fn headless_play(mode: Mode) -> author::Result<()> {
     std::fs::write(&source, "# Opening\n\nfirst\n\n---\n\n# Middle\n\nsecond\n")
         .map_err(|error| failed("write deck", error))?;
     let assets = browser_assets(&dir);
-    let port = free_port().to_string();
+    let port = bmux_test_support::port::reserve().to_string();
     let host = TestHost::new(mode)
         .load(bmux_presenter_plugin::plugin_crate())
         .await?;
@@ -577,7 +568,7 @@ async fn tls_host(mode: Mode) -> author::Result<()> {
     private_file(&key, certificate.signing_key.serialize_pem().as_bytes());
     let secret = format!("presenter-{}", Uuid::new_v4().simple());
     private_file(&credential, secret.as_bytes());
-    let port = free_port();
+    let port = bmux_test_support::port::reserve();
     let listen = format!("127.0.0.1:{port}");
     let host = TestHost::new(mode)
         .load(bmux_presenter_plugin::plugin_crate())

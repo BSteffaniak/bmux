@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -51,14 +51,8 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(&format!("(?-u){pattern}")).expect("valid test pattern")
 }
 
-/// A free UDP port on 127.0.0.1 (Iroh binds UDP). Racy by nature, like every reserve helper.
-#[must_use]
-pub fn reserve_udp_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .and_then(|socket| socket.local_addr())
-        .map(|addr| addr.port())
-        .expect("reserve loopback UDP port")
-}
+/// A loopback port (Iroh binds UDP) no other test is given.
+pub use bmux_test_support::port::reserve as reserve_udp_port;
 
 /// Removes inherited `BMUX_*` variables and pins every directory and `HOME` into `root`, so
 /// nothing reads or writes the developer's own bmux, shell or SSH state.
