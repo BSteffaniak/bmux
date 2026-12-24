@@ -335,8 +335,11 @@ mod tests {
         assert_eq!(caught_up.notified().now_or_never(), None);
         open.send(()).unwrap();
         writer.drain().unwrap();
-        // The wake is kept for a waiter that starts after it.
-        assert_eq!(caught_up.notified().now_or_never(), Some(()));
+        // The thread wakes the waiter just after it lets `drain` return, and the wake is kept
+        // for a waiter that starts after it.
+        bmux_test_support::wait::until("the wake", || {
+            caught_up.notified().now_or_never().is_some()
+        });
     }
 
     #[test]
