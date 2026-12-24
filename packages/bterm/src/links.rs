@@ -206,28 +206,50 @@ fn runs_when_opened(path: &Path) -> bool {
     }
 }
 
-/// Open `uri` with the desktop's handler, or reveal the file it names,
-/// without waiting for either.
+/// Open `uri` with the desktop's handler, or reveal the file it names, without waiting for
+/// either: looking at the file (on a stalled network mount, say) and starting the handler
+/// can both take long, so another thread does it.
 pub(crate) fn open_link(uri: &str) {
-    let mut command = match link_action(uri) {
+    let link = uri.to_owned();
+    if let Err(error) = run_opener(move || match link_action(&link) {
         LinkAction::Refuse(reason) => {
-            eprintln!("bterm: not opening link {uri:?}: {reason}");
-            return;
+            eprintln!("bterm: not opening link {link:?}: {reason}");
+            None
         }
         LinkAction::Open => {
             let mut command = desktop_opener();
-            command.arg(uri);
-            command
+            command.arg(link);
+            Some(command)
         }
-        LinkAction::Reveal(path) => reveal_command(&path),
-    };
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if let Err(error) = command.spawn() {
+        LinkAction::Reveal(path) => Some(reveal_command(&path)),
+    }) {
         eprintln!("bterm: cannot open link: {error}");
     }
+}
+
+/// Run the command `choose` returns on a thread of its own, which waits for it: an opener
+/// nobody waited for would stay a zombie until the window closes.
+fn run_opener(
+    choose: impl FnOnce() -> Option<std::process::Command> + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("bterm-open-link".into())
+        .spawn(move || {
+            let Some(mut command) = choose() else {
+                return;
+            };
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            match command.status() {
+                Ok(status) if status.success() => {}
+                // Explorer exits with 1 however it went.
+                Ok(_) if cfg!(windows) => {}
+                Ok(status) => eprintln!("bterm: the desktop could not open a link ({status})"),
+                Err(error) => eprintln!("bterm: cannot open link: {error}"),
+            }
+        })
 }
 
 fn desktop_opener() -> std::process::Command {
@@ -361,6 +383,28 @@ mod tests {
         // Malformed escapes and relative paths.
         assert_eq!(path("///tmp/%zz"), None);
         assert_eq!(path("relative/a"), None);
+    }
+
+    /// The caller never runs the decision, which may stat a slow file, and the opener is
+    /// waited for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn openers_are_chosen_and_reaped_off_the_calling_thread() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let recorded = root.path().join("pid");
+        let output = recorded.clone();
+        let caller = std::thread::current().id();
+        run_opener(move || {
+            assert_ne!(std::thread::current().id(), caller);
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "echo $$ > \"$0\""]).arg(output);
+            Some(command)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+        let pid = std::fs::read_to_string(recorded).unwrap();
+        assert!(!Path::new("/proc").join(pid.trim()).exists());
     }
 
     #[cfg(unix)]

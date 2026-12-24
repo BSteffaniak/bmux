@@ -16,38 +16,59 @@ const KEYS: [&str; 4] = [
     "XAUTHORITY",
 ];
 
+/// How long one `loginctl` query may take.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most output accepted from one query.
+const QUERY_LIMIT: u64 = 65536;
+
 fn query(arguments: &[&str]) -> Result<String> {
-    let mut child = Command::new("loginctl")
-        .args(arguments)
+    let mut command = Command::new("loginctl");
+    command.args(arguments);
+    output_within(command, QUERY_TIMEOUT)
+}
+
+/// What `command` prints, once it has exited successfully; it is killed after `timeout`.
+fn output_within(mut command: Command, timeout: Duration) -> Result<String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .context("query local desktop sessions with loginctl")?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "local desktop session query failed");
+    let output = child
+        .stdout
+        .take()
+        .context("desktop query output missing")?;
+    // Its output ends when it exits (or this kills it), so the reader ends with it.
+    let (sender, received) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::Builder::new()
+        .name("desktop-query".into())
+        .spawn(move || {
             let mut text = String::new();
-            child
-                .stdout
-                .take()
-                .context("desktop query output missing")?
-                .take(65537)
-                .read_to_string(&mut text)?;
-            ensure!(
-                text.len() <= 65536,
-                "desktop session query exceeded output limit"
-            );
-            return Ok(text);
-        }
-        if Instant::now() >= deadline {
+            let read = output.take(QUERY_LIMIT + 1).read_to_string(&mut text);
+            let _ = sender.send(read.map(|_| text));
+        });
+    let text = match reader {
+        Ok(_) => received.recv_timeout(timeout),
+        Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("local desktop session query timed out");
+            return Err(error).context("read desktop session query");
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    let Ok(text) = text else {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("local desktop session query timed out");
+    };
+    let status = child.wait()?;
+    let text = text?;
+    ensure!(
+        u64::try_from(text.len()).is_ok_and(|length| length <= QUERY_LIMIT),
+        "desktop session query exceeded output limit"
+    );
+    ensure!(status.success(), "local desktop session query failed");
+    Ok(text)
 }
 
 fn properties(text: &str) -> BTreeMap<&str, &str> {
@@ -243,6 +264,30 @@ pub(crate) fn prepare(selected: Option<&str>, sandboxed: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn queries_return_output_and_end_at_their_timeout() {
+        // Only hang guards, except for the one that must run out.
+        let patient = Duration::from_secs(60);
+        assert_eq!(
+            output_within(shell("echo Type=x11"), patient).unwrap(),
+            "Type=x11\n"
+        );
+        let error = |script, timeout| {
+            output_within(shell(script), timeout)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(error("echo partial; exit 3", patient).contains("failed"));
+        assert!(error("exec yes", patient).contains("output limit"));
+        assert!(error("exec sleep 600", Duration::from_millis(50)).contains("timed out"));
+    }
+
     #[test]
     fn only_display_keys_survive() {
         let env = display_environment(
