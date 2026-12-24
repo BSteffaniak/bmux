@@ -104,6 +104,20 @@ pub(crate) struct LazyAccessor {
 /// Runtime ids (0 is never used).
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Entries of a runtime's own cache of string constants' atoms (`Runtime::const_atoms`, 2 KiB).
+const CONST_ATOMS: usize = 128;
+
+/// Each string with its atom, at [`const_atom_place`].
+type ConstAtoms = Box<[Option<(crate::string::ConstStr, Atom)>]>;
+
+/// A string constant's place in `Runtime::const_atoms`, from its address.
+#[allow(clippy::cast_possible_truncation)] // Below `CONST_ATOMS`.
+const fn const_atom_place(address: usize) -> usize {
+    // Fibonacci hashing: the product's high bits depend on all of the address's.
+    let mixed = (address as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (mixed >> (u64::BITS - CONST_ATOMS.ilog2())) as usize
+}
+
 /// A queued job.
 #[derive(Debug, Clone)]
 pub(crate) enum Job {
@@ -281,6 +295,27 @@ pub trait ModuleCodeCache {
         let _ = source;
         None
     }
+    /// Offers what a load of `bytes` (from [`ModuleCodeCache::lookup_shared`] for `source`)
+    /// made that later loads of them can use: for a script, its tree of decoded code, which
+    /// they run instead of decoding their own even once every runtime that ran it is gone (see
+    /// [`crate::code_cache::KeptCode`]). Called on every load. A cache keeps the latest with
+    /// the bytes, counts [`crate::code_cache::KeptCode::bytes`] against its bound, and drops it
+    /// with them; the default keeps nothing.
+    fn keep_code(
+        &self,
+        source: &std::sync::Arc<str>,
+        bytes: &std::sync::Arc<[u8]>,
+        code: crate::code_cache::KeptCode,
+    ) {
+        let _ = (source, bytes, code);
+    }
+    /// A runtime that loaded code of `source` (the cache's own copy, by address) from the cache
+    /// is closing: what the cache keeps with it may take more bytes than when it was kept
+    /// (bodies are decoded as functions are first called). While the runtime lived, it held
+    /// the tree too; from now on only the cache may.
+    fn code_grew(&self, source: &std::sync::Arc<str>) {
+        let _ = source;
+    }
 }
 
 /// Code offered to a code cache.
@@ -311,6 +346,9 @@ impl Drop for Runtime {
                     self.lazy_compiled_sources
                         .contains(&(std::sync::Arc::as_ptr(source).cast::<u8>() as usize))
                 });
+                if !dirty && let Some(source) = code.source() {
+                    c.cache.code_grew(source);
+                }
                 dirty.then_some((c.cache, code, info))
             })
             .collect();
@@ -340,6 +378,42 @@ impl Drop for Runtime {
                 cache.store_blob(source, bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod const_atom_tests {
+    use super::{Runtime, RuntimeOptions};
+    use crate::string::ConstStr;
+
+    #[test]
+    fn runtimes_sharing_a_string_constant_keep_its_atom_each() {
+        let mut a = Runtime::new(RuntimeOptions::default());
+        let mut b = Runtime::new(RuntimeOptions::default());
+        let shared = ConstStr::from_text("a string constant two runtimes load");
+        let own = ConstStr::from_text("a string constant one runtime loads");
+        b.atoms.intern_str("another atom first");
+        let text = |rt: &mut Runtime, c: &ConstStr| {
+            let s = rt.const_string(c);
+            s.to_rust_string(&rt.heap)
+        };
+        for _ in 0..3 {
+            text(&mut a, &shared);
+            text(&mut a, &own);
+        }
+        // Alone it needs no cache of its own.
+        assert!(a.const_atoms.is_none());
+        text(&mut b, &shared);
+        assert!(b.const_atoms.is_some());
+        text(&mut a, &shared);
+        // From now on the string's word stays as it is, and each reads its own atom.
+        let word = shared.cached_runtime();
+        for _ in 0..3 {
+            assert_eq!(text(&mut a, &shared), "a string constant two runtimes load");
+            assert_eq!(text(&mut b, &shared), "a string constant two runtimes load");
+            assert_eq!(shared.cached_runtime(), word);
+        }
+        assert_ne!(a.const_atom_slow(&shared), b.const_atom_slow(&shared));
     }
 }
 
@@ -536,6 +610,10 @@ pub struct Runtime {
     /// Later bytes of the runtime's scripts it picks function bodies up from (see
     /// `offers`).
     pub(crate) pickups: Vec<offers::Pickup>,
+    /// String constants' atoms in this runtime, by the strings' addresses (direct-mapped),
+    /// for strings whose remembered atom another runtime running the same code took (see
+    /// [`Runtime::const_string`]); allocated when that first happens.
+    const_atoms: Option<ConstAtoms>,
     /// The sources (their `Rc<str>` addresses) with functions compiled lazily since they were
     /// loaded: only their cached code is offered again on drop.
     pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
@@ -678,6 +756,7 @@ impl Runtime {
             image_code: Vec::new(),
             compiled_since_offer: 0,
             pickups: Vec::new(),
+            const_atoms: None,
             lazy_compiled_sources: std::collections::BTreeSet::new(),
             modules: call::Modules::default(),
             interrupt: Rc::new(std::cell::Cell::new(false)),
@@ -1793,14 +1872,36 @@ impl Runtime {
     /// The string value of a compile-time string (interned once per runtime, see
     /// `ConstStr::cached_atom`).
     pub(crate) fn const_string(&mut self, c: &crate::string::ConstStr) -> JsStr {
-        let a = if let Some(a) = c.cached_atom(self.id) {
-            a
-        } else {
-            let a = self.atoms.intern_const(c);
-            c.cache_atom(self.id, a);
-            a
-        };
+        let a = c
+            .cached_atom(self.id)
+            .unwrap_or_else(|| self.const_atom_slow(c));
         self.atom_string(a)
+    }
+
+    /// [`Runtime::const_string`]'s atom when the string does not remember this runtime's:
+    /// from the runtime's own cache when another runtime running the same code took the
+    /// string's word, else interned (and remembered in both).
+    #[cold]
+    fn const_atom_slow(&mut self, c: &crate::string::ConstStr) -> Atom {
+        let at = const_atom_place(c.addr());
+        if let Some(Some((s, a))) = self.const_atoms.as_deref().map(|cache| &cache[at])
+            && s.ptr_eq(c)
+        {
+            return *a;
+        }
+        // Kept here only once a string's word was another runtime's (a runtime running code
+        // no other runtime runs never allocates the cache).
+        let elsewhere = c.cached_runtime().is_some_and(|id| id != self.id);
+        let a = self.atoms.intern_const(c);
+        c.cache_atom(self.id, a);
+        if elsewhere || self.const_atoms.is_some() {
+            let cache = self
+                .const_atoms
+                .get_or_insert_with(|| std::iter::repeat_with(|| None).take(CONST_ATOMS).collect());
+            // The entry holds the string, so its address names it while there.
+            cache[at] = Some((c.clone(), a));
+        }
+        a
     }
 
     /// Interns a string's text as a (collectable) atom, adopting the string as the atom's cell.

@@ -120,7 +120,15 @@ impl Runtime {
         let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
         let cached = cache.as_ref().and_then(|c| {
             let (bytes, shared) = c.lookup_shared(source)?;
-            crate::code_cache::deserialize_module_shared(&bytes, &mut self.atoms, &shared)
+            let hit =
+                crate::code_cache::deserialize_module_shared(&bytes, &mut self.atoms, &shared)?;
+            // (No tree: a module's record holds the runtime's names.)
+            c.keep_code(
+                &shared,
+                &bytes,
+                crate::code_cache::KeptCode::of_bytes(&bytes),
+            );
+            Some(hit)
         });
         let shared = std::sync::Arc::<str>::from(source);
         let (code, info) = if let Some(hit) = cached {

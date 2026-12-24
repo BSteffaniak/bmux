@@ -231,7 +231,8 @@ impl HtmlEngine {
         }
     }
 
-    /// Bounds the process's cache of compiled page scripts to `bytes` (code and sources).
+    /// Bounds the process's cache of compiled page scripts to `bytes`: code, sources, and the
+    /// decoded code kept for documents opened later.
     ///
     /// Every document of the process shares the cache; the least recently used entries over
     /// the bound are evicted now. The default is 192 MiB; `0` turns the cache off. Only

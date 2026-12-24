@@ -505,9 +505,22 @@ A load of shared bytes runs the tree an earlier load of the same buffer made, wh
 lives, when its names intern to the same atom ids: ids below the frozen atom base mean the same
 in every runtime, and ids after it match when the runtime interned the same texts in the same
 order, as copies of a realm image do and as documents of the same page usually do
-(`code_cache::shared_tree_loads` counts them). Other loads decode a tree of their own. Realm
-images keep the code their latest copy loaded, so a copy made after earlier documents closed
-skips decoding the prelude's bodies.
+(`code_cache::shared_tree_loads` counts them). Other loads decode a tree of their own (the
+latest four that live serve later loads). Realm images keep the code their latest copy loaded,
+so a copy made after earlier documents closed skips decoding the prelude's bodies.
+
+Scripts' trees outlive their runtimes in the script code cache. On every load the runtime hands
+the cache the tree it runs (`ModuleCodeCache::keep_code`, a `code_cache::KeptCode`), which the
+cache keeps with the bytes, counts against its bound and drops with them; `KeptCode::bytes` is
+what the allocations take, allocator rounding included, with what the bytes' bodies were checked
+to be. A tree grows while runtimes decode more of it, so a closing runtime tells the cache to
+count again (`ModuleCodeCache::code_grew`). The process's table of a buffer's checked bodies
+goes with the last hold on it (`BlobTable`), so an evicted entry frees its memory at once.
+
+A string constant remembers the atom of one runtime. When documents run one tree at once they
+would take that word from each other and hash the string again on every load of the constant, so
+a runtime that finds another's keeps the atom in a small table of its own
+(`Runtime::const_atoms`, 128 entries by the string's address, made when first needed).
 
 Measured (`bench_engines --phases --nth 5`, the second copy of the definitions image, and
 `--documents-child`, documents open at once): a steady-state blank document went from 12.5 M
@@ -596,8 +609,8 @@ span, and is verified and checked against the closure's environment as any decod
 Paths keep the image independent of where a runtime's code lives. Copies share their scripts'
 code (see "Shared code trees"): a path resolves to the copy's instance of the shared function,
 and a body one copy decoded serves the next. Page scripts an image cannot hold (they read their
-document) are shared between documents open at once; keeping their trees between documents is
-the code cache's (next step).
+document) are shared between documents open at once, and the code cache keeps their trees for
+documents opened later (see "Shared code trees").
 
 ## Bytecode (Track J2)
 

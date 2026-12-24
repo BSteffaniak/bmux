@@ -1303,9 +1303,11 @@ fn code_cache() -> &'static crate::code_cache::CodeCache {
     CACHE.get_or_init(crate::code_cache::CodeCache::default)
 }
 
-/// The bytes the process's `bmux_js` code cache holds: code, sources and bookkeeping, as its
-/// bound ([`code_cache_limit`], least recently used evicted first) counts them (diagnostics
-/// and benchmarks).
+/// The bytes the process's `bmux_js` code cache holds, as its bound ([`code_cache_limit`])
+/// counts them (diagnostics and benchmarks).
+///
+/// That is code, the decoded code kept with it, sources and bookkeeping; the least recently
+/// used entries over the bound are evicted.
 #[must_use]
 pub fn code_cache_bytes() -> usize {
     code_cache().bytes()
@@ -1318,7 +1320,8 @@ pub fn code_cache_limit() -> usize {
     code_cache().limit()
 }
 
-/// Bounds the process's `bmux_js` code cache to `bytes` (code, sources and bookkeeping).
+/// Bounds the process's `bmux_js` code cache to `bytes` (code, the decoded code kept with it,
+/// sources and bookkeeping).
 ///
 /// The least recently used entries over it are evicted now. A long-lived host with many
 /// documents sets it from its memory policy; `0` turns caching off (every document compiles
@@ -1372,10 +1375,34 @@ impl bmux_js::ModuleCodeCache for ModuleCache {
     }
 
     fn store_blob(&self, source: &std::sync::Arc<str>, bytes: std::sync::Arc<[u8]>) {
-        code_cache().store_blob(source, bytes);
+        let kept = bmux_js::code_cache::KeptCode::of_bytes(&bytes);
+        code_cache().store_keeping(source, bytes, Some(Box::new(kept)));
     }
 
     fn latest(&self, source: &std::sync::Arc<str>) -> Option<std::sync::Arc<[u8]>> {
         code_cache().latest_shared(source)
+    }
+
+    fn keep_code(
+        &self,
+        source: &std::sync::Arc<str>,
+        bytes: &std::sync::Arc<[u8]>,
+        code: bmux_js::code_cache::KeptCode,
+    ) {
+        code_cache().keep(source, bytes, Box::new(code));
+    }
+
+    fn code_grew(&self, source: &std::sync::Arc<str>) {
+        code_cache().recount(source);
+    }
+}
+
+impl crate::code_cache::Kept for bmux_js::code_cache::KeptCode {
+    fn bytes(&self) -> usize {
+        Self::bytes(self)
+    }
+
+    fn trimmed(&self) -> Box<dyn crate::code_cache::Kept> {
+        Box::new(self.without_code())
     }
 }

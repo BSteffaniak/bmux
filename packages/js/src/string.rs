@@ -170,6 +170,39 @@ impl ConstStr {
             );
         }
     }
+
+    /// The bytes the string's allocations take (none for the empty string, which is shared).
+    #[must_use]
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        use crate::bytecode::{ARC, allocated};
+        match &self.0.units {
+            Units::Inline(0, _) => 0,
+            Units::Inline(..) => allocated(ARC + std::mem::size_of::<ConstData>()),
+            Units::Heap(b) => {
+                allocated(ARC + std::mem::size_of::<ConstData>())
+                    + allocated(std::mem::size_of_val(&**b))
+            }
+        }
+    }
+
+    /// The runtime whose atom the string remembers, if any.
+    #[must_use]
+    pub fn cached_runtime(&self) -> Option<u32> {
+        let id = u32::try_from(self.0.atom.load(AtomicOrdering::Relaxed) >> 32).unwrap_or(0);
+        (id != 0).then_some(id)
+    }
+
+    /// The string's allocation address (an identity while the string lives).
+    #[must_use]
+    pub fn addr(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
+    /// Whether both are the same string (one allocation).
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Decodes the code point at `i` in UTF-16 `u`.

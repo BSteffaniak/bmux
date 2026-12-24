@@ -169,7 +169,12 @@ impl Runtime {
             Some(cache) => {
                 // The code keeps the cache's copy of the source, or shares its own with it.
                 let cached = cache.lookup_shared(source).and_then(|(bytes, shared)| {
-                    crate::code_cache::deserialize_shared(&bytes, &mut self.atoms, &shared)
+                    let code =
+                        crate::code_cache::deserialize_shared(&bytes, &mut self.atoms, &shared)?;
+                    // The cache keeps the tree for later loads of the same bytes.
+                    let kept = crate::code_cache::KeptCode::of_script(&bytes, &code);
+                    cache.keep_code(&shared, &bytes, kept);
+                    Some(code)
                 });
                 let code = if let Some(code) = cached {
                     code

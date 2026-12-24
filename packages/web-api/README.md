@@ -194,9 +194,18 @@ bytes (`CodeCache::latest_shared`, by the cache's shared copy of the source, wit
 the text) and decode it from there (`bmux_js`'s `Runtime::offer_compiled_code` and
 `ModuleCodeCache::latest`).
 
-The cache keeps at most 192 MiB of code and sources, least recently used evicted first; a
-long-lived host bounds it from its memory policy with `bmux_js::set_code_cache_limit`
-(`bmux_html`'s `HtmlEngine::set_script_code_cache_limit`; `0` turns caching off).
+With each script's bytes the cache keeps the code a document decoded from them
+(`ModuleCodeCache::keep_code`, see `bmux_js`'s "Shared code trees"), so documents of a page
+opened one after another decode it once.
+
+The cache keeps at most 192 MiB of code (decoded code included) and sources, least recently
+used evicted first; a long-lived host bounds it from its memory policy with
+`bmux_js::set_code_cache_limit` (`bmux_html`'s `HtmlEngine::set_script_code_cache_limit`; `0`
+turns caching off). An entry counts what its allocations take: with mermaid cached the cache
+counts 19.5 MiB and gives back 18.6 MiB of heap when emptied (the rest is allocator rounding).
+Decoded code grows as documents first call functions, so a script is counted again whenever it
+is loaded and whenever a document that ran it closes; until then the open document holds that
+code itself. A script whose decoded code does not fit in the bound keeps only its bytes.
 
 `BMUX_JS_GC_STRESS=<bytes>` is a test knob: every document's `bmux_js` runtime collects after
 every that many allocated bytes and protects its heap's uncommitted regions, so a value held

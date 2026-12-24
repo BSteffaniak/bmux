@@ -31,6 +31,7 @@ use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
 use crate::bytecode::TemplateStrings;
+use crate::bytecode::{ARC, allocated};
 use crate::bytecode::{
     ClassDesc, Code, Const, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
     Reader, ScopeDesc, ThisMode,
@@ -74,7 +75,86 @@ struct Origin {
     bare: Arc<crate::bytecode::Script>,
     /// The bytes' bodies checked so far in this process, when the bytes are shared between
     /// runtimes (a code cache's).
-    bodies: Option<Arc<BlobBodies>>,
+    bodies: Option<BlobTable>,
+    /// The bytes the load's tree takes ([`Code::allocated_bytes`]), growing as bodies are
+    /// decoded: what keeping it costs ([`KeptCode::bytes`]).
+    decoded: std::sync::atomic::AtomicUsize,
+}
+
+/// What the process holds for one buffer of shared code-cache bytes besides the bytes, for the
+/// code cache that keeps them to hold and count with them
+/// ([`crate::ModuleCodeCache::keep_code`]).
+///
+/// That is what its bodies were checked to be, which lives as long as the bytes do, and a
+/// script's tree of decoded code, which lives as long as this or a runtime running it: while
+/// kept, a later load whose names intern to the same atom ids runs it instead of decoding its
+/// own (see [`deserialize_shared`]), even when every runtime that ran it is gone.
+pub struct KeptCode {
+    /// The script's top level and the load it came from.
+    tree: Option<(Arc<Code>, Arc<Origin>)>,
+    bodies: BlobTable,
+}
+
+impl std::fmt::Debug for KeptCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptCode")
+            .field("bytes", &self.bytes())
+            .field("tree", &self.tree.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeptCode {
+    /// What the process holds for `bytes`, without a tree of code.
+    #[must_use]
+    pub fn of_bytes(bytes: &Arc<[u8]>) -> Self {
+        Self {
+            tree: None,
+            bodies: bodies_of(bytes),
+        }
+    }
+
+    /// What the process holds for `bytes`, with the tree `code` (a script loaded from them) is.
+    #[must_use]
+    pub fn of_script(bytes: &Arc<[u8]>, code: &FunctionCode) -> Self {
+        let mut kept = Self::of_bytes(bytes);
+        let top = code.shared();
+        let trees = lock(&kept.bodies.trees);
+        let origin = trees
+            .iter()
+            .find(|(c, _)| std::ptr::eq(c.as_ptr(), Arc::as_ptr(&top)))
+            .and_then(|(_, o)| o.upgrade());
+        drop(trees);
+        kept.tree = origin.map(|origin| (top, origin));
+        kept
+    }
+
+    /// The bytes it takes now, allocator rounding included. The tree grows as runtimes decode
+    /// more of its bodies, so a cache counts it again ([`crate::ModuleCodeCache::code_grew`]).
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.bodies.allocated.load(Relaxed)
+            + self
+                .tree
+                .as_ref()
+                .map_or(0, |(_, origin)| origin.decoded.load(Relaxed))
+    }
+
+    /// The script's top level, when a tree is kept.
+    #[must_use]
+    pub fn code(&self) -> Option<&Arc<Code>> {
+        self.tree.as_ref().map(|(top, _)| top)
+    }
+
+    /// The same without the tree (what stays as long as the bytes do).
+    #[must_use]
+    pub fn without_code(&self) -> Self {
+        Self {
+            tree: None,
+            bodies: self.bodies.clone(),
+        }
+    }
 }
 
 /// Where a function's body is in the code-cache bytes it was loaded from, decoded on the
@@ -146,6 +226,18 @@ impl Checked {
     pub fn needs(&self) -> &[u32] {
         &self.needs
     }
+
+    /// The bytes it takes in the process's table of checked bodies.
+    fn allocated_bytes(&self) -> usize {
+        // Its place in the table: a key and a pointer, in nodes about two thirds full.
+        const SLOT: usize = 24;
+        SLOT + allocated(ARC + std::mem::size_of::<Self>())
+            + allocated(ARC + self.code.len())
+            + allocated(ARC + self.positions.bytes().len())
+            + allocated(self.kinds.len())
+            + allocated(std::mem::size_of_val(&*self.needs))
+            + allocated(std::mem::size_of_val(&*self.handlers))
+    }
 }
 
 /// The bodies of one code-cache byte buffer checked so far in this process, by the offset of
@@ -155,10 +247,44 @@ struct BlobBodies {
     /// exists, its address cannot be reused by other bytes).
     bytes: std::sync::Weak<[u8]>,
     bodies: Mutex<BTreeMap<usize, Arc<Checked>>>,
-    /// The script's tree of functions a load of the buffer made, with that load (weak: the
-    /// runtimes running it, and whoever keeps it for later ones, decide how long it lives).
-    tree: Mutex<Option<(std::sync::Weak<Code>, std::sync::Weak<Origin>)>>,
+    /// The bytes `bodies` takes.
+    allocated: std::sync::atomic::AtomicUsize,
+    /// The script's trees of functions loads of the buffer made, with those loads, the latest
+    /// last (weak: the runtimes running one, and whoever keeps it for later ones, decide how
+    /// long it lives). Loads whose names have other atom ids make trees of their own.
+    trees: Mutex<Vec<(std::sync::Weak<Code>, std::sync::Weak<Origin>)>>,
 }
+
+/// A hold on the process's table of a buffer. The table goes with the buffer as soon as the
+/// last hold on it does (not only on the next load of some bytes): its weak reference keeps
+/// the buffer's allocation. A holder of the buffer declares this after it.
+#[derive(Clone)]
+struct BlobTable(Arc<BlobBodies>);
+
+impl std::ops::Deref for BlobTable {
+    type Target = BlobBodies;
+
+    fn deref(&self) -> &BlobBodies {
+        &self.0
+    }
+}
+
+impl Drop for BlobTable {
+    fn drop(&mut self) {
+        if self.0.bytes.strong_count() > 0 {
+            return;
+        }
+        let key = self.0.bytes.as_ptr().cast::<u8>().addr();
+        let mut blobs = lock(&BLOBS);
+        let gone = blobs.get(&key).is_some_and(|b| Arc::ptr_eq(b, &self.0));
+        let table = gone.then(|| blobs.remove(&key));
+        drop(blobs);
+        drop(table);
+    }
+}
+
+/// The most trees of one buffer later loads look through.
+const MAX_TREES: usize = 4;
 
 impl BlobBodies {
     fn get(&self, start: usize) -> Option<Arc<Checked>> {
@@ -166,7 +292,21 @@ impl BlobBodies {
     }
 
     fn insert(&self, start: usize, checked: Arc<Checked>) {
-        lock(&self.bodies).insert(start, checked);
+        self.extend(std::iter::once((start, checked)));
+    }
+
+    fn extend(&self, checked: impl IntoIterator<Item = (usize, Arc<Checked>)>) {
+        let mut allocated = 0;
+        let mut bodies = lock(&self.bodies);
+        for (start, checked) in checked {
+            let bytes = checked.allocated_bytes();
+            if bodies.insert(start, checked).is_none() {
+                allocated += bytes;
+            }
+        }
+        drop(bodies);
+        self.allocated
+            .fetch_add(allocated, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The tree an earlier load made, if it lives, when a load whose atom table interned to
@@ -178,21 +318,27 @@ impl BlobBodies {
     /// own, and match when it interned the same texts in the same order, as copies of a realm
     /// image do). The source must be the same text, since spans index it.
     fn tree(&self, atoms: &[Atom], source: &Arc<str>) -> Option<Arc<Code>> {
-        let (code, origin) = lock(&self.tree)
-            .as_ref()
-            .and_then(|(c, o)| Some((c.upgrade()?, o.upgrade()?)))?;
-        let same_source = origin.script.source.as_ref().is_some_and(|s| {
-            Arc::ptr_eq(s, source) || (s.len() == source.len() && **s == **source)
-        });
-        (same_source && *origin.atoms == *atoms).then_some(code)
+        // (Not looked through under the lock: a tree whose last other reference went meanwhile
+        // is freed here.)
+        let trees = lock(&self.trees).clone();
+        trees.iter().rev().find_map(|(code, origin)| {
+            let (code, origin) = (code.upgrade()?, origin.upgrade()?);
+            let same_source = origin.script.source.as_ref().is_some_and(|s| {
+                Arc::ptr_eq(s, source) || (s.len() == source.len() && **s == **source)
+            });
+            (same_source && *origin.atoms == *atoms).then_some(code)
+        })
     }
 
-    /// Offers `code`, loaded as `origin`, to later loads (kept unless a live tree is there).
-    fn set_tree(&self, code: &Arc<Code>, origin: &Arc<Origin>) {
-        let mut tree = lock(&self.tree);
-        if tree.as_ref().is_none_or(|(c, _)| c.strong_count() == 0) {
-            *tree = Some((Arc::downgrade(code), Arc::downgrade(origin)));
+    /// Offers `code`, loaded as `origin`, to later loads (with the latest others that live: a
+    /// kept tree whose atom ids no longer come up must not keep later loads from sharing).
+    fn add_tree(&self, code: &Arc<Code>, origin: &Arc<Origin>) {
+        let mut trees = lock(&self.trees);
+        trees.retain(|(c, _)| c.strong_count() > 0);
+        if trees.len() == MAX_TREES {
+            trees.remove(0);
         }
+        trees.push((Arc::downgrade(code), Arc::downgrade(origin)));
     }
 }
 
@@ -216,17 +362,20 @@ pub fn shared_tree_loads() -> u64 {
 /// The process's table of `blob`'s checked bodies. Tables of buffers that are gone are dropped
 /// first; a remaining table at the same address is this buffer's, since its weak reference
 /// keeps any earlier buffer's allocation (and so its address) from being reused.
-fn bodies_of(blob: &Arc<[u8]>) -> Arc<BlobBodies> {
+fn bodies_of(blob: &Arc<[u8]>) -> BlobTable {
     let key = Arc::as_ptr(blob).cast::<u8>() as usize;
     let mut blobs = lock(&BLOBS);
     blobs.retain(|_, b| b.bytes.strong_count() > 0);
-    Arc::clone(blobs.entry(key).or_insert_with(|| {
+    let table = Arc::clone(blobs.entry(key).or_insert_with(|| {
         Arc::new(BlobBodies {
             bytes: Arc::downgrade(blob),
             bodies: Mutex::new(BTreeMap::new()),
-            tree: Mutex::new(None),
+            allocated: std::sync::atomic::AtomicUsize::new(0),
+            trees: Mutex::new(Vec::new()),
         })
-    }))
+    }));
+    drop(blobs);
+    BlobTable(table)
 }
 
 impl Writer<'_> {
@@ -755,7 +904,7 @@ fn shared((bytes, checked): (Vec<u8>, Vec<(usize, Arc<Checked>)>)) -> Option<Arc
     }
     let blob: Arc<[u8]> = bytes.into();
     if !checked.is_empty() {
-        lock(&bodies_of(&blob).bodies).extend(checked);
+        bodies_of(&blob).extend(checked);
     }
     Some(blob)
 }
@@ -983,6 +1132,11 @@ impl Loader<'_> {
             crate::bytecode::verify::verify(&f).ok()?;
         }
         crate::bytecode::stats::note_function(0, f.code().len(), 0, f.meta_bytes());
+        if self.origin.bodies.is_some() {
+            self.origin
+                .decoded
+                .fetch_add(f.allocated_bytes(), std::sync::atomic::Ordering::Relaxed);
+        }
         Some(Arc::new(f))
     }
 
@@ -1354,6 +1508,7 @@ fn load_code(
         TREES_SHARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return Some((top, None));
     }
+    let n_atoms = table.len();
     let mut r = Reader::new(bytes.get(..at)?);
     if r.u32()? != VERSION {
         return None;
@@ -1379,6 +1534,11 @@ fn load_code(
                 checked: std::sync::OnceLock::new(),
             }),
             bodies,
+            decoded: std::sync::atomic::AtomicUsize::new(
+                allocated(std::mem::size_of::<Origin>())
+                    + allocated(n_atoms * std::mem::size_of::<Atom>())
+                    + 2 * allocated(std::mem::size_of::<crate::bytecode::Script>()),
+            ),
         }),
         checked: None,
         scratch: units,
@@ -1413,7 +1573,7 @@ fn load_code(
     if info.is_none()
         && let Some(b) = &l.origin.bodies
     {
-        b.set_tree(&code, &l.origin);
+        b.add_tree(&code, &l.origin);
     }
     Some((code, info))
 }

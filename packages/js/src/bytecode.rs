@@ -2950,6 +2950,88 @@ impl Code {
     }
 }
 
+/// The counts in front of an `Arc`'s value.
+pub(crate) const ARC: usize = 16;
+
+/// What the allocator uses for an allocation of `n` bytes: a header word, rounded up to 16
+/// bytes, at least 32 (as glibc's; other allocators round about as much).
+#[must_use]
+pub(crate) const fn allocated(n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let bytes = (n + 8).next_multiple_of(16);
+    if bytes < 32 { 32 } else { bytes }
+}
+
+impl Code {
+    /// The bytes this function's own allocations take (its record, tables and constants;
+    /// nested functions count their own, and instructions and positions, which loads of the
+    /// same bytes share, count with what they were checked to be).
+    #[must_use]
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        const fn slice<T>(s: &[T]) -> usize {
+            allocated(std::mem::size_of_val(s))
+        }
+        const fn shared<T>(_: &Arc<T>) -> usize {
+            allocated(ARC + std::mem::size_of::<T>())
+        }
+        let constant = |c: &Const| match c {
+            Const::Number(_) | Const::Function(_) | Const::Import(..) => 0,
+            Const::String(s) => s.allocated_bytes(),
+            // (A digit or two: `BigInt` literals are rare.)
+            Const::BigInt(b) => shared(b) + allocated(8),
+            Const::Template(t) => {
+                shared(t)
+                    + slice(&t.cooked)
+                    + slice(&t.raw)
+                    + t.cooked
+                        .iter()
+                        .flatten()
+                        .chain(&t.raw)
+                        .map(|s| allocated(ARC + std::mem::size_of_val(&**s)))
+                        .sum::<usize>()
+            }
+            Const::RegExp(pattern, flags) => pattern.allocated_bytes() + flags.allocated_bytes(),
+            Const::Names(l) => {
+                shared(l)
+                    + allocated(ARC + std::mem::size_of_val(&*l.names))
+                    + allocated(ARC + std::mem::size_of_val(&*l.flags))
+            }
+            Const::Globals(g) => {
+                shared(g) + slice(&g.vars) + slice(&g.functions) + slice(&g.lexical)
+            }
+            Const::Scope(s) => {
+                shared(s)
+                    + slice(&s.private_names)
+                    + s.private_names
+                        .iter()
+                        .map(|n| allocated(ARC + n.len()))
+                        .sum::<usize>()
+            }
+            Const::Class(c) => shared(c) + c.name.allocated_bytes(),
+        };
+        allocated(ARC + std::mem::size_of::<Self>())
+            + self.name.allocated_bytes()
+            + slice(&self.consts)
+            + self.consts.iter().map(constant).sum::<usize>()
+            + self.body.as_ref().map_or(0, |b| {
+                allocated(std::mem::size_of::<Body>())
+                    + slice(&b.names)
+                    + b.extra.as_ref().map_or(0, |e| {
+                        allocated(std::mem::size_of::<Extra>())
+                            + slice(&e.handlers)
+                            + slice(&e.param_names)
+                    })
+            })
+            + self.lazy.as_ref().map_or(0, |l| {
+                allocated(std::mem::size_of::<LazyCode>())
+                    + slice(&l.outer.names)
+                    + slice(&l.outer.extra)
+            })
+    }
+}
+
 /// Skip data (see `parser::skip`): the records of a lazily compiled function's nested lazy
 /// functions, taken once when it is compiled.
 ///
