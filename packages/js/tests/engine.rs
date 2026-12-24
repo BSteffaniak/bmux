@@ -1678,3 +1678,42 @@ fn catastrophic_patterns_throw_or_finish() {
         "200000",
     );
 }
+
+#[test]
+fn iterators_keep_their_place_when_deleted_entries_are_dropped() {
+    // Deleting while iterating, with enough churn to drop the deleted entries many times.
+    check(
+        "const m = new Map(); for (let i = 0; i < 40; i++) m.set(i, i);
+         const it = m.keys(); const seen = [];
+         for (let i = 0; i < 10; i++) seen.push(it.next().value);
+         for (let i = 0; i < 35; i++) m.delete(i);
+         for (let i = 100; i < 1100; i++) { m.set(i, i); m.delete(i); }
+         m.set('last', 1);
+         for (const k of it) seen.push(k);
+         seen.join()",
+        "0,1,2,3,4,5,6,7,8,9,35,36,37,38,39,last",
+    );
+    // An iterator that is behind, one at the end that has not seen it yet, and a new one.
+    check(
+        "const s = new Set([1, 2, 3]); const a = s.values(), b = s.values();
+         b.next(); b.next(); b.next();
+         s.clear(); for (let i = 10; i < 200; i++) { s.add(i); if (i < 198) s.delete(i); }
+         [[...a], [...b], [...s], a.next().done, s.size].join('|')",
+        "198,199|198,199|198,199|true|2",
+    );
+    // `forEach` visits what its callback adds, once each, and not what it deletes.
+    check(
+        "const m = new Map([[0, 0]]); const seen = [];
+         m.forEach((v, k) => { seen.push(k); m.delete(k); if (k < 500) m.set(k + 1, 0); });
+         [seen.length, seen.at(-1), m.size].join()",
+        "501,500,0",
+    );
+    // A deleted key set again goes to the end; the others keep their order and values.
+    check(
+        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, 'v' + i);
+         for (let i = 0; i < 97; i++) m.delete(i);
+         for (let i = 0; i < 300; i++) { m.delete(98); m.set(98, 'n' + i); }
+         [...m].join(';') + '/' + [97, 98, 99].map((k) => m.get(k)).join() + '/' + m.has(5)",
+        "97,v97;99,v99;98,n299/v97,n299,v99/false",
+    );
+}

@@ -622,6 +622,13 @@ pub struct MapData {
     pub live: usize,
     /// Lookup index from a normalized key to entry positions.
     pub index: BTreeMap<MapKey, usize>,
+    /// The sequence number of each entry, once entries were dropped (empty before: an entry's
+    /// number is its position). Iterators hold these, so they stay in place.
+    seqs: Vec<u64>,
+    /// The sequence number of the next new entry, once entries were dropped.
+    next_seq: u64,
+    /// The `malloc` bytes of the text in `index`'s keys.
+    key_text: usize,
 }
 
 /// A normalized key for Map/Set lookup (`SameValueZero`).
@@ -646,6 +653,15 @@ pub enum MapKey {
 }
 
 impl MapKey {
+    /// The `malloc` bytes of a text key.
+    const fn heap_bytes(&self) -> usize {
+        match self {
+            Self::String(units) => units.capacity() * size_of::<u16>() + BLOCK,
+            Self::BigInt(digits) => digits.capacity() + BLOCK,
+            _ => 0,
+        }
+    }
+
     /// Normalizes a value.
     #[must_use]
     pub fn from_value(v: &Value, heap: &crate::heap::Heap) -> Self {
@@ -674,7 +690,9 @@ impl MapData {
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
         self.entries.capacity() * std::mem::size_of::<Option<(Value, Value)>>()
+            + self.seqs.capacity() * std::mem::size_of::<u64>()
             + self.index.len() * crate::heap::external::btree_entry::<MapKey, usize>()
+            + self.key_text
     }
 
     /// Finds an entry position by its normalized key ([`MapKey::from_value`]).
@@ -696,16 +714,30 @@ impl MapData {
             return;
         }
         let cap = self.entries.capacity();
+        if self.entries.len() == cap && self.live * 2 <= cap && cap >= 16 {
+            // Mostly deleted entries: drop those instead of growing, so a map used as a queue
+            // or a cache takes what it holds, not what it ever held.
+            self.compact();
+        }
+        let text = mk.heap_bytes();
+        self.key_text += text;
         self.index.insert(mk, self.entries.len());
         self.entries.push(Some((key, value)));
+        if self.next_seq > 0 {
+            let cap = self.seqs.capacity();
+            self.seqs.push(self.next_seq);
+            self.next_seq += 1;
+            crate::heap::external::note_vec::<u64>(cap, self.seqs.capacity());
+        }
         self.live += 1;
         crate::heap::external::note_vec::<Option<(Value, Value)>>(cap, self.entries.capacity());
-        crate::heap::external::note(crate::heap::external::btree_entry::<MapKey, usize>());
+        crate::heap::external::note(crate::heap::external::btree_entry::<MapKey, usize>() + text);
     }
 
     /// Deletes; returns whether an entry existed.
     pub fn delete(&mut self, key: &MapKey) -> bool {
-        if let Some(i) = self.index.remove(key) {
+        if let Some((key, i)) = self.index.remove_entry(key) {
+            self.key_text -= key.heap_bytes();
             self.entries[i] = None;
             self.live -= 1;
             return true;
@@ -713,11 +745,71 @@ impl MapData {
         false
     }
 
-    /// Removes all entries (iterators observe the end).
+    /// Removes all entries (iterators go on with the ones added later).
     pub fn clear(&mut self) {
-        self.entries.fill(None);
         self.index.clear();
+        self.key_text = 0;
         self.live = 0;
+        self.next_seq = self.end();
+        self.entries.clear();
+        self.seqs.clear();
+    }
+
+    /// The sequence number past the last entry.
+    const fn end(&self) -> u64 {
+        if self.next_seq > 0 {
+            self.next_seq
+        } else {
+            self.entries.len() as u64
+        }
+    }
+
+    /// Drops the deleted entries.
+    fn compact(&mut self) {
+        let end = self.end();
+        let numbered = self.next_seq > 0;
+        let mut places = vec![0_usize; self.entries.len()];
+        let mut seqs = Vec::with_capacity(self.entries.capacity());
+        for (at, entry) in self.entries.iter().enumerate() {
+            if entry.is_some() {
+                places[at] = seqs.len();
+                seqs.push(if numbered { self.seqs[at] } else { at as u64 });
+            }
+        }
+        self.entries.retain(Option::is_some);
+        for at in self.index.values_mut() {
+            *at = places[*at];
+        }
+        crate::heap::external::note_vec::<u64>(self.seqs.capacity(), seqs.capacity());
+        self.seqs = seqs;
+        self.next_seq = end;
+    }
+
+    /// The first entry an iterator at `seq` (0 to start) has not passed, moving it past that
+    /// one; `None` at the end, where entries added later may still follow.
+    pub fn next_from(&self, seq: &mut u64) -> Option<&(Value, Value)> {
+        let mut at = if self.next_seq == 0 {
+            usize::try_from(*seq).unwrap_or(usize::MAX)
+        } else {
+            // Without gaps since the first entry (a queue's), the place is known.
+            let first = self.seqs.first().copied().unwrap_or(0);
+            usize::try_from(seq.saturating_sub(first))
+                .ok()
+                .filter(|&at| self.seqs.get(at) == Some(seq))
+                .unwrap_or_else(|| self.seqs.partition_point(|s| s < seq))
+        };
+        while let Some(entry) = self.entries.get(at) {
+            if let Some(entry) = entry {
+                *seq = 1 + if self.next_seq == 0 {
+                    at as u64
+                } else {
+                    self.seqs[at]
+                };
+                return Some(entry);
+            }
+            at += 1;
+        }
+        None
     }
 }
 
@@ -1163,8 +1255,8 @@ pub enum ObjectKind {
     MapIterator {
         /// The map or set (`None` when exhausted).
         target: Option<Gc>,
-        /// Next entry position.
-        index: u32,
+        /// The sequence number of the next entry (see [`MapData::next_from`]).
+        index: u64,
         /// What to produce.
         kind: IterKind,
     },

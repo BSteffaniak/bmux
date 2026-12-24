@@ -320,23 +320,13 @@ fn for_each_generic(rt: &mut Runtime, this: &Value, args: &[Value], kind: Coll) 
     }
     let mut cb = rt.callback(&f, &arg(args, 1));
     let receiver = Val::from(this);
-    let mut i = 0;
-    loop {
-        let entry = {
-            let Some(d) = data(rt, this, kind) else { break };
-            if i >= d.entries.len() {
-                break;
-            }
-            d.entries[i].clone()
-        };
-        i += 1;
-        if let Some((k, v)) = entry {
-            if kind == Coll::Set {
-                let k = Val::from(k);
-                rt.call_callback(&mut cb, &[k.clone(), k, receiver.clone()])?;
-            } else {
-                rt.call_callback(&mut cb, &[Val::from(v), Val::from(k), receiver.clone()])?;
-            }
+    let mut at = 0;
+    while let Some((k, v)) = data(rt, this, kind).and_then(|d| d.next_from(&mut at).cloned()) {
+        if kind == Coll::Set {
+            let k = Val::from(k);
+            rt.call_callback(&mut cb, &[k.clone(), k, receiver.clone()])?;
+        } else {
+            rt.call_callback(&mut cb, &[Val::from(v), Val::from(k), receiver.clone()])?;
         }
     }
     Ok(Value::Undefined)
@@ -394,7 +384,7 @@ fn iterator_next(rt: &mut Runtime, this: &Value, set: bool) -> JsResult<Value> {
             target,
             index,
             kind,
-        } => (*target, *index as usize, *kind),
+        } => (*target, *index, *kind),
         _ => return incompatible(rt, "next"),
     };
     let proto_ok = match (target, set) {
@@ -409,20 +399,11 @@ fn iterator_next(rt: &mut Runtime, this: &Value, set: bool) -> JsResult<Value> {
         return Ok(rt.iter_result(Value::Undefined, true));
     };
     let kind_c = if set { Coll::Set } else { Coll::Map };
-    let mut i = index;
-    let found = {
-        let d = data(rt, &Value::Object(t), kind_c).expect("collection");
-        loop {
-            if i >= d.entries.len() {
-                break None;
-            }
-            let e = d.entries[i].clone();
-            i += 1;
-            if let Some(e) = e {
-                break Some(e);
-            }
-        }
-    };
+    let mut at = index;
+    let found = data(rt, &Value::Object(t), kind_c)
+        .expect("collection")
+        .next_from(&mut at)
+        .cloned();
     match found {
         None => {
             if let ObjectKind::MapIterator { target, .. } = &mut rt.heap.obj_mut(it).kind {
@@ -432,7 +413,7 @@ fn iterator_next(rt: &mut Runtime, this: &Value, set: bool) -> JsResult<Value> {
         }
         Some((k, v)) => {
             if let ObjectKind::MapIterator { index, .. } = &mut rt.heap.obj_mut(it).kind {
-                *index = u32::try_from(i).unwrap_or(u32::MAX);
+                *index = at;
             }
             let r = match kind {
                 IterKind::Keys => k,

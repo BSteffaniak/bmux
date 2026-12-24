@@ -44,45 +44,20 @@ fn set_data(rt: &Runtime, g: Gc) -> &MapData {
     }
 }
 
-/// A slot of the set's live list.
-enum Slot {
-    /// Past the end.
-    End,
-    /// A deleted entry.
-    Deleted,
-    /// An element.
-    Element(Value),
-}
-
-/// The slot at `index` of the set's live list.
-fn element_at(rt: &Runtime, g: Gc, index: usize) -> Slot {
-    match set_data(rt, g).entries.get(index) {
-        None => Slot::End,
-        Some(None) => Slot::Deleted,
-        Some(Some((k, _))) => Slot::Element(k.clone()),
-    }
-}
-
-/// Visits the set's live list by index, re-reading its length after each call (elements
-/// added meanwhile are visited); `f` returns `Some` to stop early.
+/// Visits the set's live list, looking for the next element after each call (elements added
+/// meanwhile are visited); `f` returns `Some` to stop early.
 fn each_element<T>(
     rt: &mut Runtime,
     g: Gc,
     mut f: impl FnMut(&mut Runtime, Value) -> JsResult<Option<T>>,
 ) -> JsResult<Option<T>> {
-    let mut index = 0;
-    loop {
-        match element_at(rt, g, index) {
-            Slot::End => return Ok(None),
-            Slot::Deleted => {}
-            Slot::Element(e) => {
-                if let Some(r) = f(rt, e)? {
-                    return Ok(Some(r));
-                }
-            }
+    let mut at = 0;
+    while let Some(e) = set_data(rt, g).next_from(&mut at).map(|(k, _)| k.clone()) {
+        if let Some(r) = f(rt, e)? {
+            return Ok(Some(r));
         }
-        index += 1;
     }
+    Ok(None)
 }
 
 fn size_of(rt: &Runtime, g: Gc) -> f64 {

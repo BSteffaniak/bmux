@@ -38,6 +38,10 @@ const CASES: &[&str] = &[
 
 /// Scripts that need far less than the bound at any time, however long they run.
 const WITHIN: &[&str] = &[
+    // Maps and sets drop deleted entries, whatever iterators they left behind.
+    "const m = new Map(); for (let i = 0; i < 2e6; i++) { m.set(i, i); m.delete(i - 100); }",
+    "const m = new Map(); for (let i = 0; i < 1e6; i++) { m.set(i, i); if (m.size > 100) m.delete(m.keys().next().value); }",
+    "const s = new Set(); for (let i = 0; i < 1e6; i++) { s.add(i); if (i % 100 === 0) s.clear(); }",
     // Native code that makes a lot does not find what the last such call made still rooted.
     "const m = new Map([...Array(2e4).keys()].map((k) => [k, k])); for (let i = 0; i < 100; i++) { let x = [...m]; }",
     "const a = [...Array(3e4).keys()]; for (let i = 0; i < 100; i++) a.map((v) => [v, v]);",
