@@ -665,6 +665,7 @@ impl ProductionPlugin {
                 .keys()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
+            let loader = owner.loader.with_libraries(runtime_owner.libraries());
             // Startup explicitly selects trusted native execution; shared loading
             // pins copied artifact bytes and verifies embedded identity.
             let execution = unsafe {
@@ -675,7 +676,7 @@ impl ProductionPlugin {
                     .get(&plugin.manifest.id)
                     .filter(|_| plugin.bundled_static)
                 {
-                    owner.loader.load_selected_execution_with_definition(
+                    loader.load_selected_execution_with_definition(
                         &selected,
                         owner.runtime,
                         &capabilities,
@@ -684,7 +685,7 @@ impl ProductionPlugin {
                         owner.cli_command,
                     )
                 } else {
-                    owner.loader.load_selected_execution_with_owner(
+                    loader.load_selected_execution_with_owner(
                         &selected,
                         owner.runtime,
                         &capabilities,

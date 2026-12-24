@@ -125,8 +125,9 @@ pub use installed::{
 };
 pub use loader::scoped::{
     ActivationBinder, CallbackBinding, CallbackEntryLease, CallbackReentry, DefinitionArtifact,
-    LifecycleCallbackDispatch, LifecycleCallbackFactory, LoadedExecution, LoaderCallbackHost,
-    OperationSignal, VerifiedArtifact, WeakCallbackEntryLease, remove_private_plugin_images,
+    LifecycleCallbackDispatch, LifecycleCallbackFactory, LoadedExecution, LoadedLibraries,
+    LoaderCallbackHost, OperationSignal, VerifiedArtifact, WeakCallbackEntryLease,
+    remove_private_plugin_images,
 };
 pub use loader::{
     EXECUTABLE_DIGEST_CACHE_ENV, LoadedPlugin, NativePluginLoader, executable_sha256,

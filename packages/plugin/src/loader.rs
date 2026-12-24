@@ -2071,6 +2071,7 @@ fn lifecycle_hook_name(hook: &str) -> &'static str {
 #[derive(Debug, Clone)]
 pub struct NativePluginLoader {
     bundled_executable: Arc<scoped::BundledExecutableCache>,
+    libraries: Option<Arc<scoped::LoadedLibraries>>,
 }
 
 impl Default for NativePluginLoader {
@@ -2080,6 +2081,17 @@ impl Default for NativePluginLoader {
 }
 
 impl NativePluginLoader {
+    /// This loader, making the instances of a dynamic plugin from the library
+    /// `libraries` has of it. Every load through it must run on the one runtime
+    /// `libraries` belongs to.
+    #[must_use]
+    pub fn with_libraries(&self, libraries: Arc<scoped::LoadedLibraries>) -> Self {
+        Self {
+            libraries: Some(libraries),
+            ..self.clone()
+        }
+    }
+
     /// Resolve an already-selected candidate into a fresh scoped execution. This
     /// path selects native v2 explicitly and never falls back to legacy symbols.
     ///
@@ -2102,7 +2114,8 @@ impl NativePluginLoader {
 
     /// Load with this startup/runtime owner's retained executable observation.
     /// Clones share only the immutable artifact observation, never instances.
-    /// Dynamic artifacts are still copied and hashed independently on every load.
+    /// Dynamic artifacts are still copied and hashed independently on every load,
+    /// unless this loader has the runtime's libraries ([`Self::with_libraries`]).
     /// Use a new loader owner when deliberately selecting rebuilt executable bytes.
     ///
     /// # Safety
@@ -2119,7 +2132,11 @@ impl NativePluginLoader {
         cli_command: Option<&str>,
     ) -> Result<Arc<scoped::LoadedExecution>> {
         let artifact = unsafe {
-            scoped::DefinitionArtifact::load_selected_with_owner(selected, &self.bundled_executable)
+            scoped::DefinitionArtifact::load_selected_with_owner(
+                selected,
+                &self.bundled_executable,
+                self.libraries.as_deref(),
+            )
         }?;
         let execution = artifact.create_for_command(
             runtime,
@@ -2157,6 +2174,7 @@ impl NativePluginLoader {
             scoped::DefinitionArtifact::load_selected_with_definition(
                 selected,
                 &self.bundled_executable,
+                self.libraries.as_deref(),
                 Some(definition),
             )
         }?;
@@ -2212,6 +2230,7 @@ impl NativePluginLoader {
     pub fn new() -> Self {
         Self {
             bundled_executable: Arc::new(scoped::BundledExecutableCache::default()),
+            libraries: None,
         }
     }
 

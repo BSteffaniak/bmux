@@ -286,6 +286,54 @@ pub struct DefinitionArtifact {
     bundled_executable: Option<Arc<BundledExecutableArtifact>>,
     verified_selection: Option<(String, ComponentRole)>,
 }
+
+/// The dynamic libraries loaded on one runtime, the latest of each plugin, so
+/// that further instances are made from them, as a bundled plugin's all come
+/// from the one program.
+///
+/// Libraries are never unloaded: without this, every instance a host makes for
+/// one command or one service call would map its plugin's library once more. A
+/// library runs its work on the runtime it was loaded on, so the owner of a
+/// runtime owns this too.
+#[derive(Default)]
+pub struct LoadedLibraries(Mutex<BTreeMap<String, (String, DefinitionArtifact)>>);
+
+impl std::fmt::Debug for LoadedLibraries {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoadedLibraries")
+            .finish_non_exhaustive()
+    }
+}
+
+impl LoadedLibraries {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, DefinitionArtifact)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The library of `plugin_id` whose bytes have `digest`.
+    fn get(&self, plugin_id: &str, digest: &str) -> Option<DefinitionArtifact> {
+        self.lock()
+            .get(plugin_id)
+            .filter(|(loaded, _)| loaded == digest)
+            .map(|(_, artifact)| artifact.clone())
+    }
+
+    fn keep(&self, plugin_id: &str, digest: &str, artifact: &DefinitionArtifact) {
+        self.lock()
+            .insert(plugin_id.to_owned(), (digest.to_owned(), artifact.clone()));
+    }
+}
+
+/// What a selected library is loaded from.
+enum Retained {
+    Image(PrivateArtifact),
+    /// These bytes are loaded already.
+    Loaded(Box<DefinitionArtifact>),
+}
+
 #[derive(Clone)]
 enum ArtifactBackend {
     Static(PluginDefinition),
@@ -356,8 +404,12 @@ impl PrivateArtifact {
     /// 0.6 s each for a debug plugin): a fresh copy per load made every host on
     /// a busy machine wait behind every other host's load, for tens of seconds.
     /// An image already mapped once is registered already. Within one process
-    /// each load still maps a file of its own (see [`first_mapping_here`]).
-    fn retain(source: &Path) -> Result<(Self, String)> {
+    /// each load still maps a file of its own (see [`first_mapping_here`]),
+    /// unless `loaded` has the library with that digest.
+    fn retain(
+        source: &Path,
+        loaded: impl Fn(&str) -> Option<DefinitionArtifact>,
+    ) -> Result<(Retained, String)> {
         let directory = PrivateDirectory::new()?;
         #[cfg(unix)]
         {
@@ -371,15 +423,20 @@ impl PrivateArtifact {
                         RETAINED_ARTIFACT_OWNER,
                     )
                 });
+            if let Ok((_, digest)) = &retained
+                && let Some(artifact) = loaded(digest)
+            {
+                return Ok((Retained::Loaded(Box::new(artifact)), digest.clone()));
+            }
             match retained.and_then(|(image, digest)| {
                 first_mapping_here(&image).map(|first| (image, digest, first))
             }) {
                 Ok((image, digest, true)) => {
                     return Ok((
-                        Self {
+                        Retained::Image(Self {
                             _directory: directory,
                             image,
-                        },
+                        }),
                         digest,
                     ));
                 }
@@ -400,13 +457,16 @@ impl PrivateArtifact {
                 .ok_or_else(|| failure("artifact filename missing"))?,
         );
         let digest = copy_private(source, &image)?;
-        Ok((
-            Self {
-                _directory: directory,
-                image,
+        let retained = loaded(&digest).map_or_else(
+            || {
+                Retained::Image(Self {
+                    _directory: directory,
+                    image,
+                })
             },
-            digest,
-        ))
+            |artifact| Retained::Loaded(Box::new(artifact)),
+        );
+        Ok((retained, digest))
     }
 }
 
@@ -675,19 +735,23 @@ impl DefinitionArtifact {
     /// # Errors
     /// Artifact I/O, identity, declaration, or ABI validation fails.
     pub unsafe fn load_selected(selected: &crate::SelectedPluginCandidate) -> Result<Self> {
-        unsafe { Self::load_selected_with_owner(selected, &BundledExecutableCache::default()) }
+        unsafe {
+            Self::load_selected_with_owner(selected, &BundledExecutableCache::default(), None)
+        }
     }
 
     pub(super) unsafe fn load_selected_with_owner(
         selected: &crate::SelectedPluginCandidate,
         owner: &BundledExecutableCache,
+        libraries: Option<&LoadedLibraries>,
     ) -> Result<Self> {
-        unsafe { Self::load_selected_with_definition(selected, owner, None) }
+        unsafe { Self::load_selected_with_definition(selected, owner, libraries, None) }
     }
 
     pub(super) unsafe fn load_selected_with_definition(
         selected: &crate::SelectedPluginCandidate,
         owner: &BundledExecutableCache,
+        libraries: Option<&LoadedLibraries>,
         definition: Option<PluginDefinition>,
     ) -> Result<Self> {
         let plugin = &selected.candidate().plugin;
@@ -722,16 +786,26 @@ impl DefinitionArtifact {
                 .resolve_entry_path(base)
                 .ok_or_else(|| failure("selected native artifact has no entry path"))?;
             ensure_artifact_not_replaceable(&source)?;
-            let (private, digest) = PrivateArtifact::retain(&source)?;
+            let plugin_id = plugin.declaration.id.as_str();
+            let (retained, digest) =
+                PrivateArtifact::retain(&source, |digest| libraries?.get(plugin_id, digest))?;
             observed_identity.push_str(&digest);
             selected.validate_artifact_identity(&observed_identity)?;
-            let mut artifact = unsafe { Self::load(&private.image) }?;
-            if let ArtifactBackend::Dynamic(owner) = &mut artifact.backend {
-                Arc::get_mut(owner)
-                    .ok_or_else(|| failure("artifact unexpectedly shared during loading"))?
-                    .artifact_copy = Some(private);
+            match retained {
+                Retained::Loaded(artifact) => *artifact,
+                Retained::Image(private) => {
+                    let mut artifact = unsafe { Self::load(&private.image) }?;
+                    if let ArtifactBackend::Dynamic(owner) = &mut artifact.backend {
+                        Arc::get_mut(owner)
+                            .ok_or_else(|| failure("artifact unexpectedly shared during loading"))?
+                            .artifact_copy = Some(private);
+                    }
+                    if let Some(libraries) = libraries {
+                        libraries.keep(plugin_id, &digest, &artifact);
+                    }
+                    artifact
+                }
             }
-            artifact
         };
         if plugin.bundled_static && !selected.pins_artifact_identity() {
             selected.validate_unpinned_embedded_metadata(artifact.metadata())?;
@@ -4325,6 +4399,50 @@ mod tests {
         set(&sticky, 0o755);
     }
 
+    #[cfg(unix)]
+    fn retain_image(source: &Path) -> (PrivateArtifact, String) {
+        let (retained, digest) = PrivateArtifact::retain(source, |_| None).unwrap();
+        let Retained::Image(image) = retained else {
+            panic!("nothing is loaded to reuse");
+        };
+        (image, digest)
+    }
+
+    /// A library that is loaded already is found by its plugin and its bytes,
+    /// before anything is copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_loaded_library_makes_further_instances_until_its_bytes_change() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let source = root.path().join("libexample.dylib");
+        std::fs::write(&source, b"one version").unwrap();
+        let libraries = LoadedLibraries::default();
+        let find = |digest: &str| libraries.get("example", digest);
+
+        let (retained, digest) = PrivateArtifact::retain(&source, find).unwrap();
+        assert!(matches!(retained, Retained::Image(_)));
+        let loaded = DefinitionArtifact::from_definition(PluginDefinition::new(
+            PluginMetadata {
+                plugin_id: "example".into(),
+                version: "1".into(),
+                roles: vec![ComponentRole::Backend],
+                required_capabilities: vec![],
+                contracts: vec![],
+                manifest_toml: None,
+            },
+            |_| unreachable!("no instance is made"),
+        ));
+        libraries.keep("example", &digest, &loaded);
+        assert!(libraries.get("another", &digest).is_none());
+        let (retained, again) = PrivateArtifact::retain(&source, find).unwrap();
+        assert!(matches!(retained, Retained::Loaded(_)));
+        assert_eq!(again, digest);
+
+        std::fs::write(&source, b"another version").unwrap();
+        let (retained, _) = PrivateArtifact::retain(&source, find).unwrap();
+        assert!(matches!(retained, Retained::Image(_)));
+    }
+
     /// A process loads an artifact from a retained image the digest cache
     /// shares with every other process (macOS registers a library's code
     /// signature on a file's first mapping, one at a time across the machine,
@@ -4343,7 +4461,7 @@ mod tests {
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
         let digest = hex_digest(&switchy_digest::sha256(bytes));
 
-        let (first, first_digest) = PrivateArtifact::retain(&source).unwrap();
+        let (first, first_digest) = retain_image(&source);
         let shared = std::fs::metadata(&first.image).unwrap();
         assert_eq!(first_digest, digest);
         assert!(
@@ -4353,7 +4471,7 @@ mod tests {
         assert_eq!(shared.mode() & 0o222, 0, "the shared image is read-only");
         assert_eq!(std::fs::read(&first.image).unwrap(), bytes);
 
-        let (second, second_digest) = PrivateArtifact::retain(&source).unwrap();
+        let (second, second_digest) = retain_image(&source);
         let private = std::fs::metadata(&second.image).unwrap();
         assert_eq!(second_digest, digest);
         assert_ne!(
@@ -4369,7 +4487,7 @@ mod tests {
         std::fs::write(&source, b"replacement").unwrap();
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(std::fs::read(&first.image).unwrap(), bytes);
-        let (third, third_digest) = PrivateArtifact::retain(&source).unwrap();
+        let (third, third_digest) = retain_image(&source);
         assert_eq!(
             third_digest,
             hex_digest(&switchy_digest::sha256(b"replacement"))
@@ -4380,7 +4498,7 @@ mod tests {
         let plain = root.path().join("libplain.dylib");
         std::fs::write(&plain, bytes).unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let (copy, copy_digest) = PrivateArtifact::retain(&plain).unwrap();
+        let (copy, copy_digest) = retain_image(&plain);
         assert_eq!(copy_digest, digest);
         assert_eq!(std::fs::read(&copy.image).unwrap(), bytes);
         assert!(

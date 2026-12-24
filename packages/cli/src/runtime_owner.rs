@@ -7,6 +7,7 @@ pub struct RuntimeOwner(Arc<RuntimePin>);
 #[derive(Debug)]
 struct RuntimePin {
     handle: switchy_async::runtime::Handle,
+    libraries: Arc<bmux_plugin::LoadedLibraries>,
     // The driver owns Runtime while any sender exists. Dropping the last sender
     // wakes the driver; Runtime is destroyed there, outside an async context.
     _keepalive: std::sync::mpsc::Sender<()>,
@@ -139,6 +140,7 @@ impl RuntimeDriver {
             })?;
         let owner = RuntimeOwner(Arc::new(RuntimePin {
             handle,
+            libraries: Arc::default(),
             _keepalive: keepalive,
         }));
         let pins = Arc::downgrade(&owner.0);
@@ -212,6 +214,11 @@ impl RuntimeOwner {
     pub(crate) fn downgrade(&self) -> WeakRuntimeOwner {
         WeakRuntimeOwner(Arc::downgrade(&self.0))
     }
+    /// The plugin libraries loaded on this runtime.
+    pub(crate) fn libraries(&self) -> Arc<bmux_plugin::LoadedLibraries> {
+        Arc::clone(&self.0.libraries)
+    }
+
     #[must_use]
     pub fn handle(&self) -> &switchy_async::runtime::Handle {
         &self.0.handle
