@@ -45,6 +45,11 @@ macro_rules! contract_tests {
         }
 
         #[test]
+        fn random_numbers_differ_between_engines() {
+            contract::random_numbers_differ_between_engines::<$engine>();
+        }
+
+        #[test]
         fn errors_carry_stacks() {
             contract::errors_carry_stacks::<$engine>();
         }
@@ -355,6 +360,12 @@ pub fn promise_rejections_are_tracked<E: JsEngine>() {
 fn message_of<'js, R: JsRuntime<'js>>(rt: &R, value: &R::Value) -> String {
     let message = rt.get(value, "message").unwrap();
     rt.to_string(&message).unwrap()
+}
+
+/// Two documents do not get the same "random" identifiers.
+pub fn random_numbers_differ_between_engines<E: JsEngine>() {
+    let first = || eval_text(&engine::<E>(), "String(Math.random())");
+    assert_ne!(first(), first());
 }
 
 pub fn errors_carry_stacks<E: JsEngine>() {

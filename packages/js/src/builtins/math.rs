@@ -173,7 +173,7 @@ fn min(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResu
 
 #[allow(clippy::unnecessary_wraps)] // Native functions share one signature.
 fn random(rt: &mut Runtime, _: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    // xorshift64* seeded deterministically per runtime.
+    // xorshift64*, from the seed the host set (see `Runtime::set_random_seed`).
     let mut x = rt.random_state;
     x ^= x >> 12;
     x ^= x << 25;

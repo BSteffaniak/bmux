@@ -190,6 +190,11 @@ impl BmuxJsEngine {
         // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
         // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
         runtime.set_rejection_tracking(true);
+        // Each document has its own `Math.random()` sequence (the run's in a simulation).
+        let mut seed = [0; 8];
+        if switchy_random::secure_fill_bytes(&mut seed).is_ok() {
+            runtime.set_random_seed(u64::from_ne_bytes(seed));
+        }
         if let Some(bytes) = gc_stress() {
             runtime.set_gc_interval(Some(bytes));
         }

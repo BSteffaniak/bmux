@@ -104,6 +104,10 @@ pub(crate) struct LazyAccessor {
 /// Runtime ids (0 is never used).
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Where `Math.random()`'s sequence starts unless the host says (see
+/// [`Runtime::set_random_seed`]).
+const RANDOM_STATE: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// Entries of a runtime's own cache of string constants' atoms (`Runtime::const_atoms`, 2 KiB).
 const CONST_ATOMS: usize = 128;
 
@@ -771,7 +775,7 @@ impl Runtime {
             arena: crate::arena::Arena::new(),
             job_errors: Vec::new(),
             join_stack: std::collections::BTreeSet::new(),
-            random_state: 0x9E37_79B9_7F4A_7C15,
+            random_state: RANDOM_STATE,
             host_roots: Rc::default(),
             deadline: Rc::default(),
             source_index: Vec::new(),
@@ -1169,6 +1173,15 @@ impl Runtime {
     #[must_use]
     pub fn interrupt_handle(&self) -> Rc<std::cell::Cell<bool>> {
         self.interrupt.clone()
+    }
+
+    /// Sets where `Math.random()`'s sequence starts.
+    ///
+    /// Without this every runtime gives the same sequence. It is not a cryptographic one,
+    /// whatever the seed.
+    pub const fn set_random_seed(&mut self, seed: u64) {
+        // The generator never leaves an all-zero state.
+        self.random_state = if seed == 0 { RANDOM_STATE } else { seed };
     }
 
     /// Sets the remaining instruction budget.
