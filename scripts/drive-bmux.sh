@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Drive this checkout's bmux UI with `bmux drive`, isolated from your own bmux:
 # its own config, runtime, data, state and log directories, and its own server.
+# It has its own clipboard too, never the desktop's: what it copies is in the
+# file `start` names (gone after `stop`), and what it pastes comes from there.
 #
 #   scripts/drive-bmux.sh start [--size 120x40] [--config FILE] [-- BMUX_ARGS...]
 #   bmux drive -s bmux-ui press ...      # then drive it like any program
@@ -22,10 +24,37 @@ inner_env=(
   "BMUX_RUNTIME_DIR=$STATE/runtime"
   "BMUX_STATE_DIR=$STATE/state"
   "BMUX_LOG_DIR=$STATE/logs"
+  # No way to the desktop or its clipboard: no display, no runtime directory to
+  # find one in, and clipboard commands (see write_clipboard_commands) that use
+  # a file.
+  "BMUX_CLIPBOARD_BACKEND=command"
+  "WAYLAND_DISPLAY=drive-bmux-none"
+  "WAYLAND_SOCKET="
+  "DISPLAY="
+  "XDG_RUNTIME_DIR=$STATE/xdg-runtime"
+  "PATH=$STATE/bin:$PATH"
 )
 
+# The clipboard commands bmux runs on Linux and macOS, over $STATE/clipboard.
+write_clipboard_commands() {
+  local clipboard
+  clipboard="$(printf '%q' "$STATE/clipboard")"
+  cat >"$STATE/bin/wl-copy" <<EOF
+#!/usr/bin/env bash
+cat >$clipboard.\$\$ && mv $clipboard.\$\$ $clipboard
+EOF
+  cat >"$STATE/bin/wl-paste" <<EOF
+#!/usr/bin/env bash
+[[ -e $clipboard ]] || { echo "Nothing is copied" >&2; exit 1; }
+cat $clipboard
+EOF
+  chmod 700 "$STATE/bin/wl-copy" "$STATE/bin/wl-paste"
+  cp "$STATE/bin/wl-copy" "$STATE/bin/pbcopy"
+  cp "$STATE/bin/wl-paste" "$STATE/bin/pbpaste"
+}
+
 usage() {
-  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -45,9 +74,10 @@ start() {
   fi
   mkdir -p "$STATE"
   chmod 700 "$STATE"
-  for dir in config data runtime state logs; do
+  for dir in config data runtime state logs xdg-runtime bin; do
     mkdir -m 700 "$STATE/$dir"
   done
+  write_clipboard_commands
   if [[ -n "$config" ]]; then
     cp "$config" "$STATE/config/bmux.toml"
   fi
@@ -59,6 +89,7 @@ start() {
     -- "$BMUX" --runtime default --target local "$@"
   # The client waits while its server starts; report the first real screen.
   "$BMUX" drive -s "$NAME" wait --gone 'server is still starting|started in daemon mode' --timeout 180
+  echo "copied text goes to $STATE/clipboard"
 }
 
 stop() {
