@@ -25,6 +25,9 @@ use crate::{
 /// carries an OS error code and counts as the end of output instead).
 const INJECTED_READ_FAILURE: &str = "PTY read failed: input/output error";
 
+/// The error a pane's runtime records, ending the pane, when it cannot write to its terminal.
+const INPUT_FAILURE: &str = "PTY input write failed";
+
 // Each locked section is a deliberate unit (see the workload's other `impl Shared`).
 #[allow(clippy::significant_drop_tightening)]
 impl Shared {
@@ -481,6 +484,24 @@ impl Shared {
                 ),
             );
         }
+        // A shell nobody told to end reads its terminal until its pane closes, so no write to
+        // it may fail: the runtime would end the program for what it typed itself.
+        let told_to_end = opened.touched > 0
+            || opened.typed.iter().any(|line| line == "exit")
+            || self.profile.faults.kill > 0.0
+            || self.profile.faults.read_error > 0.0;
+        if !told_to_end
+            && matches!(
+                crate::programs::kind_of(opened.serial),
+                Some(crate::programs::Kind::Shell | crate::programs::Kind::Stubborn)
+            )
+            && panes.failure(pane).as_deref() == Some(INPUT_FAILURE)
+        {
+            self.violated(
+                Invariant::TypedInOrder,
+                format!("pane process {pid} was ended because typing into it failed"),
+            );
+        }
         // 10. A pane whose program ended says so.
         if running_process(opened.serial).is_none() {
             checked(Invariant::EndedSaysSo);
@@ -629,17 +650,22 @@ impl Shared {
                 {
                     continue;
                 }
-                if let Some((_, sibling, _, _)) =
+                if let Some((other, sibling, _, _)) =
                     siblings.iter().find(|(other, _, serial, touched)| {
                         *serial == record.serial
                             && untouched(*other, *serial, *touched)
                             && !read_failed(*other)
                     })
                 {
-                    self.violated(Invariant::SiblingsAlone, format!(
-                        "closing pane process {pid} sent {:?} to its sibling pane's process {sibling}",
-                        record.signal
-                    ));
+                    self.violated(
+                        Invariant::SiblingsAlone,
+                        format!(
+                            "closing pane process {pid} sent {:?} to its sibling pane's process \
+                         {sibling} (or its own pane did: it recorded {:?})",
+                            record.signal,
+                            panes.failure(*other)
+                        ),
+                    );
                 }
             }
         }

@@ -293,15 +293,36 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|error| io::Error::other(format!("PTY input worker failed: {error}")))
 }
 
-/// Write `bytes[offset..end]` with `lent`, flushing when it ends the input.
-fn write_piece(lent: &mut Lent, bytes: &[u8], offset: usize, end: usize) -> io::Result<usize> {
-    lent.write(&bytes[offset..end]).and_then(|count| {
-        // The last piece is flushed with it; revoked input never is.
-        if count == end - offset && end == bytes.len() {
-            lent.flush()?;
+/// Write `bytes[offset..end]` with `lent`, flushing when it ends the input. `None` when a
+/// signal interrupted the write before it took a byte: nothing is uncertain, so the caller
+/// goes on (checking the input's authority again) rather than give up on the terminal.
+fn write_piece(
+    lent: &mut Lent,
+    bytes: &[u8],
+    offset: usize,
+    end: usize,
+) -> io::Result<Option<usize>> {
+    let count = match lent.write(&bytes[offset..end]) {
+        Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+        Ok(count) => count,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // The last piece is flushed with it; revoked input never is.
+    if count == end - offset && end == bytes.len() {
+        flush(lent)?;
+    }
+    Ok(Some(count))
+}
+
+/// Flush `lent`, again when a signal interrupts that.
+fn flush(lent: &mut Lent) -> io::Result<()> {
+    loop {
+        match lent.flush() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            flushed => return flushed,
         }
-        Ok(count)
-    })
+    }
 }
 
 async fn deliver(
@@ -332,17 +353,14 @@ async fn deliver(
     .await??;
     bytes = returned;
     let mut offset = 0;
-    if let Some(wrote) = first {
-        match wrote? {
-            0 => return Err(io::ErrorKind::WriteZero.into()),
-            count => {
-                offset = count;
-                written.fetch_add(count as u64, Ordering::SeqCst);
-            }
-        }
+    if let Some(wrote) = first
+        && let Some(count) = wrote?
+    {
+        offset = count;
+        written.fetch_add(count as u64, Ordering::SeqCst);
     }
     // Every later piece (and a first one the wait for the writer held
-    // back) is checked again once the writer is held.
+    // back, or a signal interrupted) is checked again once the writer is held.
     while offset < bytes.len() {
         if let Some(authority) = &authority {
             authority.check().await?;
@@ -354,16 +372,13 @@ async fn deliver(
         })
         .await?;
         (lent, bytes) = (back, returned);
-        match wrote? {
-            0 => return Err(io::ErrorKind::WriteZero.into()),
-            count => {
-                offset += count;
-                written.fetch_add(count as u64, Ordering::SeqCst);
-            }
+        if let Some(count) = wrote? {
+            offset += count;
+            written.fetch_add(count as u64, Ordering::SeqCst);
         }
     }
     if bytes.is_empty() {
-        blocking(move || lent.flush()).await??;
+        blocking(move || flush(&mut lent)).await??;
     }
     Ok(())
 }
@@ -588,6 +603,62 @@ mod tests {
                 .is_err()
         );
         assert_eq!(output.bytes(), b"a");
+    }
+
+    /// A signal that interrupts a write (or the flush) before it took a byte costs nothing: the
+    /// input goes on, its authority checked again, instead of the pane being ended for it.
+    #[switchy_async::test]
+    async fn an_interrupted_write_goes_on() {
+        /// Every other write and flush is interrupted; the others take one byte.
+        struct Signalled {
+            interrupt: bool,
+            output: Output,
+            revoke: Option<Arc<AtomicBool>>,
+        }
+        impl Signalled {
+            fn interrupted(&mut self) -> io::Result<()> {
+                self.interrupt = !self.interrupt;
+                if self.interrupt {
+                    if let Some(allowed) = &self.revoke {
+                        allowed.store(false, Ordering::SeqCst);
+                    }
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            }
+        }
+        impl Write for Signalled {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.interrupted()?;
+                self.output.0.lock().unwrap().push(bytes[0]);
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.interrupted()
+            }
+        }
+        let allowed = Arc::new(AtomicBool::new(true));
+        for authorized in [false, true] {
+            let output = Output::default();
+            let writer = Signalled {
+                interrupt: false,
+                output: output.clone(),
+                revoke: None,
+            };
+            let authority = authorized.then(|| authority(&allowed, "denied"));
+            deliver_to(writer, authority, b"abc").await.unwrap();
+            assert_eq!(output.bytes(), b"abc");
+        }
+        // Revoked while interrupted: nothing is written.
+        let output = Output::default();
+        let writer = Signalled {
+            interrupt: false,
+            output: output.clone(),
+            revoke: Some(Arc::clone(&allowed)),
+        };
+        let revoked = deliver_to(writer, Some(authority(&allowed, "revoked")), b"abc").await;
+        assert!(revoked.is_err());
+        assert_eq!(output.bytes(), b"");
     }
 
     /// Input whose delivery ends the authority (a program that exits on the
