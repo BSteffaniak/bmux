@@ -165,6 +165,62 @@ fn a_broken_profile_falls_back() {
 }
 
 #[test]
+fn only_the_training_is_profiled_not_programs_the_build_runs() {
+    if !speed_available() {
+        return;
+    }
+    let root = root("build-script");
+    let alpha = program(&root, "alpha");
+    // Instrumented like the program: running it writes a raw profile during the build. It
+    // leaves another file there too, which is not the build's to remove.
+    std::fs::write(
+        alpha.join("build.rs"),
+        r#"
+#[inline(never)]
+fn build_script_step(x: u64) -> u64 { x.rotate_left(3) ^ 7 }
+
+fn main() {
+    let x = (0..1000).fold(1, |x, _| build_script_step(x));
+    println!("cargo::warning=ran {x}");
+    let raw = std::env::var("FIXTURE_RAW").unwrap();
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(std::path::Path::new(&raw).join("kept.txt"), "kept").unwrap();
+}
+"#,
+    )
+    .unwrap();
+    let raw = root.join("target/flavour/raw");
+    let mut options = options(&root, &alpha, Flavour::Speed);
+    // Cargo's `--config env.*` reaches build scripts.
+    options.cargo_args.extend([
+        "--config".to_string(),
+        format!("env.FIXTURE_RAW={:?}", raw.display().to_string()),
+    ]);
+    options.strict = true;
+    let mut log = Vec::new();
+    let outcome =
+        bmux_build_flavour::build(&options, &mut |l: &str| log.push(l.to_string())).unwrap();
+    assert_eq!(outcome.flavour, Flavour::Speed, "{log:#?}");
+    assert!(
+        log.iter().any(|l| l.contains(" 1 raw profiles, ")),
+        "{log:#?}"
+    );
+    assert!(raw.join("kept.txt").is_file());
+
+    let rustc = tools::rustc().unwrap();
+    let explicit = std::env::var_os("LLVM_PROFDATA").map(PathBuf::from);
+    let (profdata, _) = tools::profdata(&rustc, explicit.as_deref()).unwrap();
+    let shown = std::process::Command::new(profdata)
+        .args(["show", "--all-functions"])
+        .arg(root.join("target/flavour/speed.profdata"))
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("alpha_step"), "{shown}");
+    assert!(!shown.contains("build_script_step"), "{shown}");
+}
+
+#[test]
 fn llvm_profdata_of_another_llvm_falls_back() {
     let root = root("mismatch");
     let alpha = program(&root, "alpha");

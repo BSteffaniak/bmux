@@ -301,6 +301,24 @@ fn use_flags(profile: &Path) -> Vec<String> {
     flags
 }
 
+/// The raw profiles (`*.profraw`) in `dir`, which need not exist.
+fn raw_profiles(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e)),
+    };
+    let mut profiles = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(failed)?.path();
+        if path.extension().is_some_and(|x| x == "profraw") {
+            profiles.push(path);
+        }
+    }
+    Ok(profiles)
+}
+
 fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
     let rustc = tools::rustc()?;
     let (profdata, version) = tools::profdata(&rustc, options.profdata.as_deref())?;
@@ -328,14 +346,15 @@ fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
         started.elapsed().as_secs(),
         instrumented.display()
     ));
+    // Cargo passes the flags to build scripts and proc macros too (no `--target`), and each
+    // that ran in the build wrote a profile: only the training's profiles count.
+    for profile in raw_profiles(&raw)? {
+        std::fs::remove_file(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+    }
     let started = Instant::now();
     train(options, &instrumented, log)?;
-    let raws = std::fs::read_dir(&raw).map_or(0, |dir| {
-        dir.filter_map(Result::ok)
-            .filter(|e| e.path().extension().is_some_and(|x| x == "profraw"))
-            .count()
-    });
-    if raws == 0 {
+    let raws = raw_profiles(&raw)?;
+    if raws.is_empty() {
         return Err("training wrote no raw profile (did every process exit normally?)".to_string());
     }
     let merged = base.join("speed.profdata");
@@ -343,7 +362,7 @@ fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
         .arg("merge")
         .arg("-o")
         .arg(&merged)
-        .arg(&raw)
+        .args(&raws)
         .status()
         .map_err(|e| format!("{}: {e}", profdata.display()))?;
     if !status.success() {
@@ -354,8 +373,9 @@ fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
         return Err("the merged profile has no functions".to_string());
     }
     log(&format!(
-        "training and merge: {} s, {raws} raw profiles, {functions} functions, {}",
+        "training and merge: {} s, {} raw profiles, {functions} functions, {}",
         started.elapsed().as_secs(),
+        raws.len(),
         merged.display()
     ));
     Ok(Profile {
