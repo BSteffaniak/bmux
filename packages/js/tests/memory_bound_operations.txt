@@ -67,6 +67,7 @@ str concat rope	{let s='a';for(;;)s+=s}
 str concat keep	{const k=[];let s='';for(;;){s+='abcdefgh';k.push(s)}}
 str flatten many	{const k=[];let s=R('a',1e5);for(;;){s+='b';s.charCodeAt(5);k.push(s)}}
 str split	R('a',B/8).split('')
+str split re	R('a,',B/32).split(/,/)
 str spread	[...R('a',B/8)]
 str upper	R('ß',B/8).toUpperCase()
 str lower	R('A',B/4).toLowerCase()
@@ -84,10 +85,27 @@ str trim	(' '+R('a',B/4)+' ').trim()
 str replaceAll	R('a',B/64).replaceAll('a','bbbbbbbbbbbbbbbbbbbb')
 str replace fn	R('a',B/64).replace(/a/g,()=>'bbbbbbbbbbbbbbbbbbbb')
 str replaceAll positions	R('a',B/4).replaceAll('a','')
+str match all	R('a',B/16).match(/a/g)
+str matchAll keep	[...R('a',B/256).matchAll(/(a)/g)]
+str search huge class	/[^b]*b/.test(R('a',B/4))
 str localeCompare	R('a',B/16).localeCompare(R('a',B/16)+'b')
 str html	R('"',B/16).anchor(R('"',B/16))
 str raw	String.raw({raw:R('a',B/64)},...[])
 str fromCodePoint	String.fromCodePoint(...new Array(1e6).fill(0x1F600))
+str at regexp escape	RegExp.escape&&RegExp.escape(R('(',B/16))
+re literal long	new RegExp(R('a',B/64))
+re class long	new RegExp('['+R('a-z',B/128)+']')
+re alternation	new RegExp(R('a|',B/64))
+re groups	new RegExp(R('(a)',2e5)).exec(R('a',2e5))
+re named groups	new RegExp(Array.from({length:3e4},(_,i)=>'(?<g'+i+'>a)').join(''))
+re quantifier	new RegExp(R('(?:a{1000}){1000}',100))
+re quantifier nest	new RegExp('(?:(?:(?:a{1000}){1000}){1000})')
+re backtrack	/^(a|a)*$/.test(R('a',1e6)+'b')
+re unicode	new RegExp(R('\\p{L}',5e4),'u')
+re icase unicode	new RegExp(R('[\\p{L}--[a-z]]',2e4),'vi')
+re many	{const k=[];for(let i=0;;i++)k.push(new RegExp('a'+i))}
+re exec groups	{const r=new RegExp(R('(a)?',1e4));const k=[];for(;;)k.push(r.exec('a'))}
+re symbols	R('a',B/64).replace(/(a)/g,'$1$1$1$1')
 arr join	new Array(B/64).fill('0123456789012345678901234567890123456789').join('0123456789')
 arr join nested	{let a=['0123456789'];for(let i=0;i<40;i++)a=[a,a];a.join()}
 arr holes join	new Array(B).join('ab')
@@ -184,6 +202,7 @@ big flatten rope	{let s='a';for(let i=0;i<28;i++)s+=s;s.charCodeAt(5)}
 big flatten rope wide	{let s='\u1234';for(let i=0;i<28;i++)s+=s;s.charCodeAt(5)}
 big rope key	{let s='a';for(let i=0;i<28;i++)s+=s;({})[s]=1}
 big rope eq	{let s='a',t='a';for(let i=0;i<28;i++){s+=s;t+=t}s===t}
+big rope regex	{let s='a';for(let i=0;i<28;i++)s+=s;/b/.test(s)}
 big rope split	{let s='a';for(let i=0;i<24;i++)s+=s;s.split('')}
 big rope upper	{let s='é';for(let i=0;i<26;i++)s+=s;s.toUpperCase()}
 big rope symbol	{let s='a';for(let i=0;i<28;i++)s+=s;Symbol.for(s)}
@@ -191,6 +210,7 @@ big rope map key	{let s='\u1234';for(let i=0;i<27;i++)s+=s;new Map().set(s,1)}
 big rope number	{let s='1';for(let i=0;i<28;i++)s+=s;+s}
 big rope bigint	{let s='1';for(let i=0;i<22;i++)s+=s;BigInt(s)}
 big rope date	{let s='1 ';for(let i=0;i<26;i++)s+=s;Date.parse(s)}
+big rope regexp	{let s='a';for(let i=0;i<26;i++)s+=s;new RegExp(s)}
 big rope json	{let s='1';for(let i=0;i<28;i++)s+=s;JSON.parse(s)}
 big rope slice	{let s='a';for(let i=0;i<28;i++)s+=s;s.slice(1)}
 big rope concat keep	{const k=[];for(let j=0;;j++){let s='a'+j;for(let i=0;i<12;i++)s+=s;s.charCodeAt(1);k.push(s)}}
@@ -200,6 +220,7 @@ big flat big	{const a=new Array(B/100).fill(1);new Array(1000).fill(a).flat()}
 big concat big	{const a=new Array(B/100).fill(1);[].concat(...new Array(1000).fill(a))}
 big push big	{const a=new Array(B/200).fill(1),k=[];for(;;)k.push(...a)}
 big fromEntries	Object.fromEntries(new Array(B/64).fill(['a',1]))
+big replace fn	'a'.repeat(1000).replace(/a/g,()=>R('b',B/40))
 big replace str	'a'.repeat(1000).replaceAll('a',()=>R('b',B/40))
 big typed join	new Uint8Array(1000).join(R('a',B/40))
 x bigint keep	{const k=[];for(let i=0n;;i++)k.push(2n**100000n+i)}
@@ -208,6 +229,12 @@ x bigint div big	{const a=(1n<<20000000n)+1n,b=(1n<<10000000n)+1n;a/b}
 x bigint str big	(1n<<2000000n).toString().length
 x bigint parse dec	BigInt(R('9',1e6))
 x bigint pow big	3n**5000000n
+x re dfa	/(?:a|b)*a(?:a|b){20}$/.test(R('ab',1e5))
+x re dfa many	{for(let i=1;i<200;i++)new RegExp('(?:a|b)*a(?:a|b){'+i+'}$').test(R('abb',3e4))}
+x re backref	/(a*)*\1b/.test(R('a',30000))
+x re lookbehind	/(?<=(a*)b?)c/.test(R('a',30000))
+x re caps loop	/(?:(a)|(b))*c/.exec(R('ab',1e6))
+x re lazy	/a.*?b/.test(R('a',1e5))
 x iter map	Array.from(new Map(Array.from({length:B/512},(_, i)=>[i,i])))
 x iter set	[...new Set(Array.from({length:B/256},(_, i)=>i))].length
 x iter ta f64	Array.from(new Float64Array(B/64)).length
@@ -232,5 +259,13 @@ x typed views	{const k=[],b=new ArrayBuffer(8);for(;;)k.push(new Uint8Array(b))}
 x arr of arr	{const k=[];for(;;)k.push([])}
 x arr of 1	{const k=[];for(;;)k.push([1])}
 x setters	{const o={};for(let i=0;;i++)Object.defineProperty(o,'k'+i,{get(){return i},configurable:true})}
+re dfa caches	{const k=[],s=Array.from({length:3e4},()=>'ab'[Math.random()*2|0]).join('');for(let i=0;;i++){const r=new RegExp('(?:a|b)*a(?:a|b){14}c'+i);r.test(s);k.push(r)}}
+re dfa caches dropped	{const s=Array.from({length:3e4},()=>'ab'[Math.random()*2|0]).join('');for(let i=0;;i++)new RegExp('(?:a|b)*a(?:a|b){14}c'+i).test(s)}
+re many groups long	new RegExp(R('(a|b)*',3e3)).exec(R('ab',1e5))
+re many optional groups	new RegExp(R('(a)?',6e4)).exec('a')
+re quadratic scan	{const s=R('a',1e6);for(;;)try{/(?=a*x)a/.exec(s)}catch{}}
+re catastrophic caught	for(;;)try{/((a*)*)*\2b/.exec(R('a',200))}catch{}
+re dup names	{const g=Array(4e4).fill('(?<a>x)').join('|');new RegExp('(?:'+g+')'+R('\\k<a>',4e4)).exec('xx')}
+re stack	/(?:(?=a)a)*b/.exec(R('a',4e6))
 spread map garbage	{const m=new Map;for(let i=0;i<2e4;i++)m.set(i,i);for(;;){let x=[...m]}}
 map callback garbage	{const m=[];for(let i=0;i<5e4;i++)m.push([i,i]);for(;;){let x=m.map(a=>[a,a])}}

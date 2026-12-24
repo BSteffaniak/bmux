@@ -1362,6 +1362,7 @@ impl Runtime {
             .saturating_add(self.stack.capacity() * size_of::<Val>())
             .saturating_add(self.scratch.capacity() * size_of::<Value>())
             .saturating_add(self.held_args)
+            .saturating_add(self.regexp_fast.compiled_bytes())
     }
 
     /// Counts a call's long argument list, kept while the call runs
@@ -1499,7 +1500,7 @@ impl Runtime {
     /// and the heap bound with `extra` bytes more (without collecting).
     #[cold]
     #[inline(never)]
-    fn native_bound(&mut self, steps: u64, extra: usize) -> JsResult<()> {
+    pub(crate) fn native_bound(&mut self, steps: u64, extra: usize) -> JsResult<()> {
         if self.step_limited {
             if self.steps_left < steps {
                 self.steps_left = 0;
@@ -1628,6 +1629,9 @@ impl Runtime {
         let major = full
             || self.heap.major_due()
             || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
+        // (Before marking: objects count their share of the patterns still cached.)
+        self.regexp_fast
+            .trim_compiled(self.max_heap.map_or(usize::MAX, |max| max / 8));
         self.heap.prepare_collection(!major);
         self.mark_roots();
         let freed_cells = self.heap.finish_collection();
@@ -1637,6 +1641,7 @@ impl Runtime {
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
         }
+        self.regexp_fast.measure_compiled();
         // Near the bound, collections come before the garbage since the last one passes it
         // by much (but not at every few objects, when next to nothing is left).
         if let Some(max) = self.max_heap {

@@ -40,7 +40,9 @@ const CASES: &[&str] = &[
     "const hoard = []; for (;;) hoard.push(new Error('x'));",
     // What compiling, parsing, matching and replacing build before they have a result.
     "JSON.parse('[' + '{},'.repeat(1e6) + '1]');",
+    "new RegExp('[a-z]b|'.repeat(4e5));",
     "'a'.repeat(1e5).replaceAll('a', '$`');",
+    "'a'.repeat(1e5).replace(/a/g, '$`');",
     "'a'.repeat(1e6).replace('a', \"$'\".repeat(1e5));",
     // Argument lists of calls under way.
     "const big = new Array(1e5).fill('s'); const g = () => Reflect.apply(g, null, big); g();",

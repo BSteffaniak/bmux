@@ -86,10 +86,14 @@ fn regexp_escape(
     let Some(Value::String(s)) = args.first() else {
         return rt.type_error("RegExp.escape requires a string");
     };
+    let s = *s;
+    rt.text_room(s, 6)?;
     let units = s.units(&rt.heap);
     let mut out: Vec<u16> = Vec::with_capacity(units.len() + 8);
+    let mut checked = 0;
     let mut i = 0;
     while i < units.len() {
+        rt.building(out.len(), &mut checked)?;
         let (cp, n) =
             crate::string::code_point_at(units, i).unwrap_or_else(|| (u32::from(units[i]), 1));
         let first = i == 0;

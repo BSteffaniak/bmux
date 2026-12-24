@@ -4,8 +4,11 @@ use std::rc::Rc;
 
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
+use crate::heap::StrUnits;
 use crate::object::{Object, ObjectKind, Props, Slot};
-use crate::regexp::{Captures, FlagSet, Pattern, RegExpObject, Regex, parse_flags};
+use crate::regexp::{
+    Captures, FlagSet, MatchError, Pattern, RegExpObject, Regex, parse_flags, pattern_bytes,
+};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, ShapeId, WEC, WRITABLE};
 use crate::string::{ConstStr, JsStr};
@@ -42,6 +45,9 @@ pub struct RegExpFast {
     /// The literals evaluated lately, by where their constants are (empty until the first): a
     /// literal evaluated again takes its pattern from here.
     literals: Vec<Option<(ConstStr, ConstStr, Rc<Pattern>)>>,
+    /// The cache's share of the memory of the patterns in it (objects count theirs), as of
+    /// the last collection.
+    compiled_bytes: usize,
 }
 
 /// The shapes `RegExp.prototype` and `RegExp` had when the functions the fast paths rely on
@@ -56,6 +62,37 @@ struct Places {
 }
 
 impl RegExpFast {
+    /// The bytes the compiled-pattern cache held at the last collection.
+    pub(crate) const fn compiled_bytes(&self) -> usize {
+        self.compiled_bytes
+    }
+
+    /// Measures the compiled-pattern caches: their share of what the patterns in them take.
+    pub(crate) fn measure_compiled(&mut self) {
+        self.compiled_bytes = self
+            .compiled
+            .iter()
+            .flat_map(|(source, patterns)| patterns.iter().map(move |(_, p)| (source, p)))
+            .map(|(source, p)| 2 * source.len() + crate::regexp::shared_bytes(p, source.len()))
+            .sum::<usize>()
+            + self
+                .literals
+                .iter()
+                .flatten()
+                .map(|(_, _, pattern)| pattern.shared_bytes())
+                .sum::<usize>();
+    }
+
+    /// Empties the compiled-pattern cache if it holds more than `most` bytes.
+    pub(crate) fn trim_compiled(&mut self, most: usize) {
+        self.measure_compiled();
+        if self.compiled_bytes > most {
+            self.compiled.clear();
+            self.literals.clear();
+            self.compiled_bytes = 0;
+        }
+    }
+
     /// The fast-path state without the compiled-pattern cache, as a realm image keeps it
     /// (compiled patterns and their automata stay with their runtime; a copy's `RegExp`
     /// objects compile theirs again).
@@ -81,6 +118,7 @@ impl RegExpFast {
     pub(crate) const fn swap_compiled(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.compiled, &mut other.compiled);
         std::mem::swap(&mut self.literals, &mut other.literals);
+        std::mem::swap(&mut self.compiled_bytes, &mut other.compiled_bytes);
     }
 
     /// The compiled form of `pattern`, shared with every pattern of its source and flags, or
@@ -99,6 +137,7 @@ impl RegExpFast {
             regex
         } else {
             let regex = Rc::new(pattern.compile()?);
+            crate::heap::external::note(pattern_bytes(StrUnits::Utf16(pattern.units())));
             if self.compiled.len() >= COMPILED_CACHE {
                 self.compiled.clear();
             }
@@ -262,9 +301,14 @@ fn pristine(rt: &mut Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
     let ObjectKind::RegExp(d) = &rt.heap.obj(r).kind else {
         return None;
     };
+    let fs = d.flag_set;
+    if let Some(regex) = d.pattern.compiled() {
+        return Some((regex.clone(), fs));
+    }
     // A pattern that does not compile throws on the way that is not fast.
-    let regex = rt.regexp_fast.compile(&d.pattern).ok()?;
-    Some((regex, d.flag_set))
+    let pattern = d.pattern.clone();
+    let regex = rt.compile_regexp(&pattern).ok()?.ok()?;
+    Some((regex, fs))
 }
 
 /// `lastIndex` as a length, read straight from the slot when it is a number on a fresh-shaped
@@ -364,6 +408,17 @@ fn regexp_data(rt: &Runtime, v: &Value) -> Option<RegExpObject> {
 }
 
 impl Runtime {
+    /// [`RegExpFast::compile`], when there is room for what the pattern may compile to.
+    fn compile_regexp(&mut self, pattern: &Pattern) -> JsResult<Result<Rc<Regex>, String>> {
+        if pattern.compiled().is_none() {
+            let weight = pattern_bytes(StrUnits::Utf16(pattern.units()));
+            if weight >= 1 << 16 {
+                self.check_heap_room(weight)?;
+            }
+        }
+        Ok(self.regexp_fast.compile(pattern))
+    }
+
     fn regexp_initialize(&mut self, obj: Gc, p: &Value, f: &Value) -> JsResult<Value> {
         let source = if p.is_undefined() {
             JsStr::empty(&self.heap)
@@ -382,7 +437,7 @@ impl Runtime {
         let pattern = self.heap.with_units(source, |units| {
             Pattern::new(ConstStr::from_slice(units), fs)
         });
-        if let Err(m) = self.regexp_fast.compile(&pattern) {
+        if let Err(m) = self.compile_regexp(&pattern)? {
             let source = source.to_rust_string(&self.heap);
             return self.syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
         }
@@ -545,6 +600,46 @@ const fn num(i: usize) -> Value {
     Value::Number(i as f64)
 }
 
+/// The matcher's steps (or sixteenths of the code units the automata read) after which one
+/// search charges the step budget and checks the deadline and the heap bound: about 0.1 ms.
+const SEARCH_STEPS: u64 = 1 << 14;
+
+/// What a pattern's matcher had taken before a search.
+struct Search {
+    memory: usize,
+    steps: u64,
+}
+
+impl Search {
+    fn of(re: &Regex) -> Self {
+        Self {
+            memory: re.memory_usage(),
+            steps: re.steps(),
+        }
+    }
+
+    /// Accounts for a search that read `read` code units: the memory its matcher gained, and
+    /// its time (nothing interrupts a search itself). A failed one ends in a `RangeError`.
+    #[inline]
+    fn done(
+        self,
+        rt: &mut Runtime,
+        re: &Regex,
+        read: usize,
+        found: Result<Option<Captures>, MatchError>,
+    ) -> JsResult<Option<Captures>> {
+        let memory = re.memory_usage();
+        if memory > self.memory {
+            crate::heap::external::note(memory - self.memory);
+        }
+        let steps = re.steps() - self.steps + (read / 16) as u64;
+        if steps >= SEARCH_STEPS || found.is_err() {
+            rt.native_bound(steps, 0)?;
+        }
+        found.or_else(|MatchError::TooComplex| rt.range_error("regular expression is too complex"))
+    }
+}
+
 /// The matching half of `RegExpBuiltinExec`: reads and updates `lastIndex` and finds the match.
 fn exec_raw(
     rt: &mut Runtime,
@@ -553,6 +648,8 @@ fn exec_raw(
     fs: FlagSet,
     s: JsStr,
 ) -> JsResult<Option<Captures>> {
+    // Every loop over a string's matches comes by here.
+    rt.native_tick()?;
     let mut last_index = last_index(rt, r)?;
     let global_or_sticky = fs.global || fs.sticky;
     if !global_or_sticky {
@@ -563,22 +660,30 @@ fn exec_raw(
     // strings are searched as they are.
     let units = rt.heap.str_units(s);
     let found = if last_index > units.len() as u64 {
-        Ok(None)
+        None
     } else {
         let start = usize::try_from(last_index).unwrap_or(usize::MAX);
-        match units {
+        let search = Search::of(re);
+        let found = match units {
             crate::heap::StrUnits::Latin1(bytes) => re.exec_latin1(bytes, start, fs.sticky),
             crate::heap::StrUnits::Utf16(units) => re.exec_utf16(units, start, fs.sticky),
-        }
-    };
-    let Ok(found) = found else {
-        return rt.range_error("regular expression is too complex");
+        };
+        let read = units_read(&found, start, units.len());
+        search.done(rt, re, read, found)?
     };
     if global_or_sticky {
         let end = found.as_ref().and_then(|c| c[0]).map_or(0, |(_, e)| e);
         set_last_index(rt, r, end)?;
     }
     Ok(found)
+}
+
+/// The code units a search from `start` read, about: to the end of the match, or all of them.
+fn units_read(found: &Result<Option<Captures>, MatchError>, start: usize, len: usize) -> usize {
+    match found {
+        Ok(Some(caps)) => caps[0].map_or(0, |(_, end)| end.saturating_sub(start)),
+        _ => len - start,
+    }
 }
 
 /// Each group name once, in order, with the group of that name that took part (duplicate names
@@ -695,8 +800,13 @@ fn regexp_parts(rt: &mut Runtime, r: Gc) -> JsResult<(Rc<Regex>, FlagSet)> {
     let ObjectKind::RegExp(d) = &rt.heap.obj(r).kind else {
         return rt.type_error("RegExp exec called on incompatible receiver");
     };
-    match rt.regexp_fast.compile(&d.pattern) {
-        Ok(regex) => Ok((regex, d.flag_set)),
+    let fs = d.flag_set;
+    if let Some(regex) = d.pattern.compiled() {
+        return Ok((regex.clone(), fs));
+    }
+    let pattern = d.pattern.clone();
+    match rt.compile_regexp(&pattern)? {
+        Ok(regex) => Ok((regex, fs)),
         Err(m) => rt.syntax_error(&format!("Invalid regular expression: {m}")),
     }
 }
@@ -939,6 +1049,7 @@ fn symbol_match(
                 let next = advance(s, li, fs.unicode_mode(), &rt.heap);
                 set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
             }
+            rt.native_tick_building(matches.capacity() * size_of::<Value>())?;
             matches.push(Value::String(s.slice(a, b, &mut rt.heap)));
         }
         return Ok(if matches.is_empty() {
@@ -973,6 +1084,7 @@ fn symbol_match(
         if ms.is_empty(&rt.heap) {
             bump_last_index(rt, r, s, full_unicode)?;
         }
+        rt.native_tick_building(matches.capacity() * size_of::<Value>())?;
         matches.push(Value::String(ms));
     }
 }
@@ -1100,6 +1212,7 @@ fn symbol_replace(
         }
     }
     let mut acc: Vec<u16> = Vec::new();
+    let mut checked = 0;
     let mut next_pos = 0usize;
     for res in results {
         let ncap = rt.length_of_array_like(res)?.saturating_sub(1);
@@ -1149,6 +1262,7 @@ fn symbol_replace(
         if position >= next_pos {
             rt.heap.extend_units(s, next_pos, position, &mut acc);
             replacement.append_to(&mut acc, &rt.heap);
+            rt.building(acc.len(), &mut checked)?;
             next_pos = position + matched.len(&rt.heap);
         }
     }
@@ -1174,9 +1288,12 @@ fn replace_fast(
         set_last_index(rt, r, 0)?;
     }
     let mut results: Vec<Captures> = Vec::new();
+    let (mut held, mut checked) = (0, 0);
     while let Some(caps) = exec_raw(rt, r, re, fs, s)? {
         let (a, b) = caps[0].unwrap_or((0, 0));
+        held += size_of::<Captures>() + caps.len() * size_of_val(&caps[0]);
         results.push(caps);
+        rt.building(held / 2, &mut checked)?;
         if !fs.global {
             break;
         }
@@ -1190,6 +1307,7 @@ fn replace_fast(
         return Ok(Value::String(s));
     }
     let mut acc: Vec<u16> = Vec::new();
+    let mut checked = 0;
     let mut next_pos = 0usize;
     for caps in results {
         let (position, end) = caps[0].unwrap_or((0, 0));
@@ -1230,6 +1348,7 @@ fn replace_fast(
         if position >= next_pos {
             rt.heap.extend_units(s, next_pos, position, &mut acc);
             replacement.append_to(&mut acc, &rt.heap);
+            rt.building(acc.len(), &mut checked)?;
             next_pos = end;
         }
     }
@@ -1288,18 +1407,21 @@ fn split_fast(
         return Ok(Value::Object(rt.new_array(out)));
     }
     // A copy, since the loop allocates (the string's own form: one-byte stays one-byte).
+    rt.text_room(s, 2)?;
     let (narrow, wide): (Vec<u8>, Vec<u16>) = match rt.heap.str_units(s) {
         crate::heap::StrUnits::Latin1(b) => (b.to_vec(), Vec::new()),
         crate::heap::StrUnits::Utf16(u) => (Vec::new(), u.to_vec()),
     };
     let size = rt.heap.str_len(s);
     let exec = |rt: &mut Runtime, at: usize, sticky: bool| -> JsResult<Option<Captures>> {
-        if wide.is_empty() {
+        let search = Search::of(re);
+        let found = if wide.is_empty() {
             re.exec_latin1(&narrow, at, sticky)
         } else {
             re.exec_utf16(&wide, at, sticky)
-        }
-        .or_else(|_| rt.range_error("regular expression is too complex"))
+        };
+        let read = units_read(&found, at, size);
+        search.done(rt, re, read, found)
     };
     if size == 0 {
         if exec(rt, 0, true)?.is_none() {
@@ -1319,6 +1441,7 @@ fn split_fast(
         }
         // The specification's trial at `start` succeeds here; trials before it failed.
         q = start;
+        rt.native_tick_building(out.capacity() * size_of::<Value>())?;
         let e = end.min(size);
         if e == p {
             q = usize::try_from(advance(s, q as u64, unicode, &rt.heap)).unwrap_or(usize::MAX);

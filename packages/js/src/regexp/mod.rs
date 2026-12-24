@@ -93,16 +93,25 @@ impl FlagSet {
 pub struct Pattern {
     source: ConstStr,
     flags: FlagSet,
+    /// The source's length in code units, or that of plain text that compiles to as much.
+    weight: usize,
     regex: OnceCell<Rc<Regex>>,
 }
 
 impl Pattern {
     /// The pattern `source` with `flags`, not compiled (nor checked) yet.
     #[must_use]
-    pub const fn new(source: ConstStr, flags: FlagSet) -> Self {
+    pub fn new(source: ConstStr, flags: FlagSet) -> Self {
+        // Property escapes compile to much more than other text (see `pattern_bytes`).
+        let weight = if flags.unicode_mode() {
+            pattern_bytes(crate::heap::StrUnits::Utf16(source.units())) / 64
+        } else {
+            source.units().len()
+        };
         Self {
             source,
             flags,
+            weight,
             regex: OnceCell::new(),
         }
     }
@@ -128,6 +137,16 @@ impl Pattern {
     /// Keeps the compiled pattern (the first one set stays).
     pub fn set_compiled(&self, regex: Rc<Regex>) {
         let _ = self.regex.set(regex);
+    }
+
+    /// One holder's share of the memory of the pattern, compiled or not.
+    #[must_use]
+    pub fn shared_bytes(self: &Rc<Self>) -> usize {
+        let compiled = self
+            .regex
+            .get()
+            .map_or(0, |regex| shared_bytes(regex, self.weight));
+        (size_of::<Self>() + 2 * self.units().len() + compiled) / Rc::strong_count(self).max(1)
     }
 
     /// Compiles the pattern.
@@ -165,6 +184,18 @@ fn check_nesting(pattern: impl Iterator<Item = u16>, f: FlagSet) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// The bytes `pattern` may compile to (estimated high): some 50 per code unit, and the ranges
+/// of each Unicode property escape (`\p{..}`), up to 700 and as many again for `i`.
+#[must_use]
+pub fn pattern_bytes(pattern: crate::heap::StrUnits<'_>) -> usize {
+    let (mut properties, mut escaped) = (0, false);
+    for unit in pattern.iter() {
+        properties += usize::from(escaped && matches!(unit, 0x50 | 0x70));
+        escaped = !escaped && unit == 0x5C;
+    }
+    50 * pattern.len() + (12 << 10) * properties
 }
 
 /// Compiles `pattern` (UTF-16 code units) with `flags`.
@@ -216,12 +247,16 @@ pub struct RegExpObject {
 
 impl RegExpObject {
     /// This object's share of the `malloc` memory of it and its matcher, which objects made
-    /// from one pattern share. The matcher does not tell its size: a small one is a syntax
-    /// tree of about this much per code unit.
+    /// from one pattern share.
     pub(crate) fn heap_bytes(&self) -> usize {
-        let matcher = 1024 + 160 * self.pattern.units().len();
-        size_of::<Self>() + matcher / Rc::strong_count(&self.pattern).max(1)
+        size_of::<Self>() + self.pattern.shared_bytes()
     }
+}
+
+/// One holder's share of the memory of `pattern`, compiled from `units` code units: its syntax
+/// tree, about this much for each, and the matchers built so far.
+pub fn shared_bytes(pattern: &Rc<Regex>, units: usize) -> usize {
+    (256 + 64 * units + pattern.memory_usage()) / Rc::strong_count(pattern).max(1)
 }
 
 #[cfg(test)]
