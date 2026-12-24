@@ -286,43 +286,50 @@ Supported decode formats in exports:
 - **Kitty**: Raw RGB/RGBA pixels and PNG-compressed payloads
 - **iTerm2**: PNG, JPEG, GIF, and BMP via the `image` crate
 
+## Images over a connection
+
+Your terminal and the bmux server exchange images apart from the text of your panes. The server
+says where an image is; your side then fetches the image itself in small pieces, unless it still
+has it. What that means for you:
+
+- Text and keys go first. A large image over a slow connection appears a little later; it does
+  not hold up your typing.
+- An image that moves (you scroll, zoom, or change tabs) is not sent again. Your side keeps the
+  last 32 MiB of images.
+- An image appears when all of it has arrived. If a piece fails or arrives damaged, it is fetched
+  again a few times; after that the image is left out.
+- If a program replaces its image faster than the connection can carry it (a video, say), you
+  see fewer of its pictures, not a growing delay.
+
+Images in scrollback you froze are still sent whole, each screenful at once, and are left out
+when they take more than about 290 KB.
+
 ## Compression
 
-bmux compresses image data and remote connections to reduce bandwidth and
-improve performance. Compression is enabled by default and works transparently.
+Connections to other machines are compressed: everything that is sent, and images once more on
+their own where that helps. Connections on the same machine never are, because copying the data
+is faster than compressing it.
 
-### Configuration
+Both machines read this setting from their own configuration, and each can turn compression off
+for the connections between them:
 
 ```toml
 [behavior.compression]
-# Master switch. Set to false to disable all compression.
+# false: compress nothing on connections to other machines, whichever side
+# opened them.
 enabled = true
 
-# Image payload compression algorithm.
-# Compresses Sixel, Kitty, and iTerm2 image data before IPC transport.
-# Typical reduction: 5-15x for sixel text, 3-20x for raw pixel data.
-# Pre-compressed formats (kitty PNG) are automatically skipped.
-# Options: auto, none, zstd, lz4
+# How images are compressed on top of that: auto, none, zstd or lz4. auto uses
+# zstd when both sides have it. PNG and other images that are compressed
+# already are sent as they are.
 images = "auto"
 
-# Compression level for zstd (1-19, ignored for lz4).
-# 1 = fastest, 3 = good balance (default), 9+ = diminishing returns.
+# How hard the server tries when it compresses an image with zstd (1-19):
+# 1 is fastest, 3 is a good balance, 9 and more save little.
 level = 3
 ```
 
-### Disabling Compression
-
-```toml
-# Disable all compression
-[behavior.compression]
-enabled = false
-```
-
-```toml
-# Disable only image compression
-[behavior.compression]
-images = "none"
-```
+A running server keeps the settings it started with.
 
 ## Image Configuration
 
@@ -331,7 +338,8 @@ images = "none"
 # Master switch for image protocol support.
 enabled = true
 
-# Maximum image payload size (bytes). Images larger than this are discarded.
+# Maximum image size (bytes). Images larger than this are discarded. For raw
+# pixels, that is width x height x 4: about 8 MB for a 1920x1080 picture.
 max_image_bytes = 10485760  # 10 MiB
 
 # Maximum images per pane. Oldest images are evicted when exceeded.
@@ -366,5 +374,7 @@ server with correct positions on the next render cycle.
 
 - Reduce `max_images_per_pane` or `max_pane_image_bytes` to limit memory usage per pane,
   and `max_total_image_bytes` to bound the whole server.
-- Compression is on by default and significantly reduces IPC bandwidth for image-heavy sessions.
-- Consider `behavior.compression.level = 1` for faster compression if CPU is the bottleneck.
+- Over a slow connection, images from `behavior.compression` are compressed for you; a program
+  that sends PNG saves the server the work.
+- Consider `behavior.compression.level = 1` for faster compression if the server's CPU is the
+  bottleneck.
