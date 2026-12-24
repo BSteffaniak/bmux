@@ -249,6 +249,7 @@ everyday-plugins = [
     # What servers with the decoration plugin draw around panes, installed here
     # or on another machine.
     "bundled-visual-adapters",
+    "cluster-attach",
     "decoration-renderer",
     "saved-hosts",
     "bundled-plugin-cli",
@@ -434,10 +435,7 @@ bundled-plugin-broadcast = ["dep:bmux_broadcast_plugin"]
 bundled-plugin-cli = ["dep:bmux_plugin_cli_plugin"]
 bundled-plugin-clients = ["dep:bmux_clients_plugin"]
 bundled-plugin-clipboard = ["dep:bmux_clipboard_plugin"]
-bundled-plugin-cluster = [
-    "dep:bmux_cluster_plugin",
-    "dep:bmux_cluster_plugin_client",
-]
+bundled-plugin-cluster = ["cluster-attach", "dep:bmux_cluster_plugin"]
 bundled-plugin-command-palette = ["dep:bmux_command_palette_plugin"]
 bundled-plugin-connections = ["dep:bmux_connections_plugin", "saved-hosts"]
 bundled-plugin-contexts = ["dep:bmux_contexts_plugin"]
@@ -474,6 +472,9 @@ bundled-plugin-theme = ["dep:bmux_theme_plugin"]
 bundled-plugin-windows    = ["dep:bmux_tabs_plugin", "bundled-plugin-workspaces"]
 bundled-plugin-workspaces = ["dep:bmux_workspaces_plugin"]
 bundled-visual-adapters   = ["dep:bmux_visual_adapters_plugin_renderer"]
+
+# Attaches to `cluster://` targets, however the cluster plugin was installed.
+cluster-attach = ["dep:bmux_cluster_plugin_client"]
 
 # Draws the scenes a server's decoration plugin sends, however that plugin was
 # installed.

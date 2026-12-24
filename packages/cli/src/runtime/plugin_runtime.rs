@@ -332,12 +332,6 @@ fn install_bundled_client_adapter(plugin_id: &str) {
             bmux_pane_runtime_plugin::observation::provider(),
         );
     }
-    #[cfg(feature = "bundled-plugin-cluster")]
-    if plugin_id == "bmux.cluster" {
-        crate::runtime::attach::provider::register_plugin_provider(
-            bmux_cluster_plugin_client::attach_provider(),
-        );
-    }
 }
 
 declare_bundled_plugins! {
@@ -1128,7 +1122,7 @@ pub(super) fn effective_enabled_plugins(
     enabled
 }
 
-/// Install client-side adapters owned by enabled bundled plugins.
+/// Install client-side adapters of enabled plugins.
 ///
 /// Server plugin activation and client attach-provider registration have
 /// different lifetimes. This hook derives client registration from the same
@@ -1138,21 +1132,33 @@ pub(super) fn install_enabled_client_adapters(
     registry: &PluginRegistry,
     paths: &ConfigPaths,
 ) {
+    let enabled = effective_enabled_plugins(config, registry);
+    #[cfg_attr(
+        not(any(feature = "cluster-attach", feature = "saved-hosts")),
+        allow(unused_variables, reason = "every use is feature-gated")
+    )]
+    let runs = |id: &str| enabled.iter().any(|enabled| enabled == id) && registry.get(id).is_some();
     // A logical ID match is insufficient: never install this executable's
     // bundled frontend against a dynamically selected implementation. Frontend
     // installation must come from the selected instance's negotiated contracts.
-    let bundled_enabled = effective_enabled_plugins(config, registry)
-        .into_iter()
+    let bundled_enabled = enabled
+        .iter()
         .filter(|id| registry.get(id).is_some_and(|plugin| plugin.bundled_static))
+        .cloned()
         .collect::<Vec<_>>();
     install_static_bundled_client_adapters(&bundled_enabled);
+    // `cluster://` targets. The provider speaks to the server's cluster plugin
+    // through its published services only, whichever way that was installed.
+    #[cfg(feature = "cluster-attach")]
+    if runs("bmux.cluster") {
+        crate::runtime::attach::provider::register_plugin_provider(
+            bmux_cluster_plugin_client::attach_provider(),
+        );
+    }
     // Saved hosts become `--target` names. What this program and the plugin
     // share is the file of saved hosts, so an installed plugin does as well.
     #[cfg(feature = "saved-hosts")]
-    if effective_enabled_plugins(config, registry)
-        .iter()
-        .any(|id| id == "bmux.connections" && registry.get(id).is_some())
-    {
+    if runs("bmux.connections") {
         crate::connection::register_plugin_transport_connector(
             "bmux.connections",
             Arc::new(
@@ -4007,7 +4013,36 @@ mod tests {
     use std::fs;
     use switchy_uuid::Uuid;
 
-    #[cfg(not(feature = "bundled-plugin-cluster"))]
+    #[cfg(feature = "cluster-attach")]
+    #[test]
+    fn an_installed_cluster_plugin_makes_cluster_targets_attachable() {
+        let dir = temp_dir();
+        fs::write(dir.join("cluster.dylib"), []).unwrap();
+        let mut registry = PluginRegistry::new();
+        registry
+            .register_manifest_from_root(
+                &dir,
+                &dir.join("plugin.toml"),
+                plugin_manifest("bmux.cluster", "cluster.dylib"),
+            )
+            .unwrap();
+        let paths = bmux_config::ConfigPaths::new(
+            dir.join("config"),
+            dir.join("runtime"),
+            dir.join("data"),
+            dir.join("state"),
+        );
+        let mut config = BmuxConfig::default();
+        config.plugins.enabled.push("bmux.cluster".to_string());
+        super::install_enabled_client_adapters(&config, &registry, &paths);
+        assert!(
+            crate::runtime::attach::provider::host_registry()
+                .resolve(&bmux_client::AttachTarget::parse("cluster://prod/main"))
+                .is_ok()
+        );
+    }
+
+    #[cfg(not(feature = "cluster-attach"))]
     #[test]
     fn no_cluster_build_keeps_baseline_plugins_without_cluster_registration() {
         crate::runtime::attach::provider::install();
@@ -4525,6 +4560,58 @@ enabled_by_default = false
 
     /// A service invoked in this process reaches its plugin: the instance is
     /// activated for it (a bare loaded instance refuses every invocation).
+    /// Installing a plugin installs the ones it names, not whoever provides its
+    /// capabilities, so it names every one that bmux may come without.
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn plugins_name_the_installable_ones_whose_capabilities_they_require() {
+        // Of the `everyday-plugins` feature.
+        const ALWAYS_THERE: [&str; 9] = [
+            "bmux.clients",
+            "bmux.contexts",
+            "bmux.marketplace",
+            "bmux.pane_runtime",
+            "bmux.plugin_cli",
+            "bmux.sessions",
+            "bmux.tab_bar",
+            "bmux.tabs",
+            "bmux.workspaces",
+        ];
+        let mut registry = PluginRegistry::new();
+        register_static_bundled_plugins(&mut registry);
+        assert!(registry.get("bmux.connections").is_some());
+        let mut unnamed = Vec::new();
+        for plugin in registry.iter() {
+            for capability in &plugin.declaration.required_capabilities {
+                for provider in registry.iter().filter(|provider| {
+                    let id = provider.declaration.id.as_str();
+                    provider
+                        .declaration
+                        .provided_capabilities
+                        .contains(capability)
+                        && !ALWAYS_THERE.contains(&id)
+                        && id != plugin.declaration.id.as_str()
+                }) {
+                    let provider = &provider.declaration.id;
+                    if !plugin
+                        .declaration
+                        .dependencies
+                        .iter()
+                        .any(|dependency| dependency.required && &dependency.plugin_id == provider)
+                    {
+                        unnamed.push(format!(
+                            "{} requires {}, which {} provides",
+                            plugin.declaration.id.as_str(),
+                            capability.as_str(),
+                            provider.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(unnamed.is_empty(), "{unnamed:#?}");
+    }
+
     #[cfg(feature = "bundled-plugin-clipboard")]
     #[test]
     fn local_plugin_services_run_inside_an_activation() {

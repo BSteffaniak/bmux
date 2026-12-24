@@ -9860,6 +9860,10 @@ struct AttachServerEventHandling {
 
 /// Show the whole scene of the server's decoration view, which restarts what it pushes, or plain
 /// borders when the server has no such view.
+#[cfg_attr(
+    not(feature = "decoration-renderer"),
+    allow(clippy::unused_async, reason = "awaits only to read the scene")
+)]
 async fn replace_decoration_scene(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,

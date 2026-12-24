@@ -1277,6 +1277,7 @@ world cluster {
     require capability bmux.attach_runtime.write;
     require capability bmux.clients.read;
     require capability bmux.commands;
+    require plugin bmux.connections ">=0.0.1-alpha.0";
     require capability bmux.connections.hosting;
     require capability bmux.connections.invoke;
     require capability bmux.connections.read;
