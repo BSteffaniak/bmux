@@ -24146,14 +24146,26 @@ exit 7"#
         let runtime = runtime_with_panes(&[pane_id]);
         let pane = runtime.panes.get(&pane_id).unwrap();
         pane.resize_pty(3, 80);
-        let text =
-            b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n"
-                .repeat(8000);
         {
+            // One line without an end, until a copy of the grid is too large, whatever its text
+            // is charged for. The steps are small: the history has a limit little above it.
             let mut grid = pane.terminal_grid.lock().unwrap();
-            grid.process(&text);
+            let text = [b'x'; 800];
+            let too_large = (0..2000).any(|_| {
+                grid.process(&text);
+                grid.grid().clone_bytes().unwrap() > RESPONSE_OUTPUT_BUDGET
+            });
+            assert!(
+                too_large,
+                "the test needs a grid whose copy exceeds {RESPONSE_OUTPUT_BUDGET} bytes, but it \
+                 takes only {:?}",
+                grid.grid().clone_bytes()
+            );
             let mut budget = RESPONSE_OUTPUT_BUDGET;
-            assert!(grid.grid().try_clone_charged(&mut budget).is_none());
+            assert!(
+                grid.grid().try_clone_charged(&mut budget).is_none(),
+                "a copy larger than the budget was made"
+            );
         }
         pane.resize_pty(5, 80);
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (5, 80));
