@@ -396,7 +396,7 @@ fn boot_identity() -> Result<String> {
             .to_owned()
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    bmux_error::bail!("boot-scoped managed runtimes require Linux or macOS");
+    bmux_error::bail!("bterm does not support this operating system yet: managed companions run on Linux and macOS");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let value = value.trim();

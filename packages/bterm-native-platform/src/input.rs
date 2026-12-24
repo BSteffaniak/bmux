@@ -9,20 +9,28 @@ pub use bmux_frontend_runtime::input::{
 use winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key, ModifiersState};
 
+/// Lines scrolled per axis (`[x, y]`), of which one is `line` pixels: a cell of the
+/// presentation when scrolling it. An axis whose value is not finite did not scroll.
+#[must_use]
+pub fn scroll_lines(delta: ScrollDelta, line: [f64; 2]) -> [f64; 2] {
+    let lines = match delta {
+        ScrollDelta::Lines { x, y } => [x, y],
+        ScrollDelta::Pixels { x, y } => [x / line[0], y / line[1]],
+    };
+    lines.map(|lines| if lines.is_finite() { lines } else { 0.0 })
+}
+
+/// Pixels that count as one line of a semantic shortcut (wheel zoom), whatever the cell size.
+const SHORTCUT_LINE_PIXELS: f64 = 40.0;
+/// The most lines one event counts for in a shortcut.
+const MAX_SHORTCUT_LINES: f64 = 32.0;
+
 /// Normalize high-resolution wheel input for semantic shortcuts, not terminal
-/// scrolling. One line is 40 pixels; pathological deltas are bounded per event.
-/// Non-finite and horizontal-only input has no vertical zoom effect.
+/// scrolling. Pathological deltas are bounded per event. Horizontal-only input has
+/// no vertical zoom effect.
 #[must_use]
 pub fn normalized_scroll_lines(delta: ScrollDelta) -> f64 {
-    let value = match delta {
-        ScrollDelta::Lines { y, .. } => y,
-        ScrollDelta::Pixels { y, .. } => y / 40.0,
-    };
-    if value.is_finite() {
-        value.clamp(-32.0, 32.0)
-    } else {
-        0.0
-    }
+    scroll_lines(delta, [SHORTCUT_LINE_PIXELS; 2])[1].clamp(-MAX_SHORTCUT_LINES, MAX_SHORTCUT_LINES)
 }
 
 /// Which Option (Alt) keys act as Alt on macOS rather than composing characters (`⌥1` types
@@ -386,6 +394,9 @@ fn named_key(value: winit::keyboard::NamedKey) -> Option<NamedKey> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod translation_tests;
 
 #[cfg(test)]
 mod tests {

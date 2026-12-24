@@ -120,7 +120,8 @@ pub enum PlatformEvent {
 /// Host/consumer errors stop the loop rather than pretending a frame was displayed.
 #[derive(Debug, switchy_error_derive::Error)]
 pub enum PlatformError {
-    #[error("native platform is unsupported on this operating system")]
+    /// Windows, so far.
+    #[error("bterm does not support this operating system yet: it runs on Linux and macOS")]
     Unsupported,
     #[error("invalid initial logical window size")]
     InvalidSize,
@@ -610,14 +611,23 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
     }
 }
 
-/// Run one native window on the calling (main) thread. Window close is delivered
-/// to the consumer; it must call `context.exit()` after its shutdown bookkeeping.
-/// Linux and macOS are supported; Windows explicitly rejects this initial backend.
+/// Whether windows open on this operating system. Windows builds, so its branches stay
+/// compiled and checked, but it has not been made to work.
+const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
 /// A verified native display connection, prepared before runtime side effects.
 pub struct NativeEventLoop(EventLoop<()>);
 
 impl NativeEventLoop {
+    /// Connect to the window system.
+    ///
+    /// # Errors
+    /// The operating system is not supported yet (checked before anything else is done), or
+    /// it has no window system to connect to.
     pub fn prepare() -> Result<Self, PlatformError> {
+        if !SUPPORTED {
+            return Err(PlatformError::Unsupported);
+        }
         EventLoop::<()>::with_user_event()
             .build()
             .map(Self)
@@ -633,6 +643,12 @@ impl NativeEventLoop {
     }
 }
 
+/// Run one native window on the calling (main) thread. Window close is delivered
+/// to the consumer; it must call `context.exit()` after its shutdown bookkeeping.
+///
+/// # Errors
+/// See [`NativeEventLoop::prepare`]; also when the window cannot be created, and with what
+/// the application failed with.
 pub fn run(
     options: WindowOptions,
     application: impl WindowApplication,
@@ -645,9 +661,6 @@ fn run_prepared(
     options: WindowOptions,
     application: impl WindowApplication,
 ) -> Result<(), PlatformError> {
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return Err(PlatformError::Unsupported);
-    }
     if !valid_initial_size(options.initial_size) {
         return Err(PlatformError::InvalidSize);
     }
