@@ -433,6 +433,9 @@ impl NativeRenderer {
         if palette != self.palette {
             self.palette = palette;
             self.damage.invalidate();
+            // Picture textures and the space beside a shrunk output hold the old colors.
+            self.gpu.clear_pictures();
+            self.set_output_scale(self.gpu.output_scale());
         }
     }
 

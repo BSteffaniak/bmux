@@ -1072,6 +1072,100 @@ fn scrolling_moves_rows_and_draws_only_new_ones() {
     assert!(whole_heights > 0);
 }
 
+/// The cursor's shape, blinking and focus, the visual bell and the palette change while the
+/// output scrolls under a cursor on narrow and wide cells: what is moved and what is drawn
+/// still add up to a full rebuild.
+#[test]
+fn scrolling_with_a_changing_cursor_matches_a_full_rebuild() {
+    use bmux_tui::frame::{CursorShape, CursorStyle};
+    let palettes = [[10, 20, 30], [250, 240, 230]].map(|background| TerminalPalette {
+        background,
+        cursor: Some([0, 255, 0]),
+        cursor_text: Some([90, 0, 90]),
+        ..TerminalPalette::default()
+    });
+    let shapes = [CursorShape::Block, CursorShape::Underline, CursorShape::Bar];
+    for scale in [1.0, 1.25] {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        renderer
+            .set_typography_and_scale(RendererTypography::default(), scale)
+            .unwrap();
+        renderer.set_palette(palettes[0]);
+        let area = area(&renderer);
+        let last = usize::from(area.height) - 1;
+        let write = |cx: &mut PaintCx<'_, '_>, row: usize, index: usize| {
+            let at = LocalRect::new(0, row as i64, area.width, 1);
+            cx.fill(at, " ", Style::default());
+            cx.write_line(at, &sample_line(index));
+        };
+        let mut state = PresentationState::new(area);
+        let first = state
+            .prepare(Damage::Full, |cx| {
+                (0..=last).for_each(|row| write(cx, row, row));
+            })
+            .unwrap();
+        let shown = std::sync::Arc::new(first.clone());
+        state
+            .present_prepared(Some(first), |_, _| Ok::<_, RenderError>(()))
+            .unwrap();
+        check(&mut renderer, &shown);
+        let mut moved = 0;
+        for step in 1..=48_usize {
+            let next = state
+                .prepare_over(|cx| {
+                    cx.move_cells(LocalRect::terminal(area), 1);
+                    write(cx, last, last + step);
+                    // Column 5 starts a wide character on every eighth line.
+                    let row = if step % 5 == 0 { 3 } else { 6 };
+                    cx.set_cursor(Point::new(5, row), step % 11 != 0);
+                    cx.set_cursor_style(CursorStyle {
+                        shape: shapes[step / 16 % 3],
+                        blinking: true,
+                        color: None,
+                    });
+                })
+                .unwrap();
+            // Before the frame that scrolls, so both reach one present.
+            renderer.set_cursor_blink_on(step % 2 == 0);
+            renderer.set_focused(step % 7 != 0);
+            renderer.set_flash((step % 9 == 0).then_some([255, 255, 255, 80]));
+            renderer.set_palette(palettes[step / 24 % 2]);
+            let shown = std::sync::Arc::new(next.clone());
+            state
+                .present_prepared(Some(next), |_, _| Ok::<_, RenderError>(()))
+                .unwrap();
+            moved += u32::from(check(&mut renderer, &shown).moved_pixels > 0);
+        }
+        assert!(moved > 24, "scale {scale}: {moved} frames moved rows");
+    }
+}
+
+/// A palette change redraws native pictures too, whose textures hold the old colors.
+#[test]
+fn native_pictures_follow_the_palette() {
+    let (Some(mut changed), Some(mut fresh)) = (renderer(), renderer()) else {
+        return;
+    };
+    let mut palette = TerminalPalette::default();
+    palette.ansi[4] = [0, 90, 0];
+    let frame = prepare(area(&changed), crate::PICTURE_CAPABILITIES, |cx| {
+        cx.draw_picture_projected(&card(), &perspective(0.0))
+            .unwrap();
+    });
+    assert_eq!(frame.native_pictures().len(), 1);
+    changed.present_shared(frame.clone()).unwrap();
+    let before = changed.readback().unwrap();
+    changed.set_palette(palette);
+    changed.present_shared(frame.clone()).unwrap();
+    fresh.set_palette(palette);
+    fresh.present_shared(frame).unwrap();
+    let after = changed.readback().unwrap();
+    assert_ne!(after, before);
+    assert!(after == fresh.readback().unwrap(), "stale picture colors");
+}
+
 /// Moves of part of the screen, down as well as up and with a wide cell across the edge, leave
 /// what is beside them alone.
 #[test]

@@ -258,6 +258,9 @@ pub trait AttachWorker: 'static {
         viewport: PresentationViewport,
         cell: [f32; 2],
     );
+    /// The output last presented is shown with cells of another size, as a zoom moves:
+    /// pointers are to be read against it.
+    fn shown_at(&mut self, _cell: [f32; 2]) {}
     fn presented_output(
         &mut self,
         _delivery: &bmux_frontend_runtime::presentation::PreparedDelivery,
@@ -767,10 +770,39 @@ impl<W: AttachWorker> Application<W> {
         let next = self
             .typography
             .resolved(now, context.metrics().scale_factor as f32);
-        if self.active
-            && !context.metrics().physical_size.is_empty()
+        let animating = self.typography.animating(now);
+        let step = self
+            .renderer
+            .as_ref()
+            .zip(self.applied_typography.as_ref())
+            .and_then(|(renderer, applied)| {
+                let drawn = renderer.typography().font_size;
+                // Drawn larger than asked for: text no smaller fits the cell budget.
+                let least = if drawn > applied.font_size {
+                    drawn
+                } else {
+                    0.0
+                };
+                zoom_step(
+                    drawn,
+                    renderer.output_scale(),
+                    next.font_size.max(least),
+                    *applied != next,
+                    animating,
+                )
+            })
+            .filter(|_| self.active && !context.metrics().physical_size.is_empty());
+        if let Some(ZoomStep::Scale(scale)) = step
             && let Some(renderer) = &mut self.renderer
-            && self.applied_typography.as_ref() != Some(&next)
+        {
+            // The output shown, stretched: only the settled size is laid out and drawn, and
+            // only then does the attachment resize.
+            renderer.set_output_scale(scale);
+            self.worker.shown_at(renderer.shown_cell_size());
+            context.request_redraw();
+        }
+        if let Some(ZoomStep::Settle) = step
+            && let Some(renderer) = &mut self.renderer
         {
             // Even a size change that leaves rows/columns unchanged supersedes
             // queued output and its interaction geometry.
@@ -795,7 +827,7 @@ impl<W: AttachWorker> Application<W> {
                 .event(PlatformEvent::Resized(metrics), self.viewport)?;
             context.request_redraw();
         }
-        if self.active && self.typography.animating(now) {
+        if self.active && animating {
             let frame = self.frame_interval(context, now);
             context.request_redraw_at(now + frame);
         }
@@ -814,25 +846,22 @@ impl<W: AttachWorker> Application<W> {
 
     fn create_renderer(&self, context: &WindowContext<'_>) -> Result<NativeRenderer> {
         let metrics = context.metrics();
+        let typography = self
+            .typography
+            .resolved(std::time::Instant::now(), metrics.scale_factor as f32);
         let mut renderer = self
             .runtime
-            .block_on(NativeRenderer::with_present_policy(
+            .block_on(NativeRenderer::with_typography(
                 std::sync::Arc::new(context.surface_target()),
                 RendererOptions {
                     size: metrics.physical_size,
                     scale_factor: metrics.scale_factor as f32,
-                    font_size: self
-                        .typography
-                        .resolved(std::time::Instant::now(), metrics.scale_factor as f32)
-                        .font_size,
+                    font_size: typography.font_size,
                 },
+                typography,
                 self.present_policy,
             ))
             .context("initialize native renderer")?;
-        renderer.set_typography(
-            self.typography
-                .resolved(std::time::Instant::now(), metrics.scale_factor as f32),
-        )?;
         renderer.set_telemetry_enabled(
             std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
         );
@@ -1040,14 +1069,16 @@ impl<W: AttachWorker> Application<W> {
             let frame = self.frame_interval(context, now);
             context.request_redraw_at(now + frame);
         }
-        let visual_pending = self.renderer.is_some() && {
-            self.applied_typography.as_ref()
-                != Some(
-                    &self
-                        .typography
-                        .resolved(now, context.metrics().scale_factor as f32),
-                )
-        };
+        let visual_pending = self.renderer.as_ref().is_some_and(|renderer| {
+            // Output left stretched is unsettled too, even back at the size it was drawn at.
+            renderer.output_scale() != 1.0
+                || self.applied_typography.as_ref()
+                    != Some(
+                        &self
+                            .typography
+                            .resolved(now, context.metrics().scale_factor as f32),
+                    )
+        });
         let geometry_committed = self
             .last_output
             .is_some_and(|identity| identity.viewport_generation == self.viewport.generation);
@@ -1210,8 +1241,14 @@ impl<W: AttachWorker> Application<W> {
                                     }
                                 }
                                 *retained_output = Some(delivery.clone());
+                                worker.presented(
+                                    delivery.identity,
+                                    viewport,
+                                    renderer.shown_cell_size(),
+                                );
+                                // Accessibility and input methods get the settled geometry: a
+                                // zoom moves for a moment, and tells them nothing when it ends.
                                 let cell = renderer.cell_size();
-                                worker.presented(delivery.identity, viewport, cell);
                                 worker.presented_output(delivery);
                                 // The receipt lets CLI publish its committed target after
                                 // this callback returns. Poll restoration on a later turn.
@@ -1377,6 +1414,12 @@ impl<W: AttachWorker> Application<W> {
                 }
                 if let Some(reason) = recover {
                     self.recover_renderer(context, &reason)?;
+                }
+                // Once output stops, no frame comes to give back what it needed.
+                if let Some(renderer) = &mut self.renderer
+                    && let Some(due) = renderer.release_idle(std::time::Instant::now())
+                {
+                    context.request_wake_at(due);
                 }
             }
             event => self.worker.event(event, self.viewport)?,
@@ -2579,6 +2622,12 @@ impl AttachWorker for BmuxWorker {
         self.committed_geometry = Some((identity, viewport, cell));
     }
 
+    fn shown_at(&mut self, cell: [f32; 2]) {
+        if let Some((_, _, shown)) = &mut self.committed_geometry {
+            *shown = cell;
+        }
+    }
+
     fn presented_output(
         &mut self,
         delivery: &bmux_frontend_runtime::presentation::PreparedDelivery,
@@ -2798,6 +2847,35 @@ fn pointer_cell(
     Some((column.floor() as u16, row.floor() as u16))
 }
 
+/// What a frame of a window zoom does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ZoomStep {
+    /// Show the output drawn at the last settled size at this scale.
+    Scale(f32),
+    /// Lay out and draw at the new size.
+    Settle,
+}
+
+/// The next step from output drawn at `drawn` (font size) and shown at `shown` (scale) toward
+/// the size `next`, which is `changed` when it is not the one last applied. `None` when the
+/// window shows what it should.
+fn zoom_step(
+    drawn: f32,
+    shown: f32,
+    next: f32,
+    changed: bool,
+    animating: bool,
+) -> Option<ZoomStep> {
+    let scale = if animating {
+        next / drawn
+    } else if changed {
+        return Some(ZoomStep::Settle);
+    } else {
+        1.0
+    };
+    (scale != shown).then_some(ZoomStep::Scale(scale))
+}
+
 fn apply_window_typography(
     renderer: &mut NativeRenderer,
     mut typography: bterm_native_renderer::text::RendererTypography,
@@ -2871,6 +2949,36 @@ mod tests {
             point: [x, 1.0],
             event,
         }
+    }
+
+    /// A zoom scales the output shown while it moves, and lays out once, when it settles; one
+    /// that ends where it began only stops scaling.
+    #[test]
+    fn a_zoom_lays_out_once_when_it_settles() {
+        assert_eq!(zoom_step(16.0, 1.0, 16.0, false, false), None);
+        assert_eq!(
+            zoom_step(16.0, 1.0, 16.0, false, true),
+            None,
+            "its first sample"
+        );
+        assert_eq!(
+            zoom_step(16.0, 1.0, 20.0, true, true),
+            Some(ZoomStep::Scale(1.25))
+        );
+        assert_eq!(zoom_step(16.0, 1.25, 20.0, true, true), None, "held");
+        assert_eq!(
+            zoom_step(16.0, 1.25, 24.0, true, false),
+            Some(ZoomStep::Settle)
+        );
+        // Without animation there is nothing to scale.
+        assert_eq!(
+            zoom_step(16.0, 1.0, 24.0, true, false),
+            Some(ZoomStep::Settle)
+        );
+        assert_eq!(
+            zoom_step(16.0, 1.25, 16.0, false, false),
+            Some(ZoomStep::Scale(1.0))
+        );
     }
 
     #[test]
@@ -3306,7 +3414,15 @@ mod tests {
             worker.committed_geometry,
             Some((identity, viewport, [10.0, 20.0]))
         );
+        // Scaled as a zoom moves: the same output, its cells another size.
+        worker.shown_at([15.0, 30.0]);
+        assert_eq!(
+            worker.committed_geometry,
+            Some((identity, viewport, [15.0, 30.0]))
+        );
         worker.invalidate_presentation();
+        assert!(worker.committed_geometry.is_none());
+        worker.shown_at([15.0, 30.0]);
         assert!(worker.committed_geometry.is_none());
         worker.presented(
             PresentationIdentity {
