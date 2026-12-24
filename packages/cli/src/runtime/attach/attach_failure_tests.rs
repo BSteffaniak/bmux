@@ -2518,15 +2518,8 @@ async fn a_status_set_again_with_nothing_to_draw_still_expires() {
     attachment.end().await;
 }
 
-/// A finished history fetch can hold the rows of a position scrolled to meanwhile.
-#[switchy_async::test]
-async fn history_rows_that_are_already_here_are_drawn() {
-    let (mut client, _) = scripted_client(Vec::new(), HANG_GUARD).await;
-    let mut state = super::tests::attach_view_state_with_scrollback_fixture();
-    let pane = state.focused_pane_id().unwrap();
-    assert!(enter_attach_scrollback_for(&mut state, pane));
-    let (width, rows) = attach_pane_inner_size(&state, pane).unwrap();
-    let window = |offset| PaneScrollbackWindow {
+fn history_window(width: usize, rows: usize, offset: usize) -> PaneScrollbackWindow {
+    PaneScrollbackWindow {
         images: Vec::new(),
         projection_width: width,
         row_anchors: Vec::new(),
@@ -2535,7 +2528,18 @@ async fn history_rows_that_are_already_here_are_drawn() {
         max_scrollback_offset: 100,
         total_scrolled_rows: 100,
         rows: vec![bmux_terminal_grid::PhysicalRow::default(); rows],
-    };
+    }
+}
+
+/// A finished history fetch can hold the rows of a position scrolled to meanwhile.
+#[switchy_async::test]
+async fn history_rows_that_are_already_here_are_drawn() {
+    let (mut client, _) = scripted_client(Vec::new(), HANG_GUARD).await;
+    let mut state = super::tests::attach_view_state_with_scrollback_fixture();
+    let pane = state.focused_pane_id().unwrap();
+    assert!(enter_attach_scrollback_for(&mut state, pane));
+    let (width, rows) = attach_pane_inner_size(&state, pane).unwrap();
+    let window = |offset| history_window(width, rows, offset);
     publish_scrollback_window(&mut state, pane, window(1));
     state.request_scroll_offset(pane, 2);
     state.scrollback_cache.insert(pane, None, &window(2));
@@ -2601,6 +2605,79 @@ async fn keys_go_to_the_pane_again_once_its_frozen_scrollback_expired() {
     })
     .await;
     attachment.end().await;
+}
+
+/// The default bindings: in scrollback the cursor keys move its cursor, and only there.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cursor_keys_move_the_scrollback_cursor_and_reach_the_pane_only_outside_it() {
+    let mut state = super::tests::attach_view_state_with_scrollback_fixture();
+    let pane = state.focused_pane_id().unwrap();
+    let refuse = || Reply::Error(bmux_ipc::ErrorCode::InvalidRequest, "refused");
+    let (mut client, operations) =
+        scripted_client((0..64).map(|_| refuse()).collect(), HANG_GUARD).await;
+    let mut processor =
+        InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), false);
+    let typed = || {
+        let operations = operations.lock().unwrap();
+        operations
+            .iter()
+            .filter(|name| *name == "pane-direct-input")
+            .count()
+    };
+    assert!(enter_attach_scrollback(&mut state));
+    // Its rows are here already, so nothing is fetched.
+    let (width, rows) = attach_pane_inner_size(&state, pane).unwrap();
+    publish_scrollback_window(&mut state, pane, history_window(width, rows, 0));
+    processor.set_scroll_mode(state.scrollback_active());
+    let cursor = |state: &AttachViewState| {
+        let cursor = state.scrollback_for(pane)?.cursor;
+        Some((cursor.row, cursor.col))
+    };
+    assert_eq!(cursor(&state), Some((3, 2)));
+    let keys = [
+        (KeyCode::Char('k'), (2, 2)),
+        (KeyCode::Char('h'), (2, 1)),
+        (KeyCode::Char('j'), (3, 1)),
+        (KeyCode::Char('l'), (3, 2)),
+        (KeyCode::Up, (2, 2)),
+        (KeyCode::Left, (2, 1)),
+        (KeyCode::Down, (3, 1)),
+        (KeyCode::Right, (3, 2)),
+    ];
+    for (code, moved) in keys {
+        press(&mut client, &mut processor, &mut state, code).await;
+        assert_eq!(cursor(&state), Some(moved), "{code:?}");
+    }
+    assert_eq!(typed(), 0);
+
+    state.exit_focused_scrollback();
+    processor.set_scroll_mode(state.scrollback_active());
+    for (sent, (code, _)) in keys.into_iter().enumerate() {
+        press(&mut client, &mut processor, &mut state, code).await;
+        eventually("the key at the pane", || typed() == sent + 1).await;
+    }
+}
+
+async fn press(
+    client: &mut StreamingBmuxClient,
+    processor: &mut InputProcessor,
+    state: &mut AttachViewState,
+    code: KeyCode,
+) {
+    handle_attach_terminal_event(
+        client,
+        AttachTerminalEvent::from_terminal(
+            Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            Instant::now(),
+            TerminalGeometry { cols: 80, rows: 24 },
+        ),
+        processor,
+        state,
+        &mut DisplayCaptureFanout::default(),
+        None,
+    )
+    .await
+    .unwrap();
 }
 
 /// The server pushed output and stopped: what one round leaves is read in the next.

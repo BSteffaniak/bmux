@@ -16655,27 +16655,33 @@ pub const fn inject_attach_global_defaults(
 }
 
 pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
-    matches!(
-        action,
+    match action {
         RuntimeAction::NoOp
-            | RuntimeAction::Detach
-            | RuntimeAction::Quit
-            | RuntimeAction::ExitMode
-            | RuntimeAction::EnterScrollMode
-            | RuntimeAction::ExitScrollMode
-            | RuntimeAction::ScrollUpLine
-            | RuntimeAction::ScrollDownLine
-            | RuntimeAction::ScrollUpPage
-            | RuntimeAction::ScrollDownPage
-            | RuntimeAction::ScrollTop
-            | RuntimeAction::ScrollBottom
-            | RuntimeAction::BeginSelection
-            | RuntimeAction::CopyScrollback
-            | RuntimeAction::ConfirmScrollback
-            | RuntimeAction::PluginCommand { .. }
-            | RuntimeAction::ShowHelp
-            | RuntimeAction::EnterMode(_)
-    )
+        | RuntimeAction::Detach
+        | RuntimeAction::Quit
+        | RuntimeAction::ExitMode
+        | RuntimeAction::EnterScrollMode
+        | RuntimeAction::ExitScrollMode
+        | RuntimeAction::ScrollUpLine
+        | RuntimeAction::ScrollDownLine
+        | RuntimeAction::ScrollUpPage
+        | RuntimeAction::ScrollDownPage
+        | RuntimeAction::ScrollTop
+        | RuntimeAction::ScrollBottom
+        | RuntimeAction::BeginSelection
+        | RuntimeAction::MoveCursorLeft
+        | RuntimeAction::MoveCursorRight
+        | RuntimeAction::MoveCursorUp
+        | RuntimeAction::MoveCursorDown
+        | RuntimeAction::CopyScrollback
+        | RuntimeAction::ConfirmScrollback
+        | RuntimeAction::ShowHelp
+        | RuntimeAction::PluginCommand { .. }
+        | RuntimeAction::EnterMode(_)
+        | RuntimeAction::SwitchProfile(_) => true,
+        // Keys on their way to the pane, not something a binding names.
+        RuntimeAction::ForwardToPane(_) => false,
+    }
 }
 
 pub fn default_attach_keymap() -> crate::input::Keymap {
@@ -34093,6 +34099,47 @@ mod tests {
             help_question.first().or_else(|| help_shift_slash.first()),
             Some(AttachEventAction::Ui(crate::input::RuntimeAction::ShowHelp))
         ));
+    }
+
+    #[test]
+    fn every_default_keybinding_survives_the_attach_filter() {
+        let defaults = BmuxConfig::default().keybindings;
+        for (scope, bindings) in [
+            ("runtime", defaults.runtime),
+            ("global", defaults.global),
+            ("scroll", defaults.scroll),
+        ] {
+            let chords: Vec<_> = bindings.keys().cloned().collect();
+            let kept: Vec<_> = normalize_attach_keybindings(bindings, scope)
+                .into_keys()
+                .collect();
+            assert_eq!(kept, chords, "{scope}");
+        }
+    }
+
+    #[test]
+    fn every_bindable_action_survives_the_attach_filter() {
+        let actions: Vec<_> = bmux_keybind::bindable_action_catalog()
+            .into_iter()
+            .map(|info| {
+                info.argument.map_or_else(
+                    || info.action.to_owned(),
+                    |argument| format!("{} {}", info.action, argument.placeholder),
+                )
+            })
+            .chain(["plugin:example.plugin:command".to_owned()])
+            .collect();
+        for action in ["move_cursor_up", "switch_profile default"] {
+            assert!(actions.iter().any(|name| name == action), "{action}");
+        }
+        for action in actions {
+            let binding = BTreeMap::from([("x".to_owned(), action.clone())]);
+            assert_eq!(
+                normalize_attach_keybindings(binding, "global").len(),
+                1,
+                "{action}"
+            );
+        }
     }
 
     #[test]
