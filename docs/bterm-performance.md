@@ -438,6 +438,14 @@ Changing only the outer `cargo run --release` optimizes xtask, not its product.
 Use the same profile throughout a timing experiment. The comparison below uses
 `release` (opt-level=3, one codegen unit, no LTO), not the development profile.
 
+The release profile keeps `panic = "unwind"`: bterm hosts plugins in process,
+and the plugin loader and SDK catch a plugin's panic at their boundaries
+(`catch_unwind` in `packages/plugin/src/loader/scoped/` and
+`packages/plugin-sdk/src/abi.rs`) so a failing plugin does not take the window
+down; `panic = "abort"` would turn every such panic into a crashed window, and
+Cargo cannot set the panic strategy for one binary of the workspace. Thin LTO
+for `release` is not yet measured against its build time.
+
 Renderer benchmark build, from the workspace root (do not override the Nix
 target directory):
 
