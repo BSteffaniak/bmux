@@ -127,12 +127,27 @@ fn handle_ready(
         process::inspect,
         |pid| process::ancestor(pid, shell.identity.pid).is_ok(),
         std::time::Instant::now() + TERMINAL_WAIT,
-        &|| process::current(shell.identity) && super::command_current(entry, epoch),
+        &|| awaits_terminal(entry, shell.identity, epoch),
     )?;
     if !owned {
         return Err("callback does not belong to shell terminal".into());
     }
     advance(entry, shell, boundary)
+}
+
+/// Whether `shell`, which called back at `epoch`, is still worth waiting for.
+///
+/// A nested shell is part of the command its pane's shell runs, and ends with
+/// it. The pane's own shell calls back from its prompt, where no command is
+/// active, and stays for as long as it lives.
+fn awaits_terminal(entry: &Entry, shell: Identity, epoch: u64) -> bool {
+    process::current(shell)
+        && !entry.stopped.load(std::sync::atomic::Ordering::SeqCst)
+        && (entry
+            .state
+            .lock()
+            .is_ok_and(|state| state.identity == Some(shell))
+            || super::command_current(entry, epoch))
 }
 
 /// Whether the terminal's foreground belongs to `shell`: `callback` itself, or
@@ -607,6 +622,44 @@ mod tests {
             &|| true,
         );
         assert_eq!(refused, Ok(false));
+    }
+
+    /// The pane's shell is waited for at its prompt too, where no command is
+    /// active; a shell below it only while the command it belongs to runs.
+    #[test]
+    fn the_panes_shell_is_awaited_at_its_prompt_and_a_nested_one_during_its_command() {
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let host = Host::new(directory.path().to_owned()).unwrap();
+        let key = Uuid::new_v4().to_string();
+        let endpoint = host.prepare(&key, false, true, false).unwrap();
+        host.bind(&key, &endpoint, std::process::id()).unwrap();
+        let entry = host.entry(&key, &endpoint).unwrap();
+        let root = process::own().unwrap();
+        let child = child();
+        let nested = process::inspect(child.0.id()).unwrap().identity;
+        let epoch = || entry.state.lock().unwrap().epoch;
+
+        host.boundary(&key, &endpoint, true).unwrap();
+        assert!(awaits_terminal(&entry, root, epoch()));
+        assert!(!awaits_terminal(&entry, nested, epoch()));
+
+        host.boundary(&key, &endpoint, false).unwrap();
+        let first = epoch();
+        assert!(awaits_terminal(&entry, root, first));
+        assert!(awaits_terminal(&entry, nested, first));
+
+        // The next command is another one, whoever asks.
+        host.boundary(&key, &endpoint, true).unwrap();
+        host.boundary(&key, &endpoint, false).unwrap();
+        assert_ne!(epoch(), first);
+        assert!(awaits_terminal(&entry, root, first));
+        assert!(!awaits_terminal(&entry, nested, first));
+
+        entry
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!awaits_terminal(&entry, root, epoch()));
+        assert!(!awaits_terminal(&entry, nested, epoch()));
     }
 
     #[test]
