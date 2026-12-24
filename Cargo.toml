@@ -685,8 +685,10 @@ opt-level = 1
 
 # moosicbox_log_watch and the embedded Bcode follow their masters and name the
 # bmux crates they use by their crates.io versions; resolve those to this
-# workspace so one copy of each is built. Bcode also needs sshenv_vault from
-# its master (Bcode's own patches do not apply here).
+# workspace so one copy of each is built. They name switchy's and MoosicBox's
+# the same way: two copies of switchy_database could each want their own SQLite,
+# and only one can be linked. Bcode also needs sshenv_vault from its master
+# (Bcode's own patches do not apply here).
 [patch.crates-io]
 bmux_arrange                 = { path = "packages/arrange" }
 bmux_attach_image_protocol   = { path = "packages/attach-image-protocol" }
@@ -717,7 +719,26 @@ bmux_tui                     = { path = "packages/tui" }
 bmux_tui_components          = { path = "packages/tui-components" }
 bmux_tui_runtime             = { path = "packages/tui-runtime" }
 bmux_unicode_segmentation    = { path = "packages/unicode-segmentation" }
+hyperchad_docs_config        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 hyperchad_docs_config_derive = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+moosicbox_assert             = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+moosicbox_env_utils          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+moosicbox_json_utils         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+moosicbox_profiles           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy                      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_async                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_async_macros         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_database             = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_database_connection  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_env                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_error_derive         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_fs                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_log                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_macro_toolkit        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_random               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_schema               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_time                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+switchy_uuid                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 sshenv_vault                 = { git = "https://github.com/BSteffaniak/sshenv", branch = "master" }
 
 # To develop against a local MoosicBox checkout:

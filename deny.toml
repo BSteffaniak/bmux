@@ -108,7 +108,6 @@ ignore = [
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 timing variability — via elliptic-curve 0.13 / p256 (age, hpke, jsonwebtoken in bcode crates); fixed in 0.7.6, needs the RustCrypto 0.14 elliptic-curve stack" },
     # Parsers of local, user-chosen files (not remote input):
     { id = "RUSTSEC-2026-0187", reason = "lopdf 0.38 nested-object stack overflow — via pdf-extract in bcode_document_plugin (local PDFs); fixed in 0.42, needs a pdf-extract release" },
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30 bundled SQLite CVE — via rusqlite 0.32 in switchy_database (bcode local databases); fixed in 0.39, needs rusqlite/switchy upgrade" },
     { id = "RUSTSEC-2026-0367", reason = "zip 8 SUID preservation on extract — via ruff_db (ruff_python_formatter, bcode shell plugin), which formats code and never extracts archives; fixed in zip 9" },
     { id = "RUSTSEC-2026-0368", reason = "zip 8 symlink targets on extract — via ruff_db (no extraction); fixed in zip 9" },
     { id = "RUSTSEC-2026-0369", reason = "zip 8 permissions through symlinks on extract — via ruff_db (no extraction); fixed in zip 9" },
@@ -120,6 +119,7 @@ ignore = [
     # Unmaintained, no fixed release to move to:
     { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained — via askama_derive (uniffi_bindgen) and i18n-config (age); build-time config parsing only" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained — direct dep of bmux_tui_components_inputs and of switchy/moosicbox crates; no maintained drop-in yet" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained — via bcode_workflow (cron schedules in named time zones); goes with chrono" },
     { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained — via env_logger 0.10 (pretty_env_logger in switchy_async_cargo, a dev-dependency of the pane runtime plugin)" },
     { id = "RUSTSEC-2026-0249", reason = "smartstring unmaintained — via swc_ecma_parser (hyperchad js bundler, bcode TypeScript stripping)" },
     { id = "RUSTSEC-2026-0058", reason = "tokio-io unmaintained — via futures-util's compat feature (accesskit_unix in bterm, actix-cors in docs site)" },

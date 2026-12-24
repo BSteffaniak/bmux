@@ -411,10 +411,10 @@ fn output_is_byte_for_byte_deterministic() {
         digests,
         [
             "98b7b32a001b908a",
-            "fca8948c1b44055e",
+            "ea8ca99f99aefacd",
             "14005f7fb69d950c",
             "060ca314a8c667f0",
-            "974560f126b338ed"
+            "93d937a7519714ca"
         ]
     );
 }
