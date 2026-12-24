@@ -104,6 +104,8 @@ fn array_bytes(rt: &mut Runtime, g: Gc) -> JsResult<Vec<u8>> {
         return rt.type_error("the typed array is detached or out of bounds");
     };
     let t = rt.typed_array(g).expect("typed array");
+    // The copy, and what the caller makes of it: at most two digits a byte, and their string.
+    rt.reserve_heap(5 * len)?;
     Ok(rt
         .buffer(t.buffer)
         .map(|b| b.bytes[t.offset..t.offset + len].to_vec())
@@ -284,6 +286,7 @@ fn from_base64(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -
     let opts = options(rt, &arg(args, 1))?;
     let url = alphabet(rt, opts.as_ref())?;
     let last = last_chunk(rt, opts.as_ref())?;
+    rt.text_room(s, 4)?;
     let d = decode_base64(s.units(&rt.heap), url, last, usize::MAX);
     if d.error {
         return syntax_error(rt, "base64");
@@ -293,6 +296,7 @@ fn from_base64(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -
 
 fn from_hex(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let s = string_arg(rt, args)?;
+    rt.text_room(s, 4)?;
     let d = decode_hex(s.units(&rt.heap), usize::MAX);
     if d.error {
         return syntax_error(rt, "hex");
@@ -365,6 +369,7 @@ fn set_from_base64(
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error("the typed array is detached or out of bounds");
     };
+    rt.text_room(s, 4)?;
     let d = decode_base64(s.units(&rt.heap), url, last, len);
     finish_set(rt, g, &d, "base64")
 }
@@ -380,6 +385,7 @@ fn set_from_hex(
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error("the typed array is detached or out of bounds");
     };
+    rt.text_room(s, 4)?;
     let d = decode_hex(s.units(&rt.heap), len);
     finish_set(rt, g, &d, "hex")
 }

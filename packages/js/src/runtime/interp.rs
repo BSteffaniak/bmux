@@ -5275,6 +5275,7 @@ impl Runtime {
     ///
     /// * `next` throws or returns a non-object.
     pub fn iterator_step_value(&mut self, it: &Value, next: &Value) -> JsResult<Option<Value>> {
+        self.native_tick()?;
         // Fast path: an unmodified array iterator.
         if let Value::Object(ig) = it
             && next.as_object() == Some(self.intrinsics.array_iterator_next)
@@ -5310,14 +5311,86 @@ impl Runtime {
                 }
             }
         }
+        self.iterator_step_slow(it, next)
+    }
+
+    fn iterator_step_slow(&mut self, it: &Value, next: &Value) -> JsResult<Option<Value>> {
+        // An unmodified iterator over a typed array: no result objects.
+        if let Value::Object(ig) = it
+            && next.as_object() == Some(self.intrinsics.array_iterator_next)
+            && let ObjectKind::ArrayIterator {
+                target: Some(t),
+                index,
+                kind: IterKind::Values,
+            } = self.heap.obj(*ig).kind
+            && let Some(len) = self.ta_length(t)
+        {
+            let more = (index as usize) < len;
+            if let ObjectKind::ArrayIterator { target, index, .. } =
+                &mut self.heap.obj_mut(*ig).kind
+            {
+                if more {
+                    *index += 1;
+                } else {
+                    *target = None;
+                }
+            }
+            return Ok(more.then(|| self.ta_get(t, index as usize)));
+        }
+        // The call may run script, so every value the callers hold is rooted, and this is a
+        // place to collect: a built-in `next` has none of its own.
+        if self.gc_due() {
+            self.collect_between_steps()?;
+        }
+        let (pins, scratch) = (self.heap.pins.len(), self.scratch.len());
         let r = self.call(next, it, &[])?;
         let Value::Object(g) = r else {
             return self.type_error("iterator result is not an object");
         };
-        if self.get(g, names::DONE.into())?.truthy(&self.heap) {
-            return Ok(None);
+        let value = if self.get(g, names::DONE.into())?.truthy(&self.heap) {
+            None
+        } else {
+            Some(self.get(g, names::VALUE.into())?)
+        };
+        // Of what the step made, the caller holds the value only: a loop over many steps
+        // does not keep the others' result objects.
+        self.heap.pins.truncate(pins);
+        self.scratch.truncate(scratch);
+        if let Some(cell) = value.as_ref().and_then(Value::as_cell) {
+            self.heap.pin(cell);
         }
-        Ok(Some(self.get(g, names::VALUE.into())?))
+        Ok(value)
+    }
+
+    /// A collection between the steps of a native loop over an iterator. The loop's own list
+    /// may be most of the heap, and each collection reads it again, so they wait for as much
+    /// garbage as half of what lives, or for the bound.
+    #[cold]
+    fn collect_between_steps(&mut self) -> JsResult<()> {
+        if self.heap.allocated_since_gc() > self.heap.bytes / 2
+            || self.check_heap_room(1 << 20).is_err()
+        {
+            self.maybe_gc()?;
+            // Cells made since the last collection do not make one due by themselves.
+            self.make_room(1 << 20);
+        }
+        Ok(())
+    }
+
+    /// The values left in an iterator.
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Self::iterator_step_value`].
+    pub(crate) fn list_from_iterator(&mut self, it: &Value, next: &Value) -> JsResult<Vec<Value>> {
+        let mut out = Vec::new();
+        while let Some(v) = self.iterator_step_value(it, next)? {
+            if out.len() == out.capacity() {
+                self.check_heap_room(2 * out.capacity() * size_of::<Value>())?;
+            }
+            out.push(v);
+        }
+        Ok(out)
     }
 
     /// `IteratorClose` for a normal completion.

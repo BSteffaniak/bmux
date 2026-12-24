@@ -535,11 +535,7 @@ fn construct(
             return rt.type_error("iterator is not an object");
         }
         let next = rt.get_v(&it, names::NEXT.into())?;
-        let mut out = Vec::new();
-        while let Some(v) = rt.iterator_step_value(&it, &next)? {
-            out.push(v);
-        }
-        out
+        rt.list_from_iterator(&it, &next)?
     } else {
         rt.list_from_array_like(&first)?
     };
@@ -614,11 +610,7 @@ fn from(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
             return rt.type_error("iterator is not an object");
         }
         let next = rt.get_v(&it, names::NEXT.into())?;
-        let mut out = Vec::new();
-        while let Some(v) = rt.iterator_step_value(&it, &next)? {
-            out.push(v);
-        }
-        out
+        rt.list_from_iterator(&it, &next)?
     } else {
         rt.list_from_array_like(&source)?
     };
@@ -831,7 +823,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let mut cb = rt.callback(&f, &arg(args, 1));
     let mut kept = Vec::new();
     for k in 0..len {
-        rt.loop_tick(k as u64)?;
+        rt.loop_tick_building(k as u64, kept.capacity() * size_of::<Value>())?;
         let v = rt.ta_get(g, k);
         if rt
             .call_callback(&mut cb, &[Val::from(&v), Val::from(num(k)), Val::object(g)])?
@@ -924,8 +916,9 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         rt.to_string(&sep)?
     };
     let mut out: Vec<u16> = Vec::new();
+    let mut checked = 0;
     for k in 0..len {
-        rt.loop_tick(k as u64)?;
+        rt.loop_tick_building(k as u64, out.len() * 4)?;
         if k > 0 {
             sep.append_to(&mut out, &rt.heap);
         }
@@ -933,6 +926,7 @@ fn join(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         if !v.is_undefined() {
             rt.to_string(&v)?.append_to(&mut out, &rt.heap);
         }
+        rt.building(out.len(), &mut checked)?;
     }
     Ok(Value::String(JsStr::from_units(out, &mut rt.heap)))
 }
@@ -962,12 +956,7 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
         return rt.type_error("callback is not a function");
     }
     let mut f = rt.callback(&f, &Value::Undefined);
-    let order: Vec<usize> = if right {
-        (0..len).rev().collect()
-    } else {
-        (0..len).collect()
-    };
-    let mut it = order.into_iter();
+    let mut it = (0..len).map(|k| if right { len - 1 - k } else { k });
     let mut acc = if args.len() > 1 {
         args[1].clone()
     } else {
@@ -996,14 +985,22 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
 
 fn reverse(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.reverse")?;
-    for lower in 0..len / 2 {
-        let upper = len - 1 - lower;
-        let a = rt.ta_get(g, lower);
-        let b = rt.ta_get(g, upper);
-        rt.ta_put(g, lower, &b);
-        rt.ta_put(g, upper, &a);
-    }
+    reverse_elements(rt, g, len);
     Ok(Value::Object(g))
+}
+
+/// Reverses the `len` elements of `g`.
+fn reverse_elements(rt: &mut Runtime, g: Gc, len: usize) {
+    let Some(t) = rt.typed_array(g) else { return };
+    let size = t.kind.size();
+    if let Some(b) = rt.buffer_mut(t.buffer) {
+        // All bytes reversed, then each element's put back in order.
+        let bytes = &mut b.bytes[t.offset..t.offset + len * size];
+        bytes.reverse();
+        for element in bytes.chunks_exact_mut(size) {
+            element.reverse();
+        }
+    }
 }
 
 fn set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -1031,9 +1028,26 @@ fn set(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let off = offset as usize;
-        let vals: Vec<Value> = (0..src_len).map(|i| rt.ta_get(sg, i)).collect();
-        for (i, v) in vals.iter().enumerate() {
-            rt.ta_put(g, off + i, v);
+        let size = t.kind.size();
+        if st.kind == t.kind {
+            rt.copy_bytes(
+                (st.buffer, st.offset),
+                (t.buffer, t.offset + off * size),
+                src_len * size,
+            );
+        } else if st.buffer == t.buffer {
+            // The elements may overlap: all are read before the first is written.
+            rt.reserve_heap(src_len * size_of::<Value>())?;
+            let vals: Vec<Value> = (0..src_len).map(|i| rt.ta_get(sg, i)).collect();
+            for (i, v) in vals.iter().enumerate() {
+                rt.ta_put(g, off + i, v);
+            }
+        } else {
+            for i in 0..src_len {
+                rt.loop_tick(i as u64)?;
+                let v = rt.ta_get(sg, i);
+                rt.ta_put(g, off + i, &v);
+            }
         }
         return Ok(Value::Undefined);
     }
@@ -1093,41 +1107,66 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
     Ok(Value::Object(a))
 }
 
-/// Default numeric ordering: `-0 < +0`, `NaN` last.
-fn compare_default(a: &Value, b: &Value, heap: &crate::heap::Heap) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a, b) {
-        (Value::BigInt(x), Value::BigInt(y)) => x.get(heap).cmp_big(y.get(heap)),
-        (Value::Number(x), Value::Number(y)) => {
-            if x.is_nan() {
-                return if y.is_nan() {
-                    Ordering::Equal
-                } else {
-                    Ordering::Greater
-                };
+/// Sorts little-endian elements in their default order: ascending, `-0` before `+0` and `NaN`
+/// last. (Equal elements are the same bytes but for `NaN`s, so stability does not show.)
+fn sort_elements(kind: TaKind, bytes: &mut [u8]) {
+    macro_rules! sort_as {
+        ($t:ty, $size:literal, $order:expr) => {{
+            let mut list: Vec<$t> = bytes
+                .as_chunks::<$size>()
+                .0
+                .iter()
+                .map(|c| <$t>::from_le_bytes(*c))
+                .collect();
+            list.sort_unstable_by($order);
+            for (c, v) in bytes.as_chunks_mut::<$size>().0.iter_mut().zip(list) {
+                *c = v.to_le_bytes();
             }
-            if y.is_nan() {
-                return Ordering::Less;
-            }
-            if x < y {
-                Ordering::Less
-            } else if x > y {
-                Ordering::Greater
-            } else if *x == 0.0 && *y == 0.0 {
-                x.is_sign_positive().cmp(&y.is_sign_positive())
-            } else {
-                Ordering::Equal
-            }
+        }};
+    }
+    let floats = |a: f64, b: f64| match (a.is_nan(), b.is_nan()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (false, false) => a.total_cmp(&b),
+        (a, b) => a.cmp(&b),
+    };
+    match kind {
+        TaKind::Uint8 | TaKind::Uint8Clamped => bytes.sort_unstable(),
+        TaKind::Int8 => bytes.sort_unstable_by_key(|b| b.cast_signed()),
+        TaKind::Int16 => sort_as!(i16, 2, Ord::cmp),
+        TaKind::Uint16 => sort_as!(u16, 2, Ord::cmp),
+        TaKind::Int32 => sort_as!(i32, 4, Ord::cmp),
+        TaKind::Uint32 => sort_as!(u32, 4, Ord::cmp),
+        TaKind::BigInt64 => sort_as!(i64, 8, Ord::cmp),
+        TaKind::BigUint64 => sort_as!(u64, 8, Ord::cmp),
+        TaKind::Float16 => sort_as!(u16, 2, |a, b| floats(
+            crate::float16::f16_bits_to_f64(*a),
+            crate::float16::f16_bits_to_f64(*b)
+        )),
+        TaKind::Float32 => {
+            sort_as!(f32, 4, |a, b| floats(f64::from(*a), f64::from(*b)));
         }
-        _ => Ordering::Equal,
+        TaKind::Float64 => sort_as!(f64, 8, |a, b| floats(*a, *b)),
     }
 }
 
-fn sorted_values(rt: &mut Runtime, mut values: Vec<Value>, cmp: &Value) -> JsResult<Vec<Value>> {
-    if cmp.is_undefined() {
-        values.sort_by(|a, b| compare_default(a, b, &rt.heap));
-        return Ok(values);
+/// Sorts the `len` elements of `g` in their default order.
+fn sort_in_place(rt: &mut Runtime, g: Gc, len: usize) -> JsResult<()> {
+    let Some(t) = rt.typed_array(g) else {
+        return Ok(());
+    };
+    let count = len * t.kind.size();
+    rt.reserve_heap(count)?;
+    if let Some(b) = rt.buffer_mut(t.buffer) {
+        sort_elements(t.kind, &mut b.bytes[t.offset..t.offset + count]);
     }
+    Ok(())
+}
+
+/// The values of `g` in the order of the script function `cmp`.
+fn sorted_values(rt: &mut Runtime, g: Gc, len: usize, cmp: &Value) -> JsResult<Vec<Value>> {
+    // The values and the merge's other half.
+    rt.reserve_heap(2 * len * size_of::<Value>())?;
+    let values: Vec<Value> = (0..len).map(|i| rt.ta_get(g, i)).collect();
     // Stable merge sort; the comparator may throw.
     let mut cmp = rt.callback(cmp, &Value::Undefined);
     let count = values.len();
@@ -1167,8 +1206,11 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
         return rt.type_error("The comparison function must be either a function or undefined");
     }
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.sort")?;
-    let values: Vec<Value> = (0..len).map(|i| rt.ta_get(g, i)).collect();
-    let sorted = sorted_values(rt, values, &cmp)?;
+    if cmp.is_undefined() {
+        sort_in_place(rt, g, len)?;
+        return Ok(Value::Object(g));
+    }
+    let sorted = sorted_values(rt, g, len, &cmp)?;
     for (i, v) in sorted.iter().enumerate() {
         rt.ta_put(g, i, v);
     }
@@ -1227,20 +1269,32 @@ fn to_locale_string(
     Ok(Value::String(out))
 }
 
-fn same_kind_copy(rt: &mut Runtime, kind: TaKind, values: &[Value]) -> JsResult<Value> {
+/// A new array of `kind` with the `len` elements of `g`, an array of that kind. Elements `g`
+/// no longer has (its buffer shrank since its length was read) are what storing `undefined`
+/// makes.
+fn same_kind_copy(rt: &mut Runtime, g: Gc, kind: TaKind, len: usize) -> JsResult<Gc> {
     let proto = rt.ta_proto(kind);
-    let a = rt.allocate_typed_array(kind, proto, values.len() as u64)?;
-    for (i, v) in values.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        rt.ta_set_element(a, i as f64, v)?;
+    let a = rt.allocate_typed_array(kind, proto, len as u64)?;
+    let have = rt.ta_length(g).unwrap_or(0).min(len);
+    if let (Some(from), Some(to)) = (rt.typed_array(g), rt.typed_array(a)) {
+        rt.copy_bytes(
+            (from.buffer, from.offset),
+            (to.buffer, 0),
+            have * kind.size(),
+        );
     }
-    Ok(Value::Object(a))
+    for i in have..len {
+        #[allow(clippy::cast_precision_loss)]
+        rt.ta_set_element(a, i as f64, &Value::Undefined)?;
+    }
+    Ok(a)
 }
 
 fn to_reversed(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (g, t, len) = validate(rt, this, "TypedArray.prototype.toReversed")?;
-    let values: Vec<Value> = (0..len).rev().map(|i| rt.ta_get(g, i)).collect();
-    same_kind_copy(rt, t.kind, &values)
+    let a = same_kind_copy(rt, g, t.kind, len)?;
+    reverse_elements(rt, a, len);
+    Ok(Value::Object(a))
 }
 
 fn to_sorted(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -1249,10 +1303,14 @@ fn to_sorted(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
         return rt.type_error("The comparison function must be either a function or undefined");
     }
     let (g, t, len) = validate(rt, this, "TypedArray.prototype.toSorted")?;
-    let values: Vec<Value> = (0..len).map(|i| rt.ta_get(g, i)).collect();
+    if cmp.is_undefined() {
+        let a = same_kind_copy(rt, g, t.kind, len)?;
+        sort_in_place(rt, a, len)?;
+        return Ok(Value::Object(a));
+    }
     let proto = rt.ta_proto(t.kind);
     let a = rt.allocate_typed_array(t.kind, proto, len as u64)?;
-    let sorted = sorted_values(rt, values, &cmp)?;
+    let sorted = sorted_values(rt, g, len, &cmp)?;
     for (i, v) in sorted.iter().enumerate() {
         rt.ta_put(a, i, v);
     }
@@ -1274,14 +1332,7 @@ fn with(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let actual = actual as usize;
-    let values: Vec<Value> = (0..len)
-        .map(|i| {
-            if i == actual {
-                v.clone()
-            } else {
-                rt.ta_get(g, i)
-            }
-        })
-        .collect();
-    same_kind_copy(rt, t.kind, &values)
+    let a = same_kind_copy(rt, g, t.kind, len)?;
+    rt.ta_put(a, actual, &v);
+    Ok(Value::Object(a))
 }

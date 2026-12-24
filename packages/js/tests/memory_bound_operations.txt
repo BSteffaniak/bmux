@@ -29,6 +29,39 @@
 #                             (its arena takes at most half of the room left)
 #   Intl, dates, wrappers     C at a fixed estimate each; L their formats
 
+u8 alone	const u=new Uint8Array(B/2)
+u8 sort	new Uint8Array(B/2).sort()
+u8 sort cmp	new Uint8Array(B/16).sort((a,b)=>a-b)
+u8 toSorted	new Uint8Array(B/3).toSorted()
+u8 toReversed	new Uint8Array(B/3).toReversed()
+u8 with	new Uint8Array(B/3).with(0,1)
+u8 slice	new Uint8Array(B/3).slice()
+u8 filter	new Uint8Array(B/8).filter(()=>true)
+u8 map	new Uint8Array(B/8).map(x=>x)
+u8 join	new Uint8Array(B/4).join()
+u8 toString	new Uint8Array(B/4).toString()
+u8 toLocaleString	new Uint8Array(B/16).toLocaleString()
+u8 set	{const u=new Uint8Array(B/3);u.set(u)}
+u8 set sub	{const u=new Uint8Array(B/2);u.set(u.subarray(1))}
+u8 from u8	new Float64Array(new Uint8Array(B/12))
+u8 to array	Array.from(new Uint8Array(B/4))
+u8 spread	[...new Uint8Array(B/4)]
+u8 apply	String.fromCharCode.apply(null,new Uint8Array(5e6))
+u8 toBase64	new Uint8Array(B/3).toBase64&&new Uint8Array(B/3).toBase64()
+u8 toHex	new Uint8Array(B/3).toHex&&new Uint8Array(B/3).toHex()
+u8 fromHex	Uint8Array.fromHex&&Uint8Array.fromHex(R('00',B/4))
+u8 fromBase64	Uint8Array.fromBase64&&Uint8Array.fromBase64(R('AAAA',B/8))
+u8 of iter	new Uint8Array(new Set(Array.from({length:1e5},(_, i)=>i)))
+u8 copyWithin	new Uint8Array(B/2).copyWithin(0,1)
+u8 fill	new Uint8Array(B/2).fill(3)
+u8 includes	new Uint8Array(B/2).includes(5)
+u8 entries	for(const x of new Uint8Array(B/16).entries());
+ab slice	new ArrayBuffer(B/3).slice(0)
+ab resize	{const b=new ArrayBuffer(8,{maxByteLength:B*4});b.resize(B*3)}
+ab transfer	new ArrayBuffer(B/3).transfer(B*3)
+sab grow	{const b=new SharedArrayBuffer(8,{maxByteLength:B*4});b.grow(B*3)}
+ab many	{const k=[];for(;;)k.push(new ArrayBuffer(100))}
+dv	new DataView(new ArrayBuffer(B/2))
 str alone	R('a',B/2)
 str concat rope	{let s='a';for(;;)s+=s}
 str concat keep	{const k=[];let s='';for(;;){s+='abcdefgh';k.push(s)}}
@@ -84,6 +117,7 @@ obj entries	{const o={};for(let i=0;i<B/256;i++)o['k'+i]=i;Object.entries(o)}
 obj entries arr	Object.entries(new Array(B/64).fill(1))
 obj keys arr	Object.keys(new Array(B/64).fill(1))
 obj keys str	Object.keys(Object(R('a',B/64)))
+obj keys u8	Object.keys(new Uint8Array(B/64))
 obj descriptors	Object.getOwnPropertyDescriptors(new Array(B/256).fill(1))
 obj assign	Object.assign({},new Array(B/128).fill(1))
 obj spread str	({...R('a',B/64)})
@@ -119,6 +153,7 @@ bigint toString	(1n<<4000000n).toString()
 bigint parse	BigInt('0x'+R('f',B/8))
 bigint asUintN	BigInt.asUintN(1e9,-1n)
 num toFixed	(1e21).toString(2)
+promise all	Promise.all(new Array(B/256).fill(1))
 promise chain	{let p=Promise.resolve();for(;;)p=p.then(()=>{})}
 microtasks	{for(;;)queueMicrotask?.(()=>{})}
 async gens	{const k=[];async function*g(){yield 1}for(;;)k.push(g())}
@@ -166,6 +201,7 @@ big concat big	{const a=new Array(B/100).fill(1);[].concat(...new Array(1000).fi
 big push big	{const a=new Array(B/200).fill(1),k=[];for(;;)k.push(...a)}
 big fromEntries	Object.fromEntries(new Array(B/64).fill(['a',1]))
 big replace str	'a'.repeat(1000).replaceAll('a',()=>R('b',B/40))
+big typed join	new Uint8Array(1000).join(R('a',B/40))
 x bigint keep	{const k=[];for(let i=0n;;i++)k.push(2n**100000n+i)}
 x bigint mul big	{const a=1n<<100000000n;a*a}
 x bigint div big	{const a=(1n<<20000000n)+1n,b=(1n<<10000000n)+1n;a/b}
@@ -174,6 +210,9 @@ x bigint parse dec	BigInt(R('9',1e6))
 x bigint pow big	3n**5000000n
 x iter map	Array.from(new Map(Array.from({length:B/512},(_, i)=>[i,i])))
 x iter set	[...new Set(Array.from({length:B/256},(_, i)=>i))].length
+x iter ta f64	Array.from(new Float64Array(B/64)).length
+x iter ta spread	Math.max(...new Uint8Array(1e5))
+x iter str	Array.from(R('ab',B/64)).length
 x ns proxies	{const k=[];for(;;)k.push(new Proxy({},{}))}
 x dates fmt	{const k=[];for(;;)k.push(new Intl.NumberFormat('en',{style:'currency',currency:'EUR'}))}
 x dtf	{const k=[];for(;;)k.push(new Intl.DateTimeFormat('de'))}
@@ -189,6 +228,7 @@ x async deep	{const k=[];async function f(){await new Promise(()=>{})}for(;;)k.p
 x throw keep	{const k=[];for(;;)try{null.x}catch(e){k.push(e)}}
 x label str	{const k=[];for(let i=0;;i++)k.push(('x'+i).padStart(40))}
 x slice keep	{const k=[],s=R('abcdefgh',1e4);for(let i=0;;i=(i+1)%1000)k.push(s.slice(i,i+5e4))}
+x typed views	{const k=[],b=new ArrayBuffer(8);for(;;)k.push(new Uint8Array(b))}
 x arr of arr	{const k=[];for(;;)k.push([])}
 x arr of 1	{const k=[];for(;;)k.push([1])}
 x setters	{const o={};for(let i=0;;i++)Object.defineProperty(o,'k'+i,{get(){return i},configurable:true})}

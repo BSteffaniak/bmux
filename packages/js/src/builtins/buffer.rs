@@ -195,7 +195,6 @@ impl Runtime {
         // The bytes count against the heap bound before they are allocated.
         self.check_heap_room(usize::try_from(len).unwrap_or(usize::MAX))?;
         let bytes = vec![0u8; usize::try_from(len).unwrap_or(0)];
-        self.heap.note_growth(bytes.len());
         Ok(self.new_object_with(
             Some(proto),
             ObjectKind::ArrayBuffer(Box::new(BufferData {
@@ -205,6 +204,25 @@ impl Runtime {
                 shared,
             })),
         ))
+    }
+
+    /// Copies `count` bytes between buffers (`(buffer, offset)`, both in range), as if through
+    /// a copy when they are one buffer.
+    pub(crate) fn copy_bytes(&mut self, from: (Gc, usize), to: (Gc, usize), count: usize) {
+        let mut target = match self.buffer_mut(to.0) {
+            Some(b) if from.0 == to.0 => {
+                b.bytes.copy_within(from.1..from.1 + count, to.1);
+                return;
+            }
+            Some(b) => std::mem::take(&mut b.bytes),
+            None => return,
+        };
+        if let Some(b) = self.buffer(from.0) {
+            target[to.1..to.1 + count].copy_from_slice(&b.bytes[from.1..from.1 + count]);
+        }
+        if let Some(b) = self.buffer_mut(to.0) {
+            b.bytes = target;
+        }
     }
 
     /// Detaches an `ArrayBuffer` (host hook and `transfer`).
@@ -346,10 +364,21 @@ fn ab_resize(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     if n > max as u64 {
         return rt.range_error("new length exceeds maxByteLength");
     }
-    if let Some(b) = rt.buffer_mut(g) {
-        b.bytes.resize(usize::try_from(n).unwrap_or(0), 0);
-    }
+    resize_bytes(rt, g, usize::try_from(n).unwrap_or(0))?;
     Ok(Value::Undefined)
+}
+
+/// Makes the buffer `g` hold `len` bytes; new ones are zero, and count against the heap bound
+/// before they are allocated.
+fn resize_bytes(rt: &mut Runtime, g: Gc, len: usize) -> JsResult<()> {
+    let more = len.saturating_sub(rt.buffer(g).map_or(0, |b| b.bytes.len()));
+    rt.reserve_heap(more)?;
+    rt.heap.note_growth(more);
+    if let Some(b) = rt.buffer_mut(g) {
+        b.bytes.reserve_exact(more);
+        b.bytes.resize(len, 0);
+    }
+    Ok(())
 }
 
 /// Resolves `start`/`end` arguments against a length (the `slice` clamping rule).
@@ -417,13 +446,7 @@ fn buffer_slice(rt: &mut Runtime, this: &Value, args: &[Value], shared: bool) ->
     let cur_len = rt.buffer(g).map_or(0, |b| b.bytes.len());
     let first = first.min(cur_len);
     let end = (first + new_len).min(cur_len);
-    let chunk: Vec<u8> = rt
-        .buffer(g)
-        .map(|b| b.bytes[first..end].to_vec())
-        .unwrap_or_default();
-    if let Some(b) = rt.buffer_mut(ng) {
-        b.bytes[..chunk.len()].copy_from_slice(&chunk);
-    }
+    rt.copy_bytes((g, first), (ng, 0), end.saturating_sub(first));
     Ok(new)
 }
 
@@ -524,9 +547,7 @@ fn sab_grow(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     if n > max as u64 || n < cur as u64 {
         return rt.range_error("invalid length for SharedArrayBuffer.prototype.grow");
     }
-    if let Some(b) = rt.buffer_mut(g) {
-        b.bytes.resize(usize::try_from(n).unwrap_or(0), 0);
-    }
+    resize_bytes(rt, g, usize::try_from(n).unwrap_or(0))?;
     Ok(Value::Undefined)
 }
 
