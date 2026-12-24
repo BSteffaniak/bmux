@@ -12825,7 +12825,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
                 && entry.kind == ServiceKind::Command
                 && entry.interface_id == "clipboard-write/v1"
         })
-        .context("clipboard service unavailable; ensure a provider is enabled and discoverable")?;
+        .context("no plugin provides the clipboard: `bmux plugin install bmux.clipboard`")?;
 
     let provider_plugin_id = match &service.provider {
         bmux_plugin_sdk::ProviderId::Plugin(plugin_id) => plugin_id.clone(),
