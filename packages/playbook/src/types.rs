@@ -54,6 +54,9 @@ pub struct PlaybookConfig {
     /// Pre-computed bundled plugin IDs for sandbox plugin configuration.
     /// Populated by the CLI runtime; empty when not available.
     pub bundled_plugin_ids: Vec<String>,
+    /// Folders of installed plugins the sandbox may load.
+    /// Populated by the playbook plugin; empty when not available.
+    pub plugin_search_roots: Vec<std::path::PathBuf>,
     /// Print step-by-step progress to stderr during execution.
     pub verbose: bool,
     /// Collect normalized render summaries for render-mark/assert-render steps.
@@ -260,6 +263,7 @@ impl Default for PlaybookConfig {
             binary: None,
             sandbox_config_file: None,
             bundled_plugin_ids: Vec::new(),
+            plugin_search_roots: Vec::new(),
             verbose: false,
             render_trace: false,
             driver: PlaybookDriver::Sandbox,

@@ -237,7 +237,8 @@ fn plugin_code_never_uses_linked_library_runtime_access() {
 /// Libraries a dynamic plugin links whose production code reaches the async
 /// runtime only through `rt::linked` and `rt::time`, so they run inside a
 /// dynamic library too.
-const DYLIB_SAFE_LIBRARIES: [&str; 3] = [
+const DYLIB_SAFE_LIBRARIES: [&str; 4] = [
+    "packages/playbook",
     "packages/tui-runtime",
     "packages/web-host",
     "packages/presenter-runtime",

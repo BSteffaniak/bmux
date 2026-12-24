@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+serde = { workspace = true, features = ["derive", "std"], optional = true }
 
 [features]
 # Default features
@@ -18,3 +19,4 @@ default = []
 
 # Development features
 fail-on-warnings = []
+serde            = ["dep:serde"]

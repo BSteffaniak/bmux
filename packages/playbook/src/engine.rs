@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use crate::host::{HostAdapter, KeyProcessor, RealAttachRuntime as RealAttachPlaybookRuntime};
+use crate::host::{
+    AttachInput, HostAdapter, KeyProcessor, ManagedExport, RealAttachRequest, Roots, SimulationStep,
+};
+use crate::real_attach::RealAttachRuntime as RealAttachPlaybookRuntime;
 use crate::transport::ExecutionClient as BmuxClient;
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
@@ -20,7 +23,6 @@ use bmux_config::BmuxConfig;
 use bmux_contexts_plugin_api::contexts_state;
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::InvokeServiceKind;
-use bmux_keyboard::{KeyCode as BmuxKeyCode, KeyStroke};
 use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
 use bmux_performance_plugin_api::{performance_commands, performance_state};
 use bmux_performance_state::{PerformanceRecordingLevel, PerformanceRuntimeSettings};
@@ -37,7 +39,7 @@ use bmux_session_models::SessionSelector;
 use bmux_sessions_plugin_api::{sessions_commands, sessions_state};
 use bmux_tabs_plugin_api::tabs_commands;
 use bmux_terminal::event::{
-    Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
+    Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
 use std::sync::Arc;
 use switchy_log::{debug, info, warn};
@@ -1371,17 +1373,23 @@ fn validate_render_assertion(
 }
 
 impl AttachInputRuntime {
-    fn select_attachment(&mut self, attach_info: &bmux_client::AttachOpenInfo) {
+    fn select_attachment(&mut self, attach_info: &bmux_client::AttachOpenInfo) -> Result<()> {
         self.state
             .select_target(attach_info.session_id, attach_info.context_id);
-        self.processor.set_scroll_mode(false);
+        self.processor.set_scroll_mode(false)?;
+        Ok(())
     }
 
-    pub fn new(attach_info: bmux_client::AttachOpenInfo, host: Arc<dyn HostAdapter>) -> Self {
+    /// # Errors
+    /// The host's keymap is not available.
+    pub fn new(
+        attach_info: bmux_client::AttachOpenInfo,
+        host: Arc<dyn HostAdapter>,
+    ) -> Result<Self> {
         let mut config = BmuxConfig::default();
         "normal".clone_into(&mut config.keybindings.initial_mode);
-        Self {
-            processor: host.key_processor(&config),
+        Ok(Self {
+            processor: host.key_processor(&config)?,
             host,
             state: AttachInputState {
                 attached_id: attach_info.session_id,
@@ -1390,7 +1398,7 @@ impl AttachInputRuntime {
                 scrollback_active: false,
                 scrollback_offset: 0,
             },
-        }
+        })
     }
 }
 
@@ -1855,7 +1863,7 @@ fn run_attach_sim_playbook(
                     elapsed_ms,
                     detail: Some(message.clone()),
                     expected: None,
-                    actual: Some(sim.rendered().to_string()),
+                    actual: sim.state().ok().map(|state| state.rendered),
                     failure_captures: None,
                     render_summary: None,
                     continue_on_error: step.continue_on_error,
@@ -1906,28 +1914,32 @@ fn execute_attach_sim_step(
                 .iter()
                 .map(|line| runtime_vars.resolve_opt(line))
                 .collect::<Vec<_>>();
-            let line_refs = resolved_lines
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            sim.seed_pane_lines(&line_refs, *cursor_row, *cursor_col);
-            Ok(Some(format!("seeded {} pane lines", resolved_lines.len())))
+            let count = resolved_lines.len();
+            sim.apply(SimulationStep::SeedPaneLines {
+                lines: resolved_lines,
+                row: *cursor_row,
+                col: *cursor_col,
+            })?;
+            Ok(Some(format!("seeded {count} pane lines")))
         }
         Action::SeedPaneLayout { split } => {
             let split = runtime_vars.resolve_opt(split);
             match split.as_str() {
-                "vertical" => sim.seed_vertical_split_panes(),
-                "floating" => sim.seed_floating_pane_layout(),
+                "vertical" => sim.apply(SimulationStep::SeedVerticalSplitPanes)?,
+                "floating" => sim.apply(SimulationStep::SeedFloatingPaneLayout)?,
                 other => bail!("unsupported attach-sim pane layout split '{other}'"),
             }
             Ok(Some(format!("seeded {split} pane layout")))
         }
         Action::Render => {
-            sim.render();
-            Ok(Some(sim.rendered().to_string()))
+            sim.apply(SimulationStep::Render)?;
+            Ok(Some(sim.state()?.rendered))
         }
         Action::ResizeViewport { cols, rows } => {
-            sim.resize_viewport(*cols, *rows);
+            sim.apply(SimulationStep::ResizeViewport {
+                cols: *cols,
+                rows: *rows,
+            })?;
             Ok(Some(format!(
                 "attach-sim viewport resized to {cols}x{rows}"
             )))
@@ -1935,7 +1947,7 @@ fn execute_attach_sim_step(
         Action::Locate { id, text } => {
             let resolved_text = runtime_vars.resolve_opt(text);
             let location = sim
-                .locate_text(&resolved_text)
+                .locate_text(&resolved_text)?
                 .with_context(|| format!("could not locate '{resolved_text}'"))?;
             runtime_vars
                 .static_vars
@@ -1961,7 +1973,7 @@ fn execute_attach_sim_step(
                 panes: vec![PaneCapture {
                     index: 1,
                     focused: true,
-                    screen_text: sim.rendered().to_string(),
+                    screen_text: sim.state()?.rendered,
                     cursor_row: 0,
                     cursor_col: 0,
                 }],
@@ -1970,7 +1982,7 @@ fn execute_attach_sim_step(
         }
         Action::TerminalEvent(event) => {
             let terminal_event = playbook_mouse_event(event, runtime_vars)?;
-            sim.mouse_event(terminal_event)?;
+            sim.apply(SimulationStep::Mouse(terminal_event))?;
             Ok(Some("terminal event consumed".to_string()))
         }
         Action::SendAttach { key } => {
@@ -1981,9 +1993,7 @@ fn execute_attach_sim_step(
         Action::AssertEffect { operation } => {
             let operation = runtime_vars.resolve_opt(operation);
             ensure!(
-                sim.effect_operations()
-                    .iter()
-                    .any(|effect| *effect == operation),
+                sim.state()?.effect_operations.contains(&operation),
                 "expected effect '{operation}' was not emitted"
             );
             Ok(None)
@@ -1991,9 +2001,7 @@ fn execute_attach_sim_step(
         Action::AssertNoEffect { operation } => {
             let operation = runtime_vars.resolve_opt(operation);
             ensure!(
-                !sim.effect_operations()
-                    .iter()
-                    .any(|effect| *effect == operation),
+                !sim.state()?.effect_operations.contains(&operation),
                 "unexpected effect '{operation}' was emitted"
             );
             Ok(None)
@@ -2001,6 +2009,7 @@ fn execute_attach_sim_step(
         Action::AssertState { path, equals } => {
             let path = runtime_vars.resolve_opt(path);
             let expected = runtime_vars.resolve_opt(equals);
+            let state = sim.state()?;
             let actual = match path.as_str() {
                 "windows.names"
                 | "windows.active_name"
@@ -2014,13 +2023,13 @@ fn execute_attach_sim_step(
                         "attach-sim window presentation state is obsolete; use plugin product tests"
                     )
                 }
-                "scrollback.active" => serde_json::to_string(&sim.scrollback_active())?,
-                "help_overlay.open" => serde_json::to_string(&sim.help_overlay_open())?,
-                "help_overlay.scroll" => serde_json::to_string(&sim.help_overlay_scroll())?,
-                "prompt.active" => serde_json::to_string(&sim.prompt_active())?,
-                "selection.active" => serde_json::to_string(&sim.selection_active())?,
-                "selection.text" => serde_json::to_string(&sim.selected_text())?,
-                "scrollback.cursor" => serde_json::to_string(&sim.scrollback_cursor())?,
+                "scrollback.active" => serde_json::to_string(&state.scrollback_active)?,
+                "help_overlay.open" => serde_json::to_string(&state.help_overlay_open)?,
+                "help_overlay.scroll" => serde_json::to_string(&state.help_overlay_scroll)?,
+                "prompt.active" => serde_json::to_string(&state.prompt_active)?,
+                "selection.active" => serde_json::to_string(&state.selection_active)?,
+                "selection.text" => serde_json::to_string(&sim.selected_text()?)?,
+                "scrollback.cursor" => serde_json::to_string(&state.scrollback_cursor)?,
                 other => bail!("unsupported attach-sim state path '{other}'"),
             };
             ensure!(
@@ -2030,10 +2039,11 @@ fn execute_attach_sim_step(
             Ok(None)
         }
         Action::AssertRendered { contains, matches } => {
+            let rendered = sim.state()?.rendered;
             if let Some(contains) = contains {
                 let contains = runtime_vars.resolve_opt(contains);
                 ensure!(
-                    sim.rendered().contains(&contains),
+                    rendered.contains(&contains),
                     "rendered output did not contain '{contains}'"
                 );
             }
@@ -2042,7 +2052,7 @@ fn execute_attach_sim_step(
                 let re = switchy_regex::Regex::new(&pattern)
                     .with_context(|| format!("invalid regex: {pattern}"))?;
                 ensure!(
-                    re.is_match(sim.rendered()),
+                    re.is_match(&rendered),
                     "rendered output did not match '{pattern}'"
                 );
             }
@@ -2103,44 +2113,6 @@ fn playbook_mouse_event(
     })
 }
 
-/// The terminal input event a terminal's reader yields for `event`, after
-/// decoding the SGR mouse report (`ESC [ < b ; x ; y M/m`) it received.
-fn terminal_event_from_mouse(event: crate::host::MouseEvent) -> Result<TermEvent> {
-    use crate::host::{MouseButton, MousePhase};
-    use bmux_terminal::event::{
-        MouseButton as TermMouseButton, MouseEvent as TermMouseEvent, MouseEventKind,
-    };
-
-    let button = || -> Result<TermMouseButton> {
-        Ok(
-            match event
-                .button
-                .context("terminal-event phase down, up and drag need a button")?
-            {
-                MouseButton::Left => TermMouseButton::Left,
-                MouseButton::Right => TermMouseButton::Right,
-                MouseButton::Middle => TermMouseButton::Middle,
-            },
-        )
-    };
-    let kind = match event.phase {
-        MousePhase::Down => MouseEventKind::Down(button()?),
-        MousePhase::Up => MouseEventKind::Up(button()?),
-        MousePhase::Drag => MouseEventKind::Drag(button()?),
-        MousePhase::Move => MouseEventKind::Moved,
-        MousePhase::ScrollUp => MouseEventKind::ScrollUp,
-        MousePhase::ScrollDown => MouseEventKind::ScrollDown,
-        MousePhase::ScrollLeft => MouseEventKind::ScrollLeft,
-        MousePhase::ScrollRight => MouseEventKind::ScrollRight,
-    };
-    Ok(TermEvent::Mouse(TermMouseEvent {
-        kind,
-        column: event.col,
-        row: event.row,
-        modifiers: KeyModifiers::NONE,
-    }))
-}
-
 /// Find `text` in rendered rows: zero-based cell columns (one per character)
 /// and row of its first occurrence.
 fn locate_rendered_text(rendered: &str, text: &str) -> Option<crate::host::LocatedText> {
@@ -2198,7 +2170,7 @@ async fn run_playbook_inner(
     if target_server {
         sandbox = None;
         client = BmuxClient::new(
-            match host.selected_runtime() {
+            match host.selected_runtime()? {
                 Some((config, paths)) => {
                     RawClient::connect_with_paths_and_timeout(
                         &paths,
@@ -2227,6 +2199,7 @@ async fn run_playbook_inner(
             binary: playbook.config.binary.as_deref(),
             sandbox_config_file: playbook.config.sandbox_config_file.as_deref(),
             bundled_plugin_ids: &playbook.config.bundled_plugin_ids,
+            plugin_search_roots: &playbook.config.plugin_search_roots,
         })
         .await
         .context("failed starting sandbox server")?;
@@ -2533,7 +2506,7 @@ async fn run_playbook_inner(
                     && let Some(sid) = session_id
                 {
                     match start_real_attach_playbook_runtime(
-                        host.clone(),
+                        host.as_ref(),
                         sandbox.as_ref(),
                         sid,
                         current_context_playbook(&mut client)
@@ -2542,6 +2515,7 @@ async fn run_playbook_inner(
                             .flatten()
                             .map(|context| context.id),
                         (playbook.config.viewport.cols, playbook.config.viewport.rows),
+                        managed.as_ref().map(super::managed::ManagedRun::export),
                     )
                     .await
                     {
@@ -2788,7 +2762,7 @@ async fn run_playbook_inner(
                 // Managed recordings remain under the explicitly owned attempt.
                 src_dir.clone()
             } else {
-                host.selected_runtime()
+                host.selected_runtime()?
                     .map_or_else(bmux_config::ConfigPaths::default, |(_, paths)| paths)
                     .recordings_dir()
                     .join(rid.to_string())
@@ -3481,52 +3455,21 @@ pub async fn start_recording(client: &mut BmuxClient, session_id: Option<Uuid>) 
 }
 
 async fn start_real_attach_playbook_runtime(
-    host: Arc<dyn HostAdapter>,
+    host: &dyn HostAdapter,
     sandbox: Option<&SandboxServer>,
     session_id: Uuid,
     context_id: Option<Uuid>,
     viewport: (u16, u16),
+    export: Option<ManagedExport>,
 ) -> Result<RealAttachPlaybookRuntime> {
-    let mut client = if let Some(sandbox) = sandbox {
-        sandbox.connect("bmux-playbook-real-attach").await?
-    } else {
-        match host.selected_runtime() {
-            Some((config, paths)) => {
-                RawClient::connect_with_paths_and_timeout(
-                    &paths,
-                    "bmux-playbook-real-attach",
-                    Duration::from_millis(config.general.server_timeout.max(1)),
-                )
-                .await?
-            }
-            None => RawClient::connect_default("bmux-playbook-real-attach").await?,
-        }
-    };
-    if let Some(context_id) = context_id {
-        let mut execution_client = BmuxClient::new(client, host.clone());
-        let grant = execution_client
-            .attach_context_grant(bmux_context_state::ContextSelector::ById(context_id))
-            .await
-            .map_err(|error| bmux_error::err!("failed selecting real-attach context: {error}"))?;
-        execution_client
-            .open_attach_stream_info(&grant)
-            .await
-            .map_err(|error| bmux_error::err!("failed opening real-attach context: {error}"))?;
-        client = execution_client.into_inner();
-    }
-    let config = sandbox
-        .map(|sandbox| {
-            BmuxConfig::load_from_path(&sandbox.paths().config_file())
-                .context("failed loading sandbox config for real-attach driver")
-        })
-        .transpose()?;
-    let selected = host.selected_runtime();
-    let config = config.or_else(|| selected.as_ref().map(|(config, _)| config.clone()));
-    let paths = sandbox
-        .map(|sandbox| sandbox.paths().clone())
-        .or_else(|| selected.map(|(_, paths)| paths));
     let runtime = host
-        .start_real_attach(client, session_id, config, paths, viewport)
+        .start_real_attach(RealAttachRequest {
+            session_id,
+            context_id,
+            sandbox: sandbox.map(|sandbox| Roots::from(sandbox.paths())),
+            viewport,
+            export,
+        })
         .await?;
     Ok(RealAttachPlaybookRuntime(runtime))
 }
@@ -3612,7 +3555,7 @@ async fn execute_step_paced(
         runtime.ensure_input_resolved()?;
     }
     if let Some(runtime) = real_attach_runtime
-        && let Some(observed) = runtime.0.attached_session_id()
+        && let Some(observed) = runtime.0.attached_session_id()?
         && Some(observed) != *session_id
     {
         reconcile_real_attach_target(observed, client, session_id, runtime_vars).await?;
@@ -3699,9 +3642,10 @@ async fn execute_step_paced(
             // previously created contexts, leaving next/previous tab with only
             // the newest context to navigate.
             if let Some(runtime) = attach_runtime.as_mut() {
-                runtime.select_attachment(&attach_info);
+                runtime.select_attachment(&attach_info)?;
             } else {
-                *attach_runtime = Some(AttachInputRuntime::new(attach_info, client.host().clone()));
+                *attach_runtime =
+                    Some(AttachInputRuntime::new(attach_info, client.host().clone())?);
             }
             let current_context_id = current_context_playbook(client)
                 .await
@@ -3718,7 +3662,7 @@ async fn execute_step_paced(
                 }
                 runtime.state.scrollback_active = false;
                 runtime.state.scrollback_offset = 0;
-                runtime.processor.set_scroll_mode(false);
+                runtime.processor.set_scroll_mode(false)?;
             }
 
             // Drain initial output to let the shell start up
@@ -4258,7 +4202,7 @@ async fn execute_step_paced(
                     .rendered_text()
                     .is_ok_and(|text| text.contains(&expected))
                 {
-                    if let Some(target) = runtime.0.attached_session_id() {
+                    if let Some(target) = runtime.0.attached_session_id()? {
                         reconcile_real_attach_target(target, client, session_id, runtime_vars)
                             .await?;
                     }
@@ -4297,7 +4241,7 @@ async fn execute_step_paced(
                 .map_err(|e| bmux_error::err!("send-attach failed: {e}"))?;
                 return Ok(Some(format!(
                     "real_attach_output_bytes={}",
-                    real_attach.0.output_byte_count()
+                    real_attach.0.output_byte_count()?
                 )));
             }
 
@@ -4338,7 +4282,7 @@ async fn execute_step_paced(
                 .map_err(|e| bmux_error::err!("prefix-key failed: {e}"))?;
                 return Ok(Some(format!(
                     "real_attach_output_bytes={}",
-                    real_attach.0.output_byte_count()
+                    real_attach.0.output_byte_count()?
                 )));
             }
 
@@ -4532,16 +4476,16 @@ async fn execute_step_paced(
         Action::TerminalEvent(event) if real_attach_runtime.is_some() => {
             let runtime =
                 real_attach_runtime.context("terminal-event requires an attach driver")?;
-            let event = terminal_event_from_mouse(playbook_mouse_event(event, runtime_vars)?)?;
+            let input = AttachInput::Mouse(playbook_mouse_event(event, runtime_vars)?);
             runtime.wait_until_ready().await?;
             let target = runtime
-                .send_event(event, deadline)
+                .send_input(input, deadline)
                 .await
                 .map_err(|e| bmux_error::err!("terminal-event failed: {e}"))?;
             reconcile_real_attach_target(target, client, session_id, runtime_vars).await?;
             Ok(Some(format!(
                 "real_attach_output_bytes={}",
-                runtime.0.output_byte_count()
+                runtime.0.output_byte_count()?
             )))
         }
         Action::SeedTabList { .. }
@@ -4646,18 +4590,18 @@ async fn execute_attach_chord(
     runtime.state.attached_id = sid;
     runtime
         .processor
-        .set_scroll_mode(runtime.state.scrollback_active);
+        .set_scroll_mode(runtime.state.scrollback_active)?;
 
     let strokes = runtime
         .host
         .parse_key_chord(chord)
         .map_err(|e| bmux_error::err!("invalid attach key chord '{chord}': {e}"))?;
     for stroke in &strokes {
-        let actions = runtime.processor.process_stroke(*stroke);
+        let actions = runtime.processor.process_stroke(*stroke)?;
         apply_attach_runtime_actions(actions, client, sid, inspector, runtime).await?;
     }
 
-    let trailing_actions = runtime.processor.flush();
+    let trailing_actions = runtime.processor.flush()?;
     apply_attach_runtime_actions(trailing_actions, client, sid, inspector, runtime).await?;
 
     *session_id = Some(runtime.state.attached_id);
@@ -4916,58 +4860,10 @@ async fn apply_attach_runtime_actions(
         }
         runtime
             .processor
-            .set_scroll_mode(runtime.state.scrollback_active);
+            .set_scroll_mode(runtime.state.scrollback_active)
+            .unwrap();
     }
     Ok(())
-}
-
-pub fn terminal_event_from_stroke(stroke: KeyStroke) -> TermEvent {
-    let key_code = match stroke.key {
-        BmuxKeyCode::Char(c) => TermKeyCode::Char(c),
-        BmuxKeyCode::Enter => TermKeyCode::Enter,
-        BmuxKeyCode::Tab => TermKeyCode::Tab,
-        BmuxKeyCode::Backspace => TermKeyCode::Backspace,
-        BmuxKeyCode::Delete => TermKeyCode::Delete,
-        BmuxKeyCode::Escape => TermKeyCode::Esc,
-        BmuxKeyCode::Space => TermKeyCode::Char(' '),
-        BmuxKeyCode::Up => TermKeyCode::Up,
-        BmuxKeyCode::Down => TermKeyCode::Down,
-        BmuxKeyCode::Left => TermKeyCode::Left,
-        BmuxKeyCode::Right => TermKeyCode::Right,
-        BmuxKeyCode::Home => TermKeyCode::Home,
-        BmuxKeyCode::End => TermKeyCode::End,
-        BmuxKeyCode::PageUp => TermKeyCode::PageUp,
-        BmuxKeyCode::PageDown => TermKeyCode::PageDown,
-        BmuxKeyCode::Insert => TermKeyCode::Insert,
-        BmuxKeyCode::F(value) => TermKeyCode::F(value),
-    };
-
-    let mut modifiers = KeyModifiers::NONE;
-    if stroke.modifiers.ctrl {
-        modifiers |= KeyModifiers::CONTROL;
-    }
-    if stroke.modifiers.alt {
-        modifiers |= KeyModifiers::ALT;
-    }
-    if stroke.modifiers.shift {
-        modifiers |= KeyModifiers::SHIFT;
-    }
-    if stroke.modifiers.super_key {
-        modifiers |= KeyModifiers::SUPER;
-    }
-    if stroke.modifiers.hyper {
-        modifiers |= KeyModifiers::HYPER;
-    }
-    if stroke.modifiers.meta {
-        modifiers |= KeyModifiers::META;
-    }
-
-    TermEvent::Key(KeyEvent {
-        code: key_code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    })
 }
 
 pub fn require_session(session_id: Option<Uuid>) -> Result<Uuid> {
@@ -5223,6 +5119,7 @@ mod tests {
     #[test]
     fn mouse_terminal_events_carry_the_decoded_report() {
         use crate::host::{MouseButton, MouseEvent, MousePhase};
+        use crate::terminal_input::terminal_event_from_mouse;
         use bmux_terminal::event::{MouseButton as Button, MouseEventKind};
         let event = |phase, button| MouseEvent {
             phase,
@@ -5613,7 +5510,7 @@ mod tests {
             code,
             modifiers,
             kind: KeyEventKind::Press,
-            state: KeyEventState::NONE,
+            state: bmux_terminal::event::KeyEventState::NONE,
         };
 
         assert_eq!(

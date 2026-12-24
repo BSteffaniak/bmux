@@ -2122,7 +2122,7 @@ impl AttachViewState {
     #[cfg_attr(
         not(all(
             test,
-            feature = "bundled-plugin-playbook",
+            feature = "playbook-host",
             any(
                 feature = "image-sixel",
                 feature = "image-kitty",

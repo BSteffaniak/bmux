@@ -19,7 +19,7 @@ pub mod attach;
 pub mod input;
 
 /// Playbook system for headless scripted bmux execution.
-#[cfg(feature = "bundled-plugin-playbook")]
+#[cfg(feature = "playbook-host")]
 pub mod playbook;
 
 /// Run with the actual selected primary runtime owner. The caller must keep its

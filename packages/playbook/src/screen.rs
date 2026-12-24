@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::terminal_input::terminal_grid_rows_to_text;
+pub use crate::terminal_input::terminal_grid_to_text;
 use crate::transport::ExecutionClient as BmuxClient;
 use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_client::{AttachLayoutState, AttachSnapshotState};
@@ -860,31 +862,6 @@ fn build_pane_content_dimensions_from_scene(
             Some((pane_id, (cols, rows)))
         })
         .collect()
-}
-
-pub fn terminal_grid_to_text(grid: &bmux_terminal_grid::TerminalGrid, rows: usize) -> String {
-    terminal_grid_rows_to_text(grid.display_rows(0, rows))
-}
-
-fn terminal_grid_rows_to_text(rows: Vec<bmux_terminal_grid::PhysicalRow>) -> String {
-    let mut lines = rows
-        .into_iter()
-        .map(|row| {
-            let mut line = String::new();
-            for cell in row.cells() {
-                if !cell.is_wide_continuation() {
-                    line.push_str(cell.text());
-                }
-            }
-            line.trim_end().to_string()
-        })
-        .collect::<Vec<_>>();
-
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-
-    lines.join("\n")
 }
 
 #[cfg(test)]

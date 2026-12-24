@@ -1,7 +1,12 @@
 use bmux_cli_args::Parser;
 use bmux_error::{Context, Result};
+use bmux_playbook::RunOptions;
+use bmux_playbook::types::{Playbook, PlaybookResult};
 use bmux_plugin::HostRuntimeApi;
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCliCommandRequest, PluginCommandError};
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::time::Duration;
 bmux_cli_args::args! {
 struct Args {
@@ -42,24 +47,71 @@ impl Parser for Args {
     }
 }
 
-pub(super) fn run(
-    host: Option<super::ExecutionHost>,
-    ctx: &NativeCommandContext,
-) -> Result<i32, PluginCommandError> {
+/// A parsed run: what to execute, and how to report it.
+struct Prepared {
+    playbook: Playbook,
+    target_server: bool,
+    options: RunOptions,
+    report: Report,
+}
+
+/// What to do with a run's result.
+struct Report {
+    json: bool,
+    export_gif: Option<String>,
+}
+
+/// `bmux playbook run`. Reading the playbook and reporting block, and the GIF
+/// export runs another plugin's command, so both run on the blocking pool inside
+/// this command's entry; the run itself is a task.
+pub(super) async fn run(
+    host: super::ExecutionHost,
+    cx: &Call,
+    ctx: NativeCommandContext,
+) -> author::Result<i32> {
+    let (ctx, prepared) = cx
+        .blocking_entered("playbook-read", move || {
+            let prepared = prepare(&ctx);
+            (ctx, prepared)
+        })
+        .await?;
+    let Some(prepared) = prepared? else {
+        return Ok(0);
+    };
+    let report = prepared.report;
+    let result = bmux_playbook::run_command(
+        prepared.playbook,
+        prepared.target_server,
+        prepared.options,
+        host,
+    )
+    .await
+    .map_err(failed)?;
+    cx.blocking_entered("playbook-report", move || report.write(&ctx, &result))
+        .await?
+        .map(i32::from)
+        .map_err(failed)
+}
+
+/// Where the invoking bmux finds plugins, for a sandbox of the same build.
+pub(super) fn plugin_search_roots(ctx: &NativeCommandContext) -> Vec<PathBuf> {
+    ctx.plugin_search_roots.iter().map(PathBuf::from).collect()
+}
+
+fn failed(error: bmux_error::Error) -> PluginCommandError {
+    PluginCommandError::failed(format!("{error:#}"))
+}
+
+fn prepare(ctx: &NativeCommandContext) -> Result<Option<Prepared>, PluginCommandError> {
     let args = Args::try_parse_from(
         std::iter::once("bmux playbook run").chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
-    let host = host.ok_or_else(|| {
-        PluginCommandError::unavailable(
-            "`bmux playbook run` needs a bmux with the playbook plugin built in, not installed",
-        )
-    })?;
-    execute(ctx, host, args)
-        .map(i32::from)
-        .map_err(|e| PluginCommandError::failed(format!("{e:#}")))
+    read(ctx, args).map_err(failed)
 }
-fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -> Result<u8> {
+
+/// The run `args` ask for; `None` when they only probe for this runner.
+fn read(ctx: &NativeCommandContext, args: Args) -> Result<Option<Prepared>> {
     let Args {
         source,
         json,
@@ -76,7 +128,6 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
     } = args;
     let source = source.as_str();
     let playback_speed = playback_speed.as_str();
-    let export_gif = export_gif.as_deref();
     let viewport = viewport.as_deref();
     let shell = shell.as_deref();
     let cli_vars = &vars;
@@ -84,7 +135,7 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
         let probe = std::path::PathBuf::from(probe);
         bmux_error::ensure!(probe.is_absolute(), "worker probe path must be absolute");
         std::fs::write(probe, b"bmux-playbook-worker-v1")?;
-        return Ok(0);
+        return Ok(None);
     }
     let parsed = if source == "-" {
         bmux_playbook::parser::parse_stdin().context("failed parsing playbook from stdin")
@@ -136,67 +187,75 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
         .filter(|info| info.bundled_static)
         .map(|info| info.id.clone())
         .collect();
+    playbook.config.plugin_search_roots = plugin_search_roots(ctx);
     playbook.config.verbose = verbose;
 
     let speed =
         bmux_playbook::PlaybackSpeed::parse(playback_speed).context("invalid playback speed")?;
-    // Real attachments run caller-process plugin commands with the invoking
-    // command runtime, handed to the host explicitly (never rediscovered).
-    let result = host.run_batch(
+    Ok(Some(Prepared {
         playbook,
         target_server,
-        bmux_playbook::RunOptions {
+        options: RunOptions {
             interactive,
             playback_speed: speed,
         },
-    )?;
+        report: Report { json, export_gif },
+    }))
+}
 
-    // Export GIF if requested and a recording was produced.
-    if let Some(gif_path) = export_gif {
-        if let Some(ref rec_id) = result.recording_id {
-            let recording_id_str = rec_id.to_string();
-            let args = vec![
-                recording_id_str,
-                "--format".to_string(),
-                "gif".to_string(),
-                "--output".to_string(),
-                gif_path.to_string(),
-            ];
-            let export = ctx
-                .plugin_command_run(&PluginCliCommandRequest::new(
-                    "bmux.recording".into(),
-                    "recording-export".into(),
-                    args,
-                ))
-                .map_err(|e| bmux_error::err!("{e}"))
-                .and_then(|response| match response.error {
-                    Some(error) => Err(bmux_error::Error::msg(error)),
-                    None => Ok(response.exit_code),
-                });
-            match export {
-                Ok(_) => {
-                    if !json {
-                        println!("exported GIF: {gif_path}");
+impl Report {
+    /// Export and print `result`; returns the command's exit status.
+    fn write(&self, ctx: &NativeCommandContext, result: &PlaybookResult) -> Result<u8> {
+        // Export GIF if requested and a recording was produced.
+        if let Some(gif_path) = self.export_gif.as_deref() {
+            if let Some(ref rec_id) = result.recording_id {
+                let recording_id_str = rec_id.to_string();
+                let args = vec![
+                    recording_id_str,
+                    "--format".to_string(),
+                    "gif".to_string(),
+                    "--output".to_string(),
+                    gif_path.to_string(),
+                ];
+                let export = ctx
+                    .plugin_command_run(&PluginCliCommandRequest::new(
+                        "bmux.recording".into(),
+                        "recording-export".into(),
+                        args,
+                    ))
+                    .map_err(|e| bmux_error::err!("{e}"))
+                    .and_then(|response| match response.error {
+                        Some(error) => Err(bmux_error::Error::msg(error)),
+                        None => Ok(response.exit_code),
+                    });
+                match export {
+                    Ok(_) => {
+                        if !self.json {
+                            println!("exported GIF: {gif_path}");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("GIF export failed: {e:#}");
                     }
                 }
-                Err(e) => {
-                    eprintln!("GIF export failed: {e:#}");
-                }
+            } else if !self.json {
+                eprintln!("GIF export skipped: no recording was produced");
             }
-        } else if !json {
-            eprintln!("GIF export skipped: no recording was produced");
         }
-    }
 
-    if json {
-        let json_str =
-            serde_json::to_string_pretty(&result).context("failed serializing playbook result")?;
-        println!("{json_str}");
-    } else {
-        print!("{}", bmux_playbook::format_result(&result));
-    }
+        if self.json {
+            let json_str = serde_json::to_string_pretty(result)
+                .context("failed serializing playbook result")?;
+            println!("{json_str}");
+        } else {
+            print!("{}", bmux_playbook::format_result(result));
+        }
 
-    Ok(u8::from(!result.pass))
+        // A dynamic library has its own standard output buffer, which nothing
+        // flushes when the program exits.
+        std::io::stdout().flush()?;
+        Ok(u8::from(!result.pass))
+    }
 }
 
 bmux_cli_args::args! {

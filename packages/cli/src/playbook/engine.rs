@@ -1,29 +1,33 @@
 //! Application adapters for the single reusable playbook executor.
-use super::RunOptions;
 use crate::runtime::attach::runtime::{
     AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal, HeadlessAttachTerminalHandle,
 };
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_context_state::ContextSelector;
 use bmux_error::{Context, Result, ensure};
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
-use bmux_playbook::host::{AttachSimulation, HostAdapter, HostFuture, KeyProcessor, RealAttach};
+use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
+use bmux_playbook::host::{
+    AttachInput, AttachSimulation, HostAdapter, HostFuture, KeyProcessor, LocatedText,
+    ManagedExport, RealAttach, RealAttachRequest, SimulationState, SimulationStep,
+};
+use bmux_playbook::terminal_input::{terminal_event_from_mouse, terminal_event_from_stroke};
 use bmux_terminal::event::Event as TermEvent;
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use switchy_log::{debug, warn};
 use switchy_uuid::Uuid;
 
-use bmux_playbook::engine::terminal_event_from_stroke;
+#[cfg(feature = "bundled-plugin-playbook")]
 pub use bmux_playbook::engine::{
     AttachInputRuntime, PlaybookAttachRenderFrameFacts, VisualInteractiveState,
     drain_output_until_idle, drain_output_with_threshold, execute_step, recording_plugin_error,
     start_recording, summarize_attach_render_trace,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-plugin-playbook"))]
 use bmux_playbook::engine::{reconcile_real_attach_target, typed_new_session_playbook};
 
 #[derive(Debug)]
@@ -53,102 +57,74 @@ pub(crate) fn command_host(
 /// Execute with CLI terminal, signal and process-selection adapters.
 /// # Errors
 /// Returns execution, transport, cleanup or signal interruption errors.
+#[cfg(feature = "bundled-plugin-playbook")]
 pub async fn run_playbook(
     playbook: bmux_playbook::types::Playbook,
     target_server: bool,
-    options: RunOptions,
+    options: super::RunOptions,
 ) -> Result<bmux_playbook::types::PlaybookResult> {
-    run_playbook_with_host(playbook, target_server, options, host()).await
-}
-
-pub(crate) async fn run_playbook_with_host(
-    playbook: bmux_playbook::types::Playbook,
-    target_server: bool,
-    options: RunOptions,
-    host: Arc<dyn HostAdapter>,
-) -> Result<bmux_playbook::types::PlaybookResult> {
-    let managed = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
-    let run = Box::pin(bmux_playbook::run(playbook, target_server, options, host));
-    if managed {
-        return run.await;
-    }
-    switchy_async::select! {
-        result = run => result,
-        _ = switchy_async::signal::ctrl_c() => bmux_error::bail!("playbook interrupted by signal"),
-    }
+    bmux_playbook::run_command(playbook, target_server, options, host()).await
 }
 
 struct CliKeyProcessor(crate::input::InputProcessor);
 impl KeyProcessor for CliKeyProcessor {
-    fn set_scroll_mode(&mut self, active: bool) {
+    fn set_scroll_mode(&mut self, active: bool) -> Result<()> {
         self.0.set_scroll_mode(active);
+        Ok(())
     }
-    fn process_stroke(&mut self, stroke: KeyStroke) -> Vec<RuntimeAction> {
-        self.0
-            .process_terminal_event(terminal_event_from_stroke(stroke))
+    fn process_stroke(&mut self, stroke: KeyStroke) -> Result<Vec<RuntimeAction>> {
+        Ok(self
+            .0
+            .process_terminal_event(terminal_event_from_stroke(stroke)))
     }
-    fn flush(&mut self) -> Vec<RuntimeAction> {
-        self.0.process_stream_bytes(&[])
+    fn flush(&mut self) -> Result<Vec<RuntimeAction>> {
+        Ok(self.0.process_stream_bytes(&[]))
     }
 }
 
 impl CliHost {
-    /// Run on the invoking thread's runtime, resolved when the command runs
-    /// (not when the plugin was loaded). A current-thread worker cannot block in
-    /// place; callers outside any runtime get a private current-thread runtime.
-    fn drive<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-        match switchy_async::runtime::Handle::try_current() {
-            Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
-                switchy_async::task::block_in_place(|| handle.block_on(work))
-            }
-            Ok(_) => {
-                bmux_error::bail!(
-                    "selected playbook executor requires a blocking execution context"
-                )
-            }
-            Err(_) => switchy_async::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(work),
+    /// Connect to the server of `request`, with its context selected; returns
+    /// also the configuration and directories the attach uses.
+    async fn connect(
+        &self,
+        request: &RealAttachRequest,
+    ) -> Result<(BmuxClient, Option<BmuxConfig>, Option<ConfigPaths>)> {
+        const LABEL: &str = "bmux-playbook-real-attach";
+        let (mut client, config, paths) = if let Some(roots) = request.sandbox.clone() {
+            let paths = ConfigPaths::from(roots);
+            let config = BmuxConfig::load_from_path(&paths.config_file())
+                .context("failed loading sandbox config for real-attach driver")?;
+            let client = BmuxClient::connect_with_paths(&paths, LABEL).await?;
+            (client, Some(config), Some(paths))
+        } else if let Some((config, paths)) = self.selected.clone() {
+            let timeout = Duration::from_millis(config.general.server_timeout.max(1));
+            let client = BmuxClient::connect_with_paths_and_timeout(&paths, LABEL, timeout).await?;
+            (client, Some(config), Some(paths))
+        } else {
+            (BmuxClient::connect_default(LABEL).await?, None, None)
+        };
+        if let Some(context_id) = request.context_id {
+            let grant = client
+                .attach_context_grant(ContextSelector::ById(context_id))
+                .await
+                .context("failed selecting real-attach context")?;
+            client
+                .open_attach_stream_info(&grant)
+                .await
+                .context("failed opening real-attach context")?;
         }
+        Ok((client, config, paths))
     }
 }
 
 impl HostAdapter for CliHost {
-    fn run_batch(
-        self: Arc<Self>,
-        playbook: bmux_playbook::types::Playbook,
-        target_server: bool,
-        options: RunOptions,
-    ) -> Result<bmux_playbook::types::PlaybookResult> {
-        Self::drive(run_playbook_with_host(
-            playbook,
-            target_server,
-            options,
-            self,
-        ))
-    }
-
-    fn run_controller(
-        self: Arc<Self>,
-        socket: Option<&str>,
-        record: bool,
-        viewport: (u16, u16),
-        shell: Option<&str>,
-        timeout: Option<std::time::Duration>,
-    ) -> Result<u8> {
-        Self::drive(bmux_playbook::interactive::run_interactive(
-            self, socket, record, viewport.0, viewport.1, shell, timeout,
-        ))
-    }
-
-    fn selected_runtime(&self) -> Option<(BmuxConfig, ConfigPaths)> {
-        self.selected.clone()
+    fn selected_runtime(&self) -> Result<Option<(BmuxConfig, ConfigPaths)>> {
+        Ok(self.selected.clone())
     }
     fn parse_key_chord(&self, chord: &str) -> Result<Vec<KeyStroke>> {
         crate::input::parse_key_chord(chord)
     }
-    fn key_processor(&self, config: &BmuxConfig) -> Box<dyn KeyProcessor> {
+    fn key_processor(&self, config: &BmuxConfig) -> Result<Box<dyn KeyProcessor>> {
         let modes = config
             .keybindings
             .modes
@@ -175,30 +151,24 @@ impl HostAdapter for CliHost {
             &config.keybindings.scroll,
         )
         .unwrap_or_else(|_| crate::input::Keymap::default_runtime());
-        Box::new(CliKeyProcessor(crate::input::InputProcessor::new(
-            keymap, false,
+        Ok(Box::new(CliKeyProcessor(
+            crate::input::InputProcessor::new(keymap, false),
         )))
     }
-    fn start_real_attach(
-        &self,
-        client: BmuxClient,
-        session_id: Uuid,
-        config: Option<BmuxConfig>,
-        paths: Option<ConfigPaths>,
-        viewport: (u16, u16),
-    ) -> HostFuture<'_, Box<dyn RealAttach>> {
+    fn start_real_attach(&self, request: RealAttachRequest) -> HostFuture<'_, Box<dyn RealAttach>> {
         Box::pin(async move {
-            Ok(Box::new(
-                start_cli_attach_runtime(
-                    client,
-                    session_id,
-                    config,
-                    paths,
-                    self.command_state.clone(),
-                    viewport,
-                )
-                .await?,
-            ) as Box<dyn RealAttach>)
+            let (client, config, paths) = self.connect(&request).await?;
+            let command_state = self.command_state.clone();
+            let runtime = start_cli_attach_runtime(
+                client,
+                request.session_id,
+                config,
+                paths,
+                command_state,
+                request.viewport,
+                request.export,
+            );
+            Ok(Box::new(runtime.await?) as Box<dyn RealAttach>)
         })
     }
     fn simulation(&self, cols: u16, rows: u16) -> Result<Box<dyn AttachSimulation>> {
@@ -333,10 +303,10 @@ impl RealAttachPlaybookRuntime {
     }
 
     async fn send_event(&self, event: TermEvent, deadline: Instant) -> Result<Uuid> {
-        self.send_input(event, None, deadline).await
+        self.deliver(event, None, deadline).await
     }
 
-    async fn send_input(
+    async fn deliver(
         &self,
         event: TermEvent,
         action: Option<String>,
@@ -462,19 +432,6 @@ fn spawn_diagnosed_attach(
     })
 }
 
-/// Where and as which generation a managed run publishes its attach frames.
-fn managed_export_identity(managed: bool) -> Result<Option<(PathBuf, u64)>> {
-    if !managed {
-        return Ok(None);
-    }
-    Ok(Some((
-        PathBuf::from(
-            std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").context("managed root missing")?,
-        ),
-        std::env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?.parse::<u64>()?,
-    )))
-}
-
 async fn start_cli_attach_runtime(
     attach_client: BmuxClient,
     session_id: Uuid,
@@ -482,6 +439,7 @@ async fn start_cli_attach_runtime(
     paths: Option<ConfigPaths>,
     command_state: Option<crate::runtime::RuntimeCommandState>,
     viewport: (u16, u16),
+    managed_export: Option<ManagedExport>,
 ) -> Result<RealAttachPlaybookRuntime> {
     let prefix = attach_config.as_ref().map_or_else(
         || BmuxConfig::load().unwrap_or_default().keybindings.prefix,
@@ -500,11 +458,10 @@ async fn start_cli_attach_runtime(
     });
     let (inner, handle) = HeadlessAttachTerminal::new(viewport.0, viewport.1);
     let (events, event_rx) = switchy_async::sync::mpsc::channel(1);
-    let managed = bmux_playbook::managed::ManagedRun::from_env()?.is_some();
+    let managed = managed_export.is_some();
     let (publisher, observer) = crate::runtime::attach::observer::attach_observer_channel();
     let retained_observer = managed.then_some(observer);
     let mut export = retained_observer.clone();
-    let export_identity = managed_export_identity(managed)?;
     let mut terminal = PlaybookAttachTerminal {
         inner,
         events: event_rx,
@@ -529,8 +486,8 @@ async fn start_cli_attach_runtime(
                     managed.then_some(publisher),
                 );
             let output = async move {
-                if let (Some(observer), Some((root, generation))) =
-                    (export.as_mut(), export_identity)
+                if let (Some(observer), Some(ManagedExport { root, generation })) =
+                    (export.as_mut(), managed_export)
                 {
                     loop {
                         let snapshot = observer
@@ -579,15 +536,22 @@ impl RealAttach for RealAttachPlaybookRuntime {
     fn prefix_chord(&self) -> &str {
         &self.prefix
     }
-    fn send_event(&self, event: TermEvent, deadline: Instant) -> HostFuture<'_, Uuid> {
-        Box::pin(Self::send_event(self, event, deadline))
+    fn send_input(&self, input: AttachInput, deadline: Instant) -> HostFuture<'_, Uuid> {
+        Box::pin(async move {
+            let event = match input {
+                AttachInput::Key(stroke) => terminal_event_from_stroke(stroke),
+                AttachInput::Mouse(event) => terminal_event_from_mouse(event)?,
+                AttachInput::Paste(text) => TermEvent::Paste(text),
+            };
+            Self::send_event(self, event, deadline).await
+        })
     }
     fn send_action(&self, action: String, deadline: Instant) -> HostFuture<'_, Uuid> {
         Box::pin(async move {
             // Validate before admission; arbitrary malformed commands must not
             // be acknowledged as successful no-ops by the UI dispatcher.
             crate::input::parse_runtime_action_name(&action)?;
-            self.send_input(TermEvent::FocusGained, Some(action), deadline)
+            self.deliver(TermEvent::FocusGained, Some(action), deadline)
                 .await
         })
     }
@@ -600,8 +564,8 @@ impl RealAttach for RealAttachPlaybookRuntime {
     fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> HostFuture<'_, Uuid> {
         Box::pin(Self::resize(self, cols, rows, deadline))
     }
-    fn attached_session_id(&self) -> Option<Uuid> {
-        self.terminal.attached_session_id()
+    fn attached_session_id(&self) -> Result<Option<Uuid>> {
+        Ok(self.terminal.attached_session_id())
     }
     fn rendered_text(&self) -> Result<String> {
         if let Some(observer) = &self.observer {
@@ -624,16 +588,16 @@ impl RealAttach for RealAttachPlaybookRuntime {
         let grid = self.terminal.output_grid()?;
         // The screen only: rows scrolled off it are not rendered output.
         let grid = grid.grid();
-        Ok(bmux_playbook::screen::terminal_grid_to_text(
+        Ok(bmux_playbook::terminal_input::terminal_grid_to_text(
             grid,
             grid.height(),
         ))
     }
-    fn drain_output(&self) -> Vec<Vec<u8>> {
-        self.terminal.drain_output_chunks()
+    fn drain_output(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(self.terminal.drain_output_chunks())
     }
-    fn output_byte_count(&self) -> usize {
-        self.terminal.output_bytes().len()
+    fn output_byte_count(&self) -> Result<usize> {
+        Ok(self.terminal.output_bytes().len())
     }
     fn detach(self: Box<Self>) -> HostFuture<'static, ()> {
         Box::pin(async move {
@@ -644,73 +608,9 @@ impl RealAttach for RealAttachPlaybookRuntime {
 }
 
 struct CliSimulation(crate::runtime::attach::sim::AttachSimHarness);
-impl AttachSimulation for CliSimulation {
-    fn seed_pane_lines(&mut self, lines: &[&str], row: u16, col: u16) {
-        self.0.seed_pane_lines(lines, row, col);
-    }
-    fn seed_vertical_split_panes(&mut self) {
-        self.0.seed_vertical_split_panes();
-    }
-    fn seed_floating_pane_layout(&mut self) {
-        self.0.seed_floating_pane_layout();
-    }
-    fn render(&mut self) {
-        self.0.render();
-    }
-    fn resize_viewport(&mut self, cols: u16, rows: u16) {
-        self.0.resize_viewport(cols, rows);
-    }
-    fn rendered(&self) -> &str {
-        self.0.rendered()
-    }
-    fn send_attach_chord(&mut self, chord: &str) -> Result<Vec<String>> {
-        self.0.send_attach_chord(chord)
-    }
-    fn help_overlay_open(&self) -> bool {
-        self.0.help_overlay_open()
-    }
-    fn help_overlay_scroll(&self) -> usize {
-        self.0.help_overlay_scroll()
-    }
-    fn prompt_active(&self) -> bool {
-        self.0.prompt_active()
-    }
-    fn selected_text(&mut self) -> Option<String> {
-        self.0.selected_text()
-    }
-    fn scrollback_active(&self) -> bool {
-        self.0.scrollback_active()
-    }
-    fn selection_active(&self) -> bool {
-        self.0.selection_active()
-    }
-    fn scrollback_cursor(&self) -> Option<(usize, usize)> {
-        self.0.scrollback_cursor()
-    }
-    fn effect_operations(&self) -> Vec<&'static str> {
-        self.0
-            .effects()
-            .iter()
-            .map(|effect| match effect {
-                crate::runtime::attach::state::AttachUiEffect::Resize { .. } => "resize-pane",
-                crate::runtime::attach::state::AttachUiEffect::Focus { .. } => "focus-pane",
-                crate::runtime::attach::state::AttachUiEffect::MoveFloating { .. } => {
-                    "move-floating-pane"
-                }
-            })
-            .collect()
-    }
-    fn locate_text(&self, text: &str) -> Option<bmux_playbook::host::LocatedText> {
-        self.0
-            .locate_text(text)
-            .map(|location| bmux_playbook::host::LocatedText {
-                start_col: usize::from(location.start_col),
-                end_col: usize::from(location.end_col),
-                center_col: usize::from(location.center_col),
-                row: usize::from(location.row),
-            })
-    }
-    fn mouse_event(&mut self, event: bmux_playbook::host::MouseEvent) -> Result<()> {
+
+impl CliSimulation {
+    fn send_mouse(&mut self, event: bmux_playbook::host::MouseEvent) {
         use crate::runtime::attach::input::{
             TerminalModifiers, TerminalMouseButton, TerminalMouseEvent, TerminalMousePhase,
         };
@@ -737,16 +637,65 @@ impl AttachSimulation for CliSimulation {
             row: event.row,
             modifiers: TerminalModifiers::default(),
         });
-        Ok(())
     }
 }
 
-#[cfg(test)]
+impl AttachSimulation for CliSimulation {
+    fn apply(&mut self, step: SimulationStep) -> Result<()> {
+        match step {
+            SimulationStep::SeedPaneLines { lines, row, col } => {
+                let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                self.0.seed_pane_lines(&lines, row, col);
+            }
+            SimulationStep::SeedVerticalSplitPanes => self.0.seed_vertical_split_panes(),
+            SimulationStep::SeedFloatingPaneLayout => self.0.seed_floating_pane_layout(),
+            SimulationStep::Render => {
+                self.0.render();
+            }
+            SimulationStep::ResizeViewport { cols, rows } => self.0.resize_viewport(cols, rows),
+            SimulationStep::Mouse(event) => self.send_mouse(event),
+        }
+        Ok(())
+    }
+    fn send_attach_chord(&mut self, chord: &str) -> Result<Vec<String>> {
+        self.0.send_attach_chord(chord)
+    }
+    fn state(&self) -> Result<SimulationState> {
+        use crate::runtime::attach::state::AttachUiEffect;
+        let effect_operations = self.0.effects().iter().map(|effect| match effect {
+            AttachUiEffect::Resize { .. } => "resize-pane",
+            AttachUiEffect::Focus { .. } => "focus-pane",
+            AttachUiEffect::MoveFloating { .. } => "move-floating-pane",
+        });
+        Ok(SimulationState {
+            rendered: self.0.rendered().to_owned(),
+            effect_operations: effect_operations.map(str::to_owned).collect(),
+            help_overlay_open: self.0.help_overlay_open(),
+            help_overlay_scroll: self.0.help_overlay_scroll(),
+            prompt_active: self.0.prompt_active(),
+            scrollback_active: self.0.scrollback_active(),
+            selection_active: self.0.selection_active(),
+            scrollback_cursor: self.0.scrollback_cursor(),
+        })
+    }
+    fn locate_text(&self, text: &str) -> Result<Option<LocatedText>> {
+        Ok(self.0.locate_text(text).map(|location| LocatedText {
+            start_col: usize::from(location.start_col),
+            end_col: usize::from(location.end_col),
+            center_col: usize::from(location.center_col),
+            row: usize::from(location.row),
+        }))
+    }
+    fn selected_text(&mut self) -> Result<Option<String>> {
+        Ok(self.0.selected_text())
+    }
+}
+
+#[cfg(all(test, feature = "bundled-plugin-playbook"))]
 mod tests {
     use super::super::sandbox::SandboxServer;
     use super::super::screen::ScreenInspector;
     use super::*;
-    use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
     use bmux_playbook::subst::RuntimeVars;
     use bmux_session_models::SessionSelector;
 
@@ -766,13 +715,13 @@ mod tests {
         let mut config = BmuxConfig::default();
         config.general.server_timeout = 4321;
         let host = command_host(Some((config, paths.clone())), None);
-        let (config, actual) = host.selected_runtime().unwrap();
+        let (config, actual) = host.selected_runtime().unwrap().unwrap();
         assert_eq!(config.general.server_timeout, 4321);
         assert_eq!(actual.config_dir, paths.config_dir);
         assert_eq!(actual.runtime_dir, paths.runtime_dir);
         assert_eq!(actual.data_dir, paths.data_dir);
         assert_eq!(actual.state_dir, paths.state_dir);
-        assert!(super::host().selected_runtime().is_none());
+        assert!(super::host().selected_runtime().unwrap().is_none());
     }
     use std::collections::BTreeMap;
     async fn start_real_attach_playbook_runtime(
@@ -796,6 +745,7 @@ mod tests {
             sandbox.map(|sandbox| sandbox.paths().clone()),
             None,
             viewport,
+            None,
         )
         .await
     }
@@ -1044,6 +994,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
+            plugin_search_roots: &[],
             recording_requested: false,
         })
         .await
@@ -1095,6 +1046,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
+            plugin_search_roots: &[],
             recording_requested: false,
         })
         .await
@@ -1165,6 +1117,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
+            plugin_search_roots: &[],
             recording_requested: false,
         })
         .await
@@ -1259,6 +1212,7 @@ mod tests {
             binary: Some(&binary),
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
+            plugin_search_roots: &[],
             recording_requested: false,
         })
         .await
@@ -1545,10 +1499,10 @@ mod tests {
     fn attach_input_uses_default_modal_window_bindings() {
         let mut config = BmuxConfig::default();
         "normal".clone_into(&mut config.keybindings.initial_mode);
-        let mut processor = host().key_processor(&config);
+        let mut processor = host().key_processor(&config).unwrap();
         let stroke = crate::input::parse_key_chord("c").unwrap()[0];
         assert_eq!(
-            processor.process_stroke(stroke),
+            processor.process_stroke(stroke).unwrap(),
             vec![RuntimeAction::PluginCommand {
                 plugin_id: "bmux.tabs".to_owned(),
                 command_name: "new-tab".to_owned(),
@@ -1561,10 +1515,10 @@ mod tests {
     fn attach_input_maps_ctrl_s_to_next_window_plugin_command() {
         let mut config = BmuxConfig::default();
         "normal".clone_into(&mut config.keybindings.initial_mode);
-        let mut processor = host().key_processor(&config);
+        let mut processor = host().key_processor(&config).unwrap();
         let stroke = crate::input::parse_key_chord("ctrl+s").unwrap()[0];
         assert_eq!(
-            processor.process_stroke(stroke),
+            processor.process_stroke(stroke).unwrap(),
             vec![RuntimeAction::PluginCommand {
                 plugin_id: "bmux.tabs".to_owned(),
                 command_name: "next-tab".to_owned(),

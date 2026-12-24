@@ -5,7 +5,7 @@ mod terminal_adapter;
 use bmux_config::{MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
 use bmux_error::{Result, bail};
 pub use bmux_keybind::RuntimeAction;
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 use bmux_keybind::action_to_name;
 use bmux_keybind::{action_to_config_name, parse_action};
 use bmux_keyboard::encode::{KeyEncodingModes, encode_key_event};
@@ -126,17 +126,17 @@ struct PendingChord {
     released: Vec<(usize, DecodedStroke)>,
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 fn tabs_focus_command(direction: &str) -> String {
     format!("plugin:bmux.tabs:focus-pane-in-direction --direction {direction}")
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 fn tabs_resize_command(direction: &str) -> String {
     format!("plugin:bmux.tabs:resize-pane --direction {direction}")
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 fn tabs_split_command(direction: &str) -> String {
     format!("plugin:bmux.tabs:split-pane --direction {direction}")
 }
@@ -146,7 +146,7 @@ fn tabs_split_command(direction: &str) -> String {
 // ============================================================================
 
 impl Keymap {
-    #[cfg(any(test, feature = "bundled-plugin-playbook"))]
+    #[cfg(any(test, feature = "playbook-host"))]
     pub(crate) fn default_runtime() -> Self {
         let runtime: BTreeMap<String, String> = [
             ("?", RuntimeAction::ShowHelp),
@@ -650,7 +650,7 @@ impl Keymap {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 fn default_scroll_bindings() -> BTreeMap<String, String> {
     [
         ("escape", RuntimeAction::ExitScrollMode),

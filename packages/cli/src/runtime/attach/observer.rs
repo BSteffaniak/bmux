@@ -108,7 +108,7 @@ pub struct AttachObserver {
     // Holding the receiver keeps the channel open for every observer; only the
     // browser and playbook observers read snapshots back from it.
     #[cfg_attr(
-        not(any(feature = "web", feature = "bundled-plugin-playbook", test)),
+        not(any(feature = "web", feature = "playbook-host", test)),
         allow(dead_code)
     )]
     receiver: watch::Receiver<Option<Arc<AttachSnapshot>>>,
@@ -146,7 +146,7 @@ impl AttachObserver {
         self.epoch
     }
     #[must_use]
-    #[cfg(any(feature = "web", feature = "bundled-plugin-playbook", test))]
+    #[cfg(any(feature = "web", feature = "playbook-host", test))]
     pub fn latest(&self) -> Option<Arc<AttachSnapshot>> {
         if self.receiver.has_changed().is_err() {
             None
@@ -158,7 +158,7 @@ impl AttachObserver {
     ///
     /// # Errors
     /// Returns an error when the attach publisher has been dropped.
-    #[cfg(any(feature = "web", feature = "bundled-plugin-playbook"))]
+    #[cfg(any(feature = "web", feature = "playbook-host"))]
     pub async fn changed(&mut self) -> Result<Arc<AttachSnapshot>, watch::error::RecvError> {
         loop {
             self.receiver.changed().await?;

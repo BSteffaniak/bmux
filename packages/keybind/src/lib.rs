@@ -61,6 +61,7 @@ impl std::error::Error for ActionParseError {}
 type Result<T, E = ActionParseError> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RuntimeAction {
     NoOp,
     Quit,

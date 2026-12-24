@@ -322,7 +322,7 @@ impl HostViews {
 
     /// Help's scroll position.
     #[must_use]
-    #[cfg(any(test, feature = "bundled-plugin-playbook"))]
+    #[cfg(any(test, feature = "playbook-host"))]
     pub fn help_scroll(&self) -> usize {
         self.help()
             .and_then(|help| help.read(|view| view.scroll))
@@ -388,7 +388,7 @@ impl HostViews {
         self.help_focus_pending = false;
     }
 
-    #[cfg(any(test, feature = "bundled-plugin-playbook"))]
+    #[cfg(any(test, feature = "playbook-host"))]
     /// Run `key` (a key name) through help as its focused region would:
     /// whether help took it.
     pub fn help_key(&self, key: &str) -> bool {

@@ -1719,16 +1719,16 @@ impl Write for RealAttachTerminal {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 struct HeadlessTerminalOutput {
     bytes: Vec<u8>,
     // Byte offsets serialize resize boundaries with writes without duplicating output.
     resizes: Vec<(usize, TerminalGeometry)>,
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 #[cfg_attr(
-    not(feature = "bundled-plugin-playbook"),
+    not(feature = "playbook-host"),
     expect(
         dead_code,
         reason = "tests drive the headless terminal; only the playbook engine reads its captured output"
@@ -1750,9 +1750,9 @@ pub struct HeadlessAttachTerminalHandle {
     attached_session_id: Arc<Mutex<Option<Uuid>>>,
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 #[cfg_attr(
-    not(feature = "bundled-plugin-playbook"),
+    not(feature = "playbook-host"),
     expect(
         dead_code,
         reason = "tests drive the headless terminal; only the playbook engine reads its captured output"
@@ -1860,13 +1860,13 @@ impl HeadlessAttachTerminalHandle {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 struct HeadlessPointerWriter {
     output: Arc<Mutex<HeadlessTerminalOutput>>,
     pending_output_chunks: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 impl Write for HeadlessPointerWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.output
@@ -1886,7 +1886,7 @@ impl Write for HeadlessPointerWriter {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 pub struct HeadlessAttachTerminal {
     pointer_terminal: bmux_attach_pipeline::terminal::TerminalIo<HeadlessPointerWriter>,
     #[cfg(test)]
@@ -1901,7 +1901,7 @@ pub struct HeadlessAttachTerminal {
     attached_session_id: Arc<Mutex<Option<Uuid>>>,
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 impl HeadlessAttachTerminal {
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> (Self, HeadlessAttachTerminalHandle) {
@@ -1960,7 +1960,7 @@ impl HeadlessAttachTerminal {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 impl Write for HeadlessAttachTerminal {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         #[cfg(test)]
@@ -1985,7 +1985,7 @@ impl Write for HeadlessAttachTerminal {
     }
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 impl AttachTerminal for HeadlessAttachTerminal {
     fn present_pointer_shape(
         &mut self,
@@ -2097,7 +2097,7 @@ impl AttachTerminal for HeadlessAttachTerminal {
 }
 
 #[cfg(all(
-    any(test, feature = "bundled-plugin-playbook"),
+    any(test, feature = "playbook-host"),
     any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -6701,7 +6701,7 @@ const fn provider_modifier_bits(modifiers: KeyModifiers) -> u8 {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Preserve legacy wrappers while threading an explicitly scoped observer through attach lifetime.
-#[cfg(feature = "bundled-plugin-playbook")]
+#[cfg(feature = "playbook-host")]
 pub async fn run_session_attach_with_terminal_config_observer<T: AttachTerminal + ?Sized>(
     client: BmuxClient,
     target: Option<&str>,
@@ -16233,7 +16233,7 @@ pub fn effective_attach_keybindings_from(
     entries
 }
 
-#[cfg(any(test, feature = "bundled-plugin-playbook"))] // The playbook simulator's.
+#[cfg(any(test, feature = "playbook-host"))] // The playbook simulator's.
 pub fn build_attach_help_lines(config: &BmuxConfig) -> Vec<String> {
     build_attach_help_lines_from(config, &filtered_attach_keybindings(config))
 }
@@ -20337,7 +20337,7 @@ const fn mouse_button_name(button: MouseButton) -> &'static str {
 
 /// The key name a plugin UI receives for `key` (a key event of the terminal
 /// library), as [`attach_input_key_name`] names terminal key events.
-#[cfg(any(test, feature = "bundled-plugin-playbook"))] // The playbook simulator's.
+#[cfg(any(test, feature = "playbook-host"))] // The playbook simulator's.
 pub fn help_key_name(key: &KeyEvent) -> Option<String> {
     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
         return None;

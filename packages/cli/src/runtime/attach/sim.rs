@@ -28,7 +28,7 @@ use std::time::Instant;
 use switchy_uuid::Uuid;
 
 #[cfg_attr(
-    not(feature = "bundled-plugin-playbook"),
+    not(feature = "playbook-host"),
     expect(
         dead_code,
         reason = "the playbook engine queries simulated screens; tests only render them"
@@ -53,7 +53,7 @@ pub struct AttachSimHarness {
 }
 
 #[cfg_attr(
-    not(feature = "bundled-plugin-playbook"),
+    not(feature = "playbook-host"),
     expect(
         dead_code,
         reason = "the playbook engine queries simulated screens; tests only render them"

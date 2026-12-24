@@ -11,7 +11,7 @@ pub mod drive;
 #[cfg(feature = "runtime")]
 pub mod engine;
 mod escape;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "host")]
 pub mod host;
 #[cfg(feature = "runtime")]
 pub mod interactive;
@@ -21,6 +21,8 @@ pub mod managed_display;
 pub mod parse_dsl;
 pub mod parse_toml;
 pub mod parser;
+#[cfg(feature = "runtime")]
+mod real_attach;
 mod report;
 #[cfg(feature = "runtime")]
 mod rt;
@@ -29,6 +31,8 @@ pub mod sandbox;
 #[cfg(feature = "runtime")]
 pub mod screen;
 pub mod subst;
+#[cfg(feature = "host")]
+pub mod terminal_input;
 #[cfg(feature = "runtime")]
 pub mod transport;
 pub mod types;
@@ -114,4 +118,28 @@ pub async fn run(
     host: std::sync::Arc<dyn host::HostAdapter>,
 ) -> bmux_error::Result<types::PlaybookResult> {
     engine::run_playbook(playbook, target_server, options, host).await
+}
+
+/// [`run`] for a command: Ctrl-C ends it, except in a managed run, whose owner
+/// stops it through its control file.
+///
+/// # Errors
+/// As [`run`], or interruption.
+#[cfg(feature = "runtime")]
+pub async fn run_command(
+    playbook: types::Playbook,
+    target_server: bool,
+    options: RunOptions,
+    host: std::sync::Arc<dyn host::HostAdapter>,
+) -> bmux_error::Result<types::PlaybookResult> {
+    let managed = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
+    // The future is large (notably on Windows); keep it off the caller's stack.
+    let run = Box::pin(run(playbook, target_server, options, host));
+    if managed {
+        return run.await;
+    }
+    switchy_async::select! {
+        result = run => result,
+        _ = rt::ctrl_c() => bmux_error::bail!("playbook interrupted by signal"),
+    }
 }

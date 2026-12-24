@@ -1,71 +1,182 @@
-//! Required application adapters for playbook execution.
+//! What playbook execution borrows from the bmux it runs in.
 //!
-//! These are primitive workflows, not an alternate action dispatcher. The library
-//! owns deadlines, scheduling, assertions, recording and settlement. Applications
-//! retain terminal acquisition, keymaps and the real attach pipeline.
+//! The engine owns deadlines, scheduling, assertions, recording and settlement.
+//! bmux keeps its keymap and its attach client: a playbook parses keys with the
+//! one and drives the other, headless. The playbook plugin reaches them through
+//! [`port`], built in and installed alike.
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::Result;
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
-use bmux_terminal::event::Event;
+use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
+
+pub mod port;
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+/// The keymap of one configuration, fed key by key.
 pub trait KeyProcessor: Send + Sync {
-    fn set_scroll_mode(&mut self, active: bool);
-    fn process_stroke(&mut self, stroke: KeyStroke) -> Vec<RuntimeAction>;
-    fn flush(&mut self) -> Vec<RuntimeAction>;
+    /// # Errors
+    /// The host is gone; so for every method here.
+    fn set_scroll_mode(&mut self, active: bool) -> Result<()>;
+    /// # Errors
+    /// The host is gone.
+    fn process_stroke(&mut self, stroke: KeyStroke) -> Result<Vec<RuntimeAction>>;
+    /// # Errors
+    /// The host is gone.
+    fn flush(&mut self) -> Result<Vec<RuntimeAction>>;
+}
+
+/// Input to a real attach, as its terminal would read it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AttachInput {
+    Key(KeyStroke),
+    Mouse(MouseEvent),
+    Paste(String),
+}
+
+/// Which session a real attach shows, and on which server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RealAttachRequest {
+    pub session_id: Uuid,
+    /// The context to select before attaching.
+    pub context_id: Option<Uuid>,
+    /// The sandbox whose server and configuration to use; the host's selected
+    /// runtime without one.
+    pub sandbox: Option<Roots>,
+    pub viewport: (u16, u16),
+    /// Where a managed run publishes its frames.
+    pub export: Option<ManagedExport>,
+}
+
+/// A bmux's directories.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Roots {
+    pub config: PathBuf,
+    pub runtime: PathBuf,
+    pub data: PathBuf,
+    pub state: PathBuf,
+}
+
+impl From<&ConfigPaths> for Roots {
+    fn from(paths: &ConfigPaths) -> Self {
+        Self {
+            config: paths.config_dir.clone(),
+            runtime: paths.runtime_dir.clone(),
+            data: paths.data_dir.clone(),
+            state: paths.state_dir.clone(),
+        }
+    }
+}
+
+impl From<Roots> for ConfigPaths {
+    fn from(roots: Roots) -> Self {
+        Self::new(roots.config, roots.runtime, roots.data, roots.state)
+    }
+}
+
+/// The attempt whose private root a managed run's frames go to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ManagedExport {
+    pub root: PathBuf,
+    pub generation: u64,
 }
 
 /// Acknowledged input is paired with the committed attach target, not merely
 /// enqueued. An unresolved delivery must fence subsequent input.
 pub trait RealAttach: Send + Sync {
-    fn send_event(&self, event: Event, deadline: Instant) -> HostFuture<'_, Uuid>;
+    fn send_input(&self, input: AttachInput, deadline: Instant) -> HostFuture<'_, Uuid>;
     /// Dispatch an action in the explicitly owned attach (never audience input).
     fn send_action(&self, action: String, deadline: Instant) -> HostFuture<'_, Uuid>;
     /// Effective key prefix of this acquired attach, not a runner default.
     fn prefix_chord(&self) -> &str;
+    /// # Errors
+    /// An input was not acknowledged, or the attach ended.
     fn ensure_input_resolved(&self) -> Result<()>;
     fn wait_until_ready(&self) -> HostFuture<'_, ()>;
     /// Resize the terminal and deliver the resize as acknowledged input.
     fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> HostFuture<'_, Uuid>;
-    fn attached_session_id(&self) -> Option<Uuid>;
+    /// The session it shows, once it attached.
+    ///
+    /// # Errors
+    /// The host is gone.
+    fn attached_session_id(&self) -> Result<Option<Uuid>>;
     /// The text of the screen as it is now, row by row.
+    ///
+    /// # Errors
+    /// The attach has drawn nothing since the last input, or ended.
     fn rendered_text(&self) -> Result<String>;
-    fn drain_output(&self) -> Vec<Vec<u8>>;
-    fn output_byte_count(&self) -> usize;
+    /// What the attach wrote since the last call.
+    ///
+    /// # Errors
+    /// The host is gone.
+    fn drain_output(&self) -> Result<Vec<Vec<u8>>>;
+    /// # Errors
+    /// The host is gone.
+    fn output_byte_count(&self) -> Result<usize>;
     fn detach(self: Box<Self>) -> HostFuture<'static, ()>;
 }
 
-/// Primitive operations on the application's existing simulation pipeline.
-/// Assertions and dispatch remain in the executor.
-pub trait AttachSimulation: Send {
-    fn seed_pane_lines(&mut self, lines: &[&str], row: u16, col: u16);
-    fn seed_vertical_split_panes(&mut self);
-    fn seed_floating_pane_layout(&mut self);
-    fn render(&mut self);
-    fn resize_viewport(&mut self, cols: u16, rows: u16);
-    fn rendered(&self) -> &str;
-    fn send_attach_chord(&mut self, chord: &str) -> Result<Vec<String>>;
-    fn effect_operations(&self) -> Vec<&'static str>;
-    fn locate_text(&self, text: &str) -> Option<LocatedText>;
-    fn mouse_event(&mut self, event: MouseEvent) -> Result<()>;
-    fn help_overlay_open(&self) -> bool;
-    fn help_overlay_scroll(&self) -> usize;
-    fn prompt_active(&self) -> bool;
-    fn selected_text(&mut self) -> Option<String>;
-    fn scrollback_active(&self) -> bool;
-    fn selection_active(&self) -> bool;
-    fn scrollback_cursor(&self) -> Option<(usize, usize)>;
+/// One operation on the host's attach simulation. Assertions and dispatch
+/// remain in the executor.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SimulationStep {
+    SeedPaneLines {
+        lines: Vec<String>,
+        row: u16,
+        col: u16,
+    },
+    SeedVerticalSplitPanes,
+    SeedFloatingPaneLayout,
+    Render,
+    ResizeViewport {
+        cols: u16,
+        rows: u16,
+    },
+    Mouse(MouseEvent),
 }
 
-#[derive(Clone, Copy, Debug)]
+/// What an attach simulation shows and holds.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SimulationState {
+    pub rendered: String,
+    pub effect_operations: Vec<String>,
+    pub help_overlay_open: bool,
+    pub help_overlay_scroll: usize,
+    pub prompt_active: bool,
+    pub scrollback_active: bool,
+    pub selection_active: bool,
+    pub scrollback_cursor: Option<(usize, usize)>,
+}
+
+/// The host's attach pipeline without a server.
+pub trait AttachSimulation: Send {
+    /// # Errors
+    /// The step cannot be applied, or the host is gone.
+    fn apply(&mut self, step: SimulationStep) -> Result<()>;
+    /// Send a key chord; returns the names of the actions it ran.
+    ///
+    /// # Errors
+    /// The chord does not parse, or the host is gone.
+    fn send_attach_chord(&mut self, chord: &str) -> Result<Vec<String>>;
+    /// # Errors
+    /// The host is gone.
+    fn state(&self) -> Result<SimulationState>;
+    /// # Errors
+    /// The host is gone.
+    fn locate_text(&self, text: &str) -> Result<Option<LocatedText>>;
+    /// # Errors
+    /// The host is gone.
+    fn selected_text(&mut self) -> Result<Option<String>>;
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct LocatedText {
     pub start_col: usize,
     pub end_col: usize,
@@ -73,7 +184,7 @@ pub struct LocatedText {
     pub row: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum MousePhase {
     Down,
     Up,
@@ -84,13 +195,13 @@ pub enum MousePhase {
     ScrollLeft,
     ScrollRight,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum MouseButton {
     Left,
     Right,
     Middle,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MouseEvent {
     pub phase: MousePhase,
     pub button: Option<MouseButton>,
@@ -98,96 +209,28 @@ pub struct MouseEvent {
     pub row: u16,
 }
 
-/// Required, caller-owned execution infrastructure. There is intentionally no
-/// default adapter: a non-CLI consumer must supply real capabilities explicitly.
+/// The bmux a playbook runs in. There is intentionally no default adapter: an
+/// application must supply real capabilities explicitly.
 pub trait HostAdapter: std::fmt::Debug + Send + Sync {
-    /// Execute batch work on the invoking application's reactor.
-    fn run_batch(
-        self: std::sync::Arc<Self>,
-        playbook: crate::types::Playbook,
-        target_server: bool,
-        options: crate::RunOptions,
-    ) -> Result<crate::types::PlaybookResult>;
-    /// Run the socket controller on the invoking application's reactor.
-    fn run_controller(
-        self: std::sync::Arc<Self>,
-        socket: Option<&str>,
-        record: bool,
-        viewport: (u16, u16),
-        shell: Option<&str>,
-        timeout: Option<std::time::Duration>,
-    ) -> Result<u8>;
-    /// Explicit caller-selected application runtime. None retains standalone defaults.
-    fn selected_runtime(&self) -> Option<(BmuxConfig, ConfigPaths)> {
-        None
-    }
+    /// The configuration and directories the invoking command selected. `None`
+    /// retains standalone defaults.
+    ///
+    /// # Errors
+    /// The host is gone.
+    fn selected_runtime(&self) -> Result<Option<(BmuxConfig, ConfigPaths)>>;
+    /// # Errors
+    /// `chord` does not parse, or the host is gone.
     fn parse_key_chord(&self, chord: &str) -> Result<Vec<KeyStroke>>;
-    fn key_processor(&self, config: &BmuxConfig) -> Box<dyn KeyProcessor>;
-    fn start_real_attach<'a>(
-        &'a self,
-        client: BmuxClient,
-        session_id: Uuid,
-        config: Option<BmuxConfig>,
-        paths: Option<ConfigPaths>,
-        viewport: (u16, u16),
-    ) -> HostFuture<'a, Box<dyn RealAttach>>;
+    /// # Errors
+    /// The host is gone.
+    fn key_processor(&self, config: &BmuxConfig) -> Result<Box<dyn KeyProcessor>>;
+    fn start_real_attach(&self, request: RealAttachRequest) -> HostFuture<'_, Box<dyn RealAttach>>;
+    /// # Errors
+    /// The host is gone.
     fn simulation(&self, cols: u16, rows: u16) -> Result<Box<dyn AttachSimulation>>;
 }
 
-/// Acquired application attach pipeline, consumed by execution-domain helpers.
-pub struct RealAttachRuntime(pub Box<dyn RealAttach>);
-impl RealAttachRuntime {
-    pub(crate) async fn send_paste(&self, text: &str, deadline: Instant) -> Result<()> {
-        self.wait_until_ready().await?;
-        self.send_event(Event::Paste(text.to_owned()), deadline)
-            .await?;
-        Ok(())
-    }
-    pub(crate) async fn send_chord(
-        &self,
-        host: &dyn HostAdapter,
-        chord: &str,
-        deadline: Instant,
-    ) -> Result<Uuid> {
-        self.wait_until_ready().await?;
-        let strokes = host.parse_key_chord(chord)?;
-        let mut target = None;
-        for stroke in strokes {
-            target = Some(
-                self.send_event(crate::engine::terminal_event_from_stroke(stroke), deadline)
-                    .await?,
-            );
-        }
-        target.ok_or_else(|| bmux_error::err!("real attachment chord delivered no events"))
-    }
-    pub(crate) fn ensure_input_resolved(&self) -> Result<()> {
-        self.0.ensure_input_resolved()
-    }
-    pub(crate) async fn wait_until_ready(&self) -> Result<()> {
-        self.0.wait_until_ready().await
-    }
-    pub(crate) async fn send_event(&self, event: Event, deadline: Instant) -> Result<Uuid> {
-        self.0.send_event(event, deadline).await
-    }
-    pub(crate) async fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> Result<Uuid> {
-        self.wait_until_ready().await?;
-        self.0.resize(cols, rows, deadline).await
-    }
-    pub(crate) fn record_pending_output(
-        &self,
-        track: &mut Option<crate::display_track::PlaybookDisplayTrackWriter>,
-    ) {
-        if let Some(track) = track.as_mut() {
-            for bytes in self.0.drain_output() {
-                if let Err(error) = track.record_frame_bytes(&bytes) {
-                    switchy_log::warn!(%error, "failed recording real-attach playbook output");
-                }
-            }
-        }
-    }
-    pub(crate) async fn detach(self) {
-        if let Err(error) = self.0.detach().await {
-            switchy_log::warn!(%error, "failed detaching real-attach playbook runtime");
-        }
-    }
+/// The time left until `deadline`.
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }

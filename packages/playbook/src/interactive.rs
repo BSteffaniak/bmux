@@ -668,6 +668,20 @@ struct ReadyMessage {
     sandbox_root: String,
 }
 
+/// What an interactive session runs.
+#[derive(Debug, Default)]
+pub struct InteractiveOptions {
+    /// Where to listen; in the sandbox by default.
+    pub socket: Option<String>,
+    pub record: bool,
+    pub viewport: (u16, u16),
+    pub shell: Option<String>,
+    /// How long the session may last; no limit by default.
+    pub session_timeout: Option<Duration>,
+    /// Folders of installed plugins the sandbox may load.
+    pub plugin_search_roots: Vec<std::path::PathBuf>,
+}
+
 /// Entry point for `bmux playbook interactive`.
 ///
 /// Handles Ctrl+C gracefully: on signal, the sandbox server is cleaned up
@@ -677,13 +691,16 @@ struct ReadyMessage {
 /// Returns an error if the interactive session fails.
 pub async fn run_interactive(
     host: std::sync::Arc<dyn crate::host::HostAdapter>,
-    socket_override: Option<&str>,
-    record: bool,
-    viewport_cols: u16,
-    viewport_rows: u16,
-    shell: Option<&str>,
-    session_timeout: Option<Duration>,
+    options: InteractiveOptions,
 ) -> Result<u8> {
+    let InteractiveOptions {
+        socket,
+        record,
+        viewport: (viewport_cols, viewport_rows),
+        shell,
+        session_timeout,
+        plugin_search_roots,
+    } = options;
     let plugins = super::types::PluginConfig::default();
 
     // 1. Start sandbox server.
@@ -696,7 +713,7 @@ pub async fn run_interactive(
 
     let env = std::collections::BTreeMap::new();
     let sandbox = SandboxServer::start(SandboxStartOptions {
-        shell,
+        shell: shell.as_deref(),
         input_profile: None,
         plugin_config: &plugins,
         startup_timeout: SERVER_STARTUP_TIMEOUT,
@@ -705,13 +722,14 @@ pub async fn run_interactive(
         binary: None,
         sandbox_config_file: None,
         bundled_plugin_ids: &[],
+        plugin_search_roots: &plugin_search_roots,
         recording_requested: record,
     })
     .await
     .context("failed starting sandbox server")?;
 
     // 2. Determine the IPC endpoint.
-    let endpoint = interactive_endpoint(socket_override, &sandbox);
+    let endpoint = interactive_endpoint(socket.as_deref(), &sandbox);
 
     // 3. Run the session with signal handling.
     //    On Ctrl+C, the sandbox is cleaned up via Drop when the select! drops
@@ -747,8 +765,7 @@ async fn run_interactive_session_managed(
     viewport_rows: u16,
     session_timeout: Option<Duration>,
 ) -> Result<u8> {
-    // Bind the listener using the cross-platform IPC transport.
-    let listener = bmux_ipc::transport::LocalIpcListener::bind(endpoint)
+    let listener = crate::rt::PrivateListener::bind(endpoint)
         .with_context(|| format!("failed binding interactive listener on {endpoint:?}"))?;
 
     // Print ready message to stdout.

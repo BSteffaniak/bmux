@@ -24,12 +24,14 @@ bmux_context_state = { workspace = true, optional = true }
 bmux_contexts_plugin_api = { workspace = true, optional = true }
 bmux_fonts = { workspace = true, optional = true, features = ["system"] }
 bmux_ipc = { workspace = true, optional = true }
-bmux_keybind = { workspace = true, optional = true }
-bmux_keyboard = { workspace = true, optional = true }
+bmux_keybind = { workspace = true, optional = true, features = ["serde"] }
+bmux_keyboard = { workspace = true, optional = true, features = ["serde"] }
 bmux_pane_runtime_plugin_api = { workspace = true, optional = true }
 bmux_pane_runtime_plugin_client = { workspace = true, optional = true }
 bmux_performance_plugin_api = { workspace = true, optional = true }
 bmux_performance_state = { workspace = true, optional = true }
+bmux_plugin = { workspace = true, optional = true }
+bmux_plugin_runtime = { workspace = true, optional = true }
 bmux_plugin_sdk = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true }
 bmux_recording_plugin_api = { workspace = true, optional = true }
@@ -89,6 +91,8 @@ fail-on-warnings = [
     "bmux_performance_plugin_api?/fail-on-warnings",
     "bmux_performance_state?/fail-on-warnings",
     "bmux_pane_runtime_plugin_client?/fail-on-warnings",
+    "bmux_plugin?/fail-on-warnings",
+    "bmux_plugin_runtime?/fail-on-warnings",
     "bmux_plugin_sdk?/fail-on-warnings",
     "bmux_sandbox_meta?/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
@@ -104,7 +108,20 @@ fail-on-warnings = [
     "bmux_unicode_segmentation?/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
 ]
+# What a bmux program offers the engine (see `host`), without the engine.
+host = [
+    "dep:bmux_config",
+    "dep:bmux_keybind",
+    "dep:bmux_keyboard",
+    "dep:bmux_plugin",
+    "dep:bmux_plugin_runtime",
+    "dep:bmux_plugin_sdk",
+    "dep:bmux_terminal",
+    "dep:bmux_terminal_grid",
+    "dep:serde_json",
+]
 runtime = [
+    "host",
     "dep:bmux_cell_geometry",
     "dep:bmux_fonts",
     "dep:bmux_raster",
@@ -117,26 +134,19 @@ runtime = [
     "dep:bmux_attach_token_state",
     "dep:bmux_client",
     "dep:bmux_clients_plugin_api",
-    "dep:bmux_config",
     "dep:bmux_contexts_plugin_api",
     "dep:bmux_context_state",
     "dep:bmux_ipc",
-    "dep:bmux_keybind",
-    "dep:bmux_keyboard",
     "dep:bmux_pane_runtime_plugin_api",
     "dep:bmux_pane_runtime_plugin_client",
     "dep:bmux_performance_plugin_api",
     "dep:bmux_performance_state",
-    "dep:bmux_plugin_sdk",
     "dep:bmux_recording_plugin_api",
     "dep:bmux_recording_protocol",
     "dep:bmux_sandbox_meta",
     "dep:bmux_session_models",
     "dep:bmux_sessions_plugin_api",
     "dep:bmux_tabs_plugin_api",
-    "dep:bmux_terminal_grid",
-    "dep:bmux_terminal",
-    "dep:serde_json",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

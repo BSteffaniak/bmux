@@ -1,7 +1,8 @@
 //! Socket-controlled sandbox command, executed in the invoking process.
 use bmux_cli_args::Parser;
-use bmux_error::Result;
+use bmux_playbook::interactive::{InteractiveOptions, run_interactive};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
+use std::io::Write as _;
 
 bmux_cli_args::args! {
 struct Args {
@@ -26,29 +27,27 @@ impl Parser for Args {
     }
 }
 
-pub(super) fn run(
-    host: Option<super::ExecutionHost>,
-    ctx: &NativeCommandContext,
+pub(super) async fn run(
+    host: super::ExecutionHost,
+    ctx: NativeCommandContext,
 ) -> Result<i32, PluginCommandError> {
     let args = Args::try_parse_from(
         std::iter::once("bmux playbook interactive")
             .chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
-    let host = host.ok_or_else(|| {
-        PluginCommandError::unavailable(
-            "`bmux playbook interactive` needs a bmux with the playbook plugin built in, not installed",
-        )
-    })?;
-    let viewport = bmux_playbook::parse_viewport_string(&args.viewport)
-        .map_err(|e| PluginCommandError::failed(format!("{e:#}")))?;
-    host.run_controller(
-        args.socket.as_deref(),
-        args.record,
-        viewport,
-        args.shell.as_deref(),
-        args.timeout.map(std::time::Duration::from_secs),
-    )
-    .map(i32::from)
-    .map_err(|e| PluginCommandError::failed(format!("{e:#}")))
+    let failed = |e: bmux_error::Error| PluginCommandError::failed(format!("{e:#}"));
+    let options = InteractiveOptions {
+        viewport: bmux_playbook::parse_viewport_string(&args.viewport).map_err(failed)?,
+        socket: args.socket,
+        record: args.record,
+        shell: args.shell,
+        session_timeout: args.timeout.map(std::time::Duration::from_secs),
+        plugin_search_roots: super::batch::plugin_search_roots(&ctx),
+    };
+    let result = run_interactive(host, options).await;
+    // A dynamic library has its own standard output buffer, which nothing
+    // flushes when the program exits.
+    let _ = std::io::stdout().flush();
+    result.map(i32::from).map_err(failed)
 }

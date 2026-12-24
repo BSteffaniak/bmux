@@ -18,7 +18,7 @@ mod interactive;
 mod offline;
 mod runner;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bmux_playbook_plugin_api::playbook_types::{Attempt, PlaybookError, Preparation};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -27,12 +27,13 @@ use bmux_plugin_sdk::rt::io::HostIo;
 
 use crate::declaration::provides::{playbook_commands, playbook_state};
 
-pub type ExecutionHost = Arc<dyn bmux_playbook::host::HostAdapter>;
+type ExecutionHost = Arc<dyn bmux_playbook::host::HostAdapter>;
 
 #[derive(Default)]
 pub struct PlaybookPlugin {
-    batch_host: Option<ExecutionHost>,
-    interactive_host: Option<ExecutionHost>,
+    /// The bmux running this plugin's commands; an instance a server keeps for
+    /// managed runs has none, and runs none.
+    host: Mutex<Option<ExecutionHost>>,
     runner: Arc<Mutex<runner::Owner>>,
     poller: Mutex<Option<Poller>>,
 }
@@ -86,13 +87,11 @@ impl declaration::Commands for PlaybookPlugin {
     }
 
     async fn run(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        let host = self.batch_host.clone();
-        run_sync(cx, "run", move || batch::run(host, &context)).await
+        batch::run(self.host()?, cx, context).await
     }
 
-    async fn interactive(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        let host = self.interactive_host.clone();
-        run_sync(cx, "interactive", move || interactive::run(host, &context)).await
+    async fn interactive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        interactive::run(self.host()?, context).await
     }
 
     async fn drive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
@@ -227,14 +226,19 @@ impl Plugin for PlaybookPlugin {
             .commands::<dyn declaration::Commands>();
         // `drive` and `playbook` connect to the servers they start, and end
         // cleanly on Ctrl-C.
+        // `interactive` listens for the program that drives it.
         d.host_io(HostIo::UnixConnect)
             .host_io(HostIo::NamedPipeConnect)
+            .host_io(HostIo::UnixListen)
+            .host_io(HostIo::NamedPipeListen)
             .host_io(HostIo::Signal);
     }
 
     // Starting the poller only spawns its thread; nothing here suspends.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
-    async fn activate(&self, _cx: &mut Activation) -> author::Result<()> {
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        *self.host.lock().unwrap_or_else(PoisonError::into_inner) =
+            bmux_playbook::host::port::take(cx.capabilities());
         self.start_poller()
     }
 
@@ -296,6 +300,16 @@ fn with_owner<T>(
 }
 
 impl PlaybookPlugin {
+    fn host(&self) -> Result<ExecutionHost, PluginCommandError> {
+        self.host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| {
+                PluginCommandError::unavailable("this program offers playbooks no terminal")
+            })
+    }
+
     /// Run one owner operation on the host's blocking pool: owner work reads
     /// files, spawns runners and contends with the poller for the owner lock.
     async fn owned<T: Send + 'static>(
@@ -358,29 +372,6 @@ impl PlaybookPlugin {
             .take();
         poller.map_or(Ok(()), stop_poller)
     }
-}
-
-/// Bind the caller's execution adapters: `interactive_host` for `playbook
-/// interactive`, `batch_host` (with the selected runtime) for `playbook run`.
-///
-/// # Panics
-/// Panics if the embedded playbook declaration is invalid.
-#[must_use]
-pub fn with_execution_host(
-    interactive_host: ExecutionHost,
-    batch_host: ExecutionHost,
-) -> bmux_plugin_sdk::definition::PluginDefinition {
-    bmux_plugin_sdk::author::definition::<PlaybookPlugin>(
-        declaration::PLUGIN_MANIFEST,
-        declaration::SERVICE_CONTRACTS,
-        move |_| {
-            let mut plugin = PlaybookPlugin::default();
-            plugin.batch_host = Some(batch_host.clone());
-            plugin.interactive_host = Some(interactive_host.clone());
-            Ok(plugin)
-        },
-    )
-    .expect("embedded playbook declaration must be valid")
 }
 
 bmux_plugin_sdk::plugin!(PlaybookPlugin);

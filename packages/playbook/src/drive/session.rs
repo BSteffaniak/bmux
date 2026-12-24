@@ -381,6 +381,7 @@ pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
             binary: None,
             sandbox_config_file: None,
             bundled_plugin_ids: &[],
+            plugin_search_roots: &[],
         },
     )?;
     // A program launched directly needs no shell integration (whose callback

@@ -55,7 +55,7 @@ mod plugin_invoke;
 mod plugin_kernel;
 mod plugin_runtime;
 pub mod priority;
-#[cfg(feature = "bundled-plugin-playbook")]
+#[cfg(feature = "playbook-host")]
 pub use plugin_runtime::RuntimeCommandState;
 #[cfg(feature = "docs-test")]
 pub use plugin_runtime::bundled_cli_command_for_docs;

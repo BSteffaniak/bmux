@@ -3579,7 +3579,8 @@ fn sessions_terminal(state: &RuntimeCommandState) -> Arc<bmux_plugin::Activation
 
 /// Offer `loaded` the host ports of this standalone invocation, in either
 /// packaging mode: the sessions plugin's terminal commands and the
-/// connections plugin's kiosk attach run on this process's terminal.
+/// connections plugin's kiosk attach run on this process's terminal, and the
+/// playbook plugin's runs use its keymap and attach client.
 fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin) -> Result<()> {
     if loaded.declaration.id.as_str() == "bmux.sessions" {
         loaded.bind_activation_binder(sessions_terminal(state))?;
@@ -3588,6 +3589,15 @@ fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin)
     if loaded.declaration.id.as_str() == "bmux.connections" {
         loaded.bind_activation_binder(bmux_connections_plugin_client::kiosk_attach::binder(
             Arc::new(|grant| block_on_command(super::kiosk_cli::attach_authorized(grant))),
+        ))?;
+    }
+    #[cfg(feature = "playbook-host")]
+    if loaded.declaration.id.as_str() == "bmux.playbook" {
+        loaded.bind_activation_binder(bmux_playbook::host::port::binder(
+            crate::playbook::engine::command_host(
+                Some((state.config.clone(), state.paths.clone())),
+                Some(state.clone()),
+            ),
         ))?;
     }
     Ok(())
@@ -3623,17 +3633,6 @@ fn standalone_provider_definitions(
     definitions.insert(
         "bmux.performance".into(),
         bmux_performance_plugin::client_definition(local_server_preflight),
-    );
-    #[cfg(feature = "bundled-plugin-playbook")]
-    definitions.insert(
-        "bmux.playbook".into(),
-        bmux_playbook_plugin::with_execution_host(
-            crate::playbook::engine::host(),
-            crate::playbook::engine::command_host(
-                Some((state.config.clone(), state.paths.clone())),
-                Some(state.clone()),
-            ),
-        ),
     );
     // Capture the selected invocation's configuration now. Lifecycle polling may
     // run on another thread; factories must not consult command-state TLS.

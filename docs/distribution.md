@@ -130,11 +130,6 @@ What published builds contain is `bmux_cli`'s `release` feature;
 that most people want come first in the marketplace: name them in `featured` in
 `scripts/publish-plugin-release.sh`.
 
-One plugin loses something when it is installed instead of built in: the
-playbook plugin validates and compares playbooks, but `playbook run`,
-`playbook interactive` and `playbook cleanup` use bmux's own attach code and say
-that they need a build with the plugin.
-
 Nothing is published until the signing key exists. To set it up, once:
 
 ```sh

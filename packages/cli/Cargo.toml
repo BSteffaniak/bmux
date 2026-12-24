@@ -65,7 +65,7 @@ bmux_pane_runtime_plugin_client = { workspace = true }
 bmux_performance_plugin_api     = { workspace = true }
 bmux_performance_state          = { workspace = true }
 bmux_permissions_plugin_api     = { workspace = true }
-bmux_playbook                   = { workspace = true, features = ["runtime"], optional = true }
+bmux_playbook                   = { workspace = true, features = ["host"], optional = true }
 bmux_plugin                     = { workspace = true, features = ["tui"] }
 bmux_plugin_sdk                 = { workspace = true }
 # `plugin invoke` converts JSON through the contract embedded in manifests.
@@ -255,6 +255,7 @@ everyday-plugins = [
     "bundled-visual-adapters",
     "cluster-attach",
     "decoration-renderer",
+    "playbook-host",
     "saved-hosts",
     "bundled-plugin-cli",
     "bundled-plugin-clients",
@@ -469,7 +470,11 @@ bundled-plugin-marketplace = ["dep:bmux_marketplace_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
 bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
-bundled-plugin-playbook = ["dep:bmux_playbook", "dep:bmux_playbook_plugin"]
+bundled-plugin-playbook = [
+    "bmux_playbook/runtime",
+    "dep:bmux_playbook_plugin",
+    "playbook-host",
+]
 bundled-plugin-ports = ["dep:bmux_ports_plugin"]
 bundled-plugin-presenter = ["dep:bmux_presenter_plugin"]
 bundled-plugin-prompted-actions = ["dep:bmux_prompted_actions_plugin"]
@@ -491,6 +496,10 @@ cluster-attach = ["dep:bmux_cluster_plugin_client"]
 # Draws the scenes a server's decoration plugin sends, however that plugin was
 # installed.
 decoration-renderer = ["dep:bmux_decoration_plugin_renderer"]
+
+# What playbooks borrow from the bmux they run in, for the playbook plugin
+# bundled here or installed: the keymap and a headless attach.
+playbook-host = ["dep:bmux_playbook"]
 
 # Connects to the hosts the connections plugin saved, however that plugin was
 # installed, and attaches for its kiosk command.

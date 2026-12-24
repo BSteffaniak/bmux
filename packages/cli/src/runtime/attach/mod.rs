@@ -38,7 +38,7 @@ pub mod runtime;
 pub mod scrollback_cache;
 pub mod scrollback_fetch;
 mod scrollback_modes;
-#[cfg(any(test, feature = "bundled-plugin-playbook"))]
+#[cfg(any(test, feature = "playbook-host"))]
 pub mod sim;
 pub mod state;
 mod terminal_outputs;

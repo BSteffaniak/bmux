@@ -75,7 +75,7 @@ world playbook {
 
 component {
     name "bmux Playbook";
-    description "Check and compare terminal scripts (running them needs a full bmux build)";
+    description "Script terminal programs and bmux itself, and check what they show";
     roles backend frontend;
     execution native-fast;
 }

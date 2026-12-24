@@ -72,6 +72,15 @@ impl ManagedRun {
         }))
     }
 
+    /// Where this run's attach frames go.
+    #[must_use]
+    pub fn export(&self) -> crate::host::ManagedExport {
+        crate::host::ManagedExport {
+            root: self.root.clone(),
+            generation: self.generation,
+        }
+    }
+
     fn control(&self) -> Result<Control> {
         use std::io::Read;
         let mut bytes = Vec::new();
