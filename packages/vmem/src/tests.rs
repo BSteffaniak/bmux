@@ -383,3 +383,54 @@ mod os_only {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+#[test]
+fn freed_blocks_go_back_to_the_system() {
+    const BLOCK: usize = 8 * 1024;
+    const TOTAL: usize = 64 * 1024 * 1024;
+    let resident = || crate::backend::resident().unwrap();
+    let mut blocks: Vec<Vec<u8>> = (0..TOTAL / BLOCK).map(|_| vec![1; BLOCK]).collect();
+    // The last block stays, so the allocator cannot shrink its heap by itself.
+    let last = blocks.pop();
+    let full = resident();
+    drop(blocks);
+    crate::release_free_memory();
+    assert!(resident() + TOTAL / 2 < full, "{} of {full}", resident());
+    drop(last);
+
+    // A thread's heap shrinks by itself (by the thread's end at the latest, when its cache is
+    // freed), however large a block was freed before.
+    crate::limit_free_memory(4 << 20);
+    drop(std::hint::black_box(vec![1_u8; 24 << 20]));
+    let full = std::thread::spawn(move || {
+        let blocks: Vec<Vec<u8>> = (0..TOTAL / BLOCK).map(|_| vec![1; BLOCK]).collect();
+        let full = resident();
+        drop(blocks);
+        full
+    })
+    .join()
+    .unwrap();
+    assert!(resident() + TOTAL / 2 < full, "{} of {full}", resident());
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+#[test]
+fn threads_that_touched_much_are_told_from_others() {
+    let touched = |bytes: usize| {
+        std::thread::spawn(move || {
+            let block = std::hint::black_box(vec![1_u8; bytes]);
+            drop(block);
+            crate::backend::thread_touched().unwrap()
+        })
+        .join()
+        .unwrap()
+    };
+    assert!(touched(1 << 20) < super::HEAVY_THREAD);
+    // (Transparent huge pages take one fault for 512 small ones.)
+    if std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+        .is_ok_and(|s| !s.contains("[always]"))
+    {
+        assert!(touched(super::HEAVY_THREAD) >= super::HEAVY_THREAD);
+    }
+}

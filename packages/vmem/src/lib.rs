@@ -68,6 +68,42 @@ pub use error::{Error, Result};
 pub use options::{Decommit, Protection, ReservationOptions};
 pub use reservation::{CommittedRuns, Reservation};
 
+/// Gives the memory `malloc` holds free back to the operating system, where it can.
+///
+/// glibc keeps freed blocks of a large heap for the process otherwise. For after a large heap
+/// was freed as a whole: it walks every free block.
+pub fn release_free_memory() {
+    backend::release_free_memory();
+}
+
+/// Has `malloc` keep at most `bytes` free at the end of each of its heaps, for the whole
+/// process.
+///
+/// glibc has a heap for every few threads and starts with a low limit, but raises it, up to
+/// 64 MiB a heap, when a large block is freed; [`release_free_memory`] does not shrink the
+/// heaps of threads. Blocks larger than `bytes` get mappings of their own, which end with
+/// them. Limits set in the environment stay.
+pub fn limit_free_memory(bytes: usize) {
+    backend::limit_free_memory(bytes);
+}
+
+/// [`release_free_memory`] at the end of a thread that used a lot of memory and freed it.
+///
+/// That is one that touched 64 MiB or more, or any in a process that takes 256 MiB. A no-op
+/// for others: their memory is soon used again.
+pub fn release_thread_memory() {
+    if backend::thread_touched().is_some_and(|bytes| bytes >= HEAVY_THREAD)
+        || backend::resident().is_some_and(|bytes| bytes >= HEAVY_PROCESS)
+    {
+        release_free_memory();
+    }
+}
+
+/// See [`release_thread_memory`].
+const HEAVY_THREAD: usize = 64 << 20;
+/// See [`release_thread_memory`].
+const HEAVY_PROCESS: usize = 256 << 20;
+
 /// The [`Native`] backend's page size in bytes: the unit of protection and of commit.
 ///
 /// Queried from the operating system once and cached.

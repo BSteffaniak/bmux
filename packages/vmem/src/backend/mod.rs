@@ -21,6 +21,67 @@ pub type Native = Os;
 #[cfg(not(all(any(unix, windows), not(miri), not(target_os = "emscripten"))))]
 pub type Native = Heap;
 
+/// See [`crate::release_free_memory`].
+pub fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+    // SAFETY: `malloc_trim` takes the allocator's own locks and touches only free memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// See [`crate::limit_free_memory`].
+pub fn limit_free_memory(bytes: usize) {
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+    {
+        let set = ["MALLOC_TRIM_THRESHOLD_", "MALLOC_MMAP_THRESHOLD_"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        if !set {
+            let bytes = i32::try_from(bytes).unwrap_or(i32::MAX);
+            // SAFETY: `mallopt` takes the allocator's lock and sets two of its parameters.
+            unsafe {
+                libc::mallopt(libc::M_TRIM_THRESHOLD, bytes);
+                libc::mallopt(libc::M_MMAP_THRESHOLD, bytes);
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", not(miri))))]
+    let _ = bytes;
+}
+
+/// The process's resident memory in bytes, where the system says.
+pub fn resident() -> Option<usize> {
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+    {
+        let pages = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let pages: usize = pages.split(' ').nth(1)?.parse().ok()?;
+        pages.checked_mul(crate::page_size())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", not(miri))))]
+    None
+}
+
+/// About the memory the current thread touched for the first time, in bytes: what it allocated,
+/// less what the allocator gave out again (and less than that with transparent huge pages,
+/// which count as one page each). `None` where the system does not say.
+pub fn thread_touched() -> Option<usize> {
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: `getrusage` fills the whole structure when it returns 0.
+        let usage = unsafe {
+            (libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) == 0)
+                .then(|| usage.assume_init())
+        }?;
+        usize::try_from(usage.ru_minflt)
+            .ok()?
+            .checked_mul(crate::page_size())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu", not(miri))))]
+    None
+}
+
 /// A source of reservations. Sealed: [`Os`] and [`Heap`] are the implementations.
 pub trait Backend: sealed::Sealed {
     /// A short name for diagnostics (`"unix"`, `"windows"` or `"heap"`).
