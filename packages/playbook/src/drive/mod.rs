@@ -24,7 +24,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use bmux_client::BmuxClient;
 use bmux_error::{Context as _, Result, bail};
 use serde::Serialize;
 
@@ -32,7 +31,7 @@ pub use lint::{Finding, LintReport, Severity};
 pub use observe::{Observation, ScreenDetail};
 pub use settle::Settled;
 
-use session::SessionRecord;
+use session::{Connection, SessionRecord};
 use settle::SettleOptions;
 
 /// Default quiet window: output and CPU still for this long means settled.
@@ -328,7 +327,7 @@ impl Driver {
             return Err(error);
         }
         let started = async {
-            let mut client = session::connect(&dir).await?;
+            let mut client = session::connect_for(&dir, options.timeout).await?;
             let execution = session::launch(
                 &mut client,
                 session::LaunchOptions {
@@ -396,7 +395,7 @@ impl Driver {
     ) -> Result<Report> {
         let (dir, mut record) = session::resolve_session(name)?;
         let _lock = session::lock_session(&dir)?;
-        let mut client = session::connect(&dir).await?;
+        let mut client = session::connect_for(&dir, timeout).await?;
         let status = session::status(&mut client, &record).await?;
         if !settle::is_running(&status) {
             let exited = settle::exited_from_status(&status, Duration::ZERO);
@@ -591,7 +590,7 @@ impl Driver {
         );
         let (dir, mut record) = session::resolve_session(name)?;
         let _lock = session::lock_session(&dir)?;
-        let mut client = session::connect(&dir).await?;
+        let mut client = session::connect_for(&dir, timeout).await?;
         session::resize(&mut client, &record, cols, rows).await?;
         record.cols = cols;
         record.rows = rows;
@@ -797,7 +796,7 @@ impl Driver {
     ) -> Result<Report> {
         let (dir, mut record) = session::resolve_session(name)?;
         let _lock = session::lock_session(&dir)?;
-        let mut client = session::connect(&dir).await?;
+        let mut client = session::connect_for(&dir, timeout).await?;
         let mut report = Report::new(&record.name, describe_wait(&condition));
         let start = Instant::now();
         let pattern = match &condition {
@@ -915,7 +914,7 @@ impl Driver {
 
     async fn lint_report(
         &self,
-        client: &mut BmuxClient,
+        client: &mut Connection,
         record: &SessionRecord,
         exited: bool,
     ) -> Result<LintReport> {
@@ -1092,7 +1091,7 @@ impl Driver {
     /// The current screen with title, against the previous observation.
     async fn observe(
         &self,
-        client: &mut BmuxClient,
+        client: &mut Connection,
         record: &SessionRecord,
     ) -> Result<Observation> {
         let screen = session::screen(client, record).await?;
@@ -1110,7 +1109,7 @@ impl Driver {
     async fn finish_action(
         &self,
         dir: &Path,
-        client: &mut BmuxClient,
+        client: &mut Connection,
         record: &mut SessionRecord,
         report: &mut Report,
         settled: Settled,

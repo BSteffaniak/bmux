@@ -7,6 +7,7 @@
 mod stable_executable;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 /// The program under test: a prompt that echoes one line, then leaves the
 /// alternate screen on when it exits (a bug lint must report).
@@ -165,6 +166,87 @@ fn drive_acts_observes_lints_and_replays() {
     assert!(
         report.contains("PASS at 60x10") && report.contains("PASS at 30x6"),
         "{report}"
+    );
+}
+
+/// A session's server, stopped and continued as by a machine too busy to run it.
+struct Server(String);
+
+impl Server {
+    fn start(home: &Home) -> Self {
+        let started = home.drive(&[
+            "start",
+            "--name",
+            "late",
+            "--no-screen",
+            "--",
+            "sh",
+            "-c",
+            PROGRAM,
+        ]);
+        assert!(started.status.success(), "{}", shown(&started));
+        let pid = std::fs::read_to_string(home.path().join("drive/late/sb/r/server.pid"))
+            .expect("the session server's pid");
+        Self(pid.trim().to_owned())
+    }
+
+    fn signal(&self, name: &str) {
+        let sent = Command::new("kill")
+            .args([name, &self.0])
+            .status()
+            .expect("run kill");
+        assert!(sent.success(), "kill {name}");
+    }
+}
+
+fn shown(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// One answer slower than the configured 5 seconds does not end a wait that has time left.
+#[test]
+fn a_wait_outlasts_a_server_that_answers_late() {
+    let home = Home::new();
+    let server = Server::start(&home);
+    server.signal("-STOP");
+    let waited = std::thread::scope(|scope| {
+        let wait = scope
+            .spawn(|| home.drive(&["wait", "--text", "ready>", "--timeout", "60", "--no-screen"]));
+        std::thread::sleep(Duration::from_secs(8));
+        server.signal("-CONT");
+        wait.join().expect("wait for the text")
+    });
+    assert!(waited.status.success(), "{}", shown(&waited));
+}
+
+/// A server that stops answering for good ends a wait at the wait's own deadline, not a
+/// whole timeout after the last request.
+#[test]
+fn a_wait_ends_at_its_deadline_when_the_server_never_answers() {
+    let home = Home::new();
+    let server = Server::start(&home);
+    let started = Instant::now();
+    let (waited, took) = std::thread::scope(|scope| {
+        let wait = scope.spawn(|| {
+            let waited = home.drive(&["wait", "--text", "never", "--timeout", "20", "--no-screen"]);
+            (waited, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_secs(12));
+        server.signal("-STOP");
+        let ended = wait.join();
+        server.signal("-CONT");
+        ended.expect("wait for the text")
+    });
+    assert!(!waited.status.success(), "{}", shown(&waited));
+    // Asked again with the whole timeout, the last request would end after 32 seconds.
+    assert!(
+        (Duration::from_secs(20)..Duration::from_secs(30)).contains(&took),
+        "took {took:?}: {}",
+        shown(&waited)
     );
 }
 

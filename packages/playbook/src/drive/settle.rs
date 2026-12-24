@@ -10,12 +10,11 @@
 
 use std::time::{Duration, Instant};
 
-use bmux_client::BmuxClient;
 use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as execution;
 use serde::Serialize;
 
-use super::session::{self, SessionRecord};
+use super::session::{self, Connection, SessionRecord};
 
 #[derive(Debug, Clone, Copy)]
 pub struct SettleOptions {
@@ -125,7 +124,7 @@ pub fn is_running(status: &execution::TerminalExecutionStatus) -> bool {
 
 /// Wait until the program settles, exits, or the timeout passes.
 pub async fn settle(
-    client: &mut BmuxClient,
+    client: &mut Connection,
     record: &SessionRecord,
     options: SettleOptions,
 ) -> Result<Settled> {

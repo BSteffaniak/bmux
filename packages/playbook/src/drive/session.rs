@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bmux_client::BmuxClient;
-use bmux_config::ConfigPaths;
+use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context as _, Result, bail};
 use bmux_pane_runtime_plugin_api::{
     pane_runtime_environment_v1 as environment, pane_runtime_execution_v4 as execution,
@@ -284,15 +284,64 @@ pub fn lock_session(dir: &Path) -> Result<SessionLock> {
     Ok(SessionLock(file))
 }
 
-pub async fn connect(dir: &Path) -> Result<BmuxClient> {
-    BmuxClient::connect_with_paths(&sandbox_paths(dir), "bmux-drive")
-        .await
-        .map_err(|error| {
-            bmux_error::err!(
-                "the session's bmux server is not reachable ({error}); it may have been stopped. \
-                 Remove it with `bmux drive stop` and start again"
-            )
-        })
+/// A connection to a session's server, for one command.
+pub struct Connection {
+    client: BmuxClient,
+    /// The configured time for one request.
+    configured: Duration,
+    /// When the command's own `--timeout` runs out.
+    deadline: Option<Instant>,
+}
+
+impl Connection {
+    /// The client, whose next request may take what is left of the command's time: a
+    /// busy machine can hold up one answer longer than the configured timeout.
+    fn client(&mut self) -> &mut BmuxClient {
+        let left = self
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        self.client
+            .set_request_timeout(request_timeout(self.configured, left));
+        &mut self.client
+    }
+}
+
+/// How long one request may take, with `left` of the command's time: at least what is
+/// configured, so a command short of time still hears from a server that answers.
+fn request_timeout(configured: Duration, left: Option<Duration>) -> Duration {
+    left.map_or(configured, |left| left.max(configured))
+}
+
+pub async fn connect(dir: &Path) -> Result<Connection> {
+    connect_until(dir, None).await
+}
+
+/// Connect for a command that may take `timeout` from now.
+pub async fn connect_for(dir: &Path, timeout: Duration) -> Result<Connection> {
+    // A timeout too long for the clock is no deadline that could be kept.
+    connect_until(dir, Instant::now().checked_add(timeout)).await
+}
+
+async fn connect_until(dir: &Path, deadline: Option<Instant>) -> Result<Connection> {
+    let configured = Duration::from_millis(BmuxConfig::load()?.general.server_timeout.max(1));
+    let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let client = BmuxClient::connect_with_paths_and_timeout(
+        &sandbox_paths(dir),
+        "bmux-drive",
+        request_timeout(configured, left),
+    )
+    .await
+    .map_err(|error| {
+        bmux_error::err!(
+            "the session's bmux server is not reachable ({error}); it may have been stopped. \
+             Remove it with `bmux drive stop` and start again"
+        )
+    })?;
+    Ok(Connection {
+        client,
+        configured,
+        deadline,
+    })
 }
 
 /// Options for starting a program.
@@ -363,12 +412,16 @@ pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
 /// that is already gone still has its directory removed.
 pub async fn stop_server(dir: &Path) -> Result<()> {
     let pid = server_pid(dir);
-    if let Ok(mut client) = connect(dir).await {
-        let _ = switchy_async::time::timeout(Duration::from_secs(10), client.stop_server()).await;
+    if let Ok(mut connection) = connect(dir).await {
+        let _ = switchy_async::time::timeout(
+            Duration::from_secs(10),
+            connection.client().stop_server(),
+        )
+        .await;
     }
     // The server writes its last state while exiting: wait for the process.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while pid.is_some_and(process_alive) && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pid.is_some_and(process_alive) && Instant::now() < deadline {
         switchy_async::time::sleep(Duration::from_millis(25)).await;
     }
     let mut attempt = 0;
@@ -415,7 +468,7 @@ fn process_alive(_pid: u32) -> bool {
 /// given exactly (the caller's, plus overrides), so it runs as it would in the
 /// agent's own shell.
 pub async fn launch(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     options: LaunchOptions,
 ) -> Result<execution::TerminalExecutionRef> {
     let program_options = execution::TerminalProgramOptions {
@@ -427,10 +480,13 @@ pub async fn launch(
         rows: options.rows,
     };
     let mutation = Uuid::new_v4();
-    let exact = environment::client::capabilities(client).await.unwrap_or(0) == 2;
+    let exact = environment::client::capabilities(connection.client())
+        .await
+        .unwrap_or(0)
+        == 2;
     let reservation = if exact {
         environment::client::reserve(
-            client,
+            connection.client(),
             mutation,
             program_options,
             program_environment(&options.env),
@@ -439,11 +495,11 @@ pub async fn launch(
     } else {
         let mut program_options = program_options;
         program_options.env = options.env;
-        execution::client::reserve(client, mutation, program_options).await
+        execution::client::reserve(connection.client(), mutation, program_options).await
     }
     .map_err(|error| bmux_error::err!("reserving the program failed: {error}"))?
     .map_err(|error| bmux_error::err!("reserving the program failed: {error:?}"))?;
-    let receipt = execution::client::launch(client, reservation)
+    let receipt = execution::client::launch(connection.client(), reservation)
         .await
         .map_err(|error| bmux_error::err!("launching the program failed: {error}"))?
         .map_err(|error| bmux_error::err!("launching the program failed: {error:?}"))?;
@@ -515,23 +571,23 @@ fn program_environment(overrides: &BTreeMap<String, String>) -> Vec<environment:
 }
 
 pub async fn status(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
 ) -> Result<execution::TerminalExecutionStatus> {
-    execution::client::status(client, record.execution())
+    execution::client::status(connection.client(), record.execution())
         .await
         .map_err(|error| bmux_error::err!("program status unavailable: {error}"))?
         .map_err(|error| bmux_error::err!("program status unavailable: {error:?}"))
 }
 
 pub async fn screen(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
 ) -> Result<execution::TerminalExecutionScreen> {
     // The pointer-aware representation: the plain one refuses screens whose
     // program (or an attached client) set mouse pointer shapes.
     bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::client::screen(
-        client,
+        connection.client(),
         GRID_FORMAT_VERSION,
         record.execution(),
     )
@@ -540,8 +596,12 @@ pub async fn screen(
     .map_err(|error| bmux_error::err!("screen unavailable: {error:?}"))
 }
 
-pub async fn send(client: &mut BmuxClient, record: &SessionRecord, data: Vec<u8>) -> Result<()> {
-    execution::client::send(client, record.execution(), data)
+pub async fn send(
+    connection: &mut Connection,
+    record: &SessionRecord,
+    data: Vec<u8>,
+) -> Result<()> {
+    execution::client::send(connection.client(), record.execution(), data)
         .await
         .map_err(|error| bmux_error::err!("sending input failed: {error}"))?
         .map_err(|error| match error {
@@ -554,24 +614,24 @@ pub async fn send(client: &mut BmuxClient, record: &SessionRecord, data: Vec<u8>
 }
 
 pub async fn resize(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
     cols: u16,
     rows: u16,
 ) -> Result<()> {
-    execution::client::resize(client, record.execution(), cols, rows)
+    execution::client::resize(connection.client(), record.execution(), cols, rows)
         .await
         .map_err(|error| bmux_error::err!("resize failed: {error}"))?
         .map_err(|error| bmux_error::err!("resize failed: {error:?}"))
 }
 
 pub async fn terminate(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
     grace: Duration,
 ) -> Result<execution::TerminalExecutionStatus> {
     execution::client::terminate(
-        client,
+        connection.client(),
         record.execution(),
         u32::try_from(grace.as_millis()).unwrap_or(u32::MAX),
     )
@@ -581,8 +641,8 @@ pub async fn terminate(
 }
 
 /// The pane program's process id, when the pane runtime knows it.
-pub async fn program_pid(client: &mut BmuxClient, record: &SessionRecord) -> Option<u32> {
-    pane_state::client::get_pane_process(client, record.session_id, record.pane_id)
+pub async fn program_pid(connection: &mut Connection, record: &SessionRecord) -> Option<u32> {
+    pane_state::client::get_pane_process(connection.client(), record.session_id, record.pane_id)
         .await
         .ok()?
         .ok()?
@@ -591,10 +651,10 @@ pub async fn program_pid(client: &mut BmuxClient, record: &SessionRecord) -> Opt
 
 /// What the program signalled beyond its screen (title, bells, OSC 133 status).
 pub async fn signals(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
 ) -> Option<pane_state::PaneSignals> {
-    pane_state::client::list_pane_signals(client)
+    pane_state::client::list_pane_signals(connection.client())
         .await
         .ok()?
         .ok()?
@@ -612,7 +672,7 @@ pub enum CaptureEvent {
 /// Ordered capture events from `offset` (a frame boundary), the offset after
 /// the last whole frame read, and whether the read stopped at the size bound.
 pub async fn capture_from(
-    client: &mut BmuxClient,
+    connection: &mut Connection,
     record: &SessionRecord,
     start: u64,
 ) -> Result<(Vec<CaptureEvent>, u64, bool)> {
@@ -621,7 +681,7 @@ pub async fn capture_from(
     let mut truncated = false;
     loop {
         let batch = presentation::client::capture_events(
-            client,
+            connection.client(),
             record.execution(),
             presentation::TerminalCaptureFormat::OrderedEventsV1,
             offset,
@@ -767,5 +827,18 @@ mod tests {
         let (events, consumed) = decode_capture(&bytes[..bytes.len() - 3]).unwrap();
         assert_eq!(events.len(), 1);
         assert!(consumed < bytes.len());
+    }
+
+    #[test]
+    fn a_request_may_take_what_is_left_and_never_less_than_configured() {
+        let seconds = Duration::from_secs;
+        assert_eq!(request_timeout(seconds(5), None), seconds(5));
+        assert_eq!(request_timeout(seconds(5), Some(seconds(60))), seconds(60));
+        assert_eq!(request_timeout(seconds(5), Some(seconds(12))), seconds(12));
+        assert_eq!(request_timeout(seconds(5), Some(seconds(1))), seconds(5));
+        assert_eq!(
+            request_timeout(seconds(5), Some(Duration::ZERO)),
+            seconds(5)
+        );
     }
 }
