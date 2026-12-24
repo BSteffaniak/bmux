@@ -101,6 +101,11 @@ const fn with_context(rank: u32, important: bool, context: u32) -> u32 {
 pub trait ContainerSizes<E> {
     /// The content-box size of a container element, per axis when it has size containment.
     fn container_size(&self, element: &E) -> Option<ContainerSize>;
+
+    /// Whether any container has a known size (`false` saves looking for each element's).
+    fn any(&self) -> bool {
+        true
+    }
 }
 
 /// No container sizes: container queries are unknown (false).
@@ -110,6 +115,10 @@ pub struct NoContainers;
 impl<E> ContainerSizes<E> for NoContainers {
     fn container_size(&self, _: &E) -> Option<ContainerSize> {
         None
+    }
+
+    fn any(&self) -> bool {
+        false
     }
 }
 
@@ -1862,7 +1871,7 @@ impl Stylist {
         map: &StyleMap,
         containers: &dyn ContainerSizes<E>,
     ) -> Option<ContainerSize> {
-        let mut current = element.parent_element();
+        let mut current = containers.any().then(|| element.parent_element()).flatten();
         while let Some(ancestor) = current {
             if let Some(styles) = map.styles.get(&ancestor.opaque_id())
                 && styles.primary.reset.container_type != ContainerType::Normal
