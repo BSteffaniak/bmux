@@ -7852,6 +7852,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_async",
+ "switchy_thread",
  "web-time",
 ]
 

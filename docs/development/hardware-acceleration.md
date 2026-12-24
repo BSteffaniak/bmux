@@ -596,3 +596,52 @@ What the GPU backend and the builder add, and where each goes without changing a
 | Reading back only changed cells | inside the backend, per `stream`; `Rendered::cells` stays the whole frame |
 | Frames in flight | `submit` now and `collect(.., Wait::Poll)` in a later frame; at least 8 may wait |
 | Choosing a backend, falling back | above the trait (`supports`, `RenderError::DeviceLost`), with the scene still at hand. The names `Raster3d`, `Backend` and `Output` are free for it |
+
+### How the CPU draws
+
+`CpuBackend` prepares every triangle, sprite and streak of a scene once (cull, light, clip,
+project, snap), sorts them into tiles of 64 x 32 pixels, and draws a tile at a time: its prims in
+the scene's order, its lights, its fog, its finish, then its share of the outputs, while its
+pixels are in the first cache. `Rasterizer` uses the same kernels over the whole frame.
+
+- **Blocks of eight pixels.** A row is filled in blocks whose pixels are all worked out the same
+  way and masked at the end, in `f64` as before, so the compiler makes vector instructions of it.
+  Coverage is exact in whole numbers, and a triangle's constants are worked out once.
+- **Tiers.** The kernels are dispatched to AVX2 with FMA. The portable version is no slower than
+  the code it replaced. There is no SSE4.1 version, and none was measured.
+- **Threads.** Each prepares runs of draws until none are left, waits for the others', and draws
+  rows of tiles until none are left. All frames submitted before the first is collected are drawn
+  together, so the racer's cells and its dense view share the threads. One thread per 50,000
+  pixels' worth of work, up to 8 (`CpuBackend::threads`); one on wasm32. The threads are
+  scoped, not kept: starting one costs 0.1 to 0.2 ms, which a kept set would need `unsafe` to
+  save.
+
+The bits never change: the seeded scenes and the racer's frames have the digests recorded before
+any of this on each tier, and on 1, 2, 7 and all of the machine's threads.
+
+`racer_times`, before and after one after the other on a Ryzen 9 7945HX at a load of 19 to 28,
+one thread, minimum / median ms per frame of the whole draw:
+
+| Scenario | Before | One thread | Speedup |
+| --- | ---: | ---: | ---: |
+| `drive` | 4.66 / 5.23 | 3.81 / 4.18 | 1.2x / 1.3x |
+| `drive-dithered` | 5.43 / 6.50 | 4.21 / 4.78 | 1.3x / 1.4x |
+| `drive-pixels` (1.5 million pixels) | 45.25 / 53.72 | 19.73 / 21.48 | 2.3x / 2.5x |
+| `night-pixels` (1.5 million pixels) | 73.37 / 104.23 | 26.42 / 32.66 | 2.8x / 3.2x |
+
+The plan asked for 3x at this size; only the night's median reaches it.
+
+`racer_threads`, the same machine at a load of 23, minimum / median ms per frame:
+
+| Threads | `drive-pixels` | `night-pixels` |
+| ---: | ---: | ---: |
+| 1 | 19.29 / 21.01 | 27.60 / 33.97 |
+| 2 | 11.00 / 12.97 | 14.84 / 16.78 |
+| 4 | 6.41 / 7.55 | 8.48 / 11.17 |
+| 8 | 4.00 / 4.97 | 7.44 / 9.04 |
+| 16 | 3.65 / 4.43 | 5.28 / 6.80 |
+
+A dense frame allocated 9.47 MB before and allocates 0.25 MB now. Nearly all of that is not the
+pixels': with 1/64 of them it was only 12 KB less. Instructions per frame
+(`racer_metrics`, one thread) went from 483 to 188 million (`drive-pixels`) and from 964 to 283
+million (`night-pixels`).

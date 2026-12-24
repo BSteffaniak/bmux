@@ -10,7 +10,7 @@
 //! releases, so holds are exact. The time of day, its lights, the particles and the billboards
 //! are drawn into the full-resolution view too. Flags: `--cells` (half-block cells only, as a
 //! terminal shows), `--density WxH` (pixels per cell of the view; by default the window's cell
-//! size, scaled down to at most `--budget` pixels, a million by default, since the view is
+//! size, scaled down to at most `--budget` pixels, 2.5 million by default, since the view is
 //! drawn on the CPU), `--fps N`, `--seed N`, `--free`, `--stats`,
 //! `--time day|dusk|night|rain|cycle`, `--high-contrast`, `--reduced-motion`.
 
@@ -308,7 +308,7 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, S
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();
     let mut density = None;
-    let mut budget = 1_000_000;
+    let mut budget = 2_500_000;
     let mut cells_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

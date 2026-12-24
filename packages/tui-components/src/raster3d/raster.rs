@@ -89,6 +89,17 @@ impl RasterStats {
         triangles_rasterized: 0,
         pixels_written: 0,
     };
+
+    /// Count what `other` counted too.
+    pub(super) const fn add(&mut self, other: &Self) {
+        self.instances_drawn += other.instances_drawn;
+        self.instances_culled += other.instances_culled;
+        self.triangles_submitted += other.triangles_submitted;
+        self.triangles_culled += other.triangles_culled;
+        self.triangles_clipped += other.triangles_clipped;
+        self.triangles_rasterized += other.triangles_rasterized;
+        self.pixels_written += other.pixels_written;
+    }
 }
 
 /// A vertex of a drawn instance: world and camera positions and its normal.

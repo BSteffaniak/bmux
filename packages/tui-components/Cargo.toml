@@ -226,6 +226,8 @@ chrono = { workspace = true, features = ["serde"], optional = true }
 libm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+# The threads a large 3D scene is drawn on (never started on wasm32).
+switchy_thread = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 # Realistic connector routes for the plane connector tests.
@@ -270,6 +272,7 @@ fail-on-warnings = [
     "bmux_text_edit?/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_unicode_segmentation?/fail-on-warnings",
+    "switchy_thread?/fail-on-warnings",
 ]
 
 # Individual components. Composed controls enable their implementation prerequisites.
@@ -339,7 +342,7 @@ virtual-list = ["scroll-view", "resident-window"]
 # Components on planes placed in 3D, drawn in perspective.
 world = ["dep:libm", "keyboard-input"]
 # Solid 3D scenes: a z-buffered triangle rasterizer painted as half blocks.
-raster3d = ["dep:bmux_cpu_dispatch", "world"]
+raster3d = ["dep:bmux_cpu_dispatch", "dep:switchy_thread", "world"]
 
 # Private dependency capability shared by keyboard-interactive controls.
 keyboard-input = ["dep:bmux_keyboard"]

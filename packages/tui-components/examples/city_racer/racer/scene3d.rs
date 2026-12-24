@@ -381,6 +381,11 @@ impl Scene3d {
         self.keep_frames = other.keep_frames;
     }
 
+    /// Draw the next frames with `backend`.
+    pub fn draw_with(&mut self, backend: Box<dyn RenderBackend>) {
+        self.backend = backend;
+    }
+
     /// Keep what the next frames drew, for [`Self::frame`] and [`Self::pixel_frame`].
     pub const fn keep_frames(&mut self) {
         self.keep_frames = true;

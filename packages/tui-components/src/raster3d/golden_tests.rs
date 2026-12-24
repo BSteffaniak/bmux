@@ -2,6 +2,8 @@
 //! renderer was accelerated: whatever draws them (any instruction tier, any number of workers)
 //! must give these bits.
 
+use std::num::NonZeroUsize;
+
 use bmux_color::Rgb;
 use bmux_cpu_dispatch::testing::for_each_tier;
 use bmux_tui::geometry::Size;
@@ -424,4 +426,98 @@ fn every_tier_gives_the_digests_of_the_reference() {
         let digests = backend_digests(&mut CpuBackend::new());
         assert_eq!(digests, GOLDEN, "recorded, {tier:?}: {digests:#018x?}");
     });
+}
+
+/// However many threads draw the scenes, and with whichever kernels, they are the same.
+#[test]
+fn every_number_of_threads_gives_the_digests_of_the_reference() {
+    let machine = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
+    for threads in [1, 2, 7, machine] {
+        let threads = NonZeroUsize::new(threads).expect("some");
+        for_each_tier(|tier| {
+            let mut backend = CpuBackend::new().threads(threads).splitting_small_frames();
+            let digests = backend_digests(&mut backend);
+            assert_eq!(
+                digests, GOLDEN,
+                "{threads} threads, {tier:?}: {digests:#018x?}"
+            );
+        });
+    }
+}
+
+/// Frames submitted before any is collected are drawn together, each as if alone.
+#[test]
+fn frames_drawn_together_are_those_drawn_alone() {
+    let threads = NonZeroUsize::new(3).expect("some");
+    let mut recorder = Recorder::new();
+    let cells = RenderSpec::new().frame().cells(CellOptions::new().hold(3));
+    for seeds in 0..12 {
+        let mut alone = CpuBackend::new().threads(NonZeroUsize::MIN);
+        // Two streams that hold colours, one of them twice, and a frame of no cells.
+        let views = [
+            (seeds * 4, SIZES[0], cells.stream(1)),
+            (seeds * 4 + 1, SIZES[3], RenderSpec::new().frame()),
+            (seeds * 4 + 2, SIZES[0], cells.stream(2)),
+            (seeds * 4 + 3, SIZES[0], cells.stream(1)),
+        ];
+        let mut together = CpuBackend::new().threads(threads).splitting_small_frames();
+        let mut tickets = Vec::new();
+        let mut expected = Vec::new();
+        for (seed, (size, density), spec) in views {
+            scene(seed, size, density).record(&mut recorder);
+            let list = recorder.finish();
+            expected.push(alone.render(&list, &spec).expect("drawn"));
+            tickets.push(together.submit(&list, &spec).expect("submitted"));
+        }
+        for (ticket, expected) in tickets.into_iter().zip(expected) {
+            let drawn = together
+                .collect(ticket, Wait::Poll)
+                .expect("drawn")
+                .expect("ready");
+            assert_eq!(drawn.stats(), expected.stats());
+            assert_eq!(drawn.frame(), expected.frame());
+            assert_eq!(drawn.cells(), expected.cells());
+        }
+    }
+}
+
+/// Where a second thread starts to pay, for `tiles::PER_THREAD`: frames of a few sizes drawn on
+/// one and on two threads, split whatever their size.
+#[test]
+#[ignore = "a measurement; run in release with --ignored --nocapture"]
+fn two_threads_against_one() {
+    println!("| pixels | 1 thread, median us | 2 threads, median us |");
+    println!("| ---: | ---: | ---: |");
+    let mut recorder = Recorder::new();
+    for (cells, density) in [
+        (Size::new(40, 12), [4, 8]),
+        (Size::new(80, 24), [4, 8]),
+        (Size::new(60, 20), [8, 16]),
+        (Size::new(80, 24), [8, 16]),
+        (Size::new(100, 40), [8, 16]),
+    ] {
+        let lists: Vec<_> = (0..SEEDS)
+            .map(|seed| {
+                scene(seed, cells, density).record(&mut recorder);
+                recorder.finish()
+            })
+            .collect();
+        let [one, two] = [1, 2].map(|threads| {
+            let threads = NonZeroUsize::new(threads).expect("some");
+            let mut backend = CpuBackend::new().threads(threads).splitting_small_frames();
+            let spec = RenderSpec::new().image(bmux_tui::image::ImagePixelFormat::Rgb8);
+            let mut times = Vec::new();
+            for _ in 0..20 {
+                for list in &lists {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(backend.render(list, &spec).expect("drawn"));
+                    times.push(started.elapsed());
+                }
+            }
+            times.sort_unstable();
+            times[times.len() / 2].as_micros()
+        });
+        let pixels = u32::from(cells.width * density[0]) * u32::from(cells.height * density[1]);
+        println!("| {pixels} | {one} | {two} |");
+    }
 }

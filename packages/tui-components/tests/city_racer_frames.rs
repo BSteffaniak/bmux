@@ -18,6 +18,7 @@ mod game;
 #[path = "../examples/city_racer/racer/mod.rs"]
 mod racer;
 
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use bmux_color::Rgb;
@@ -29,7 +30,7 @@ use bmux_tui::frame::Frame;
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::terminal::Terminal;
-use bmux_tui_components::raster3d::{Palette, Transform, View};
+use bmux_tui_components::raster3d::{CpuBackend, Palette, Transform, View};
 use bmux_tui_components::world::{Camera, Vec3};
 
 use game::PLAYER;
@@ -231,13 +232,23 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
 #[test]
 fn drawn_frames_keep_the_digests_of_the_reference() {
     bmux_cpu_dispatch::testing::for_each_tier(|tier| {
-        let digests = drawn_frames();
+        let digests = drawn_frames(CpuBackend::new);
         assert_eq!(digests, REFERENCE_FRAMES, "{tier:?}: {digests:#018x?}");
     });
+    let machine = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
+    for threads in [1, 2, 7, machine] {
+        let threads = NonZeroUsize::new(threads).expect("some");
+        let digests = drawn_frames(|| CpuBackend::new().threads(threads));
+        assert_eq!(
+            digests, REFERENCE_FRAMES,
+            "{threads} threads: {digests:#018x?}"
+        );
+    }
 }
 
-/// Each game's name and the digests of its frame, its dense frame and the image shown.
-fn drawn_frames() -> Vec<(&'static str, u64, u64, u64)> {
+/// Each game's name and the digests of its frame, its dense frame and the image shown, drawn
+/// by a `backend` each.
+fn drawn_frames(backend: impl Fn() -> CpuBackend) -> Vec<(&'static str, u64, u64, u64)> {
     use bmux_tui::damage::Damage;
     use bmux_tui::image::{ImagePayload, ImagePixelFormat};
     use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
@@ -288,6 +299,7 @@ fn drawn_frames() -> Vec<(&'static str, u64, u64, u64)> {
                 NativeProjections::Projective,
             ));
             let racer = &mut game.racer;
+            racer.draw_with(Box::new(backend()));
             let prepared = state
                 .prepare(Damage::Full, |cx| racer.render(cx, AREA))
                 .expect("a frame");

@@ -585,7 +585,7 @@ writes three to four times as much. At 30 fps a true-colour view is about 1.4 MB
   line, key help and menus record the rectangles they cover so the image is occluded there.
   `bterm_native_renderer`'s `city_racer_window` example plays the game in a bterm window: its
   renderer declares pictures, so the view is drawn at the window's cell size (scaled down to a
-  pixel budget, a million pixels by default) and shown from its own texture; key releases are
+  pixel budget, 2.5 million pixels by default) and shown from its own texture; key releases are
   exact, focus loss releases every key.
 - **Output** (`raster3d`, the racer): `PaintOptions::quantize` and `ColorHold` (above), and in
   the racer `Options::quantize` (4 by default), `Options::hold` (off) and, for the dithered
@@ -684,8 +684,9 @@ The view at the density rasterizes 8,690 triangles of 22,352 submitted at 8 × 1
 pixels written) and 8,615 of 22,276 at 4 × 8: the detail a storey of 10 to 20 pixels shows, kept;
 what the default saves is the half-block view's far meshes. Drawing on the CPU at a presenter's
 pixel size is dominated by filling, clearing and fogging pixels: 8 × 16 at 200 × 60 fits a
-30 fps frame but not a 60 fps one, so the window scales its density to a pixel budget (a million
-pixels by default, about 13 ms by these numbers). The image is copied twice a frame (the
+30 fps frame but not a 60 fps one, so the window scales its density to a pixel budget (then a
+million pixels; 2.5 million since the renderer uses vector instructions and threads, see
+[hardware acceleration](hardware-acceleration.md)). The image is copied twice a frame (the
 buffer's bytes, then the shared payload): 9.5 MB allocated a frame at 8 × 16.
 
 **perf-render's `racer` bench** (macOS baseline, `docs/perf-baselines/render/racer-macos.json`;

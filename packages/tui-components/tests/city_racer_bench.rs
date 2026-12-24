@@ -33,6 +33,7 @@ mod game;
 mod racer;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use bmux_bench::metrics::{PhaseRecorder, Probe, Report, Scenario};
@@ -43,7 +44,7 @@ use bmux_tui::geometry::Rect;
 use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
 use bmux_tui::presentation::PresentationState;
 use bmux_tui::terminal::Terminal;
-use bmux_tui_components::raster3d::Palette;
+use bmux_tui_components::raster3d::{CpuBackend, Palette};
 
 use racer::look::TimeOfDay;
 use racer::{Options, Racer};
@@ -121,9 +122,13 @@ struct Run {
     live_growth: i64,
 }
 
-fn run_once(name: &str, presenter: Presenter) -> Run {
+/// Drive `name` once, drawing on at most `threads` threads (as many as it likes, if unset).
+fn run_once(name: &str, presenter: Presenter, threads: Option<NonZeroUsize>) -> Run {
     let probe = Probe::new();
     let mut racer = Racer::driving(options(name));
+    if let Some(threads) = threads {
+        racer.draw_with(Box::new(CpuBackend::new().threads(threads)));
+    }
     let mut now = Instant::now();
     let _ = racer.start(now);
     // A terminal that reports releases (kitty's protocol): the Enter that started the race.
@@ -207,9 +212,10 @@ fn measure(name: &str, presenter: Presenter) -> Option<Scenario> {
     if !bmux_bench::metrics::selected(name) {
         return None;
     }
-    let mut run = run_once(name, presenter);
+    // The probe counts this thread's instructions: all of them only if it draws alone.
+    let mut run = run_once(name, presenter, Some(NonZeroUsize::MIN));
     for _ in 1..bmux_bench::metrics::repeats() {
-        let repeat = run_once(name, presenter);
+        let repeat = run_once(name, presenter, Some(NonZeroUsize::MIN));
         assert_eq!(
             run.bytes_out, repeat.bytes_out,
             "{name}: bytes written differ between repeats"
@@ -265,21 +271,37 @@ fn racer_times() {
     println!("| scenario | tier | min ms/frame | median ms/frame | p99 ms/frame |");
     println!("| --- | --- | ---: | ---: | ---: |");
     for (name, presenter) in SCENARIOS {
+        if bmux_bench::metrics::selected(name) {
+            let [min, median, p99] = times(name, presenter, None);
+            let tier = bmux_cpu_dispatch::tier_name();
+            println!("| {name} | {tier} | {min:.2} | {median:.2} | {p99:.2} |");
+        }
+    }
+}
+
+/// Wall time per frame of each scenario's draw by the number of threads drawing it.
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn racer_threads() {
+    println!("| scenario | threads | min ms/frame | median ms/frame | p99 ms/frame |");
+    println!("| --- | ---: | ---: | ---: | ---: |");
+    for (name, presenter) in SCENARIOS {
         if !bmux_bench::metrics::selected(name) {
             continue;
         }
-        let mut times = Vec::new();
-        for _ in 0..3 {
-            times.extend(run_once(name, presenter).draw_times);
+        for threads in [1, 2, 4, 6, 8, 12, 16] {
+            let [min, median, p99] = times(name, presenter, NonZeroUsize::new(threads));
+            println!("| {name} | {threads} | {min:.2} | {median:.2} | {p99:.2} |");
         }
-        times.sort_unstable();
-        let ms = |time: Duration| time.as_secs_f64() * 1e3;
-        println!(
-            "| {name} | {} | {:.2} | {:.2} | {:.2} |",
-            bmux_cpu_dispatch::tier_name(),
-            ms(times[0]),
-            ms(times[times.len() / 2]),
-            ms(times[times.len() * 99 / 100]),
-        );
     }
+}
+
+/// The least, the middle and the 99th percentile time of `name`'s draws, in milliseconds.
+fn times(name: &str, presenter: Presenter, threads: Option<NonZeroUsize>) -> [f64; 3] {
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        times.extend(run_once(name, presenter, threads).draw_times);
+    }
+    times.sort_unstable();
+    [0, times.len() / 2, times.len() * 99 / 100].map(|at| times[at].as_secs_f64() * 1e3)
 }

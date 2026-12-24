@@ -23,7 +23,7 @@ use bmux_tui::style::{Modifier, Style};
 use bmux_tui::text::{Line, Span};
 use bmux_tui_components::action_row::ActionButton;
 use bmux_tui_components::menu::MenuItem;
-use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette};
+use bmux_tui_components::raster3d::{FrameBuffer, PaintOptions, Palette, RenderBackend};
 use bmux_tui_components::world::{Camera, Vec3};
 
 use super::Handled;
@@ -278,6 +278,11 @@ impl Racer {
         let mut racer = Self::new(options);
         racer.begin();
         racer
+    }
+
+    /// Draw the next frames with `backend`.
+    pub fn draw_with(&mut self, backend: Box<dyn RenderBackend>) {
+        self.scene.draw_with(backend);
     }
 
     /// Keep each frame's pixels for [`Scene3d::frame`] and [`Scene3d::pixel_frame`].
