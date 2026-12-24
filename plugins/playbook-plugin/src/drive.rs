@@ -9,7 +9,7 @@ pub(super) fn run(
 ) -> Result<i32, PluginCommandError> {
     let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
-            "bmux drive requires the invoking application's execution adapters",
+            "`bmux drive` needs a bmux with the playbook plugin built in, not installed",
         )
     })?;
     host.run_drive(ctx.arguments.clone())

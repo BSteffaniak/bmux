@@ -52,7 +52,7 @@ pub(super) fn run(
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
-            "playbook run requires the invoking application's execution adapters",
+            "`bmux playbook run` needs a bmux with the playbook plugin built in, not installed",
         )
     })?;
     execute(ctx, host, args)
@@ -224,8 +224,11 @@ pub(super) fn cleanup(
         std::iter::once("bmux playbook cleanup").chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
-    let cleanup = cleanup
-        .ok_or_else(|| PluginCommandError::unavailable("sandbox maintenance is not available"))?;
+    let cleanup = cleanup.ok_or_else(|| {
+        PluginCommandError::unavailable(
+            "`bmux playbook cleanup` needs a bmux with the playbook plugin built in, not installed",
+        )
+    })?;
     cleanup(args.dry_run, false, None, Some("playbook"), args.json)
         .map(i32::from)
         .map_err(|e| PluginCommandError::failed(format!("{e:#}")))

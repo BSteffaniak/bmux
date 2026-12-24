@@ -37,7 +37,7 @@ pub(super) fn run(
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
-            "interactive playbook requires the invoking application's execution adapters",
+            "`bmux playbook interactive` needs a bmux with the playbook plugin built in, not installed",
         )
     })?;
     let viewport = bmux_playbook::parse_viewport_string(&args.viewport)
