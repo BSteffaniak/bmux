@@ -843,19 +843,13 @@ interface tabs-status {
     @state events tab-status-snapshot;
 }
 
-// How many times each tab's panes have rung the bell (and sent notifications),
-// counted from what the pane runtime retains, so a client notices every bell,
-// including those it missed seeing happen. A count that goes down belongs to a
-// restarted program.
+// How many times each tab's panes have rung the bell, counted from what the
+// pane runtime retains, so a client notices every bell, including those it
+// missed seeing happen. A count that goes down belongs to a restarted program.
 interface tabs-bells {
     record tab-bells {
         tab-id: uuid,
         bells: u64,
-        // Desktop notifications (OSC 9, 777, 99) the tab's panes have sent,
-        // counted the same way, with the latest one's text. Panes a coding
-        // agent runs in are left out: the agents plugin alerts for those.
-        notifications: u64,
-        last-notification: string?,
     }
 
     record tab-bells-snapshot {
@@ -864,6 +858,26 @@ interface tabs-bells {
     }
 
     @state events tab-bells-snapshot;
+}
+
+// How many desktop notifications (OSC 9, 777, 99) each tab's panes have sent,
+// with the latest one's text, so a client notices those it missed seeing
+// happen. Panes a coding agent runs in are left out: the agents plugin alerts
+// for those.
+@interface-version(1)
+interface tabs-notifications-v1 {
+    record tab-notifications {
+        tab-id: uuid,
+        notifications: u64,
+        last-notification: string?,
+    }
+
+    record tab-notifications-snapshot {
+        tabs: list<tab-notifications>,
+        revision: u64,
+    }
+
+    @state events tab-notifications-snapshot;
 }
 
 /// What `bmux.tabs` provides to and requires from the host and other plugins.
@@ -907,6 +921,9 @@ world tabs {
     // How many bells each tab's panes have rung, forwarded so each attach client
     // rings its own terminal by `behavior.bell_action`.
     publish "bmux.tabs/tabs-bells" state forward;
+    // How many notifications each tab's panes have sent, forwarded so each
+    // attach client shows new ones on its own terminal.
+    publish "bmux.tabs/tabs-notifications-v1" state forward;
     // Each attachment's projection of its personal tab view. Published only to
     // that attachment with recipient-scoped retained delivery, so it is never
     // forwarded to every streaming client.

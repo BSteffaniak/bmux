@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bmux_agents_plugin_api::agent_states::{AgentSnapshot, AgentState, PaneAgent};
 use bmux_ports_plugin_api::ports_apps::AppsSnapshot;
 use bmux_tabs_plugin_api::tabs_bells::TabBells;
+use bmux_tabs_plugin_api::tabs_notifications_v1::TabNotifications;
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabApp, TabStatus};
 
 use crate::attention::{AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation};
@@ -149,6 +150,7 @@ pub struct StatusBoard {
     git: HashMap<String, (Instant, Option<GitStatus>)>,
     published: Option<Vec<TabStatus>>,
     published_bells: Option<Vec<TabBells>>,
+    published_notifications: Option<Vec<TabNotifications>>,
     /// What deserves a look in each tab, and whether anyone has looked.
     attention: AttentionBook,
     /// The attention book changed since it was last taken to be saved.
@@ -561,29 +563,19 @@ impl StatusBoard {
             .collect()
     }
 
-    /// Each tab's bells and notifications, summed over its panes, when they
-    /// differ from what was last published; records them when so.
+    /// Each tab's bells, summed over its panes, when they differ from what was
+    /// last published; records them when so.
     pub fn changed_bells(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabBells>> {
         let bells = tabs
             .iter()
-            .map(|tab| {
-                let notices = || {
-                    let panes = tab.panes.iter();
-                    panes.filter_map(|pane| self.notices.get(&pane.id))
-                };
-                TabBells {
-                    tab_id: tab.tab_id,
-                    bells: tab
-                        .panes
-                        .iter()
-                        .filter_map(|pane| self.seen.get(&pane.id))
-                        .map(|signals| signals.bells)
-                        .sum(),
-                    notifications: notices().map(|notices| notices.count).sum(),
-                    last_notification: notices()
-                        .max_by_key(|notices| notices.order)
-                        .and_then(|notices| notices.latest.clone()),
-                }
+            .map(|tab| TabBells {
+                tab_id: tab.tab_id,
+                bells: tab
+                    .panes
+                    .iter()
+                    .filter_map(|pane| self.seen.get(&pane.id))
+                    .map(|signals| signals.bells)
+                    .sum(),
             })
             .collect::<Vec<_>>();
         if self.published_bells.as_ref() == Some(&bells) {
@@ -591,6 +583,33 @@ impl StatusBoard {
         }
         self.published_bells = Some(bells.clone());
         Some(bells)
+    }
+
+    /// Each tab's notifications sent outside an agent, summed over its panes
+    /// with the newest one's text, when they differ from what was last
+    /// published; records them when so.
+    pub fn changed_notifications(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabNotifications>> {
+        let notifications = tabs
+            .iter()
+            .map(|tab| {
+                let notices = || {
+                    let panes = tab.panes.iter();
+                    panes.filter_map(|pane| self.notices.get(&pane.id))
+                };
+                TabNotifications {
+                    tab_id: tab.tab_id,
+                    notifications: notices().map(|notices| notices.count).sum(),
+                    last_notification: notices()
+                        .max_by_key(|notices| notices.order)
+                        .and_then(|notices| notices.latest.clone()),
+                }
+            })
+            .collect::<Vec<_>>();
+        if self.published_notifications.as_ref() == Some(&notifications) {
+            return None;
+        }
+        self.published_notifications = Some(notifications.clone());
+        Some(notifications)
     }
 
     /// Whether `tabs` differs from what was last published; records it when so.
@@ -983,7 +1002,7 @@ mod tests {
             ..RetainedSignals::default()
         };
         let published = |board: &mut StatusBoard| {
-            board.changed_bells(&tabs).map(|tabs| {
+            board.changed_notifications(&tabs).map(|tabs| {
                 let tab = tabs.into_iter().next().unwrap();
                 (tab.notifications, tab.last_notification.unwrap())
             })

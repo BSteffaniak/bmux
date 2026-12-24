@@ -1090,6 +1090,13 @@ pub(super) fn forward_plugin_publications(
                     >(kind)
                 }
                 (k, bmux_plugin_sdk::PluginEventDelivery::State)
+                    if k == bmux_tabs_plugin_api::tabs_notifications_v1::STATE_KIND.as_str() =>
+                {
+                    server.spawn_plugin_bus_state_forwarder::<
+                        bmux_tabs_plugin_api::tabs_notifications_v1::TabNotificationsSnapshot,
+                    >(kind)
+                }
+                (k, bmux_plugin_sdk::PluginEventDelivery::State)
                     if k == bmux_tab_bar_plugin_api::status_items_list::STATE_KIND.as_str() =>
                 {
                     server.spawn_plugin_bus_state_forwarder::<

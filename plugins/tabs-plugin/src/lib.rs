@@ -56,6 +56,7 @@ use bmux_tabs_plugin_api::tabs_commands::{
     FloatingPaneMoveDirection, PaneDirection, PaneResizeDirection, PaneZoomAck, Selector, TabAck,
     TabMovePlacement,
 };
+use bmux_tabs_plugin_api::tabs_notifications_v1;
 use bmux_tabs_plugin_api::tabs_personal_attachment as personal_attachment;
 use bmux_tabs_plugin_api::tabs_personal_views;
 use bmux_tabs_plugin_api::tabs_state::{ActiveTabPaneQueryError, ActiveTabPaneSet, TabEntry};
@@ -1714,6 +1715,13 @@ fn register_channels(events: &bmux_plugin::EventBus) {
             revision: 0,
         },
     );
+    events.register_state_channel::<tabs_notifications_v1::TabNotificationsSnapshot>(
+        tabs_notifications_v1::STATE_KIND,
+        tabs_notifications_v1::TabNotificationsSnapshot {
+            tabs: Vec::new(),
+            revision: 0,
+        },
+    );
 }
 
 /// The attachment environment of one operation: its host, the activation's
@@ -1755,7 +1763,7 @@ impl<H: Host> AttachmentScope<H> {
 
 impl TabsPlugin {
     /// Ring the terminal of the attachment that keeps this activation (when
-    /// one does) for pane bells.
+    /// one does) for pane bells and notifications.
     fn keep_bells(&self, cx: &Activation) -> author::Result<()> {
         let Some(presentation) = bmux_attach_input_protocol::kept::KeptPresentation::for_activation(
             cx.plugin_id(),
@@ -4013,13 +4021,14 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
             }
             let statuses = locked.build(&tabs, &looked_at, now_ms, &mut status::git_status);
             let bells = locked.changed_bells(&tabs);
+            let notifications = locked.changed_notifications(&tabs);
             let changed = locked.changed(&statuses);
             drop(locked);
-            Some((statuses, bells, changed))
+            Some((statuses, bells, notifications, changed))
         })
         .await
     };
-    let (statuses, bells, changed) = match built {
+    let (statuses, bells, notifications, changed) = match built {
         Ok(Some(built)) => built,
         Ok(None) => return,
         Err(error) => {
@@ -4034,6 +4043,18 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
             &bmux_tabs_plugin_api::tabs_bells::STATE_KIND,
             bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot {
                 tabs: bells,
+                revision: TAB_STATUS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1,
+            },
+        );
+    }
+    if let Some(notifications) = notifications
+        && let Some(events) = tab_events(&shared.runtime_state)
+    {
+        let _ = events.publish_state(
+            &tabs_notifications_v1::STATE_KIND,
+            tabs_notifications_v1::TabNotificationsSnapshot {
+                tabs: notifications,
                 revision: TAB_STATUS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                     + 1,
             },
