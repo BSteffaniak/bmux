@@ -105,6 +105,8 @@ pub struct TextRasterizer {
     shape: ShapeContext,
     scale: ScaleContext,
     cache: TextCache,
+    /// Cells found in the raster cache and cells rasterized, over this rasterizer's life.
+    lookups: [u64; 2],
 }
 
 impl TextRasterizer {
@@ -119,6 +121,7 @@ impl TextRasterizer {
             shape: ShapeContext::with_max_entries(8),
             scale: ScaleContext::with_max_entries(8),
             cache: TextCache::new(8 * 1024 * 1024, 2048),
+            lookups: [0; 2],
         })
     }
 
@@ -141,6 +144,7 @@ impl TextRasterizer {
             shape: ShapeContext::with_max_entries(8),
             scale: ScaleContext::with_max_entries(8),
             cache: TextCache::new(8 * 1024 * 1024, 2048),
+            lookups: [0; 2],
         })
     }
 
@@ -163,6 +167,11 @@ impl TextRasterizer {
     /// Cache retention only, excluding caller-held returned bitmaps and immutable font data.
     pub fn cache_usage(&self) -> (usize, usize) {
         self.cache.usage()
+    }
+
+    /// Raster cache lookups that hit, and that missed (and rasterized), so far.
+    pub(crate) const fn cache_lookups(&self) -> [u64; 2] {
+        self.lookups
     }
 
     pub fn rasterize_cell(
@@ -200,8 +209,10 @@ impl TextRasterizer {
             phase,
         };
         if let Some(value) = self.cache.get(&key) {
+            self.lookups[0] += 1;
             return Ok(value);
         }
+        self.lookups[1] += 1;
         let font = self.fonts.get(self.fonts.select(text, style)).font();
         let script = text
             .chars()

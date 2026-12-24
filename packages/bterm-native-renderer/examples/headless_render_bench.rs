@@ -4,7 +4,8 @@
 //!
 //! ```sh
 //! nix develop --command cargo run --release -p bterm_native_renderer \
-//!   --example headless_render_bench -- [--frames 120] [--warmup 10] [--json]
+//!   --example headless_render_bench -- [--frames 120] [--warmup 10] [--json] \
+//!   [--workload NAME] [--font-size 16] [--scale 1]
 //! ```
 //!
 //! For each terminal size (80x24, 240x80, 400x120) it times these workloads:
@@ -57,6 +58,8 @@ struct Options {
     warmup: usize,
     json: bool,
     only: Option<String>,
+    font_size: f32,
+    scale: f32,
 }
 
 fn options() -> Result<Options, String> {
@@ -65,6 +68,8 @@ fn options() -> Result<Options, String> {
         warmup: 10,
         json: false,
         only: None,
+        font_size: RendererOptions::default().font_size,
+        scale: 1.0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -80,6 +85,18 @@ fn options() -> Result<Options, String> {
                     .next()
                     .and_then(|value| value.parse().ok())
                     .ok_or("--warmup N")?;
+            }
+            "--font-size" => {
+                options.font_size = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--font-size PIXELS")?;
+            }
+            "--scale" => {
+                options.scale = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .ok_or("--scale FACTOR")?;
             }
             "--workload" => options.only = Some(args.next().ok_or("--workload NAME")?),
             "--json" => options.json = true,
@@ -200,6 +217,9 @@ struct Samples {
     damage_regions: Vec<u64>,
     repaint_pixels: Vec<u64>,
     moves: Vec<u64>,
+    /// Text raster cache lookups over the measured frames that hit, and that missed.
+    text_hits: u64,
+    text_misses: u64,
 }
 
 fn percentile(values: &[u64], percent: usize) -> u64 {
@@ -223,7 +243,8 @@ fn run(
                 width: 64,
                 height: 64,
             },
-            ..RendererOptions::default()
+            font_size: options.font_size,
+            scale_factor: options.scale,
         }))?;
     let [cell_width, cell_height] = renderer.cell_size();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Bounded sizes.
@@ -284,6 +305,8 @@ fn run(
         samples.damage_regions.push(telemetry.damage_regions);
         samples.repaint_pixels.push(telemetry.repaint_pixels);
         samples.moves.push(moves);
+        samples.text_hits += telemetry.text_cache_hits;
+        samples.text_misses += telemetry.text_cache_misses;
     }
     Ok(samples)
 }
@@ -293,7 +316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut results = Vec::new();
     if !options.json {
         println!(
-            "workload,size,frames,failed,cpu_p50_us,cpu_p95_us,cpu_p99_us,text_p50_us,encode_submit_p50_us,wall_p50_us,wall_p99_us,gpu_wait_p50_us,allocs_p50,alloc_bytes_p50,damage_regions_p50,repaint_pixels_p50,moves_p50"
+            "workload,size,frames,failed,cpu_p50_us,cpu_p95_us,cpu_p99_us,text_p50_us,encode_submit_p50_us,wall_p50_us,wall_p99_us,gpu_wait_p50_us,allocs_p50,alloc_bytes_p50,damage_regions_p50,repaint_pixels_p50,moves_p50,text_cache_hit_percent"
         );
     }
     for workload in WORKLOADS {
@@ -303,6 +326,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (columns, rows) in SIZES {
             let samples = run(workload, columns, rows, &options)?;
             let us = |values: &[u64], percent| percentile(values, percent) as f64 / 1000.0;
+            let lookups = samples.text_hits + samples.text_misses;
+            let hit_percent = if lookups == 0 {
+                100.0
+            } else {
+                samples.text_hits as f64 * 100.0 / lookups as f64
+            };
             let row = serde_json::json!({
                 "workload": workload,
                 "columns": columns,
@@ -320,12 +349,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "damage_regions_p50": percentile(&samples.damage_regions, 50),
                 "repaint_pixels_p50": percentile(&samples.repaint_pixels, 50),
                 "moves_p50": percentile(&samples.moves, 50),
+                "text_cache": {"hits": samples.text_hits, "misses": samples.text_misses, "hit_percent": hit_percent},
             });
             if options.json {
                 results.push(row);
             } else {
                 println!(
-                    "{workload},{columns}x{rows},{},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{}",
+                    "{workload},{columns}x{rows},{},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{hit_percent:.2}",
                     samples.cpu_ns.len(),
                     samples.failures,
                     us(&samples.cpu_ns, 50),

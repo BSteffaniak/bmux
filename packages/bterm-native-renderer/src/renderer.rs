@@ -333,6 +333,7 @@ impl NativeRenderer {
         let enabled = self.telemetry.is_some();
         let mut measurement = Measurement::new(enabled);
         self.gpu.begin_telemetry(enabled);
+        let [hits, misses] = self.text.cache_lookups();
         let mut result = self.present_inner(&prepared, &mut measurement, exposure);
         // A frame that overflowed a full atlas has scheduled the atlas's reset: draw it
         // again at once against the empty atlas, rather than failing the frame.
@@ -346,6 +347,9 @@ impl NativeRenderer {
             self.damage.invalidate();
         }
         if let Some(telemetry) = &mut self.telemetry {
+            let [hits_now, misses_now] = self.text.cache_lookups();
+            measurement.sample.text_cache_hits = hits_now - hits;
+            measurement.sample.text_cache_misses = misses_now - misses;
             let sample = measurement.finish(self.gpu.frame_telemetry());
             telemetry.record(sample, result.is_err());
             if let Ok(report) = &mut result {

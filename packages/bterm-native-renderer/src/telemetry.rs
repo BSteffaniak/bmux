@@ -50,6 +50,8 @@ measurements!(
     image_cache_hits,
     image_cache_misses,
     image_decode_count,
+    text_cache_hits,
+    text_cache_misses,
     glyph_rgba_cache_hits,
     glyph_rgba_cache_misses,
     native_picture_draws,
