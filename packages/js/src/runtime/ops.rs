@@ -1696,6 +1696,16 @@ impl Runtime {
         if let Some((t, h)) = self.proxy_parts(g)? {
             return self.proxy_own_keys(t, h);
         }
+        // One key per index: a typed array's or a string's are many times its elements.
+        let o = self.heap.obj(g);
+        let count = match &o.kind {
+            ObjectKind::TypedArray(_) => self.ta_length(g).unwrap_or(0),
+            ObjectKind::String(s) => s.len(&self.heap),
+            _ => o.dense().map_or(0, crate::heap::DenseVec::len),
+        };
+        if count > 4096 {
+            self.check_heap_room(count * size_of::<PropertyKey>())?;
+        }
         Ok(self.ordinary_own_keys(g))
     }
 
@@ -2342,7 +2352,9 @@ impl Runtime {
         if len > 10_000_000 {
             return self.range_error("too many arguments");
         }
-        let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        let count = usize::try_from(len).unwrap_or(0);
+        self.check_heap_room(count * size_of::<Value>())?;
+        let mut out = Vec::with_capacity(count);
         for i in 0..len {
             self.loop_tick(i)?;
             let k = index_key(i, &mut self.atoms);

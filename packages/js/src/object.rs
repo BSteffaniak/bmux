@@ -1036,6 +1036,14 @@ pub struct ForInData {
     pub loaded: bool,
 }
 
+impl ForInData {
+    /// The `malloc` memory of its key lists (it lives in its object's cell).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.pending.capacity() * size_of::<PropertyKey>()
+            + self.visited.len() * 2 * size_of::<PropertyKey>()
+    }
+}
+
 /// A `FinalizationRegistry`'s cleanup callback and registered cells.
 #[derive(Debug, Clone, Default)]
 pub struct RegistryData {
@@ -1043,6 +1051,13 @@ pub struct RegistryData {
     pub cleanup: Value,
     /// `(target, held value, unregister token)`: targets and tokens are traced weakly.
     pub cells: Vec<(Value, Value, Value)>,
+}
+
+impl RegistryData {
+    /// Its `malloc` memory.
+    pub(crate) const fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.cells.capacity() * size_of::<(Value, Value, Value)>() + 2 * BLOCK
+    }
 }
 
 /// `ArrayBuffer` / `SharedArrayBuffer` storage.

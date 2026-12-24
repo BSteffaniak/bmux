@@ -265,6 +265,7 @@ pub fn object_define_properties(rt: &mut Runtime, o: Gc, props: &Value) -> JsRes
     let keys = rt.own_property_keys(p)?;
     let mut descs = Vec::new();
     for k in keys {
+        rt.native_tick_building(descs.capacity() * size_of::<PropDesc>())?;
         if let Some(pd) = rt.get_own_property(p, k)?
             && pd.enumerable == Some(true)
         {
@@ -341,6 +342,7 @@ fn enumerable_own(rt: &mut Runtime, o: Gc, kind: Kind) -> JsResult<Vec<Value>> {
     let keys = rt.own_property_keys(o)?;
     let mut out = Vec::new();
     for k in keys {
+        rt.native_tick_building(out.capacity() * size_of::<Value>())?;
         if rt.key_is_symbol(k) {
             continue;
         }
@@ -604,6 +606,9 @@ pub fn group_by_generic(
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
     let mut k: u64 = 0;
     while let Some(v) = rt.iterator_step_value(&iter, &next)? {
+        // Every item is in a group's list, and may have made the group.
+        let items = usize::try_from(k).unwrap_or(usize::MAX);
+        rt.native_tick_building(items.saturating_mul(2 * size_of::<(Value, Vec<Value>)>()))?;
         #[allow(clippy::cast_precision_loss)]
         let idx = Value::Number(k as f64);
         let key = match rt.call(cb, &Value::Undefined, &[v.clone(), idx]) {

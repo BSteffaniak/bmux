@@ -1367,9 +1367,12 @@ fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     if len <= 1 {
         return Ok(Value::Object(o));
     }
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     for k in 0..len {
-        rt.loop_tick(k)?;
+        if k & 1023 == 1023 {
+            // The list and the one it is merged into.
+            rt.native_ticks(1024, 2 * items.capacity() * size_of::<Value>())?;
+        }
         if let Some(v) = present_i(rt, o, k)? {
             items.push(v.into_value());
         }
@@ -1474,7 +1477,7 @@ fn to_sorted(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     let a = array_create(rt, len, None)?;
     let mut items = Vec::new();
     for k in 0..len {
-        rt.loop_tick(k)?;
+        rt.loop_tick_building(k, items.capacity() * size_of::<Value>())?;
         items.push(get_i(rt, o, k)?);
     }
     let sorted = sort_values(rt, items, &cmp)?;

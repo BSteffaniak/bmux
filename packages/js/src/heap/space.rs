@@ -1505,6 +1505,10 @@ impl Space {
                 KIND_OBJECT => Traced::Object(payload.cast::<Object>().as_ref()),
                 KIND_ENV => Traced::Env(payload.cast::<Env>().as_ref()),
                 KIND_ROPE => Traced::Rope(payload.cast::<RopeCell>().as_ref()),
+                KIND_BIGINT => {
+                    let digits = payload.cast::<BigInt>().as_ref().magnitude();
+                    return (Traced::Leaf, bytes + size_of_val(digits));
+                }
                 _ => Traced::Leaf,
             };
             (cell, bytes)

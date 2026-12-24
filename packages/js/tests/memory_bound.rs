@@ -3,6 +3,10 @@
 //! private elements are slots in the cell heap. A script hoarding any of them stops at the
 //! bound promptly (not at
 //! a turn or step budget), with the process's resident set near the bound.
+//!
+//! `memory_bound_operations.txt` lists the other ways a script can size an allocation, and
+//! how each is held to the bound; however those end, they may not take the process far past
+//! it. A new built-in or parser table whose size follows from a script's data belongs there.
 
 use std::time::{Duration, Instant};
 
@@ -34,6 +38,10 @@ const CASES: &[&str] = &[
     "const hoard = []; for (;;) hoard.push(new RegExp('a(b|c)*d' + hoard.length));",
     "const hoard = []; for (;;) hoard.push(1n << 100000n);",
     "const hoard = []; for (;;) hoard.push(new Error('x'));",
+    // Argument lists of calls under way.
+    "const big = new Array(1e5).fill('s'); const g = () => Reflect.apply(g, null, big); g();",
+    "const big = new Array(1e5).fill('s'); (function f(...a) { f(...a); })(...big);",
+    "const big = new Array(2e4).fill(1); let f = () => 1; for (let i = 0; i < 9000; i++) f = new Proxy(f.bind(null, ...big), {}); f();",
 ];
 
 /// Scripts that need far less than the bound at any time, however long they run.
@@ -42,10 +50,29 @@ const WITHIN: &[&str] = &[
     "const m = new Map(); for (let i = 0; i < 2e6; i++) { m.set(i, i); m.delete(i - 100); }",
     "const m = new Map(); for (let i = 0; i < 1e6; i++) { m.set(i, i); if (m.size > 100) m.delete(m.keys().next().value); }",
     "const s = new Set(); for (let i = 0; i < 1e6; i++) { s.add(i); if (i % 100 === 0) s.clear(); }",
+    "let f = (...a) => a.length; for (let i = 0; i < 2e4; i++) f = f.bind(null, i); if (f() !== 2e4) throw 0;",
     // Native code that makes a lot does not find what the last such call made still rooted.
     "const m = new Map([...Array(2e4).keys()].map((k) => [k, k])); for (let i = 0; i < 100; i++) { let x = [...m]; }",
     "const a = [...Array(3e4).keys()]; for (let i = 0; i < 100; i++) a.map((v) => [v, v]);",
 ];
+
+/// The ways scripts size allocations: `name<TAB>script` lines (see the file).
+const OPERATIONS: &str = include_str!("memory_bound_operations.txt");
+/// How long an operation may run before it is interrupted.
+const OPERATION_DEADLINE: Duration = Duration::from_secs(1);
+/// The stack an operation runs on.
+const STACK: usize = 8 << 20;
+/// What a regular expression's search may take whatever the bound (its stack, its groups'
+/// positions).
+const SEARCH: usize = 32 << 20;
+
+fn operations() -> Vec<(&'static str, &'static str)> {
+    OPERATIONS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+        .collect()
+}
 
 /// The peak resident set of this process (`VmHWM`), in bytes.
 fn peak_rss() -> usize {
@@ -195,5 +222,50 @@ fn hoarding_scripts_stop_at_the_heap_bound() {
         failed.is_empty(),
         "not ended as wanted within {limit_ms} ms and {} MiB of growth: {failed:#?}",
         (3 * BOUND) >> 20
+    );
+}
+
+#[test]
+fn no_operation_takes_the_process_far_past_the_heap_bound() {
+    let operations = operations();
+    if let Some(index) = asked_case() {
+        let script = operations[index].1;
+        // Some nest as deep as they can: the engine must know the stack it has.
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(move || {
+                bmux_js::stack::set_thread_stack(STACK);
+                child(script, Some(OPERATION_DEADLINE));
+            })
+            .expect("a thread")
+            .join()
+            .expect("the case ends");
+        return;
+    }
+    // Every loop must see the deadline: only a parse or one search may outlast it.
+    let limit_ms = if cfg!(debug_assertions) {
+        u128::MAX
+    } else {
+        5_000
+    };
+    let results = run_all(
+        "no_operation_takes_the_process_far_past_the_heap_bound",
+        operations.len(),
+    );
+    let mut failed = Vec::new();
+    for ((name, script), result) in operations.into_iter().zip(results) {
+        let ceiling = 3 * BOUND + if name.starts_with("re ") { SEARCH } else { 0 };
+        let held = result
+            .as_ref()
+            .is_some_and(|(ms, grown, _)| *grown <= ceiling && *ms <= limit_ms);
+        if !held {
+            println!("{result:?} {name}: {script}");
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "past the bound of {} MiB, or not interrupted: {failed:?}",
+        BOUND >> 20
     );
 }

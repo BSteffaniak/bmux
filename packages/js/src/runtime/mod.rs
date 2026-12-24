@@ -201,6 +201,9 @@ pub(crate) const PRIVATE_CACHE_SIZE: usize = 32;
 /// Entries in [`Runtime::key_cache`].
 const KEY_CACHE_SIZE: usize = 512;
 
+/// Argument lists this long count against the heap bound while a call holds them.
+const LONG_ARGS: usize = 256;
+
 /// Most entries in [`Runtime::lookup_cache`] (a power of two).
 pub(crate) const LOOKUP_CACHE_SIZE: usize = 1 << 11;
 /// Entries a new runtime's [`Runtime::lookup_cache`] starts with (a power of two): every
@@ -518,6 +521,9 @@ pub struct Runtime {
     pub(crate) jobs: VecDeque<Job>,
     /// Temporary roots for values held by native code.
     pub(crate) scratch: Vec<Value>,
+    /// Argument lists calls under way hold outside the value stack, in bytes (long ones only:
+    /// recursion through `apply` and bound functions keeps one per level).
+    pub(crate) held_args: usize,
     pub(crate) in_native: bool,
     /// The heap's pin count when the innermost interpreter activation started (see
     /// `Heap::pins`).
@@ -712,6 +718,7 @@ impl Runtime {
             frames: Vec::new(),
             jobs: VecDeque::new(),
             scratch: Vec::new(),
+            held_args: 0,
             in_native: true,
             pin_base: 0,
             typeof_atoms,
@@ -1331,14 +1338,52 @@ impl Runtime {
             || self.max_heap.is_some_and(|max| self.heap.bytes > max)
     }
 
+    /// What scripts hold now, with the cells allocated since the last collection (dead ones
+    /// included: nothing frees them before the next one) and the list that roots them. Native
+    /// code, which may run long without a collection, checks the bound against this.
+    fn used_bytes(&self) -> usize {
+        self.bound_bytes()
+            .saturating_add(self.heap.uncollected_bytes())
+            .saturating_add(self.heap.pins.capacity() * size_of::<Gc>())
+    }
+
     /// The bytes the heap bound limits: the cell heap's live estimate, storage grown outside
-    /// it since the last collection, the atom table and the job queue.
+    /// it since the last collection, the atom table, the job queue, the value stack, argument
+    /// lists held by calls, and compiled code with its source.
     #[inline]
     fn bound_bytes(&self) -> usize {
         self.heap
             .bytes_now()
             .saturating_add(self.atoms.heap_bytes())
             .saturating_add(self.jobs.capacity() * size_of::<Job>())
+            .saturating_add(self.stack.capacity() * size_of::<Val>())
+            .saturating_add(self.scratch.capacity() * size_of::<Value>())
+            .saturating_add(self.held_args)
+    }
+
+    /// Counts a call's long argument list, kept while the call runs
+    /// ([`Self::release_args`]), against the heap bound.
+    #[inline]
+    pub(crate) fn hold_args(&mut self, count: usize) -> JsResult<usize> {
+        if count < LONG_ARGS {
+            return Ok(0);
+        }
+        self.hold_long_args(count)
+    }
+
+    #[cold]
+    fn hold_long_args(&mut self, count: usize) -> JsResult<usize> {
+        // The caller's list and the copies that root it for the call.
+        let bytes = count * size_of::<Value>();
+        self.check_heap_room(2 * bytes)?;
+        self.held_args += bytes;
+        Ok(bytes)
+    }
+
+    /// Ends a [`Self::hold_args`] that returned `bytes`.
+    #[inline]
+    pub(crate) const fn release_args(&mut self, bytes: usize) {
+        self.held_args -= bytes;
     }
 
     /// Whether [`Runtime::maybe_gc`] would collect.
@@ -1446,13 +1491,7 @@ impl Runtime {
         {
             return Err(Throw::Terminate(Termination::Interrupted));
         }
-        if self
-            .max_heap
-            .is_some_and(|max| self.bound_bytes().saturating_add(extra) > max)
-        {
-            return Err(Throw::Terminate(Termination::HeapLimit));
-        }
-        Ok(())
+        self.check_heap_room(extra)
     }
 
     /// Whether `bytes` more fit the heap bound, without collecting (safe wherever values sit in
@@ -1460,7 +1499,7 @@ impl Runtime {
     pub(crate) fn check_heap_room(&self, bytes: usize) -> JsResult<()> {
         if self
             .max_heap
-            .is_some_and(|max| self.bound_bytes().saturating_add(bytes) > max)
+            .is_some_and(|max| self.used_bytes().saturating_add(bytes) > max)
         {
             return Err(Throw::Terminate(Termination::HeapLimit));
         }
@@ -1471,15 +1510,19 @@ impl Runtime {
     /// repeated string) fit the heap bound, collecting first when they would not. Every value
     /// the caller holds must be rooted.
     pub(crate) fn reserve_heap(&mut self, bytes: usize) -> JsResult<()> {
-        if let Some(max) = self.max_heap
-            && self.bound_bytes().saturating_add(bytes) > max
+        self.make_room(bytes);
+        self.check_heap_room(bytes)
+    }
+
+    /// Collects when `bytes` more would not fit the heap bound. Every value the caller holds
+    /// must be rooted.
+    pub(crate) fn make_room(&mut self, bytes: usize) {
+        if self
+            .max_heap
+            .is_some_and(|max| self.used_bytes().saturating_add(bytes) > max)
         {
             self.gc();
-            if self.bound_bytes().saturating_add(bytes) > max {
-                return Err(Throw::Terminate(Termination::HeapLimit));
-            }
         }
-        Ok(())
     }
 
     /// Bounds a loop the runtime runs natively (one that may run as long as a script's): charges
@@ -1513,9 +1556,7 @@ impl Runtime {
             && self.bound_bytes() > max
         {
             self.gc();
-            if self.bound_bytes() > max {
-                return Err(Throw::Terminate(Termination::HeapLimit));
-            }
+            self.check_heap_room(0)?;
         }
         Ok(())
     }
@@ -1539,6 +1580,12 @@ impl Runtime {
         }
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
             self.jobs.push_back(Job::Callback(cleanup, vec![held]));
+        }
+        // Near the bound, collections come before the garbage since the last one passes it
+        // by much (but not at every few objects, when next to nothing is left).
+        if let Some(max) = self.max_heap {
+            let room = max.saturating_sub(self.bound_bytes());
+            self.heap.pace_within((room / 2).max(max / 16));
         }
         let names = self.shapes.len() + self.atoms.len();
         if major

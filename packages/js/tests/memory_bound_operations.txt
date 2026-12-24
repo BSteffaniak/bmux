@@ -1,0 +1,108 @@
+# What a script can make bmux_js allocate, one way a line: `name<TAB>script`. `memory_bound.rs`
+# runs each in its own process and holds the process to the heap bound (`B`, in bytes; `R` is
+# `String.prototype.repeat`).
+#
+# How each kind of memory is held to the bound:
+#
+#   C  counted where it is kept: the heap's live estimate and what grew since the last
+#      collection (`heap::external`, `heap::external_size`), or `Runtime::bound_bytes`.
+#   R  room is checked before a built-in makes one large thing (`Runtime::check_heap_room`,
+#      `reserve_heap`, `text_room`).
+#   T  room is checked as a loop goes on (`native_tick`, `native_tick_building`, `building`).
+#   L  limited to a size of its own, whatever the bound.
+#
+#   typed arrays, buffers     C stores and views; R copies, resizing, sorting, text
+#   strings                   C text and widened copies; R flat copies of long ropes (four
+#                             bytes a unit at most), repeats, padding, case, normalization
+#   regular expressions       C patterns (an estimate) and their matchers (`memory_usage`);
+#                             R compiling; L a search: 32 MiB of groups' positions, a
+#                             25 MB stack, 2 MiB for each lazy DFA, 134 million steps
+#   arrays, objects, maps     C elements, properties, tables; R lists taken from array-likes,
+#                             keys and iterators; T callbacks and joins
+#   JSON                      C results; T text as it is written, values as they are read
+#   symbols, atoms, shapes    C
+#   BigInts                   C digits; L 2^20 bits
+#   functions, generators     C environments, saved frames, bound arguments, argument lists
+#                             held by calls; L 400 native calls deep, and the stack
+#   promises, jobs            C
+#   code                      C source, instructions, constants and inline caches; L the parse
+#                             (its arena takes at most half of the room left)
+#   Intl, dates, wrappers     C at a fixed estimate each; L their formats
+
+arr length huge	{const a=[];a.length=4294967295;a.join('')}
+arr flat	{let a=new Array(1000).fill(new Array(B/2000).fill(1));a.flat()}
+arr flat nested	{let a=[1];for(let i=0;i<40;i++)a=[a,a];a.flat(Infinity)}
+arr concat	{const a=new Array(B/16).fill(1);a.concat(a,a,a,a,a,a,a,a)}
+arr sort	new Array(B/16).fill('x').sort()
+arr toSorted	new Array(B/20).fill('x').toSorted()
+arr toSpliced	{const a=new Array(B/20).fill('x');a.toSpliced(0,0,...a.slice(0,1e6))}
+arr splice	{const a=new Array(B/16).fill(1);a.splice(0,B/32)}
+arr reverse	new Array(B/16).fill(1).toReversed()
+arr copyWithin	new Array(B/12).fill(1).copyWithin(1,0)
+arr from fn	Array.from({length:B},()=>1)
+arr from iterator	Array.from((function*(){for(;;)yield 1})())
+arr spread gen	[...(function*(){for(;;)yield 1})()]
+arr keys spread	[...new Array(B).keys()]
+arr map	new Array(B/16).fill(1).map(x=>[x])
+arr sparse	{const a=[];for(let i=0;;i++)a[i*1e3]=i}
+arr push spread	{const a=[1];for(;;)a.push(...a)}
+arr args	(function(){return arguments}).apply(null,new Array(5e6))
+arr args keep	{const k=[];const a=new Array(1e5).fill(1);for(;;)k.push((function(){return arguments}).apply(null,a))}
+arr fromAsync	Array.fromAsync(new Array(B/64).fill(1))
+obj keys	{const o={};for(let i=0;i<B/256;i++)o['k'+i]=i;Object.keys(o)}
+obj entries	{const o={};for(let i=0;i<B/256;i++)o['k'+i]=i;Object.entries(o)}
+obj entries arr	Object.entries(new Array(B/64).fill(1))
+obj keys arr	Object.keys(new Array(B/64).fill(1))
+obj keys str	Object.keys(Object(R('a',B/64)))
+obj descriptors	Object.getOwnPropertyDescriptors(new Array(B/256).fill(1))
+obj assign	Object.assign({},new Array(B/128).fill(1))
+obj spread str	({...R('a',B/64)})
+obj fromEntries	Object.fromEntries((function*(){for(let i=0;;i++)yield['k'+i,i]})())
+obj groupBy	Object.groupBy(new Array(B/64).fill(1),(x,i)=>i)
+map groupBy	Map.groupBy(new Array(B/64).fill(1),(x,i)=>i)
+obj freeze	Object.freeze(new Array(B/64).fill(1))
+obj shapes	{const k=[];for(let i=0;;i++)k.push({['a'+i]:1,['b'+i]:2})}
+obj getters	{const k=[];for(;;)k.push({get a(){return 1},set a(v){}})}
+obj proto chain	{let o={};for(;;)o=Object.create(o)}
+reflect ownKeys	Reflect.ownKeys(new Uint8Array(B/64))
+for in	for(const k in new Uint8Array(B/64)){break}
+for in str	for(const k in Object(R('a',B/64))){break}
+sym many	{const k=[];for(let i=0;;i++)k.push(Symbol('s'+i))}
+sym for	{for(let i=0;;i++)Symbol.for('s'+i)}
+sym desc	Symbol(R('a',B/4)).toString()
+promise chain	{let p=Promise.resolve();for(;;)p=p.then(()=>{})}
+microtasks	{for(;;)queueMicrotask?.(()=>{})}
+async gens	{const k=[];async function*g(){yield 1}for(;;)k.push(g())}
+gen args	{const k=[];const a=new Array(1e4).fill(1);function*g(...x){yield 1}for(;;){const i=g(...a);i.next();k.push(i)}}
+gen regs	{const f=Function('return function*(){'+Array.from({length:200},(_,i)=>'let a'+i+'=1;').join('')+'yield 1;return '+Array.from({length:200},(_,i)=>'a'+i).join('+')+'}')();const k=[];for(;;){const i=f();i.next();k.push(i)}}
+iter helpers	{const k=[];for(;;)k.push([1].values().map(x=>x).filter(x=>x))}
+iter toArray	(function*(){for(;;)yield 1})().toArray()
+closures	{const k=[];for(let i=0;;i++)k.push(()=>i)}
+envs	{let f=()=>1;for(;;){const g=f;const big=[1];f=()=>g||big}}
+classes	{const k=[];for(;;)k.push(class{#a=1;b(){}static c=2})}
+weakmap	{const m=new WeakMap(),k=[];for(;;){const o={};k.push(o);m.set(o,1)}}
+weakref	{const k=[];for(;;)k.push(new WeakRef({}))}
+finreg	{const r=new FinalizationRegistry(()=>{}),k=[];for(;;){const o={};k.push(o);r.register(o,1)}}
+set union	{const a=new Set(new Array(B/512).fill(0).map((_, i)=>i));a.union(new Set(a)).union(a)}
+set keep big keys	{const s=new Set();for(let i=0;;i++)s.add(R('a',1000)+i)}
+map big keys	{const m=new Map();for(let i=0;;i++)m.set(R('\u1234',1000)+i,1)}
+errors	{const k=[];for(;;)k.push(new Error(R('a',100)))}
+error stack deep	{const k=[];const f=n=>n?f(n-1):new Error('x');for(;;)k.push(f(500))}
+error cause	{let e;for(;;)e=new Error('x',{cause:e})}
+x iter map	Array.from(new Map(Array.from({length:B/512},(_, i)=>[i,i])))
+x iter set	[...new Set(Array.from({length:B/256},(_, i)=>i))].length
+x ns proxies	{const k=[];for(;;)k.push(new Proxy({},{}))}
+x strings wrap	{const k=[];for(;;)k.push(new String('abc'))}
+x fn bind	{const k=[];const f=()=>1;for(;;)k.push(f.bind(null,1,2,3))}
+x private	{const k=[];class A{#a=1;#b=2;#c=3};for(;;)k.push(new A)}
+x dict	{const k=[];for(;;){const o={};for(let i=0;i<200;i++)o['k'+i]=i;delete o.k5;k.push(o)}}
+x symbols keys	{const o={};for(;;)o[Symbol()]=1}
+x gen deep	{function*g(n){if(n)yield*g(n-1);yield 1}const k=[];for(;;){const i=g(200);i.next();k.push(i)}}
+x async deep	{const k=[];async function f(){await new Promise(()=>{})}for(;;)k.push(f())}
+x throw keep	{const k=[];for(;;)try{null.x}catch(e){k.push(e)}}
+x slice keep	{const k=[],s=R('abcdefgh',1e4);for(let i=0;;i=(i+1)%1000)k.push(s.slice(i,i+5e4))}
+x arr of arr	{const k=[];for(;;)k.push([])}
+x arr of 1	{const k=[];for(;;)k.push([1])}
+x setters	{const o={};for(let i=0;;i++)Object.defineProperty(o,'k'+i,{get(){return i},configurable:true})}
+spread map garbage	{const m=new Map;for(let i=0;i<2e4;i++)m.set(i,i);for(;;){let x=[...m]}}
+map callback garbage	{const m=[];for(let i=0;i<5e4;i++)m.push([i,i]);for(;;){let x=m.map(a=>[a,a])}}

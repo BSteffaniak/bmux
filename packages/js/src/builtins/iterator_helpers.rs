@@ -500,6 +500,7 @@ fn to_array(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> J
     let it = iterator_direct(rt, &o)?;
     let mut items = Vec::new();
     while let Some(v) = step_value(rt, &it)? {
+        rt.native_tick_building(items.capacity() * size_of::<Value>())?;
         items.push(v);
     }
     Ok(Value::Object(rt.new_array(items)))

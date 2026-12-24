@@ -55,6 +55,8 @@ const SHIFTED: u32 = 1 << 31;
 const WIDE: u32 = 1 << 30;
 /// The `cap` flag of a buffer that has held a hole.
 const HOLEY: u32 = 1 << 29;
+/// The most values in a vector whose buffer [`DenseVec::from_values`] takes over.
+const ADOPTED: usize = 1024;
 /// The kind flags, which every reallocation and move keeps.
 const KIND: u32 = WIDE | HOLEY;
 const FLAGS: u32 = SHIFTED | KIND;
@@ -692,7 +694,10 @@ impl DenseVec {
         let len = values.len();
         let cap = values.capacity();
         assert!(len <= Self::MAX_LEN, "fewer than 2^29 dense elements");
-        if len == 0 || 4 * cap - 2 > Self::MAX_LEN {
+        // A long vector's buffer, four times what compact values need, would be cut down at a
+        // collection, leaving a hole nothing as long fits: a new buffer costs little next to
+        // converting that many values.
+        if len == 0 || cap > ADOPTED {
             return values.into_iter().map(Val::from).collect();
         }
         // The vector's buffer becomes element storage (see `heap::external`).

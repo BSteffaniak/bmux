@@ -99,6 +99,13 @@ impl Runtime {
         let saved_pin_base = self.pin_base;
         self.pin_base = self.heap.pins.len();
         let mut pending = initial_throw;
+        // Scripts that built-ins call nest on the native stack.
+        if self.native_depth > 24
+            && pending.is_none()
+            && let Err(Throw::Value(e)) = self.check_stack()
+        {
+            pending = Some(e);
+        }
         let result = loop {
             if let Some(exc) = pending.take() {
                 match self.unwind(exc, entry) {
@@ -5131,6 +5138,8 @@ impl Runtime {
                 let mut keys = self.own_property_keys(obj)?;
                 keys.retain(|k| !self.key_is_symbol(*k));
                 keys.reverse();
+                // The keys to come, and each again among those seen.
+                crate::heap::external::note(3 * keys.len() * size_of::<PropertyKey>());
                 if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
                     d.pending = keys;
                     d.loaded = true;

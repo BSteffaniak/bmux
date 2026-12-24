@@ -93,27 +93,24 @@ impl Runtime {
                         rt.type_error("class constructor cannot be invoked without 'new'")
                     });
                 }
-                self.push_closure_frame(
-                    g,
-                    this.clone(),
-                    args,
-                    Value::Undefined,
-                    Ret::Native,
-                    false,
-                )?;
-                self.run_rooted()
+                let held = self.hold_args(args.len())?;
+                let r = self
+                    .push_closure_frame(g, this.clone(), args, Value::Undefined, Ret::Native, false)
+                    .and_then(|()| self.run_rooted());
+                self.release_args(held);
+                r
             }
             ObjectKind::Native(n) => {
                 let (imp, realm) = (n.imp.clone(), n.realm);
                 self.call_native(&imp, (g, realm), this, args, None)
             }
-            ObjectKind::Bound(b) => {
-                let target = Value::Object(b.target);
-                let bthis = b.this.clone();
-                let mut all = b.args.clone();
-                all.extend_from_slice(args);
+            ObjectKind::Bound(_) => {
+                let (target, bthis, all) = self.unbind(g, args);
                 self.check_stack()?;
-                self.call(&target, &bthis, &all)
+                let held = self.hold_args(all.len())?;
+                let r = self.call(&target, &bthis, &all);
+                self.release_args(held);
+                r
             }
             ObjectKind::Proxy(p) => {
                 let p = *p;
@@ -139,6 +136,28 @@ impl Runtime {
         }
     }
 
+    /// What a call of the bound function `g` with `args` calls: the target of the chain of
+    /// bound functions from `g` on, its `this`, and the arguments bound along the chain with
+    /// `args` after them. One list for the chain: a level at a time copies the arguments of
+    /// all levels before it again.
+    fn unbind(&self, g: Gc, args: &[Value]) -> (Value, Value, Vec<Value>) {
+        let mut chain = Vec::new();
+        let mut this = Value::Undefined;
+        let mut at = g;
+        while let ObjectKind::Bound(b) = &self.heap.obj(at).kind {
+            chain.push(&b.args);
+            this = b.this.clone();
+            at = b.target;
+        }
+        let count = chain.iter().map(|bound| bound.len()).sum::<usize>() + args.len();
+        let mut all = Vec::with_capacity(count);
+        for bound in chain.into_iter().rev() {
+            all.extend_from_slice(bound);
+        }
+        all.extend_from_slice(args);
+        (Value::Object(at), this, all)
+    }
+
     pub(crate) fn call_native(
         &mut self,
         imp: &NativeImpl,
@@ -147,9 +166,11 @@ impl Runtime {
         args: &[Value],
         new_target: Option<&Value>,
     ) -> JsResult<Value> {
-        if self.native_depth > 400 {
+        // (What a level takes varies with the built-in and the build.)
+        if self.native_depth > 400 || self.native_depth > 24 && crate::stack::is_low() {
             return self.range_error("Maximum call stack size exceeded");
         }
+        let held = self.hold_args(args.len())?;
         let mark = self.scratch.len();
         let saved = self.in_native;
         self.set_in_native(true);
@@ -192,6 +213,7 @@ impl Runtime {
         self.native_depth -= 1;
         self.set_in_native(saved);
         self.scratch.truncate(mark);
+        self.release_args(held);
         if saved && let Ok(v) = &r {
             // Keep the result alive for an enclosing native caller.
             self.scratch.push(v.clone());
@@ -385,24 +407,33 @@ impl Runtime {
                     let proto = self.proto_from_ctor(Some(&nt), op)?;
                     Value::Object(self.new_instance(proto, slots))
                 };
-                self.push_closure_frame(g, this, args, nt, Ret::Native, true)?;
-                self.run_rooted()
+                let held = self.hold_args(args.len())?;
+                let r = self
+                    .push_closure_frame(g, this, args, nt, Ret::Native, true)
+                    .and_then(|()| self.run_rooted());
+                self.release_args(held);
+                r
             }
             ObjectKind::Native(n) => {
                 let (imp, realm) = (n.imp.clone(), n.realm);
                 self.call_native(&imp, (g, realm), &Value::Undefined, args, Some(&nt))
             }
-            ObjectKind::Bound(b) => {
-                let target = Value::Object(b.target);
-                let mut all = b.args.clone();
-                all.extend_from_slice(args);
-                let nt = if nt.strict_equals(f, &self.heap) {
-                    target.clone()
-                } else {
-                    nt
-                };
+            ObjectKind::Bound(_) => {
+                // A `new.target` in the chain becomes its target, and so on to the innermost.
+                let mut nt = nt;
+                let mut at = g;
+                while let ObjectKind::Bound(b) = &self.heap.obj(at).kind {
+                    if nt.as_object() == Some(at) {
+                        nt = Value::Object(b.target);
+                    }
+                    at = b.target;
+                }
+                let (target, _, all) = self.unbind(g, args);
                 self.check_stack()?;
-                self.construct(&target, &all, Some(&nt))
+                let held = self.hold_args(all.len())?;
+                let r = self.construct(&target, &all, Some(&nt));
+                self.release_args(held);
+                r
             }
             ObjectKind::Proxy(p) => {
                 let p = *p;

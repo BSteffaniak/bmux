@@ -232,14 +232,43 @@ fn external_size(o: &Object) -> usize {
         | ObjectKind::WeakMap(m)
         | ObjectKind::WeakSet(m) => m.heap_bytes(),
         ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
-        ObjectKind::ArrayBuffer(b) => b.bytes.len(),
+        ObjectKind::ArrayBuffer(b) => boxed::<crate::object::BufferData>() + b.bytes.len(),
+        ObjectKind::TypedArray(_) => boxed::<crate::object::TypedArrayData>(),
+        ObjectKind::DataView(_) => boxed::<crate::object::ViewData>(),
+        ObjectKind::WeakRef(_) => boxed::<Value>(),
+        ObjectKind::Arguments { map, .. } => {
+            boxed::<Vec<Option<u32>>>() + map.capacity() * size_of::<Option<u32>>()
+        }
+        ObjectKind::Native(n) => n.data.capacity() * size_of::<Value>(),
+        ObjectKind::StringIterator(_) => boxed::<(Option<crate::string::JsStr>, usize)>(),
+        ObjectKind::RegExpStringIterator(_) => boxed::<crate::object::RegExpStringIteratorData>(),
+        ObjectKind::AsyncFromSyncIterator(_) => boxed::<(Value, Value)>(),
+        ObjectKind::IteratorHelper(_) => boxed::<crate::object::IteratorHelperData>(),
+        ObjectKind::Intl(_) => INTL_BYTES,
+        ObjectKind::Namespace(n) => namespace_bytes(n),
+        ObjectKind::ForIn(f) => f.heap_bytes(),
         ObjectKind::Promise(p) => p.heap_bytes(),
         ObjectKind::Bound(b) => b.heap_bytes(),
         ObjectKind::RegExp(r) => r.heap_bytes(),
         ObjectKind::Error(Some(s)) => s.heap_bytes(),
+        ObjectKind::FinalizationRegistry(r) => r.heap_bytes(),
         _ => 0,
     };
     props + elems + kind
+}
+
+/// The `malloc` bytes of a box of `T`.
+const fn boxed<T>() -> usize {
+    size_of::<T>() + external::BLOCK
+}
+
+/// The `malloc` bytes of an `Intl` service object (estimated: its settings and their text).
+const INTL_BYTES: usize = 1024;
+
+/// The `malloc` bytes of a module namespace object.
+const fn namespace_bytes(n: &crate::module::NamespaceData) -> usize {
+    boxed::<crate::module::NamespaceData>()
+        + n.bindings.capacity() * size_of::<(crate::value::Atom, crate::module::NsBinding)>()
 }
 
 impl Heap {
@@ -308,6 +337,17 @@ impl Heap {
             + self.space.allocated()
             + self.widened_bytes.get()
             + external::pending()
+    }
+
+    /// The part of [`Self::allocated_since_gc`] that [`Self::bytes_now`] leaves out: cells made
+    /// since the last collection, and widened copies of strings.
+    pub(crate) const fn uncollected_bytes(&self) -> usize {
+        self.space.allocated() + self.widened_bytes.get()
+    }
+
+    /// Makes the next collection due after at most `bytes` of allocation (or 256 KiB).
+    pub(crate) fn pace_within(&mut self, bytes: usize) {
+        self.gc_threshold = self.gc_threshold.min(bytes.max(YOUNG_BYTES));
     }
 
     /// The estimated live bytes ([`Heap::bytes`]) plus the storage grown outside the cell
@@ -1343,6 +1383,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             }
         }
         ObjectKind::Native(n) => {
+            external += n.data.capacity() * size_of::<Value>();
             for v in &n.data {
                 visit_value(f, v);
             }
@@ -1386,24 +1427,31 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             external += gd.frame.as_ref().map_or(0, |fr| fr.regs.len() * 16 + 128);
             visit_generator(f, gd);
         }
-        ObjectKind::Arguments { env, .. } => visit_opt(f, *env),
+        ObjectKind::Arguments { env, map } => {
+            external += boxed::<Vec<Option<u32>>>() + map.capacity() * size_of::<Option<u32>>();
+            visit_opt(f, *env);
+        }
         ObjectKind::ArrayIterator { target, .. } | ObjectKind::MapIterator { target, .. } => {
             visit_opt(f, *target);
         }
         ObjectKind::RegExpStringIterator(r) => {
+            external += boxed::<crate::object::RegExpStringIteratorData>();
             visit_value(f, &r.regexp);
             f.edge(r.string.0);
         }
         ObjectKind::AsyncFromSyncIterator(p) => {
+            external += boxed::<(Value, Value)>();
             visit_value(f, &p.0);
             visit_value(f, &p.1);
         }
         ObjectKind::Intl(i) => {
+            external += INTL_BYTES;
             for v in i.values() {
                 visit_value(f, v);
             }
         }
         ObjectKind::IteratorHelper(h) => {
+            external += boxed::<crate::object::IteratorHelperData>();
             visit_value(f, &h.iterated.0);
             visit_value(f, &h.iterated.1);
             visit_value(f, &h.func);
@@ -1412,8 +1460,12 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
                 visit_value(f, n);
             }
         }
-        ObjectKind::ForIn(fi) => visit_opt(f, fi.object),
+        ObjectKind::ForIn(fi) => {
+            external += fi.heap_bytes();
+            visit_opt(f, fi.object);
+        }
         ObjectKind::Namespace(ns) => {
+            external += namespace_bytes(ns);
             visit_opt(f, ns.env);
             for (_, v) in &ns.bindings {
                 if let crate::module::NsBinding::Value(v) = v {
@@ -1422,6 +1474,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             }
         }
         ObjectKind::FinalizationRegistry(r) => {
+            external += r.heap_bytes();
             visit_value(f, &r.cleanup);
             for (_, held, _) in &r.cells {
                 visit_value(f, held);
@@ -1429,9 +1482,11 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         }
         // Weak collections are traced as ephemerons in `finish_collection`.
         ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => external += m.heap_bytes(),
-        ObjectKind::ArrayBuffer(b) => external += b.bytes.len(),
-        ObjectKind::WeakRef(_)
-        | ObjectKind::Ordinary
+        ObjectKind::ArrayBuffer(b) => {
+            external += boxed::<crate::object::BufferData>() + b.bytes.len();
+        }
+        ObjectKind::WeakRef(_) => external += boxed::<Value>(),
+        ObjectKind::Ordinary
         | ObjectKind::Host { .. }
         | ObjectKind::Array { .. }
         | ObjectKind::Error(None)
@@ -1442,14 +1497,23 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         ObjectKind::Error(Some(s)) => external += s.heap_bytes(),
         ObjectKind::String(s) => f.edge(s.0),
         ObjectKind::BigInt(b) => f.edge(b.0),
-        ObjectKind::StringIterator(it) => visit_opt(f, it.0.map(|s| s.0)),
+        ObjectKind::StringIterator(it) => {
+            external += boxed::<(Option<crate::string::JsStr>, usize)>();
+            visit_opt(f, it.0.map(|s| s.0));
+        }
         ObjectKind::RegExp(r) => {
             external += r.heap_bytes();
             f.edge(r.source.0);
             f.edge(r.flags.0);
         }
-        ObjectKind::TypedArray(t) => f.edge(t.buffer),
-        ObjectKind::DataView(v) => f.edge(v.buffer),
+        ObjectKind::TypedArray(t) => {
+            external += boxed::<crate::object::TypedArrayData>();
+            f.edge(t.buffer);
+        }
+        ObjectKind::DataView(v) => {
+            external += boxed::<crate::object::ViewData>();
+            f.edge(v.buffer);
+        }
     }
     external
 }

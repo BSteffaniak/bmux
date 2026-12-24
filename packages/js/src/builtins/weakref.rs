@@ -125,7 +125,9 @@ fn registry_register(
         return rt.type_error("FinalizationRegistry.prototype.register: invalid unregister token");
     }
     if let ObjectKind::FinalizationRegistry(r) = &mut rt.heap.obj_mut(g).kind {
+        let before = r.cells.capacity();
         r.cells.push((target, held, token));
+        crate::heap::external::note_vec::<(Value, Value, Value)>(before, r.cells.capacity());
     }
     Ok(Value::Undefined)
 }

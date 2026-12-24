@@ -1717,3 +1717,23 @@ fn iterators_keep_their_place_when_deleted_entries_are_dropped() {
         "97,v97;99,v99;98,n299/v97,n299,v99/false",
     );
 }
+
+#[test]
+fn chains_of_bound_functions_call_and_construct_the_innermost() {
+    check(
+        "'use strict'; const f = function (...a) { return [this, ...a].join(); };
+         f.bind('t', 1).bind('u', 2).bind('v', 3)(4, 5)",
+        "t,1,2,3,4,5",
+    );
+    // `new.target` is the innermost target whichever function of the chain it named, and
+    // stays a function outside the chain.
+    check(
+        "function F(...a) { this.t = new.target; this.a = a; } class O {}
+         const b1 = F.bind(null, 1), b2 = b1.bind(null, 2), b3 = b2.bind(null, 3);
+         const same = [new b3(4), Reflect.construct(b3, [4], b3), Reflect.construct(b3, [4], b1),
+             Reflect.construct(b3, [4], F)].every((o) => o.t === F && o.a.join() === '1,2,3,4');
+         const other = Reflect.construct(b3, [], O), above = Reflect.construct(b1, [], b3);
+         [same, other.t === O, other instanceof O, above.t === b3].join()",
+        "true,true,true,true",
+    );
+}

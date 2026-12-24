@@ -856,6 +856,7 @@ impl Atoms {
     /// Creates a new unique symbol.
     pub fn new_symbol(&mut self, description: Option<ConstStr>) -> Atom {
         let atom = Atom(self.next_id());
+        self.bytes += atom_bytes(description.as_ref().map_or(0, |d| d.units().len()));
         self.entries.push(Entry::Sym {
             description,
             registered: false,
@@ -870,6 +871,10 @@ impl Atoms {
             return *a;
         }
         let atom = Atom(self.next_id());
+        // The registry keeps a copy of the text, and an entry.
+        self.bytes += atom_bytes(key.units().len())
+            + 2 * key.units().len()
+            + crate::heap::external::btree_entry::<Box<[u16]>, Atom>();
         self.entries.push(Entry::Sym {
             description: Some(key.clone()),
             registered: true,
