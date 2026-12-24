@@ -1415,6 +1415,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
@@ -1470,8 +1471,8 @@ Commands:
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
-  lower-active-floating-pane       Lower the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
@@ -1652,6 +1653,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
@@ -1707,8 +1709,8 @@ Commands:
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
-  lower-active-floating-pane       Lower the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane

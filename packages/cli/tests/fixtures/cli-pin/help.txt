@@ -67,6 +67,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
@@ -122,8 +123,8 @@ Commands:
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
-  lower-active-floating-pane       Lower the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
@@ -216,6 +217,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
@@ -271,8 +273,8 @@ Commands:
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
-  lower-active-floating-pane       Lower the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
@@ -365,6 +367,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
   pane-padding                     
@@ -420,8 +423,8 @@ Commands:
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
-  lower-active-floating-pane       Lower the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
@@ -2348,6 +2351,7 @@ Commands:
   forget   Forget a saved host on this device (does not revoke it on the host)
   log      Show the remote access audit log: pairings, revocations, connections (host)
   doctor   Diagnose the connection to a saved host step by step
+  reset    Give this machine a new host key and revoke every device (host)
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2376,6 +2380,7 @@ Commands:
   forget   Forget a saved host on this device (does not revoke it on the host)
   log      Show the remote access audit log: pairings, revocations, connections (host)
   doctor   Diagnose the connection to a saved host step by step
+  reset    Give this machine a new host key and revoke every device (host)
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2404,6 +2409,7 @@ Commands:
   forget   Forget a saved host on this device (does not revoke it on the host)
   log      Show the remote access audit log: pairings, revocations, connections (host)
   doctor   Diagnose the connection to a saved host step by step
+  reset    Give this machine a new host key and revoke every device (host)
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2505,6 +2511,7 @@ Options:
       --role <ROLE>                 Role the device gets (default full)
       --name <NAME>                 Name for the device (default: the name it sends)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        Pair for a program: print JSON lines, read yes or no from standard input
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -2520,6 +2527,7 @@ Options:
       --role <ROLE>                 Role the device gets (default full)
       --name <NAME>                 Name for the device (default: the name it sends)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        Pair for a program: print JSON lines, read yes or no from standard input
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -2535,6 +2543,7 @@ Options:
       --role <ROLE>                 Role the device gets (default full)
       --name <NAME>                 Name for the device (default: the name it sends)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --json                        Pair for a program: print JSON lines, read yes or no from standard input
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -2951,6 +2960,48 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --timeout <SECS>              Seconds to wait for the host (default 10)
       --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote reset --help
+exit 0 stdout
+Give this machine a new host key and revoke every device (host)
+
+Usage: bmux remote reset [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --yes                         Do not ask for confirmation
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote reset -h
+exit 0 stdout
+Give this machine a new host key and revoke every device (host)
+
+Usage: bmux remote reset [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --yes                         Do not ask for confirmation
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help remote reset
+exit 0 stdout
+Give this machine a new host key and revoke every device (host)
+
+Usage: bmux remote reset [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --yes                         Do not ask for confirmation
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -13112,6 +13163,528 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux machine --help
+exit 0 stdout
+Create remote machines and attach to bmux on them
+
+Usage: bmux machine [OPTIONS] <COMMAND>
+
+Commands:
+  create  Create a machine and wait until it runs
+  open    Attach to bmux on a machine
+  list    List the machines of every provider
+  start   Start a stopped machine and wait until it runs
+  stop    Stop a machine, keeping its disk
+  extend  Set when a machine stops by itself, from now
+  shell   Open a shell on a machine, without bmux
+  run     Run a command on a machine
+  delete  Delete a machine with its disk, and forget it as a saved host
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine -h
+exit 0 stdout
+Create remote machines and attach to bmux on them
+
+Usage: bmux machine [OPTIONS] <COMMAND>
+
+Commands:
+  create  Create a machine and wait until it runs
+  open    Attach to bmux on a machine
+  list    List the machines of every provider
+  start   Start a stopped machine and wait until it runs
+  stop    Stop a machine, keeping its disk
+  extend  Set when a machine stops by itself, from now
+  shell   Open a shell on a machine, without bmux
+  run     Run a command on a machine
+  delete  Delete a machine with its disk, and forget it as a saved host
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine
+exit 0 stdout
+Create remote machines and attach to bmux on them
+
+Usage: bmux machine [OPTIONS] <COMMAND>
+
+Commands:
+  create  Create a machine and wait until it runs
+  open    Attach to bmux on a machine
+  list    List the machines of every provider
+  start   Start a stopped machine and wait until it runs
+  stop    Stop a machine, keeping its disk
+  extend  Set when a machine stops by itself, from now
+  shell   Open a shell on a machine, without bmux
+  run     Run a command on a machine
+  delete  Delete a machine with its disk, and forget it as a saved host
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine create --help
+exit 0 stdout
+Create a machine and wait until it runs
+
+Usage: bmux machine create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name for the machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --copy-of <MACHINE>           Machine whose disk to copy
+      --provider <PROVIDER>         Where to create it (default: the only provider that is ready)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --size <SIZE>                 The provider's name for a size
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine create -h
+exit 0 stdout
+Create a machine and wait until it runs
+
+Usage: bmux machine create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name for the machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --copy-of <MACHINE>           Machine whose disk to copy
+      --provider <PROVIDER>         Where to create it (default: the only provider that is ready)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --size <SIZE>                 The provider's name for a size
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine create
+exit 0 stdout
+Create a machine and wait until it runs
+
+Usage: bmux machine create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name for the machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --copy-of <MACHINE>           Machine whose disk to copy
+      --provider <PROVIDER>         Where to create it (default: the only provider that is ready)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --size <SIZE>                 The provider's name for a size
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine open --help
+exit 0 stdout
+Attach to bmux on a machine
+
+Usage: bmux machine open [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine open -h
+exit 0 stdout
+Attach to bmux on a machine
+
+Usage: bmux machine open [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine open
+exit 0 stdout
+Attach to bmux on a machine
+
+Usage: bmux machine open [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine list --help
+exit 0 stdout
+List the machines of every provider
+
+Usage: bmux machine list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine list -h
+exit 0 stdout
+List the machines of every provider
+
+Usage: bmux machine list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine list
+exit 0 stdout
+List the machines of every provider
+
+Usage: bmux machine list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine start --help
+exit 0 stdout
+Start a stopped machine and wait until it runs
+
+Usage: bmux machine start [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine start -h
+exit 0 stdout
+Start a stopped machine and wait until it runs
+
+Usage: bmux machine start [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine start
+exit 0 stdout
+Start a stopped machine and wait until it runs
+
+Usage: bmux machine start [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine stop --help
+exit 0 stdout
+Stop a machine, keeping its disk
+
+Usage: bmux machine stop [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine stop -h
+exit 0 stdout
+Stop a machine, keeping its disk
+
+Usage: bmux machine stop [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine stop
+exit 0 stdout
+Stop a machine, keeping its disk
+
+Usage: bmux machine stop [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine extend --help
+exit 0 stdout
+Set when a machine stops by itself, from now
+
+Usage: bmux machine extend [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine extend -h
+exit 0 stdout
+Set when a machine stops by itself, from now
+
+Usage: bmux machine extend [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine extend
+exit 0 stdout
+Set when a machine stops by itself, from now
+
+Usage: bmux machine extend [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --hours <HOURS>               Hours until it stops by itself (default 2)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine shell --help
+exit 0 stdout
+Open a shell on a machine, without bmux
+
+Usage: bmux machine shell [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine shell -h
+exit 0 stdout
+Open a shell on a machine, without bmux
+
+Usage: bmux machine shell [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine shell
+exit 0 stdout
+Open a shell on a machine, without bmux
+
+Usage: bmux machine shell [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine run --help
+exit 0 stdout
+Run a command on a machine
+
+Usage: bmux machine run [OPTIONS] <NAME> <COMMAND>...
+
+Arguments:
+  <NAME>        The machine
+  <COMMAND>...  One argument is a shell command line; several are a program and its arguments
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine run -h
+exit 0 stdout
+Run a command on a machine
+
+Usage: bmux machine run [OPTIONS] <NAME> <COMMAND>...
+
+Arguments:
+  <NAME>        The machine
+  <COMMAND>...  One argument is a shell command line; several are a program and its arguments
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine run
+exit 0 stdout
+Run a command on a machine
+
+Usage: bmux machine run [OPTIONS] <NAME> <COMMAND>...
+
+Arguments:
+  <NAME>        The machine
+  <COMMAND>...  One argument is a shell command line; several are a program and its arguments
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine delete --help
+exit 0 stdout
+Delete a machine with its disk, and forget it as a saved host
+
+Usage: bmux machine delete [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine delete -h
+exit 0 stdout
+Delete a machine with its disk, and forget it as a saved host
+
+Usage: bmux machine delete [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine delete
+exit 0 stdout
+Delete a machine with its disk, and forget it as a saved host
+
+Usage: bmux machine delete [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The machine
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux plugin --help
 exit 0 stdout
 Find, install and check plugins
@@ -20918,6 +21491,69 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux connect --help
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux connect -h
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help connect
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux lower-active-floating-pane --help
 exit 0 stdout
 Lower the active floating pane
@@ -20953,66 +21589,6 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect --help
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect -h
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help connect
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
