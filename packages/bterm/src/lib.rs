@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod app;
 pub mod compatibility;
 pub mod configuration;
+mod cursor_blink;
 #[cfg(target_os = "linux")]
 mod desktop;
 pub mod headless;

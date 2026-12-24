@@ -590,10 +590,8 @@ pub struct Application<W: AttachWorker> {
     link_hover: bool,
     /// The pointer the last presentation asked for, shown again off a hyperlink.
     presented_pointer: Option<bterm_native_platform::CursorIcon>,
-    /// When a blinking cursor next shows or hides, while it blinks.
-    blink_next: Option<std::time::Instant>,
-    /// Until when the cursor blinks: a while after the last key or output.
-    blink_until: Option<std::time::Instant>,
+    /// When a blinking cursor shows and hides.
+    blink: crate::cursor_blink::CursorBlink,
 }
 
 /// Per-second activity of the window, for idle diagnostics: with `BTERM_RENDER_TELEMETRY=1`
@@ -701,8 +699,7 @@ impl<W: AttachWorker> Application<W> {
             focused: true,
             link_hover: false,
             presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
-            blink_next: None,
-            blink_until: None,
+            blink: crate::cursor_blink::CursorBlink::default(),
         })
     }
 
@@ -905,6 +902,7 @@ impl<W: AttachWorker> Application<W> {
                 bmux_terminal_protocol::pointer_shape::PointerShape::Default,
             ),
         ));
+        self.link_hover = false;
         self.retry = RetryBudget::default();
         self.viewport.advance_generation()?;
         self.worker.event(PlatformEvent::Suspended, self.viewport)?;
@@ -929,9 +927,12 @@ impl<W: AttachWorker> Application<W> {
         // Finite resolved font metrics and the explicit milli-scale bounds fit u16.
         let pane_cap = (256_000.0 / physical_font).floor().clamp(125.0, 8000.0) as u16;
         self.worker.pane_zoom_raster_cap(pane_cap, now)?;
-        let pointer_moved = matches!(
+        // What the pointer is over changes as it moves, and as output replaces the frame.
+        let pointer_target_changed = matches!(
             event,
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerMoved { .. })
+                | PlatformEvent::Wake
+                | PlatformEvent::RedrawRequested
         );
         match &event {
             PlatformEvent::Focused(focused) => self.set_focused(context, *focused),
@@ -1062,6 +1063,7 @@ impl<W: AttachWorker> Application<W> {
             context.request_redraw_at(now + std::time::Duration::from_millis(50));
         }
         if consumed {
+            self.service_window(context);
             return Ok(());
         }
         match event {
@@ -1162,6 +1164,7 @@ impl<W: AttachWorker> Application<W> {
                         let retained_output = &mut self.retained_output;
                         let presents = &mut self.idle.presents;
                         let presented_pointer = &mut self.presented_pointer;
+                        let link_hover = self.link_hover;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             if !active || metrics.physical_size.is_empty() {
                                 Err("native surface is not drawable".into())
@@ -1190,6 +1193,8 @@ impl<W: AttachWorker> Application<W> {
                                 let renderer = renderer
                                     .as_mut()
                                     .ok_or_else(|| "native renderer unavailable".to_string())?;
+                                // Output shows a cursor in its hidden phase.
+                                renderer.set_cursor_blink_on(true);
                                 let rendered = renderer.present_shared(std::sync::Arc::clone(&delivery.prepared));
                                 *frame_telemetry = renderer.last_frame_telemetry();
                                 rendered.map_err(|error| error.to_string())?;
@@ -1200,7 +1205,9 @@ impl<W: AttachWorker> Application<W> {
                                 *presents += 1;
                                 if let Some(pointer) = delivery.pointer_shape {
                                     *presented_pointer = native_pointer_icon(pointer);
-                                    context.set_pointer_icon(*presented_pointer);
+                                    if !link_hover {
+                                        context.set_pointer_icon(*presented_pointer);
+                                    }
                                 }
                                 *retained_output = Some(delivery.clone());
                                 let cell = renderer.cell_size();
@@ -1374,7 +1381,7 @@ impl<W: AttachWorker> Application<W> {
             }
             event => self.worker.event(event, self.viewport)?,
         }
-        if pointer_moved {
+        if pointer_target_changed {
             let hovering = self.worker.hovering_link(self.viewport);
             if hovering != self.link_hover {
                 self.link_hover = hovering;
@@ -1456,58 +1463,39 @@ impl<W: AttachWorker> Application<W> {
         self.service_blink(context, now);
     }
 
-    /// Output or a key: a blinking cursor shows now, and blinks a while longer.
+    /// Output or a key: a blinking cursor shows now, and blinks a while longer. This pass
+    /// paints it ([`Self::service_window`]).
     fn note_cursor_activity(&mut self, now: std::time::Instant) {
-        self.blink_until = (self.cursor.blink_timeout_seconds > 0)
-            .then(|| now + std::time::Duration::from_secs(self.cursor.blink_timeout_seconds));
-        if self.blink_until.is_none() {
-            // Blinking forever: never stop.
-            self.blink_until = Some(now + std::time::Duration::from_secs(u64::from(u32::MAX)));
-        }
-        self.blink_next = None;
-        if let Some(renderer) = &mut self.renderer {
-            renderer.set_cursor_blink_on(true);
-        }
+        self.blink.activity(
+            now,
+            std::time::Duration::from_secs(self.cursor.blink_timeout_seconds),
+        );
     }
 
     /// Blink the cursor: show and hide it every interval while it blinks (its program or
     /// `[bterm.cursor].blink` asks, the window has focus, and there was a key or output
     /// lately). A cursor that stops blinking shows steadily; nothing then wakes the window.
     fn service_blink(&mut self, context: &mut WindowContext<'_>, now: std::time::Instant) {
-        let Some(renderer) = &self.renderer else {
+        let Some(renderer) = &mut self.renderer else {
             return;
         };
         let blinks = self.active
             && self
                 .retained_output
                 .as_ref()
-                .is_some_and(|retained| renderer.cursor_blinks(&retained.prepared))
-            && self.blink_until.is_some_and(|until| now < until);
-        if !blinks {
-            self.blink_next = None;
-            if !renderer.cursor_blink_on() {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.set_cursor_blink_on(true);
-                }
-                self.repaint_retained(context);
-            }
-            return;
+                .is_some_and(|retained| renderer.cursor_blinks(&retained.prepared));
+        let step = self.blink.step(
+            now,
+            std::time::Duration::from_millis(self.cursor.blink_interval_ms),
+            blinks,
+            renderer.cursor_blink_on(),
+        );
+        if let Some(shown) = step.shown {
+            renderer.set_cursor_blink_on(shown);
+            self.repaint_retained(context);
         }
-        let interval = std::time::Duration::from_millis(self.cursor.blink_interval_ms);
-        match self.blink_next {
-            Some(next) if now >= next => {
-                let on = !renderer.cursor_blink_on();
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.set_cursor_blink_on(on);
-                }
-                self.repaint_retained(context);
-                self.blink_next = Some(now + interval);
-            }
-            Some(_) => {}
-            None => self.blink_next = Some(now + interval),
-        }
-        if let Some(next) = self.blink_next {
-            context.request_wake_at(next);
+        if let Some(wake) = step.wake_at {
+            context.request_wake_at(wake);
         }
     }
 
@@ -1533,14 +1521,20 @@ impl<W: AttachWorker> Application<W> {
             && retained.identity.viewport_generation == self.viewport.generation
             && let Err(error) = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
         {
+            // Nothing else may ever repaint: ask for a fresh frame, whose failures are retried.
             eprintln!("bterm: repaint failed: {error}");
+            self.retained_output = None;
+            if let Err(error) = self.worker.retry_presentation(self.viewport.generation) {
+                eprintln!("bterm: no fresh frame requested: {error}");
+            }
         }
     }
 
     /// Show (`on`) or end the visual bell, repainting the retained output with it.
     fn flash(&mut self, context: &mut WindowContext<'_>, on: bool, now: std::time::Instant) {
-        let drawable = self.active && !context.metrics().physical_size.is_empty();
-        let Some(renderer) = self.renderer.as_mut().filter(|_| drawable) else {
+        // A window that cannot draw now still ends its flash, or it would show when it can.
+        let on = on && self.active && !context.metrics().physical_size.is_empty();
+        let Some(renderer) = &mut self.renderer else {
             self.flash_until = None;
             return;
         };
