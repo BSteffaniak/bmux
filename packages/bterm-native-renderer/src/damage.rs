@@ -126,7 +126,8 @@ impl DamageTracker {
                         let rect = [
                             origin[0] + f32::from(cursor.position.x) * scaled[0],
                             origin[1] + f32::from(cursor.position.y) * scaled[1],
-                            scaled[0],
+                            // Two cells: a cursor on a wide character covers both.
+                            scaled[0] * 2.0,
                             scaled[1],
                         ];
                         if let Some(rect) = intersection(rect, clip) {
@@ -156,7 +157,8 @@ impl DamageTracker {
                 regions.push([
                     f32::from(cursor.position.x) * cell[0],
                     f32::from(cursor.position.y) * cell[1],
-                    cell[0],
+                    // Two cells: a cursor on a wide character covers both.
+                    cell[0] * 2.0,
                     cell[1],
                 ]);
             }
@@ -361,6 +363,32 @@ mod tests {
         assert!(tracker.regions(&c, cell, screen).is_empty());
         tracker.invalidate();
         assert_eq!(tracker.regions(&c, cell, screen), vec![screen]);
+    }
+
+    /// A block cursor covers both cells of a wide character, so both repaint when it leaves.
+    #[test]
+    fn a_cursor_leaving_a_wide_character_repaints_both_its_cells() {
+        let state = bmux_tui::presentation::PresentationState::new(bmux_tui::geometry::Rect::new(
+            0, 0, 8, 2,
+        ));
+        let frame = |x| {
+            std::sync::Arc::new(
+                state
+                    .prepare(bmux_tui::damage::Damage::Full, |cx| {
+                        cx.write_line(
+                            bmux_tui::paint::LocalRect::new(0, 0, 8, 1),
+                            &bmux_tui::text::Line::raw("\u{4f60}ab"),
+                        );
+                        cx.set_cursor(bmux_tui::geometry::Point::new(x, 0), true);
+                    })
+                    .unwrap(),
+            )
+        };
+        let (on_wide, moved) = (frame(0), frame(5));
+        let mut tracker = DamageTracker::default();
+        tracker.committed(on_wide);
+        let regions = tracker.regions(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0]);
+        assert!(regions.contains(&[0.0, 0.0, 16.0, 16.0]), "{regions:?}");
     }
 
     #[test]
