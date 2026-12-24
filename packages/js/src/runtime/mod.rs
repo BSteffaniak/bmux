@@ -1591,14 +1591,14 @@ impl Runtime {
         self.check_heap_room(bytes)
     }
 
-    /// Collects when `bytes` more would not fit the heap bound. Every value the caller holds
-    /// must be rooted.
+    /// Collects when `bytes` more would not fit the heap bound: everything, when a collection
+    /// of the young cells does not make the room. Every value the caller holds must be rooted.
     pub(crate) fn make_room(&mut self, bytes: usize) {
-        if self
-            .max_heap
-            .is_some_and(|max| self.used_bytes().saturating_add(bytes) > max)
-        {
-            self.gc();
+        for full in [false, true] {
+            if self.check_heap_room(bytes).is_ok() {
+                break;
+            }
+            self.collect(full);
         }
     }
 
@@ -1612,7 +1612,9 @@ impl Runtime {
     }
 
     /// `a + b` for strings: a `RangeError` past the longest string (2^30 code units), and the
-    /// heap bound where the text (which a rope takes only when it is read) would not fit.
+    /// heap bound where the text (which a rope takes only when it is read) would not fit. The
+    /// caller's values must be rooted (what an activation returned and new cells are): a long
+    /// result may collect.
     #[inline]
     pub(crate) fn concat_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
         if let Some(s) = self.heap.concat_str_within(a, b, LONG_TEXT) {
@@ -1625,6 +1627,22 @@ impl Runtime {
     fn concat_long_strings(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
         self.check_long_text(a.len(&self.heap) + b.len(&self.heap))?;
         Ok(self.heap.concat_str(a, b))
+    }
+
+    /// [`Self::concat_strings`] for an instruction, whose operands and every other live value
+    /// are in registers: a long result may collect what earlier instructions made.
+    #[inline]
+    pub(crate) fn concat_registers(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
+        if let Some(s) = self.heap.concat_str_within(a, b, LONG_TEXT) {
+            return Ok(s);
+        }
+        self.concat_long_registers(a, b)
+    }
+
+    #[cold]
+    fn concat_long_registers(&mut self, a: JsStr, b: JsStr) -> JsResult<JsStr> {
+        self.drop_pins();
+        self.concat_long_strings(a, b)
     }
 
     /// [`Self::concat_strings`] of several strings.
@@ -1645,7 +1663,7 @@ impl Runtime {
         if units > MAX_STRING_UNITS {
             return self.range_error("Invalid string length");
         }
-        self.check_heap_room(4 * units)
+        self.reserve_heap(4 * units)
     }
 
     pub(crate) fn maybe_gc(&mut self) -> JsResult<()> {

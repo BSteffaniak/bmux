@@ -71,6 +71,12 @@ const WITHIN: &[&str] = &[
     // Native code that makes a lot does not find what the last such call made still rooted.
     "const m = new Map([...Array(2e4).keys()].map((k) => [k, k])); for (let i = 0; i < 100; i++) { let x = [...m]; }",
     "const a = [...Array(3e4).keys()]; for (let i = 0; i < 100; i++) a.map((v) => [v, v]);",
+    // A long string made again and again, with no loop's end between: the ones before make
+    // room for the next.
+    "const s = R('x', 2e6); for (let i = 0; i < 50; i++) [(s + 1).indexOf('z'), (s + 2).indexOf('z'), (s + 3).indexOf('z'), (s + 4).indexOf('z'), (s + 5).indexOf('z')];",
+    "const s = R('x', 2e6); for (let i = 0; i < 50; i++) [`${s}${i}1`.indexOf('z'), `${s}${i}2`.indexOf('z'), `${s}${i}3`.indexOf('z'), `${s}${i}4`.indexOf('z')];",
+    "const s = R('x', 2e6); for (let i = 0; i < 50; i++) [s.concat(1).indexOf('z'), s.concat(2).indexOf('z'), s.concat(3).indexOf('z'), s.concat(4).indexOf('z')];",
+    "const s = R('x', 2e6); for (let i = 0; i < 50; i++) [[s, 1].toLocaleString().indexOf('z'), [s, 2].toLocaleString().indexOf('z'), [s, 3].toLocaleString().indexOf('z'), [s, 4].toLocaleString().indexOf('z')];",
 ];
 
 /// The ways scripts size allocations: `name<TAB>script` lines (see the file).

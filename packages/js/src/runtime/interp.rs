@@ -1596,7 +1596,7 @@ impl Runtime {
                                 if let (BinOp::Add, Value::String(x), Value::String(y)) =
                                     (op, &x, &y)
                                 {
-                                    Val::string(self.concat_strings(*x, *y)?)
+                                    Val::string(self.concat_registers(*x, *y)?)
                                 } else {
                                     Val::from(self.binary(op, &x, &y)?)
                                 }
@@ -1640,6 +1640,8 @@ impl Runtime {
                             _ => return self.type_error("Concat operand is not a string"),
                         }
                     }
+                    // A long result may collect what earlier instructions made.
+                    self.drop_pins();
                     let s = self.concat_all(&parts)?;
                     r!(dst) = Val::string(s);
                 }
