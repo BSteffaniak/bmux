@@ -1,8 +1,8 @@
 //! The machines plugin with a real provider plugin, in both packaging modes by
 //! `TestHost`: `machine-commands` reaches the provider that contributes to the
 //! `provider` point, and its answers and errors come back typed.
-use bmux_machines_plugin_api::machine_commands;
 use bmux_machines_plugin_api::machine_types::MachineError;
+use bmux_machines_plugin_api::{machine_commands, provider_commands};
 use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TestHost, both_modes};
 
@@ -19,6 +19,18 @@ async fn providers_answer(mode: Mode) -> author::Result<()> {
     assert_eq!(
         (&*providers[0].id, &*providers[0].name),
         ("boat", "boat.dev")
+    );
+
+    let more = host.remote::<provider_commands::v1::Client>();
+    let statuses = more.statuses().await?;
+    assert_eq!(statuses.len(), 1, "{mode:?}: {statuses:?}");
+    assert!(!statuses[0].existing, "{mode:?}");
+    let added = more
+        .add("boat".into(), "desk".into(), "me@desk".into())
+        .await?;
+    assert!(
+        matches!(added, Err(MachineError::Unsupported { .. })),
+        "{mode:?}: {added:?}"
     );
 
     // Neither identifier is one the boat command could be asked about.

@@ -177,6 +177,8 @@ members = [
     "plugins/machines-plugin",
     "plugins/machines-plugin-api",
     "plugins/boat-plugin",
+    "plugins/ssh-plugin",
+    "plugins/github-machines-plugin",
     "plugins/ports-plugin",
     "plugins/ports-plugin-api",
     "plugins/command-palette-plugin",
@@ -344,6 +346,8 @@ bmux_attach_pipeline_models = { version = "0.0.1-alpha.5", default-features = fa
 bmux_attach_token_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-token-state" }
 bmux_attach_view_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-view-protocol" }
 bmux_boat_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/boat-plugin" }
+bmux_ssh_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/ssh-plugin" }
+bmux_github_machines_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/github-machines-plugin" }
 bmux_broadcast_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin" }
 bmux_broadcast_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin-api" }
 bmux_canvas = { version = "0.0.1-alpha.5", default-features = false, path = "packages/canvas" }

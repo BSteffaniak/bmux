@@ -1,0 +1,51 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Shipped GitHub Actions runners for the bmux machines plugin"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "machines", "github"]
+license     = { workspace = true }
+name        = "bmux_github_machines_plugin"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_codec                = { workspace = true }
+bmux_ipc                  = { workspace = true }
+bmux_machines_plugin_api  = { workspace = true }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk           = { workspace = true }
+serde                     = { workspace = true, features = ["derive", "std"] }
+serde_json                = { workspace = true }
+switchy_async             = { workspace = true, features = ["io", "util"] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
+
+[dev-dependencies]
+bmux_plugin_runtime = { workspace = true }
+switchy_async       = { workspace = true, features = ["macros", "rt-multi-thread"] }
+switchy_fs          = { workspace = true, features = ["std"] }
+
+[package.metadata.cargo-machete]
+# BPDL-generated clients and providers reference these crates directly.
+ignored = ["bmux_codec", "bmux_ipc"]
+
+[features]
+# Package this crate as a dynamic library for one component. Only the
+# plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
+dynamic-backend = []
+dynamic-frontend = []
+fail-on-warnings = [
+    "bmux_codec/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_machines_plugin_api/fail-on-warnings",
+    "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+]

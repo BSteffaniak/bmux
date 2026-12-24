@@ -70,6 +70,19 @@ interface machine-types {
     }
 }
 
+interface provider-types {
+    /// What a provider is to the user.
+    record provider-status {
+        /// The provider's short name.
+        provider: string,
+        /// Whether the user ever set it up. What keeps an unused provider from
+        /// working only matters to someone who wants to use it.
+        set_up: bool,
+        /// Whether its machines are computers the user already has.
+        existing: bool,
+    }
+}
+
 /// One service's machines. Operations return promptly: a caller that needs a
 /// state asks with `get` until it is reached. A provider only shows and changes
 /// machines created through it, never others of the same account, and answers
@@ -80,10 +93,18 @@ extension-point provider version 1 {
         id: string,
         /// Name shown to the user.
         name: string,
+        /// Whether its machines are computers the user already has. They are
+        /// added by address; the provider cannot make, copy, start or stop
+        /// them, and deleting one only forgets it.
+        existing: bool,
     }
     interface {
         /// What the user has to do before the provider can be used, if anything.
         query problem() -> string?;
+        /// Whether the user ever set the provider up.
+        query is-set-up() -> bool;
+        /// Add a computer the user already has, by its address.
+        command add(name: string, address: string) -> result<machine-types.machine, machine-types.machine-error>;
         /// Every machine created through this provider, in any state.
         query list-machines() -> result<list<machine-types.machine>, machine-types.machine-error>;
         /// One machine as it is now.
@@ -127,8 +148,19 @@ interface machine-commands {
     command reach(provider: string, id: string, terminal: bool) -> result<machine-types.reach, machine-types.machine-error>;
 }
 
+/// What the machine commands also need to know about providers, and the way to
+/// add a computer the user already has. Owner-local, like `machine-commands`.
+@capability(MACHINES)
+@access(owner-local)
+interface provider-commands {
+    command statuses() -> list<provider-types.provider-status>;
+    /// Add the computer at `address` to an `existing` provider's machines.
+    command add(provider: string, name: string, address: string) -> result<machine-types.machine, machine-types.machine-error>;
+}
+
 world machines {
     provide machine-commands;
+    provide provider-commands;
     // Attaching is the core's `attach` command.
     require capability bmux.commands;
     // Which saved hosts are machines.
@@ -162,6 +194,16 @@ cli-command create "Create a machine and wait until it runs" {
         summary "Where to create it (default: the only provider that is ready)";
     option size: string value-name "SIZE" summary "The provider's name for a size";
     option hours: string value-name "HOURS" summary "Hours until it stops by itself (default 2)";
+}
+
+cli-command add "Use a computer you already have, over SSH, as a machine" {
+    path machine add;
+    execution caller-process;
+    positional 0 address: string required value-name "ADDRESS"
+        summary "Where it is, such as user@host or a name from ~/.ssh/config";
+    option name: string value-name "NAME" summary "What to call it (default: its host name)";
+    option provider: string value-name "PROVIDER"
+        summary "What reaches it (default: the only provider that can)";
 }
 
 cli-command open "Attach to bmux on a machine" {
@@ -211,18 +253,19 @@ cli-command run "Run a command on a machine" {
         summary "One argument is a shell command line; several are a program and its arguments";
 }
 
-cli-command delete "Delete a machine with its disk, and forget it as a saved host" {
+cli-command delete "Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten" {
     path machine delete;
     execution caller-process;
     positional 0 name: string required value-name "NAME" summary "The machine";
 }
 
 cli-help "machine create" { order 0; }
-cli-help "machine open" { order 1; }
-cli-help "machine list" { order 2; }
-cli-help "machine start" { order 3; }
-cli-help "machine stop" { order 4; }
-cli-help "machine extend" { order 5; }
-cli-help "machine shell" { order 6; }
-cli-help "machine run" { order 7; }
-cli-help "machine delete" { order 8; }
+cli-help "machine add" { order 1; }
+cli-help "machine open" { order 2; }
+cli-help "machine list" { order 3; }
+cli-help "machine start" { order 4; }
+cli-help "machine stop" { order 5; }
+cli-help "machine extend" { order 6; }
+cli-help "machine shell" { order 7; }
+cli-help "machine run" { order 8; }
+cli-help "machine delete" { order 9; }

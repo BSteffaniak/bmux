@@ -13,6 +13,8 @@ bmux machine start work
 bmux machine shell work         # a plain shell, without bmux
 bmux machine run work 'df -h'
 bmux machine delete work        # with its disk, and forgets the saved host
+
+bmux machine add user@host      # a computer you already have, over SSH
 ```
 
 A machine stops by itself after two hours unless `--hours` says otherwise.
@@ -51,6 +53,8 @@ tell machines apart:
   device and creates a new host key. `create --copy-of` does this at once, and
   `open` does it before pairing. Everything else on the disk is copied as it is,
   including any credentials.
+- **Computers you added.** They keep the host key and the paired devices they
+  have. `delete` only forgets them.
 - **Recreated machines.** When the name now belongs to another machine, `open`
   forgets the earlier saved host and pairs again.
 - **Someone else's name.** A saved host that this plugin did not make is never
@@ -65,13 +69,16 @@ point (see [`machines-plugin.bpdl`](../machines-plugin-api/bpdl/machines-plugin.
 
 ```text
 import machines = bmux.machines;
-contribute machines.provider@1 { id: "cloud", name: "Cloud" }
+contribute machines.provider@1 { id: "cloud", name: "Cloud", existing: false }
 ```
 
 It implements the point's generated `Behavior`. A service that cannot stop,
 start or copy machines answers those with `unsupported` and a reason for the
-user. `reach` returns a local program that runs one more argument, a POSIX shell
+user. One for computers that already exist sets `existing`, and `add` uses it
+instead of `create`. `reach` returns a local program that runs one more argument, a POSIX shell
 command line, on the machine with its input and output passed through; pairing,
 `shell` and `run` need nothing else.
 
-[boat.dev](../boat-plugin/README.md) is the first provider.
+Bundled are [boat.dev](../boat-plugin/README.md),
+[GitHub Actions](../github-machines-plugin/README.md) and
+[SSH](../ssh-plugin/README.md).

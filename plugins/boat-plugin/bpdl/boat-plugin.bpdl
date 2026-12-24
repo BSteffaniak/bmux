@@ -14,4 +14,4 @@ component {
     execution native-standard;
 }
 
-contribute machines.provider@1 { id: "boat", name: "boat.dev" }
+contribute machines.provider@1 { id: "boat", name: "boat.dev", existing: false }

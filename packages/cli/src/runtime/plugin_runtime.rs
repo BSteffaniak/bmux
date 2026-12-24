@@ -367,6 +367,14 @@ declare_bundled_plugins! {
     id = "bmux.boat",
     definition = bmux_boat_plugin::plugin_definition();
 
+    feature = "bundled-plugin-ssh",
+    id = "bmux.ssh",
+    definition = bmux_ssh_plugin::plugin_definition();
+
+    feature = "bundled-plugin-github-machines",
+    id = "bmux.github-machines",
+    definition = bmux_github_machines_plugin::plugin_definition();
+
     feature = "bundled-plugin-ports",
     id = "bmux.ports",
     definition = bmux_ports_plugin::plugin_definition();

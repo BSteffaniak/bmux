@@ -51,8 +51,8 @@ settings.
 
 ## Remote Machines
 
-Machines come from a provider plugin, such as boat.dev through its `boat`
-command. The first `open` pairs this computer; later ones connect directly.
+Machines come from a provider plugin: boat.dev, GitHub Actions runners, or any
+computer you reach over SSH. The first `open` pairs this computer; later ones connect directly.
 
 ```bmux-cli
 bmux machine create work --hours 8
@@ -62,6 +62,7 @@ bmux machine list
 bmux machine stop work
 bmux machine start work
 bmux machine delete work
+bmux machine add user@host --name desk
 ```
 
 ## Kiosk Access Flow

@@ -114,7 +114,8 @@ echo '{{"event":"paired","alias":"work","host_key":"key"}}'"#,
         }
     }
 
-    async fn pair(&self, machine: &str) -> Result<String, SetupError> {
+    async fn pair(&self, machine: impl Into<Option<&str>> + Send) -> Result<String, SetupError> {
+        let machine = machine.into();
         let mut device = Command::new("sh");
         device.arg(self.path("device"));
         granted(pair(&self.reach(), machine, device)).await
@@ -150,6 +151,37 @@ async fn equal_phrases_pair_a_prepared_machine() {
             "answer yes",
         ]
     );
+}
+
+#[switchy_async::test]
+async fn a_computer_the_user_already_had_keeps_its_identity() {
+    let world = World::new("a-b", "a-b");
+    assert_eq!(world.pair(None).await.unwrap(), "key");
+    let calls = world.calls();
+    assert!(
+        !calls.iter().any(|call| call.contains("reset")),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&"remote pair --json".to_owned()));
+}
+
+#[switchy_async::test]
+async fn a_script_reaches_the_machine_unchanged() {
+    let world = World::without_bmux();
+    for text in ["it's", r"a\\b\'c", "a\nb", "$HOME `id` \"q\""] {
+        let line = login(&format!("printf %s {}; cat; exit 3", quote(text)));
+        let output = granted(async {
+            on_machine(&world.reach(), &line)
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .unwrap()
+        })
+        .await;
+        assert_eq!(output.status.code(), Some(3));
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(shown, format!("Welcome!\n{text}"));
+    }
 }
 
 #[switchy_async::test]

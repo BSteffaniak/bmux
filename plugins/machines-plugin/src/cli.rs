@@ -3,10 +3,11 @@ use crate::setup::{self, SetupError};
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::{peer_trust_commands, saved_hosts_state};
 use bmux_error::{Context, Result, bail, ensure, err};
-use bmux_machines_plugin_api::machine_commands;
 use bmux_machines_plugin_api::machine_types::{
     CreateRequest, Machine, MachineError, MachineState, Provider, Reach,
 };
+use bmux_machines_plugin_api::provider_types::ProviderStatus;
+use bmux_machines_plugin_api::{machine_commands, provider_commands};
 use bmux_plugin::{HostRuntimeApi as _, TypedServiceCaller};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
 use bmux_plugin_sdk::rt;
@@ -74,6 +75,7 @@ fn lifetime(arguments: &[String]) -> Result<u64> {
 struct Session {
     client: BmuxClient,
     providers: Vec<Provider>,
+    statuses: Vec<ProviderStatus>,
 }
 
 impl Session {
@@ -96,7 +98,23 @@ impl Session {
             !providers.is_empty(),
             "no machine provider plugin is enabled"
         );
-        Ok(Self { client, providers })
+        let statuses = provider_commands::client::statuses(&mut client).await?;
+        Ok(Self {
+            client,
+            providers,
+            statuses,
+        })
+    }
+
+    fn status(&self, provider: &str) -> Option<&ProviderStatus> {
+        self.statuses
+            .iter()
+            .find(|status| status.provider == provider)
+    }
+
+    /// Whether the provider's machines are computers the user already has.
+    fn existing(&self, provider: &str) -> bool {
+        self.status(provider).is_some_and(|status| status.existing)
     }
 
     fn ready(&self) -> impl Iterator<Item = &Provider> {
@@ -105,10 +123,12 @@ impl Session {
             .filter(|provider| provider.problem.is_none())
     }
 
-    /// What keeps providers from being used, a line each.
-    fn problems(&self) -> String {
+    /// What keeps providers from being used, a line each: of those the user set
+    /// up, or of all of them.
+    fn problems(&self, all: bool) -> String {
         self.providers
             .iter()
+            .filter(|provider| all || self.status(&provider.id).is_none_or(|status| status.set_up))
             .filter_map(|provider| {
                 let problem = provider.problem.as_ref()?;
                 Some(format!("\n{}: {problem}", provider.name))
@@ -116,9 +136,9 @@ impl Session {
             .collect()
     }
 
-    /// The provider to create a machine with. Several ready ones are a choice
-    /// for the user.
-    fn choose(&self, named: Option<&str>) -> Result<String> {
+    /// The provider to create a machine with, or with `existing` to add a
+    /// computer with. Several ready ones are a choice for the user.
+    fn choose(&self, named: Option<&str>, existing: bool) -> Result<String> {
         if let Some(named) = named {
             let provider = self
                 .providers
@@ -134,11 +154,31 @@ impl Session {
             if let Some(problem) = &provider.problem {
                 bail!("{}: {problem}", provider.name);
             }
+            if self.existing(named) != existing {
+                bail!(
+                    "{}",
+                    if existing {
+                        format!(
+                            "{} makes its own machines; use `bmux machine create`",
+                            provider.name
+                        )
+                    } else {
+                        format!(
+                            "{} machines are computers you already have; use `bmux machine add`",
+                            provider.name
+                        )
+                    }
+                );
+            }
             return Ok(provider.id.clone());
         }
-        let ready: Vec<_> = self.ready().map(|provider| &*provider.id).collect();
+        let ready: Vec<_> = self
+            .ready()
+            .map(|provider| &*provider.id)
+            .filter(|provider| self.existing(provider) == existing)
+            .collect();
         match ready.as_slice() {
-            [] => bail!("no machine provider is ready{}", self.problems()),
+            [] => bail!("no machine provider is ready{}", self.problems(true)),
             [provider] => Ok((*provider).to_owned()),
             several => bail!("choose a provider with --provider: {}", several.join(", ")),
         }
@@ -173,7 +213,7 @@ impl Session {
 
     async fn require(&mut self, name: &str) -> Result<Found> {
         let found = self.find(name).await?;
-        found.with_context(|| format!("no machine is called {name}{}", self.problems()))
+        found.with_context(|| format!("no machine is called {name}{}", self.problems(false)))
     }
 
     async fn reach(&mut self, found: &Found, terminal: bool) -> Result<Reach> {
@@ -344,20 +384,9 @@ pub async fn create(context: &NativeCommandContext) -> Result<i32> {
             );
             (original.provider, Some(original.machine.id))
         }
-        None => (session.choose(named)?, None),
+        None => (session.choose(named, false)?, None),
     };
-    ensure!(
-        session.find(name).await?.is_none(),
-        "there is already a machine called {name}"
-    );
-    let ours = Records(context).get(name).await?;
-    if let Some(saved) = session.saved_host(name).await? {
-        ensure!(
-            ours.is_some_and(|paired| paired.host_key == saved),
-            "{}",
-            taken(name)
-        );
-    }
+    unused(context, &mut session, name).await?;
     let copied = copy_of.is_some();
     let request = CreateRequest {
         name: name.to_owned(),
@@ -381,6 +410,51 @@ pub async fn create(context: &NativeCommandContext) -> Result<i32> {
     }
     println!("{name} is {}", status(&found.machine));
     Ok(0)
+}
+
+pub async fn add(context: &NativeCommandContext) -> Result<i32> {
+    let arguments = &context.arguments;
+    let address = name(arguments).context("give the computer's address")?;
+    let name = option(arguments, "--name").unwrap_or_else(|| host_name(address));
+    // Its host is saved under a name of its own.
+    check_name(&name.replace('.', "_")).context("choose a name with --name")?;
+    let mut session = Session::connect(context).await?;
+    let provider = session.choose(option(arguments, "--provider"), true)?;
+    unused(context, &mut session, name).await?;
+    let answer = provider_commands::client::add(
+        &mut session.client,
+        provider,
+        name.to_owned(),
+        address.to_owned(),
+    )
+    .await?;
+    println!("{name} is {}", status(&answered(answer)?));
+    Ok(0)
+}
+
+/// The host in `user@host`, `ssh://user@host:port` or a plain name.
+fn host_name(address: &str) -> &str {
+    let rest = address.strip_prefix("ssh://").unwrap_or(address);
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    host.split([':', '/']).next().unwrap_or(host)
+}
+
+/// Refuse a name that a machine or somebody else's saved host has.
+async fn unused(context: &NativeCommandContext, session: &mut Session, name: &str) -> Result<()> {
+    ensure!(
+        session.find(name).await?.is_none(),
+        "there is already a machine called {name}"
+    );
+    let alias = alias(name);
+    let ours = Records(context).get(&alias).await?;
+    if let Some(saved) = session.saved_host(&alias).await? {
+        ensure!(
+            ours.is_some_and(|paired| paired.host_key == saved),
+            "{}",
+            taken(&alias)
+        );
+    }
+    Ok(())
 }
 
 fn taken(name: &str) -> String {
@@ -413,9 +487,13 @@ pub async fn open(context: &NativeCommandContext) -> Result<i32> {
         }
         eprintln!("{name}: preparing bmux and pairing this computer");
         let reach = session.reach(&found, false).await?;
-        let host_key = setup::pair(&reach, &found.identity(), device(context, &alias)?)
+        let existing = session.existing(&found.provider);
+        let identity = found.identity();
+        // Resetting the identity would end pairings that a computer already had.
+        let copied = (!existing).then_some(&*identity);
+        let host_key = setup::pair(&reach, copied, device(context, &alias)?)
             .await
-            .map_err(|error| explain(name, &error))?;
+            .map_err(|error| explain(name, existing, &error))?;
         let paired = Paired {
             machine: found.identity(),
             host_key,
@@ -430,10 +508,13 @@ pub async fn open(context: &NativeCommandContext) -> Result<i32> {
     })
 }
 
-fn explain(name: &str, error: &SetupError) -> bmux_error::Error {
+fn explain(name: &str, existing: bool, error: &SetupError) -> bmux_error::Error {
     match error {
+        SetupError::NotInstalled if existing => err!(
+            "bmux is not installed on {name}, or not on the PATH of a login shell there; install it and open {name} again"
+        ),
         SetupError::NotInstalled => err!(
-            "bmux is not installed on {name}; build it there as bmux's README.md describes (`bmux machine shell {name}` opens a shell), put it on the PATH, and open {name} again. It is simplest to do this once and create other machines with `--copy-of {name}`"
+            "bmux is not installed on {name}; build it there as bmux's README.md describes (`bmux machine shell {name}` opens a shell), put it on the PATH, and open {name} again. Where machines can be copied, it is simplest to do this once and create others with `--copy-of {name}`"
         ),
         error => err!("could not pair with {name}: {error}"),
     }
@@ -469,10 +550,6 @@ async fn attach(context: &NativeCommandContext, alias: &str) -> Result<i32> {
 
 pub async fn list(context: &NativeCommandContext) -> Result<i32> {
     let mut session = Session::connect(context).await?;
-    let problems = session.problems();
-    if !problems.is_empty() {
-        eprintln!("{}", problems.trim_start());
-    }
     let ready: Vec<_> = session
         .ready()
         .map(|provider| provider.id.clone())
@@ -482,6 +559,10 @@ pub async fn list(context: &NativeCommandContext) -> Result<i32> {
         for machine in session.machines(&provider).await? {
             machines.push((provider.clone(), machine));
         }
+    }
+    let problems = session.problems(machines.is_empty());
+    if !problems.is_empty() {
+        eprintln!("{}", problems.trim_start());
     }
     if context
         .arguments
@@ -496,7 +577,9 @@ pub async fn list(context: &NativeCommandContext) -> Result<i32> {
             .collect();
         println!("{}", serde_json::to_string_pretty(&machines)?);
     } else if machines.is_empty() {
-        println!("No machines. Create one with `bmux machine create NAME`.");
+        println!(
+            "No machines. Create one with `bmux machine create NAME`, or add a computer you have with `bmux machine add user@host`."
+        );
     } else {
         for (provider, machine) in machines {
             println!("{:<20} {provider:<10} {}", machine.name, status(&machine));
@@ -614,8 +697,10 @@ pub async fn delete(context: &NativeCommandContext) -> Result<i32> {
     let records = Records(context);
     let alias = alias(name);
     let paired = records.get(&alias).await?;
+    let mut existing = false;
     match session.find(name).await? {
         Some(Found { provider, machine }) => {
+            existing = session.existing(&provider);
             let answer =
                 machine_commands::client::delete(&mut session.client, provider, machine.id).await?;
             answered(answer)?;
@@ -626,13 +711,17 @@ pub async fn delete(context: &NativeCommandContext) -> Result<i32> {
                 paired.machine.split_once('/').map(|(owner, _)| owner) == Some(&*provider.id)
             })
         }) => {}
-        None => bail!("no machine is called {name}{}", session.problems()),
+        None => bail!("no machine is called {name}{}", session.problems(false)),
     }
     if let Some(paired) = paired {
         session.forget_host(&paired).await?;
         records.set(&alias, None).await?;
     }
-    println!("{name} is deleted");
+    if existing {
+        println!("{name} is no longer one of your machines; nothing on it changed");
+    } else {
+        println!("{name} is deleted");
+    }
     Ok(0)
 }
 
@@ -695,6 +784,17 @@ mod tests {
         }
         for name in ["", "-work", "a b", "a.b", "a/b", "\u{fc}", &"a".repeat(65)] {
             assert!(check_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_added_computer_is_named_after_its_host() {
+        for (address, host) in [
+            ("studio", "studio"),
+            ("me@studio.local", "studio.local"),
+            ("ssh://me@studio:2222", "studio"),
+        ] {
+            assert_eq!(host_name(address), host);
         }
     }
 

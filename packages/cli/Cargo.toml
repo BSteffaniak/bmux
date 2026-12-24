@@ -115,6 +115,8 @@ sshenv_vault = { workspace = true, optional = true }
 bmux_agents_plugin = { workspace = true, optional = true }
 bmux_application_resurrection_plugin = { workspace = true, optional = true }
 bmux_boat_plugin = { workspace = true, optional = true }
+bmux_ssh_plugin = { workspace = true, optional = true }
+bmux_github_machines_plugin = { workspace = true, optional = true }
 bmux_broadcast_plugin = { workspace = true, optional = true }
 bmux_broadcast_plugin_api = { workspace = true }
 bmux_clients_plugin = { workspace = true, optional = true }
@@ -295,6 +297,8 @@ fail-on-warnings = [
     "bmux_keyboard/fail-on-warnings",
     "bmux_pane_runtime_plugin?/fail-on-warnings",
     "bmux_boat_plugin?/fail-on-warnings",
+    "bmux_ssh_plugin?/fail-on-warnings",
+    "bmux_github_machines_plugin?/fail-on-warnings",
     "bmux_machines_plugin?/fail-on-warnings",
     "bmux_marketplace_plugin?/fail-on-warnings",
     "bmux_ports_plugin?/fail-on-warnings",
@@ -398,6 +402,8 @@ bundled-plugins = [
     "bundled-plugin-pane-runtime",
     "bundled-plugin-machines",
     "bundled-plugin-boat",
+    "bundled-plugin-ssh",
+    "bundled-plugin-github-machines",
     "bundled-plugin-marketplace",
     "bundled-plugin-ports",
     "bundled-plugin-performance",
@@ -431,6 +437,8 @@ bundled-plugin-application-resurrection = [
     "dep:bmux_application_resurrection_plugin",
 ]
 bundled-plugin-boat = ["dep:bmux_boat_plugin"]
+bundled-plugin-ssh = ["dep:bmux_ssh_plugin"]
+bundled-plugin-github-machines = ["dep:bmux_github_machines_plugin"]
 bundled-plugin-broadcast = ["dep:bmux_broadcast_plugin"]
 bundled-plugin-cli = ["dep:bmux_plugin_cli_plugin"]
 bundled-plugin-clients = ["dep:bmux_clients_plugin"]

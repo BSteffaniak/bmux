@@ -25,6 +25,7 @@ use bmux_machines_plugin_api::extension_points::provider_v1 as provider;
 use bmux_machines_plugin_api::machine_types::{CreateRequest, Machine, MachineError, Reach};
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 use bmux_plugin_sdk::rt::io::HostIo;
+use std::future::ready;
 
 /// The boat.dev machine provider.
 #[derive(Default)]
@@ -41,6 +42,21 @@ impl Plugin for BoatPlugin {
 impl provider::Behavior for BoatPlugin {
     async fn problem(&self, _cx: &Call) -> author::Result<Option<String>> {
         Ok(self.boat.problem().await)
+    }
+
+    async fn is_set_up(&self, _cx: &Call) -> author::Result<bool> {
+        Ok(self.boat.is_installed().await)
+    }
+
+    fn add(
+        &self,
+        _cx: &Call,
+        _name: String,
+        _address: String,
+    ) -> impl Future<Output = author::Result<Result<Machine, MachineError>>> + Send {
+        ready(Ok(Err(MachineError::Unsupported {
+            reason: "boat.dev makes its own machines; use `bmux machine create`".to_owned(),
+        })))
     }
 
     async fn list_machines(

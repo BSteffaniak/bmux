@@ -26,10 +26,11 @@ mod cli;
 mod setup;
 
 use bmux_machines_plugin_api::extension_points::provider_v1 as point;
-use bmux_machines_plugin_api::machine_commands;
 use bmux_machines_plugin_api::machine_types::{
     CreateRequest, Machine, MachineError, Provider, Reach,
 };
+use bmux_machines_plugin_api::provider_types::ProviderStatus;
+use bmux_machines_plugin_api::{machine_commands, provider_commands};
 use bmux_plugin::owned_extensions::OwnedExtensions;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
@@ -82,6 +83,7 @@ fn failed(error: bmux_plugin_sdk::PluginError) -> author::Error {
 impl Plugin for MachinesPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn machine_commands::v1::MachineCommands>()
+            .provide::<dyn provider_commands::v1::ProviderCommands>()
             .commands::<dyn declaration::Commands>()
             // The commands run each provider's program and this bmux, and
             // talk to the local server.
@@ -203,9 +205,43 @@ impl machine_commands::v1::MachineCommands for MachinesPlugin {
     }
 }
 
+impl provider_commands::v1::ProviderCommands for MachinesPlugin {
+    async fn statuses(&self, _cx: &Call) -> author::Result<Vec<ProviderStatus>> {
+        let port = self.port()?;
+        let mut statuses = Vec::new();
+        for contribution in port.contributions::<point::Point>().await.map_err(failed)? {
+            let set_up = port
+                .call::<point::Point, _>(&contribution.plugin_id, &point::Request::IsSetUp {})
+                .await
+                .map_err(failed)?;
+            statuses.push(ProviderStatus {
+                provider: contribution.data.id,
+                set_up,
+                existing: contribution.data.existing,
+            });
+        }
+        Ok(statuses)
+    }
+
+    async fn add(
+        &self,
+        _cx: &Call,
+        provider: String,
+        name: String,
+        address: String,
+    ) -> author::Result<Result<Machine, MachineError>> {
+        self.ask(&provider, point::Request::Add { name, address })
+            .await
+    }
+}
+
 impl declaration::Commands for MachinesPlugin {
     async fn create(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         exit(cli::create(&context).await)
+    }
+
+    async fn add(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        exit(cli::add(&context).await)
     }
 
     async fn open(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {

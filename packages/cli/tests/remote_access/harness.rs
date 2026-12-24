@@ -68,6 +68,7 @@ fn isolated_env(root: &Path, dirs: &Dirs) -> Vec<(OsString, Option<OsString>)> {
     for (key, value) in [
         ("HOME", home.clone()),
         ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
         ("BMUX_CONFIG_DIR", dirs.config.clone()),
         ("BMUX_RUNTIME_DIR", dirs.runtime.clone()),
         ("BMUX_DATA_DIR", dirs.data.clone()),

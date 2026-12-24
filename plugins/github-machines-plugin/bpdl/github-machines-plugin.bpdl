@@ -1,0 +1,37 @@
+// GitHub Actions runners for the machines plugin, through the `gh` command.
+plugin bmux.github-machines version 1;
+import machines = bmux.machines;
+
+world github-machines {
+    require plugin bmux.machines ">=0.0.1-alpha.0";
+    require capability bmux.commands;
+}
+
+component {
+    name "bmux GitHub Machines";
+    description "Offer GitHub Actions runners to bmux machine";
+    live-reload;
+    roles backend;
+    execution native-standard;
+}
+
+contribute machines.provider@1 { id: "github", name: "GitHub Actions", existing: false }
+
+cli-help "github-machines" {
+    summary "Set up GitHub Actions runners for bmux machine";
+}
+
+cli-command init "Use a repository's runners as machines, adding the machine workflow unless it has one" {
+    path github-machines init;
+    execution caller-process;
+    positional 0 repository: string required value-name "OWNER/REPOSITORY"
+        summary "The repository; the workflow is committed to its default branch";
+}
+
+cli-command workflow "Print the workflow that init adds" {
+    path github-machines workflow;
+    execution caller-process;
+}
+
+cli-help "github-machines init" { order 0; }
+cli-help "github-machines workflow" { order 1; }

@@ -1,0 +1,17 @@
+// The user's own computers for the machines plugin, through the `ssh` command.
+plugin bmux.ssh version 1;
+import machines = bmux.machines;
+
+world ssh {
+    require plugin bmux.machines ">=0.0.1-alpha.0";
+}
+
+component {
+    name "bmux SSH Machines";
+    description "Use computers you reach over SSH in bmux machine";
+    live-reload;
+    roles backend;
+    execution native-standard;
+}
+
+contribute machines.provider@1 { id: "ssh", name: "SSH", existing: true }

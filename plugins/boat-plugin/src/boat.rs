@@ -104,6 +104,16 @@ impl Boat {
         }
     }
 
+    pub async fn is_installed(&self) -> bool {
+        Command::new(&self.program)
+            .arg("--version")
+            .env("BOAT_NO_UPDATE", "1")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .is_ok()
+    }
+
     pub async fn list(&self) -> Result<Vec<Machine>> {
         #[derive(Deserialize)]
         struct Listing {

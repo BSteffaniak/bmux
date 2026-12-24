@@ -133,12 +133,14 @@ async fn a_missing_or_signed_out_command_explains_itself() {
     };
     let problem = granted(missing.problem()).await.unwrap();
     assert!(problem.contains("boat login"), "{problem}");
+    assert!(!granted(missing.is_installed()).await);
     let (signed_out, _directory) =
         fake(r#"echo '{"error":"not signed in. run `boat login`","event":"error"}'; exit 1"#);
     assert_eq!(
         granted(signed_out.problem()).await.as_deref(),
         Some("not signed in. run `boat login`")
     );
+    assert!(granted(signed_out.is_installed()).await);
     let (ready, _directory) = fake(r#"echo '{"sandboxes":[]}'"#);
     assert_eq!(granted(ready.problem()).await, None);
 }

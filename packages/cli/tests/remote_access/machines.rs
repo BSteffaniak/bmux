@@ -72,6 +72,15 @@ esac"#,
                 root = quoted(root.as_os_str()),
             ),
         );
+        #[cfg(feature = "bundled-plugin-ssh")]
+        script(
+            &client.programs().join("ssh"),
+            &format!(
+                r#"[ "$1" != -V ] || exit 0
+for command; do :; done
+exec {login} sh -c "$command""#
+            ),
+        );
         Self { root }
     }
 
@@ -201,6 +210,45 @@ fn a_machine_is_opened_reopened_replaced_and_deleted() {
         !cloud.calls().contains("bmux-pair:"),
         "the pairing link was an argument"
     );
+}
+
+#[cfg(feature = "bundled-plugin-ssh")]
+#[test]
+fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
+    let host = Host::start(
+        "machine-s",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+    );
+    let client = Client::new("machine-l", &RemoteSettings::default());
+    let _cloud = Cloud::new(&client, &host);
+    let _server = LocalServer::start(&client);
+    let identity = host.endpoint_id();
+
+    let added = client.ok(&["machine", "add", "me@desk.local"], "add a computer");
+    assert!(added.contains("desk.local is running"), "{added}");
+    let again = combined_output(&client.run(&["machine", "add", "desk.local"]));
+    assert!(again.contains("already a machine"), "{again}");
+    let made = combined_output(&client.run(&["machine", "create", "x", "--provider", "ssh"]));
+    assert!(made.contains("bmux machine add"), "{made}");
+
+    open(&client, "desk.local");
+    assert_eq!(host.endpoint_id(), identity, "its pairings were reset");
+    let failed = client.run(&["machine", "run", "desk.local", "exit 7"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(7),
+        "{}",
+        combined_output(&failed)
+    );
+    let stopped = combined_output(&client.run(&["machine", "stop", "desk.local"]));
+    assert!(stopped.contains("your own computer"), "{stopped}");
+
+    client.ok(&["machine", "delete", "desk.local"], "forget the computer");
+    let hosts = client.ok(&["remote", "hosts"], "list saved hosts");
+    assert!(hosts.contains("No saved hosts"), "{hosts}");
+    assert_eq!(host.endpoint_id(), identity);
+    let machines = client.ok(&["machine", "list"], "list the machines");
+    assert!(!machines.contains("desk"), "{machines}");
 }
 
 /// The server the machine providers run in, on the client's own computer.

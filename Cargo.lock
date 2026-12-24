@@ -5212,6 +5212,7 @@ dependencies = [
  "bmux_feedback_plugin",
  "bmux_finder_plugin",
  "bmux_frontend_runtime",
+ "bmux_github_machines_plugin",
  "bmux_image",
  "bmux_ipc",
  "bmux_keybind",
@@ -5262,6 +5263,7 @@ dependencies = [
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
  "bmux_socket_path",
+ "bmux_ssh_plugin",
  "bmux_tab_bar_plugin",
  "bmux_tab_bar_plugin_api",
  "bmux_tabs_plugin",
@@ -6101,6 +6103,22 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "switchy_digest",
  "switchy_thread",
+]
+
+[[package]]
+name = "bmux_github_machines_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin_runtime",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_fs 0.6.0",
 ]
 
 [[package]]
@@ -7588,6 +7606,22 @@ dependencies = [
  "bmux_test_tmp",
  "libc",
  "switchy_digest",
+]
+
+[[package]]
+name = "bmux_ssh_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin_runtime",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_fs 0.6.0",
 ]
 
 [[package]]

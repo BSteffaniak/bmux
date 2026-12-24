@@ -87,10 +87,16 @@ pub fn quote(word: &str) -> String {
 }
 
 /// The POSIX shell `script` in the environment of a login, where a user's own
-/// installations are found.
+/// installations are found. The login shell may be any, and shells disagree on
+/// quoting, so it never sees the script itself.
 pub fn login(script: &str) -> String {
-    let script = format!("exec sh -c {}", quote(script));
-    format!("exec \"${{SHELL:-sh}}\" -lc {}", quote(&script))
+    const RUN: &str =
+        r#"exec sh -c 'script=$MACHINE_SCRIPT; unset MACHINE_SCRIPT; eval "$script"'"#;
+    format!(
+        "MACHINE_SCRIPT={}; export MACHINE_SCRIPT; exec \"${{SHELL:-sh}}\" -lc {}",
+        quote(script),
+        quote(RUN)
+    )
 }
 
 /// Run `line` on the machine.
@@ -203,11 +209,18 @@ pub async fn own_identity(reach: &Reach, machine: &str) -> Result<(), SetupError
     finish(reach, &format!("{SERVER}{}", identity(machine))).await
 }
 
-/// Prepare the machine and pair this device with it. `device` is this
-/// computer's `bmux connect --pair --json`. Returns the machine's host key.
-pub async fn pair(reach: &Reach, machine: &str, device: Command) -> Result<String, SetupError> {
+/// Prepare the machine and pair this device with it. `machine` names it among all
+/// machines, for one that may be a copy; a computer the user already had keeps
+/// the identity and the paired devices it has. `device` is this computer's
+/// `bmux connect --pair --json`. Returns the machine's host key.
+pub async fn pair(
+    reach: &Reach,
+    machine: Option<&str>,
+    device: Command,
+) -> Result<String, SetupError> {
     limited(async {
-        let script = format!("{SERVER}{}{PAIR}", identity(machine));
+        let identity = machine.map(identity).unwrap_or_default();
+        let script = format!("{SERVER}{identity}{PAIR}");
         let mut host = Side::spawn(on_machine(reach, &login(&script)))?;
         let link = loop {
             let line = host.next_line().await?.ok_or(SetupError::Machine)?;
