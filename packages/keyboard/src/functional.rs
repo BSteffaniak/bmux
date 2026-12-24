@@ -248,7 +248,8 @@ const fn reported_kind(kind: KeyEventKind, keyboard_flags: u8) -> Option<KeyEven
 /// The bytes a keypad key sends to a program in `modes` that pushed `keyboard_flags`.
 ///
 /// With kitty flags (`DISAMBIGUATE_ESCAPE_CODES` or more) keypad keys are their own key
-/// numbers. Otherwise, in application keypad mode, the keys that type characters send `SS3`
+/// numbers, except that a key typing text sends that text (its release is still its number)
+/// unless the program asked for every key as an escape code. Otherwise, in application keypad mode, the keys that type characters send `SS3`
 /// sequences (`SS3 q` for 1) when unmodified, and the others what the main-block key sends;
 /// in normal keypad mode every key sends what its main-block twin does.
 #[must_use]
@@ -264,6 +265,18 @@ pub fn encode_keypad(
     if keyboard_flags & (flags::DISAMBIGUATE_ESCAPE_CODES | flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES)
         != 0
     {
+        if keyboard_flags & flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES == 0
+            && kind != KeyEventKind::Release
+            && (Modifiers {
+                shift: false,
+                ..modifiers
+            })
+            .is_empty()
+            && key.application_final().is_some()
+            && let KeyCode::Char(typed) = key.main_key()
+        {
+            return Some(typed.to_string().into_bytes());
+        }
         return Some(kitty_code(key.kitty_number(), modifiers, kind));
     }
     if kind == KeyEventKind::Release {
@@ -380,7 +393,24 @@ mod tests {
         let disambiguate = flags::DISAMBIGUATE_ESCAPE_CODES;
         assert_eq!(
             encode_keypad(KeypadKey::Digit(1), none, PRESS, true, NORMAL, disambiguate),
+            Some(b"1".to_vec()),
+            "a key typing text types it"
+        );
+        let every_key = disambiguate | flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+        assert_eq!(
+            encode_keypad(KeypadKey::Digit(1), none, PRESS, true, NORMAL, every_key),
             Some(b"\x1b[57400u".to_vec())
+        );
+        assert_eq!(
+            encode_keypad(KeypadKey::Up, none, PRESS, true, NORMAL, disambiguate),
+            Some(b"\x1b[57419u".to_vec())
+        );
+        let events = disambiguate | flags::REPORT_EVENT_TYPES;
+        let digit = |kind| encode_keypad(KeypadKey::Digit(1), none, kind, true, NORMAL, events);
+        assert_eq!(digit(KeyEventKind::Repeat), Some(b"1".to_vec()));
+        assert_eq!(
+            digit(KeyEventKind::Release),
+            Some(b"\x1b[57400;1:3u".to_vec())
         );
         let ctrl = Modifiers {
             ctrl: true,
