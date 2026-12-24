@@ -343,8 +343,9 @@ mod lua_backend {
     //! theme / script file changes.
 
     use super::{
-        AttachInputResult, DecorateOutcome, PaintPulse, ScriptBackend, ScriptError, ScriptEventDelivery,
-        ScriptHostAccess, ScriptMessage, ScriptServiceCall, ScriptServiceGrant,
+        AttachInputResult, DecorateOutcome, PaintPulse, ScriptBackend, ScriptError,
+        ScriptEventDelivery, ScriptHostAccess, ScriptMessage, ScriptServiceCall,
+        ScriptServiceGrant,
     };
     use bmux_scene_protocol::scene_animations_v1::ColorPulse;
     use bmux_scene_protocol::scene_protocol::{

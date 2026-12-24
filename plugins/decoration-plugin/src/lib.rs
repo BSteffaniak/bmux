@@ -43,7 +43,6 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bmux_clients_plugin_api::clients_watching_v1::Watching;
-use bmux_scene_protocol::scene_animations_v1::PaintPulse;
 use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::{DecorationEvent, PaneEvent};
 use bmux_decoration_plugin_api::decoration_state::{
@@ -55,6 +54,7 @@ use bmux_plugin::{AttachInputEvent, AttachInputResult, ServiceCaller};
 use bmux_plugin_sdk::HostAsyncHandle;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
+use bmux_scene_protocol::scene_animations_v1::PaintPulse;
 use bmux_scene_protocol::scene_protocol::{
     BorderGlyphs, Color, DecorationScene, GradientAxis, InputHook, InputHookEndpoint,
     InputHookFilter, InteractiveRegion, NamedColor, PaintCommand, Rect, Style, SurfaceDecoration,
@@ -2008,10 +2008,7 @@ fn apply_theme_extension_toml_direct(
 }
 
 fn has_active_animation_demand(state: &State) -> bool {
-    if state.unwatched
-        || state.geometry.is_empty()
-        || state.animation_hz.is_none_or(|hz| hz == 0)
-    {
+    if state.unwatched || state.geometry.is_empty() || state.animation_hz.is_none_or(|hz| hz == 0) {
         return false;
     }
     if state.script_backend.is_some()
@@ -7357,7 +7354,13 @@ exited = ""
             },
         };
         let mut built = BTreeMap::new();
-        record_merged_pulses(&mut built, surface, Some(vec![pulse(0), pulse(2)]), 3, false);
+        record_merged_pulses(
+            &mut built,
+            surface,
+            Some(vec![pulse(0), pulse(2)]),
+            3,
+            false,
+        );
         record_merged_pulses(&mut built, surface, Some(vec![pulse(1)]), 1, true);
         record_merged_pulses(&mut built, surface, Some(Vec::new()), 9, false);
         record_merged_pulses(&mut built, Uuid::from_u128(5), None, 0, false);

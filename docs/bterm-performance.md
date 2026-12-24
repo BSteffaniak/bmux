@@ -108,6 +108,12 @@ summed over threads) and threads of bterm and its companion server for a fixed
 time;
 `--theme performance,pulse-border` measures animated borders.
 
+Decoration animation ticks pause for a client nobody watches (its window covered, minimized
+or suspended, or its terminal unfocused), and a `pulse` a decoration script gives a paint
+command is drawn by the attach client on its own clock, in at most 30 steps a second, without a
+new scene from the server. Measure animated borders with the window focused, or there is nothing
+to measure.
+
 ### Headless windows and renderer CPU
 
 `scripts/headless-window.sh run -- COMMAND` runs a window with no display: a

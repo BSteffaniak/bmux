@@ -1118,7 +1118,11 @@ impl clients_view_visibility_v1::v1::ClientsViewVisibilityV1 for ClientsPlugin {
         cx: &Call,
         visible: bool,
     ) -> author::Result<Result<(), PresenceError>> {
-        Ok(set_view_visible(&self.events(), cx.caller_client_id(), visible))
+        Ok(set_view_visible(
+            &self.events(),
+            cx.caller_client_id(),
+            visible,
+        ))
     }
 }
 

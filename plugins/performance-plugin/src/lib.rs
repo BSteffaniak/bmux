@@ -1783,8 +1783,7 @@ mod tests {
             .expect("spawn process tree");
         let child = ChildGuard(child);
         let root = child.0.id();
-        let mut system =
-            Sampler::primed(Some(&BTreeSet::from([root]))).expect("system metrics");
+        let mut system = Sampler::primed(Some(&BTreeSet::from([root]))).expect("system metrics");
         let panes = || {
             vec![
                 identity(10, Some(root)),

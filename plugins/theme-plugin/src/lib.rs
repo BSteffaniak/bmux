@@ -6283,7 +6283,8 @@ mod tests {
         assert_eq!(components["pulse.border"]["script"].as_str(), Some("pulse"));
         assert_eq!(
             components["pulse.border"]["animation"]["hz"].as_integer(),
-            Some(12)
+            Some(4),
+            "clients breathe the border; ticks only ease its performance colour"
         );
         assert_eq!(
             components["pulse.border"]["settings"]["color-source"].as_str(),

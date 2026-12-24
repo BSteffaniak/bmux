@@ -7911,7 +7911,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
-        let animation_deadline = extension_animation_deadline(&view_state);
+        let animation_deadline = extension_animation_deadline(&view_state, Instant::now());
         if std::mem::take(&mut view_state.producer_barriers_changed) {
             barrier_sync.changed();
         }
@@ -8504,9 +8504,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                view_state
-                    .dirty
-                    .mark_extension_dirty(AttachDirtySource::SceneChanged);
+                // A frame still owed for an earlier step draws this one too.
+                if !view_state.dirty.extension_needs_redraw {
+                    view_state
+                        .dirty
+                        .mark_extension_dirty(AttachDirtySource::SceneChanged);
+                }
             }
             // A background read of the input producer barriers came back: apply it.
             catalog = catalog_refresh.finished() => {
@@ -10224,18 +10227,30 @@ fn relay_scene_animations(view_state: &mut AttachViewState, payload: &[u8]) {
     }
 }
 
+/// How soon the loop looks again at an animation step whose frame is being held back.
+const OWED_ANIMATION_RETRY: Duration = Duration::from_millis(33);
+
 /// When a render extension's animation next changes what it draws, while a person can see
 /// this view (its view visible and its terminal focused): nothing is drawn for nobody.
-fn extension_animation_deadline(view_state: &AttachViewState) -> Option<Instant> {
+///
+/// An extension moves on only when a frame is rendered, so while one is owed (the host still
+/// taking the last, no layout yet) its deadline stays in the past. The loop then looks again
+/// after [`OWED_ANIMATION_RETRY`] rather than spinning on that deadline, or not waking at all.
+fn extension_animation_deadline(view_state: &AttachViewState, now: Instant) -> Option<Instant> {
     if !view_state.terminal_focused || !view_state.view_visibility.visible() {
         return None;
     }
-    view_state
+    let next = view_state
         .presentation_extensions
         .snapshot()
         .iter()
         .filter_map(|extension| extension.next_frame_at())
-        .min()
+        .min()?;
+    Some(if view_state.dirty.extension_needs_redraw {
+        next.max(now + OWED_ANIMATION_RETRY)
+    } else {
+        next
+    })
 }
 
 /// Channels on an attachment's event bus that only the attachment publishes.
@@ -18503,7 +18518,10 @@ async fn report_terminal_focus(client: &mut StreamingBmuxClient, focused: bool) 
 /// Tell the server whether this client's view can be seen at all, when that changed since it
 /// was last told. Best effort, like [`report_terminal_focus`]: a server without the clients
 /// plugin's visibility interface keeps counting the view visible.
-async fn report_view_visibility(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+async fn report_view_visibility(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+) {
     use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
     let Some(visible) = view_state.view_visibility.take_report() else {
         return;
@@ -25222,6 +25240,189 @@ mod tests {
                 Arc::ptr_eq(&previous, &output.latest().unwrap()),
                 "unchanged scene published redundant output"
             );
+        }
+    }
+
+    /// An extension that animates by itself wakes the loop for its next step only while someone
+    /// can see the view. While the frame for a passed step is still owed (a host that is
+    /// behind), the loop looks again a little later: it neither spins on the passed deadline
+    /// nor waits for something else to wake it.
+    #[test]
+    fn self_animating_extensions_wake_the_loop_only_while_someone_can_see_the_view() {
+        struct Animated(Instant);
+        impl bmux_plugin::AttachRenderExtension for Animated {
+            fn name(&self) -> &'static str {
+                "self-animated"
+            }
+            fn next_frame_at(&self) -> Option<Instant> {
+                Some(self.0)
+            }
+        }
+        let session = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let layout = retry_test_layout(&mut state, Uuid::new_v4(), session);
+        state.presentation_only = true;
+        state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+        let (publisher, _output) = super::super::observer::attach_observer_channel();
+        state.set_observer(publisher);
+        render_observed_test_frame(&mut state, &layout);
+        let now = Instant::now();
+        assert_eq!(extension_animation_deadline(&state, now), None);
+
+        let later = now + Duration::from_secs(1);
+        for at in [later, now] {
+            state
+                .presentation_extensions
+                .register(Arc::new(Animated(at)));
+        }
+        assert_eq!(extension_animation_deadline(&state, now), Some(now));
+
+        state.terminal_focused = false;
+        assert_eq!(extension_animation_deadline(&state, now), None, "unfocused");
+        state.terminal_focused = true;
+        state.view_visibility.set_occluded(true);
+        assert_eq!(extension_animation_deadline(&state, now), None, "covered");
+        state.view_visibility.set_occluded(false);
+
+        state
+            .dirty
+            .mark_extension_dirty(AttachDirtySource::SceneChanged);
+        assert_eq!(
+            extension_animation_deadline(&state, now),
+            Some(now + OWED_ANIMATION_RETRY),
+            "a frame is owed"
+        );
+        render_observed_test_frame(&mut state, &layout);
+        assert_eq!(extension_animation_deadline(&state, now), Some(now));
+    }
+
+    /// Pulses pushed once keep the border breathing with nothing else happening: relaying them
+    /// marks a frame, each frame says when the next step is due, and that step's frame differs.
+    #[cfg(feature = "decoration-renderer")]
+    #[test]
+    fn pushed_pulses_draw_a_new_border_each_step_with_nothing_else_happening() {
+        use bmux_scene_protocol::scene_animations_v1::{ColorPulse, PaintPulse, SceneAnimations};
+        use bmux_scene_protocol::scene_protocol as scene;
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, pane, session);
+        state.presentation_only = true;
+        install_bundled_render_extensions(&mut state);
+        let (publisher, output) = super::super::observer::attach_observer_channel();
+        state.set_observer(publisher);
+        // A bordered pane: its content is inside the border the scene draws.
+        let surface = layout.scene.surfaces[0].id;
+        let area = layout.scene.surfaces[0].rect;
+        layout.scene.surfaces[0].content_rect = AttachRect {
+            x: area.x + 1,
+            y: area.y + 1,
+            w: area.w - 2,
+            h: area.h - 2,
+        };
+        let rect = scene::Rect {
+            x: area.x,
+            y: area.y,
+            w: area.w,
+            h: area.h,
+        };
+        let border = scene::PaintCommand::BoxBorder {
+            rect: rect.clone(),
+            z: 0,
+            glyphs: scene::BorderGlyphs::Thick,
+            style: scene::Style {
+                fg: Some(scene::Color::Rgb {
+                    r: 250,
+                    g: 100,
+                    b: 50,
+                }),
+                bg: None,
+                bold: false,
+                underline: false,
+                italic: false,
+                reverse: false,
+                dim: false,
+                blink: false,
+                strikethrough: false,
+            },
+        };
+        bmux_decoration_plugin_renderer::publish_relayed_scene_on(
+            &state.presentation_events,
+            scene::DecorationScene {
+                revision: 1,
+                surfaces: BTreeMap::from([(
+                    surface,
+                    scene::SurfaceDecoration {
+                        surface_id: surface,
+                        content_rect: scene::Rect {
+                            x: rect.x + 1,
+                            y: rect.y + 1,
+                            w: rect.w - 2,
+                            h: rect.h - 2,
+                        },
+                        rect,
+                        before_content_paint_commands: Vec::new(),
+                        paint_commands: vec![border],
+                        interactive_regions: Vec::new(),
+                    },
+                )]),
+                animation: None,
+                input_hooks: Vec::new(),
+                visual_adapters: Vec::new(),
+            },
+        );
+        render_observed_test_frame(&mut state, &layout);
+        assert_eq!(extension_animation_deadline(&state, Instant::now()), None);
+        assert!(!state.dirty.needs_render());
+
+        let animations = SceneAnimations {
+            surfaces: BTreeMap::from([(
+                surface,
+                vec![PaintPulse {
+                    before_content: false,
+                    index: 0,
+                    pulse: ColorPulse {
+                        period_ms: 2000,
+                        min_permille: 0,
+                        max_permille: 1000,
+                        crest: None,
+                    },
+                }],
+            )]),
+        };
+        relay_scene_animations(&mut state, &serde_json::to_vec(&animations).unwrap());
+        assert!(
+            state.dirty.needs_render(),
+            "the push itself asks for a frame"
+        );
+        render_observed_test_frame(&mut state, &layout);
+        let corner = || {
+            let frame = output.latest().unwrap();
+            let cell = frame.prepared.buffer().cells().at(0);
+            (cell.symbol.to_string(), cell.style.fg)
+        };
+        let mut previous = corner();
+        assert_eq!(previous.0, "\u{250f}", "the border is drawn");
+        for _ in 0..3 {
+            let due = extension_animation_deadline(&state, Instant::now())
+                .expect("the next step is waited for");
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            state
+                .dirty
+                .mark_extension_dirty(AttachDirtySource::SceneChanged);
+            render_observed_test_frame(&mut state, &layout);
+            let current = corner();
+            assert_ne!(current, previous, "each step has a colour of its own");
+            assert!(extension_animation_deadline(&state, Instant::now()) > Some(due));
+            previous = current;
         }
     }
 

@@ -404,6 +404,11 @@ impl DecorationEngine {
         self.publish_read_model_if(changed);
     }
 
+    /// The loop re-arms (or parks) the animation timer from this.
+    fn viewers_changed(&mut self) {
+        self.state.unwatched = !self.shared.watched();
+    }
+
     fn handle_command(&mut self, command: DecorationEngineCommand) {
         match command {
             DecorationEngineCommand::Retire { reply } => {
@@ -495,8 +500,7 @@ impl DecorationEngine {
                 self.publish_read_model();
                 let _ = reply.send(());
             }
-            // The loop re-arms (or parks) the animation timer from this.
-            DecorationEngineCommand::ViewersChanged => self.state.unwatched = !self.shared.watched(),
+            DecorationEngineCommand::ViewersChanged => self.viewers_changed(),
             #[cfg(test)]
             DecorationEngineCommand::WithState { f, reply } => {
                 f(&mut self.state);

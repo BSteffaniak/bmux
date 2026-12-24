@@ -89,8 +89,7 @@ fn publish(bus: &bmux_plugin::EventBus, animations: RelayedAnimations) {
 /// How often `pulse` changes what is drawn, or `None` when it never does.
 #[must_use]
 pub fn frame_step(pulse: &ColorPulse) -> Option<Duration> {
-    if pulse.period_ms == 0 || (pulse.min_permille == pulse.max_permille && pulse.crest.is_none())
-    {
+    if pulse.period_ms == 0 || (pulse.min_permille == pulse.max_permille && pulse.crest.is_none()) {
         return None;
     }
     Some((Duration::from_millis(u64::from(pulse.period_ms)) / STEPS_PER_PERIOD).max(MIN_STEP))
@@ -255,7 +254,13 @@ mod tests {
             b: 35,
         });
         let pulses = [pulse(600, 1000, None)];
-        let at = |ms| fg(&pulsed_surface(&surface, &pulses, Duration::from_millis(ms)));
+        let at = |ms| {
+            fg(&pulsed_surface(
+                &surface,
+                &pulses,
+                Duration::from_millis(ms),
+            ))
+        };
         assert_eq!(
             at(500),
             Color::Rgb {
@@ -305,7 +310,11 @@ mod tests {
             }),
         )];
         assert_eq!(
-            fg(&pulsed_surface(&surface, &pulses, Duration::from_millis(500))),
+            fg(&pulsed_surface(
+                &surface,
+                &pulses,
+                Duration::from_millis(500)
+            )),
             Color::Rgb {
                 r: 0,
                 g: 255,
@@ -313,7 +322,11 @@ mod tests {
             }
         );
         assert_eq!(
-            fg(&pulsed_surface(&surface, &pulses, Duration::from_millis(1500))),
+            fg(&pulsed_surface(
+                &surface,
+                &pulses,
+                Duration::from_millis(1500)
+            )),
             Color::Rgb {
                 r: 57,
                 g: 255,
@@ -322,7 +335,11 @@ mod tests {
         );
         let indexed = border_surface(Color::Indexed { index: 3 });
         assert_eq!(
-            fg(&pulsed_surface(&indexed, &pulses, Duration::from_millis(500))),
+            fg(&pulsed_surface(
+                &indexed,
+                &pulses,
+                Duration::from_millis(500)
+            )),
             Color::Indexed { index: 3 }
         );
         let out_of_range = [PaintPulse {

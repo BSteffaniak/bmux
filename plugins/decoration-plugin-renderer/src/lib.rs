@@ -2785,7 +2785,10 @@ mod tests {
         };
         let (epoch, step) = {
             let cache = renderer.cache.lock().unwrap();
-            (cache.animation_epoch.unwrap(), cache.animation_step.unwrap())
+            (
+                cache.animation_epoch.unwrap(),
+                cache.animation_step.unwrap(),
+            )
         };
         let first = renderer.render_layer_revision(pulsing, layer);
         let still_revision = renderer.render_layer_revision(still, layer);

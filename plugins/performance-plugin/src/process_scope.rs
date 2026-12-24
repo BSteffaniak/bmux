@@ -154,7 +154,11 @@ mod tests {
     }
 
     /// The processes current after a sample, however it read them.
-    fn sampled(scope: &mut ProcessScope, system: &mut System, roots: &BTreeSet<u32>) -> BTreeSet<u32> {
+    fn sampled(
+        scope: &mut ProcessScope,
+        system: &mut System,
+        roots: &BTreeSet<u32>,
+    ) -> BTreeSet<u32> {
         scope
             .refresh(system, roots)
             .unwrap_or_else(|| scope.tracked.clone())
@@ -174,7 +178,11 @@ mod tests {
         let roots = BTreeSet::from([root]);
         let mut system = System::new().expect("system metrics");
         let mut scope = ProcessScope::default();
-        assert_eq!(scope.refresh(&mut system, &roots), None, "the first reads it all");
+        assert_eq!(
+            scope.refresh(&mut system, &roots),
+            None,
+            "the first reads it all"
+        );
         let outside_tree = spawn_tree("sleep 100000");
         let outside = Pid::from_u32(outside_tree.0.id());
 
@@ -185,7 +193,10 @@ mod tests {
         });
         assert!(found.contains(&root));
         for pid in &found {
-            assert!(system.process(Pid::from_u32(*pid)).is_some(), "{pid} was read");
+            assert!(
+                system.process(Pid::from_u32(*pid)).is_some(),
+                "{pid} was read"
+            );
         }
         assert!(
             scope.refresh(&mut system, &roots).is_some() && system.process(outside).is_none(),

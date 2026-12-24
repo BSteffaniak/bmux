@@ -242,9 +242,7 @@ impl SceneHost {
                     .sink
                     .register_pull_source(
                         bmux_scene_protocol::ANIMATIONS_KIND.to_string(),
-                        Arc::new(move |recipient| {
-                            animations.upgrade()?.pull_animations(recipient)
-                        }),
+                        Arc::new(move |recipient| animations.upgrade()?.pull_animations(recipient)),
                     )
                     .is_ok()
         });
@@ -281,7 +279,11 @@ pub(super) fn publish_animations(
         .ok_or_else(|| "targeted scene delivery unavailable".to_string())
         .and_then(|host| {
             let payload = serde_json::to_vec(animations).map_err(|error| error.to_string())?;
-            host.outbox()?.slots().entry(recipient).or_default().animations = Some(payload);
+            host.outbox()?
+                .slots()
+                .entry(recipient)
+                .or_default()
+                .animations = Some(payload);
             host.sink
                 .wake(recipient)
                 .map_err(|error| format!("{error:?}"))
