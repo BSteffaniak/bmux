@@ -22,6 +22,10 @@ pub type Native = Os;
 pub type Native = Heap;
 
 /// See [`crate::release_free_memory`].
+#[cfg_attr(
+    not(all(target_os = "linux", target_env = "gnu", not(miri))),
+    expect(clippy::missing_const_for_fn, reason = "it does nothing here")
+)]
 pub fn release_free_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
     // SAFETY: `malloc_trim` takes the allocator's own locks and touches only free memory.
@@ -31,6 +35,10 @@ pub fn release_free_memory() {
 }
 
 /// See [`crate::limit_free_memory`].
+#[cfg_attr(
+    not(all(target_os = "linux", target_env = "gnu", not(miri))),
+    expect(clippy::missing_const_for_fn, reason = "it does nothing here")
+)]
 pub fn limit_free_memory(bytes: usize) {
     #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
     {
@@ -51,6 +59,10 @@ pub fn limit_free_memory(bytes: usize) {
 }
 
 /// The process's resident memory in bytes, where the system says.
+#[cfg_attr(
+    not(all(target_os = "linux", target_env = "gnu", not(miri))),
+    expect(clippy::missing_const_for_fn, reason = "it does nothing here")
+)]
 pub fn resident() -> Option<usize> {
     #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
     {
@@ -65,6 +77,10 @@ pub fn resident() -> Option<usize> {
 /// About the memory the current thread touched for the first time, in bytes: what it allocated,
 /// less what the allocator gave out again (and less than that with transparent huge pages,
 /// which count as one page each). `None` where the system does not say.
+#[cfg_attr(
+    not(all(target_os = "linux", target_env = "gnu", not(miri))),
+    expect(clippy::missing_const_for_fn, reason = "it does nothing here")
+)]
 pub fn thread_touched() -> Option<usize> {
     #[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
     {
