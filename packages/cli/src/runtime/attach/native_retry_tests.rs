@@ -410,3 +410,55 @@ fn native_picture_capabilities_reach_the_frame_authority() {
         PictureCapabilities::CELLS_ONLY
     );
 }
+
+/// A host whose hold runs out right after it was first read.
+struct ExpiringHold {
+    until: Instant,
+    reads: std::cell::Cell<u32>,
+}
+
+impl AttachHost for ExpiringHold {
+    fn output(&mut self) -> Option<&mut dyn std::io::Write> {
+        None
+    }
+    fn output_backlogged(&self) -> bool {
+        self.output_backlog_deadline().is_some()
+    }
+    fn output_backlog_deadline(&self) -> Option<Instant> {
+        let read = self.reads.replace(self.reads.get() + 1);
+        (read == 0).then_some(self.until)
+    }
+    fn geometry(&self) -> TerminalGeometry {
+        TerminalGeometry { cols: 1, rows: 1 }
+    }
+    fn enter_attach_mode(&mut self, _: bool, _: bool, _: bool) -> Result<bool> {
+        Ok(false)
+    }
+    fn next_event(&mut self) -> AttachHostEventFuture<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn restore_after_attach_ui(&mut self) -> Result<()> {
+        Ok(())
+    }
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
+        bmux_image::host_caps::HostImageCapabilities::default()
+    }
+}
+
+/// A backlog that ends while it is being read is never seen as one without a deadline: a
+/// held frame would then have nothing left to wake the loop for it.
+#[test]
+fn a_hold_running_out_between_reads_is_not_a_backlog_without_a_deadline() {
+    let host = ExpiringHold {
+        until: Instant::now(),
+        reads: std::cell::Cell::new(0),
+    };
+    let (backlogged, deadline) = output_backlog(&host);
+    assert!(!backlogged || deadline.is_some());
+    assert!(!backlogged, "the hold had run out by the second read");
+}

@@ -148,15 +148,15 @@ mod tests {
     fn the_wrapped_receipt_settles_before_the_hold_ends() {
         let hold = PresentationHold::default();
         let now = Instant::now();
-        let held = Arc::new(Mutex::new(None));
-        let (observer, seen) = (hold.clone(), Arc::clone(&held));
+        let seen_at_settle = Arc::new(Mutex::new(None));
+        let (observer, seen) = (hold.clone(), Arc::clone(&seen_at_settle));
         let identity = receipt(1).identity();
         let inner = PresentationReceipt::new(identity, move |outcome| {
             *seen.lock().unwrap() = Some((outcome, observer.until(1, now).is_some()));
         });
         hold.track(inner, now).presented();
         assert_eq!(
-            *held.lock().unwrap(),
+            *seen_at_settle.lock().unwrap(),
             Some((PresentationOutcome::Presented, true))
         );
     }

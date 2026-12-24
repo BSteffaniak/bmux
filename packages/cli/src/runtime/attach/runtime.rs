@@ -1330,6 +1330,17 @@ async fn run_native_scoped(
     .await
 }
 
+/// Whether `host` is backlogged, and when that stops holding the next frame.
+///
+/// The deadline is read first: each reads the clock, and a hold that runs out between them
+/// then reads as no backlog, which the loop acts on at once. The other way round it would
+/// read as a backlog without a deadline, and a held frame would wait for a receipt that may
+/// never come.
+fn output_backlog<T: AttachHost + ?Sized>(host: &T) -> (bool, Option<Instant>) {
+    let deadline = host.output_backlog_deadline();
+    (host.output_backlogged(), deadline)
+}
+
 fn native_identity_is_current<T: AttachHost + ?Sized>(
     view: &AttachViewState,
     host: &T,
@@ -7835,8 +7846,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .min();
         // While the host is still taking the last frame, nothing new is rendered; its catching up
         // wakes the loop to render once, against what the host then shows.
-        let output_backlogged = terminal.output_backlogged();
-        let output_backlog_deadline = terminal.output_backlog_deadline();
+        let (output_backlogged, output_backlog_deadline) = output_backlog(terminal);
         let render_now_due = std::mem::take(&mut deferred_last_pass) && !output_backlogged;
         let resync_due = view_state.link.resync_due();
         let status_expires = view_state.transient_status_until;
