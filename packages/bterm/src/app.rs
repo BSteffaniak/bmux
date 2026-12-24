@@ -2477,10 +2477,22 @@ mod tests {
     #[test]
     fn frame_interval_follows_the_monitor_refresh_rate() {
         use std::time::Duration;
-        assert_eq!(frame_interval(Some(60_000)), Duration::from_nanos(16_666_666));
-        assert_eq!(frame_interval(Some(144_000)), Duration::from_nanos(6_944_444));
-        assert_eq!(frame_interval(Some(240_000)), Duration::from_nanos(4_166_666));
-        assert_eq!(frame_interval(Some(30_000)), Duration::from_nanos(33_333_333));
+        assert_eq!(
+            frame_interval(Some(60_000)),
+            Duration::from_nanos(16_666_666)
+        );
+        assert_eq!(
+            frame_interval(Some(144_000)),
+            Duration::from_nanos(6_944_444)
+        );
+        assert_eq!(
+            frame_interval(Some(240_000)),
+            Duration::from_nanos(4_166_666)
+        );
+        assert_eq!(
+            frame_interval(Some(30_000)),
+            Duration::from_nanos(33_333_333)
+        );
         // Unknown or implausible rates fall back to 60 Hz.
         for misreport in [None, Some(0), Some(1_000), Some(10_000_000)] {
             assert_eq!(frame_interval(misreport), FALLBACK_FRAME_INTERVAL);

@@ -75,7 +75,8 @@ type PreparedOutput = dyn FnMut(
 pub(super) type PresentedHook =
     dyn Fn(bmux_frontend_runtime::presentation::PresentationIdentity) + Send + Sync;
 
-type SharedAuthority = Arc<std::sync::Mutex<bmux_frontend_runtime::presentation::PresentationAuthority>>;
+type SharedAuthority =
+    Arc<std::sync::Mutex<bmux_frontend_runtime::presentation::PresentationAuthority>>;
 
 /// Single publisher, owned and dropped by one attach view.
 pub struct AttachObserverPublisher {
@@ -284,10 +285,7 @@ impl AttachObserverPublisher {
     /// and becomes the committed scene.
     pub(super) fn set_presented_hook(
         &mut self,
-        hook: impl Fn(bmux_frontend_runtime::presentation::PresentationIdentity)
-        + Send
-        + Sync
-        + 'static,
+        hook: impl Fn(bmux_frontend_runtime::presentation::PresentationIdentity) + Send + Sync + 'static,
     ) {
         self.presented_hook = Some(Arc::new(hook));
     }
@@ -409,11 +407,9 @@ impl AttachObserverPublisher {
     /// interpreted against the latest retained graph, so it is current only then.
     #[must_use]
     pub fn presentation_settled(&self) -> bool {
-        self.prepared_authority.as_ref().is_none_or(|authority| {
-            authority
-                .lock()
-                .is_ok_and(|authority| authority.settled())
-        })
+        self.prepared_authority
+            .as_ref()
+            .is_none_or(|authority| authority.lock().is_ok_and(|authority| authority.settled()))
     }
 
     /// Install synchronous bounded host admission/delivery before frame commit.

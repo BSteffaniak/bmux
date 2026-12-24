@@ -254,10 +254,6 @@ impl NativeOutput {
     /// The window has closed, or it could not be woken (the frame is then withdrawn
     /// unless the main thread already took it, which settles it itself).
     pub fn present(&self, delivery: PreparedDelivery, receipt: PresentationReceipt) -> Result<()> {
-        if self.closed()? {
-            receipt.failed("native window detached");
-            bail!("native window detached");
-        }
         let identity = delivery.identity;
         let pending = PendingOutput {
             delivery,
@@ -266,11 +262,21 @@ impl NativeOutput {
             telemetry: self.telemetry.clone(),
             queued_at: self.telemetry.as_ref().map(|_| Instant::now()),
         };
-        let replaced = self
-            .mailbox
-            .lock()
-            .map_err(|_| err!("native output mailbox failed"))?
-            .replace(pending);
+        let replaced = {
+            let mut mailbox = self
+                .mailbox
+                .lock()
+                .map_err(|_| err!("native output mailbox failed"))?;
+            // Checked under the mailbox lock: a window closing now either is seen here, or
+            // empties the mailbox after this frame went in.
+            if self.closed()? {
+                drop(mailbox);
+                // Dropping it settles its receipt as failed.
+                drop(pending);
+                bail!("native window detached");
+            }
+            mailbox.replace(pending)
+        };
         // Settled outside the mailbox lock: settlement takes the authority's.
         if let Some(replaced) = replaced {
             replaced.supersede();
@@ -281,9 +287,11 @@ impl NativeOutput {
             }
         }
         if let Err(error) = (self.wake)() {
-            let withdrawn = self.mailbox.lock().ok().and_then(|mut slot| {
-                slot.take_if(|pending| pending.identity() == identity)
-            });
+            let withdrawn = self
+                .mailbox
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take_if(|pending| pending.identity() == identity));
             if withdrawn.is_some() {
                 // Dropping it settles its receipt as failed.
                 drop(withdrawn);
@@ -547,8 +555,13 @@ mod tests {
         let (output, receiver, notification) = queued();
         let outcomes = Outcomes::default();
         output.present(delivery(), receipt(&outcomes, 1)).unwrap();
-        notification.try_recv().expect("admission wakes the main thread");
-        assert!(outcomes.lock().unwrap().is_empty(), "admission is not output");
+        notification
+            .try_recv()
+            .expect("admission wakes the main thread");
+        assert!(
+            outcomes.lock().unwrap().is_empty(),
+            "admission is not output"
+        );
         receiver.try_recv().unwrap().present(|_| Ok(())).unwrap();
         assert_eq!(
             *outcomes.lock().unwrap(),
@@ -562,8 +575,12 @@ mod tests {
         let (mut output, mut receiver, _notification) = queued();
         with_telemetry(&mut output, &mut receiver);
         let outcomes = Outcomes::default();
-        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
-        output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
+        output
+            .present(delivery_at(1), receipt(&outcomes, 1))
+            .unwrap();
+        output
+            .present(delivery_at(2), receipt(&outcomes, 2))
+            .unwrap();
         assert_eq!(
             *outcomes.lock().unwrap(),
             [(1, PresentationOutcome::Superseded)]
@@ -584,7 +601,9 @@ mod tests {
         // next one while the previous is still in the output callback.
         let (output, receiver, _notification) = queued();
         let outcomes = Outcomes::default();
-        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
+        output
+            .present(delivery_at(1), receipt(&outcomes, 1))
+            .unwrap();
         let pending = receiver.try_recv().unwrap();
         let producer = output.clone();
         let during = Arc::clone(&outcomes);
@@ -634,9 +653,13 @@ mod tests {
     fn closing_rejects_waiting_and_later_frames_without_backend() {
         let (output, receiver, _notification) = queued();
         let outcomes = Outcomes::default();
-        output.present(delivery_at(1), receipt(&outcomes, 1)).unwrap();
+        output
+            .present(delivery_at(1), receipt(&outcomes, 1))
+            .unwrap();
         let taken = {
-            output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
+            output
+                .present(delivery_at(2), receipt(&outcomes, 2))
+                .unwrap();
             receiver.try_recv().unwrap()
         };
         receiver.close();
@@ -645,7 +668,11 @@ mod tests {
                 .present(|_| panic!("closed output reached backend"))
                 .is_err()
         );
-        assert!(output.present(delivery_at(3), receipt(&outcomes, 3)).is_err());
+        assert!(
+            output
+                .present(delivery_at(3), receipt(&outcomes, 3))
+                .is_err()
+        );
         assert!(receiver.try_recv().is_none());
         let outcomes = outcomes.lock().unwrap();
         assert_eq!(outcomes[0], (1, PresentationOutcome::Superseded));
@@ -806,7 +833,9 @@ mod tests {
         receiver.telemetry = None;
         let outcomes = Outcomes::default();
         output.present(delivery(), receipt(&outcomes, 1)).unwrap();
-        output.present(delivery_at(2), receipt(&outcomes, 2)).unwrap();
+        output
+            .present(delivery_at(2), receipt(&outcomes, 2))
+            .unwrap();
         receiver.try_recv().unwrap().present(|_| Ok(())).unwrap();
         assert_eq!(receiver.telemetry_samples().len(), 0);
         assert_eq!(receiver.latest_telemetry(), None);

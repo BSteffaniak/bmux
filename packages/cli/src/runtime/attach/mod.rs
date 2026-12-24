@@ -24,6 +24,7 @@ mod pane_zoom;
 mod pane_zoom_native;
 mod pane_zoom_receipt;
 mod pointer_shape;
+mod presentation_hold;
 mod presenter;
 mod producer_barriers;
 mod prompt_search;

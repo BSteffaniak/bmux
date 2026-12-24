@@ -236,6 +236,10 @@ trait AttachHost {
     fn output_backlogged(&self) -> bool {
         false
     }
+    /// When a backlog stops holding the next frame even if the host has not caught up.
+    fn output_backlog_deadline(&self) -> Option<Instant> {
+        None
+    }
     /// Notified when the host has taken all output handed to it.
     fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         None
@@ -841,6 +845,8 @@ pub struct NativeAttachHost {
     events: switchy_async::sync::mpsc::BoundedReceiver<QueuedNativeEvent>,
     observer: Option<super::observer::AttachObserverPublisher>,
     accepted_revision: Arc<std::sync::atomic::AtomicU64>,
+    /// The last frame handed to the presenter, while its receipt is unsettled.
+    presentation_hold: super::presentation_hold::PresentationHold,
     pending: std::collections::VecDeque<NativeAttachEvent>,
     attach_committed: Option<Box<dyn FnOnce() + Send>>,
     config_paths: Option<ConfigPaths>,
@@ -959,11 +965,16 @@ impl NativeAttachHost {
         + Sync
         + 'static,
     ) -> Result<(NativeAttachHandle, Self)> {
-        Self::channel_with_receipts(columns, rows, viewport_generation, move |prepared, receipt| {
-            delivery(prepared)?;
-            receipt.presented();
-            Ok(())
-        })
+        Self::channel_with_receipts(
+            columns,
+            rows,
+            viewport_generation,
+            move |prepared, receipt| {
+                delivery(prepared)?;
+                receipt.presented();
+                Ok(())
+            },
+        )
     }
 
     /// Construct a bounded native attachment whose presenter outputs frames on its own
@@ -999,6 +1010,8 @@ impl NativeAttachHost {
         let zoom = Arc::new(Mutex::new(super::pane_zoom_native::CommittedZoom::default()));
         let zoom_delivery = zoom.clone();
         let zoom_presented = zoom.clone();
+        let presentation_hold = super::presentation_hold::PresentationHold::default();
+        let delivery_hold = presentation_hold.clone();
         Ok((
             NativeAttachHandle(
                 sender,
@@ -1026,6 +1039,7 @@ impl NativeAttachHost {
                                         fields.insert("revision".into(), revision.into());
                                     },
                                 );
+                                let settlement = delivery_hold.track(settlement, Instant::now());
                                 delivery(prepared, settlement).map_err(|error| {
                                     bmux_error::Error::new(super::observer::PresentationRejected(
                                         error.to_string(),
@@ -1041,6 +1055,7 @@ impl NativeAttachHost {
                     publisher
                 }),
                 accepted_revision,
+                presentation_hold,
                 pending: std::collections::VecDeque::new(),
                 attach_committed: None,
                 config_paths: None,
@@ -1111,6 +1126,17 @@ impl AttachHost for NativeAttachHost {
     }
     fn output(&mut self) -> Option<&mut dyn Write> {
         None
+    }
+    /// A window still drawing the last frame takes the next one when it has shown it.
+    fn output_backlogged(&self) -> bool {
+        self.output_backlog_deadline().is_some()
+    }
+    fn output_backlog_deadline(&self) -> Option<Instant> {
+        self.presentation_hold
+            .until(self.viewport_generation, Instant::now())
+    }
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
+        Some(self.presentation_hold.settled())
     }
     fn presentation_only(&self) -> bool {
         true
@@ -7810,6 +7836,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // While the host is still taking the last frame, nothing new is rendered; its catching up
         // wakes the loop to render once, against what the host then shows.
         let output_backlogged = terminal.output_backlogged();
+        let output_backlog_deadline = terminal.output_backlog_deadline();
         let render_now_due = std::mem::take(&mut deferred_last_pass) && !output_backlogged;
         let resync_due = view_state.link.resync_due();
         let status_expires = view_state.transient_status_until;
@@ -8486,6 +8513,16 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             () = async {
                 match output_caught_up.as_ref() {
                     Some(caught_up) if output_backlogged => caught_up.notified().await,
+                    _ => std::future::pending().await,
+                }
+            } => {}
+            // Armed only while a frame waits for a presenter that settles its receipts late:
+            // it is composed then whether or not the presenter caught up.
+            () = async {
+                match output_backlog_deadline {
+                    Some(deadline) if render_deferred => {
+                        switchy_async::time::sleep_until(deadline.into()).await;
+                    }
                     _ => std::future::pending().await,
                 }
             } => {}

@@ -282,6 +282,13 @@ path enforced by blocking. Zoom targets of a delivered frame wait (staged) until
 presented. `NativeAttachHost::channel` keeps the synchronous contract for presenters that
 output inside the callback (mobile, tests).
 
+While a frame's receipt is unsettled the attachment composes no further one: it goes on
+forwarding input and applying output, and draws the newest state once when the receipt
+settles (`attach/presentation_hold.rs`). Output faster than the display therefore costs one
+composed frame per shown frame, and pointer input stays current between frames. The hold is
+bounded (100 ms): past it a newer frame is composed into the mailbox, so a window stuck in
+one slow frame shows current content next.
+
 Redraw, animation and post-present polling run at one frame of the window's monitor
 (`nominal_refresh_millihertz`, read at most once a second; 60 Hz when unknown or outside
 20 to 500 Hz) instead of a fixed 16 ms. The renderer keeps one vertex buffer per frame in

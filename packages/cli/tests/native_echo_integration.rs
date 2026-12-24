@@ -11,7 +11,7 @@ use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_frontend_runtime::{
     input::{InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey},
-    presentation::{PreparedDelivery, PresentationIdentity},
+    presentation::{PreparedDelivery, PresentationIdentity, PresentationReceipt},
 };
 use bmux_pane_runtime_plugin_api::{
     attach_runtime_state::client as runtime_state, pane_runtime_commands::client as panes,
@@ -64,6 +64,25 @@ while IFS= read -r -s -n 1 -d '' token; do
 done
 "#;
 
+/// Prints 60 lines, about one every 10 ms, once a key was read.
+const STREAM_WORKLOAD: &str = r#"#!/bin/sh
+exec 2> "$0.stderr"
+printf '\033[2J\033[HSTREAM_READY\r\n'
+read -r _
+n=0
+while [ "$n" -lt 60 ]; do
+    n=$((n + 1))
+    printf 'line %s\r\n' "$n"
+    sleep 0.01
+done
+printf 'STREAM_DONE\r\n'
+exec cat > /dev/null
+"#;
+
+/// How long the presenter of [`Scenario::SlowPresenter`] draws each frame: several of the
+/// program's lines, and well within the time an unsettled frame holds the next.
+const SLOW_PRESENT: Duration = Duration::from_millis(40);
+
 /// The flooding pane of [`Contention::Flood`]: writes lines as fast as the PTY takes them.
 const FLOOD_PROGRAM: &str =
     "exec yes 'flood ################################################################'";
@@ -97,6 +116,9 @@ enum Scenario {
         /// still reach the program and later frames the presenter.
         withhold_receipts: bool,
     },
+    /// The program prints a line about every 10 ms ([`STREAM_WORKLOAD`]) to a presenter that
+    /// takes [`SLOW_PRESENT`] to show a frame, on a thread of its own.
+    SlowPresenter,
     /// Held keys, with or without the program asking for releases.
     HeldKeys { push_flags: bool },
     /// One native key per sample into [`RAW_ECHO_WORKLOAD`], traced when latency tracing is
@@ -138,6 +160,7 @@ impl Scenario {
         match self {
             Self::Echo { .. } => WORKLOAD.to_owned(),
             Self::Latency { .. } => RAW_ECHO_WORKLOAD.to_owned(),
+            Self::SlowPresenter => STREAM_WORKLOAD.to_owned(),
             Self::HeldKeys { push_flags } => KEYS_WORKLOAD
                 .replace(
                     "PUSH",
@@ -169,6 +192,7 @@ impl Scenario {
         match self {
             Self::Echo { .. } | Self::Latency { .. } => "ECHO_READY",
             Self::HeldKeys { .. } => "KEYS_READY",
+            Self::SlowPresenter => "STREAM_READY",
         }
     }
 }
@@ -565,6 +589,94 @@ impl RetainedSink {
     }
 }
 
+/// What a [`slow_presenter`] saw.
+#[derive(Default)]
+struct FrameOverlaps {
+    frames: u64,
+    /// Frames handed over while the one before was still being drawn, and had been for less
+    /// than [`SLOW_PRESENT`] (a stalled machine may stretch a frame past the hold's bound).
+    overlapping: u64,
+}
+
+/// A presenter that shows each frame [`SLOW_PRESENT`] after taking it, on its own thread, and
+/// only then settles its receipt.
+fn slow_presenter(
+    mut sink: RetainedSink,
+    overlaps: Arc<Mutex<FrameOverlaps>>,
+) -> Result<(bmux_cli::attach::NativeAttachHandle, NativeAttachHost)> {
+    let (frames, drawn) = std::sync::mpsc::channel::<PresentationReceipt>();
+    let drawing = Arc::new(Mutex::new(None::<(u64, Instant)>));
+    let presenter = Arc::clone(&drawing);
+    std::thread::spawn(move || {
+        while let Ok(receipt) = drawn.recv() {
+            std::thread::sleep(SLOW_PRESENT);
+            let revision = receipt.identity().revision;
+            {
+                let mut drawing = presenter.lock().unwrap();
+                if drawing.is_some_and(|(last, _)| last == revision) {
+                    *drawing = None;
+                }
+            }
+            receipt.presented();
+        }
+    });
+    NativeAttachHost::channel_with_receipts(80, 24, 1, move |delivery, receipt| {
+        let now = Instant::now();
+        let last = drawing
+            .lock()
+            .unwrap()
+            .replace((delivery.identity.revision, now));
+        {
+            let mut overlaps = overlaps.lock().unwrap();
+            overlaps.frames += 1;
+            if last.is_some_and(|(_, since)| now.duration_since(since) < SLOW_PRESENT) {
+                overlaps.overlapping += 1;
+            }
+        }
+        sink.accept(delivery)?;
+        frames
+            .send(receipt)
+            .map_err(|_| bmux_error::err!("slow presenter gone"))
+    })
+}
+
+/// Start the stream and wait for its end; returns how many frames it took and how many of
+/// them were handed over while the presenter still drew the one before.
+async fn stream_controller(
+    handle: &bmux_cli::attach::NativeAttachHandle,
+    expected: &Mutex<Option<Expected>>,
+    accepted: &mut switchy_async::sync::mpsc::BoundedReceiver<Acceptance>,
+    committed: switchy_async::sync::oneshot::Receiver<()>,
+    overlaps: &Mutex<FrameOverlaps>,
+) -> Result<Vec<u64>> {
+    switchy_async::time::timeout(DEADLINE, committed)
+        .await
+        .context("stage=attach-committed timeout")?
+        .context("stage=attach-committed sender dropped")?;
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
+        .await
+        .context("stage=ready-retained-output timeout waiting STREAM_READY")?
+        .context("stage=ready-retained-output channel closed")?;
+    *expected
+        .lock()
+        .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
+        text: "STREAM_DONE".into(),
+        admitted: Instant::now(),
+        trace: None,
+    });
+    // Attaching draws complete frames as it hydrates, without waiting; count from here.
+    *overlaps.lock().unwrap() = FrameOverlaps::default();
+    handle
+        .try_send(key(LogicalKey::Named(NamedKey::Enter), None))
+        .context("stage=stream-start admission")?;
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
+        .await
+        .context("stage=stream timeout waiting STREAM_DONE")?
+        .context("stage=stream channel closed")?;
+    let overlaps = overlaps.lock().unwrap();
+    Ok(vec![overlaps.frames, overlaps.overlapping])
+}
+
 async fn echo_controller(
     handle: &bmux_cli::attach::NativeAttachHandle,
     expected: &Mutex<Option<Expected>>,
@@ -775,7 +887,7 @@ async fn exercise_with_marks(
             samples > 0 && samples + warmup <= 10_000,
             "latency sample budget exceeded",
         ),
-        Scenario::HeldKeys { .. } => {}
+        Scenario::HeldKeys { .. } | Scenario::SlowPresenter => {}
     }
     let mut daemon = Daemon::start(scenario).context("stage=daemon-spawn")?;
     let evidence = Arc::new(Mutex::new(SinkEvidence {
@@ -926,6 +1038,7 @@ async fn exercise_attached(
         retained: None,
         evidence,
     };
+    let overlaps = Arc::new(Mutex::new(FrameOverlaps::default()));
     let (handle, mut host) = if scenario.withhold_receipts() {
         // Frames are admitted but never reported shown, as by a window whose frames are
         // still being drawn: the attachment must not wait for them.
@@ -938,6 +1051,8 @@ async fn exercise_attached(
             held.push_back(receipt);
             Ok(())
         })?
+    } else if matches!(scenario, Scenario::SlowPresenter) {
+        slow_presenter(sink, Arc::clone(&overlaps))?
     } else {
         NativeAttachHost::channel(80, 24, 1, move |delivery| sink.accept(delivery))?
     };
@@ -1025,6 +1140,16 @@ async fn exercise_attached(
                     }
                     _ => timed.await,
                 }
+            }
+            Scenario::SlowPresenter => {
+                stream_controller(
+                    &handle,
+                    &expected,
+                    &mut accepted_rx,
+                    committed_rx,
+                    &overlaps,
+                )
+                .await
             }
             Scenario::HeldKeys { push_flags } => {
                 held_keys_controller(
@@ -1212,6 +1337,27 @@ fn native_key_echo_reaches_the_presenter_while_receipts_are_outstanding() -> Res
         )
     })?;
     ensure!(samples.len() == 3, "missing echo samples without receipts");
+    Ok(())
+}
+
+/// A presenter still drawing a frame is not handed the next one: output that arrives
+/// meanwhile is drawn once, from the newest state, when the frame is reported shown.
+#[test]
+fn output_waits_for_a_presenter_still_drawing_the_last_frame() -> Result<()> {
+    let _guard = NATIVE_RUNTIME.lock().unwrap();
+    let counts = support::on_owned_runtime(2, |runtime| {
+        exercise(runtime, Scenario::SlowPresenter, false)
+    })?;
+    let [frames, overlapping] = counts[..] else {
+        bail!("missing presenter counts: {counts:?}");
+    };
+    println!("slow presenter: frames={frames} overlapping={overlapping}");
+    ensure!(frames > 2, "the stream was not drawn as it ran: {frames}");
+    // One may slip in: a layout refresh draws its complete frame at once.
+    ensure!(
+        overlapping <= 1,
+        "{overlapping} of {frames} frames were handed to a presenter still drawing"
+    );
     Ok(())
 }
 

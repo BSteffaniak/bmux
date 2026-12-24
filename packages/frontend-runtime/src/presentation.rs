@@ -306,12 +306,14 @@ impl PresentationAuthority {
         }) {
             return Err(DeliveryRejection::Superseded);
         }
-        if self.committed.as_ref().is_some_and(|committed| {
-            committed.identity.revision >= delivery.identity.revision
-        }) || self
-            .in_flight
-            .iter()
-            .any(|pending| pending.identity == delivery.identity)
+        if self
+            .committed
+            .as_ref()
+            .is_some_and(|committed| committed.identity.revision >= delivery.identity.revision)
+            || self
+                .in_flight
+                .iter()
+                .any(|pending| pending.identity == delivery.identity)
         {
             return Err(DeliveryRejection::Stale);
         }
@@ -566,10 +568,7 @@ mod tests {
         let second = candidate(epoch, target, 2, 1);
         authority.stage(&second).unwrap();
         // Only the latest staged value may be handed out.
-        assert_eq!(
-            authority.admit(&first),
-            Err(DeliveryRejection::Superseded)
-        );
+        assert_eq!(authority.admit(&first), Err(DeliveryRejection::Superseded));
         authority.admit(&second).unwrap();
         let third = candidate(epoch, target, 3, 1);
         authority.stage(&third).unwrap();
