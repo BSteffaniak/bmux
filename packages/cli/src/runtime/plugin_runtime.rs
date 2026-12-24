@@ -3633,7 +3633,6 @@ fn standalone_provider_definitions(
                 Some((state.config.clone(), state.paths.clone())),
                 Some(state.clone()),
             ),
-            super::sandbox_cli::run_sandbox_cleanup,
         ),
     );
     // Capture the selected invocation's configuration now. Lifecycle polling may

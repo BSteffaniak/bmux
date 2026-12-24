@@ -10,9 +10,9 @@ mod connection;
 mod pane_runtime_client;
 mod runtime;
 pub mod runtime_owner;
+pub(crate) use bmux_sandbox_meta as sandbox_meta;
 #[cfg(feature = "docs-test")]
 pub use runtime::bundled_cli_command_for_docs;
-pub(crate) mod sandbox_meta;
 
 pub mod application_execution;
 pub mod attach;

@@ -7,7 +7,7 @@ impl SandboxServer {
     /// Returns configuration, process startup or connection errors.
     pub async fn start(options: SandboxStartOptions<'_>) -> bmux_error::Result<Self> {
         Ok(Self(
-            bmux_playbook::sandbox::SandboxServer::start(options, super::engine::host()).await?,
+            bmux_playbook::sandbox::SandboxServer::start(options).await?,
         ))
     }
     /// Stop the owned sandbox and apply the requested retention policy.

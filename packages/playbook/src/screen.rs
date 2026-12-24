@@ -11,12 +11,13 @@ use crate::transport::ExecutionClient as BmuxClient;
 use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_client::{AttachLayoutState, AttachSnapshotState};
 use bmux_error::{Context, Result, bail};
+use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
 use serde::Serialize;
 use switchy_regex::Regex;
 use switchy_uuid::Uuid;
 
 use super::types::PaneCapture;
-use crate::transport::attach_pane_grid_snapshot_state;
+use bmux_pane_runtime_plugin_client::attach_pane_grid_snapshot_state;
 
 /// Maximum bytes to request per pane in a snapshot.
 const SNAPSHOT_MAX_BYTES_PER_PANE: usize = 256 * 1024;

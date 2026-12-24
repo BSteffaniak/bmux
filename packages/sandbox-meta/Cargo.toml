@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Manifests, locks and the index of bmux sandboxes"
+edition     = { workspace = true }
+keywords    = ["bmux", "sandbox"]
+license     = { workspace = true }
+name        = "bmux_sandbox_meta"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_config  = { workspace = true }
+bmux_error   = { workspace = true }
+serde        = { workspace = true, features = ["derive", "std"] }
+serde_json   = { workspace = true }
+switchy_uuid = { workspace = true }
+
+[dev-dependencies]
+switchy_fs = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = ["bmux_config/fail-on-warnings", "bmux_error/fail-on-warnings"]

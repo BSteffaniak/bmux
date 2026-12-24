@@ -5223,6 +5223,7 @@ dependencies = [
  "bmux_mobile_core",
  "bmux_pane_runtime_plugin",
  "bmux_pane_runtime_plugin_api",
+ "bmux_pane_runtime_plugin_client",
  "bmux_performance_plugin",
  "bmux_performance_plugin_api",
  "bmux_performance_state",
@@ -5252,6 +5253,7 @@ dependencies = [
  "bmux_remote_transport",
  "bmux_render_policy",
  "bmux_replay_marker",
+ "bmux_sandbox_meta",
  "bmux_scene_protocol",
  "bmux_server",
  "bmux_session_models",
@@ -6507,6 +6509,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_pane_runtime_plugin_client"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_image_protocol",
+ "bmux_attach_layout_protocol",
+ "bmux_attach_token_state",
+ "bmux_client",
+ "bmux_context_state",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin_sdk",
+ "bmux_session_models",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_log",
+ "switchy_uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bmux_pane_runtime_state"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -6651,12 +6674,14 @@ dependencies = [
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_pane_runtime_plugin_api",
+ "bmux_pane_runtime_plugin_client",
  "bmux_performance_plugin_api",
  "bmux_performance_state",
  "bmux_plugin_sdk",
  "bmux_raster",
  "bmux_recording_plugin_api",
  "bmux_recording_protocol",
+ "bmux_sandbox_meta",
  "bmux_session_models",
  "bmux_sessions_plugin_api",
  "bmux_tabs_plugin_api",
@@ -7350,6 +7375,18 @@ dependencies = [
  "bmux_socket_path",
  "switchy_async",
  "switchy_log",
+]
+
+[[package]]
+name = "bmux_sandbox_meta"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_config",
+ "bmux_error",
+ "serde",
+ "serde_json",
+ "switchy_fs 0.6.0",
+ "switchy_uuid",
 ]
 
 [[package]]

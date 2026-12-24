@@ -27,12 +27,14 @@ bmux_ipc = { workspace = true, optional = true }
 bmux_keybind = { workspace = true, optional = true }
 bmux_keyboard = { workspace = true, optional = true }
 bmux_pane_runtime_plugin_api = { workspace = true, optional = true }
+bmux_pane_runtime_plugin_client = { workspace = true, optional = true }
 bmux_performance_plugin_api = { workspace = true, optional = true }
 bmux_performance_state = { workspace = true, optional = true }
 bmux_plugin_sdk = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true }
 bmux_recording_plugin_api = { workspace = true, optional = true }
 bmux_recording_protocol = { workspace = true, optional = true }
+bmux_sandbox_meta = { workspace = true, optional = true }
 bmux_session_models = { workspace = true, optional = true }
 bmux_sessions_plugin_api = { workspace = true, optional = true }
 bmux_tabs_plugin_api = { workspace = true, optional = true }
@@ -86,7 +88,9 @@ fail-on-warnings = [
     "bmux_pane_runtime_plugin_api?/fail-on-warnings",
     "bmux_performance_plugin_api?/fail-on-warnings",
     "bmux_performance_state?/fail-on-warnings",
+    "bmux_pane_runtime_plugin_client?/fail-on-warnings",
     "bmux_plugin_sdk?/fail-on-warnings",
+    "bmux_sandbox_meta?/fail-on-warnings",
     "bmux_raster?/fail-on-warnings",
     "bmux_recording_plugin_api?/fail-on-warnings",
     "bmux_recording_protocol?/fail-on-warnings",
@@ -120,11 +124,13 @@ runtime = [
     "dep:bmux_keybind",
     "dep:bmux_keyboard",
     "dep:bmux_pane_runtime_plugin_api",
+    "dep:bmux_pane_runtime_plugin_client",
     "dep:bmux_performance_plugin_api",
     "dep:bmux_performance_state",
     "dep:bmux_plugin_sdk",
     "dep:bmux_recording_plugin_api",
     "dep:bmux_recording_protocol",
+    "dep:bmux_sandbox_meta",
     "dep:bmux_session_models",
     "dep:bmux_sessions_plugin_api",
     "dep:bmux_tabs_plugin_api",

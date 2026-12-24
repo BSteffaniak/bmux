@@ -114,6 +114,7 @@ members = [
     "packages/snapshot-protocol",
     "packages/snapshot-runtime",
     "packages/sandbox-harness",
+    "packages/sandbox-meta",
     "packages/socket-path",
     "packages/named-pipe",
     "packages/scene-protocol",
@@ -193,6 +194,7 @@ members = [
     "plugins/finder-plugin",
     "plugins/pane-runtime-plugin",
     "plugins/pane-runtime-plugin-api",
+    "plugins/pane-runtime-plugin-client",
     "plugins/plugin-cli-plugin",
     "plugins/permissions-plugin-api",
     "plugins/permissions-plugin",
@@ -448,6 +450,7 @@ bmux_recording_runtime = { version = "0.0.1-alpha.5", default-features = false, 
 bmux_remote_transport = { version = "0.0.1-alpha.5", default-features = false, path = "packages/remote-transport" }
 bmux_render_policy = { version = "0.0.1-alpha.5", default-features = false, path = "packages/render-policy" }
 bmux_sandbox_harness = { version = "0.0.1-alpha.5", default-features = false, path = "packages/sandbox-harness" }
+bmux_sandbox_meta = { version = "0.0.1-alpha.5", default-features = false, path = "packages/sandbox-meta" }
 bmux_scene_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/scene-protocol" }
 bmux_scene_protocol_render = { version = "0.0.1-alpha.5", default-features = false, path = "packages/scene-protocol-render" }
 bmux_server = { version = "0.0.1-alpha.5", default-features = false, path = "packages/server" }
@@ -508,6 +511,7 @@ bmux_feedback_plugin                     = { version = "0.0.1-alpha.5", default-
 bmux_finder_plugin                       = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/finder-plugin" }
 bmux_pane_runtime_plugin                 = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/pane-runtime-plugin" }
 bmux_pane_runtime_plugin_api             = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/pane-runtime-plugin-api" }
+bmux_pane_runtime_plugin_client          = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/pane-runtime-plugin-client" }
 bmux_performance_plugin                  = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/performance-plugin" }
 bmux_performance_plugin_api              = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/performance-plugin-api" }
 bmux_permissions_plugin                  = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/permissions-plugin" }

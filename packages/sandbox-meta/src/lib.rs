@@ -1,3 +1,5 @@
+//! The records of bmux sandboxes: manifests, locks and the index of all roots.
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 use bmux_config::ConfigPaths;
 use bmux_error::{Context, Result, err};
 use serde::{Deserialize, Serialize};
@@ -84,25 +86,37 @@ fn sandbox_index_lock_path() -> PathBuf {
         .join(SANDBOX_INDEX_LOCK_FILE)
 }
 
+/// Whether any sandbox was ever registered here.
+#[must_use]
 pub fn sandbox_index_exists() -> bool {
     sandbox_index_path().exists()
 }
 
+/// The source of a manifest that names none.
+#[must_use]
 pub fn default_source() -> String {
     "sandbox-cli".to_string()
 }
 
+/// Milliseconds since the Unix epoch.
+#[must_use]
 pub fn unix_millis_now() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis())
 }
 
+/// The identifier of the sandbox at `root`: its directory name.
+#[must_use]
 pub fn sandbox_id_from_root(root: &Path) -> String {
     root.file_name()
         .map_or_else(String::new, |value| value.to_string_lossy().to_string())
 }
 
+/// The manifest of the sandbox at `root`.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn read_manifest(root: &Path) -> Result<SandboxManifest> {
     let manifest_path = root.join(MANIFEST_FILE);
     let bytes = std::fs::read(&manifest_path)
@@ -115,6 +129,10 @@ pub fn read_manifest(root: &Path) -> Result<SandboxManifest> {
     Ok(manifest)
 }
 
+/// Write the manifest of the sandbox at `root`.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn write_manifest(root: &Path, manifest: &SandboxManifest) -> Result<()> {
     let manifest_path = root.join(MANIFEST_FILE);
     let encoded = serde_json::to_vec_pretty(manifest)?;
@@ -122,6 +140,8 @@ pub fn write_manifest(root: &Path, manifest: &SandboxManifest) -> Result<()> {
         .with_context(|| format!("failed writing {}", manifest_path.display()))
 }
 
+/// The lock of the sandbox at `root`, if it is readable.
+#[must_use]
 pub fn read_lock(root: &Path) -> Option<SandboxLock> {
     let lock_path = root.join(LOCK_FILE);
     std::fs::read(lock_path)
@@ -129,6 +149,10 @@ pub fn read_lock(root: &Path) -> Option<SandboxLock> {
         .and_then(|bytes| serde_json::from_slice::<SandboxLock>(&bytes).ok())
 }
 
+/// Record that process `pid` runs the sandbox at `root`, as of now.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn write_lock(root: &Path, pid: u32) -> Result<()> {
     let lock_path = root.join(LOCK_FILE);
     let lock = SandboxLock {
@@ -139,10 +163,15 @@ pub fn write_lock(root: &Path, pid: u32) -> Result<()> {
     write_atomic_file(&lock_path, &bytes)
 }
 
+/// Remove the lock of the sandbox at `root`.
 pub fn clear_lock(root: &Path) {
     let _ = std::fs::remove_file(root.join(LOCK_FILE));
 }
 
+/// Every registered sandbox.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn read_index_entries() -> Result<Vec<SandboxIndexEntry>> {
     let index_path = sandbox_index_path();
     if !index_path.exists() {
@@ -158,6 +187,10 @@ pub fn read_index_entries() -> Result<Vec<SandboxIndexEntry>> {
     Ok(index.entries)
 }
 
+/// Register the sandbox of `manifest`, replacing its previous entry.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn upsert_index_entry(manifest: &SandboxManifest) -> Result<()> {
     with_index_lock(|| {
         let mut entries = read_index_entries().unwrap_or_default();
@@ -183,6 +216,10 @@ pub fn upsert_index_entry(manifest: &SandboxManifest) -> Result<()> {
     })
 }
 
+/// Forget the sandbox at `root`.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn remove_index_entry(root: &Path) -> Result<()> {
     with_index_lock(|| {
         let root_value = root.to_string_lossy().to_string();
@@ -195,6 +232,10 @@ pub fn remove_index_entry(root: &Path) -> Result<()> {
     })
 }
 
+/// Forget sandboxes whose root is gone; returns how many.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn prune_missing_index_entries() -> Result<usize> {
     with_index_lock(|| {
         let entries = read_index_entries().unwrap_or_default();
@@ -211,6 +252,10 @@ pub fn prune_missing_index_entries() -> Result<usize> {
     })
 }
 
+/// Replace the whole index.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn replace_index_entries(entries: Vec<SandboxIndexEntry>) -> Result<()> {
     with_index_lock(|| write_index_entries(entries))
 }
@@ -289,6 +334,10 @@ fn write_index_entries(entries: Vec<SandboxIndexEntry>) -> Result<()> {
         .with_context(|| format!("failed writing {}", index_path.display()))
 }
 
+/// Write `path` so that readers see its old or its new content.
+///
+/// # Errors
+/// The files could not be read or written, or hold no valid records.
 pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
 

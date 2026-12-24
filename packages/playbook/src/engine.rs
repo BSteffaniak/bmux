@@ -21,6 +21,7 @@ use bmux_contexts_plugin_api::contexts_state;
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::InvokeServiceKind;
 use bmux_keyboard::{KeyCode as BmuxKeyCode, KeyStroke};
+use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
 use bmux_performance_plugin_api::{performance_commands, performance_state};
 use bmux_performance_state::{PerformanceRecordingLevel, PerformanceRuntimeSettings};
 use bmux_plugin_sdk::{
@@ -234,8 +235,7 @@ const fn parse_visual_control_action(key: KeyEvent) -> Option<VisualControlActio
 // Independent live-tour controls are clearer as flags than a combinatorial enum.
 #[allow(clippy::struct_excessive_bools)]
 pub struct VisualInteractiveState {
-    terminal: Box<dyn crate::host::VisualTerminal>,
-    host: Arc<dyn HostAdapter>,
+    terminal: crate::visual_terminal::VisualTerminal,
     paused: bool,
     step_once_requested: bool,
     single_step_inflight: bool,
@@ -251,11 +251,10 @@ pub struct VisualInteractiveState {
 }
 
 impl VisualInteractiveState {
-    fn enter(total_steps: usize, host: Arc<dyn HostAdapter>) -> Result<Self> {
+    fn enter(total_steps: usize) -> Result<Self> {
         let now = Instant::now();
         Ok(Self {
-            terminal: host.enter_visual_terminal()?,
-            host,
+            terminal: crate::visual_terminal::VisualTerminal::enter()?,
             paused: true,
             step_once_requested: false,
             single_step_inflight: false,
@@ -400,7 +399,7 @@ impl VisualInteractiveState {
             std::io::stderr()
                 .flush()
                 .context("failed flushing visual DSL prompt")?;
-            let line = self.host.read_line()?;
+            let line = crate::visual_terminal::read_line()?;
             let read = line.len();
             if read == 0 {
                 return Ok(None);
@@ -2217,21 +2216,18 @@ async fn run_playbook_inner(
         let application_environment = playbook
             .config
             .application_environment(|name| std::env::var_os(name))?;
-        let sb = SandboxServer::start(
-            SandboxStartOptions {
-                shell: playbook.config.shell.as_deref(),
-                input_profile: playbook.config.input_profile,
-                plugin_config: &playbook.config.plugins,
-                recording_requested: should_record,
-                startup_timeout: SERVER_STARTUP_TIMEOUT,
-                env: &application_environment,
-                env_mode: playbook.config.effective_env_mode(),
-                binary: playbook.config.binary.as_deref(),
-                sandbox_config_file: playbook.config.sandbox_config_file.as_deref(),
-                bundled_plugin_ids: &playbook.config.bundled_plugin_ids,
-            },
-            host.clone(),
-        )
+        let sb = SandboxServer::start(SandboxStartOptions {
+            shell: playbook.config.shell.as_deref(),
+            input_profile: playbook.config.input_profile,
+            plugin_config: &playbook.config.plugins,
+            recording_requested: should_record,
+            startup_timeout: SERVER_STARTUP_TIMEOUT,
+            env: &application_environment,
+            env_mode: playbook.config.effective_env_mode(),
+            binary: playbook.config.binary.as_deref(),
+            sandbox_config_file: playbook.config.sandbox_config_file.as_deref(),
+            bundled_plugin_ids: &playbook.config.bundled_plugin_ids,
+        })
         .await
         .context("failed starting sandbox server")?;
         client = BmuxClient::new(sb.connect("bmux-playbook-runner").await?, host.clone());
@@ -2308,13 +2304,13 @@ async fn run_playbook_inner(
     let total_steps = playbook.steps.len();
     let interactive_mode = resolve_interactive_mode(
         options.interactive,
-        host.terminal_is_interactive(),
-        host.terminal_is_interactive(),
+        crate::visual_terminal::is_interactive(),
+        crate::visual_terminal::is_interactive(),
     );
     let mut interactive_prompt_active = matches!(interactive_mode, PlaybookInteractiveMode::Prompt);
     let mut visual_interactive =
         if error_msg.is_none() && matches!(interactive_mode, PlaybookInteractiveMode::Visual) {
-            Some(VisualInteractiveState::enter(total_steps, host.clone())?)
+            Some(VisualInteractiveState::enter(total_steps)?)
         } else {
             None
         };
@@ -2928,8 +2924,8 @@ fn parse_interactive_prompt_command(raw: &str) -> Result<InteractivePromptComman
     bail!("unknown interactive command '{trimmed}' (expected n/c/l/s/:<dsl>/q/help)")
 }
 
-fn read_interactive_prompt_line(host: &dyn HostAdapter) -> Result<Option<String>> {
-    let line = host.read_line()?;
+fn read_interactive_prompt_line() -> Result<Option<String>> {
+    let line = crate::visual_terminal::read_line()?;
     let read = line.len();
     if read == 0 {
         return Ok(None);
@@ -3176,7 +3172,7 @@ async fn interactive_step_prompt(
                 .context("failed flushing interactive prompt")?;
         }
 
-        let Some(raw_line) = read_interactive_prompt_line(client.host().as_ref())? else {
+        let Some(raw_line) = read_interactive_prompt_line()? else {
             eprintln!("interactive stdin closed; aborting run");
             return Ok(InteractivePromptDecision::AbortRun);
         };

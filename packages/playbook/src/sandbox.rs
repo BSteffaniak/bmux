@@ -15,8 +15,6 @@ use bmux_error::{Context, Result};
 use switchy_log::warn;
 
 use super::types::PluginConfig;
-use crate::host::{HostAdapter, SandboxManifestUpdate};
-use std::sync::Arc;
 
 /// Handle to a running sandbox server.
 ///
@@ -24,7 +22,6 @@ use std::sync::Arc;
 /// Only the directly owned foreground child is signalled as a fallback.
 #[derive(Debug)]
 pub struct SandboxServer {
-    host: Arc<dyn HostAdapter>,
     handle: ServerHandle,
     root_dir: PathBuf,
     cleaned_up: bool,
@@ -71,10 +68,7 @@ impl SandboxServer {
     /// # Errors
     ///
     /// Returns an error if the sandbox server fails to start.
-    pub async fn start(
-        options: SandboxStartOptions<'_>,
-        host: Arc<dyn HostAdapter>,
-    ) -> Result<Self> {
+    pub async fn start(options: SandboxStartOptions<'_>) -> Result<Self> {
         let (paths, root_dir) = if let Some(root) = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT") {
             let root = PathBuf::from(root).join("sandbox");
             bmux_error::ensure!(root.is_absolute(), "managed sandbox root must be absolute");
@@ -102,15 +96,14 @@ impl SandboxServer {
 
         let bmux_binary = if std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some() {
             // Managed execution must use the already-selected isolated worker executable.
-            host.executable()?
+            bmux_executable()?
         } else {
             options
                 .binary
-                .map_or_else(|| host.executable(), |path| Ok(path.to_path_buf()))?
+                .map_or_else(bmux_executable, |path| Ok(path.to_path_buf()))?
         };
 
         write_playbook_manifest(
-            host.as_ref(),
             &root_dir,
             &paths,
             &bmux_binary,
@@ -120,7 +113,7 @@ impl SandboxServer {
             None,
             true,
         )?;
-        let _ = host.write_sandbox_lock(&root_dir, std::process::id());
+        let _ = bmux_sandbox_meta::write_lock(&root_dir, std::process::id());
 
         let handle = start_sandbox_server(
             &bmux_binary,
@@ -134,7 +127,6 @@ impl SandboxServer {
         .context("failed starting sandbox server")?;
 
         let mut sandbox = Self {
-            host,
             handle,
             root_dir,
             cleaned_up: false,
@@ -209,17 +201,16 @@ impl SandboxServer {
         };
         let keep = retain_sandbox_after_shutdown(retain_on_failure, result.is_ok());
         let _ = write_playbook_manifest(
-            self.host.as_ref(),
             &self.root_dir,
             self.paths(),
-            &self.host.executable()?,
+            &bmux_executable()?,
             &["server".to_string(), "stop".to_string()],
             super::types::SandboxEnvMode::Inherit,
             status,
             None,
             keep,
         );
-        let _ = self.host.clear_sandbox_lock(&self.root_dir);
+        bmux_sandbox_meta::clear_lock(&self.root_dir);
         let full_retention =
             std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some_and(|value| value == "1");
         let managed = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
@@ -404,7 +395,6 @@ fn create_temp_paths() -> std::io::Result<(ConfigPaths, PathBuf)> {
 
 #[allow(clippy::too_many_arguments)]
 fn write_playbook_manifest(
-    host: &dyn HostAdapter,
     root_dir: &Path,
     paths: &ConfigPaths,
     bmux_binary: &Path,
@@ -414,17 +404,33 @@ fn write_playbook_manifest(
     exit_code: Option<i32>,
     kept: bool,
 ) -> Result<()> {
-    host.write_sandbox_manifest(SandboxManifestUpdate {
-        root: root_dir,
-        paths,
-        executable: bmux_binary,
-        command,
-        env_mode,
-        status,
+    let now = bmux_sandbox_meta::unix_millis_now();
+    let manifest = bmux_sandbox_meta::SandboxManifest {
+        id: bmux_sandbox_meta::sandbox_id_from_root(root_dir),
+        source: "playbook".to_owned(),
+        created_at_unix_ms: bmux_sandbox_meta::read_manifest(root_dir)
+            .map_or(now, |existing| existing.created_at_unix_ms),
+        updated_at_unix_ms: now,
+        pid: std::process::id(),
+        bmux_bin: bmux_binary.to_string_lossy().into_owned(),
+        command: command.to_vec(),
+        env_mode: match env_mode {
+            super::types::SandboxEnvMode::Clean => "clean",
+            super::types::SandboxEnvMode::Inherit => "inherit",
+        }
+        .to_owned(),
+        status: status.to_owned(),
         exit_code,
         kept,
-    })?;
-    host.register_sandbox(root_dir)
+        paths: bmux_sandbox_meta::SandboxManifestPaths {
+            root: root_dir.to_string_lossy().into_owned(),
+            logs: root_dir.join("logs").to_string_lossy().into_owned(),
+            runtime: paths.runtime_dir.to_string_lossy().into_owned(),
+            state: paths.state_dir().to_string_lossy().into_owned(),
+        },
+    };
+    bmux_sandbox_meta::write_manifest(root_dir, &manifest)?;
+    bmux_sandbox_meta::upsert_index_entry(&manifest)
 }
 
 /// Apply the sandbox environment to a server command.
@@ -946,6 +952,12 @@ impl ServerHandle {
             Self::Daemon { .. } => None,
         }
     }
+}
+
+/// The bmux this runs in: the program itself, also from its playbook plugin's
+/// library.
+pub(crate) fn bmux_executable() -> Result<PathBuf> {
+    std::env::current_exe().context("failed resolving bmux executable")
 }
 
 #[cfg(test)]

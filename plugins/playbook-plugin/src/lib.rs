@@ -27,12 +27,10 @@ use bmux_plugin_sdk::rt::io::HostIo;
 
 use crate::declaration::provides::{playbook_commands, playbook_state};
 
-pub type SandboxCleanup = fn(bool, bool, Option<u64>, Option<&str>, bool) -> bmux_error::Result<u8>;
 pub type ExecutionHost = Arc<dyn bmux_playbook::host::HostAdapter>;
 
 #[derive(Default)]
 pub struct PlaybookPlugin {
-    cleanup: Option<SandboxCleanup>,
     batch_host: Option<ExecutionHost>,
     interactive_host: Option<ExecutionHost>,
     runner: Arc<Mutex<runner::Owner>>,
@@ -84,8 +82,7 @@ impl declaration::Commands for PlaybookPlugin {
     }
 
     async fn cleanup(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        let cleanup = self.cleanup;
-        run_sync(cx, "cleanup", move || batch::cleanup(cleanup, &context)).await
+        run_sync(cx, "cleanup", move || batch::cleanup(&context)).await
     }
 
     async fn run(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
@@ -364,8 +361,7 @@ impl PlaybookPlugin {
 }
 
 /// Bind the caller's execution adapters: `interactive_host` for `playbook
-/// interactive`, `batch_host` (with the selected runtime) for `playbook run`,
-/// and `cleanup` for `playbook cleanup`.
+/// interactive`, `batch_host` (with the selected runtime) for `playbook run`.
 ///
 /// # Panics
 /// Panics if the embedded playbook declaration is invalid.
@@ -373,14 +369,12 @@ impl PlaybookPlugin {
 pub fn with_execution_host(
     interactive_host: ExecutionHost,
     batch_host: ExecutionHost,
-    cleanup: SandboxCleanup,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
     bmux_plugin_sdk::author::definition::<PlaybookPlugin>(
         declaration::PLUGIN_MANIFEST,
         declaration::SERVICE_CONTRACTS,
         move |_| {
             let mut plugin = PlaybookPlugin::default();
-            plugin.cleanup = Some(cleanup);
             plugin.batch_host = Some(batch_host.clone());
             plugin.interactive_host = Some(interactive_host.clone());
             Ok(plugin)

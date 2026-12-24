@@ -34,6 +34,8 @@ pub mod transport;
 pub mod types;
 #[cfg(feature = "runtime")]
 pub mod validation;
+#[cfg(feature = "runtime")]
+mod visual_terminal;
 pub use report::format_result;
 
 /// Parse the viewport override used by batch and interactive playbooks.

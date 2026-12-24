@@ -1,34 +1,17 @@
 //! Application adapters for the single reusable playbook executor.
 use super::RunOptions;
-use crate::pane_runtime_client::BmuxPaneRuntimeClientExt;
 use crate::runtime::attach::runtime::{
     AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal, HeadlessAttachTerminalHandle,
 };
-use bmux_attach_token_state::AttachGrant;
-use bmux_client::{
-    AttachLayoutState, AttachOpenInfo, AttachSnapshotState, BmuxClient, PaneOutputBatchResult,
-};
+use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
-use bmux_context_state::ContextSelector;
 use bmux_error::{Context, Result, ensure};
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
-use bmux_playbook::host::{
-    AttachSimulation, HostAdapter, HostFuture, KeyProcessor, RealAttach, SandboxManifestUpdate,
-    VisualTerminal,
-};
-use bmux_playbook::transport::{ClientFuture, PaneGridSnapshotResult, PaneTransport};
-use bmux_session_models::SessionSelector;
-use bmux_terminal::cursor::{Hide, MoveTo, Show};
+use bmux_playbook::host::{AttachSimulation, HostAdapter, HostFuture, KeyProcessor, RealAttach};
 use bmux_terminal::event::Event as TermEvent;
-use bmux_terminal::style::Print;
-use bmux_terminal::terminal::{
-    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-    enable_raw_mode,
-};
-use bmux_terminal::{execute, queue};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use switchy_log::{debug, warn};
@@ -92,135 +75,6 @@ pub(crate) async fn run_playbook_with_host(
     switchy_async::select! {
         result = run => result,
         _ = switchy_async::signal::ctrl_c() => bmux_error::bail!("playbook interrupted by signal"),
-    }
-}
-
-impl PaneTransport for CliHost {
-    fn attach_grant<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        selector: SessionSelector,
-    ) -> ClientFuture<'a, AttachGrant> {
-        Box::pin(async move { BmuxPaneRuntimeClientExt::attach_grant(client, selector).await })
-    }
-    fn attach_context_grant<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        selector: ContextSelector,
-    ) -> ClientFuture<'a, AttachGrant> {
-        Box::pin(
-            async move { BmuxPaneRuntimeClientExt::attach_context_grant(client, selector).await },
-        )
-    }
-    fn retarget_attach_context<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        context_id: Uuid,
-        cols: u16,
-        rows: u16,
-    ) -> ClientFuture<'a, AttachOpenInfo> {
-        Box::pin(async move {
-            BmuxPaneRuntimeClientExt::retarget_attach_context(client, context_id, cols, rows).await
-        })
-    }
-    fn open_attach_stream_info<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        grant: &'a AttachGrant,
-    ) -> ClientFuture<'a, AttachOpenInfo> {
-        Box::pin(
-            async move { BmuxPaneRuntimeClientExt::open_attach_stream_info(client, grant).await },
-        )
-    }
-    fn detach<'a>(&'a self, client: &'a mut BmuxClient) -> ClientFuture<'a, ()> {
-        Box::pin(async move { BmuxPaneRuntimeClientExt::detach(client).await })
-    }
-    fn attach_input<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-        data: Vec<u8>,
-    ) -> ClientFuture<'a, usize> {
-        Box::pin(
-            async move { BmuxPaneRuntimeClientExt::attach_input(client, session_id, data).await },
-        )
-    }
-    fn pane_direct_input<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-        pane_id: Uuid,
-        data: Vec<u8>,
-    ) -> ClientFuture<'a, usize> {
-        Box::pin(async move {
-            BmuxPaneRuntimeClientExt::pane_direct_input(client, session_id, pane_id, data).await
-        })
-    }
-    fn attach_set_viewport<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-        cols: u16,
-        rows: u16,
-    ) -> ClientFuture<'a, (u16, u16)> {
-        Box::pin(async move {
-            BmuxPaneRuntimeClientExt::attach_set_viewport(client, session_id, cols, rows).await
-        })
-    }
-    fn attach_layout<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-    ) -> ClientFuture<'a, AttachLayoutState> {
-        Box::pin(async move { BmuxPaneRuntimeClientExt::attach_layout(client, session_id).await })
-    }
-    fn attach_pane_output_batch<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-        pane_ids: Vec<Uuid>,
-        max_bytes: usize,
-    ) -> ClientFuture<'a, PaneOutputBatchResult> {
-        Box::pin(async move {
-            BmuxPaneRuntimeClientExt::attach_pane_output_batch(
-                client, session_id, pane_ids, max_bytes,
-            )
-            .await
-        })
-    }
-    fn attach_snapshot<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session_id: Uuid,
-        max_bytes_per_pane: usize,
-    ) -> ClientFuture<'a, AttachSnapshotState> {
-        Box::pin(async move {
-            BmuxPaneRuntimeClientExt::attach_snapshot(client, session_id, max_bytes_per_pane).await
-        })
-    }
-    fn grid_snapshot<'a>(
-        &'a self,
-        client: &'a mut BmuxClient,
-        session: Uuid,
-        panes: Vec<Uuid>,
-        rows: usize,
-    ) -> ClientFuture<'a, Vec<PaneGridSnapshotResult>> {
-        Box::pin(async move {
-            crate::pane_runtime_client::attach_pane_grid_snapshot_state(
-                client, session, panes, rows,
-            )
-            .await
-            .map(|items| {
-                items
-                    .into_iter()
-                    .map(|item| PaneGridSnapshotResult {
-                        pane_id: item.pane_id,
-                        stream_end: item.stream_end,
-                        encoded: item.encoded,
-                    })
-                    .collect()
-            })
-        })
     }
 }
 
@@ -291,15 +145,6 @@ impl HostAdapter for CliHost {
     fn selected_runtime(&self) -> Option<(BmuxConfig, ConfigPaths)> {
         self.selected.clone()
     }
-    fn executable(&self) -> Result<PathBuf> {
-        std::env::current_exe().context("failed resolving bmux executable")
-    }
-    fn pane_transport(&self) -> Arc<dyn PaneTransport> {
-        Arc::new(Self {
-            selected: self.selected.clone(),
-            command_state: self.command_state.clone(),
-        })
-    }
     fn parse_key_chord(&self, chord: &str) -> Result<Vec<KeyStroke>> {
         crate::input::parse_key_chord(chord)
     }
@@ -334,20 +179,6 @@ impl HostAdapter for CliHost {
             keymap, false,
         )))
     }
-    fn terminal_is_interactive(&self) -> bool {
-        use std::io::IsTerminal;
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
-    }
-    fn enter_visual_terminal(&self) -> Result<Box<dyn VisualTerminal>> {
-        Ok(Box::new(VisualTerminalGuard::enter()?))
-    }
-    fn read_line(&self) -> Result<String> {
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .context("failed reading playbook control input")?;
-        Ok(line)
-    }
     fn start_real_attach(
         &self,
         client: BmuxClient,
@@ -374,128 +205,6 @@ impl HostAdapter for CliHost {
         Ok(Box::new(CliSimulation(
             crate::runtime::attach::sim::AttachSimHarness::new(cols, rows),
         )))
-    }
-    fn write_sandbox_manifest(&self, update: SandboxManifestUpdate<'_>) -> Result<()> {
-        use crate::sandbox_meta::{
-            SandboxManifest, SandboxManifestPaths, read_manifest, sandbox_id_from_root,
-            unix_millis_now, write_manifest,
-        };
-        let manifest = SandboxManifest {
-            id: sandbox_id_from_root(update.root),
-            source: "playbook".to_owned(),
-            created_at_unix_ms: read_manifest(update.root)
-                .ok()
-                .map_or_else(unix_millis_now, |existing| existing.created_at_unix_ms),
-            updated_at_unix_ms: unix_millis_now(),
-            pid: std::process::id(),
-            bmux_bin: update.executable.to_string_lossy().into_owned(),
-            command: update.command.to_vec(),
-            env_mode: match update.env_mode {
-                bmux_playbook::types::SandboxEnvMode::Clean => "clean",
-                bmux_playbook::types::SandboxEnvMode::Inherit => "inherit",
-            }
-            .to_owned(),
-            status: update.status.to_owned(),
-            exit_code: update.exit_code,
-            kept: update.kept,
-            paths: SandboxManifestPaths {
-                root: update.root.to_string_lossy().into_owned(),
-                logs: update.root.join("logs").to_string_lossy().into_owned(),
-                runtime: update.paths.runtime_dir.to_string_lossy().into_owned(),
-                state: update.paths.state_dir().to_string_lossy().into_owned(),
-            },
-        };
-        write_manifest(update.root, &manifest)
-    }
-    fn register_sandbox(&self, root: &Path) -> Result<()> {
-        crate::sandbox_meta::upsert_index_entry(&crate::sandbox_meta::read_manifest(root)?)
-    }
-    fn write_sandbox_lock(&self, root: &Path, pid: u32) -> Result<()> {
-        crate::sandbox_meta::write_lock(root, pid)
-    }
-    fn clear_sandbox_lock(&self, root: &Path) -> Result<()> {
-        crate::sandbox_meta::clear_lock(root);
-        Ok(())
-    }
-}
-#[derive(Debug)]
-struct VisualTerminalGuard {
-    active: bool,
-}
-
-impl VisualTerminalGuard {
-    fn enter() -> Result<Self> {
-        enable_raw_mode().context("failed enabling raw mode for visual playbook mode")?;
-        if let Err(error) = execute!(std::io::stdout(), EnterAlternateScreen, Hide) {
-            let _ = disable_raw_mode();
-            return Err(bmux_error::err!(
-                "failed entering alternate screen for visual playbook mode: {error}"
-            ));
-        }
-        Ok(Self { active: true })
-    }
-
-    fn suspend_for_line_input(&mut self) -> Result<()> {
-        if !self.active {
-            return Ok(());
-        }
-        execute!(std::io::stdout(), Show, LeaveAlternateScreen)
-            .context("failed leaving alternate screen for DSL prompt")?;
-        disable_raw_mode().context("failed disabling raw mode for DSL prompt")?;
-        self.active = false;
-        Ok(())
-    }
-
-    fn resume_after_line_input(&mut self) -> Result<()> {
-        if self.active {
-            return Ok(());
-        }
-        enable_raw_mode().context("failed re-enabling raw mode for visual mode")?;
-        execute!(std::io::stdout(), EnterAlternateScreen, Hide)
-            .context("failed restoring alternate screen for visual mode")?;
-        self.active = true;
-        Ok(())
-    }
-}
-
-impl Drop for VisualTerminalGuard {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = execute!(std::io::stdout(), Show, LeaveAlternateScreen);
-            let _ = disable_raw_mode();
-        }
-    }
-}
-
-impl VisualTerminal for VisualTerminalGuard {
-    fn suspend_for_line_input(&mut self) -> Result<()> {
-        Self::suspend_for_line_input(self)
-    }
-    fn resume_after_line_input(&mut self) -> Result<()> {
-        Self::resume_after_line_input(self)
-    }
-    fn size(&self) -> Result<(u16, u16)> {
-        Ok(terminal::size()?)
-    }
-    fn poll_event(&self) -> Result<Option<TermEvent>> {
-        if bmux_terminal::event::poll(Duration::ZERO)? {
-            Ok(Some(bmux_terminal::event::read()?))
-        } else {
-            Ok(None)
-        }
-    }
-    fn paint_lines(&mut self, lines: &[String]) -> Result<()> {
-        let mut stdout = std::io::stdout().lock();
-        queue!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
-        for (row, line) in lines.iter().enumerate() {
-            queue!(
-                stdout,
-                MoveTo(0, u16::try_from(row).unwrap_or(u16::MAX)),
-                Print(line)
-            )?;
-        }
-        stdout.flush()?;
-        Ok(())
     }
 }
 // The attach loop publishes its committed target at the start of each turn,
@@ -1037,7 +746,9 @@ mod tests {
     use super::super::sandbox::SandboxServer;
     use super::super::screen::ScreenInspector;
     use super::*;
+    use bmux_pane_runtime_plugin_client::BmuxPaneRuntimeClientExt as _;
     use bmux_playbook::subst::RuntimeVars;
+    use bmux_session_models::SessionSelector;
 
     /// Bounds a wait for something that must eventually happen (a server start,
     /// an acknowledgement, captured output). Never a budget: reaching it means a

@@ -695,21 +695,18 @@ pub async fn run_interactive(
     };
 
     let env = std::collections::BTreeMap::new();
-    let sandbox = SandboxServer::start(
-        SandboxStartOptions {
-            shell,
-            input_profile: None,
-            plugin_config: &plugins,
-            startup_timeout: SERVER_STARTUP_TIMEOUT,
-            env: &env,
-            env_mode,
-            binary: None,
-            sandbox_config_file: None,
-            bundled_plugin_ids: &[],
-            recording_requested: record,
-        },
-        host.clone(),
-    )
+    let sandbox = SandboxServer::start(SandboxStartOptions {
+        shell,
+        input_profile: None,
+        plugin_config: &plugins,
+        startup_timeout: SERVER_STARTUP_TIMEOUT,
+        env: &env,
+        env_mode,
+        binary: None,
+        sandbox_config_file: None,
+        bundled_plugin_ids: &[],
+        recording_requested: record,
+    })
     .await
     .context("failed starting sandbox server")?;
 

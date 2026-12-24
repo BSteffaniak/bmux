@@ -4,7 +4,6 @@
 //! owns deadlines, scheduling, assertions, recording and settlement. Applications
 //! retain terminal acquisition, keymaps and the real attach pipeline.
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Instant;
 
@@ -16,23 +15,12 @@ use bmux_keyboard::KeyStroke;
 use bmux_terminal::event::Event;
 use switchy_uuid::Uuid;
 
-use crate::types::SandboxEnvMode;
-
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 pub trait KeyProcessor: Send + Sync {
     fn set_scroll_mode(&mut self, active: bool);
     fn process_stroke(&mut self, stroke: KeyStroke) -> Vec<RuntimeAction>;
     fn flush(&mut self) -> Vec<RuntimeAction>;
-}
-
-/// An acquired terminal. Dropping it must restore the application terminal.
-pub trait VisualTerminal: std::fmt::Debug + Send {
-    fn suspend_for_line_input(&mut self) -> Result<()>;
-    fn resume_after_line_input(&mut self) -> Result<()>;
-    fn size(&self) -> Result<(u16, u16)>;
-    fn poll_event(&self) -> Result<Option<Event>>;
-    fn paint_lines(&mut self, lines: &[String]) -> Result<()>;
 }
 
 /// Acknowledged input is paired with the committed attach target, not merely
@@ -110,17 +98,6 @@ pub struct MouseEvent {
     pub row: u16,
 }
 
-pub struct SandboxManifestUpdate<'a> {
-    pub root: &'a Path,
-    pub paths: &'a ConfigPaths,
-    pub executable: &'a Path,
-    pub command: &'a [String],
-    pub env_mode: SandboxEnvMode,
-    pub status: &'a str,
-    pub exit_code: Option<i32>,
-    pub kept: bool,
-}
-
 /// Required, caller-owned execution infrastructure. There is intentionally no
 /// default adapter: a non-CLI consumer must supply real capabilities explicitly.
 pub trait HostAdapter: std::fmt::Debug + Send + Sync {
@@ -144,13 +121,8 @@ pub trait HostAdapter: std::fmt::Debug + Send + Sync {
     fn selected_runtime(&self) -> Option<(BmuxConfig, ConfigPaths)> {
         None
     }
-    fn executable(&self) -> Result<PathBuf>;
-    fn pane_transport(&self) -> std::sync::Arc<dyn crate::transport::PaneTransport>;
     fn parse_key_chord(&self, chord: &str) -> Result<Vec<KeyStroke>>;
     fn key_processor(&self, config: &BmuxConfig) -> Box<dyn KeyProcessor>;
-    fn terminal_is_interactive(&self) -> bool;
-    fn enter_visual_terminal(&self) -> Result<Box<dyn VisualTerminal>>;
-    fn read_line(&self) -> Result<String>;
     fn start_real_attach<'a>(
         &'a self,
         client: BmuxClient,
@@ -160,10 +132,6 @@ pub trait HostAdapter: std::fmt::Debug + Send + Sync {
         viewport: (u16, u16),
     ) -> HostFuture<'a, Box<dyn RealAttach>>;
     fn simulation(&self, cols: u16, rows: u16) -> Result<Box<dyn AttachSimulation>>;
-    fn write_sandbox_manifest(&self, update: SandboxManifestUpdate<'_>) -> Result<()>;
-    fn register_sandbox(&self, root: &Path) -> Result<()>;
-    fn write_sandbox_lock(&self, root: &Path, pid: u32) -> Result<()>;
-    fn clear_sandbox_lock(&self, root: &Path) -> Result<()>;
 }
 
 /// Acquired application attach pipeline, consumed by execution-domain helpers.

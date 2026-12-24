@@ -216,22 +216,27 @@ impl Parser for Cleanup {
     }
 }
 
-pub(super) fn cleanup(
-    cleanup: Option<super::SandboxCleanup>,
-    ctx: &NativeCommandContext,
-) -> Result<i32, PluginCommandError> {
+/// `bmux playbook cleanup` is `bmux sandbox cleanup` for playbooks' sandboxes.
+pub(super) fn cleanup(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
     let args = Cleanup::try_parse_from(
         std::iter::once("bmux playbook cleanup").chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
-    let cleanup = cleanup.ok_or_else(|| {
-        PluginCommandError::unavailable(
-            "`bmux playbook cleanup` needs a bmux with the playbook plugin built in, not installed",
-        )
-    })?;
-    cleanup(args.dry_run, false, None, Some("playbook"), args.json)
-        .map(i32::from)
-        .map_err(|e| PluginCommandError::failed(format!("{e:#}")))
+    let failed = |error: std::io::Error| {
+        PluginCommandError::failed(format!("failed running bmux sandbox cleanup: {error}"))
+    };
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    command.args(["sandbox", "cleanup", "--source", "playbook"]);
+    // As this command always did, whatever `sandbox.cleanup` configures.
+    command.args(["--all-status", "--older-than", "300"]);
+    if args.dry_run {
+        command.arg("--dry-run");
+    }
+    if args.json {
+        command.arg("--json");
+    }
+    let status = command.status().map_err(failed)?;
+    Ok(status.code().unwrap_or(1))
 }
 #[cfg(test)]
 mod tests {
