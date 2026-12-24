@@ -7754,7 +7754,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut last_tab_selection_published: Option<(usize, Option<Uuid>)> = None;
     'attach_loop: loop {
         loop_rate.tick();
-        if view_state.prompt.discard_cancelled_scoped() {
+        let prompt_taken_down = view_state.prompt.discard_cancelled_scoped();
+        if prompt_taken_down {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         }
         terminal.set_attached_session_id(view_state.attached_id);
@@ -8562,8 +8563,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
-            // A plugin withdrew a prompt: the next pass takes it down.
-            () = view_state.prompt.scoped_cancelled() => {}
+            // A plugin withdrew a prompt: the next pass takes it down. When this pass did, go on
+            // and draw that: nothing else may happen for as long as the person waits.
+            () = async {
+                if !prompt_taken_down {
+                    view_state.prompt.scoped_cancelled().await;
+                }
+            } => {}
 
             clipboard_read = async {
                 match view_state.pending_clipboard_read.as_mut() {

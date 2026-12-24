@@ -1081,6 +1081,8 @@ struct FakeAttachServer {
     operations: Arc<Mutex<Vec<String>>>,
     kill: Arc<switchy_async::sync::Notify>,
     silent: Arc<std::sync::atomic::AtomicBool>,
+    /// Requests read while `silent`.
+    unanswered: Arc<AtomicUsize>,
 }
 
 /// Whether the fake server still has the session.
@@ -1243,10 +1245,12 @@ impl FakeAttachServer {
         let operations = Arc::new(Mutex::new(Vec::new()));
         let kill = Arc::new(switchy_async::sync::Notify::new());
         let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (seen, killed, mute) = (
+        let unanswered = Arc::new(AtomicUsize::new(0));
+        let (seen, killed, mute, ignored) = (
             Arc::clone(&operations),
             Arc::clone(&kill),
             Arc::clone(&silent),
+            Arc::clone(&unanswered),
         );
         switchy_async::task::spawn(async move {
             let mut stream = ErasedIpcStream::new(Box::new(server_stream));
@@ -1259,6 +1263,7 @@ impl FakeAttachServer {
                     },
                 };
                 if mute.load(Ordering::SeqCst) {
+                    ignored.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
                 let request: bmux_ipc::Request = bmux_ipc::decode(&envelope.payload).unwrap();
@@ -1314,6 +1319,7 @@ impl FakeAttachServer {
                 operations,
                 kill,
                 silent,
+                unanswered,
             },
         )
     }
@@ -1984,4 +1990,63 @@ async fn embedder_frontends_serve_each_attachment_and_retire_with_it() {
         retirement.retire().await.unwrap();
         assert_eq!(embedder_trees(), 0, "round {round}: no tree remains");
     }
+}
+
+/// A plugin shows what it is doing, then withdraws that and asks. Nothing else
+/// happens meanwhile, so only the prompts can make the attachment draw.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_prompt_leaves_an_idle_attachment_and_the_next_one_shows() {
+    let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+    let ((prompts, _actions), frontend) =
+        super::super::frontend_bindings::EmbedderFrontend::new().unwrap();
+    let retirement = frontend.retirement();
+    let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
+    let mut terminal = EmbedderTerminal {
+        inner,
+        frontend: Some(frontend),
+    };
+    let attach = switchy_async::task::spawn(async move {
+        run_session_attach_with_terminal_reconnecting(
+            client,
+            Some(&FAKE_SESSION.to_string()),
+            None,
+            false,
+            None,
+            &mut terminal,
+            Some(BmuxConfig::default()),
+            None,
+            None,
+            None,
+        )
+        .await
+    });
+    let prompt = |title: &str| {
+        prompts
+            .submit(bmux_plugin::prompt::PromptRequest::confirm(title))
+            .unwrap()
+    };
+    let working = prompt("Working on it");
+    eventually("the first prompt", || {
+        screen(&handle).contains("Working on it")
+    })
+    .await;
+    // This server does not push, so the attachment keeps asking it. Unanswered, it stops.
+    server.silent.store(true, Ordering::SeqCst);
+    eventually("a request without an answer", || {
+        server.unanswered.load(Ordering::SeqCst) > 0
+    })
+    .await;
+
+    let asked = Instant::now();
+    drop(working);
+    let question = prompt("Go on?");
+    eventually("the next prompt", || screen(&handle).contains("Go on?")).await;
+    drop(question);
+    eventually("no prompt", || !screen(&handle).contains("Go on?")).await;
+    // Not by the request that gave up waiting for its answer.
+    assert!(asked.elapsed() < HANG_GUARD, "{:?}", asked.elapsed());
+
+    server.kill.notify_one();
+    attach.await.unwrap().unwrap();
+    retirement.retire().await.unwrap();
 }
