@@ -842,6 +842,7 @@ fn deliver_prepared_inner(
             }
             if let Some(cursor) = view.last_cursor_state {
                 cx.set_cursor_local(cursor.x, cursor.y, cursor.visible);
+                cx.set_cursor_style(cursor.style);
             }
         })
         .map_err(|error| bmux_error::err!("presentation admission failed: resource={error:?}, cells={}, cell_limit={}, entry_limit={}, byte_limit={}", usize::from(area.width) * usize::from(area.height), limits.max_cells, limits.max_entries, limits.max_bytes))?;

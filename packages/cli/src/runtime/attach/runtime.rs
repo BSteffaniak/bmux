@@ -24586,6 +24586,53 @@ mod tests {
         assert_eq!(reports.lock().unwrap().last().unwrap(), &None);
     }
 
+    /// A program that only changes its cursor gets a frame of its own, with that cursor in it.
+    #[test]
+    fn observed_frames_carry_the_cursor_style_programs_set() {
+        use bmux_tui::frame::{CursorShape, CursorStyle};
+        for headless in [false, true] {
+            let session_id = Uuid::new_v4();
+            let pane_id = Uuid::new_v4();
+            let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+                context_id: None,
+                session_id,
+                can_write: true,
+            });
+            let layout = retry_test_layout(&mut state, pane_id, session_id);
+            state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+            state.presentation_only = headless;
+            let (publisher, observer) = super::super::observer::attach_observer_channel();
+            state.set_observer(publisher);
+            render_observed_test_frame(&mut state, &layout);
+            let style = |observer: &super::super::observer::AttachObserver| {
+                let latest = observer.latest().unwrap();
+                (latest.revision, latest.prepared.cursor().unwrap().style)
+            };
+            let (before, default) = style(&observer);
+            assert_eq!(default, CursorStyle::DEFAULT);
+            state
+                .pane_buffers
+                .get_mut(&pane_id)
+                .unwrap()
+                .terminal_grid
+                .process(b"\x1b[6 q\x1b]12;#ff00ff\x07");
+            state
+                .dirty
+                .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+            render_observed_test_frame(&mut state, &layout);
+            let (after, changed) = style(&observer);
+            assert!(after > before);
+            assert_eq!(
+                changed,
+                CursorStyle {
+                    shape: CursorShape::Bar,
+                    blinking: false,
+                    color: Some([255, 0, 255]),
+                }
+            );
+        }
+    }
+
     #[test]
     fn observed_synchronized_update_retains_commit_until_complete() {
         for headless in [false, true] {

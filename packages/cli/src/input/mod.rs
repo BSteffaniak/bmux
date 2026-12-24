@@ -2487,8 +2487,8 @@ mod tests {
                 KeyModifiers::SHIFT,
             )
         };
-        assert!(forwarded(processor.process_terminal_event(media())).is_empty());
-        assert!(forwarded(processor.process_terminal_event(shift())).is_empty());
+        assert_eq!(forwarded(processor.process_terminal_event(media())), b"");
+        assert_eq!(forwarded(processor.process_terminal_event(shift())), b"");
         let mut kitty = kitty_processor(0b1001);
         assert_eq!(
             forwarded(kitty.process_terminal_event(keypad(KeyCode::Char('1')))),
