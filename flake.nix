@@ -331,8 +331,8 @@
         # (profile-guided, trained on headless playbooks), `lean` (hot-code ordering; Linux) or
         # `plain`. A flavour that cannot be made falls back to plain with a warning in the
         # build log; `bmux --version` names what the build became. Features: the published
-        # `release` set. Not buildable yet: bcode's bpdl build scripts read files outside their
-        # own crate (`../../packages/...` in the bcode checkout), which vendored sources lack.
+        # `release` set. Not buildable yet: bcode_model_catalog embeds files outside its own
+        # crate (`../../../catalog/...` in the bcode checkout), which vendored sources lack.
         mkBmux =
           flavour:
           rustPlatform.buildRustPackage {
@@ -342,7 +342,7 @@
             # Vendored with cargo (a fixed-output hash): Cargo.lock has crates at one version
             # from both crates.io and git, which importCargoLock cannot vendor. Update the hash
             # when Cargo.lock changes (`nix build .#bmux-plain` prints the new one).
-            cargoHash = "sha256-mmBOd5ECJv5vG3VefdPgqACIzuAItZaZVKWIHYDePBU=";
+            cargoHash = "sha256-aLPEAib/n2dNVnklMSVIX4+a5fJx5if+FCUhNMwLNzA=";
             nativeBuildInputs = [
               llvmProfileTools
               pkgs.pkg-config
