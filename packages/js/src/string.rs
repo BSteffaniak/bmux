@@ -121,6 +121,18 @@ impl ConstStr {
         EMPTY.with(Clone::clone)
     }
 
+    /// Whether `other` is this very string, not only one with the same units.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Where the string is, which tells it from every other string alive.
+    #[must_use]
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     /// Number of code units.
     #[must_use]
     pub fn len(&self) -> usize {

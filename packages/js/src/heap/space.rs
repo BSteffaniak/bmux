@@ -1868,9 +1868,9 @@ unsafe fn write_object_field(
                 units,
                 flag_set,
             } => {
-                // The pattern compiled when the image's realm made it.
-                let pattern = crate::regexp::compile(units, flag_set)
-                    .expect("an image's pattern compiles again");
+                // It compiled when the image's realm made it, and does again when used.
+                let source_units = crate::string::ConstStr::from_slice(units);
+                let pattern = crate::regexp::Pattern::new(source_units, *flag_set);
                 std::ptr::addr_of_mut!((*o).kind).write(crate::object::ObjectKind::RegExp(
                     Box::new(crate::regexp::RegExpObject {
                         source: *source,

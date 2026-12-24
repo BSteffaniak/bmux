@@ -1572,3 +1572,109 @@ fn regexp_flags_read_internal_flags_only_while_the_getters_are_original() {
         "gimsuy,3,xbx,g,global,2,2,1,dy",
     );
 }
+
+#[test]
+fn match_without_g_gives_what_exec_gives() {
+    // A pristine RegExp's `match` skips the calls to `exec` and `flags`, not their results.
+    check(
+        r"var m = 'xaab'.match(/(?<as>a+)(z)?(b)/d);
+          JSON.stringify([m, m.index, m.input, m.groups, m.indices, m.indices.groups,
+            Object.getOwnPropertyNames(m).join()])",
+        r#"[["aab","aa",null,"b"],1,"xaab",{"as":"aa"},[[1,4],[1,3],null,[3,4]],{"as":[1,3]},"0,1,2,3,length,index,input,groups,indices"]"#,
+    );
+    check("'abc'.match(/z/)", "null");
+    // `lastIndex` is read and written only by `g` and `y`.
+    check(
+        "var r = /a/; r.lastIndex = 7; var m = 'ba'.match(r); [m.index, r.lastIndex].join()",
+        "1,7",
+    );
+    check(
+        "var r = /a/y, out = []; for (var i = 0; i < 4; i++) {
+           var m = 'aab'.match(r); out.push(m && m.index, r.lastIndex); } out.join()",
+        "0,1,1,2,,0,0,1",
+    );
+    check(
+        "var n = 0, r = /a/; r.lastIndex = { valueOf() { n++; return 5 } };
+         'ba'.match(r).index + ',' + n",
+        "1,1",
+    );
+    check(
+        "var r = Object.freeze(/a/y); try { 'a'.match(r) } catch (e) { e.constructor.name }",
+        "TypeError",
+    );
+}
+
+#[test]
+fn match_without_g_stays_observable() {
+    check(
+        "var log = []; var exec = RegExp.prototype.exec; 'a'.match(/a/);
+         RegExp.prototype.exec = function (s) { log.push(s); return exec.call(this, s) };
+         log.push('ab'.match(/b/).index); RegExp.prototype.exec = exec;
+         log.push('ab'.match(/b/).index); log.join()",
+        "ab,1,1",
+    );
+    check(
+        "var r = /a/; r.exec = () => ({ mine: 1 }); 'a'.match(r).mine",
+        "1",
+    );
+    check(
+        "var log = []; 'a'.match(/a/);
+         Object.defineProperty(RegExp.prototype, 'flags', { get() { log.push('f'); return 'g' } });
+         var n = 0, r = /a/; r.exec = function () { return n++ ? null : ['q'] };
+         log.push('aa'.match(r)); log.join()",
+        "f,q",
+    );
+}
+
+#[test]
+fn replace_without_a_match_gives_the_string_back() {
+    check("'abc'.replace(/z/, 'y') === 'abc'", "true");
+    check(
+        "var r = /z/g; r.lastIndex = 2; 'abc'.replace(r, 'y') + r.lastIndex",
+        "abc0",
+    );
+    check(
+        "var r = /c/y; r.lastIndex = 1; 'abc'.replace(r, 'y') + r.lastIndex",
+        "abc0",
+    );
+    check(
+        r"'\u{1F600}'.replace(/\uDE00$/u, '') === '\u{1F600}'",
+        "true",
+    );
+}
+
+#[test]
+fn a_literal_makes_a_new_object_each_time() {
+    check(
+        "function f(i) { var r = i ? /a/g : /a/gi; r.exec('xaa'); return r }
+         var a = f(1), b = f(1), c = f(0); a.lastIndex = 9;
+         [a !== b, b.lastIndex, c.lastIndex, a.source === b.source, c.flags, b.flags,
+          Object.getOwnPropertyNames(b).join('|')].join()",
+        "true,2,2,true,gi,g,lastIndex",
+    );
+    // Changing one object's pattern leaves the literal's others alone.
+    check(
+        "function f() { return /ab+/ } f().test('ab'); var r = f(); r.compile('c', 'i');
+         [r.test('C'), r.source, f().test('abb'), f().source].join()",
+        "true,c,true,ab+",
+    );
+    check(
+        "function f() { return /x(?<n>y)/ } var out = [];
+         for (var i = 0; i < 300; i++) out = f().exec('xy').groups.n + new Function('return /q' + i + '/')().test('q' + i); out",
+        "ytrue",
+    );
+}
+
+#[test]
+fn catastrophic_patterns_throw_or_finish() {
+    // Beyond the automata, the matcher's steps are limited.
+    check(
+        "try { /^(?=a)(?:a|a)*b/.test('a'.repeat(64)) } catch (e) { e.constructor.name + ': ' + e.message }",
+        "RangeError: regular expression is too complex",
+    );
+    check("/^(?:a|a)*b/.test('a'.repeat(5000))", "false");
+    check(
+        "'x'.repeat(200000).match(/(?:(?!y)[^])*/)[0].length",
+        "200000",
+    );
+}

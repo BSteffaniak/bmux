@@ -5,12 +5,10 @@ use std::rc::Rc;
 use super::{arg, getter, make_ctor};
 use crate::atoms::{names, symbols};
 use crate::object::{Object, ObjectKind, Props, Slot};
-use crate::regexp::{
-    Captures, FlagSet, RegExpObject, Regex, compile as compile_pattern, parse_flags,
-};
+use crate::regexp::{Captures, FlagSet, Pattern, RegExpObject, Regex, parse_flags};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, ShapeId, WEC, WRITABLE};
-use crate::string::JsStr;
+use crate::string::{ConstStr, JsStr};
 use crate::value::{Gc, JsResult, PropertyKey, Val, Value};
 
 /// What the `RegExp` fast paths check before skipping the observable steps of the `RegExp`
@@ -35,10 +33,26 @@ pub struct RegExpFast {
     proto: [Option<(PropertyKey, Gc)>; GETTERS + 2],
     /// The original `RegExp[@@species]` getter.
     species: Option<Gc>,
+    /// Where the last full check found the functions above.
+    places: std::cell::Cell<Option<Places>>,
     /// Compiled patterns by source, then pattern flags: a literal evaluated again (a regular
     /// expression literal in a function makes a new object per call) and `new RegExp` with a
     /// source seen before share the compiled pattern and its automata.
     compiled: std::collections::BTreeMap<Vec<u16>, Vec<(u8, Rc<Regex>)>>,
+    /// The literals evaluated lately, by where their constants are (empty until the first): a
+    /// literal evaluated again takes its pattern from here.
+    literals: Vec<Option<(ConstStr, ConstStr, Rc<Pattern>)>>,
+}
+
+/// The shapes `RegExp.prototype` and `RegExp` had when the functions the fast paths rely on
+/// were found in them, and the slots those were in: shape ids are not reused, so while an
+/// object keeps its shape, its properties are where they were and only the slots are compared.
+#[derive(Debug, Clone, Copy)]
+struct Places {
+    proto: ShapeId,
+    slots: [u32; GETTERS + 2],
+    constructor: ShapeId,
+    species: u32,
 }
 
 impl RegExpFast {
@@ -54,23 +68,77 @@ impl RegExpFast {
     }
 
     /// The fast-path state a realm image kept, with an empty compiled-pattern cache.
-    pub(crate) const fn from_image(image: &RegExpFastImage) -> Self {
+    pub(crate) fn from_image(image: &RegExpFastImage) -> Self {
         Self {
             instance_shape: image.instance_shape,
             proto: image.proto,
             species: image.species,
-            compiled: std::collections::BTreeMap::new(),
+            ..Self::default()
         }
     }
 
     /// Swaps the compiled-pattern caches (they stay with the runtime when realms switch).
     pub(crate) const fn swap_compiled(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.compiled, &mut other.compiled);
+        std::mem::swap(&mut self.literals, &mut other.literals);
+    }
+
+    /// The compiled form of `pattern`, shared with every pattern of its source and flags, or
+    /// why it does not compile.
+    fn compile(&mut self, pattern: &Pattern) -> Result<Rc<Regex>, String> {
+        if let Some(regex) = pattern.compiled() {
+            return Ok(regex.clone());
+        }
+        let bits = pattern_bits(pattern.flags());
+        let known = self
+            .compiled
+            .get(pattern.units())
+            .and_then(|v| v.iter().find(|(b, _)| *b == bits))
+            .map(|(_, regex)| regex.clone());
+        let regex = if let Some(regex) = known {
+            regex
+        } else {
+            let regex = Rc::new(pattern.compile()?);
+            if self.compiled.len() >= COMPILED_CACHE {
+                self.compiled.clear();
+            }
+            self.compiled
+                .entry(pattern.units().to_vec())
+                .or_default()
+                .push((bits, regex.clone()));
+            regex
+        };
+        pattern.set_compiled(regex.clone());
+        Ok(regex)
+    }
+
+    /// The pattern of a literal, and its flags. The parser has checked the literal, so the
+    /// pattern compiles when it is first searched with (pages evaluate many literals they never
+    /// use, most of all tables of a lexer's rules).
+    fn literal(&mut self, source: &ConstStr, flags: &ConstStr) -> Result<Rc<Pattern>, String> {
+        if self.literals.is_empty() {
+            self.literals.resize(LITERALS, None);
+        }
+        let entry = &mut self.literals[source.address() / 32 % LITERALS];
+        if let Some((s, f, pattern)) = entry
+            && s.is_same(source)
+            && f.is_same(flags)
+        {
+            return Ok(pattern.clone());
+        }
+        let pattern = Rc::new(Pattern::new(
+            source.clone(),
+            parse_flags(&String::from_utf16_lossy(flags.units()))?,
+        ));
+        *entry = Some((source.clone(), flags.clone(), pattern.clone()));
+        Ok(pattern)
     }
 }
 
 /// The most sources whose compiled patterns are kept (the cache starts over when full).
 const COMPILED_CACHE: usize = 256;
+/// The places for literals evaluated lately.
+const LITERALS: usize = 128;
 
 /// The flags that change what a pattern compiles to, as bits.
 const fn pattern_bits(fs: FlagSet) -> u8 {
@@ -123,42 +191,80 @@ fn fresh_shape(rt: &Runtime, r: Gc) -> bool {
     Some(o.shape_id()) == rt.regexp_fast.instance_shape && matches!(o.props, Props::Shaped(_))
 }
 
-/// `r`'s compiled pattern and flags when the `RegExp` protocol is unobservable on it (see
-/// [`RegExpFast`]).
-fn pristine(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
+/// Whether the `RegExp` protocol is unobservable on `r` (see [`RegExpFast`]).
+fn is_pristine(rt: &Runtime, r: Gc) -> bool {
     let o = rt.heap.obj(r);
-    let ObjectKind::RegExp(d) = &o.kind else {
-        return None;
-    };
     let rp = rt.intrinsics.regexp_prototype;
-    if o.proto != Some(rp) || !fresh_shape(rt, r) {
-        return None;
+    if !matches!(o.kind, ObjectKind::RegExp(_)) || o.proto != Some(rp) || !fresh_shape(rt, r) {
+        return false;
     }
     let fast = &rt.regexp_fast;
     let proto = rt.heap.obj(rp);
-    let same = |obj: &Object, key: PropertyKey, want: Gc| {
-        obj.get_own(&rt.shapes, key)
-            .is_some_and(|p| slot_function(&p.slot) == Some(want))
-    };
-    if !fast
-        .proto
-        .iter()
-        .all(|entry| entry.is_some_and(|(k, g)| same(proto, k, g)))
-    {
-        return None;
-    }
+    let constructor = rt.heap.obj(rt.intrinsics.regexp);
     if proto.proto != Some(rt.intrinsics.object_prototype) {
+        return false;
+    }
+    let shaped = |o: &Object| matches!(o.props, Props::Shaped(_));
+    if let Some(places) = fast.places.get()
+        && places.proto == proto.shape_id()
+        && places.constructor == constructor.shape_id()
+        && shaped(proto)
+        && shaped(constructor)
+    {
+        let holds = |o: &Object, at: u32, want: Option<Gc>| {
+            want.is_some() && o.slot_at(at).as_ref().and_then(slot_function) == want
+        };
+        return holds(constructor, places.species, fast.species)
+            && places
+                .slots
+                .iter()
+                .zip(&fast.proto)
+                .all(|(&at, entry)| holds(proto, at, entry.map(|(_, g)| g)));
+    }
+    let place = |o: &Object, key: PropertyKey, want: Gc| {
+        let PropertyKey::Atom(key) = key else {
+            return None;
+        };
+        let (at, p) = o.get_named(&rt.shapes, key)?;
+        (slot_function(&p.slot) == Some(want)).then_some(at)
+    };
+    let mut slots = [0; GETTERS + 2];
+    for (at, entry) in slots.iter_mut().zip(&fast.proto) {
+        let Some(found) = entry.and_then(|(k, g)| place(proto, k, g)) else {
+            return false;
+        };
+        *at = found;
+    }
+    let Some(species) = fast
+        .species
+        .and_then(|g| place(constructor, symbols::SPECIES.into(), g))
+    else {
+        return false;
+    };
+    // A dictionary's slots move without its shape changing.
+    if shaped(proto) && shaped(constructor) {
+        fast.places.set(Some(Places {
+            proto: proto.shape_id(),
+            slots,
+            constructor: constructor.shape_id(),
+            species,
+        }));
+    }
+    true
+}
+
+/// `r`'s compiled pattern and flags when the `RegExp` protocol is unobservable on it (see
+/// [`RegExpFast`]).
+fn pristine(rt: &mut Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
+    if !is_pristine(rt, r) {
         return None;
     }
-    let species = fast.species?;
-    if !same(
-        rt.heap.obj(rt.intrinsics.regexp),
-        symbols::SPECIES.into(),
-        species,
-    ) {
+    let ObjectKind::RegExp(d) = &rt.heap.obj(r).kind else {
         return None;
-    }
-    Some((d.pattern.clone(), d.flag_set))
+    };
+    // A pattern that does not compile throws on the way that is not fast.
+    let regex = rt.regexp_fast.compile(&d.pattern).ok()?;
+    Some((regex, d.flag_set))
 }
 
 /// `lastIndex` as a length, read straight from the slot when it is a number on a fresh-shaped
@@ -273,40 +379,17 @@ impl Runtime {
             Ok(fs) => fs,
             Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
         };
-        let bits = pattern_bits(fs);
-        let compiled = &self.regexp_fast.compiled;
-        let cached = self.heap.with_units(source, |units| {
-            compiled
-                .get(units)
-                .and_then(|v| v.iter().find(|(b, _)| *b == bits))
-                .map(|(_, p)| p.clone())
+        let pattern = self.heap.with_units(source, |units| {
+            Pattern::new(ConstStr::from_slice(units), fs)
         });
-        let pattern = if let Some(p) = cached {
-            p
-        } else {
-            let p = match compile_pattern(source.units(&self.heap), &fs) {
-                Ok(p) => Rc::new(p),
-                Err(m) => {
-                    let source = source.to_rust_string(&self.heap);
-                    return self
-                        .syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
-                }
-            };
-            if self.regexp_fast.compiled.len() >= COMPILED_CACHE {
-                self.regexp_fast.compiled.clear();
-            }
-            let key = source.units(&self.heap).to_vec();
-            self.regexp_fast
-                .compiled
-                .entry(key)
-                .or_default()
-                .push((bits, p.clone()));
-            p
-        };
+        if let Err(m) = self.regexp_fast.compile(&pattern) {
+            let source = source.to_rust_string(&self.heap);
+            return self.syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
+        }
         self.heap.obj_mut(obj).kind = ObjectKind::RegExp(Box::new(RegExpObject {
             source,
             flags,
-            pattern,
+            pattern: Rc::new(pattern),
             flag_set: fs,
         }));
         self.put_v(
@@ -322,7 +405,10 @@ impl Runtime {
         let rp = self.intrinsics.regexp_prototype;
         let proto = self.proto_from_ctor(nt, rp)?;
         let g = self.new_object_with(Some(proto), ObjectKind::Ordinary);
-        self.define_value(g, names::LAST_INDEX.into(), Value::from(0), WRITABLE);
+        let fresh = self.heap.obj(g).shape_id();
+        let shape = self.shapes.add(fresh, names::LAST_INDEX, WRITABLE);
+        let last_index = Slot::Data(Val::from(Value::from(0)));
+        self.heap.set_shaped_slots(g, &[last_index], shape);
         if proto == rp {
             // Shapes are collected when unused, so the latest fresh object's is the current one.
             self.regexp_fast.instance_shape = Some(self.heap.obj(g).shape_id());
@@ -333,13 +419,27 @@ impl Runtime {
     /// Creates a regular expression object for a literal.
     pub(crate) fn regexp_create_literal(
         &mut self,
-        pattern: &crate::string::ConstStr,
-        flags: &crate::string::ConstStr,
+        source: &ConstStr,
+        flags: &ConstStr,
     ) -> JsResult<Value> {
+        let pattern = match self.regexp_fast.literal(source, flags) {
+            Ok(pattern) => pattern,
+            Err(m) => return self.syntax_error(&format!("Invalid regular expression flags: {m}")),
+        };
         let g = self.regexp_alloc(None)?;
-        let pattern = Value::String(self.heap.alloc_str(pattern.units()));
-        let flags = Value::String(self.heap.alloc_str(flags.units()));
-        self.regexp_initialize(g, &pattern, &flags)
+        let source = self.heap.alloc_str(source.units());
+        let flags = match flags.units() {
+            &[flag] => self.heap.unit_str(flag),
+            units => self.heap.alloc_str(units),
+        };
+        let flag_set = pattern.flags();
+        self.heap.obj_mut(g).kind = ObjectKind::RegExp(Box::new(RegExpObject {
+            source,
+            flags,
+            pattern,
+            flag_set,
+        }));
+        Ok(Value::Object(g))
     }
 
     /// `RegExpCreate(P, F)`.
@@ -547,15 +647,18 @@ fn match_array(rt: &mut Runtime, re: &Regex, s: JsStr, caps: &Captures) -> JsRes
 }
 
 /// `RegExpBuiltinExec`.
-#[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn builtin_exec(rt: &mut Runtime, r: Gc, s: JsStr) -> JsResult<Value> {
-    let Some((re, fs)) = regexp_parts(rt, r) else {
-        return rt.type_error("RegExp exec called on incompatible receiver");
-    };
-    let Some(caps) = exec_raw(rt, r, &re, fs, s)? else {
+    let (re, fs) = regexp_parts(rt, r)?;
+    exec_with(rt, r, &re, fs, s)
+}
+
+/// `RegExpBuiltinExec`, given the object's pattern.
+#[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
+fn exec_with(rt: &mut Runtime, r: Gc, re: &Regex, fs: FlagSet, s: JsStr) -> JsResult<Value> {
+    let Some(caps) = exec_raw(rt, r, re, fs, s)? else {
         return Ok(Value::Null);
     };
-    let a = match_array(rt, &re, s, &caps)?;
+    let a = match_array(rt, re, s, &caps)?;
     if fs.has_indices {
         let mut pairs = Vec::new();
         for c in &caps {
@@ -584,10 +687,13 @@ fn builtin_exec(rt: &mut Runtime, r: Gc, s: JsStr) -> JsResult<Value> {
 }
 
 /// A `RegExp` object's compiled pattern and flags.
-fn regexp_parts(rt: &Runtime, r: Gc) -> Option<(Rc<Regex>, FlagSet)> {
-    match &rt.heap.obj(r).kind {
-        ObjectKind::RegExp(d) => Some((d.pattern.clone(), d.flag_set)),
-        _ => None,
+fn regexp_parts(rt: &mut Runtime, r: Gc) -> JsResult<(Rc<Regex>, FlagSet)> {
+    let ObjectKind::RegExp(d) = &rt.heap.obj(r).kind else {
+        return rt.type_error("RegExp exec called on incompatible receiver");
+    };
+    match rt.regexp_fast.compile(&d.pattern) {
+        Ok(regex) => Ok((regex, d.flag_set)),
+        Err(m) => rt.syntax_error(&format!("Invalid regular expression: {m}")),
     }
 }
 
@@ -614,14 +720,12 @@ fn this_regexp_object(rt: &mut Runtime, this: &Value, method: &str) -> JsResult<
 }
 
 fn exec(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
-    if regexp_data(rt, this).is_none() {
-        return rt.type_error("RegExp.prototype.exec called on incompatible receiver");
-    }
-    let s = rt.to_string(&arg(args, 0))?;
-    let Value::Object(g) = this else {
-        unreachable!()
+    let r = match this {
+        Value::Object(g) if matches!(rt.heap.obj(*g).kind, ObjectKind::RegExp(_)) => *g,
+        _ => return rt.type_error("RegExp.prototype.exec called on incompatible receiver"),
     };
-    builtin_exec(rt, *g, s)
+    let s = rt.to_string(&arg(args, 0))?;
+    builtin_exec(rt, r, s)
 }
 
 fn test(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -707,7 +811,10 @@ fn flags_text(fs: FlagSet) -> ([u8; 8], usize) {
 /// flag getter is the original, which reads the internal flags, so reading them runs nothing
 /// observable.
 fn pristine_flags(rt: &mut Runtime, r: Gc) -> Option<JsStr> {
-    let (_, fs) = pristine(rt, r)?;
+    let fs = match &rt.heap.obj(r).kind {
+        ObjectKind::RegExp(d) if is_pristine(rt, r) => d.flag_set,
+        _ => return None,
+    };
     let (text, n) = flags_text(fs);
     let text = std::str::from_utf8(&text[..n]).unwrap_or_default();
     Some(JsStr::from_text(text, &mut rt.heap))
@@ -815,9 +922,10 @@ fn symbol_match(
 ) -> JsResult<Value> {
     let r = this_regexp_object(rt, this, "[Symbol.match]")?;
     let s = rt.to_string(&arg(args, 0))?;
-    if let Some((re, fs)) = pristine(rt, r)
-        && fs.global
-    {
+    if let Some((re, fs)) = pristine(rt, r) {
+        if !fs.global {
+            return exec_with(rt, r, &re, fs, s);
+        }
         set_last_index(rt, r, 0)?;
         let mut matches = Vec::new();
         while let Some(caps) = exec_raw(rt, r, &re, fs, s)? {
@@ -1073,6 +1181,9 @@ fn replace_fast(
             let next = advance(s, li, fs.unicode_mode(), &rt.heap);
             set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
         }
+    }
+    if results.is_empty() {
+        return Ok(Value::String(s));
     }
     let mut acc: Vec<u16> = Vec::new();
     let mut next_pos = 0usize;
@@ -1345,5 +1456,86 @@ mod tests {
             compiled.values().all(|v| v.len() == 1),
             "`g` does not change the pattern"
         );
+    }
+
+    /// Pages evaluate many literals they never search with (a lexer's table of rules): those
+    /// are not compiled, and none is compiled twice.
+    #[test]
+    fn literals_compile_when_first_searched_with() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let mut compiled = |source: &str| {
+            let v = rt.eval_script(source, "t.js").unwrap();
+            (rt.display_value(&v), rt.regexp_fast.compiled.len())
+        };
+        assert_eq!(
+            compiled("var rules = [/^a/, /^(b)/, /(?=c)c/y]; String(rules[1])"),
+            ("/^(b)/".into(), 0)
+        );
+        assert_eq!(compiled("rules[1].flags + rules[2].flags"), ("y".into(), 0));
+        assert_eq!(compiled("rules[1].exec('b')[1]"), ("b".into(), 1));
+        assert_eq!(compiled("'c'.match(rules[2])[0]"), ("c".into(), 2));
+        assert_eq!(
+            compiled("new RegExp(rules[0]).test('a')"),
+            ("true".into(), 3)
+        );
+        assert_eq!(compiled("rules[0].test('b')"), ("false".into(), 3));
+    }
+
+    /// The remembered places of the original functions are dropped with the shape they were
+    /// found in, and each function is compared every time.
+    #[test]
+    fn pristine_checks_see_every_change() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        rt.eval_script("var re = /a/g; 'a'.match(re)", "t.js")
+            .unwrap();
+        let pristine = |rt: &mut Runtime, source: &str| {
+            rt.eval_script(source, "t.js").unwrap();
+            let v = rt.eval_script("re", "t.js").unwrap();
+            super::is_pristine(rt, v.as_object().unwrap())
+        };
+        assert!(pristine(&mut rt, ""));
+        assert!(rt.regexp_fast.places.get().is_some());
+        // Each change with what undoes it; none changes a shape unless it adds a property.
+        for (change, undo) in [
+            (
+                "var exec = RegExp.prototype.exec; RegExp.prototype.exec = () => null",
+                "RegExp.prototype.exec = exec",
+            ),
+            (
+                "RegExp.prototype.constructor = Object",
+                "RegExp.prototype.constructor = RegExp",
+            ),
+            (
+                "var g = Object.getOwnPropertyDescriptor(RegExp.prototype, 'global');
+                 Object.defineProperty(RegExp.prototype, 'global', { get() { return false } })",
+                "Object.defineProperty(RegExp.prototype, 'global', g)",
+            ),
+            (
+                "var s = Object.getOwnPropertyDescriptor(RegExp, Symbol.species);
+                 Object.defineProperty(RegExp, Symbol.species, { get() { return Array } })",
+                "Object.defineProperty(RegExp, Symbol.species, s)",
+            ),
+            (
+                "Object.setPrototypeOf(RegExp.prototype, {})",
+                "Object.setPrototypeOf(RegExp.prototype, Object.prototype)",
+            ),
+            ("re.exec = 1", "delete re.exec; re = /a/g"),
+        ] {
+            assert!(!pristine(&mut rt, change), "{change}");
+            assert!(!pristine(&mut rt, ""), "{change}");
+            assert!(pristine(&mut rt, undo), "{undo}");
+        }
+        // More properties move nothing; a dictionary is looked up each time.
+        assert!(pristine(
+            &mut rt,
+            "RegExp.prototype.extra = 1; RegExp.more = 2"
+        ));
+        assert!(pristine(
+            &mut rt,
+            "for (var i = 0; i < 100; i++) RegExp.prototype['p' + i] = i"
+        ));
+        assert!(!pristine(&mut rt, "RegExp.prototype.exec = () => null"));
+        assert!(pristine(&mut rt, "RegExp.prototype.exec = exec"));
+        assert!(!pristine(&mut rt, "delete RegExp.prototype.exec"));
     }
 }

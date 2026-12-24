@@ -48,8 +48,17 @@ fn case_tables(unicode_mode: bool) -> &'static CaseTables {
         })
     } else {
         UPPER.get_or_init(|| {
+            // Only characters with an uppercase mapping can have another canonical form.
+            let mut mapped: Vec<u32> = unicode::tables::SIMPLE_UPPER
+                .iter()
+                .map(|p| p.0)
+                .chain(unicode::tables::SPECIAL_UPPER.iter().map(|p| p.0))
+                .filter(|&c| c <= 0xFFFF)
+                .collect();
+            mapped.sort_unstable();
+            mapped.dedup();
             let mut m: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-            for c in 0..0x1_0000u32 {
+            for c in mapped {
                 let u = canon_legacy(c);
                 if u != c {
                     m.entry(u).or_default().push(c);
@@ -266,5 +275,25 @@ fn gc_set(cats: &[&str], set: &mut Set) {
         if cats.contains(&unicode::tables::GC_SHORT[usize::from(i)]) {
             set.add(a, b);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upper_case_table_lists_every_character_that_varies() {
+        let table = case_tables(false);
+        let mut varying = std::collections::BTreeSet::new();
+        for c in 0..=0xFFFF {
+            let upper = canon_legacy(c);
+            let listed = table.inverse.get(&upper).is_some_and(|m| m.contains(&c));
+            assert_eq!(listed, upper != c, "{c:x}");
+            if upper != c {
+                varying.extend([c, upper]);
+            }
+        }
+        assert!(varying.iter().eq(&table.varying));
     }
 }

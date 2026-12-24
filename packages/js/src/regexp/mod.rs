@@ -1,14 +1,17 @@
 //! Regular expressions: `switchy_regex`'s ECMAScript engine with this crate's Unicode data.
 //!
-//! Patterns without back references or lookaround run on `switchy_regex`'s automata (lazy DFA,
-//! one-pass DFA, bounded backtracker, Pike VM) in linear time; the rest run on its matcher that
-//! follows the specification's continuation semantics. Property escapes, case folding and group
-//! name characters come from [`crate::unicode`] (see [`data`]), so `RegExp` sees the same Unicode
-//! version as the rest of the engine.
+//! Patterns without back references or lookaround run in linear time, on `switchy_regex`'s
+//! automata (lazy DFA, one-pass DFA, bounded backtracker, Pike VM) once a pattern is used enough
+//! to be worth building them; the rest run on its backtracking matcher, under a step limit.
+//! Property escapes, case folding and group name characters come from [`crate::unicode`] (see
+//! [`data`]), so `RegExp` sees the same Unicode version as the rest of the engine.
 
 mod data;
 
+use std::cell::OnceCell;
 use std::rc::Rc;
+
+use crate::string::ConstStr;
 
 pub use data::JsUnicode;
 pub use switchy_regex::ecma::{Captures, Flags, MatchError, Regex};
@@ -85,6 +88,58 @@ impl FlagSet {
     }
 }
 
+/// A `RegExp`'s pattern and flags, compiled when it is first searched with.
+#[derive(Debug)]
+pub struct Pattern {
+    source: ConstStr,
+    flags: FlagSet,
+    regex: OnceCell<Rc<Regex>>,
+}
+
+impl Pattern {
+    /// The pattern `source` with `flags`, not compiled (nor checked) yet.
+    #[must_use]
+    pub const fn new(source: ConstStr, flags: FlagSet) -> Self {
+        Self {
+            source,
+            flags,
+            regex: OnceCell::new(),
+        }
+    }
+
+    /// The source's code units.
+    #[must_use]
+    pub fn units(&self) -> &[u16] {
+        self.source.units()
+    }
+
+    /// The flags.
+    #[must_use]
+    pub const fn flags(&self) -> FlagSet {
+        self.flags
+    }
+
+    /// The compiled pattern, once [`Pattern::set_compiled`] set it.
+    #[must_use]
+    pub fn compiled(&self) -> Option<&Rc<Regex>> {
+        self.regex.get()
+    }
+
+    /// Keeps the compiled pattern (the first one set stays).
+    pub fn set_compiled(&self, regex: Rc<Regex>) {
+        let _ = self.regex.set(regex);
+    }
+
+    /// Compiles the pattern.
+    ///
+    /// # Errors
+    ///
+    /// * The pattern does not match the grammar for the flags.
+    pub fn compile(&self) -> Result<Regex, String> {
+        compile(self.units(), &self.flags)
+    }
+}
+
 /// Compiles `pattern` (UTF-16 code units) with `flags`.
 ///
 /// # Errors
@@ -122,8 +177,8 @@ pub struct RegExpObject {
     pub source: crate::string::JsStr,
     /// The flags string (`[[OriginalFlags]]`).
     pub flags: crate::string::JsStr,
-    /// The compiled matcher.
-    pub pattern: Rc<Regex>,
+    /// The pattern, shared by the objects a literal makes.
+    pub pattern: Rc<Pattern>,
     /// Parsed flags.
     pub flag_set: FlagSet,
 }
