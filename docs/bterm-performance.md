@@ -130,7 +130,7 @@ without a window (an offscreen renderer on any adapter, lavapipe included) at
 80x24,
 240x80 and 400x120 for full repaints, scrolling (`move_cells`, reported as
 `moves()`), a
-glyph working set larger than the 2048-entry text raster cache, and an unchanged
+glyph working set larger than the text raster cache at 80x24, and an unchanged
 repeat. It
 reports renderer CPU per frame (renderer telemetry `total_ns` minus GPU wait and
 validation), wall time and the render thread's heap allocations:
@@ -253,6 +253,44 @@ fail with
 400x120. An
 unchanged frame costs 58 µs to 1 ms (its damage is empty).
 
+### Renderer CPU after the glyph, instance and scroll rewrite (2026-12-24)
+
+The same benchmark (60 frames after 5 warmup, lavapipe, the W0 machine under other
+builds, load average 12 to 19), the renderer before and after run one after the other:
+
+| Workload | Size | cpu p50 before | cpu p50 after | text p50 before | text p50 after | Text cache hits | Allocs/frame | Repainted px |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| full-repaint | 80x24 | 23.12 ms | 1.37 ms | 22.70 ms | 178 µs | 4.95 % to 100.00 % | 14866 to 160 | 389376 to 389376 |
+| full-repaint | 240x80 | 168.18 ms | 15.97 ms | 164.82 ms | 1.93 ms | 29.06 % to 100.00 % | 84850 to 388 | 3893760 to 3893760 |
+| full-repaint | 400x120 | 495.72 ms | 9.87 ms | 487.28 ms | 4.74 ms | 5.98 % to 100.00 % | 239625 to 548 | 9736935 to 9736935 |
+| scroll | 80x24 | 20.17 ms | 578 µs | 19.72 ms | 18 µs | 26.55 % to 100.00 % | 12876 to 114 | 389376 to 67584 |
+| scroll | 240x80 | 166.50 ms | 1.12 ms | 163.23 ms | 28 µs | 24.50 % to 100.00 % | 88186 to 197 | 3893760 to 506880 |
+| scroll | 400x120 | 470.95 ms | 2.30 ms | 462.93 ms | 48 µs | 5.91 % to 100.00 % | 239981 to 252 | 9736935 to 1267530 |
+| glyph-churn | 80x24 | 15.56 ms | 6.68 ms | 14.09 ms | 5.97 ms | 6.81 % to 21.13 % | 15680 to 9298 | 389376 to 389376 |
+| glyph-churn | 240x80 | 158.93 ms | 12.30 ms | 151.32 ms | 3.95 ms | 0.00 % to 99.46 % | 246323 to 69 | 3893760 to 3893760 |
+| glyph-churn | 400x120 | every frame failed | 20.10 ms | - | 9.30 ms | - to 99.95 % | - to 69 | - to 9736935 |
+| idle-repeat | 80x24 | 45 µs | 6 µs | 0 µs | 0 µs | 100.00 % to 100.00 % | 1 to 1 | 0 to 0 |
+| idle-repeat | 240x80 | 461 µs | 45 µs | 0 µs | 0 µs | 100.00 % to 100.00 % | 1 to 1 | 0 to 0 |
+| idle-repeat | 400x120 | 1.14 ms | 116 µs | 0 µs | 0 µs | 100.00 % to 100.00 % | 1 to 1 | 0 to 0 |
+
+What was slow was the text cache: 2048 entries keyed by an eighth of a pixel in both
+directions, so ASCII alone overflowed it and 71 to 95 % of lookups rasterized again. It now
+keeps four horizontal phases, baselines on whole pixels, and grows with the window; hits
+keep their atlas slots.
+
+`cpu` includes submission, and lavapipe draws on the CPU: once two frames are in flight a
+submission waits for it, which is most of `cpu` where it exceeds `text` and all of the tail
+(p95 of 400x120 full repaints is 100 ms, their text work about 12 ms at p99). At a cell height
+that is not whole, rows that land a pixel taller or shorter than they were are drawn, not
+moved: about one in eight at the default size, most of them at scale 1.25.
+
+Comparing an unchanged 400x120 frame cell by cell takes 0.12 ms, so the renderer still
+does that rather than trust the producer's damage.
+
+Three offscreen renderers made and one frame drawn each (`--frames 1 --warmup 1 --workload
+idle-repeat`): 1.25 s and a peak of 421 MiB before, 0.22 s and 172 MiB after. Installed
+fonts were read at start; they are now mapped when text needs them.
+
 Server memory (`perf-pane-memory.py`, release bmux, `/bin/sh` panes; RSS
 includes the
 ~119 MiB binary and libraries, no swap was used):
@@ -321,8 +359,10 @@ dominated by the loaded machine's PTY echo, outside this path.)
 ## Fractional zoom acceptance and measurement
 
 Whole-window zoom changes logical typography, then rerasterizes at the current
-monitor scale; it must not stretch previously rasterized glyph textures. Font
-size, line height, letter spacing, and DPI must produce one geometry for paint
+monitor scale. While a zoom moves (120 ms by default) the window shows the output
+already drawn, scaled as a whole: nothing is laid out, rasterized or sent to the
+attachment until it settles, and settled text is never a stretched texture. Pointers
+are read against the scaled cells. Font size, line height, letter spacing, and DPI must produce one geometry for paint
 and pointer inversion. A requested target is not a committed frame, and a
 renderer geometry setter is not evidence of successful presentation.
 
@@ -616,7 +656,7 @@ classification.
 Stdout is CSV emitted only after completion:
 
 ```text
-case,sample,setup_ns,configure_ns,prepare_ns,output_commit_ns,submitted,text_cpu_ns,image_cpu_ns,gpu_wait_ns,gpu_validation_ns,total_ns,atlas_upload_count,atlas_upload_bytes,cpu_vertex_allocations,cpu_vertex_allocation_bytes,vertex_count,vertex_bytes,gpu_vertex_allocations,gpu_vertex_bytes
+case,sample,setup_ns,configure_ns,prepare_ns,output_commit_ns,submitted,text_cpu_ns,image_cpu_ns,gpu_wait_ns,gpu_validation_ns,total_ns,atlas_upload_count,atlas_upload_bytes,cpu_vertex_allocations,cpu_vertex_allocation_bytes,quad_count,vertex_bytes,gpu_vertex_allocations,gpu_vertex_bytes,image_cache_hits,image_cache_misses,image_decode_count,text_cache_hits,text_cache_misses
 ```
 
 Stderr identifies case, physical drawable size, OS scale, font size, bounds,
@@ -641,11 +681,11 @@ frame aborts the run rather than silently emitting zeros.
 error-scope resolution, and `total_ns` the renderer attempt, not caller commit.
 These timings overlap `output_commit_ns` and are not additive independent
 stages.
-Atlas upload count/bytes include the four-byte solid texel reset at frame start.
+Atlas uploads are bitmaps not held from an earlier frame.
 CPU/GPU vertex allocation counters describe requested vertex allocations, not
 all renderer allocations or resident GPU memory; allocation bytes sum requested
-capacities, including reallocations. `vertex_count`/`vertex_bytes` describe the
-logical frame geometry. The API does not expose a separate GPU vertex-upload
+capacities, including reallocations. `quad_count`/`vertex_bytes` describe the
+frame's instances (one of 44 bytes per quad). The API does not expose a separate GPU vertex-upload
 byte counter. Keep telemetry enabled identically in baseline and candidate;
 its instrumentation overhead is part of these measurements.
 
