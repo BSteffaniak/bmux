@@ -250,6 +250,29 @@ enum State {
     StreamEscape(StreamedString),
 }
 
+/// The length of the run of printable ASCII (`0x20..=0x7e`) `bytes` begin with, found eight bytes
+/// at a time.
+#[inline]
+fn printable_ascii(bytes: &[u8]) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let (words, rest) = bytes.as_chunks::<8>();
+    for (index, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        // The top bit of each byte below 0x20, equal to 0x7f, or above it. A borrow or carry may
+        // set it wrongly, but only above a byte that is rightly marked, and the lowest is taken.
+        let marked =
+            (word.wrapping_sub(ONES * 0x20) | word.wrapping_add(ONES) | word) & (ONES * 0x80);
+        if marked != 0 {
+            return index * 8 + marked.trailing_zeros() as usize / 8;
+        }
+    }
+    let tail = rest
+        .iter()
+        .position(|byte| !(0x20..=0x7e).contains(byte))
+        .unwrap_or(rest.len());
+    words.len() * 8 + tail
+}
+
 /// The part of a chunk checked to be valid UTF-8 so far, so that each byte is checked once however
 /// many runs of text it holds.
 #[derive(Default)]
@@ -443,10 +466,7 @@ impl<const N: usize> Parser<N> {
                     // Printable ASCII in text is printed byte by byte with no state change: hand
                     // the performer the whole run.
                     State::Text if self.utf8_len == 0 => {
-                        let run = bytes[index..]
-                            .iter()
-                            .position(|byte| !(0x20..=0x7e).contains(byte))
-                            .unwrap_or(bytes.len() - index);
+                        let run = printable_ascii(&bytes[index..]);
                         if run > 0 {
                             performer.print_ascii(&bytes[index..index + run]);
                             run
@@ -1182,5 +1202,36 @@ impl<const N: usize> Parser<N> {
             self.utf8_len = 0;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::printable_ascii;
+
+    /// The run ends where looking at each byte ends it, for every pair of bytes at every place in
+    /// a word and in the bytes left over.
+    #[test]
+    fn printable_ascii_ends_where_each_byte_says() {
+        let by_byte = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .take_while(|byte| (0x20..=0x7e).contains(*byte))
+                .count()
+        };
+        for len in 0..27 {
+            for at in 0..len {
+                for first in 0..=u8::MAX {
+                    for second in [0, 0x1b, 0x1f, 0x20, 0x7e, 0x7f, 0x80, 0xff] {
+                        let mut bytes = vec![b'~'; len];
+                        bytes[at] = first;
+                        if let Some(next) = bytes.get_mut(at + 1) {
+                            *next = second;
+                        }
+                        assert_eq!(printable_ascii(&bytes), by_byte(&bytes), "{bytes:02x?}");
+                    }
+                }
+            }
+        }
     }
 }

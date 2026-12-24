@@ -116,7 +116,7 @@ What stands out:
 
 - On 8 MiB, `Fingerprint` is no faster than SipHash: it hashes one 8-byte word at a
   time, each waiting for the last.
-- The terminal parser takes non-ASCII text at half the speed of ASCII.
+- The terminal parser takes non-ASCII text at half the speed of ASCII (since fixed, see HW3).
 - Drawing at pixel density takes two to four times a 30 Hz frame, at its fastest.
 
 Recorded with the kernels as they were at `bc728be7d` (only benchmarks and
@@ -309,6 +309,41 @@ and computing the check pattern on each. Live discrete selection was **not run**
 machine's RTX 4070 was in an error state (`nvidia-smi`: "GPU requires reset") and
 its Vulkan driver did not load. Discrete ranking is covered by unit tests over
 adapter lists.
+
+## HW3: terminal parser
+
+Text other than ASCII is printed in runs, as ASCII is: `Perform::print_text` gets a whole run, and
+the grid writes it a row segment at a time. Two adjacent characters are written this way only if
+both stand apart (`bmux_unicode_segmentation::stands_apart`, read from the segmentation tables), so
+no rule can join them. The first character of a run, and every one that may join another, is
+printed alone against the cell on screen. A run may therefore begin or end anywhere in a cluster.
+
+The end of plain ASCII is found eight bytes at a time in integer arithmetic. There is no SIMD
+kernel: the whole parser is about a fifth of the time to repaint ASCII, and less when text scrolls.
+
+`packages/terminal-grid/tests/bench_parser.rs`, 200x60 grid, 4 KiB reads, 1000 lines of
+scrollback, Ryzen 9 7945HX with other work running (load above 20). The fewest of five
+alternating runs:
+
+| Stream | Instructions per byte | Cycles per byte |
+| --- | --- | --- |
+| box drawing, repainted | 490.9 → 97.9 | 108.9 → 23.6 |
+| CJK, repainted | 554.5 → 109.5 | 116.3 → 29.0 |
+| box drawing, scrolling | 558.3 → 181.0 | 122.9 → 53.2 |
+| CJK, scrolling | 604.2 → 192.1 | 140.3 → 56.4 |
+| Latin with accents | 490.3 → 273.7 | 121.5 → 91.9 |
+| emoji and combining marks | 403.3 → 353.7 | 98.5 → 90.0 |
+| ASCII, repainted | 27.6 → 22.6 | 7.0 → 5.4 |
+| ASCII, scrolling | 212.9 → 207.7 | 63.8 → 60.2 |
+| ASCII, short lines | 256.5 → 253.4 | 68.1 → 66.8 |
+| ASCII, a style per word | 151.8 → 154.1 | 37.4 → 36.6 |
+| cursor moves and styles | 81.9 → 84.2 | 17.2 → 17.0 |
+
+Scrolling is mostly the cost of moving rows into scrollback.
+
+The protocol tracker still looks for the next escape a byte at a time. `memchr` made plain ASCII
+about 20 times faster there, but text with an escape every few bytes 2 to 26% slower, at each of four
+code alignments.
 
 ## HW4: IPC transport
 
