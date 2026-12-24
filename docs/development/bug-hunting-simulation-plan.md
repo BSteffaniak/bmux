@@ -462,6 +462,26 @@ In the simulation itself:
   runtime's persistence projection (`SessionRuntimeSnapshot::nonresumable_pane_ids`) now
   names them, read with the panes they belong to.
 
+### The nightly's failures (2026-12-24)
+
+The nightly had failed on 26 nights in a row without anyone noticing. Its scheduled runs now
+keep their result in an issue ("Nightly simulations are failing"): opened by the first
+failing night, a comment for each one after, closed by a passing one. It also runs the
+consensus simulations now. The causes:
+
+- **Program replies lost to an interrupted write** (random runs: "pane process never
+  answered"): most likely the bug fixed in 1eb3ade17, which landed after that nightly
+  started. The same kind of run no longer fails; the failure was not reproduced on the old
+  build.
+- **The workload differed between personalities** (metamorphic): the simulation's own
+  mistake. Whether a pane's program is deaf yet depends on when it started, and typing to a
+  deaf one drew from the stream every later operation draws from. Those draws now have a
+  stream of their own.
+- **Simulated error texts were the host's** (cross-host digests): on Windows `switchy_fs`
+  described Linux error numbers in Windows' words. Fixed in MoosicBox (0e016b8b5).
+- **`bmux_perf_telemetry` ran despite its `runs = false`** (run claims): the claim is gone,
+  so the crate is scanned, with a reason on each line that reads the host.
+
 ### Not done yet
 
 - **Footprints for pruning.** Sleep sets need every piece of state threads share to be
