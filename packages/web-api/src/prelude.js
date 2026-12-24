@@ -156,6 +156,7 @@
   const registry = new FinalizationRegistry((id) => {
     const entry = cache.get(id);
     if (entry && entry.deref() === undefined) cache.delete(id);
+    forgetListened(id);
     releaseIfUnreferenced(id);
   });
 
@@ -172,7 +173,19 @@
   }
   // Collections freed the wrappers of `ids` (the engine's table): release what nothing wraps.
   function releaseWrappers(ids) {
-    for (const id of ids) releaseIfUnreferenced(id);
+    for (const id of ids) {
+      forgetListened(id);
+      releaseIfUnreferenced(id);
+    }
+  }
+  // The wrapper of `id` was collected: drop its entry among the listened ones.
+  function forgetListened(id) {
+    if (listened.size === 0) return;
+    const ref = listened.get(id);
+    if (ref && ref.deref() === undefined) {
+      listened.delete(id);
+      if (B) B.listened(id, false);
+    }
   }
 
   function alive(id) {
@@ -5174,6 +5187,7 @@
     rejections: hostEntry(notifyRejections),
     reportException: hostEntry(reportError),
     nodeId(node) { return node && node[ID] !== undefined ? node[ID] : -1; },
+    listenedCount() { return listened.size; },
     refreshEvalGuard,
     compileStrings,
     releaseWrappers: hostEntry(releaseWrappers),

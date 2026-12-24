@@ -562,6 +562,7 @@ macro_rules! script_suite {
                     })
                     .unwrap();
                 assert_eq!(alive, 0, "detached nodes survived collection");
+                assert_eq!(eval(&document, "__bmux.listenedCount()"), "1");
                 let _ = document.layout(Viewport::new(40, 10));
                 document.dispatch(InputEvent::Click { point: cell_of(&document, "kept") }).unwrap();
                 assert_eq!(eval(&document, "window.keptClicked === true"), "true");
