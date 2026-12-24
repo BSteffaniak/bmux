@@ -21222,7 +21222,7 @@ async fn handle_attach_mouse_event_at(
         if !target_context
             .focus_target
             .is_some_and(|pane_id| view_state.scrollback_active_for(pane_id))
-            && !shift_selects_over_pane_mouse(mouse_event)
+            && !shift_overrides_pane_mouse(mouse_event)
             && pane_mouse_protocol_reports_event(
                 view_state,
                 target_context.focus_target,
@@ -21446,22 +21446,25 @@ async fn handle_attach_mouse_event_at(
                 }
             }
         }
-        // Middle-click pastes the primary selection, where the host has one and the pane's
-        // program does not take the button.
+        // Middle-click focuses the pane under the pointer and pastes the primary selection into
+        // it, where the host has one and the pane's program does not take the button.
         MouseEventKind::Down(MouseButton::Middle)
-            if !pane_mouse_protocol_reports_event(
-                view_state,
-                target_context.focus_target,
-                mouse_event.kind,
-            ) && let Some(Ok(Some(text))) =
-                native_clipboard_request(NativeClipboardRequest::ReadPrimary) =>
+            if let Some(target) =
+                middle_click_paste_target(view_state, target_context.focus_target, mouse_event)
+                && let Some(Ok(Some(text))) =
+                    native_clipboard_request(NativeClipboardRequest::ReadPrimary) =>
         {
+            if focused_attach_pane_id(view_state) != Some(target) {
+                focus_attach_pane(client, view_state, target).await?;
+            }
             if let Some(bytes) = pane_paste_bytes(view_state, &text) {
                 send_attach_bytes_to_focused(client, view_state, bytes).await?;
             }
         }
         MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
-            if should_forward_click_like_mouse(view_state) {
+            if should_forward_click_like_mouse(view_state)
+                && !shift_overrides_pane_mouse(mouse_event)
+            {
                 let _ = maybe_forward_attach_mouse_event(
                     client,
                     view_state,
@@ -22302,17 +22305,30 @@ pub fn attach_pane_uses_alternate_screen(view_state: &AttachViewState, pane_id: 
         .is_some_and(|buffer| buffer.protocol_tracker.alternate_screen())
 }
 
-/// Whether `mouse_event` selects text even over a pane whose program takes the mouse (an
-/// editor, `htop`): Shift with the left button, as in other terminals. The program never
-/// sees it.
-const fn shift_selects_over_pane_mouse(mouse_event: MouseEvent) -> bool {
+/// Whether `mouse_event` is the terminal's even over a pane whose program takes the mouse (an
+/// editor, `htop`): Shift with the left button (selects) or the middle one (pastes), as in
+/// other terminals. The program never sees it.
+const fn shift_overrides_pane_mouse(mouse_event: MouseEvent) -> bool {
     mouse_event.modifiers.contains(KeyModifiers::SHIFT)
         && matches!(
             mouse_event.kind,
-            MouseEventKind::Down(MouseButton::Left)
-                | MouseEventKind::Drag(MouseButton::Left)
-                | MouseEventKind::Up(MouseButton::Left)
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Middle)
+                | MouseEventKind::Drag(MouseButton::Left | MouseButton::Middle)
+                | MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
         )
+}
+
+/// The pane a middle click pastes the primary selection into: the one under the pointer, unless
+/// its program takes the button (and Shift does not override it).
+fn middle_click_paste_target(
+    view_state: &AttachViewState,
+    target: Option<Uuid>,
+    mouse_event: MouseEvent,
+) -> Option<Uuid> {
+    target.filter(|_| {
+        shift_overrides_pane_mouse(mouse_event)
+            || !pane_mouse_protocol_reports_event(view_state, target, mouse_event.kind)
+    })
 }
 
 pub fn maybe_begin_attach_mouse_selection_drag(
@@ -22339,7 +22355,7 @@ pub fn maybe_begin_attach_mouse_selection_drag(
     // owns navigation and selection even though the protocol tracker still
     // reports the application's alternate-screen and mouse modes.
     if !view_state.scrollback_active_for(focus_target)
-        && !shift_selects_over_pane_mouse(mouse_event)
+        && !shift_overrides_pane_mouse(mouse_event)
         && (pane_mouse_protocol_reports_event(view_state, Some(focus_target), mouse_event.kind)
             || attach_pane_uses_alternate_screen(view_state, focus_target))
     {
@@ -22360,7 +22376,10 @@ pub fn maybe_begin_attach_mouse_selection_drag(
     };
 
     let now = view_state.mouse.last_event_at.unwrap_or_else(Instant::now);
-    let clicks = view_state.mouse.pane_clicks.press(focus_target, anchor, now);
+    let clicks = view_state
+        .mouse
+        .pane_clicks
+        .press(focus_target, anchor, now);
     if clicks >= 2 && select_attach_word_or_line(view_state, focus_target, anchor, clicks == 3, now)
     {
         return true;
@@ -22382,9 +22401,7 @@ fn selection_word_class(text: &str) -> u8 {
     match text.chars().next() {
         None => 0,
         Some(character) if character.is_whitespace() => 0,
-        Some(character) if character.is_alphanumeric() || "_-./~:@%+#?=&".contains(character) => {
-            1
-        }
+        Some(character) if character.is_alphanumeric() || "_-./~:@%+#?=&".contains(character) => 1,
         Some(_) => 2,
     }
 }
@@ -30648,10 +30665,16 @@ mod tests {
             maybe_begin_attach_mouse_selection_drag(view_state, Some(pane_id), down)
         };
         assert!(press(&mut view_state));
-        assert!(!view_state.scrollback_active(), "one click selects nothing yet");
+        assert!(
+            !view_state.scrollback_active(),
+            "one click selects nothing yet"
+        );
         assert!(press(&mut view_state));
         assert!(view_state.scrollback_active());
-        assert_eq!(selected_attach_text(&mut view_state).as_deref(), Some("four"));
+        assert_eq!(
+            selected_attach_text(&mut view_state).as_deref(),
+            Some("four")
+        );
         assert!(press(&mut view_state));
         assert_eq!(
             selected_attach_text(&mut view_state).as_deref(),
@@ -30666,7 +30689,11 @@ mod tests {
         let column = |needle: &str| "  see /tmp/a-b.txt, ok".find(needle).unwrap();
         assert_eq!(selection_word_bounds(&cells, column("tmp")), (6, 17));
         assert_eq!(selection_word_bounds(&cells, column("see")), (2, 4));
-        assert_eq!(selection_word_bounds(&cells, 0), (0, 1), "blanks are a word of blanks");
+        assert_eq!(
+            selection_word_bounds(&cells, 0),
+            (0, 1),
+            "blanks are a word of blanks"
+        );
         // A wide character's second half goes with its first.
         let wide = ["a", "界", "", "b", " "];
         assert_eq!(selection_word_bounds(&wide, 2), (0, 3));
@@ -30680,19 +30707,23 @@ mod tests {
             row: 0,
             modifiers,
         };
-        assert!(shift_selects_over_pane_mouse(event(
+        assert!(shift_overrides_pane_mouse(event(
             MouseEventKind::Down(MouseButton::Left),
             KeyModifiers::SHIFT
         )));
-        assert!(shift_selects_over_pane_mouse(event(
+        assert!(shift_overrides_pane_mouse(event(
             MouseEventKind::Drag(MouseButton::Left),
             KeyModifiers::SHIFT
         )));
-        assert!(!shift_selects_over_pane_mouse(event(
+        assert!(!shift_overrides_pane_mouse(event(
             MouseEventKind::Down(MouseButton::Left),
             KeyModifiers::NONE
         )));
-        assert!(!shift_selects_over_pane_mouse(event(
+        assert!(shift_overrides_pane_mouse(event(
+            MouseEventKind::Down(MouseButton::Middle),
+            KeyModifiers::SHIFT
+        )));
+        assert!(!shift_overrides_pane_mouse(event(
             MouseEventKind::ScrollUp,
             KeyModifiers::SHIFT
         )));
