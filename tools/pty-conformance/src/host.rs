@@ -170,8 +170,12 @@ impl SequenceObserver for Pane {
         })
     }
 
-    fn dcs(&mut self, _grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
-        self.engine
-            .answer_dcs(intermediates, data, &mut self.replies);
+    fn dcs(&mut self, grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
+        self.engine.answer_dcs(
+            intermediates,
+            data,
+            grid.cursor_appearance().shape,
+            &mut self.replies,
+        );
     }
 }
