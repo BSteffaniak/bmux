@@ -1238,9 +1238,8 @@ fn layout_lines(
                 }
                 PieceKind::Close { item, width: w } => {
                     placed.push(Placed::Close { item, x: width });
-                    state
-                        .open
-                        .retain(|&i| i != prepared_open_of(prepared, item));
+                    let id = prepared.items[item].box_id;
+                    state.open.retain(|&i| prepared.items[i].box_id != id);
                     width += w;
                     if w > 0.0 {
                         visible = true;

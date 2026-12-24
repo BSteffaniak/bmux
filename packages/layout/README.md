@@ -396,6 +396,19 @@ regenerate the variant expectations, then `TAFFY_WRITE_FAILURES=1 cargo test -p 
 --test taffy_fixtures` to regenerate the expected failures. `TAFFY_FILTER=<suite/name>` and
 `TAFFY_VERBOSE=1` help debugging.
 
+## Nesting limit
+
+Scripts can nest elements deeper than any stack, and box construction, layout, fragmentation
+and painting recurse once or more per box. Elements get boxes down to `boxtree::MAX_DEPTH`
+(600) levels, counted in elements that generate boxes. The box at that depth holds the text,
+replaced elements and line breaks of everything below it itself, as if the elements between
+were `display: contents`: deeper content still shows, in the style of that box, but deeper
+elements have no backgrounds, borders, sizes or positions of their own (geometry queries find
+no box for them). The HTML parser stops nesting at 512 levels, so only trees built by scripts,
+and nested shadow trees, reach the limit. `tests/deep_trees.rs` lays out every formatting
+context nested past it, and bounds the stack that takes: at most about 5 MiB in release builds
+and 13 MiB in debug ones.
+
 ## Not yet implemented
 
 - Writing modes: `text-orientation` is not applied to glyphs; replaced elements are never

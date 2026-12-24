@@ -100,6 +100,14 @@ impl Default for InlineSplit {
     }
 }
 
+/// The deepest element nesting that gets boxes.
+///
+/// A box this deep holds the text, images and
+/// line breaks of everything below it itself, as if the elements between were
+/// `display: contents`: box construction, layout and painting recurse, and scripts can nest
+/// elements deeper than any stack.
+pub const MAX_DEPTH: u16 = 600;
+
 /// One box.
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
@@ -132,6 +140,8 @@ pub struct LayoutBox {
     /// Changes whenever `children` does (unique per box build or child list change):
     /// records of a container's children made at the same stamp hold the same children.
     stamp: u64,
+    /// How many elements' boxes hold this one, its own included (see [`MAX_DEPTH`]).
+    pub(crate) depth: u16,
 }
 
 /// The two frames of a box whose writing mode is orthogonal to its parent's (CSS Writing
@@ -314,6 +324,7 @@ fn dead_box(style: &ComputedValues) -> LayoutBox {
         outside_marker: None,
         orthogonal: None,
         stamp: 0,
+        depth: 0,
     }
 }
 
@@ -337,6 +348,7 @@ impl BoxTree {
             blocked: None,
             reused: std::collections::BTreeSet::new(),
             parent_mode: None,
+            depth: 0,
         };
         let root = source.root().and_then(|node| builder.build_root(node));
         if let Some(root) = root {
@@ -462,6 +474,7 @@ impl BoxTree {
         };
         let data = own(data);
         let parent_mode = Some(self.get(parent).style.inherited.writing_mode);
+        let depth = old.depth;
         let mut builder = Builder {
             source,
             boxes: std::mem::take(&mut self.boxes),
@@ -469,6 +482,7 @@ impl BoxTree {
             blocked: Some(blocked),
             reused: std::collections::BTreeSet::new(),
             parent_mode,
+            depth: depth.saturating_sub(1),
         };
         let built = builder.build_element(node, data, context);
         let reused = std::mem::take(&mut builder.reused);
@@ -534,6 +548,7 @@ impl BoxTree {
             blocked: None,
             reused,
             parent_mode: None,
+            depth: 0,
         };
         builder.set_parents(id, Some(parent));
         self.boxes = builder.boxes;
@@ -564,7 +579,11 @@ impl BoxTree {
     ) -> Option<Spliced> {
         let p = self.get(parent);
         let parent_node = p.node?;
-        if p.kind != BoxKind::Block || p.inline_content || p.pseudo.is_some() || p.parent.is_none()
+        if p.kind != BoxKind::Block
+            || p.inline_content
+            || p.pseudo.is_some()
+            || p.parent.is_none()
+            || p.depth >= MAX_DEPTH
         {
             return None;
         }
@@ -595,6 +614,7 @@ impl BoxTree {
         }
         // Insert.
         let mode = parent_style.inherited.writing_mode;
+        let depth = self.get(parent).depth;
         let mut builder = Builder {
             source,
             boxes: std::mem::take(&mut self.boxes),
@@ -602,6 +622,7 @@ impl BoxTree {
             blocked: None,
             reused: std::collections::BTreeSet::new(),
             parent_mode: Some(mode),
+            depth,
         };
         let mut added = Vec::new();
         let mut failed = false;
@@ -1160,6 +1181,8 @@ struct Builder<'s, S: LayoutSource + ?Sized> {
     reused: std::collections::BTreeSet<BoxId>,
     /// The writing mode of the box whose children are being built (`None` for the root).
     parent_mode: Option<WritingMode>,
+    /// How many elements' boxes hold the one being built, its own included.
+    depth: u16,
 }
 
 /// A child of an element in box generation terms (after `display: contents` flattening).
@@ -1335,6 +1358,7 @@ fn split_box(
         outside_marker: outer.outside_marker.take(),
         orthogonal: None,
         stamp: next_stamp(),
+        depth: outer.depth,
     };
     // The box's children are now the contents box alone.
     outer.stamp = next_stamp();
@@ -1584,6 +1608,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             outside_marker: None,
             orthogonal: None,
             stamp: 0,
+            depth: self.depth,
         })
     }
 
@@ -1604,6 +1629,10 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
             return None;
         };
         let b = self.b(id);
+        // Moved to another depth, its subtree may reach too deep now (or no longer).
+        if b.depth != self.depth + 1 {
+            return None;
+        }
         // A marker the engine numbered counts the item's siblings.
         let numbered = b
             .outside_marker
@@ -1645,6 +1674,11 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         }
     }
 
+    /// Whether elements below the current one get no boxes of their own.
+    const fn too_deep(&self) -> bool {
+        self.depth >= MAX_DEPTH
+    }
+
     fn build_root(&mut self, node: NodeKey) -> Option<BoxId> {
         let NodeData::Element(data) = self.source.node(node) else {
             return None;
@@ -1670,12 +1704,16 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         fixed.into_iter().next()
     }
 
-    /// Collects the box-generating children of `node`, flattening `display: contents` and
-    /// dropping `display: none`.
-    fn collect_items(&self, node: NodeKey, out: &mut Vec<Item>) {
+    /// The box-generating children of `node`, flattening `display: contents` (and all but
+    /// replaced elements and line breaks below the deepest level) and dropping
+    /// `display: none`.
+    fn collect_items(&self, node: NodeKey) -> Vec<Item> {
+        let mut out = Vec::new();
+        let mut waiting = Vec::new();
+        self.source.children(node, &mut waiting);
+        waiting.reverse();
         let mut children = Vec::new();
-        self.source.children(node, &mut children);
-        for child in children {
+        while let Some(child) = waiting.pop() {
             match self.source.node(child) {
                 NodeData::Text(text) => {
                     if !text.is_empty() {
@@ -1683,17 +1721,26 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
                     }
                 }
                 NodeData::Element(data) => {
-                    let data = own(data);
-                    match data.style.reset.display {
-                        Display::None => {}
-                        Display::Contents if !matches!(data.kind, ElementKind::Replaced(_)) => {
-                            self.collect_items(child, out);
-                        }
-                        _ => out.push(Item::Element(child, data)),
+                    let display = data.style.reset.display;
+                    let flat = match data.kind {
+                        ElementKind::Normal => display == Display::Contents || self.too_deep(),
+                        ElementKind::LineBreak => display == Display::Contents,
+                        ElementKind::Replaced(_) => false,
+                    };
+                    if display.is_none() {
+                        continue;
+                    }
+                    if flat {
+                        children.clear();
+                        self.source.children(child, &mut children);
+                        waiting.extend(children.iter().rev());
+                    } else {
+                        out.push(Item::Element(child, own(data)));
                     }
                 }
             }
         }
+        out
     }
 
     /// Builds the boxes for the children of `node`, whose style is `style`.
@@ -1703,8 +1750,7 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         style: &ComputedValues,
         context: ParentContext,
     ) -> Vec<BoxId> {
-        let mut items = Vec::new();
-        self.collect_items(node, &mut items);
+        let items = self.collect_items(node);
         let outer = self.parent_mode.replace(style.inherited.writing_mode);
         let mut boxes = Vec::with_capacity(items.len());
         for item in items {
@@ -1731,9 +1777,22 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
         boxes
     }
 
+    /// Builds the box of an element with its subtree.
+    fn build_element(
+        &mut self,
+        node: NodeKey,
+        data: OwnedElement,
+        context: ParentContext,
+    ) -> Option<BoxId> {
+        self.depth += 1;
+        let built = self.build_element_box(node, data, context);
+        self.depth -= 1;
+        built
+    }
+
     #[allow(clippy::too_many_lines)]
     // One dispatch over every display type.
-    fn build_element(
+    fn build_element_box(
         &mut self,
         node: NodeKey,
         data: OwnedElement,
@@ -2359,46 +2418,29 @@ impl<S: LayoutSource + ?Sized> Builder<'_, S> {
 
     /// The 1-based position of a list item among its parent's list-item children.
     fn list_ordinal(&self, node: NodeKey) -> i64 {
-        /// The position of `target` among the list items of `current`'s children, searching
-        /// `current`'s subtree when it is not a child.
-        fn find<S: LayoutSource + ?Sized>(
-            source: &S,
-            current: NodeKey,
-            target: NodeKey,
-            deep: bool,
-        ) -> Option<i64> {
-            let mut children = Vec::new();
-            source.children(current, &mut children);
+        // Sources without parent links are searched from the root.
+        let parent = self.source.parent(node);
+        let mut waiting: Vec<NodeKey> = parent.or_else(|| self.source.root()).into_iter().collect();
+        let mut children = Vec::new();
+        while let Some(current) = waiting.pop() {
+            children.clear();
+            self.source.children(current, &mut children);
             let mut ordinal = 0;
             for &child in &children {
-                if let NodeData::Element(data) = source.node(child)
+                if let NodeData::Element(data) = self.source.node(child)
                     && data.style.reset.display.is_list_item()
                 {
                     ordinal += 1;
                 }
-                if child == target {
-                    return Some(ordinal.max(1));
+                if child == node {
+                    return ordinal.max(1);
                 }
             }
-            if !deep {
-                return None;
+            if parent.is_none() {
+                waiting.extend(children.iter().rev());
             }
-            children
-                .iter()
-                .find_map(|&child| find(source, child, target, true))
         }
-        // Sources without parent links are searched from the root.
-        self.source
-            .parent(node)
-            .map_or_else(
-                || {
-                    self.source
-                        .root()
-                        .and_then(|root| find(self.source, root, node, true))
-                },
-                |parent| find(self.source, parent, node, false),
-            )
-            .unwrap_or(1)
+        1
     }
 }
 

@@ -420,7 +420,11 @@ impl LayoutTree {
             return false;
         };
         let b = self.boxes.get(id);
-        b.kind == BoxKind::Block && !b.inline_content && b.pseudo.is_none() && b.parent.is_some()
+        b.kind == BoxKind::Block
+            && !b.inline_content
+            && b.pseudo.is_none()
+            && b.parent.is_some()
+            && b.depth < boxtree::MAX_DEPTH
     }
 
     /// Whether a structural change requires [`LayoutTree::rebuild`].
