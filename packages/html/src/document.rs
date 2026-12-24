@@ -203,6 +203,9 @@ impl Hosted {
     fn drop_script(&mut self) {
         let engine = self.script.take();
         let _ = catch_unwind(AssertUnwindSafe(move || drop(engine)));
+        // Most often the page filled its memory bound: do not keep that much for the process.
+        #[cfg(feature = "bmux_js")]
+        bmux_web_api::bmux_js::release_free_memory();
     }
 
     /// Fire a DOM event; returns whether its default action should run. In a frame scope the

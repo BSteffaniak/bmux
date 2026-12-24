@@ -214,6 +214,16 @@ pub struct RegExpObject {
     pub flag_set: FlagSet,
 }
 
+impl RegExpObject {
+    /// This object's share of the `malloc` memory of it and its matcher, which objects made
+    /// from one pattern share. The matcher does not tell its size: a small one is a syntax
+    /// tree of about this much per code unit.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let matcher = 1024 + 160 * self.pattern.units().len();
+        size_of::<Self>() + matcher / Rc::strong_count(&self.pattern).max(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

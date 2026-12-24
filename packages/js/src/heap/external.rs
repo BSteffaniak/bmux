@@ -21,6 +21,10 @@ thread_local! {
     static PENDING: Cell<usize> = const { Cell::new(0) };
 }
 
+/// What `malloc` adds to a block (its header and rounding, estimated): counted where blocks
+/// are small.
+pub const BLOCK: usize = 16;
+
 /// Notes `bytes` of storage grown outside the cell heap.
 #[inline]
 pub fn note(bytes: usize) {

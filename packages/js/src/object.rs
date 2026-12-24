@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::bytecode::FunctionCode;
+use crate::heap::external::BLOCK;
 use crate::shape::{self, Attrs, ShapeId, Shapes, WEC};
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, PropertyKey, Val, Value};
@@ -602,6 +603,16 @@ pub struct BoundFunction {
     pub args: Vec<Value>,
 }
 
+impl BoundFunction {
+    /// The `malloc` memory of its arguments (it lives in its object's cell).
+    pub(crate) const fn heap_bytes(&self) -> usize {
+        match self.args.capacity() {
+            0 => 0,
+            n => n * size_of::<Value>() + BLOCK,
+        }
+    }
+}
+
 /// Map / Set storage preserving insertion order with tombstones (for live iteration).
 #[derive(Debug, Clone, Default)]
 pub struct MapData {
@@ -805,6 +816,18 @@ pub struct PromiseData {
     pub state: PromiseState,
     /// `[[PromiseIsHandled]]`.
     pub handled: bool,
+}
+
+impl PromiseData {
+    /// The `malloc` memory of its reactions (it lives in its object's cell).
+    pub(crate) const fn heap_bytes(&self) -> usize {
+        match &self.state {
+            PromiseState::Pending { fulfill, reject } if fulfill.capacity() > 0 => {
+                (fulfill.capacity() + reject.capacity()) * size_of::<Reaction>() + 2 * BLOCK
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// A suspended execution frame (generators, async functions).

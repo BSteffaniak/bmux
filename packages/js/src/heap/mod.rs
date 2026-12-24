@@ -19,6 +19,7 @@ pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Iter as DenseIter, Sp
 pub use slots::{CellBox, EnvSlots, PackedSlot, Relocate, SlotVec};
 use std::collections::BTreeMap;
 
+pub use bmux_vmem::release_free_memory;
 pub use image::{Declined, HeapImage, Names};
 #[cfg(test)]
 pub(crate) use space::FAIL_MID_RESTORE;
@@ -232,6 +233,10 @@ fn external_size(o: &Object) -> usize {
         | ObjectKind::WeakSet(m) => m.heap_bytes(),
         ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
         ObjectKind::ArrayBuffer(b) => b.bytes.len(),
+        ObjectKind::Promise(p) => p.heap_bytes(),
+        ObjectKind::Bound(b) => b.heap_bytes(),
+        ObjectKind::RegExp(r) => r.heap_bytes(),
+        ObjectKind::Error(Some(s)) => s.heap_bytes(),
         _ => 0,
     };
     props + elems + kind
@@ -1146,12 +1151,21 @@ impl Marker {
     fn mark(&mut self, space: &Space, g: Gc) {
         match space.mark_shared(g, self.minor) {
             space::KIND_FREE => {}
-            space::KIND_STR16 | space::KIND_STR8 | space::KIND_BIGINT | space::KIND_SLOTS => {
+            space::KIND_STR16 | space::KIND_STR8 | space::KIND_SLOTS => {
                 self.live_bytes += space.cell_bytes(g);
                 self.marked += 1;
             }
+            space::KIND_BIGINT => self.mark_bigint(space, g),
             _ => self.worklist.push(g),
         }
+    }
+
+    /// Counts a newly marked `BigInt`: its cell and its digits.
+    #[cold]
+    fn mark_bigint(&mut self, space: &Space, g: Gc) {
+        let digits = space.bigint(g).map_or(0, |b| 4 * b.magnitude().len());
+        self.live_bytes += space.cell_bytes(g) + digits;
+        self.marked += 1;
     }
 }
 
@@ -1334,6 +1348,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             }
         }
         ObjectKind::Bound(b) => {
+            external += b.heap_bytes();
             f.edge(b.target);
             visit_value(f, &b.this);
             for v in &b.args {
@@ -1345,6 +1360,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             visit_map(f, m);
         }
         ObjectKind::Promise(p) => {
+            external += p.heap_bytes();
             if let PromiseState::Pending { fulfill, reject } = &p.state {
                 for r in fulfill.iter().chain(reject) {
                     if let Some((a, b, c)) = &r.capability {
@@ -1418,15 +1434,17 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         | ObjectKind::Ordinary
         | ObjectKind::Host { .. }
         | ObjectKind::Array { .. }
-        | ObjectKind::Error(_)
+        | ObjectKind::Error(None)
         | ObjectKind::Boolean(_)
         | ObjectKind::Number(_)
         | ObjectKind::Symbol(_)
         | ObjectKind::Date(_) => {}
+        ObjectKind::Error(Some(s)) => external += s.heap_bytes(),
         ObjectKind::String(s) => f.edge(s.0),
         ObjectKind::BigInt(b) => f.edge(b.0),
         ObjectKind::StringIterator(it) => visit_opt(f, it.0.map(|s| s.0)),
         ObjectKind::RegExp(r) => {
+            external += r.heap_bytes();
             f.edge(r.source.0);
             f.edge(r.flags.0);
         }

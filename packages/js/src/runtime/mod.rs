@@ -1332,12 +1332,13 @@ impl Runtime {
     }
 
     /// The bytes the heap bound limits: the cell heap's live estimate, storage grown outside
-    /// it since the last collection, and the atom table.
+    /// it since the last collection, the atom table and the job queue.
     #[inline]
     fn bound_bytes(&self) -> usize {
         self.heap
             .bytes_now()
             .saturating_add(self.atoms.heap_bytes())
+            .saturating_add(self.jobs.capacity() * size_of::<Job>())
     }
 
     /// Whether [`Runtime::maybe_gc`] would collect.

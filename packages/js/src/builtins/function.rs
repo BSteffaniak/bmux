@@ -127,16 +127,13 @@ fn bind(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
     let proto = rt.get_prototype_of(target)?;
     let nargs = bound_args.len();
-    let g = rt.new_object_payload(
-        proto,
-        BoundFunction {
-            target,
-            this: bound_this,
-            args: bound_args,
-        },
-        ObjectKind::Bound,
-        3,
-    );
+    let bound = BoundFunction {
+        target,
+        this: bound_this,
+        args: bound_args,
+    };
+    crate::heap::external::note(bound.heap_bytes());
+    let g = rt.new_object_payload(proto, bound, ObjectKind::Bound, 3);
     let mut len = 0.0;
     if rt.has_own_property(target, names::LENGTH.into())? {
         let l = rt.get(target, names::LENGTH.into())?;

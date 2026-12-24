@@ -59,6 +59,16 @@ pub struct ErrorStack {
     text: Option<Rc<str>>,
 }
 
+impl ErrorStack {
+    /// The `malloc` memory of it, its frames and its text.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.frames.len() * size_of::<CapturedFrame>()
+            + self.text.as_ref().map_or(0, |t| t.len())
+            + 2 * crate::heap::external::BLOCK
+    }
+}
+
 /// A rejection the tracker saw (see [`Runtime::take_rejections`]).
 #[derive(Debug, Clone)]
 pub struct TrackedRejection {
@@ -325,6 +335,7 @@ impl Runtime {
             .get_named(&self.shapes, names::STACK)
             .is_some();
         if !has_own && let ObjectKind::Error(slot) = &mut self.heap.obj_mut(o).kind {
+            crate::heap::external::note(stack.heap_bytes());
             *slot = Some(Box::new(stack));
             return Ok(());
         }

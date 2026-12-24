@@ -386,12 +386,14 @@ impl Runtime {
             let source = source.to_rust_string(&self.heap);
             return self.syntax_error(&format!("Invalid regular expression: /{source}/: {m}"));
         }
-        self.heap.obj_mut(obj).kind = ObjectKind::RegExp(Box::new(RegExpObject {
+        let regexp = Box::new(RegExpObject {
             source,
             flags,
             pattern: Rc::new(pattern),
             flag_set: fs,
-        }));
+        });
+        crate::heap::external::note(regexp.heap_bytes());
+        self.heap.obj_mut(obj).kind = ObjectKind::RegExp(regexp);
         self.put_v(
             &Value::Object(obj),
             names::LAST_INDEX.into(),
@@ -433,12 +435,14 @@ impl Runtime {
             units => self.heap.alloc_str(units),
         };
         let flag_set = pattern.flags();
-        self.heap.obj_mut(g).kind = ObjectKind::RegExp(Box::new(RegExpObject {
+        let regexp = Box::new(RegExpObject {
             source,
             flags,
             pattern,
             flag_set,
-        }));
+        });
+        crate::heap::external::note(regexp.heap_bytes());
+        self.heap.obj_mut(g).kind = ObjectKind::RegExp(regexp);
         Ok(Value::Object(g))
     }
 

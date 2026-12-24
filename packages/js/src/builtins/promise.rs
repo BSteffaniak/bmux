@@ -221,6 +221,12 @@ impl Runtime {
                 let was_handled = std::mem::replace(&mut d.handled, true);
                 match &mut d.state {
                     PromiseState::Pending { fulfill, reject } => {
+                        let before = fulfill.capacity() + reject.capacity();
+                        // Nearly every promise is waited for once.
+                        if fulfill.is_empty() {
+                            fulfill.reserve_exact(1);
+                            reject.reserve_exact(1);
+                        }
                         fulfill.push(Reaction {
                             capability: cap.clone(),
                             fulfill: true,
@@ -231,6 +237,8 @@ impl Runtime {
                             fulfill: false,
                             handler: on_err.clone(),
                         });
+                        let after = fulfill.capacity() + reject.capacity();
+                        crate::heap::external::note_vec::<Reaction>(before, after);
                         None
                     }
                     PromiseState::Fulfilled(v) => Some((v.clone(), true, was_handled)),

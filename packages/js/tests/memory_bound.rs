@@ -26,6 +26,14 @@ const CASES: &[&str] = &[
     "class P { #a = 1; #b = 2; #c = 3; } const hoard = []; for (;;) hoard.push(new P());",
     "const hoard = []; for (;;) hoard.push(Array.from({ length: 1e4 }, (_, i) => i));",
     "const hoard = []; for (;;) hoard.push([...new Array(1e4).keys()]);",
+    "const hoard = []; for (;;) { const p = new Promise(() => {}); p.then(() => {}); hoard.push(p); }",
+    "const p = Promise.resolve(); for (;;) p.then(() => {});",
+    "const hoard = []; async function f() { await new Promise(() => {}); } for (;;) hoard.push(f());",
+    "const hoard = []; function* f() { yield 1; } for (;;) { const g = f(); g.next(); hoard.push(g); }",
+    "const hoard = []; for (;;) hoard.push(hoard.push.bind(null, 1, 2, 3, 4, 5, 6, 7, 8));",
+    "const hoard = []; for (;;) hoard.push(new RegExp('a(b|c)*d' + hoard.length));",
+    "const hoard = []; for (;;) hoard.push(1n << 100000n);",
+    "const hoard = []; for (;;) hoard.push(new Error('x'));",
 ];
 
 /// The peak resident set of this process (`VmHWM`), in bytes.
