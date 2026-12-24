@@ -48,7 +48,8 @@ Published builds are the `speed` release flavour: profile-guided, trained on a f
 headless playbooks. `scripts/build-flavour.sh [--flavour speed|lean|plain] bmux` builds a
 flavour locally (`lean`: hot-code ordering for a smaller resident executable, Linux;
 `plain`: an ordinary release build), as do the Nix packages `bmux` (speed), `bmux-lean` and
-`bmux-plain` (`nix build .#bmux-lean`; the published `release` feature set). A flavour that
+`bmux-plain` (`nix build .#bmux-lean`; the published `release` feature set; they do not build yet,
+as bcode's build scripts read files outside their vendored crates). A flavour that
 cannot be made falls back to plain with a warning; `bmux --version` and `bmux doctor` name
 what a build became. See [packages/build-flavour](packages/build-flavour/README.md).
 

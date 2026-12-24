@@ -331,17 +331,18 @@
         # (profile-guided, trained on headless playbooks), `lean` (hot-code ordering; Linux) or
         # `plain`. A flavour that cannot be made falls back to plain with a warning in the
         # build log; `bmux --version` names what the build became. Features: the published
-        # `release` set.
+        # `release` set. Not buildable yet: bcode's bpdl build scripts read files outside their
+        # own crate (`../../packages/...` in the bcode checkout), which vendored sources lack.
         mkBmux =
           flavour:
           rustPlatform.buildRustPackage {
             pname = "bmux";
             version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
             src = ./.;
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              allowBuiltinFetchGit = true;
-            };
+            # Vendored with cargo (a fixed-output hash): Cargo.lock has crates at one version
+            # from both crates.io and git, which importCargoLock cannot vendor. Update the hash
+            # when Cargo.lock changes (`nix build .#bmux-plain` prints the new one).
+            cargoHash = "sha256-OQ37lDwz3pQGbbBagiB6WgmNEiHKVDeQl6xhrApv9NY=";
             nativeBuildInputs = [
               llvmProfileTools
               pkgs.pkg-config
@@ -354,7 +355,7 @@
             buildPhase = ''
               runHook preBuild
               export HOME="$TMPDIR"
-              scripts/build-flavour.sh --flavour ${flavour} --install "$TMPDIR/bmux" bmux
+              bash scripts/build-flavour.sh --flavour ${flavour} --install "$TMPDIR/bmux" bmux
               runHook postBuild
             '';
             installPhase = ''
@@ -373,7 +374,6 @@
         packages.bmux-speed = mkBmux "speed";
         packages.bmux-lean = mkBmux "lean";
         packages.bmux-plain = mkBmux "plain";
-        packages.default = mkBmux "speed";
         # Native non-Nix CI can consume this value instead of floating rustup stable.
         rustVersion = rustToolchain.version;
         devShells = {
