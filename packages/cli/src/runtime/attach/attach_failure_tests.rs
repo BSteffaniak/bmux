@@ -1934,6 +1934,11 @@ impl AttachTerminal for EmbedderTerminal {
     }
 }
 
+/// Held by each test that opens an embedder frontend: [`embedder_trees`] counts
+/// the whole process's, and `cargo test` runs tests side by side in one process.
+static EMBEDDER_FRONTENDS: std::sync::LazyLock<switchy_async::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| switchy_async::sync::Mutex::new(()));
+
 /// Unfinished embedder-frontend scope trees in this process.
 fn embedder_trees() -> usize {
     bmux_plugin_runtime::unfinished_instances()
@@ -1947,6 +1952,7 @@ fn embedder_trees() -> usize {
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embedder_frontends_serve_each_attachment_and_retire_with_it() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
     for round in 0..2 {
         let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
         let ((prompts, _actions), frontend) =
@@ -1996,6 +2002,7 @@ async fn embedder_frontends_serve_each_attachment_and_retire_with_it() {
 /// happens meanwhile, so only the prompts can make the attachment draw.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_withdrawn_prompt_leaves_an_idle_attachment_and_the_next_one_shows() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
     let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
     let ((prompts, _actions), frontend) =
         super::super::frontend_bindings::EmbedderFrontend::new().unwrap();
