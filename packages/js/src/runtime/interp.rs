@@ -99,8 +99,9 @@ impl Runtime {
         let saved_pin_base = self.pin_base;
         self.pin_base = self.heap.pins.len();
         let mut pending = initial_throw;
-        // Scripts that built-ins call nest on the native stack.
-        if self.native_depth > 24
+        // Scripts that built-ins and conversions (`toString`, `Symbol.iterator`) call nest on
+        // the native stack.
+        if (entry > 24 || self.native_depth > 24)
             && pending.is_none()
             && let Err(Throw::Value(e)) = self.check_stack()
         {

@@ -102,6 +102,27 @@ const NESTED: &[(&str, &str)] = &[
         "bound call",
         "{ let f = () => 1; for (let i = 0; i < n; i++) f = f.bind(null, 1); f() }",
     ),
+    // Script the interpreter itself calls, with no built-in between two levels.
+    (
+        "to string",
+        "{ let d = 0; const o = { toString: () => ++d < n ? `${o}` : '' }; `${o}` }",
+    ),
+    (
+        "to number",
+        "{ let d = 0; const o = { valueOf: () => ++d < n ? o * 1 : 1 }; o * 1 }",
+    ),
+    (
+        "iterator",
+        "{ let d = 0; const o = { [Symbol.iterator]() { if (++d < n) [...o]; return [].values() } }; [...o] }",
+    ),
+    (
+        "instanceof",
+        "{ let d = 0; const o = { [Symbol.hasInstance]: () => ++d < n && 1 instanceof o }; 1 instanceof o }",
+    ),
+    (
+        "field",
+        "{ let d = 0; const f = () => ++d < n && new (class { x = f(); })(); f() }",
+    ),
 ];
 
 /// Patterns nested `n` deep: the regular expression engine has a bound of its own.
