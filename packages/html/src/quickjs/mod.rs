@@ -737,6 +737,10 @@ impl WebHost for PageHost {
         })
     }
 
+    fn close_frame(&self, element: NodeId) {
+        self.page.borrow_mut().detach_frame(element);
+    }
+
     fn base_url(&self) -> String {
         self.assets.base().to_string()
     }

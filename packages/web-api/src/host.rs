@@ -365,6 +365,11 @@ pub trait WebHost {
         let _ = element;
         None
     }
+    /// The browsing context of the `<iframe>` `element` ended (it left the document, or gets
+    /// another document): its document no longer shows.
+    fn close_frame(&self, element: NodeId) {
+        let _ = element;
+    }
     /// The document URL changed without loading another document (history
     /// API or fragment navigation).
     fn url_changed(&self, href: &str, change: UrlChange) {

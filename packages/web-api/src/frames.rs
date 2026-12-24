@@ -368,7 +368,30 @@ pub fn open_all<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<(
 /// Forgets `element`'s browsing context (its `src` or `srcdoc` changed, or it left the
 /// document); the next use opens a new one.
 fn close(state: &State, element: NodeId) {
-    state.frame.children.borrow_mut().remove(&element);
+    let closed = state.frame.children.borrow_mut().remove(&element);
+    if closed.is_some() {
+        state.host.close_frame(element);
+    }
+}
+
+/// Closes the browsing contexts of `<iframe>`s that left `state`'s document, and of those in
+/// its frames.
+pub fn close_removed(state: &State) {
+    let mut removed = Vec::new();
+    let mut open = Vec::new();
+    for (&element, child) in state.frame.children.borrow().iter() {
+        if state.host.is_connected(element) {
+            open.extend(child.clone());
+        } else {
+            removed.push(element);
+        }
+    }
+    for element in removed {
+        close(state, element);
+    }
+    for child in open {
+        close_removed(&child);
+    }
 }
 
 /// `target`'s window as `viewer` sees it: its global object when they are same-origin, else

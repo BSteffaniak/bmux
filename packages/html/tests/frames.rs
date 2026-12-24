@@ -94,6 +94,23 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn a_removed_iframe_loses_its_document_and_gets_a_new_one_when_put_back() {
+                let document = load(
+                    r#"<body><iframe id=f srcdoc="<script>parent.runs = (parent.runs || 0) + 1</script><p>in"></iframe></body>"#,
+                );
+                let shown = || document.frames().unwrap().len();
+                // (The simulator shows no frames.)
+                let native = stringify!($name) == "native";
+                assert_eq!((eval(&document, "runs + ':' + frames.length"), shown()), ("1:1".to_string(), usize::from(native)));
+                eval(&document, "window.f = document.getElementById('f'); window.w = f.contentWindow; f.remove()");
+                assert_eq!((eval(&document, "runs + ':' + frames.length"), shown()), ("1:0".to_string(), 0));
+                // What still refers to the old window can use it.
+                assert_eq!(eval(&document, "typeof w.document"), "object");
+                eval(&document, "document.body.append(f)");
+                assert_eq!((eval(&document, "f.contentWindow !== w && runs + ':' + frames.length"), shown()), ("2:1".to_string(), usize::from(native)));
+            }
+
+            #[test]
             fn srcdoc_frames_are_separate_realms_linked_to_their_parent() {
                 let document = load(
                     r#"<body><script>window.log = [];</script>

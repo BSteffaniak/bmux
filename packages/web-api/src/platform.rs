@@ -806,6 +806,7 @@ impl<E: JsEngine> WebPlatform<E> {
                     report_exception(rt, &state, error);
                 }
             }
+            crate::frames::close_removed(&state);
             if let Err(error) = crate::frames::release_wrappers(rt, &state) {
                 report_exception(rt, &state, error);
             }
