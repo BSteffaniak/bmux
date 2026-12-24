@@ -37,6 +37,7 @@ fn wait_observed(
         .state
         .lock()
         .map_err(|error| Rejection::new("state_unavailable", error.to_string()))?;
+    let mut slow = crate::slow_wait::SlowWait::new();
     loop {
         if entry.stopped.load(Ordering::SeqCst) {
             return Err(Rejection::new(
@@ -82,6 +83,7 @@ fn wait_observed(
         // wait_timeout releases the state lock; bind/OSC handling never waits
         // for this callback. A short bounded wake also detects dead processes
         // and failure paths that only set the existing stopped atomic.
+        slow.note(shell.pid, pending);
         on_pending();
         (state, _) = entry
             .changed

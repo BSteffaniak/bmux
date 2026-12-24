@@ -21,6 +21,8 @@ mod recovery;
 /// Local shell lifecycle callbacks using the ordinary BMUX executable.
 #[cfg(unix)]
 pub mod shell;
+#[cfg(unix)]
+mod slow_wait;
 
 /// Elsewhere no host is ever active, so its operations never run; this
 /// stand-in only keeps the provider bodies shared.

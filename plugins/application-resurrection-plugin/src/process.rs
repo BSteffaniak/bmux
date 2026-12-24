@@ -141,10 +141,12 @@ fn await_handoff(
     command_current: &dyn Fn() -> bool,
 ) -> Result<Option<Process>, String> {
     let identity = process.identity;
+    let mut slow = crate::slow_wait::SlowWait::new();
     while process.group != process.foreground {
         if !command_current() || std::time::Instant::now() >= hang_guard {
             return Ok(None);
         }
+        slow.note(identity.pid, "the terminal");
         // No event announces the handoff; poll it.
         std::thread::sleep(std::time::Duration::from_millis(2));
         process = reread(identity.pid)?;

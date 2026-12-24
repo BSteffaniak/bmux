@@ -1,5 +1,6 @@
 //! Durable, bounded local transport. Each socket belongs to one live pane launch.
 use crate::execution::{Checkpoint, Execution};
+use crate::slow_wait::SlowWait;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -533,8 +534,10 @@ fn receive_hello(reader: &mut BufReader<UnixStream>, peer: u32) -> Result<Hello,
 fn wait_until<T>(
     entry: &Entry,
     deadline: std::time::Instant,
+    (peer, waiting_for): (u32, &str),
     mut probe: impl FnMut(&State) -> Result<Option<T>, Rejection>,
 ) -> Result<Option<T>, Rejection> {
+    let mut slow = SlowWait::new();
     let mut state = entry
         .state
         .lock()
@@ -553,6 +556,7 @@ fn wait_until<T>(
         if remaining.is_zero() {
             return Ok(None);
         }
+        slow.note(peer, waiting_for);
         (state, _) = entry
             .changed
             .wait_timeout(state, remaining.min(std::time::Duration::from_millis(50)))
@@ -568,10 +572,15 @@ fn wait_for_command_boundary(
     // Bind and shell metadata arrive independently of the application socket.
     // Acknowledge no application state until the shell's command boundary has
     // established its invocation; otherwise a delayed boundary erases that state.
-    wait_until(entry, deadline, |state| {
-        peer_alive(peer)?;
-        Ok(state.registration_ready().then_some(()))
-    })?
+    wait_until(
+        entry,
+        deadline,
+        (peer.pid, "the shell's command boundary"),
+        |state| {
+            peer_alive(peer)?;
+            Ok(state.registration_ready().then_some(()))
+        },
+    )?
     .ok_or(Rejection(
         "launch_unavailable",
         "launch has no bound owner in an active command",
@@ -704,13 +713,18 @@ fn registration_target(
     // through their own callbacks, in no fixed order with this socket, and a
     // callback is a whole process that must start first. Wait for the
     // authoritative boundary, however late, instead of assigning the outer command.
-    wait_until(entry, deadline, |state| {
-        peer_alive(peer)?;
-        Ok((state.command_phase == CommandPhase::Active)
-            .then(|| scopes::target(state, peer.pid).ok())
-            .flatten()
-            .map(|(invocation, root)| (invocation, root, state.shell, state.epoch)))
-    })?
+    wait_until(
+        entry,
+        deadline,
+        (peer.pid, "the application's own invocation"),
+        |state| {
+            peer_alive(peer)?;
+            Ok((state.command_phase == CommandPhase::Active)
+                .then(|| scopes::target(state, peer.pid).ok())
+                .flatten()
+                .map(|(invocation, root)| (invocation, root, state.shell, state.epoch)))
+        },
+    )?
     .ok_or(Rejection(
         "ownership_rejected",
         "no unclaimed invocation for peer within hang guard",
