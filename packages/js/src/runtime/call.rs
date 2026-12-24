@@ -214,9 +214,14 @@ impl Runtime {
         self.set_in_native(saved);
         self.scratch.truncate(mark);
         self.release_args(held);
-        if saved && let Ok(v) = &r {
-            // Keep the result alive for an enclosing native caller.
-            self.scratch.push(v.clone());
+        if let Ok(v) = &r {
+            // Keep the result alive for an enclosing native caller, or for the instruction
+            // under way.
+            if saved {
+                self.scratch.push(v.clone());
+            } else if let Some(cell) = v.as_cell() {
+                self.heap.pin(cell);
+            }
         }
         r
     }
@@ -347,14 +352,19 @@ impl Runtime {
         }
     }
 
-    /// Runs the pushed frame; native callers get the result rooted in the scratch list (it may
-    /// be the only reference while they go on to run more script).
+    /// Runs the pushed frame; native callers get the result rooted in the scratch list, and an
+    /// instruction (which converts its operands) until the next one: it may be the only
+    /// reference while they go on to run more script.
     fn run_rooted(&mut self) -> JsResult<Value> {
         let r = self.run(None);
-        if self.in_native
-            && let Ok(v @ Value::Object(_)) = &r
+        if let Ok(v) = &r
+            && let Some(cell) = v.as_cell()
         {
-            self.scratch.push(v.clone());
+            if self.in_native {
+                self.scratch.push(v.clone());
+            } else {
+                self.heap.pin(cell);
+            }
         }
         r
     }
@@ -362,11 +372,14 @@ impl Runtime {
     /// [`Runtime::run_rooted`] with the result as a `Val`.
     fn run_rooted_val(&mut self) -> JsResult<Val> {
         let r = self.run_val(None);
-        if self.in_native
-            && let Ok(v) = &r
-            && let Some(g) = v.as_object()
+        if let Ok(v) = &r
+            && let Some(cell) = v.as_cell()
         {
-            self.scratch.push(Value::Object(g));
+            if self.in_native {
+                self.scratch.push(v.get());
+            } else {
+                self.heap.pin(cell);
+            }
         }
         r
     }
