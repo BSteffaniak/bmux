@@ -842,6 +842,8 @@ pub struct Dispatcher {
     listeners: Vec<Listener>,
     position: usize,
     current: Option<EventTarget>,
+    /// The path entry with the target last given to the event (`usize::MAX`: none yet).
+    target_entry: usize,
     /// The phase listeners of the current entry are filtered by.
     invoke_phase: EventPhase,
     /// Whether a listener of the event type was found for the current entry.
@@ -952,6 +954,7 @@ impl Dispatcher {
                 listeners: Vec::new(),
                 position: 0,
                 current: None,
+                target_entry: usize::MAX,
                 invoke_phase: EventPhase::Capturing,
                 found: false,
                 legacy: None,
@@ -966,6 +969,7 @@ impl Dispatcher {
             listeners: Vec::new(),
             position: 0,
             current: None,
+            target_entry: usize::MAX,
             invoke_phase: EventPhase::None,
             found: false,
             legacy: None,
@@ -1063,10 +1067,20 @@ impl Dispatcher {
                     (index, EventPhase::Bubbling)
                 }
             };
-            event.target = event.path[..=index]
-                .iter()
-                .rev()
-                .find_map(|e| e.shadow_adjusted_target);
+            // The last entry up to this one with a target: the same as for the entry before
+            // (each with a target is visited), unless that one came after this one.
+            if event.path[index].shadow_adjusted_target.is_some() {
+                self.target_entry = index;
+            } else if self.target_entry > index {
+                self.target_entry = event.path[..=index]
+                    .iter()
+                    .rposition(|e| e.shadow_adjusted_target.is_some())
+                    .unwrap_or(usize::MAX);
+            }
+            event.target = event
+                .path
+                .get(self.target_entry)
+                .and_then(|e| e.shadow_adjusted_target);
             event.related_target = event.path[index].related_target;
             if event.stop_propagation {
                 continue;

@@ -52,7 +52,7 @@ impl Dom {
             .position(|a| self.attr_qname_eq(a, &qualified))
     }
 
-    fn find_attr_ns(&self, element: NodeId, ns: Ns, local: Atom) -> Option<usize> {
+    pub(crate) fn find_attr_ns(&self, element: NodeId, ns: Ns, local: Atom) -> Option<usize> {
         self.element_data(element)?
             .attrs
             .iter()

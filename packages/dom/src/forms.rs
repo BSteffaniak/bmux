@@ -935,6 +935,10 @@ impl Dom {
     /// Whether an element is editable through `contenteditable`.
     #[must_use]
     pub fn is_editing_host_or_editable(&self, element: NodeId) -> bool {
+        // Looked up once: every restyled element asks, and few pages have the attribute.
+        let Some(name) = self.lookup_atom("contenteditable") else {
+            return false;
+        };
         for ancestor in self.inclusive_ancestors(element) {
             let Some(data) = self.element_data(ancestor) else {
                 continue;
@@ -942,8 +946,8 @@ impl Dom {
             if data.name.ns != Ns::Html {
                 continue;
             }
-            if let Some(value) = self.attr(ancestor, "contenteditable") {
-                return match value.to_ascii_lowercase().as_str() {
+            if let Some(index) = self.find_attr_ns(ancestor, Ns::None, name) {
+                return match data.attrs[index].value.to_ascii_lowercase().as_str() {
                     "" | "true" | "plaintext-only" => true,
                     "false" => false,
                     _ => continue,

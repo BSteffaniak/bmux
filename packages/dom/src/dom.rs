@@ -1201,6 +1201,10 @@ impl Dom {
     /// Whether `ancestor` is a shadow-including inclusive ancestor of `node`.
     #[must_use]
     pub fn is_shadow_including_inclusive_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
+        // (The common question, and the root of a node in the document needs no climb.)
+        if self.root(node) == ancestor {
+            return true;
+        }
         let mut current = Some(node);
         while let Some(c) = current {
             if c == ancestor {

@@ -72,6 +72,14 @@ impl Dom {
     /// Whether `a` is a *host-including inclusive ancestor* of `b`.
     #[must_use]
     pub fn is_host_including_inclusive_ancestor(&self, a: NodeId, b: NodeId) -> bool {
+        // (What has nothing inside needs no walk: scripts append such nodes one by one.)
+        if self.first_child(a).is_none()
+            && self
+                .element_data(a)
+                .is_none_or(|data| data.shadow_root.is_none() && data.template_contents.is_none())
+        {
+            return a == b;
+        }
         let mut current = b;
         loop {
             if self.is_inclusive_ancestor(a, current) {
