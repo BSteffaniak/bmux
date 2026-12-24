@@ -97,6 +97,27 @@ async fn drain_activation(
 ) -> Result<()> {
     activation.drain_until(deadline).await.map_err(scope_error)
 }
+/// Finish a drained activation once its last child scopes are released.
+///
+/// A caller takes an invocation scope before it starts its operation. Until then the scope
+/// holds no admission and no call, so nothing that deactivation drained waited for it. The
+/// start is refused now and the caller releases the scope, but its thread may not have run yet.
+async fn finish_activation(activation: &bmux_plugin_runtime::ActivationScope) -> Result<()> {
+    let deadline = bmux_plugin_runtime::teardown_deadline();
+    loop {
+        match activation.finish() {
+            Err(bmux_plugin_runtime::ScopeError::Outstanding(outstanding))
+                if outstanding
+                    .holders
+                    .iter()
+                    .all(|holder| holder.kind == bmux_plugin_runtime::HolderKind::ChildScope)
+                    && switchy_async::time::Instant::now() < deadline => {}
+            finished => return finished.map_err(scope_error),
+        }
+        // Runtime-agnostic, as in `acknowledgement_control`.
+        switchy_async::task::yield_now().await;
+    }
+}
 fn scope_error(error: bmux_plugin_runtime::ScopeError) -> PluginError {
     match error {
         bmux_plugin_runtime::ScopeError::Cleanup(details) => {
@@ -3682,7 +3703,8 @@ impl LoadedExecution {
                     .map_err(|_| failure("execution state poisoned"))?
                     .lifecycle_transport = None;
             }
-            self.activation()?.finish().map_err(scope_error)?;
+            let activation = self.activation()?;
+            finish_activation(&activation).await?;
             let mut state = self
                 .state
                 .lock()
@@ -3754,7 +3776,7 @@ impl LoadedExecution {
             }
             activation.close().map_err(scope_error)?;
             drain_activation(&activation, deadline).await?;
-            activation.finish().map_err(scope_error)?;
+            finish_activation(&activation).await?;
             self.state
                 .lock()
                 .map_err(|_| failure("execution state poisoned"))?
@@ -4796,6 +4818,44 @@ mod tests {
             NativeOutcome::Unit
         ));
         execution.acknowledge(cleanup).await.unwrap();
+        execution.destroy().await.unwrap();
+    }
+
+    /// A caller took its scope before deactivation and starts its operation only once cleanup
+    /// is done, as a thread that got no processor time does. The refused start releases the
+    /// scope; cleanup waits for that instead of failing the plugin's teardown.
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn cleanup_waits_for_a_scope_whose_operation_never_started() {
+        let execution = fixture();
+        let unstarted = execution.begin_invocation_scope().unwrap();
+        let cleanup = execution
+            .begin_deactivation(lifecycle_fixture())
+            .await
+            .unwrap();
+        assert!(matches!(
+            observe_activation(&execution, cleanup).await,
+            NativeOutcome::Unit
+        ));
+        let acknowledged = execution.acknowledge(cleanup);
+        switchy_async::pin!(acknowledged);
+        let polled = std::future::poll_fn(|cx| Poll::Ready(acknowledged.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "{polled:?}");
+        let started = execution.begin_with_dispatch(
+            NativeOperation::Extension {
+                invocation_id: PluginInvocationId::new(),
+                contract: "test".into(),
+                payload: vec![],
+            },
+            ServiceCancellation::new(),
+            unstarted.clone(),
+            None,
+            None,
+        );
+        assert!(started.is_err());
+        unstarted.close().unwrap();
+        unstarted.finish().unwrap();
+        acknowledged.await.unwrap();
         execution.destroy().await.unwrap();
     }
 
