@@ -291,6 +291,7 @@ fn register_bundled_definition(
     plugin_id: &str,
     definition: bmux_plugin_sdk::definition::PluginDefinition,
 ) -> Result<String> {
+    static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     bmux_error::ensure!(
         definition.metadata.plugin_id == plugin_id,
         "bundled definition identity differs from declaration '{plugin_id}'"
@@ -303,6 +304,11 @@ fn register_bundled_definition(
     // The embedded manifest is generated from the plugin's BPDL world; the
     // application registers it verbatim and never repairs contract metadata.
     let embedded = embedded.to_owned();
+    // The registry refuses a second definition, so of two threads that both found
+    // none, the later one must see the first one's.
+    let registering = REGISTERING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = bmux_plugin::NativePluginLoader::registered_definition(plugin_id)? {
         bmux_error::ensure!(
             existing.metadata() == &definition.metadata,
@@ -311,6 +317,7 @@ fn register_bundled_definition(
     } else {
         bmux_plugin::NativePluginLoader::register_definition(definition)?;
     }
+    drop(registering);
     Ok(embedded)
 }
 
@@ -4012,6 +4019,27 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use switchy_uuid::Uuid;
+
+    /// Every thread that scans the bundled plugins may be the first.
+    #[cfg(feature = "bundled-plugin-clients")]
+    #[test]
+    fn threads_registering_the_same_bundled_definition_agree() {
+        for round in 0..50 {
+            let mut definition = bmux_clients_plugin::plugin_definition();
+            let id = format!("test.registered-together-{round}");
+            definition.metadata.plugin_id.clone_from(&id);
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    let definition = definition.clone();
+                    scope.spawn(|| {
+                        start.wait();
+                        super::register_bundled_definition(&id, definition).unwrap();
+                    });
+                }
+            });
+        }
+    }
 
     #[cfg(feature = "cluster-attach")]
     #[test]
