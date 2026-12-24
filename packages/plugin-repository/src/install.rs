@@ -638,7 +638,10 @@ fn lay_out(layout: &Path, facts: &LibraryFacts, artifact: &Artifact, library: &[
         .map_err(io(&declaration))?;
     let receipt_path = directory.join(ARTIFACT_RECEIPT_FILE);
     write_json(&receipt_path, &receipt)?;
-    for file in [&library_path, &declaration, &receipt_path] {
+    // The loader shares one image of an executable library between processes; it
+    // copies any other for each.
+    set_mode(&library_path, 0o755).map_err(io(&library_path))?;
+    for file in [&declaration, &receipt_path] {
         make_readable(file).map_err(io(file))?;
     }
     Ok(())
@@ -647,14 +650,18 @@ fn lay_out(layout: &Path, facts: &LibraryFacts, artifact: &Artifact, library: &[
 /// Give a file the mode a packaged one has: temporary files are created private,
 /// but other users may run the host or read a published folder.
 pub fn make_readable(path: &Path) -> std::io::Result<()> {
+    set_mode(path, 0o644)
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, mode);
         Ok(())
     }
 }
