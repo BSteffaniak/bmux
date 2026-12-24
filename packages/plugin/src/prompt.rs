@@ -384,6 +384,16 @@ impl AdmittedPrompt {
         self.request.response.is_closed() || self.owner.is_cancelled().unwrap_or(true)
     }
 
+    /// Polls until the requesting caller gives up on the prompt. The task is woken
+    /// for that alone: a closing activation also ends its inbox's
+    /// [`PromptInbox::recv`], which a host waits on anyway.
+    pub fn poll_cancelled(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        if self.is_cancelled() {
+            return std::task::Poll::Ready(());
+        }
+        self.request.response.poll_closed(cx)
+    }
+
     #[must_use]
     pub const fn request(&self) -> &PromptRequest {
         &self.request.request

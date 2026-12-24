@@ -120,6 +120,13 @@ impl ScopedPrompt {
             .lock()
             .is_ok_and(|state| state.as_ref().is_some_and(|prompt| !prompt.is_cancelled()))
     }
+    fn poll_cancelled(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut().map(|prompt| prompt.poll_cancelled(cx)))
+            .unwrap_or(std::task::Poll::Ready(()))
+    }
 }
 
 #[derive(Debug)]
@@ -301,6 +308,25 @@ impl AttachPromptState {
     pub(super) fn release_all(&mut self) {
         self.active = None;
         self.queue.clear();
+    }
+
+    /// Waits until the caller of a shown or waiting prompt gives up on it, for
+    /// [`Self::discard_cancelled_scoped`] to take it down.
+    pub(super) async fn scoped_cancelled(&self) {
+        std::future::poll_fn(|cx| {
+            let active = self.active.iter().map(|active| &active.envelope);
+            let mut cancelled = std::task::Poll::Pending;
+            // Every prompt is polled, so each can wake this task.
+            for envelope in active.chain(&self.queue) {
+                if let AttachPromptOrigin::Scoped(prompt) = &envelope.origin
+                    && prompt.poll_cancelled(cx).is_ready()
+                {
+                    cancelled = std::task::Poll::Ready(());
+                }
+            }
+            cancelled
+        })
+        .await;
     }
 
     /// Take down the prompts whose callers gave up on them; the next one that

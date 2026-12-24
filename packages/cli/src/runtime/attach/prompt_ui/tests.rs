@@ -2239,6 +2239,47 @@ fn a_waiting_prompt_is_shown_when_the_one_before_it_is_withdrawn() {
     assert_eq!(shown.envelope.request.title, "Question");
 }
 
+#[switchy_async::test]
+async fn withdrawing_a_prompt_wakes_whoever_shows_it() {
+    use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+    let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+    let owner = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    owner.mark_active().unwrap();
+    let (port, mut inbox) = bmux_plugin::prompt::PromptPort::channel(owner, 2).unwrap();
+    let shown = port.submit(PromptRequest::text_input("Shown")).unwrap();
+    let waiting = port.submit(PromptRequest::text_input("Waiting")).unwrap();
+    let mut state = AttachPromptState::default();
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+
+    for withdrawn in [waiting, shown] {
+        {
+            let mut cancelled = std::pin::pin!(state.scoped_cancelled());
+            let wakes = std::sync::Arc::new(Wakes::default());
+            let waker = std::task::Waker::from(wakes.clone());
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+            let before = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
+            drop(withdrawn);
+            assert!(wakes.0.load(std::sync::atomic::Ordering::SeqCst) > before);
+            cancelled.await;
+        }
+        assert!(state.discard_cancelled_scoped());
+    }
+    assert!(!state.is_active());
+}
+
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn release_all_fails_every_plugin_prompt_and_releases_its_admission() {
     use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};

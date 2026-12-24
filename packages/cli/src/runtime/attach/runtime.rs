@@ -8561,6 +8561,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
+            // A plugin withdrew a prompt: the next pass takes it down.
+            () = view_state.prompt.scoped_cancelled() => {}
+
             clipboard_read = async {
                 match view_state.pending_clipboard_read.as_mut() {
                     Some(pending) => (&mut pending.task).await,
