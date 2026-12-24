@@ -230,7 +230,7 @@ impl ImageHistorySnapshot {
                     bmux_tui::geometry::Rect::new(0, 0, columns, image.cell_size.rows),
                 );
                 image.cell_size.cols = columns;
-                image.payload.raw = Some(encode_projected_payload(image)?);
+                image.payload.raw = Some(encode_projected_payload(image)?.into());
             }
         }
         Ok(images)
@@ -276,7 +276,7 @@ impl ImageRegistry {
                 total
                     .checked_add(std::mem::size_of::<PaneImage>() + 128)
                     .and_then(|total| {
-                        total.checked_add(image.payload.raw.as_ref().map_or(0, Vec::len))
+                        total.checked_add(image.payload.raw.as_deref().map_or(0, <[u8]>::len))
                     })
                     .and_then(|total| {
                         total.checked_add(
@@ -439,7 +439,7 @@ impl ImageRegistry {
                 self.add_image(
                     ImageProtocol::Sixel,
                     ImagePayload {
-                        raw: Some(data),
+                        raw: Some(data.into()),
                         pixels: None,
                     },
                     position,
@@ -486,7 +486,7 @@ impl ImageRegistry {
                 self.add_image(
                     ImageProtocol::ITerm2,
                     ImagePayload {
-                        raw: Some(data),
+                        raw: Some(data.into()),
                         pixels: None,
                     },
                     position,
@@ -507,7 +507,15 @@ impl ImageRegistry {
         cell_size: ImageCellSize,
         pixel_size: ImagePixelSize,
     ) {
-        if self.max_image_bytes > 0 && payload_bytes(&payload) > self.max_image_bytes {
+        // The image as the program sent it or as it is passed on, whichever is larger: not both
+        // together, or a screenful of raw pixels would be over a limit it is well within.
+        let largest = payload.raw.as_deref().map_or(0, <[u8]>::len).max(
+            payload
+                .pixels
+                .as_ref()
+                .map_or(0, |pixels| pixels.data.len()),
+        );
+        if self.max_image_bytes > 0 && largest > self.max_image_bytes {
             return;
         }
         let id = self.next_id;
@@ -957,7 +965,7 @@ impl ImageRegistry {
                 projected.cell_size.rows = visible_rows;
                 if projected.payload.raw.is_none() && projected.payload.pixels.is_some() {
                     match encode_projected_payload(&projected) {
-                        Ok(raw) => projected.payload.raw = Some(raw),
+                        Ok(raw) => projected.payload.raw = Some(raw.into()),
                         Err(error) => return Some(Err(error)),
                     }
                 }
@@ -999,7 +1007,7 @@ impl ImageRegistry {
             // Either first request (full snapshot) or already up to date.
             if since_sequence == 0 {
                 return ImageDelta {
-                    added: self.images.clone(),
+                    added: self.images.iter().map(sent).collect(),
                     removed: Vec::new(),
                     sequence: self.sequence,
                 };
@@ -1025,7 +1033,7 @@ impl ImageRegistry {
             // Change log was compacted past the client's sequence.
             // Fall back to full snapshot.
             return ImageDelta {
-                added: self.images.clone(),
+                added: self.images.iter().map(sent).collect(),
                 removed: Vec::new(),
                 sequence: self.sequence,
             };
@@ -1055,7 +1063,7 @@ impl ImageRegistry {
                 // even when it survives so a moved/cropped placement replaces
                 // its previous projection rather than accumulating duplicates.
                 removed.push(id);
-                added.push(image.clone());
+                added.push(sent(image));
             } else {
                 removed.push(id);
             }
@@ -1294,7 +1302,7 @@ impl ImageRegistry {
         self.add_image(
             ImageProtocol::KittyGraphics,
             ImagePayload {
-                raw: Some(raw),
+                raw: Some(raw.into()),
                 pixels: Some(pixels),
             },
             placement.position,
@@ -1537,17 +1545,36 @@ impl ImageRegistry {
     }
 }
 
-/// Preserve the existing protocol payload representation for a cropped view.
-/// Bytes an image's payload holds.
-fn payload_bytes(payload: &ImagePayload) -> usize {
-    payload.raw.as_ref().map_or(0, Vec::len).saturating_add(
-        payload
-            .pixels
-            .as_ref()
-            .map_or(0, |pixels| pixels.data.len()),
-    )
+/// An image as clients are sent it: without the decoded pixels its bytes were made from.
+fn sent(image: &PaneImage) -> PaneImage {
+    let pixels = match image.payload.raw {
+        Some(_) => None,
+        None => image.payload.pixels.clone(),
+    };
+    PaneImage {
+        payload: ImagePayload {
+            raw: image.payload.raw.clone(),
+            pixels,
+        },
+        ..*image
+    }
 }
 
+/// Bytes an image's payload holds.
+fn payload_bytes(payload: &ImagePayload) -> usize {
+    payload
+        .raw
+        .as_deref()
+        .map_or(0, <[u8]>::len)
+        .saturating_add(
+            payload
+                .pixels
+                .as_ref()
+                .map_or(0, |pixels| pixels.data.len()),
+        )
+}
+
+/// Preserve the existing protocol payload representation for a cropped view.
 fn encode_projected_payload(image: &PaneImage) -> std::io::Result<Vec<u8>> {
     let pixels = image
         .payload
@@ -1942,7 +1969,7 @@ mod tests {
         registry.add_image(
             ImageProtocol::Sixel,
             ImagePayload {
-                raw: Some(vec![0; bytes]),
+                raw: Some(vec![0; bytes].into()),
                 pixels: None,
             },
             ImagePosition { row, col: 0 },
@@ -1993,6 +2020,50 @@ mod tests {
 
     /// Registries sharing a budget hold at most its bytes together: a pane over the shared
     /// budget gives up its own oldest images, and a dropped registry returns its charge.
+    /// Raw pixels are kept beside the PNG made of them; only the larger counts as the image.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn an_image_is_not_measured_with_both_its_forms_added_up() {
+        let mut registry = ImageRegistry::with_limits(ImageLimits {
+            max_images: 10,
+            max_image_bytes: 1000,
+            max_pane_bytes: 0,
+            budget: None,
+        });
+        let payload = |raw: usize, pixels: usize| ImagePayload {
+            raw: Some(vec![0; raw].into()),
+            pixels: Some(crate::model::PixelBuffer {
+                width: 1,
+                height: 1,
+                format: crate::model::PixelFormat::Rgba8,
+                data: vec![0; pixels],
+            }),
+        };
+        let mut add = |payload| {
+            registry.add_image(
+                ImageProtocol::KittyGraphics,
+                payload,
+                ImagePosition { row: 0, col: 0 },
+                ImageCellSize { rows: 1, cols: 1 },
+                ImagePixelSize {
+                    width: 1,
+                    height: 1,
+                },
+            );
+            registry.images().len()
+        };
+        assert_eq!(add(payload(600, 1000)), 1);
+        assert_eq!(add(payload(1001, 10)), 1);
+        assert_eq!(add(payload(10, 1001)), 1);
+        // Clients are sent the bytes, not the pixels.
+        let delta = registry.delta_since(0);
+        assert_eq!(delta.added[0].payload.pixels, None);
+        assert_eq!(
+            delta.added[0].payload.raw.as_deref().map(<[u8]>::len),
+            Some(600)
+        );
+    }
+
     #[test]
     fn a_shared_budget_bounds_every_registry_together() {
         // Each live image is held twice (history and projection): 2_000 bytes per image.
@@ -2087,7 +2158,7 @@ mod tests {
             assert_eq!(budget.used(), payloads().map(payload_bytes).sum::<usize>());
             let kept: usize = payloads()
                 .map(|payload| {
-                    payload.raw.as_ref().map_or(0, Vec::capacity)
+                    payload.raw.as_ref().map_or(0, crate::ImageBytes::capacity)
                         + payload
                             .pixels
                             .as_ref()
@@ -2342,7 +2413,7 @@ mod tests {
     #[test]
     fn scrolling_copies_a_payload_once_and_the_change_log_never() {
         let payload = ImagePayload {
-            raw: Some(vec![1; 100]),
+            raw: Some(vec![1; 100].into()),
             pixels: Some(crate::model::PixelBuffer {
                 width: 40,
                 height: 80,
@@ -2350,7 +2421,7 @@ mod tests {
                 data: vec![255; 40 * 80 * 4],
             }),
         };
-        let bytes = 100 + 40 * 80 * 4;
+        let bytes = 40 * 80 * 4;
         let mut reg = ImageRegistry::new(10, 0);
         reg.add_image(
             ImageProtocol::KittyGraphics,
@@ -2366,19 +2437,20 @@ mod tests {
         for row in (0..9).rev() {
             crate::model::test_work::take();
             reg.scroll_up(1).unwrap();
-            // The projection's own copy: the pixels and the encoded bytes.
+            // The projection's own copy of the pixels; the encoded bytes are shared.
             assert_eq!(crate::model::test_work::take().clone_bytes, bytes);
             assert_eq!(reg.images()[0].position.row, row);
         }
         // Clients still learn of the move, with the image as it is now.
         let delta = reg.delta_since(added);
         assert_eq!(delta.removed, [reg.images()[0].id]);
-        assert_eq!(delta.added, reg.images());
+        assert_eq!(delta.added.len(), 1);
+        assert_eq!(delta.added[0], sent(&reg.images()[0]));
 
         // Clipped at the top, the image is cropped from its pixels alone.
         crate::model::test_work::take();
         reg.scroll_up(1).unwrap();
-        assert!(crate::model::test_work::take().clone_bytes <= bytes - 100);
+        assert!(crate::model::test_work::take().clone_bytes <= bytes);
         assert_eq!(reg.images()[0].cell_size.rows, 4);
         reg.scroll_up(4).unwrap();
         let delta = reg.delta_since(added);

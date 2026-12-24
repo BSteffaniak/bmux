@@ -21,7 +21,7 @@ bmux_raster                = { workspace = true, features = ["formats", "threads
 bmux_tui                   = { workspace = true }
 memchr                     = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
-switchy_deflate = { workspace = true, optional = true }
+switchy_deflate = { workspace = true }
 switchy_thread  = { workspace = true, features = ["std"] }
 switchy_uuid    = { workspace = true }
 
@@ -40,7 +40,6 @@ windows-sys = { workspace = true, features = [
 # The PNG cancellation tests build their fixtures with it under `iterm2` too.
 bmux_test_support = { workspace = true }
 proptest          = { workspace = true }
-switchy_deflate   = { workspace = true }
 
 [[test]]
 name              = "fuzz_image_protocols"
@@ -67,9 +66,9 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
-    "switchy_deflate?/fail-on-warnings",
+    "switchy_deflate/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
 ]
 iterm2 = []
-kitty = ["dep:switchy_deflate"]
+kitty = []
 sixel = ["dep:bmux_gif"]

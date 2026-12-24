@@ -185,7 +185,7 @@ impl Cache {
 }
 
 fn payload_bytes(payload: &ImagePayload) -> usize {
-    payload.raw.as_ref().map_or(0, Vec::len)
+    payload.raw.as_deref().map_or(0, <[u8]>::len)
         + payload
             .pixels
             .as_ref()

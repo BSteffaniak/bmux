@@ -1101,7 +1101,7 @@ fn native_png_work_source(side: u32) -> PaneImage {
         height: side,
     };
     source.payload = ImagePayload {
-        raw: Some(vec![9; 37]),
+        raw: Some(vec![9; 37].into()),
         pixels: Some(PixelBuffer {
             width: side,
             height: side,
@@ -1230,7 +1230,7 @@ fn native_png_warm_placement_scans_content_without_cloning_payload() {
         .unwrap();
         reference.finish_frame(&mut expected).unwrap();
         let old_work = crate::model::test_work::take();
-        assert_eq!(old_work.clone_bytes, pixels.data.len() + 37);
+        assert_eq!(old_work.clone_bytes, pixels.data.len());
         assert_eq!(old_work.payload_clones, 2);
 
         for _ in 0..3 {

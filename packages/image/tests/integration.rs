@@ -1021,7 +1021,7 @@ mod pipeline {
             id: 1,
             protocol: ImageProtocol::Sixel,
             payload: ImagePayload {
-                raw: Some(b"#0;2;100;0;0~".to_vec()),
+                raw: Some(b"#0;2;100;0;0~".to_vec().into()),
                 pixels: None,
             },
             position: ImagePosition { row: 0, col: 0 },

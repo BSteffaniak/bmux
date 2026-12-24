@@ -6,6 +6,7 @@
 //!
 //! Feature-gated per protocol: `sixel`, `kitty`, `iterm2`.
 
+pub mod bytes;
 pub mod codec;
 pub mod compositor;
 pub mod config;
@@ -20,6 +21,7 @@ pub mod registry;
 pub mod stream;
 pub mod tui;
 
+pub use bytes::ImageBytes;
 pub use config::{ImageConfig, SixelDither, SixelOptions};
 pub use host_caps::HostImageCapabilities;
 pub use intercept::{ImageInterceptor, InterceptResult};

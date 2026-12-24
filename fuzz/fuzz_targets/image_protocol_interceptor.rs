@@ -39,7 +39,7 @@ fuzz_target!(|data: &[u8]| {
         let bytes: usize = images
             .iter()
             .map(|image| {
-                image.payload.raw.as_ref().map_or(0, Vec::len)
+                image.payload.raw.as_deref().map_or(0, <[u8]>::len)
                     + image
                         .payload
                         .pixels

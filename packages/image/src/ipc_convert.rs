@@ -57,7 +57,11 @@ impl From<&AttachPaneImage> for PaneImage {
             id: ipc.id,
             protocol: protocol_from_ipc(ipc.protocol),
             payload: ImagePayload {
-                raw: if raw.is_empty() { None } else { Some(raw) },
+                raw: if raw.is_empty() {
+                    None
+                } else {
+                    Some(raw.into())
+                },
                 pixels: None,
             },
             position: crate::model::ImagePosition {
@@ -189,7 +193,7 @@ mod tests {
             id: 1,
             protocol,
             payload: ImagePayload {
-                raw: Some(raw),
+                raw: Some(raw.into()),
                 pixels: None,
             },
             position: ImagePosition { row: 0, col: 0 },

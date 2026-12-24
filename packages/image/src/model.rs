@@ -50,7 +50,7 @@ pub struct PixelBuffer {
 pub struct ImagePayload {
     /// Original protocol bytes (sixel DCS body, kitty APC body, iTerm2 OSC
     /// body).  Present in client-decode and passthrough modes.
-    pub raw: Option<Vec<u8>>,
+    pub raw: Option<crate::bytes::ImageBytes>,
     /// Decoded pixel buffer.  Present in server-decode mode.
     pub pixels: Option<PixelBuffer>,
 }
@@ -113,11 +113,9 @@ impl Clone for PixelBuffer {
 #[cfg(all(test, feature = "kitty"))]
 impl Clone for ImagePayload {
     fn clone(&self) -> Self {
-        if let Some(raw) = &self.raw {
-            test_work::update(|counts| {
-                counts.clone_bytes += raw.len();
-                counts.payload_clones += 1;
-            });
+        // The bytes are shared: only the pixels are copied, and count themselves.
+        if self.raw.is_some() {
+            test_work::update(|counts| counts.payload_clones += 1);
         }
         Self {
             raw: self.raw.clone(),

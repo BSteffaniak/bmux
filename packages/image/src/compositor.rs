@@ -415,7 +415,7 @@ impl KittyHostState {
         // alongside RGBA pixels so cropping and non-Kitty fallback stay identical.
         let (format, data) = image.payload.raw.as_ref().map_or(
             (crate::model::KittyFormat::Rgba, pixels.data.as_slice()),
-            |png| (crate::model::KittyFormat::Png, png.as_slice()),
+            |png| (crate::model::KittyFormat::Png, &**png),
         );
         let host = upload_kitty_data(out, image, format, data, pixels.width, pixels.height, self)?;
         write!(out, "\x1b[{};{}H", visible.y + 1, visible.x + 1)?;

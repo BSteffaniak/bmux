@@ -229,7 +229,7 @@ fn prepare_fit(
                 token.load(std::sync::atomic::Ordering::Acquire)
             })?;
             if png.len() < pixels.data.len() {
-                payload.raw = Some(png);
+                payload.raw = Some(png.into());
             }
         } else {
             encode_fitted_png(&mut payload);
@@ -276,7 +276,7 @@ fn payload_bytes(payload: &ImagePayload) -> usize {
         .pixels
         .as_ref()
         .map_or(0, |pixels| pixels.data.len())
-        + payload.raw.as_ref().map_or(0, Vec::len)
+        + payload.raw.as_deref().map_or(0, <[u8]>::len)
 }
 
 /// The payload a pane image shows as: its decoded pixels when it carries them, otherwise its
@@ -1261,7 +1261,7 @@ fn encode_fitted_png_with_compression(
 ) {
     let pixels = payload.pixels.as_ref().expect("fitted pixels");
     if let Some(png) = crate::compositor::clipping::encode_rgba_png_smaller(pixels, compression) {
-        payload.raw = Some(png);
+        payload.raw = Some(png.into());
     }
 }
 

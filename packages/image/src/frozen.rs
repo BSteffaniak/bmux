@@ -45,7 +45,7 @@ impl FrozenImage {
                 .raw
                 .as_ref()
                 .map_or((KittyFormat::Rgba, pixels.data.as_slice()), |png| {
-                    (KittyFormat::Png, png.as_slice())
+                    (KittyFormat::Png, &**png)
                 }),
             PixelFormat::Rgb8 => (KittyFormat::Rgb, pixels.data.as_slice()),
         };

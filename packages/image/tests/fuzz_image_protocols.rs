@@ -143,7 +143,7 @@ fn intercept(
 }
 
 fn image_bytes(image: &PaneImage) -> usize {
-    image.payload.raw.as_ref().map_or(0, Vec::len)
+    image.payload.raw.as_deref().map_or(0, <[u8]>::len)
         + image
             .payload
             .pixels
