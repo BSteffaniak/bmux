@@ -788,19 +788,18 @@ pub fn to_string(
 
 /// `IsArray` (sees through proxies).
 pub fn is_array_value(rt: &mut Runtime, v: &Value) -> JsResult<bool> {
-    let Value::Object(g) = v else {
+    let Value::Object(mut g) = *v else {
         return Ok(false);
     };
-    match &rt.heap.obj(*g).kind {
-        ObjectKind::Array { .. } => Ok(true),
-        ObjectKind::Proxy(p) => {
-            let p = *p;
-            match p.target {
-                Some(t) => is_array_value(rt, &Value::Object(t)),
-                None => rt.type_error("proxy has been revoked"),
-            }
+    loop {
+        match &rt.heap.obj(g).kind {
+            ObjectKind::Array { .. } => return Ok(true),
+            ObjectKind::Proxy(p) => match p.target {
+                Some(t) => g = t,
+                None => return rt.type_error("proxy has been revoked"),
+            },
+            _ => return Ok(false),
         }
-        _ => Ok(false),
     }
 }
 

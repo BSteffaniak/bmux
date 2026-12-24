@@ -140,12 +140,42 @@ impl Pattern {
     }
 }
 
+/// The deepest a pattern's groups and `v`-mode classes may nest: the matcher's parser and
+/// compiler recurse once per level.
+const MAX_NESTING: usize = 1000;
+
+/// Fails for a pattern nested deeper than [`MAX_NESTING`].
+fn check_nesting(pattern: impl Iterator<Item = u16>, f: FlagSet) -> Result<(), String> {
+    let (mut groups, mut classes) = (0_usize, 0_usize);
+    let mut escaped = false;
+    for unit in pattern {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match u8::try_from(unit) {
+            Ok(b'\\') => escaped = true,
+            Ok(b'[') if classes == 0 || f.unicode_sets => classes += 1,
+            Ok(b']') => classes = classes.saturating_sub(1),
+            Ok(b'(') if classes == 0 => groups += 1,
+            Ok(b')') if classes == 0 => groups = groups.saturating_sub(1),
+            _ => {}
+        }
+        if groups + classes > MAX_NESTING {
+            return Err("nested too deep".into());
+        }
+    }
+    Ok(())
+}
+
 /// Compiles `pattern` (UTF-16 code units) with `flags`.
 ///
 /// # Errors
 ///
-/// * The pattern does not match the grammar for the flags.
+/// * The pattern does not match the grammar for the flags, or nests too deep.
 pub fn compile(pattern: &[u16], flags: &FlagSet) -> Result<Regex, String> {
+    if pattern.len() > MAX_NESTING {
+        check_nesting(pattern.iter().copied(), *flags)?;
+    }
     Regex::new(pattern, flags.pattern_flags(), &JsUnicode)
 }
 
@@ -153,7 +183,7 @@ pub fn compile(pattern: &[u16], flags: &FlagSet) -> Result<Regex, String> {
 ///
 /// # Errors
 ///
-/// * The flags are invalid or the pattern does not match the grammar.
+/// * The flags are invalid, or the pattern does not match the grammar or nests too deep.
 pub fn validate(pattern: &str, flags: &str) -> Result<(), String> {
     let f = parse_flags(flags)?;
     // Most literals are short: their units go in a stack buffer.
@@ -167,6 +197,7 @@ pub fn validate(pattern: &str, flags: &str) -> Result<(), String> {
         return Regex::validate(&buf[..n], f.pattern_flags(), &JsUnicode);
     }
     let units: Vec<u16> = pattern.encode_utf16().collect();
+    check_nesting(units.iter().copied(), f)?;
     Regex::validate(&units, f.pattern_flags(), &JsUnicode)
 }
 

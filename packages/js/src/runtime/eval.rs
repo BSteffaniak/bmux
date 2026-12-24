@@ -342,7 +342,7 @@ impl Runtime {
         self.put_arena(arena);
         let code = match compiled {
             Ok(c) => c,
-            Err(e) => return self.syntax_error(&e.message),
+            Err(e) => return self.compile_error(&e),
         };
         let this = Value::Object(self.intrinsics.global);
         self.push_code_frame(code, None, this, Ret::Native)?;
@@ -386,7 +386,7 @@ impl Runtime {
         };
         let program = match parse_with_private_names(&src, arena, options, &desc.private_names) {
             Ok(p) => p,
-            Err(e) => return self.syntax_error(&e.message),
+            Err(e) => return self.compile_error(&e),
         };
         // Sloppy eval code in a parameter list may not declare `arguments` (its variables
         // would land in the parameter scope).
@@ -447,7 +447,7 @@ impl Runtime {
         drop(c);
         let code = match compiled {
             Ok(c) => FunctionCode::new(c),
-            Err(e) => return self.syntax_error(&e.message),
+            Err(e) => return self.compile_error(&e),
         };
         if self.frames.len() >= self.max_call_depth {
             return self.range_error("Maximum call stack size exceeded");
@@ -530,10 +530,10 @@ impl Runtime {
         }
         // Parameters and body must each parse on their own (the parameters here, the body below).
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
-        let ok_params = parse(&check_params, arena, ParseOptions::default())
-            .is_ok_and(|prog| prog.body.len() == 1);
-        if !ok_params {
-            return self.syntax_error("invalid function parameters");
+        match parse(&check_params, arena, ParseOptions::default()) {
+            Ok(prog) if prog.body.len() == 1 => {}
+            Err(e) if e.too_deep => return self.compile_error(&e),
+            _ => return self.syntax_error("invalid function parameters"),
         }
         // The body must parse on its own as a function body. With the parameters checked above,
         // it does exactly when the wrapped source below is one function expression that spans the
@@ -551,7 +551,7 @@ impl Runtime {
             },
         ) {
             Ok(p) => p,
-            Err(e) => return self.syntax_error(&e.message),
+            Err(e) => return self.compile_error(&e),
         };
         let whole =
             crate::lexer::Span::new(1, u32::try_from(wrapped.len() - 1).unwrap_or(u32::MAX));
@@ -576,7 +576,7 @@ impl Runtime {
         drop(c);
         let code = match compiled {
             Ok(c) => c,
-            Err(e) => return self.syntax_error(&e.message),
+            Err(e) => return self.compile_error(&e),
         };
         let nt = nt
             .cloned()

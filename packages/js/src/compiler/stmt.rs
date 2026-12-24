@@ -47,6 +47,9 @@ fn dedup_names(out: &mut Vec<Name<'_>>) {
 }
 
 fn collect_vars<'s>(s: &'s Stmt<'s>, out: &mut dyn FnMut(Name<'s>), annex_b: bool, top: bool) {
+    if crate::stack::low() {
+        return;
+    }
     match s {
         Stmt::Var {
             kind: VarKind::Var,
@@ -291,6 +294,7 @@ impl<'s> Compiler<'_, 's> {
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // One arm per statement form.
     pub(super) fn stmt(&mut self, s: &'s Stmt<'s>) -> CResult<()> {
+        crate::stack::check(0)?;
         // Long straight-line code gets a checkpoint every so often, so the step budget and
         // the periodic checks see it (loops, calls and returns are checkpoints already).
         if self.here().saturating_sub(self.fr().checkpoint_at) >= CHECKPOINT_EVERY {

@@ -76,6 +76,9 @@ const fn is_simple<'s>(e: &'s Expr<'s>) -> bool {
 /// yes). Closures never see register locals (captured bindings live in environments), so
 /// function bodies are not searched.
 pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
+    if crate::stack::is_low() {
+        return true;
+    }
     let any = |xs: &'s [Expr<'s>]| xs.iter().any(|x| assigns(x, name));
     let args = |xs: &'s [ExprOrSpread<'s>]| xs.iter().any(|x| assigns(&x.expr, name));
     let key = |k: &PropKey<'s>| match k {
@@ -142,6 +145,9 @@ pub(super) fn assigns<'s>(e: &'s Expr<'s>, name: &str) -> bool {
 /// Whether compiling `e` into a register writes that register only with its final
 /// instruction (so an exception part-way leaves the old value in place).
 pub(super) fn writes_dst_last<'s>(e: &'s Expr<'s>) -> bool {
+    if crate::stack::is_low() {
+        return false;
+    }
     match e.unparen() {
         Expr::Number(..)
         | Expr::String(..)
@@ -172,6 +178,18 @@ enum MemberRef {
 }
 
 impl<'s> Compiler<'_, 's> {
+    /// [`string_chain`] of the sum `e`, without walking a chain again from each of its `+`.
+    fn string_sum(&mut self, e: &'s Expr<'s>) -> Option<Vec<TemplatePart<'s>>> {
+        let known_plain = self.plain_sum.take().is_some_and(|p| std::ptr::eq(p, e));
+        if !known_plain && let Some(parts) = string_chain(e) {
+            return Some(parts);
+        }
+        if let Expr::Binary(_, a, ..) = e {
+            self.plain_sum = Some(a);
+        }
+        None
+    }
+
     /// Compiles `e` into `dst`.
     pub(super) fn expr(&mut self, e: &'s Expr<'s>, dst: Reg) -> CResult<()> {
         self.expr_named(e, dst, None)
@@ -232,6 +250,7 @@ impl<'s> Compiler<'_, 's> {
 
     /// Compiles `e` for its side effects only (the value is discarded).
     pub(super) fn effect_expr(&mut self, e: &'s Expr<'s>) -> CResult<()> {
+        crate::stack::check(0)?;
         let m = self.mark();
         match e.unparen() {
             Expr::Update {
@@ -331,6 +350,7 @@ impl<'s> Compiler<'_, 's> {
     /// Emits a jump taken when `test` is truthy (`jump_if`) or falsy; returns it for patching.
     /// Relational tests compile to one compare-and-jump instruction.
     pub(super) fn cond_jump(&mut self, test: &'s Expr<'s>, jump_if: bool) -> CResult<u32> {
+        crate::stack::check(0)?;
         let m = self.mark();
         match test.unparen() {
             Expr::Binary(op, a, b, _)
@@ -442,6 +462,7 @@ impl<'s> Compiler<'_, 's> {
         dst: Reg,
         name: Option<&Name<'s>>,
     ) -> CResult<()> {
+        crate::stack::check(0)?;
         let m = self.mark();
         match e {
             Expr::Ident(n, _) => {
@@ -562,8 +583,7 @@ impl<'s> Compiler<'_, 's> {
                 target,
                 ..
             } => self.update(*increment, *prefix, target, dst)?,
-            Expr::Binary(BinaryOp::Add, ..) if string_chain(e).is_some() => {
-                let parts = string_chain(e).unwrap_or_default();
+            Expr::Binary(BinaryOp::Add, ..) if let Some(parts) = self.string_sum(e) => {
                 self.concat_parts(&parts, dst)?;
             }
             Expr::Binary(op, a, b, _)

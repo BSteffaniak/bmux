@@ -531,6 +531,26 @@ macro_rules! script_suite {
                 assert!(text(&document.layout(Viewport::new(40, 5))).contains("kept by script"));
             }
 
+            /// Overflowing the worker's stack would abort the whole process.
+            #[test]
+            fn source_nested_past_the_stack_throws_and_the_page_goes_on() {
+                let document = load(r#"<body><script>
+                    const n = 200000;
+                    window.outcomes = [
+                        '('.repeat(n) + '1' + ')'.repeat(n),
+                        '['.repeat(n) + ']'.repeat(n),
+                        '!'.repeat(n) + '1',
+                        '{'.repeat(n) + '}'.repeat(n),
+                        'class extends '.repeat(n) + 'Object' + '{}'.repeat(n),
+                    ].map((source) => {
+                        try { (0, eval)(source); return 'ran'; } catch (e) { return 'threw'; }
+                    });
+                </script></body>"#);
+                assert_eq!(eval(&document, "outcomes[0]"), "threw");
+                assert_eq!(eval(&document, "outcomes.length + (() => 1)()"), "6");
+                assert!(document.scripts_running().unwrap());
+            }
+
             #[test]
             fn detached_nodes_with_listeners_are_freed_and_connected_ones_kept() {
                 let document = load(r#"<body><script>

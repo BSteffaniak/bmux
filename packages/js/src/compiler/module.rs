@@ -217,7 +217,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
         self.emit(Instr::Return { src: r });
         self.f().scopes.pop();
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false);
+        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false)?;
         let _: Option<Atom> = None;
         Ok((code, info))
     }

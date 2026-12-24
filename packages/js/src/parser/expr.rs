@@ -157,6 +157,7 @@ impl<'a> Parser<'a> {
 
     /// `AssignmentExpression`.
     pub fn parse_assignment(&mut self) -> Result<Expr<'a>, SyntaxError> {
+        crate::stack::check(self.start())?;
         if self.ctx.yield_kw && self.is_kw("yield") {
             return self.parse_yield();
         }
@@ -474,6 +475,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expr_to_assignment_element(&mut self, expr: Expr<'a>) -> Result<Pattern<'a>, SyntaxError> {
+        crate::stack::check(self.start())?;
         match expr {
             Expr::Assign {
                 op: AssignOp::Assign,
@@ -510,6 +512,7 @@ impl<'a> Parser<'a> {
 
     /// Validates that an assignment pattern is also a valid binding pattern.
     fn pattern_to_binding(&mut self, p: Pattern<'a>) -> Result<Pattern<'a>, SyntaxError> {
+        crate::stack::check(self.start())?;
         Ok(match p {
             Pattern::Ident(..) => p,
             Pattern::Expr(e) => return self.error("invalid binding pattern", e.span().start),
@@ -657,6 +660,7 @@ impl<'a> Parser<'a> {
 
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
+        crate::stack::check(start)?;
         let mut left = if let TokenKind::PrivateName(name) = &self.tok.kind {
             // `#x in obj`
             let name: Name<'a> = self.name_str(name);
@@ -719,6 +723,7 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
+        crate::stack::check(start)?;
         let op = match &self.tok.kind {
             TokenKind::Punct(Punct::Bang) => Some(UnaryOp::Not),
             TokenKind::Punct(Punct::Tilde) => Some(UnaryOp::BitNot),
@@ -1001,6 +1006,7 @@ impl<'a> Parser<'a> {
 
     fn parse_new(&mut self) -> Result<Expr<'a>, SyntaxError> {
         let start = self.start();
+        crate::stack::check(start)?;
         self.advance()?;
         if self.is(Punct::Dot) {
             self.advance()?;
@@ -1635,6 +1641,7 @@ impl<'a> Parser<'a> {
     /// `BindingIdentifier`, `BindingPattern`.
     pub fn parse_binding_target(&mut self) -> Result<Pattern<'a>, SyntaxError> {
         let start = self.start();
+        crate::stack::check(start)?;
         if self.eat(Punct::LBracket)? {
             let mut elems = self.take_vec();
             let mut rest = None;

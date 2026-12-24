@@ -244,6 +244,9 @@ impl<'a> Pattern<'a> {
 
     /// Calls `f` with each bound name in source order.
     pub fn each_bound_name(&self, f: &mut dyn FnMut(Name<'a>, Span)) {
+        if crate::stack::low() {
+            return;
+        }
         match self {
             Self::Ident(n, s) => f(*n, *s),
             Self::Object { props, rest, .. } => {

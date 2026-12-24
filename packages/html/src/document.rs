@@ -37,6 +37,10 @@ const MAX_REQUESTS: usize = 256;
 /// The worker thread's stack: room for deep layout trees and script
 /// recursion.
 const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+/// How much of it a script may use (as much as `QuickJS` gets): a page that nests deeply keeps
+/// the stack it touched for as long as it is open.
+#[cfg(feature = "bmux_js")]
+const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Rounds of script requests and `scroll` events per operation (listeners may scroll
 /// again).
 const SCROLL_EVENT_ROUNDS: usize = 8;
@@ -1069,6 +1073,10 @@ fn run_worker(
     ready: &std::sync::mpsc::SyncSender<Result<(), HtmlError>>,
     crash: &Mutex<Option<String>>,
 ) {
+    // Scripts whose source nests too deep throw instead of overflowing the stack, which would
+    // abort the process.
+    #[cfg(feature = "bmux_js")]
+    bmux_web_api::bmux_js::set_thread_stack(SCRIPT_STACK_BYTES);
     let created = {
         #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         let _create = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::DocumentCreate);

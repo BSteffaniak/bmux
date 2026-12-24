@@ -30,6 +30,7 @@ impl<'s> Compiler<'_, 's> {
         src: Reg,
         mode: BindMode,
     ) -> CResult<()> {
+        crate::stack::check(0)?;
         match pattern {
             Pattern::Ident(n, _) => {
                 match mode {

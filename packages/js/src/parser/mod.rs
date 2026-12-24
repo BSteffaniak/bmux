@@ -55,7 +55,9 @@ pub fn parse<'a>(
     options: ParseOptions,
 ) -> Result<Program<'a>, SyntaxError> {
     let mut p = Parser::new(src, arena, options)?;
-    p.parse_program()
+    let program = p.parse_program()?;
+    crate::stack::finish()?;
+    Ok(program)
 }
 
 /// Parses eval code with a set of private names visible from the enclosing class scopes.
@@ -79,7 +81,9 @@ pub fn parse_with_private_names<'a>(
         }
         p.private_scopes.push(scope);
     }
-    p.parse_program()
+    let program = p.parse_program()?;
+    crate::stack::finish()?;
+    Ok(program)
 }
 
 /// What [`reparse_function`] needs to know about a lazily compiled function.
@@ -173,6 +177,7 @@ pub fn reparse_function<'a>(
             header.is_generator,
         )?)
     };
+    crate::stack::finish()?;
     Ok(crate::ast::Function {
         span: header.span,
         ..f
@@ -481,6 +486,9 @@ pub(crate) struct Parser<'a> {
     pub defer_cover: bool,
     /// Parsing the body of `if`/loops/`with`/labels (not a statement list item).
     pub in_substatement: bool,
+    /// Where the statement after the last label starts, and whether a loop ends the chain of
+    /// labels there.
+    pub label_chain: Option<(u32, bool)>,
     pub options: ParseOptions,
     /// Exported names (modules) for duplicate detection, and local names to check at the end.
     pub exported: BTreeSet<Name<'a>>,
@@ -626,6 +634,7 @@ impl<'a> Parser<'a> {
 
     /// A parser whose lexer stands after `tok`.
     pub fn new_with(lx: Lexer<'a>, tok: Token<'a>, options: ParseOptions) -> Self {
+        crate::stack::start();
         let ctx = Ctx {
             strict: options.module || options.strict,
             module: options.module,
@@ -677,6 +686,7 @@ impl<'a> Parser<'a> {
             array_trailing_comma: parts.array_trailing_comma,
             defer_cover: false,
             in_substatement: false,
+            label_chain: None,
             options,
             exported: BTreeSet::new(),
             export_locals: parts.export_locals,

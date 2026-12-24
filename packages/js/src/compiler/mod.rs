@@ -288,6 +288,9 @@ pub struct Compiler<'a, 's> {
     script: Arc<crate::bytecode::Script>,
     /// Register receiving statement completion values (scripts and eval code).
     completion_reg: Option<Reg>,
+    /// The left operand of the `+` being compiled, whose chain does not start with a string:
+    /// looking again from there would make a chain's compile time quadratic.
+    plain_sum: Option<&'s crate::ast::Expr<'s>>,
     /// Pending optional-chain short-circuit jumps.
     chain_exits: Vec<Vec<u32>>,
     /// The name of the named function expression being compiled (its own binding).
@@ -507,6 +510,7 @@ impl<'a, 's> Compiler<'a, 's> {
             script,
             source,
             completion_reg: None,
+            plain_sum: None,
             chain_exits: parts.chain_exits,
             self_name: None,
             field_name: None,
@@ -689,7 +693,8 @@ impl<'a, 's> Compiler<'a, 's> {
         span: (u32, u32),
         needs_args: bool,
         is_class_constructor: bool,
-    ) -> Arc<Code> {
+    ) -> CResult<Arc<Code>> {
+        crate::stack::finish()?;
         let mut ctx = self.fns.pop().expect("function context");
         // Compiled code lives as long as its closures: it gets exact-size copies (the encoder
         // reads the instructions, handlers and positions in place), and the buffers go back
@@ -733,7 +738,7 @@ impl<'a, 's> Compiler<'a, 's> {
         });
         self.recycle_buffers(ctx);
         crate::bytecode::note_compiled(&code, enc.instructions, enc.wide);
-        code
+        Ok(code)
     }
 
     // ----- emission -----
@@ -1436,7 +1441,7 @@ impl<'a, 's> Compiler<'a, 's> {
         self.f().all_captured = dynamic;
         self.compile_script_body(program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        Ok(self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false))
+        self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false)
     }
 
     fn compile_script_body(&mut self, body: &'s [Stmt<'s>], is_eval: bool) -> CResult<()> {
@@ -1588,7 +1593,7 @@ impl<'a, 's> Compiler<'a, 's> {
             self.compile_eval_body(program.body)?;
         }
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
-        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false);
+        let code = self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false)?;
         self.fns.pop();
         Ok(code)
     }
@@ -1958,7 +1963,7 @@ impl<'s> Compiler<'_, 's> {
             (func.span.start, func.span.end),
             needs_args,
             is_ctor,
-        );
+        )?;
         self.completion_reg = saved_completion;
         let mut code = code;
         // Only a mapped arguments object reads the parameter names.

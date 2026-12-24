@@ -255,19 +255,28 @@ impl Runtime {
 
     /// Whether `v` is a constructor.
     pub(crate) fn is_constructor(&self, v: &Value) -> bool {
-        let Value::Object(g) = v else { return false };
-        match &self.heap.obj(*g).kind {
-            ObjectKind::Function(c) => c.code().is_constructor(),
-            ObjectKind::Native(n) => n.constructor,
-            ObjectKind::Bound(b) => self.is_constructor(&Value::Object(b.target)),
-            ObjectKind::Proxy(p) => p.constructor,
-            _ => false,
+        let Value::Object(mut g) = *v else {
+            return false;
+        };
+        loop {
+            return match &self.heap.obj(g).kind {
+                ObjectKind::Function(c) => c.code().is_constructor(),
+                ObjectKind::Native(n) => n.constructor,
+                ObjectKind::Bound(b) => {
+                    g = b.target;
+                    continue;
+                }
+                ObjectKind::Proxy(p) => p.constructor,
+                _ => false,
+            };
         }
     }
 
     fn proxy_parts(&mut self, g: Gc) -> JsResult<Option<(Gc, Gc)>> {
         if let ObjectKind::Proxy(p) = &self.heap.obj(g).kind {
             let p = *p;
+            // A chain of proxies recurses once per proxy.
+            self.check_stack()?;
             return match (p.target, p.handler) {
                 (Some(t), Some(h)) => Ok(Some((t, h))),
                 _ => self.type_error("proxy has been revoked"),
@@ -2383,6 +2392,7 @@ impl Runtime {
         };
         if let ObjectKind::Bound(b) = &self.heap.obj(*cg).kind {
             let t = Value::Object(b.target);
+            self.check_stack()?;
             return self.instance_of(o, &t);
         }
         let Value::Object(mut og) = o.clone() else {

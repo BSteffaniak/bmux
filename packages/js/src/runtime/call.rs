@@ -112,10 +112,12 @@ impl Runtime {
                 let bthis = b.this.clone();
                 let mut all = b.args.clone();
                 all.extend_from_slice(args);
+                self.check_stack()?;
                 self.call(&target, &bthis, &all)
             }
             ObjectKind::Proxy(p) => {
                 let p = *p;
+                self.check_stack()?;
                 let (Some(t), Some(h)) = (p.target, p.handler) else {
                     return self.type_error("proxy has been revoked");
                 };
@@ -398,10 +400,12 @@ impl Runtime {
                 } else {
                     nt
                 };
+                self.check_stack()?;
                 self.construct(&target, &all, Some(&nt))
             }
             ObjectKind::Proxy(p) => {
                 let p = *p;
+                self.check_stack()?;
                 let (Some(t), Some(h)) = (p.target, p.handler) else {
                     return self.type_error("proxy has been revoked");
                 };
@@ -547,7 +551,7 @@ impl Runtime {
         self.compiled_since_offer += (code.span.1 - code.span.0) as usize;
         match compiled {
             Ok(c) => Ok(c),
-            Err(e) => self.syntax_error(&e.message),
+            Err(e) => self.compile_error(&e),
         }
     }
 

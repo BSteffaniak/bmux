@@ -31,15 +31,28 @@ pub struct SyntaxError {
     pub message: String,
     /// Byte offset into the source.
     pub offset: u32,
+    /// Not the source's fault: it nests deeper than the stack allows (see [`crate::stack`]),
+    /// which scripts see as a `RangeError`.
+    pub too_deep: bool,
 }
 
 impl SyntaxError {
+    /// The error for source nested deeper than the stack allows.
+    #[must_use]
+    pub fn too_deep(offset: u32) -> Self {
+        Self {
+            too_deep: true,
+            ..Self::new(crate::stack::TOO_DEEP, offset)
+        }
+    }
+
     /// Creates an error at `offset`.
     #[must_use]
     pub fn new(message: impl Into<String>, offset: u32) -> Self {
         Self {
             message: message.into(),
             offset,
+            too_deep: false,
         }
     }
 }

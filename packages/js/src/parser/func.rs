@@ -1005,6 +1005,7 @@ impl<'a> Parser<'a> {
         start: u32,
         name: Option<Name<'a>>,
     ) -> Result<&'a Class<'a>, SyntaxError> {
+        crate::stack::check(start)?;
         let super_class = if self.eat_kw("extends")? {
             Some({
                 let v = self.parse_lhs_for_heritage()?;

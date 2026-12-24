@@ -878,10 +878,7 @@ fn dynamic_import_job(
     let result = match loaded {
         Err(m) => Err(rt.loader_error(&m)),
         Ok((name, src)) => match rt.load_module(&name, &src) {
-            Err(JsError::Syntax(e)) => {
-                let sp = rt.intrinsics.syntax_error_prototype;
-                Err(Throw::Value(rt.make_error(sp, &e.message)))
-            }
+            Err(JsError::Syntax(e)) => rt.compile_error(&e),
             Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
             Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),
             Ok(m) => match rt.link(m).and_then(|()| rt.evaluate(m)) {

@@ -10,6 +10,7 @@ use crate::lexer::{Punct, SyntaxError, TokenKind};
 impl<'a> Parser<'a> {
     /// `StatementListItem`: a statement or a declaration.
     pub fn parse_statement_list_item(&mut self) -> Result<Stmt<'a>, SyntaxError> {
+        crate::stack::check(self.start())?;
         self.in_substatement = false;
         if self.is_kw("function") || (self.is_kw("async") && self.async_function_ahead()?) {
             return self.parse_function_declaration(false, true);
@@ -122,6 +123,7 @@ impl<'a> Parser<'a> {
     #[allow(clippy::too_many_lines)] // One arm per grammar production reads best as a single dispatch.
     pub fn parse_statement(&mut self) -> Result<Stmt<'a>, SyntaxError> {
         let start = self.start();
+        crate::stack::check(start)?;
         if let TokenKind::Punct(p) = &self.tok.kind {
             match p {
                 Punct::LBrace => return Ok(Stmt::Block(self.parse_block(true)?)),
@@ -286,7 +288,12 @@ impl<'a> Parser<'a> {
         self.advance()?;
         self.expect(Punct::Colon)?;
         // A chain of labels before a loop makes every label in the chain a loop label.
-        let is_loop = {
+        // The label before this one in the chain has looked already.
+        let is_loop = if let Some((at, is_loop)) = self.label_chain.take()
+            && at == start
+        {
+            is_loop
+        } else {
             let mut lx = self.lx.clone();
             let mut t = self.tok;
             loop {
@@ -322,6 +329,7 @@ impl<'a> Parser<'a> {
             Ok(f)
         } else {
             self.in_substatement = in_substatement;
+            self.label_chain = Some((self.start(), is_loop));
             self.parse_statement()
         };
         self.labels.pop();

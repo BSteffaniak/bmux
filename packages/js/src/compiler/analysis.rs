@@ -460,6 +460,9 @@ impl<'s> Collector<'_, 's> {
     }
 
     fn class(&mut self, c: &'s Class<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         if let Some(h) = &c.super_class {
             self.expr(h);
         }
@@ -506,6 +509,9 @@ impl<'s> Collector<'_, 's> {
     }
 
     fn pattern(&mut self, p: &'s Pattern<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         walk_pattern(p, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
             Node::Pattern(Pattern::Ident(n, _)) => self.add_name(n),
@@ -516,6 +522,9 @@ impl<'s> Collector<'_, 's> {
     }
 
     fn expr(&mut self, e: &'s Expr<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         match e {
             Expr::Ident(n, _) => self.add_name(n),
             Expr::This(_) => self.add(THIS),
@@ -583,6 +592,9 @@ impl<'s> InnerCollector<'_, 's> {
     }
 
     fn class(&mut self, c: &'s Class<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         // Class elements are functions; computed keys and heritage run in the enclosing scope.
         if let Some(h) = &c.super_class {
             self.expr(h);
@@ -614,6 +626,9 @@ impl<'s> InnerCollector<'_, 's> {
     }
 
     fn pattern(&mut self, p: &'s Pattern<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         walk_pattern(p, &mut |node| match node {
             Node::Expr(e) => self.expr(e),
             Node::Function(f) => self.func(f),
@@ -623,6 +638,9 @@ impl<'s> InnerCollector<'_, 's> {
     }
 
     fn expr(&mut self, e: &'s Expr<'s>) {
+        if crate::stack::low() {
+            return;
+        }
         match e {
             Expr::Function(f) | Expr::Arrow(f) => self.func(f),
             Expr::Class(c) => self.class(c),
@@ -664,6 +682,9 @@ pub enum Node<'a> {
 /// Visits the direct children of a statement (recursing through nested statements).
 #[allow(clippy::too_many_lines)] // One arm per statement form.
 pub fn walk_stmt<'a>(s: &'a Stmt<'a>, f: &mut dyn FnMut(Node<'a>)) {
+    if crate::stack::low() {
+        return;
+    }
     match s {
         Stmt::Expr(e, _) | Stmt::Throw(e, _) => f(Node::Expr(e)),
         Stmt::Var { decls, .. } => {
@@ -802,6 +823,9 @@ pub fn walk_stmt<'a>(s: &'a Stmt<'a>, f: &mut dyn FnMut(Node<'a>)) {
 
 /// Visits the children of a pattern.
 pub fn walk_pattern<'a>(p: &'a Pattern<'a>, f: &mut dyn FnMut(Node<'a>)) {
+    if crate::stack::low() {
+        return;
+    }
     match p {
         Pattern::Ident(..) => f(Node::Pattern(p)),
         Pattern::Object { props, rest, .. } => {

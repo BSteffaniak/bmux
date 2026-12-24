@@ -443,10 +443,12 @@ pub enum JsError {
 }
 
 impl JsError {
-    /// The error constructor name (`SyntaxError` for compile errors).
+    /// The error constructor name (`SyntaxError` for compile errors, `RangeError` for source
+    /// nested too deep to compile).
     #[must_use]
     pub fn error_name(&self) -> &str {
         match self {
+            Self::Syntax(e) if e.too_deep => "RangeError",
             Self::Syntax(_) => "SyntaxError",
             Self::Thrown { name, .. } => name,
             Self::Terminated(_) => "",
@@ -1711,6 +1713,24 @@ impl Runtime {
     pub(crate) fn syntax_error<T>(&mut self, msg: &str) -> JsResult<T> {
         let p = self.intrinsics.syntax_error_prototype;
         Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// The error scripts see for source that did not compile: a `SyntaxError`, or the
+    /// `RangeError` of a call stack too deep for source nested deeper than the stack allows.
+    pub(crate) fn compile_error<T>(&mut self, e: &crate::lexer::SyntaxError) -> JsResult<T> {
+        if e.too_deep {
+            self.range_error(&e.message)
+        } else {
+            self.syntax_error(&e.message)
+        }
+    }
+
+    /// Fails with a `RangeError` when the native stack is low (see [`crate::stack`]).
+    pub(crate) fn check_stack(&mut self) -> JsResult<()> {
+        if crate::stack::is_low() {
+            return self.range_error(crate::stack::TOO_DEEP);
+        }
+        Ok(())
     }
 
     /// Converts an abrupt completion into a host error.

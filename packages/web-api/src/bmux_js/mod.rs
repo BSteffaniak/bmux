@@ -24,6 +24,7 @@ mod definitions;
 mod image_key;
 /// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
+pub use bmux_js::stack::set_thread_stack;
 /// Documents set up from the process's realm image of the prelude's definitions, and whether
 /// it has one (diagnostics).
 pub use definitions::stats as definitions_image_stats;
@@ -537,7 +538,12 @@ impl<'js> BmuxJsRuntime<'js> {
     fn fail_host(&self, error: bmux_js::JsError) -> JsError {
         match error {
             bmux_js::JsError::Syntax(e) => {
-                let v = self.with(|rt| rt.new_error("SyntaxError", &e.message));
+                let name = if e.too_deep {
+                    "RangeError"
+                } else {
+                    "SyntaxError"
+                };
+                let v = self.with(|rt| rt.new_error(name, &e.message));
                 self.fail(Throw::Value(v))
             }
             bmux_js::JsError::Thrown { value, .. } => self.fail(Throw::Value(value)),
