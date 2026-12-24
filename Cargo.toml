@@ -320,6 +320,7 @@ bmux_wipe = { version = "0.0.1-alpha.5", default-features = false, path = "packa
 bterm_native_platform = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-platform" }
 bterm_native_renderer = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-renderer" }
 bytemuck = { version = "1.25", default-features = false }
+memmap2 = { version = "0.9.12", default-features = false }
 raw-window-handle = { version = "0.6.2", default-features = false, features = [
     "std",
 ] }

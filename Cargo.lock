@@ -8500,6 +8500,7 @@ dependencies = [
  "bterm_native_platform",
  "bytemuck",
  "libm",
+ "memmap2",
  "serde_json",
  "swash",
  "switchy_async",

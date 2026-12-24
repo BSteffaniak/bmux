@@ -100,7 +100,8 @@ impl std::error::Error for TextError {}
 
 /// Window/renderer-owned, non-global shaping state and derived bitmap cache.
 /// Retention starts at 8 MiB/4096 cells and follows the window's size
-/// ([`Self::fit_window`]); font data is capped at 64 MiB/64 faces.
+/// ([`Self::fit_window`]); at most 256 faces are loaded, bundled ones in place and installed
+/// ones mapped.
 /// Returned `Arc`s may outlive eviction; consumers must bound their own in-flight frames.
 pub struct TextRasterizer {
     fonts: Fonts,
@@ -119,9 +120,7 @@ impl TextRasterizer {
 
     /// Bundled primary faces, with installed ones to fall back to, colour emoji included.
     pub fn with_system_fonts() -> Result<Self, TextError> {
-        let mut rasterizer = Self::bundled()?;
-        rasterizer.fonts.load_system();
-        Ok(rasterizer)
+        Self::with_typography(&RendererTypography::default())
     }
 
     /// Resolve requested families once; missing names use the bundled safety net.
@@ -219,7 +218,10 @@ impl TextRasterizer {
             return self.cache.cell(id).ok_or(TextError::RasterizationFailed);
         }
         self.lookups[1] += 1;
-        let font = self.fonts.get(self.fonts.select(text, style)).font();
+        let font = {
+            let face = self.fonts.select(text, style);
+            self.fonts.get(face).font()
+        };
         let script = text
             .chars()
             .map(|ch| ch.properties().script())

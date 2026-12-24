@@ -1,13 +1,22 @@
 //! Immutable, bounded font faces; third-party font database and scaler types stay private.
+//!
+//! The bundled faces and the families a configuration names are loaded up front. Any other
+//! installed font is looked for only when text needs a character none of those has.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use swash::{CacheKey, FontRef};
 
 use crate::text::TextStyle;
 
-const MAX_FONTS: usize = 64;
-const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
+#[path = "system_fonts.rs"]
+mod system_fonts;
+use system_fonts::{FaceData, SystemFonts, is_named};
+
+/// The most faces loaded at once. Mapped, they cost address space, not memory.
+const MAX_FONTS: usize = 256;
+/// Clusters whose face is remembered; past this they are found anew.
+const MAX_SELECTIONS: usize = 4096;
 
 /// Validate the tables consumed by the configured Swash shape/raster path before
 /// retaining a face. No byte slicing/rebasing: collection table offsets remain
@@ -48,12 +57,14 @@ fn supports_renderer(font: FontRef<'_>) -> bool {
 }
 
 pub(crate) struct Face {
-    data: Arc<[u8]>,
+    data: FaceData,
     offset: u32,
     key: CacheKey,
     style: TextStyle,
     families: Vec<String>,
     priority: usize,
+    /// Whether it has colour glyphs.
+    color: bool,
 }
 
 impl Face {
@@ -68,15 +79,31 @@ impl Face {
 
 pub(crate) struct Fonts {
     faces: Vec<Face>,
-    bytes: usize,
+    system: System,
+    /// The face found for each cluster and style that the loaded faces alone did not settle.
+    selections: HashMap<(Box<str>, TextStyle), usize>,
+}
+
+/// Where faces beyond the loaded ones come from.
+enum System {
+    /// Nowhere: only the loaded faces are used.
+    None,
+    /// The machine's fonts, not asked for yet.
+    Unlisted,
+    Listed(Arc<SystemFonts>),
 }
 
 impl Fonts {
-    pub(crate) fn bundled() -> Self {
-        let mut fonts = Self {
+    fn empty() -> Self {
+        Self {
             faces: Vec::new(),
-            bytes: 0,
-        };
+            system: System::None,
+            selections: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn bundled() -> Self {
+        let mut fonts = Self::empty();
         for face in bmux_fonts::bundled_fonts_for_preset(bmux_fonts::FontPreset::GhosttyNerd) {
             let style = match face.style {
                 bmux_fonts::FontStyle::Regular => TextStyle::default(),
@@ -93,27 +120,29 @@ impl Fonts {
                     italic: true,
                 },
             };
-            let before = fonts.faces.len();
-            fonts.add(face.data, 0, style);
-            if fonts.faces.len() > before {
-                fonts.faces[before].families = vec![face.family.to_owned()];
-            }
+            fonts.add(
+                FaceData::Bundled(face.data),
+                0,
+                style,
+                vec![face.family.to_owned()],
+            );
         }
         // The existing OFL diagram derivative supplies deterministic monochrome emoji
         // fallback without requiring a host font installation.
-        let before = fonts.faces.len();
-        fonts.add(bmux_fonts::DIAGRAM_FONT, 0, TextStyle::default());
-        if fonts.faces.len() > before {
-            fonts.faces[before].families = vec![bmux_fonts::DIAGRAM_FONT_FAMILY.to_owned()];
-        }
+        fonts.add(
+            FaceData::Bundled(bmux_fonts::DIAGRAM_FONT),
+            0,
+            TextStyle::default(),
+            vec![bmux_fonts::DIAGRAM_FONT_FAMILY.to_owned()],
+        );
         fonts
     }
 
-    fn add(&mut self, data: &[u8], index: u32, style: TextStyle) {
-        if self.faces.len() >= MAX_FONTS || data.len() > MAX_FONT_BYTES.saturating_sub(self.bytes) {
+    fn add(&mut self, data: FaceData, index: u32, style: TextStyle, families: Vec<String>) {
+        if self.faces.len() >= MAX_FONTS {
             return;
         }
-        if let Some(font) = FontRef::from_index(data, index as usize) {
+        if let Some(font) = FontRef::from_index(&data, index as usize) {
             // Character coverage alone does not establish renderer compatibility.
             // For example, macOS NISC18030 has cmap + legacy bdat/bloc/bhed,
             // but no horizontal metrics or a source understood by Swash. Passing
@@ -124,29 +153,63 @@ impl Fonts {
                 return;
             }
             let offset = font.offset;
+            let color = has_color(font);
             self.faces.push(Face {
-                data: Arc::from(data),
+                data,
                 offset,
                 key: CacheKey::new(),
                 style,
-                families: Vec::new(),
+                families,
                 priority: 0,
+                color,
             });
-            self.bytes += data.len();
         }
     }
 
-    pub(crate) fn load_system(&mut self) {
-        self.load_selected_system(None, &[]);
-    }
-
+    /// The bundled faces and the installed ones of the families named, best first, with every
+    /// other installed font to fall back to.
     pub(crate) fn configured(family: Option<&str>, fallback: &[String]) -> Self {
+        Self::configured_from(family, fallback, SystemFonts::shared)
+    }
+
+    fn configured_from(
+        family: Option<&str>,
+        fallback: &[String],
+        system: impl FnOnce(&[&str]) -> Arc<SystemFonts>,
+    ) -> Self {
         let mut fonts = Self::bundled();
-        let rank = |names: &[String]| family_rank(names, family, fallback, true);
+        fonts.system = System::Unlisted;
         for face in &mut fonts.faces {
-            face.priority = rank(&face.families);
+            face.priority = family_rank(&face.families, family, fallback, true);
         }
-        fonts.load_selected_system(family, fallback);
+        // Bundled families need no search of the machine.
+        let wanted: Vec<&str> = family
+            .into_iter()
+            .chain(fallback.iter().map(String::as_str))
+            .filter(|name| {
+                !fonts
+                    .faces
+                    .iter()
+                    .any(|face| is_named(&face.families, name))
+            })
+            .collect();
+        if !wanted.is_empty() {
+            let system = system(&wanted);
+            for face in &system.faces {
+                let priority = family_rank(&face.families, family, fallback, false);
+                // Past the last fallback: not named, so left until text needs it.
+                if priority <= fallback.len()
+                    && let Some(data) = system.data(face)
+                {
+                    let before = fonts.faces.len();
+                    fonts.add(data.clone(), face.index, face.style, face.families.clone());
+                    if let Some(face) = fonts.faces.get_mut(before) {
+                        face.priority = priority;
+                    }
+                }
+            }
+            fonts.system = System::Listed(system);
+        }
         fonts.faces.sort_by_key(|face| {
             (
                 face.priority,
@@ -156,53 +219,6 @@ impl Fonts {
         fonts
     }
 
-    fn load_selected_system(&mut self, family: Option<&str>, fallback: &[String]) {
-        let mut db = bmux_fonts::system::FontDatabase::new();
-        db.load_system_fonts();
-        // Prefer color emoji and monospace fallbacks before other installed faces.
-        let mut ids: Vec<_> = db
-            .faces()
-            .map(|(id, f)| {
-                let emoji = f
-                    .families
-                    .iter()
-                    .any(|name| name.to_lowercase().contains("emoji"));
-                (
-                    (
-                        family_rank(&f.families, family, fallback, false),
-                        !emoji,
-                        !f.monospace,
-                    ),
-                    f.families.clone(),
-                    f.postscript_name.clone().unwrap_or_default(),
-                    match &f.source {
-                        bmux_fonts::system::FontSource::File(path) => path.clone(),
-                        bmux_fonts::system::FontSource::Memory(_) => std::path::PathBuf::new(),
-                    },
-                    f.index,
-                    id,
-                    TextStyle {
-                        bold: f.weight.0 >= 600.0,
-                        italic: f.style != bmux_fonts::system::Style::Normal,
-                    },
-                )
-            })
-            .collect();
-        ids.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3, a.4).cmp(&(&b.0, &b.1, &b.2, &b.3, b.4)));
-        for (priority, families, _, _, _, id, style) in ids {
-            if self.faces.len() >= MAX_FONTS || self.bytes >= MAX_FONT_BYTES {
-                break;
-            }
-            let before = self.faces.len();
-            db.with_face_data(id, |data, index| self.add(data, index, style));
-            if self.faces.len() > before {
-                let face = &mut self.faces[before];
-                face.families = families;
-                face.priority = priority.0;
-            }
-        }
-    }
-
     pub(crate) fn get(&self, index: usize) -> &Face {
         &self.faces[index]
     }
@@ -210,36 +226,105 @@ impl Fonts {
         self.faces.is_empty()
     }
 
-    pub(crate) fn select(&self, text: &str, style: TextStyle) -> usize {
-        let covers = |face: &&Face| {
-            let map = face.font().charmap();
-            text.chars()
-                .all(|ch| matches!(ch, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') || map.map(ch) != 0)
-        };
+    /// The face to draw `text` in `style` with: the best loaded one having all of it, else an
+    /// installed one, loaded now. The first face when nothing has it.
+    pub(crate) fn select(&mut self, text: &str, style: TextStyle) -> usize {
         let wants_color = text.contains('\u{fe0f}')
             || (!text.contains('\u{fe0e}')
-                && text.chars().any(|ch| {
-                    let cp = ch as u32;
-                    (0x1f000..=0x1faff).contains(&cp)
-                }));
-        self.faces
+                && text
+                    .chars()
+                    .any(|ch| (0x1f000..=0x1faff).contains(&(ch as u32))));
+        let loaded = self
+            .faces
             .iter()
             .enumerate()
-            .filter(|(_, face)| covers(face))
+            .filter(|(_, face)| covers(face.font(), text))
             .min_by_key(|(_, face)| {
-                let font = face.font();
-                let color = font.table(swash::tag_from_bytes(b"COLR")).is_some()
-                    || font.table(swash::tag_from_bytes(b"CBDT")).is_some()
-                    || font.table(swash::tag_from_bytes(b"sbix")).is_some();
                 (
-                    wants_color && !color,
+                    wants_color && !face.color,
                     face.priority,
-                    u8::from(face.style.bold != style.bold)
-                        + u8::from(face.style.italic != style.italic),
+                    mismatch(face.style, style),
                 )
             })
-            .map_or(0, |(index, _)| index)
+            .map(|(index, face)| (index, face.color));
+        match loaded {
+            Some((index, color)) if color || !wants_color => return index,
+            _ => {}
+        }
+        let key = (Box::from(text), style);
+        if let Some(index) = self.selections.get(&key) {
+            return *index;
+        }
+        // A colour emoji is worth looking for even when a loaded face has it without colour.
+        let index = self
+            .load_covering(text, style, loaded.is_some())
+            .or(loaded.map(|(index, _)| index))
+            .unwrap_or(0);
+        if self.selections.len() >= MAX_SELECTIONS {
+            self.selections.clear();
+        }
+        self.selections.insert(key, index);
+        index
     }
+
+    /// Load the best installed face having all of `text`, one with colour glyphs if `color`.
+    fn load_covering(&mut self, text: &str, style: TextStyle, color: bool) -> Option<usize> {
+        let system = match &self.system {
+            System::None => return None,
+            System::Unlisted => SystemFonts::shared(&[]),
+            System::Listed(system) => Arc::clone(system),
+        };
+        self.system = System::Listed(Arc::clone(&system));
+        // In the list's order for each step away from the style wanted.
+        let mut best = None;
+        for face in &system.faces {
+            let off = mismatch(face.style, style);
+            if best.is_some_and(|(_, least)| least <= off) {
+                continue;
+            }
+            let Some(data) = system.data(face) else {
+                continue;
+            };
+            if FontRef::from_index(data, face.index as usize)
+                .is_some_and(|font| (!color || has_color(font)) && covers(font, text))
+            {
+                best = Some((face, off));
+                if off == 0 {
+                    break;
+                }
+            }
+        }
+        let (face, _) = best?;
+        let index = self.faces.len();
+        self.add(
+            system.data(face)?.clone(),
+            face.index,
+            face.style,
+            face.families.clone(),
+        );
+        let added = self.faces.get_mut(index)?;
+        // Behind everything named or bundled.
+        added.priority = usize::MAX;
+        Some(index)
+    }
+}
+
+/// Whether `font` has a glyph for every character of `text` that needs one.
+fn covers(font: FontRef<'_>, text: &str) -> bool {
+    let map = font.charmap();
+    text.chars()
+        .all(|ch| matches!(ch, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') || map.map(ch) != 0)
+}
+
+fn has_color(font: FontRef<'_>) -> bool {
+    [b"COLR", b"CBDT", b"sbix"]
+        .into_iter()
+        .any(|tag| font.table(swash::tag_from_bytes(tag)).is_some())
+}
+
+/// How many of bold and italic differ.
+fn mismatch(a: TextStyle, b: TextStyle) -> u8 {
+    u8::from(a.bold != b.bold) + u8::from(a.italic != b.italic)
 }
 
 /// Requested families precede the bundled safety net. Unknown names are ignored;
@@ -312,6 +397,78 @@ mod tests {
         assert_eq!(fonts.select("ABC", TextStyle::default()), 0);
     }
 
+    /// A machine with two fonts in files: one ordinary, one not a font.
+    fn machine(name: &str) -> (std::path::PathBuf, Arc<SystemFonts>) {
+        let directory =
+            std::env::temp_dir().join(format!("bterm-fonts-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("diagram.ttf"), bmux_fonts::DIAGRAM_FONT).unwrap();
+        std::fs::write(directory.join("broken.ttf"), b"not a font").unwrap();
+        let mut database = bmux_fonts::system::FontDatabase::new();
+        database.load_fonts_dir(&directory);
+        (directory, Arc::new(SystemFonts::new(database)))
+    }
+
+    #[test]
+    fn bundled_faces_are_not_copied_and_need_no_search() {
+        let fonts = Fonts::configured_from(
+            Some("jetbrainsmono nerd font"),
+            &[bmux_fonts::DIAGRAM_FONT_FAMILY.to_owned()],
+            |_| panic!("every family named is bundled"),
+        );
+        assert!(
+            fonts
+                .faces
+                .iter()
+                .all(|face| matches!(face.data, FaceData::Bundled(_)))
+        );
+        assert!(matches!(fonts.system, System::Unlisted));
+    }
+
+    #[test]
+    fn named_families_are_loaded_first_and_mapped() {
+        let (directory, system) = machine("named");
+        let family = system.faces[0].families[0].clone();
+        // Hide the bundled face of that name: this one is to be found on the machine.
+        let mut fonts = Fonts::configured_from(Some("Not Installed"), &[], |wanted| {
+            assert_eq!(wanted, ["Not Installed"]);
+            Arc::clone(&system)
+        });
+        assert_eq!(fonts.faces.len(), Fonts::bundled().faces.len());
+        assert!(fonts.select("A", TextStyle::default()) < fonts.faces.len());
+        let data = system.data(&system.faces[0]).unwrap();
+        assert!(matches!(data, FaceData::Mapped(_)), "{family}");
+        std::fs::remove_dir_all(directory).unwrap();
+        // Mapped before, still readable.
+        assert_eq!(&data[..], bmux_fonts::DIAGRAM_FONT);
+    }
+
+    #[test]
+    fn installed_fonts_are_loaded_for_text_the_loaded_ones_lack() {
+        let (directory, system) = machine("lazy");
+        let mut fonts = Fonts::bundled();
+        // Without the bundled copy of the machine's font, its emoji are missing.
+        fonts
+            .faces
+            .retain(|face| face.families[0] != bmux_fonts::DIAGRAM_FONT_FAMILY);
+        let loaded = fonts.faces.len();
+        assert_eq!(fonts.select("😀", TextStyle::default()), 0, "no system");
+        fonts.selections.clear();
+        fonts.system = System::Listed(system);
+        assert_eq!(fonts.select("A", TextStyle::default()), 0);
+        assert_eq!(fonts.faces.len(), loaded, "nothing was missing");
+        let found = fonts.select("😀", TextStyle::default());
+        assert_eq!(found, loaded);
+        assert!(covers(fonts.get(found).font(), "😀"));
+        // Found once, for this and for other text it has; and never ahead of a loaded face.
+        assert_eq!(fonts.select("😀", TextStyle::default()), found);
+        assert_eq!(fonts.select("A", TextStyle::default()), 0);
+        // What nothing has is drawn as missing, by the first face, and remembered.
+        assert_eq!(fonts.select("\u{10fffd}", TextStyle::default()), 0);
+        assert_eq!(fonts.faces.len(), loaded + 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     fn primary_data() -> Vec<u8> {
         bmux_fonts::bundled_fonts_for_preset(bmux_fonts::FontPreset::GhosttyNerd)[0]
             .data
@@ -345,13 +502,14 @@ mod tests {
         data.copy_within(record + 16..12 + usize::from(count) * 16, record);
         data[4..6].copy_from_slice(&(count - 1).to_be_bytes());
         assert!(!supports_renderer(FontRef::from_index(&data, 0).unwrap()));
-        let mut fonts = Fonts {
-            faces: Vec::new(),
-            bytes: 0,
-        };
-        fonts.add(&data, 0, TextStyle::default());
+        let mut fonts = Fonts::empty();
+        fonts.add(
+            FaceData::Held(data.into()),
+            0,
+            TextStyle::default(),
+            Vec::new(),
+        );
         assert!(fonts.is_empty());
-        assert_eq!(fonts.bytes, 0);
     }
 
     #[test]
@@ -368,11 +526,13 @@ mod tests {
             let value = u32::from_be_bytes(collection[offset..offset + 4].try_into().unwrap());
             collection[offset..offset + 4].copy_from_slice(&(value + HEADER).to_be_bytes());
         }
-        let mut fonts = Fonts {
-            faces: Vec::new(),
-            bytes: 0,
-        };
-        fonts.add(&collection, 0, TextStyle::default());
+        let mut fonts = Fonts::empty();
+        fonts.add(
+            FaceData::Held(collection.clone().into()),
+            0,
+            TextStyle::default(),
+            Vec::new(),
+        );
         assert_eq!(fonts.faces.len(), 1);
         let font = fonts.get(0).font();
         assert_eq!(font.offset, HEADER);

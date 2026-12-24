@@ -100,8 +100,8 @@ fn unavailable_family_uses_bundled_metrics_and_style_faces() {
         fallback: vec!["BMUX nonexistent fallback 0123456789".into()],
         ..Default::default()
     };
-    let configured = TextRasterizer::with_typography(&typography).unwrap();
-    let bundled = TextRasterizer::bundled().unwrap();
+    let mut configured = TextRasterizer::with_typography(&typography).unwrap();
+    let mut bundled = TextRasterizer::bundled().unwrap();
     assert_eq!(
         configured.metrics(16.25).unwrap().advance,
         bundled.metrics(16.25).unwrap().advance

@@ -17,6 +17,7 @@ bmux_perf_telemetry   = { workspace = true }
 bmux_raster           = { workspace = true }
 bmux_tui              = { workspace = true }
 bytemuck              = { workspace = true, features = ["derive"] }
+memmap2               = { workspace = true }
 swash                 = { workspace = true }
 switchy_async         = { workspace = true, features = ["owned-driver"] }
 switchy_error_derive  = { workspace = true }
