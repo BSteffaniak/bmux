@@ -307,6 +307,7 @@ fn vertical_text_stacks_a_grapheme_per_row() {
 /// Pixels set a vertical line's glyphs down its column: upright ones stacked, sideways ones
 /// turned a quarter clockwise; either way the ink stays in the line's column and runs down
 /// it.
+#[cfg(feature = "raster")]
 #[test]
 fn raster_sets_vertical_text_down_its_column() {
     use bmux_paint::raster::{NoIslands, RasterOptions, rasterize};
