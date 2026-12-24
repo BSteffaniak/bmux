@@ -41,7 +41,7 @@ pub use sink::{ElementFlags, TreeSink};
 pub use tokenizer::{
     Doctype, RunResult, SinkResult, State, Tag, TagKind, Token, TokenSink, Tokenizer, TokenizerOpts,
 };
-pub use tree_builder::{InsertionMode, TreeBuilder, TreeBuilderOpts};
+pub use tree_builder::{InsertionMode, MAX_DEPTH, TreeBuilder, TreeBuilderOpts};
 pub use types::{
     AttrName, Attribute, LocalName, Namespace, ParseError, Position, QualName, QuirksMode,
 };

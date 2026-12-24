@@ -90,10 +90,79 @@ impl NodeInfo {
     }
 }
 
+/// The deepest the parser nests elements: what opens below that is inserted beside its
+/// parent instead of in it, as other browsers do. (Elements still close as written.)
+pub const MAX_DEPTH: usize = 512;
+
 #[derive(Debug, Clone)]
 struct Open<H> {
     handle: H,
     info: NodeInfo,
+}
+
+/// The stack of open elements. It counts the `p` and `template` elements in it: most start
+/// tags ask for an open one, which can take a look at the whole stack.
+#[derive(Debug, Clone)]
+struct OpenElements<H> {
+    elements: Vec<Open<H>>,
+    paragraphs: usize,
+    templates: usize,
+}
+
+impl<H> std::ops::Deref for OpenElements<H> {
+    type Target = [Open<H>];
+
+    fn deref(&self) -> &[Open<H>] {
+        &self.elements
+    }
+}
+
+impl<H> OpenElements<H> {
+    const fn new() -> Self {
+        Self {
+            elements: Vec::new(),
+            paragraphs: 0,
+            templates: 0,
+        }
+    }
+
+    fn added(&mut self, info: &NodeInfo) {
+        self.paragraphs += usize::from(info.is_html("p"));
+        self.templates += usize::from(info.is_html("template"));
+    }
+
+    fn removed(&mut self, info: &NodeInfo) {
+        self.paragraphs -= usize::from(info.is_html("p"));
+        self.templates -= usize::from(info.is_html("template"));
+    }
+
+    fn push(&mut self, open: Open<H>) {
+        self.insert(self.elements.len(), open);
+    }
+
+    fn insert(&mut self, index: usize, open: Open<H>) {
+        self.added(&open.info);
+        self.elements.insert(index, open);
+    }
+
+    fn pop(&mut self) -> Option<Open<H>> {
+        let open = self.elements.pop()?;
+        self.removed(&open.info);
+        Some(open)
+    }
+
+    fn remove(&mut self, index: usize) -> Open<H> {
+        let open = self.elements.remove(index);
+        self.removed(&open.info);
+        open
+    }
+
+    fn replace(&mut self, index: usize, open: Open<H>) -> Open<H> {
+        self.added(&open.info);
+        let old = mem::replace(&mut self.elements[index], open);
+        self.removed(&old.info);
+        old
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,7 +246,7 @@ pub struct TreeBuilder<S: TreeSink> {
     mode: InsertionMode,
     original_mode: InsertionMode,
     template_modes: Vec<InsertionMode>,
-    open: Vec<Open<S::Handle>>,
+    open: OpenElements<S::Handle>,
     active: Vec<Formatting<S::Handle>>,
     head: Option<S::Handle>,
     form: Option<S::Handle>,
@@ -213,7 +282,7 @@ impl<S: TreeSink> TreeBuilder<S> {
             mode: InsertionMode::Initial,
             original_mode: InsertionMode::Initial,
             template_modes: Vec::new(),
-            open: Vec::new(),
+            open: OpenElements::new(),
             active: Vec::new(),
             head: None,
             form: None,
@@ -422,8 +491,8 @@ impl<S: TreeSink> TreeBuilder<S> {
         self.has_template_on_stack() || self.context.as_ref().is_some_and(|c| c.is_html("template"))
     }
 
-    fn has_template_on_stack(&self) -> bool {
-        self.open.iter().any(|open| open.info.is_html("template"))
+    const fn has_template_on_stack(&self) -> bool {
+        self.open.templates > 0
     }
 
     fn in_scope_where(&self, scope: Scope, pred: impl Fn(&NodeInfo) -> bool) -> bool {
@@ -495,7 +564,7 @@ impl<S: TreeSink> TreeBuilder<S> {
     }
 
     fn close_p_if_in_button_scope(&mut self) {
-        if self.in_scope(Scope::Button, "p") {
+        if self.open.paragraphs > 0 && self.in_scope(Scope::Button, "p") {
             self.close_p();
         }
     }
@@ -662,7 +731,13 @@ impl<S: TreeSink> TreeBuilder<S> {
 
     fn insert_at(&mut self, location: &(S::Handle, Option<S::Handle>), node: &S::Handle) {
         self.flush_text();
-        self.sink.insert(&location.0, location.1.as_ref(), node);
+        let (parent, before) = location;
+        // Below the deepest level, every parent is at that level: nodes go beside it.
+        let above = (self.open.len() > MAX_DEPTH && before.is_none())
+            .then(|| self.sink.parent(parent))
+            .flatten();
+        let parent = above.as_ref().unwrap_or(parent);
+        self.sink.insert(parent, before.as_ref(), node);
     }
 
     fn insert_chars(&mut self, text: &str) {
@@ -1920,8 +1995,8 @@ impl<S: TreeSink> TreeBuilder<S> {
                 let node_tag = node_tag.clone();
                 let (new_node, info) = self.create_element_for(node_tag.clone(), Namespace::Html);
                 self.active[node_active] = Formatting::Element(new_node.clone(), node_tag);
-                let old = mem::replace(
-                    &mut self.open[node_index],
+                let old = self.open.replace(
+                    node_index,
                     Open {
                         handle: new_node.clone(),
                         info,

@@ -4,7 +4,7 @@
 use bmux_html_parser::encoding::{Confidence, Encoding};
 use bmux_html_parser::serialize::{SerializeOpts, serialize_children, serialize_node_outer};
 use bmux_html_parser::{
-    Dom, NodeData, ParseOpts, ParseStatus, Parser, QualName, QuirksMode, TokenizerOpts,
+    Dom, MAX_DEPTH, NodeData, ParseOpts, ParseStatus, Parser, QualName, QuirksMode, TokenizerOpts,
     TreeBuilderOpts, parse_document, parse_document_str, parse_fragment,
 };
 
@@ -260,4 +260,52 @@ fn fuzz_entry_point_survives_garbage() {
     for input in inputs {
         let _ = bmux_html_parser::fuzz_parse(input);
     }
+}
+
+/// How deep `dom` nests, and how many nodes it holds.
+fn depth_and_count(dom: &Dom) -> (usize, usize) {
+    let mut stack = vec![(dom.root(), 0)];
+    let (mut deepest, mut count) = (0, 0);
+    while let Some((node, depth)) = stack.pop() {
+        deepest = deepest.max(depth);
+        count += 1;
+        stack.extend(dom.children(node).map(|child| (child, depth + 1)));
+    }
+    (deepest, count)
+}
+
+#[test]
+fn nesting_stops_at_the_deepest_level() {
+    // Quick for every kind of element: no start tag looks at the whole stack.
+    for tag in [
+        "div",
+        "b",
+        "span",
+        "svg><g",
+        "section><p><button",
+        "template><div",
+    ] {
+        let markup = format!("<{tag}>text").repeat(100_000);
+        let dom = parse_document(Dom::new(), markup.as_bytes(), ParseOpts::default());
+        let (deepest, count) = depth_and_count(&dom);
+        assert!(deepest <= MAX_DEPTH + 3, "{tag}: {deepest} levels");
+        assert!(
+            tag.contains("template") || count > 200_000,
+            "{tag}: {count} nodes"
+        );
+    }
+}
+
+#[test]
+fn what_follows_a_deep_element_is_beside_it() {
+    let deep = 2_000;
+    let markup = format!(
+        "<main>{}inside{}</main><p>after",
+        "<div>".repeat(deep),
+        "</div>".repeat(deep)
+    );
+    let dom = parse_document(Dom::new(), markup.as_bytes(), ParseOpts::default());
+    let html = serialize_children(&dom, dom.root(), SerializeOpts::default());
+    assert!(html.contains("<div>inside</div>"));
+    assert!(html.ends_with("</div></main><p>after</p></body></html>"));
 }
