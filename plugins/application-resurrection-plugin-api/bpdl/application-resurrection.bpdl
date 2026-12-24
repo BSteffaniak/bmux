@@ -53,6 +53,7 @@ world application-resurrection {
 
 component {
     name "Application Resurrection";
+    description "Let programs continue where they were when their pane is restored";
     roles backend;
     execution native-fast;
 }

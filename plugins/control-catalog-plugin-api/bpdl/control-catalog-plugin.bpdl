@@ -98,6 +98,7 @@ world control-catalog {
 
 component {
     name "bmux Control Catalog";
+    description "Serve sessions, contexts and clients to other plugins as one list";
     roles backend;
     execution native-fast;
 }

@@ -1297,6 +1297,7 @@ world cluster {
 
 component {
     name "bmux Server Clusters";
+    description "Run panes on several of your machines as one cluster";
     roles backend frontend;
     execution native-fast;
 }
