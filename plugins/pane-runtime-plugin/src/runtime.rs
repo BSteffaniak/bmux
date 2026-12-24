@@ -3586,8 +3586,13 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
         })
     }
 
-    fn dcs(&mut self, _grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
-        self.engine.answer_dcs(intermediates, data, self.replies);
+    fn dcs(&mut self, grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
+        self.engine.answer_dcs(
+            intermediates,
+            data,
+            grid.cursor_appearance().shape,
+            self.replies,
+        );
     }
 
     fn pointer_query(
@@ -4233,13 +4238,16 @@ mod image_lifecycle_tests {
             &mut protocol,
             &mut registry,
             &mut image_collector(),
-            b"\x1bP$qm\x1b\\",
+            b"\x1b[6 q\x1bP$q q\x1b\\",
             &mut replies,
         )
         .unwrap();
         assert!(events.is_empty());
-        assert!(replies.starts_with(b"\x1bP1$r"), "{replies:?}");
-        assert_eq!(tracker.reader.visible, b"\x1bP$qm\x1b\\");
+        assert_eq!(
+            replies, b"\x1bP1$r6 q\x1b\\",
+            "the cursor shape the program set"
+        );
+        assert_eq!(tracker.reader.visible, b"\x1b[6 q\x1bP$q q\x1b\\");
     }
 
     /// What an image event carries, without where it was placed.

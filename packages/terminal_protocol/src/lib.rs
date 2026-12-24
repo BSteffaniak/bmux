@@ -346,10 +346,18 @@ impl TerminalProtocolEngine {
     }
 
     /// Answer a complete DCS string [`Self::wants_dcs`] accepted, appending the reply.
-    pub fn answer_dcs(&self, intermediates: &[u8], data: &[u8], replies: &mut Vec<u8>) {
+    ///
+    /// `cursor_shape` is the `DECSCUSR` parameter the program set (0 for the terminal's own).
+    pub fn answer_dcs(
+        &self,
+        intermediates: &[u8],
+        data: &[u8],
+        cursor_shape: u8,
+        replies: &mut Vec<u8>,
+    ) {
         let (name, reply) = match intermediates {
             b"+" => ("dcs_xtgettcap_query", xtgettcap_reply(data, self.profile)),
-            b"$" => ("dcs_decrqss_query", decrqss_reply(data)),
+            b"$" => ("dcs_decrqss_query", decrqss_reply(data, cursor_shape)),
             _ => return,
         };
         if self.trace.is_some() {
@@ -715,10 +723,10 @@ fn xtgettcap_value_hex(key_hex: &[u8], profile: ProtocolProfile) -> Option<&'sta
     }
 }
 
-fn decrqss_reply(request: &[u8]) -> Vec<u8> {
+fn decrqss_reply(request: &[u8], cursor_shape: u8) -> Vec<u8> {
     match request {
         b"m" => b"\x1bP1$r0m\x1b\\".to_vec(),
-        b" q" => b"\x1bP1$r q\x1b\\".to_vec(),
+        b" q" => format!("\x1bP1$r{cursor_shape} q\x1b\\").into_bytes(),
         _ => b"\x1bP0$r\x1b\\".to_vec(),
     }
 }
@@ -982,8 +990,12 @@ mod tests {
         assert!(TerminalProtocolEngine::wants_dcs(&[0], b"+", 'q'));
         assert!(!TerminalProtocolEngine::wants_dcs(&[0], b"", 'q'));
         replies.clear();
-        engine.answer_dcs(b"+", b"636f", &mut replies);
-        engine.answer_dcs(b"$", b"m", &mut replies);
-        assert_eq!(replies, b"\x1bP1+r636f=323536\x1b\\\x1bP1$r0m\x1b\\");
+        engine.answer_dcs(b"+", b"636f", 0, &mut replies);
+        engine.answer_dcs(b"$", b"m", 0, &mut replies);
+        engine.answer_dcs(b"$", b" q", 5, &mut replies);
+        assert_eq!(
+            replies,
+            b"\x1bP1+r636f=323536\x1b\\\x1bP1$r0m\x1b\\\x1bP1$r5 q\x1b\\"
+        );
     }
 }
