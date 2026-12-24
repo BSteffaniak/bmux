@@ -69,7 +69,9 @@ fn main() -> ExitCode {
         }
     };
     bmux_plugin_sdk::perf_telemetry::flush();
-    if let Err(error) = driver.shutdown() {
+    let stopped = driver.shutdown();
+    bmux_plugin::remove_private_plugin_images();
+    if let Err(error) = stopped {
         // Bounded: retained owners are named and abandoned (never unloaded);
         // the process exits non-zero instead of hanging.
         eprintln!("bmux primary runtime shutdown failed: {error}");

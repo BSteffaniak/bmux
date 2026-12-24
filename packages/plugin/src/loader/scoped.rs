@@ -294,8 +294,51 @@ enum ArtifactBackend {
 /// The private, read-only image a dynamic artifact is loaded from, in a
 /// directory of this load's own that is removed with the artifact.
 struct PrivateArtifact {
-    _directory: switchy_fs::standard::temp_dir::TempDir,
+    _directory: PrivateDirectory,
     image: std::path::PathBuf,
+}
+
+/// The directories of the images this process still holds.
+static PRIVATE_DIRECTORIES: Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+fn private_directories()
+-> std::sync::MutexGuard<'static, std::collections::BTreeSet<std::path::PathBuf>> {
+    PRIVATE_DIRECTORIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A directory removed with the artifact in it, or by
+/// [`remove_private_plugin_images`].
+struct PrivateDirectory(switchy_fs::standard::temp_dir::TempDir);
+
+impl PrivateDirectory {
+    fn new() -> std::io::Result<Self> {
+        let directory = switchy_fs::standard::temp_dir::tempdir()?;
+        private_directories().insert(directory.path().to_path_buf());
+        Ok(Self(directory))
+    }
+}
+
+impl Drop for PrivateDirectory {
+    fn drop(&mut self) {
+        private_directories().remove(self.0.path());
+    }
+}
+
+/// Remove the private images of the libraries this process loaded.
+///
+/// Call it as the process ends. Libraries are not unloaded, so nothing else
+/// would, and each image keeps a plugin's library on disk after that version is
+/// gone. Until then the files stay for backtraces, which read them.
+///
+/// Windows does not remove a library that is loaded; its images stay.
+pub fn remove_private_plugin_images() {
+    let directories = std::mem::take(&mut *private_directories());
+    for directory in directories {
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
 
 /// Owner of the retained images dynamic artifacts are loaded from.
@@ -315,7 +358,7 @@ impl PrivateArtifact {
     /// An image already mapped once is registered already. Within one process
     /// each load still maps a file of its own (see [`first_mapping_here`]).
     fn retain(source: &Path) -> Result<(Self, String)> {
-        let directory = switchy_fs::standard::temp_dir::tempdir()?;
+        let directory = PrivateDirectory::new()?;
         #[cfg(unix)]
         {
             let retained = source
@@ -324,7 +367,7 @@ impl PrivateArtifact {
                 .and_then(|source| {
                     super::executable_identity::retain_executable_snapshot(
                         &source,
-                        directory.path(),
+                        directory.0.path(),
                         RETAINED_ARTIFACT_OWNER,
                     )
                 });
@@ -351,7 +394,7 @@ impl PrivateArtifact {
                 ),
             }
         }
-        let image = directory.path().join(
+        let image = directory.0.path().join(
             source
                 .file_name()
                 .ok_or_else(|| failure("artifact filename missing"))?,
