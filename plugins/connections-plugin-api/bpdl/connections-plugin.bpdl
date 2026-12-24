@@ -293,6 +293,16 @@ interface hosting-links {
     query live-links() -> list<live-link>;
 }
 
+// This machine's identity as a host.
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface hosting-identity {
+    // Become a new host: revoke every paired device and replace the host key.
+    // Hosting continues under the new key when it was on. For a machine whose
+    // disk was copied, which would otherwise share both with the original.
+    command reset() -> hosting-types.hosting-status;
+}
+
 @capability(CONNECTIONS_READ)
 @access(observe)
 interface hosting-state {
@@ -514,6 +524,7 @@ world connections {
     provide hosting-admin-state;
     provide hosting-observe;
     provide hosting-links;
+    provide hosting-identity;
     provide hosting-state;
     provide pairing-client-commands;
     provide peer-trust-commands;
@@ -553,6 +564,8 @@ cli-command connect "Attach to a saved host, or pair this device with a host" {
     option device-name: string
         value-name "NAME"
         summary "Name this device shows to the host owner (with --pair)";
+    option json: boolean
+        summary "Pair for a program: read the link from standard input, print JSON lines, do not attach";
 }
 
 cli-command remote-enable "Let paired devices reach this machine (host)" {
@@ -573,6 +586,13 @@ cli-command remote-pair "Print a one-time pairing link and approve a device (hos
     option name: string
         value-name "NAME"
         summary "Name for the device (default: the name it sends)";
+    option json: boolean
+        summary "Pair for a program: print JSON lines, read yes or no from standard input";
+}
+
+cli-command remote-reset "Give this machine a new host key and revoke every device (host)" {
+    path remote reset;
+    option yes: boolean summary "Do not ask for confirmation";
 }
 
 cli-command remote-list "List paired devices (host)" {
@@ -715,6 +735,7 @@ cli-help "remote list" { order 3; }
 cli-help "remote log" { order 11; }
 cli-help "remote pair" { order 2; }
 cli-help "remote rename" { order 9; }
+cli-help "remote reset" { order 13; }
 cli-help "remote revoke" { order 5; }
 cli-help "remote role" { order 6; }
 cli-help "remote status" { order 7; }

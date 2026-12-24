@@ -6,6 +6,7 @@ use crate::identity::DeviceKey;
 use crate::known_hosts::{KnownHost, KnownHosts, valid_alias};
 use crate::paired_hosts::{PairRequest, PairedHosts};
 use crate::transport::manager::{ConnectionManager, HostRoute, Refused};
+use bmux_connections_plugin_api::pair_json::DeviceLine;
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{CoreCliCommandRequest, NativeCommandContext};
@@ -50,13 +51,19 @@ pub async fn connect(context: &NativeCommandContext) -> Result<i32> {
             &paths,
             option(args, "--name"),
             option(args, "--device-name"),
+            flag(args, "--json"),
         )
         .await?;
+        if flag(args, "--json") {
+            return Ok(0);
+        }
         return attach(context, &alias, None).await;
     }
     ensure!(
-        option(args, "--name").is_none() && option(args, "--device-name").is_none(),
-        "--name and --device-name are only used with --pair"
+        option(args, "--name").is_none()
+            && option(args, "--device-name").is_none()
+            && !flag(args, "--json"),
+        "--name, --device-name and --json are only used with --pair"
     );
     let hosts = KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?;
     let Some(alias) = positions.first() else {
@@ -155,15 +162,23 @@ async fn pick_host(
 }
 
 /// Pair with the host whose link is pasted at a hidden prompt; returns the alias.
+/// With `json`, a program gives the link on standard input and reads
+/// [`DeviceLine`]s.
 async fn pair_interactively(
     paths: &bmux_config::ConfigPaths,
     alias: Option<String>,
     device_name: Option<String>,
+    json: bool,
 ) -> Result<String> {
     if let Some(alias) = &alias {
         valid_alias(alias)?;
     }
-    let link = super::blocking(|| prompt("Pairing link (input hidden): ", true)).await?;
+    let label = if json {
+        ""
+    } else {
+        "Pairing link (input hidden): "
+    };
+    let link = super::blocking(move || prompt(label, true)).await?;
     let request = PairRequest {
         link,
         alias,
@@ -171,10 +186,23 @@ async fn pair_interactively(
     };
     let (saved, route) = PairedHosts::new(paths.clone())
         .pair_with_route(request, |phrase| {
+            if json {
+                let _ = super::json_line(&DeviceLine::Phrase {
+                    phrase: phrase.to_string(),
+                });
+                return;
+            }
             println!("Verify on the host: {phrase}");
             println!("Waiting for the host owner to approve...");
         })
         .await?;
+    if json {
+        super::json_line(&DeviceLine::Paired {
+            alias: saved.alias.clone(),
+            host_key: saved.host_key,
+        })?;
+        return Ok(saved.alias);
+    }
     if let Some(failure) = &route.primary_failure {
         println!(
             "Paired through {} (the primary route failed: {failure}).",

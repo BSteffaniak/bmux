@@ -8,8 +8,9 @@ use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
-    hosting_links, hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands,
-    peer_trust_state, peer_trust_types, saved_host_types, saved_hosts_state, share_links,
+    hosting_identity, hosting_links, hosting_observe, hosting_state, pairing_client_commands,
+    peer_trust_commands, peer_trust_state, peer_trust_types, saved_host_types, saved_hosts_state,
+    share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::sync::Arc;
@@ -452,6 +453,16 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         })
         .await
         .map(device)
+    }
+}
+
+impl hosting_identity::v1::HostingIdentity for ConnectionsInstance {
+    async fn reset(&self, cx: &Call) -> author::Result<api::HostingStatus> {
+        require_local(cx).await?;
+        let host = self.hosting()?;
+        self.with_grants(cx, "connections-reset-identity", Host::reset)
+            .await?;
+        Ok(status(&host))
     }
 }
 

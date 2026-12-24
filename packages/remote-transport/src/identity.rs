@@ -22,6 +22,17 @@ struct KeyRecord {
     public: String,
 }
 
+/// The record of a newly generated key.
+fn generate(purpose: &str) -> Result<Vec<u8>> {
+    let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
+    Ok(serde_json::to_vec(&KeyRecord {
+        version: 1,
+        purpose: purpose.to_owned(),
+        secret: secret.to_bytes(),
+        public: secret.public().to_string(),
+    })?)
+}
+
 fn load_or_create(
     directory: &PrivateDirectory,
     name: &str,
@@ -31,14 +42,7 @@ fn load_or_create(
     let bytes = if let Some(bytes) = directory.read_record(&name, KEY_LIMIT)? {
         bytes
     } else {
-        let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
-        let record = KeyRecord {
-            version: 1,
-            purpose: purpose.to_owned(),
-            secret: secret.to_bytes(),
-            public: secret.public().to_string(),
-        };
-        directory.publish_record(&name, &serde_json::to_vec(&record)?)?
+        directory.publish_record(&name, &generate(purpose)?)?
     };
     // Never include secret-bearing parser input in diagnostics.
     let record: KeyRecord =
@@ -74,6 +78,20 @@ impl HostKey {
     pub fn load_or_create(state_dir: &Path) -> Result<Self> {
         let root = storage::connections_dir(state_dir)?;
         let directory = PrivateDirectory::open(&root)?;
+        load_or_create(&directory, "host.key", HOST_PURPOSE).map(Self)
+    }
+
+    /// Replace this machine's host key with a new one. Devices that pinned
+    /// the old key no longer recognize this machine. The caller holds the
+    /// [`HostLock`], so nothing hosts under the old key meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load_or_create`].
+    pub fn replace(state_dir: &Path, _lock: &HostLock) -> Result<Self> {
+        let root = storage::connections_dir(state_dir)?;
+        let directory = PrivateDirectory::open(&root)?;
+        directory.replace_record(c"host.key", &generate(HOST_PURPOSE)?)?;
         load_or_create(&directory, "host.key", HOST_PURPOSE).map(Self)
     }
 
@@ -190,6 +208,13 @@ mod tests {
         );
         let device = DeviceKey::load_or_create(root.path(), "default").unwrap();
         assert_ne!(device.public(), host.public());
+        let lock = HostLock::acquire(root.path()).unwrap();
+        let replaced = HostKey::replace(root.path(), &lock).unwrap();
+        assert_ne!(replaced.public(), host.public());
+        assert_eq!(
+            HostKey::load_or_create(root.path()).unwrap().public(),
+            replaced.public()
+        );
         assert_eq!(
             DeviceKey::load_or_create(root.path(), "default")
                 .unwrap()

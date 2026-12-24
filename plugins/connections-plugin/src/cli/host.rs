@@ -2,12 +2,13 @@
 //! They call the running server's owner-local services over the local socket.
 //! (`remote status` and `remote log` also work without a server: see
 //! `status`.)
-use super::{blocking, confirm, flag, option, positional, qr};
+use super::{blocking, confirm, flag, json_line, option, positional, qr};
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::hosting_types::{
     Device, DeviceRole, DeviceState, PairingEventKind,
 };
-use bmux_connections_plugin_api::{hosting_admin_state, hosting_commands};
+use bmux_connections_plugin_api::pair_json::HostLine;
+use bmux_connections_plugin_api::{hosting_admin_state, hosting_commands, hosting_identity};
 use bmux_error::{Context, Result, bail, ensure};
 use std::time::Duration;
 
@@ -115,6 +116,20 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
             hosting_commands::client::set_enabled(&mut client, false).await?;
             println!("Remote access disabled. Remote connections were closed.");
         }
+        "remote-reset" => {
+            if !flag(args, "--yes")
+                && !blocking(|| {
+                    confirm(
+                        "Every paired device loses access and must forget and pair with this machine again. Continue? [y/N] ",
+                    )
+                })
+                .await?
+            {
+                bail!("cancelled");
+            }
+            let status = hosting_identity::client::reset(&mut client).await?;
+            println!("This machine has a new host key: {}", status.endpoint_id);
+        }
         "remote-pair" => pair(&mut client, args).await?,
         "remote-list" => {
             let devices = hosting_admin_state::client::list_devices(&mut client).await?;
@@ -154,26 +169,19 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
     Ok(0)
 }
 
-async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
-    let role = option(args, "--role").map_or(Ok(DeviceRole::Full), |role| parse_role(&role))?;
-    let name = option(args, "--name");
-    ensure!(
-        positional(args, &["--role", "--name"]).is_empty(),
-        "usage: bmux remote pair [--role full|view-only] [--name NAME]"
-    );
-    let session =
-        hosting_commands::client::begin_pairing(client, role, name, PAIR_TTL_SECS).await?;
-    println!("Pairing link: {}", session.link);
+/// Show the link to a person, with a code for phones.
+fn print_invitation(link: &str) {
+    println!("Pairing link: {link}");
     // Phones get the https form: the bmux app opens it as a verified App
     // Link (no app chooser another app could claim), and its code works in
     // the app's own scanner too. The secret stays in the URL's fragment, which
     // never reaches a server.
-    let phone_link = crate::link::web_link(&session.link);
+    let phone_link = crate::link::web_link(link);
     println!("Phone link: {phone_link}");
     if let Some(code) = qr(&phone_link) {
         println!("{code}");
     }
-    if let Ok(link) = crate::link::PairingLink::decode(&session.link) {
+    if let Ok(link) = crate::link::PairingLink::decode(link) {
         println!(
             "Host key: {} (the phone shows it before pairing; check that it matches)",
             short(&link.host_key.to_string())
@@ -186,6 +194,23 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
         "The link works once and expires in {} minutes. Waiting for a device (Ctrl-C to stop)...",
         PAIR_TTL_SECS / 60
     );
+}
+
+async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
+    let role = option(args, "--role").map_or(Ok(DeviceRole::Full), |role| parse_role(&role))?;
+    let name = option(args, "--name");
+    ensure!(
+        positional(args, &["--role", "--name"]).is_empty(),
+        "usage: bmux remote pair [--role full|view-only] [--name NAME] [--json]"
+    );
+    let session =
+        hosting_commands::client::begin_pairing(client, role, name, PAIR_TTL_SECS).await?;
+    let json = flag(args, "--json");
+    if json {
+        json_line(&HostLine::Link { link: session.link })?;
+    } else {
+        print_invitation(&session.link);
+    }
     // Ctrl-C ends the pairing session on the host too, so the link stops
     // working at once rather than when it expires. Where no interrupt can be
     // caught, Ctrl-C ends the command as before.
@@ -202,7 +227,7 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
                 }
             };
             let interrupted = switchy_async::select! {
-                result = wait_for_requests(client, &session.session_id, role) => Some(result),
+                result = wait_for_requests(client, &session.session_id, role, json) => Some(result),
                 () = interrupted => None,
             };
             if let Some(result) = interrupted {
@@ -216,16 +241,44 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
                 std::process::exit(130);
             }
         }
-        None => wait_for_requests(client, &session.session_id, role).await,
+        None => wait_for_requests(client, &session.session_id, role, json).await,
     };
     let _ = hosting_commands::client::end_pairing(client, session.session_id.clone()).await;
     result
+}
+
+/// Let the program reading the lines decide one request. Pairing ends either
+/// way: a program that says no does not wait for another device.
+async fn answer_request(
+    client: &mut BmuxClient,
+    session_id: &str,
+    request_id: String,
+    device_name: String,
+    phrase: String,
+) -> Result<()> {
+    json_line(&HostLine::Request {
+        device_name,
+        phrase,
+    })?;
+    let approve = blocking(|| confirm("")).await.unwrap_or(false);
+    let device = hosting_commands::client::decide_pairing(
+        client,
+        session_id.to_owned(),
+        request_id,
+        approve,
+    )
+    .await?
+    .context("the device was rejected")?;
+    json_line(&HostLine::Paired {
+        device_name: device.name,
+    })
 }
 
 async fn wait_for_requests(
     client: &mut BmuxClient,
     session_id: &str,
     role: DeviceRole,
+    json: bool,
 ) -> Result<()> {
     loop {
         let event = hosting_commands::client::next_pairing_event(
@@ -236,6 +289,7 @@ async fn wait_for_requests(
         .await?;
         match event.kind {
             PairingEventKind::Idle => {}
+            PairingEventKind::Withdrawn if json => {}
             PairingEventKind::Withdrawn => println!("The waiting device disconnected."),
             PairingEventKind::Ended => {
                 if event.reason.as_deref() == Some("contested") {
@@ -251,6 +305,16 @@ async fn wait_for_requests(
             PairingEventKind::Request => {
                 let request_id = event.request_id.context("pairing request without id")?;
                 let name = event.device_name.unwrap_or_default();
+                if json {
+                    return answer_request(
+                        client,
+                        session_id,
+                        request_id,
+                        name,
+                        event.phrase.unwrap_or_default(),
+                    )
+                    .await;
+                }
                 let key = event.device_key.unwrap_or_default();
                 println!();
                 println!("Device requesting access: {name} ({})", short(&key));

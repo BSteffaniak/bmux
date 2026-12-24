@@ -140,7 +140,7 @@ pub fn host_name() -> String {
 pub struct Host {
     state_dir: PathBuf,
     settings: RemoteSettings,
-    key: HostKey,
+    key: Mutex<HostKey>,
     sessions: Arc<Sessions>,
     hosting: Mutex<Option<Hosting>>,
     warning: Mutex<Option<String>>,
@@ -152,7 +152,7 @@ impl Host {
     pub fn new(state_dir: &Path, settings: RemoteSettings) -> Result<Self> {
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
-            key: HostKey::load_or_create(state_dir)?,
+            key: Mutex::new(HostKey::load_or_create(state_dir)?),
             settings,
             sessions: Arc::default(),
             hosting: Mutex::new(None),
@@ -160,6 +160,10 @@ impl Host {
             ingress: Mutex::new(None),
             forward: Mutex::new(None),
         })
+    }
+
+    fn key(&self) -> HostKey {
+        lock(&self.key).clone()
     }
 
     pub fn set_ingress(&self, ingress: Option<IngressPort>) {
@@ -197,7 +201,7 @@ impl Host {
         Status {
             enabled: hosting.is_some(),
             source: self.source(preference(&self.state_dir).ok().flatten()),
-            endpoint_id: self.key.public().to_string(),
+            endpoint_id: self.key().public().to_string(),
             bound_addrs,
             relay_mode: crate::relay::name(&self.settings.relay),
             relay: relay.url,
@@ -223,7 +227,7 @@ impl Host {
         links: bool,
     ) -> Vec<(&'static str, bmux_plugin_sdk::rt::quic::EndpointConfig)> {
         let primary = crate::transport::config(
-            self.key.secret(),
+            self.key().secret(),
             &self.settings.relay,
             self.settings.bind_addr,
             &self.settings.external_addrs,
@@ -249,7 +253,9 @@ impl Host {
                             .bind_addr
                             .map(|addr| SocketAddr::new(addr.ip(), 0)),
                         external_addrs: Vec::new(),
-                        ..bmux_plugin_sdk::rt::quic::EndpointConfig::new(self.key.secret().clone())
+                        ..bmux_plugin_sdk::rt::quic::EndpointConfig::new(
+                            self.key().secret().clone(),
+                        )
                     }
                 };
                 (crate::relay::home_name(&home), config)
@@ -310,8 +316,8 @@ impl Host {
             trust: Arc::clone(&trust),
             sessions: Arc::clone(&self.sessions),
             ingress,
-            host_key: self.key.public(),
-            host_secret: self.key.secret().clone(),
+            host_key: self.key().public(),
+            host_secret: self.key().secret().clone(),
             refusals: Arc::default(),
             forward: lock(&self.forward).clone(),
             link_tuning: self.settings.link_tuning,
@@ -391,6 +397,26 @@ impl Host {
         Ok(self.status())
     }
 
+    /// Make this machine a new host: every paired device is revoked and the
+    /// host key replaced, then hosting continues as it was. For a machine
+    /// whose disk was copied, which would otherwise share both with the
+    /// original.
+    pub fn reset(&self, grants: &dyn RoleGrants) -> Result<()> {
+        for device in self.list_devices(grants)? {
+            if device.state != DeviceState::Revoked {
+                self.revoke(&device.key, grants)?;
+            }
+        }
+        let hosted = lock(&self.hosting).is_some();
+        self.stop()?;
+        let key = HostKey::replace(&self.state_dir, &HostLock::acquire(&self.state_dir)?)?;
+        *lock(&self.key) = key;
+        if hosted {
+            self.start(grants)?;
+        }
+        Ok(())
+    }
+
     /// Run `f` on the trust store: the hosting one, or one opened briefly.
     fn with_trust<T>(
         &self,
@@ -456,7 +482,7 @@ impl Host {
     ) -> Result<(Device, bool)> {
         let key = crate::peer_trust::canonical_key(device_key).context("invalid device key")?;
         ensure!(
-            key != self.key.public().to_string(),
+            key != self.key().public().to_string(),
             "a host never admits its own host key as a device"
         );
         crate::known_hosts::valid_alias(name).context("invalid device name")?;
@@ -528,7 +554,7 @@ impl Host {
             |hosting| self.address_hints(&hosting.listener.endpoints()),
         );
         Ok(crate::peer_trust::TransportIdentity {
-            host_key: self.key.public().to_string(),
+            host_key: self.key().public().to_string(),
             device_key: device.public().to_string(),
             addrs,
             relay,
@@ -635,7 +661,7 @@ impl Host {
         let opened = self.sessions.open(role, name, ttl)?;
         let (addrs, relay) = self.address_hints(&endpoints);
         let link = PairingLink {
-            host_key: self.key.public(),
+            host_key: self.key().public(),
             secret: opened.secret,
             relay,
             addrs,

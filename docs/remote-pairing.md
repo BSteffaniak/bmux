@@ -65,6 +65,30 @@ reached; a refusal is final), the device tries once more through its standby
 relay, bmux's under `auto`, where the host has an endpoint too, and prints
 `Paired through the bmux relay <url> (the primary route failed: ...)`.
 
+### Pairing from a program
+
+A program that controls both machines, over SSH for example, can pair them.
+With `--json` both commands print one JSON object per line and ask nothing:
+
+```sh
+bmux remote pair --json              # on the host
+bmux connect --pair --json --name desk   # on the device; does not attach
+```
+
+1. The host prints `{"event":"link","link":"…"}`. Write the link to the device
+   command's standard input, never to its arguments or a log.
+2. The device prints `{"event":"phrase","phrase":"…"}` and the host
+   `{"event":"request","device_name":"…","phrase":"…"}`.
+3. Write `yes` to the host command's standard input only when the phrases are
+   equal. Anything else rejects the device and ends the session.
+4. Both print `{"event":"paired",…}` and exit; the device's has the saved
+   `alias` and `host_key`.
+
+[`bmux machine`](../plugins/machines-plugin/README.md) pairs remote machines
+this way.
+
+### How the phrase works
+
 The phrase is derived from the host key, the device key, the link secret, the
 requested role and the protocol version, so a copied link used from another
 device shows a different phrase. The host refuses a session after five wrong
@@ -100,10 +124,16 @@ bmux remote revoke laptop             # closes its connections now
 bmux remote status                    # hosting, host key, devices, live connections
 bmux remote log                       # audit log: pairings, revocations, connections
 bmux remote disable                   # stops hosting and closes every remote connection
+bmux remote reset                     # new host key; revokes every device
 ```
 
 A revoked device is refused right after the QUIC handshake when it reconnects,
 and is told that it was revoked.
+
+`remote reset` makes the machine a new host. Use it on a machine whose disk was
+copied from another: the copy has the original's host key and paired devices, so
+each could stand in for the other until one of them is reset. Devices that saved
+the old key refuse to connect until they forget this host and pair again.
 
 ## Status, diagnosis and the audit log
 

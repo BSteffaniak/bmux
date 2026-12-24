@@ -428,6 +428,36 @@ async fn hosting_policy_and_single_host_lock() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reset_host_is_a_new_host() {
+    host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
+        pair_device(&fixture, &manager, true).await.unwrap();
+        let before = route(&fixture);
+        blocking(|| fixture.host.reset(&fixture.grants)).unwrap();
+        assert!(fixture.host.status().enabled, "hosting continues");
+        let after = route(&fixture);
+        assert_ne!(after.host_key, before.host_key);
+        assert_eq!(
+            HostKey::load_or_create(fixture.root.path())
+                .unwrap()
+                .public(),
+            after.host_key
+        );
+        let devices = fixture.host.list_devices(&fixture.grants).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].state, DeviceState::Revoked);
+        assert!(
+            crate::connector::open_stream(&manager, &after, HANG_GUARD)
+                .await
+                .is_err()
+        );
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_changed_host_key_is_reported_as_such() {
     host_scope(async move {
         let fixture = hosting();

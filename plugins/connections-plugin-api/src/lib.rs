@@ -7,6 +7,8 @@
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
+pub mod pair_json;
+
 bmux_plugin_schema_macros::schema! {
     source: "bpdl/connections-plugin.bpdl",
     export: export_schema,

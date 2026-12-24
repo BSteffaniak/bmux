@@ -82,6 +82,12 @@ pub fn prompt(label: &str, secret: bool) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// Print one line of a pairing for a program.
+pub fn json_line(line: &impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string(line)?);
+    Ok(())
+}
+
 /// Ask `question` (ending in `[y/N] `); only `y`/`yes` agrees.
 pub fn confirm(question: &str) -> Result<bool> {
     let answer = prompt(question, false)?;

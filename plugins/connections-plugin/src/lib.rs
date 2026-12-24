@@ -44,9 +44,9 @@ use bmux_connections_plugin_client::{config, connector, kiosk_attach::KioskAttac
 use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, relay, storage, trust};
 
 use bmux_connections_plugin_api::{
-    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_links,
-    hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
-    saved_hosts_state, share_links,
+    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_identity,
+    hosting_links, hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands,
+    peer_trust_state, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
@@ -198,6 +198,7 @@ impl Plugin for ConnectionsInstance {
             .provide::<dyn hosting_admin_state::v1::HostingAdminState>()
             .provide::<dyn hosting_observe::v1::HostingObserve>()
             .provide::<dyn hosting_links::v1::HostingLinks>()
+            .provide::<dyn hosting_identity::v1::HostingIdentity>()
             .provide::<dyn hosting_state::v1::HostingState>()
             .provide::<dyn pairing_client_commands::v1::PairingClientCommands>()
             .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()
@@ -209,6 +210,7 @@ impl Plugin for ConnectionsInstance {
             "remote-enable",
             "remote-disable",
             "remote-pair",
+            "remote-reset",
             "remote-list",
             "remote-revoke",
             "remote-role",
