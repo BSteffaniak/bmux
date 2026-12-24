@@ -5,6 +5,8 @@
 //! `--target NAME` works with an installed plugin too, whose own connections
 //! could not leave its library.
 
+// On Linux, the connection futures hold a deep nest of network link types.
+#![recursion_limit = "256"]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions, clippy::missing_errors_doc)]
