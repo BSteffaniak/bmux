@@ -1,0 +1,46 @@
+name: Bterm smoke (temporary)
+on:
+  push:
+    branches: [hw/bterm-smoke]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bterm-smoke-tmp
+  cancel-in-progress: true
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Bundle of an earlier run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51417630999 -n 'Bterm-${{ matrix.target }}' -D dist/Bterm
+          find dist/Bterm -type f \( -name 'bterm*' -o -name 'bmux*' \) ! -name '*.json' -exec chmod +x {} +
+      - name: Linux display and software Vulkan
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+      - name: Window smoke test
+        shell: bash
+        timeout-minutes: 10
+        run: python3 scripts/smoke-bterm.py --bundle dist/Bterm --out smoke-bterm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: Bterm-smoke-${{ matrix.target }}
+          path: smoke-bterm
