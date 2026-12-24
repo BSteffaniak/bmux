@@ -158,6 +158,7 @@ members = [
     "packages/svg",
     "packages/layout",
     "packages/js",
+    "packages/js-host",
     "packages/paint",
     "packages/toml",
     "packages/connections-admin",
@@ -307,6 +308,7 @@ bmux_bench_cli = { version = "0.0.1-alpha.5", default-features = false, path = "
 bmux_build_flavour = { version = "0.0.1-alpha.5", default-features = false, path = "packages/build-flavour" }
 bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/frontend-runtime" }
 bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
+bmux_js_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-host" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }
 bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-support" }
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }
@@ -348,8 +350,6 @@ bmux_attach_pipeline_models = { version = "0.0.1-alpha.5", default-features = fa
 bmux_attach_token_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-token-state" }
 bmux_attach_view_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-view-protocol" }
 bmux_boat_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/boat-plugin" }
-bmux_ssh_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/ssh-plugin" }
-bmux_github_machines_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/github-machines-plugin" }
 bmux_broadcast_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin" }
 bmux_broadcast_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin-api" }
 bmux_canvas = { version = "0.0.1-alpha.5", default-features = false, path = "packages/canvas" }
@@ -391,6 +391,7 @@ bmux_feeds = { version = "0.0.1-alpha.5", default-features = false, path = "pack
 bmux_fingerprint = { version = "0.0.1-alpha.5", default-features = false, path = "packages/fingerprint" }
 bmux_fonts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/fonts" }
 bmux_gif = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gif" }
+bmux_github_machines_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/github-machines-plugin" }
 bmux_gpu = { version = "0.0.1-alpha.5", default-features = false, path = "packages/gpu" }
 bmux_html = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html" }
 bmux_html_models = { version = "0.0.1-alpha.5", default-features = false, path = "packages/html/models" }
@@ -463,6 +464,7 @@ bmux_slots = { version = "0.0.1-alpha.5", default-features = false, path = "pack
 bmux_snapshot_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/snapshot-protocol" }
 bmux_snapshot_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/snapshot-runtime" }
 bmux_socket_path = { version = "0.0.1-alpha.5", default-features = false, path = "packages/socket-path" }
+bmux_ssh_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/ssh-plugin" }
 bmux_svg = { version = "0.0.1-alpha.5", default-features = false, path = "packages/svg" }
 bmux_syntax_render = { version = "0.0.1-alpha.5", default-features = false, path = "packages/syntax-render" }
 bmux_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/terminal" }
@@ -756,6 +758,7 @@ moosicbox_assert             = { git = "https://github.com/MoosicBox/MoosicBox",
 moosicbox_env_utils          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 moosicbox_json_utils         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 moosicbox_profiles           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
+sshenv_vault                 = { git = "https://github.com/BSteffaniak/sshenv", branch = "master" }
 switchy                      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_async                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_async_macros         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
@@ -770,7 +773,6 @@ switchy_random               = { git = "https://github.com/MoosicBox/MoosicBox",
 switchy_schema               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_time                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_uuid                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
-sshenv_vault                 = { git = "https://github.com/BSteffaniak/sshenv", branch = "master" }
 
 # To develop against a local MoosicBox checkout:
 # [patch."https://github.com/MoosicBox/MoosicBox"]

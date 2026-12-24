@@ -1,0 +1,76 @@
+//! Runs the scripts of `corpus/` and compares what they print with what Node printed (the
+//! `.out` file next to each), and those of `golden/`, whose output is this host's own.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+fn directory(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(name)
+}
+
+/// Runs `file` and compares its standard output with `FILE.out`.
+fn check(file: &Path) -> Result<(), String> {
+    let run = support::run(file, &["one", "two three"]);
+    let mut recorded = file.as_os_str().to_owned();
+    recorded.push(".out");
+    let expected = std::fs::read_to_string(&recorded).unwrap_or_default();
+    // Paths and what goes to standard error are not in the recording.
+    let root = directory("").to_string_lossy().into_owned();
+    let output = run.out.replace(&root, "");
+    if output == expected {
+        return Ok(());
+    }
+    let line = output
+        .lines()
+        .zip(expected.lines())
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| output.lines().count().min(expected.lines().count()));
+    Err(format!(
+        "{} differs from its recording at line {}:\n  printed  {:?}\n  recorded {:?}\nstderr: {}",
+        file.display(),
+        line + 1,
+        output.lines().nth(line),
+        expected.lines().nth(line),
+        run.err,
+    ))
+}
+
+fn check_directory(directory: &Path) {
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "js" || e == "mjs"))
+        .collect();
+    scripts.sort();
+    assert!(!scripts.is_empty());
+    let failures: Vec<String> = scripts.iter().filter_map(|s| check(s).err()).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn scripts_print_what_node_prints() {
+    check_directory(&directory("corpus"));
+}
+
+#[test]
+fn modules_print_what_node_prints() {
+    for script in ["main.mjs", "plain/script.js"] {
+        check(&directory("corpus/modules").join(script)).unwrap();
+    }
+}
+
+#[test]
+fn inspected_values_print_as_recorded() {
+    check_directory(&directory("golden"));
+    for entry in std::fs::read_dir(directory("golden")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "out") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let control = text.chars().find(|c| c.is_control() && *c != '\n');
+            assert_eq!(control, None, "{}", path.display());
+        }
+    }
+}

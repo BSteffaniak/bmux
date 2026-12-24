@@ -1,0 +1,54 @@
+[
+   2,  3,  5,  7, 11, 13,
+  17, 19, 23, 29, 31, 37,
+  41, 43, 47
+]
+1 + 2 * 3 = 7
+(1 + 2) * -3 = -9
+10 / 4 - 1.5 = 1
+[
+  { number: '1', operator: undefined },
+  { number: undefined, operator: '+' },
+  { number: undefined, operator: '(' },
+  { number: '2', operator: undefined },
+  { number: undefined, operator: ')' }
+]
+[Object: null prototype] {
+  a: [
+    { name: 'Ann', team: 'a', age: 31 },
+    { name: 'Cy', team: 'a', age: 42 }
+  ],
+  b: [ { name: 'Bob', team: 'b', age: 25 } ]
+}
+[
+  'Bob: {"team":"b","age":25}',
+  'Ann: {"team":"a","age":31}',
+  'Cy: {"team":"a","age":42}'
+]
+9969216677189303386214405760200n 149
+0 0
+0 1
+1 0
+1 1
+{ raw: [ 'a', '\\n', '' ], v: [ 1, 2 ] }
+[ 1, 2, 3 ] olléh aBc abx
+{
+  "a": [
+    1,
+    {
+      "b": 2
+    }
+  ],
+  "d": "1970-01-01T00:00:00.000Z"
+}
+3fc00000
+1 false
+[ 1, 2, 3, 4 ] [ 'a0', 'b1', 'c2' ] 0.30000000000000004 11001 1e+21 0.3333333333333333
+2024-02-29T00:00:00.000Z 1,234,567.891
+a
+b
+[
+  { status: 'fulfilled', value: 1 },
+  { status: 'rejected', reason: 'no' }
+]
+2 fast

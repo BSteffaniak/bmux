@@ -6263,6 +6263,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_js_host"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_js",
+ "switchy_url",
+]
+
+[[package]]
 name = "bmux_keybind"
 version = "0.0.1-alpha.5"
 dependencies = [

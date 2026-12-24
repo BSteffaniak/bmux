@@ -1,0 +1,31 @@
+[
+  '\x1B]0;title\x07\x9B1m\r',
+  '\x1B]0;title\x07\x9B1m\r\x1B]0;title\x07\x9B1m\r'
+] { '\x1B]0;title\x07\x9B1m\r': 1, Symbol(\x1B]0;title\x07\x9B1m\r): 2 } Symbol(\x1B]0;title\x07\x9B1m\r)
+/\x1B]0;title\x07\x9B1m\r/ { '\x1B]0;title\x07\x9B1m\r': [Function: \x1B]0;title\x07\x9B1m\r] } { '\x1B]0;title\x07\x9B1m\r': [Getter] }
+\x1B]0;title\x07\x9B1m\r {} [class \x1B]0;title\x07\x9B1m\r] { name: '\x1B]0;title\x07\x9B1m\r' } [String: '\x1B]0;title\x07\x9B1m\r'] [Symbol: Symbol(\x1B]0;title\x07\x9B1m\r)]
+\x1B]0;title\x07\x9B1m\r: \x1B]0;title\x07\x9B1m\r
+    at golden/hostile.js:7:15
+[
+  \x1B]0;title\x07\x9B1m\r
+      at \x1B]0;title\x07\x9B1m\r
+] Map(1) { '\x1B]0;title\x07\x9B1m\r' => '\x1B]0;title\x07\x9B1m\r' } Set(1) { '\x1B]0;title\x07\x9B1m\r' }
+URLSearchParams {
+  '\x1B]0;title\x07\x9B1m\r' => '\x1B]0;title\x07\x9B1m\r'
+}
+┌─────────┬────────────────────────────┐
+│ (index) │ \x1B]0;title\x07\x9B1m\r   │
+├─────────┼────────────────────────────┤
+│ 0       │ '\x1B]0;title\x07\x9B1m\r' │
+└─────────┴────────────────────────────┘
+┌──────────────────────────┬────────┐
+│ (index)                  │ Values │
+├──────────────────────────┼────────┤
+│ \x1B]0;title\x07\x9B1m\r │ 1      │
+└──────────────────────────┴────────┘
+'\x1B]0;title\x07\x9B1m\r' { esc: '\x1B]0;title\x07\x9B1m\r' }
+{} [ {} ]
+{ constructor: [Getter], a: 1, Symbol(Symbol.toStringTag): [Getter] }
+[Error]
+{ deep: { deep: [Object] } }
+Object <Object <Object <Object <Complex prototype>>>> {}

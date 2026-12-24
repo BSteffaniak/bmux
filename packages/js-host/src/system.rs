@@ -1,0 +1,135 @@
+//! What a host takes from the operating system.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// An output stream of the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// Standard output.
+    Out,
+    /// Standard error.
+    Err,
+}
+
+/// The operating system as a host sees it, so tests can capture output and control time.
+pub trait System {
+    /// Writes `bytes` to `stream` and flushes it.
+    ///
+    /// # Errors
+    ///
+    /// * The stream cannot be written to (its reader is gone, for one).
+    fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
+
+    /// The text of a file.
+    ///
+    /// # Errors
+    ///
+    /// * The file cannot be read or is not UTF-8.
+    fn read(&self, path: &Path) -> io::Result<String>;
+
+    /// The absolute path of an existing file, with symbolic links resolved.
+    ///
+    /// # Errors
+    ///
+    /// * The file does not exist or cannot be reached.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// Milliseconds since the Unix epoch (`Date.now()`).
+    fn wall_ms(&self) -> f64;
+
+    /// Time since the system object was made; never goes back.
+    fn elapsed(&self) -> Duration;
+
+    /// Waits for `duration`.
+    fn sleep(&self, duration: Duration);
+
+    /// Where `Math.random()` starts.
+    fn random_seed(&self) -> u64;
+
+    /// The IANA name of the local time zone, when it is known.
+    fn time_zone(&self) -> Option<String>;
+}
+
+/// The process's own operating system.
+#[derive(Debug)]
+pub struct NativeSystem {
+    start: Instant,
+}
+
+impl NativeSystem {
+    /// A system whose clock starts now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Default for NativeSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl System for NativeSystem {
+    fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        fn all(mut to: impl Write, bytes: &[u8]) -> io::Result<()> {
+            to.write_all(bytes)?;
+            to.flush()
+        }
+        match stream {
+            Stream::Out => all(io::stdout().lock(), bytes),
+            Stream::Err => all(io::stderr().lock(), bytes),
+        }
+    }
+
+    fn read(&self, path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let path = std::fs::canonicalize(path)?;
+        // Windows answers with a verbatim path (`\\?\C:\...`), which URLs cannot hold.
+        #[cfg(windows)]
+        if let Some(plain) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
+            && !plain.starts_with("UNC")
+        {
+            return Ok(PathBuf::from(plain));
+        }
+        Ok(path)
+    }
+
+    fn wall_ms(&self) -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| (d.as_secs_f64() * 1000.0).floor())
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    fn random_seed(&self) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        // Keyed by the operating system's entropy.
+        std::hash::RandomState::new().build_hasher().finish()
+    }
+
+    fn time_zone(&self) -> Option<String> {
+        if let Some(zone) = std::env::var("TZ").ok().filter(|z| !z.is_empty()) {
+            return Some(zone.trim_start_matches(':').to_string());
+        }
+        // The file is a link into the zone database, whose paths are zone names.
+        let path = std::fs::canonicalize("/etc/localtime").ok()?;
+        let path = path.to_str()?;
+        let (_, zone) = path.split_once("/zoneinfo/")?;
+        Some(zone.to_string())
+    }
+}

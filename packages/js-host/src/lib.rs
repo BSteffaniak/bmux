@@ -1,0 +1,22 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! A host for running JavaScript files on `bmux_js`, without a document.
+//!
+//! [`Host`] gives scripts a console, timers, `queueMicrotask`, modules from files, `process`,
+//! `URL`, text encoding and `structuredClone`, runs their event loop to its end, and says how
+//! they ended ([`Stop`], [`Host::finish`]). Scripts reach the operating system only through a
+//! [`System`], and run under the bounds of [`Limits`].
+
+mod console;
+mod data;
+mod host;
+pub mod inspect;
+mod process;
+mod resolve;
+mod system;
+mod timers;
+
+pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
+pub use system::{NativeSystem, Stream, System};

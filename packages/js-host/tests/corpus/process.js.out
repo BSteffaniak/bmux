@@ -1,0 +1,8 @@
+4 true [ 'one', 'two three' ]
+string undefined true number
+true string string undefined
+no line feed; bytes
+TypeError
+TypeError
+[object process]
+last words

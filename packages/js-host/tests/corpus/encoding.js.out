@@ -1,0 +1,33 @@
+utf-8 Uint8Array(13) [
+  104, 195, 169, 226,
+  130, 172, 240, 159,
+  152, 128, 239, 191,
+  189
+] Uint8Array(0) [] Uint8Array(2) [ 49, 50 ]
+{ read: 3, written: 5 } { read: 1, written: 1 }
+utf-8 false false  hi
+a��b 1
+€😀
+TypeError
+RangeError
+hi hij
+true true true false true bad
+<ref *1> {
+  a: [ 1, <1 empty item>, 3 ],
+  d: 1970-01-01T00:00:00.005Z,
+  r: /x/gi,
+  m: Map(1) { { n: 1 } => { n: 1 } },
+  s: Set(1) { 1 },
+  big: 1n,
+  u: undefined,
+  bytes: Uint8Array(2) [ 1, 2 ],
+  box: [String: 's'],
+  self: [Circular *1]
+}
+{ x: 1 }
+DataCloneError 25 true true
+DataCloneError 25 true true
+DataCloneError 25 true true
+DataCloneError 25 true true
+4 0
+AbortError 0 DataCloneError: m

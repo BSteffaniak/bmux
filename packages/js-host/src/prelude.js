@@ -1,0 +1,400 @@
+// The classes of the web platform a script expects without a document. `(natives, global)` is
+// called once, before any script; `natives` are the functions of data.rs. Returns what the host
+// keeps: the symbol whose method tells the inspector how to show an object: `[name, object]`, or
+// `[name, array of pairs]`.
+(function (natives, global) {
+  "use strict";
+  // Built-ins as they are now: scripts may replace them later.
+  const { parseUrl, setUrl, formParse, formSerialize, encode, encodingFor, decode, cloneKind } = natives;
+  const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+  const { defineProperty, setPrototypeOf, keys: objectKeys } = Object;
+  const { from: arrayFrom, isArray } = Array;
+  const wellFormed = uncurry(String.prototype.toWellFormed);
+  const usv = (value) => wellFormed(`${value}`);
+  const iterator = Symbol.iterator;
+  const show = Symbol("inspect");
+
+  const define = (name, value) => defineProperty(global, name, { value, writable: true, enumerable: false, configurable: true });
+  const tag = (Class, name) => defineProperty(Class.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  const enumerable = (Class, names) => { for (const name of names) defineProperty(Class.prototype, name, { enumerable: true }); };
+
+  // ---------- DOMException ----------
+  const codes = {
+    __proto__: null, IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5,
+    NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11,
+    SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17,
+    SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23,
+    InvalidNodeTypeError: 24, DataCloneError: 25,
+  };
+  class DOMException extends Error {
+    #name;
+    constructor(message = "", options = "Error") {
+      super(`${message}`);
+      const named = options !== null && typeof options === "object";
+      this.#name = `${named ? (options.name ?? "Error") : options}`;
+      if (named && "cause" in options) defineProperty(this, "cause", { value: options.cause, writable: true, configurable: true });
+    }
+    get name() { return this.#name; }
+    get code() { return codes[this.#name] ?? 0; }
+  }
+  tag(DOMException, "DOMException");
+  define("DOMException", DOMException);
+
+  // ---------- URL ----------
+  const pairs = (flat) => { const out = []; for (let i = 0; i + 1 < flat.length; i += 2) out[out.length] = [flat[i], flat[i + 1]]; return out; };
+  const missing = (method, need, got) => new TypeError(`${method}: ${need} argument${need > 1 ? "s" : ""} required, but only ${got} present`);
+  let attach; // Links the parameters to the URL they belong to.
+  let reset; // Replaces them when that URL changes.
+  class URLSearchParams {
+    #list = [];
+    #changed = null;
+    static {
+      attach = (params, changed) => { params.#changed = changed; };
+      reset = (params, search) => { params.#list = pairs(formParse(search)); };
+    }
+    constructor(init = undefined) {
+      if (init === undefined || init === null) return;
+      if (typeof init !== "object" && typeof init !== "function") {
+        this.#list = pairs(formParse(usv(init)));
+      } else if (init[iterator] !== undefined && init[iterator] !== null) {
+        for (const pair of init) {
+          const items = pair !== null && typeof pair === "object" ? arrayFrom(pair) : [];
+          if (items.length !== 2) throw new TypeError("URLSearchParams: each query pair must be an iterable [name, value] tuple");
+          this.#list.push([usv(items[0]), usv(items[1])]);
+        }
+      } else {
+        for (const key of Reflect.ownKeys(init)) {
+          if (Object.prototype.propertyIsEnumerable.call(init, key)) this.#list.push([usv(key), usv(init[key])]);
+        }
+      }
+    }
+    #update() { if (this.#changed) this.#changed(this.toString()); }
+    get size() { return this.#list.length; }
+    append(name, value) {
+      if (arguments.length < 2) throw missing("URLSearchParams.append", 2, arguments.length);
+      this.#list.push([usv(name), usv(value)]);
+      this.#update();
+    }
+    delete(name, value = undefined) {
+      if (arguments.length < 1) throw missing("URLSearchParams.delete", 1, 0);
+      name = usv(name);
+      if (value !== undefined) value = usv(value);
+      this.#list = this.#list.filter((e) => e[0] !== name || (value !== undefined && e[1] !== value));
+      this.#update();
+    }
+    get(name) {
+      if (arguments.length < 1) throw missing("URLSearchParams.get", 1, 0);
+      name = usv(name);
+      const entry = this.#list.find((e) => e[0] === name);
+      return entry ? entry[1] : null;
+    }
+    getAll(name) {
+      if (arguments.length < 1) throw missing("URLSearchParams.getAll", 1, 0);
+      name = usv(name);
+      return this.#list.filter((e) => e[0] === name).map((e) => e[1]);
+    }
+    has(name, value = undefined) {
+      if (arguments.length < 1) throw missing("URLSearchParams.has", 1, 0);
+      name = usv(name);
+      if (value !== undefined) value = usv(value);
+      return this.#list.some((e) => e[0] === name && (value === undefined || e[1] === value));
+    }
+    set(name, value) {
+      if (arguments.length < 2) throw missing("URLSearchParams.set", 2, arguments.length);
+      name = usv(name); value = usv(value);
+      const at = this.#list.findIndex((e) => e[0] === name);
+      if (at < 0) this.#list.push([name, value]);
+      else {
+        this.#list[at][1] = value;
+        this.#list = this.#list.filter((e, i) => i <= at || e[0] !== name);
+      }
+      this.#update();
+    }
+    sort() {
+      // By UTF-16 code units; the sort is stable.
+      this.#list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      this.#update();
+    }
+    forEach(callback, thisArg = undefined) {
+      if (typeof callback !== "function") throw new TypeError("URLSearchParams.forEach: the callback must be a function");
+      for (let i = 0; i < this.#list.length; i++) callback.call(thisArg, this.#list[i][1], this.#list[i][0], this);
+    }
+    *#each(pick) { for (let i = 0; i < this.#list.length; i++) yield pick(this.#list[i]); }
+    keys() { return this.#each((e) => e[0]); }
+    values() { return this.#each((e) => e[1]); }
+    entries() { return this.#each((e) => [e[0], e[1]]); }
+    toString() { return formSerialize(this.#list.flat()); }
+    [show]() { return ["URLSearchParams", this.#list.map((e) => [e[0], e[1]])]; }
+  }
+  defineProperty(URLSearchParams.prototype, iterator, { value: URLSearchParams.prototype.entries, writable: true, configurable: true });
+  tag(URLSearchParams, "URLSearchParams");
+  enumerable(URLSearchParams, ["size", "append", "delete", "get", "getAll", "has", "set", "sort", "forEach", "keys", "values", "entries", "toString"]);
+
+  // Positions in the array of parts the natives return.
+  const HREF = 0, PROTOCOL = 1, USERNAME = 2, PASSWORD = 3, HOST = 4, HOSTNAME = 5, PORT = 6, PATHNAME = 7, SEARCH = 8, HASH = 9, ORIGIN = 10;
+  const parse = (url, base) => parseUrl(usv(url), base === undefined ? undefined : usv(base));
+  class URL {
+    #parts;
+    #params = null;
+    constructor(url, base = undefined) {
+      if (arguments.length < 1) throw missing("URL", 1, 0);
+      const parts = parse(url, base);
+      if (parts === null) {
+        const error = new TypeError("Invalid URL");
+        error.code = "ERR_INVALID_URL";
+        error.input = usv(url);
+        if (base !== undefined) error.base = usv(base);
+        throw error;
+      }
+      this.#parts = parts;
+    }
+    #set(part, value) {
+      const parts = setUrl(this.#parts[HREF], part, usv(value));
+      if (parts === null) return false;
+      this.#parts = parts;
+      if (this.#params) reset(this.#params, parts[SEARCH]);
+      return true;
+    }
+    get href() { return this.#parts[HREF]; }
+    set href(value) { if (!this.#set("href", value)) throw new TypeError("Invalid URL"); }
+    get origin() { return this.#parts[ORIGIN]; }
+    get protocol() { return this.#parts[PROTOCOL]; }
+    set protocol(value) { this.#set("protocol", value); }
+    get username() { return this.#parts[USERNAME]; }
+    set username(value) { this.#set("username", value); }
+    get password() { return this.#parts[PASSWORD]; }
+    set password(value) { this.#set("password", value); }
+    get host() { return this.#parts[HOST]; }
+    set host(value) { this.#set("host", value); }
+    get hostname() { return this.#parts[HOSTNAME]; }
+    set hostname(value) { this.#set("hostname", value); }
+    get port() { return this.#parts[PORT]; }
+    set port(value) { this.#set("port", value); }
+    get pathname() { return this.#parts[PATHNAME]; }
+    set pathname(value) { this.#set("pathname", value); }
+    get search() { return this.#parts[SEARCH]; }
+    set search(value) { this.#set("search", value); }
+    get searchParams() {
+      if (!this.#params) {
+        this.#params = new URLSearchParams(this.#parts[SEARCH]);
+        attach(this.#params, (search) => {
+          this.#parts = setUrl(this.#parts[HREF], "search", search);
+        });
+      }
+      return this.#params;
+    }
+    get hash() { return this.#parts[HASH]; }
+    set hash(value) { this.#set("hash", value); }
+    toString() { return this.#parts[HREF]; }
+    toJSON() { return this.#parts[HREF]; }
+    static canParse(url, base = undefined) {
+      if (arguments.length < 1) throw missing("URL.canParse", 1, 0);
+      return parse(url, base) !== null;
+    }
+    static parse(url, base = undefined) {
+      if (arguments.length < 1) throw missing("URL.parse", 1, 0);
+      return parse(url, base) === null ? null : new URL(url, base);
+    }
+    [show]() {
+      const { href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash } = this;
+      return ["URL", { href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash }];
+    }
+  }
+  tag(URL, "URL");
+  enumerable(URL, ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "searchParams", "hash", "toString", "toJSON"]);
+  define("URL", URL);
+  define("URLSearchParams", URLSearchParams);
+
+  // ---------- text encoding ----------
+  const bytesOf = (input) => {
+    if (input === undefined) return new Uint8Array(0);
+    if (ArrayBuffer.isView(input) || cloneKind(input) === "buffer") return input;
+    if (typeof SharedArrayBuffer === "function" && input instanceof SharedArrayBuffer) return new Uint8Array(input);
+    throw new TypeError("The input must be an ArrayBuffer or a view of one");
+  };
+  class TextEncoder {
+    get encoding() { return "utf-8"; }
+    encode(input = "") { return encode(`${input}`); }
+    encodeInto(source, destination) {
+      if (cloneKind(destination) !== "view" || Object.prototype.toString.call(destination) !== "[object Uint8Array]") {
+        throw new TypeError("TextEncoder.encodeInto: the destination must be a Uint8Array");
+      }
+      source = `${source}`;
+      // The longest prefix that fits, in whole characters: at most a byte short per unit.
+      let read = 0, written = 0;
+      for (const character of source) {
+        const unit = character.codePointAt(0);
+        const size = unit < 0x80 ? 1 : unit < 0x800 ? 2 : unit < 0x10000 ? 3 : 4;
+        if (written + size > destination.length) break;
+        read += character.length;
+        written += size;
+      }
+      destination.set(encode(source.slice(0, read)));
+      return { read, written };
+    }
+  }
+  tag(TextEncoder, "TextEncoder");
+  enumerable(TextEncoder, ["encoding", "encode", "encodeInto"]);
+  define("TextEncoder", TextEncoder);
+
+  class TextDecoder {
+    #encoding; #fatal; #ignoreBOM;
+    #pending = null; // Bytes of a character the last chunk left unfinished.
+    #started = false; // Past where a byte order mark may be.
+    constructor(label = "utf-8", options = undefined) {
+      this.#encoding = encodingFor(`${label}`);
+      if (this.#encoding === null) {
+        const error = new RangeError(`The "${label}" encoding is not supported`);
+        error.code = "ERR_ENCODING_NOT_SUPPORTED";
+        throw error;
+      }
+      this.#fatal = Boolean(options?.fatal);
+      this.#ignoreBOM = Boolean(options?.ignoreBOM);
+    }
+    get encoding() { return this.#encoding; }
+    get fatal() { return this.#fatal; }
+    get ignoreBOM() { return this.#ignoreBOM; }
+    decode(input = undefined, options = undefined) {
+      const stream = Boolean(options?.stream);
+      let bytes = bytesOf(input);
+      if (this.#pending) {
+        const more = ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
+        const joined = new Uint8Array(this.#pending.length + more.length);
+        joined.set(this.#pending);
+        joined.set(more, this.#pending.length);
+        bytes = joined;
+        this.#pending = null;
+      }
+      const decoded = decode(bytes, this.#encoding, this.#fatal, !stream);
+      if (decoded === null) {
+        this.#started = false;
+        const error = new TypeError(`The encoded data was not valid for encoding ${this.#encoding}`);
+        error.code = "ERR_ENCODING_INVALID_ENCODED_DATA";
+        throw error;
+      }
+      let [text, pending] = decoded;
+      if (pending) {
+        const all = ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
+        this.#pending = all.slice(all.length - pending);
+      }
+      if (!this.#started && text !== "") {
+        if (!this.#ignoreBOM && this.#encoding !== "windows-1252" && text[0] === "\ufeff") text = text.slice(1);
+        this.#started = true;
+      }
+      if (!stream) this.#started = false;
+      return text;
+    }
+  }
+  tag(TextDecoder, "TextDecoder");
+  enumerable(TextDecoder, ["encoding", "fatal", "ignoreBOM", "decode"]);
+  define("TextDecoder", TextDecoder);
+
+  // ---------- structuredClone (HTML's StructuredSerializeWithTransfer and back) ----------
+  const getter = (prototype, name) => uncurry(Object.getOwnPropertyDescriptor(prototype, name).get);
+  const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+  const viewName = getter(typedArray, Symbol.toStringTag);
+  const viewBuffer = getter(typedArray, "buffer"), viewOffset = getter(typedArray, "byteOffset"), viewLength = getter(typedArray, "length");
+  const dataBuffer = getter(DataView.prototype, "buffer"), dataOffset = getter(DataView.prototype, "byteOffset"), dataLength = getter(DataView.prototype, "byteLength");
+  const time = uncurry(Date.prototype.getTime), sliceBuffer = uncurry(ArrayBuffer.prototype.slice), transfer = uncurry(ArrayBuffer.prototype.transfer);
+  const detached = getter(ArrayBuffer.prototype, "detached");
+  const source = getter(RegExp.prototype, "source"), flags = getter(RegExp.prototype, "flags");
+  const eachOfMap = uncurry(Map.prototype.forEach), eachOfSet = uncurry(Set.prototype.forEach);
+  const mapGet = uncurry(Map.prototype.get), mapHas = uncurry(Map.prototype.has), mapSet = uncurry(Map.prototype.set), setAdd = uncurry(Set.prototype.add);
+  const valueOf = { boolean: uncurry(Boolean.prototype.valueOf), number: uncurry(Number.prototype.valueOf), string: uncurry(String.prototype.valueOf), bigint: uncurry(BigInt.prototype.valueOf) };
+  const functionText = uncurry(Function.prototype.toString), hasOwn = Object.hasOwn;
+  const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+  const views = { __proto__: null };
+  for (const name of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array"]) views[name] = global[name];
+  const uncloneable = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
+
+  const clone = (value, seen) => {
+    if (typeof value === "symbol") throw uncloneable(String(value));
+    if (typeof value === "function") throw uncloneable(functionText(value));
+    if (value === null || typeof value !== "object") return value;
+    if (mapHas(seen, value)) return mapGet(seen, value);
+    const keep = (copy) => { mapSet(seen, value, copy); return copy; };
+    switch (cloneKind(value)) {
+      case "object": {
+        const copy = keep({});
+        for (const key of objectKeys(value)) {
+          if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
+        }
+        return copy;
+      }
+      case "array": {
+        const copy = keep([]);
+        copy.length = value.length;
+        for (const key of objectKeys(value)) {
+          if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
+        }
+        return copy;
+      }
+      case "map": {
+        const copy = keep(new Map());
+        const entries = [];
+        eachOfMap(value, (v, k) => { entries[entries.length] = [k, v]; });
+        for (let i = 0; i < entries.length; i++) mapSet(copy, clone(entries[i][0], seen), clone(entries[i][1], seen));
+        return copy;
+      }
+      case "set": {
+        const copy = keep(new Set());
+        const entries = [];
+        eachOfSet(value, (v) => { entries[entries.length] = v; });
+        for (let i = 0; i < entries.length; i++) setAdd(copy, clone(entries[i], seen));
+        return copy;
+      }
+      case "date": return keep(new Date(time(value)));
+      case "regexp": return keep(new RegExp(source(value), flags(value)));
+      case "boxed": {
+        for (const type in valueOf) {
+          try { return keep(Object(valueOf[type](value))); } catch {}
+        }
+        throw uncloneable("#<Object>");
+      }
+      case "error": {
+        const name = value.name === undefined ? "Error" : `${value.name}`;
+        const message = hasOwn(value, "message") ? `${value.message}` : undefined;
+        const copy = keep(new (errors[name] ?? Error)(message));
+        const stack = value.stack;
+        if (typeof stack === "string") defineProperty(copy, "stack", { value: stack, writable: true, configurable: true });
+        if (hasOwn(value, "cause")) defineProperty(copy, "cause", { value: clone(value.cause, seen), writable: true, configurable: true });
+        return copy;
+      }
+      case "buffer":
+        if (detached(value)) throw uncloneable("A detached ArrayBuffer");
+        return keep(value.resizable ? sliceResizable(value) : sliceBuffer(value, 0));
+      case "view": {
+        const buffer = clone(viewBuffer(value), seen);
+        return keep(new views[viewName(value)](buffer, viewOffset(value), viewLength(value)));
+      }
+      case "dataview": {
+        const buffer = clone(dataBuffer(value), seen);
+        return keep(new DataView(buffer, dataOffset(value), dataLength(value)));
+      }
+      default: throw uncloneable(`#<${value.constructor?.name || "Object"}>`);
+    }
+  };
+  const sliceResizable = (buffer) => {
+    const copy = new ArrayBuffer(buffer.byteLength, { maxByteLength: buffer.maxByteLength });
+    new Uint8Array(copy).set(new Uint8Array(buffer));
+    return copy;
+  };
+  define("structuredClone", function structuredClone(value, options = undefined) {
+    if (arguments.length < 1) throw missing("structuredClone", 1, 0);
+    const seen = new Map();
+    const list = options?.transfer === undefined ? [] : arrayFrom(options.transfer);
+    for (const item of list) {
+      if (cloneKind(item) !== "buffer") throw new DOMException("Found invalid object in transferList", "DataCloneError");
+      if (detached(item) || mapHas(seen, item)) throw new DOMException("An ArrayBuffer is detached or listed twice", "DataCloneError");
+      mapSet(seen, item, null);
+    }
+    if (list.length === 0) return clone(value, seen);
+    // Cloned first (as copies), so a failure transfers nothing.
+    for (const item of list) mapSet(seen, item, sliceBuffer(item, 0));
+    const copy = clone(value, seen);
+    for (const item of list) transfer(item);
+    return copy;
+  });
+
+  return show;
+})

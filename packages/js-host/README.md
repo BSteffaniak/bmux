@@ -1,0 +1,77 @@
+# bmux_js_host
+
+Runs JavaScript files on [`bmux_js`](../js/README.md) outside a page: the library behind
+[`bmux js`](../js-cli/README.md).
+
+```rust,ignore
+let status = bmux_js_host::on_script_thread(|| {
+    let mut host = Host::new(Rc::new(NativeSystem::new()), &HostOptions { directory, ..Default::default() });
+    let result = host.run_file(Path::new("script.js"));
+    host.finish(result) // reports errors, returns the exit code
+});
+```
+
+`Host` runs a program to the end of its event loop. Programs reach the operating
+system only
+through the `System` trait (tests give it a clock and streams of their own) and
+run under
+`Limits`: memory (1 GB unless changed), time for the whole run, and time for one
+turn. Every
+host needs a thread with `SCRIPT_STACK_BYTES` of stack, which `on_script_thread`
+provides.
+
+## What scripts have
+
+- `console`: `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`, `dirxml`,
+  `table`, `group`, `groupCollapsed`, `groupEnd`, `count`, `countReset`, `time`, `timeLog`,
+  `timeEnd`, with Node's `%` substitutions.
+- `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they return
+  numbers), `queueMicrotask`, `performance.now()` and `performance.timeOrigin`.
+- `process`: `argv`, `env`, `exit()`, `exitCode`, `cwd()`, `platform`, `arch`, `pid`,
+  `stdout.write()`, `stderr.write()`.
+- `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16), `structuredClone`,
+  `DOMException`.
+- Modules from files: relative, absolute and `file:` specifiers, static and dynamic, and JSON
+  modules (with or without `with { type: 'json' }`: the engine drops import attributes).
+  `import.meta` has `url`, `filename`, `dirname`, `main` and `resolve()`.
+
+Not there: `fetch`, a file system API, `require` and packages, TypeScript,
+`process.nextTick`,
+`atob`, `AbortController`.
+
+A file is a module when it ends in `.mjs` or the nearest `package.json` has
+`"type": "module"`,
+and a classic script when it ends in `.cjs` or that says `"commonjs"`. Otherwise
+it is a script
+unless only a module can contain what it does (`import`, `export`, top-level
+`await`).
+
+## Inspecting values
+
+`inspect` writes a value the way Node's `util.inspect` does by default: its
+rules for lines,
+columns, references and errors follow Node's `lib/internal/util/inspect.js` (MIT
+licensed, ©
+Node.js contributors). It differs where a script could reach the terminal:
+names, symbols,
+regular expressions, tags and stack traces have their control characters escaped
+too, not only
+strings. (`console.log` of a plain string prints it as it is, as Node does.)
+Proxies are shown
+as their target without running a trap.
+
+## Tests
+
+`tests/corpus/` holds scripts and modules whose recorded output (`NAME.out`) is
+Node's (v24.18),
+so changes are held to it; the tests do not need Node. After adding one, record
+it with
+
+```sh
+cd packages/js-host/tests/corpus
+TZ=UTC NODE_NO_WARNINGS=1 node NAME one 'two three' > NAME.out
+```
+
+`tests/golden/` holds what is meant to differ from Node: escaping and stack
+traces, recorded
+from this host.

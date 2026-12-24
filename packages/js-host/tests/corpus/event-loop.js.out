@@ -1,0 +1,22 @@
+async start
+TypeError
+TypeError
+sync end number true
+micro 1
+then 1
+after await
+nested micro
+then 2
+caught handled in time
+timeout 1
+timeout 0
+microtask of timeout 0
+waited
+with arguments
+immediate or timer
+immediate first
+later timer
+tick 1
+tick 2
+tick 3
+[ 1, 2, 2, 3 ]

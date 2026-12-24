@@ -1,0 +1,27 @@
+lib runs false 
+typed x.js undefined
+lib runs false ?one
+[class Lib] true 0
+1 1 [Module: null prototype] {
+  count: 1,
+  default: [class Lib],
+  increment: [Function: increment],
+  shared: {}
+}
+{ name: 'data', list: [ 1, 2, { deep: null } ], ['__proto__']: 1 }
+ab word
+false true
+true true true true
+true undefined
+true
+true true
+true thrown at the top
+true thrown at the top
+SyntaxError
+SyntaxError
+SyntaxError
+true
+true
+TypeError
+awaited 2
+1

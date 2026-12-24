@@ -1,0 +1,62 @@
+{} { a: 1 } { a: { b: { c: [Object] } } } { '3': 4, 'a-b': 1, '$x': 2, _y: 5 }
+{
+  a: undefined,
+  b: null,
+  c: true,
+  d: -0,
+  e: 10n,
+  f: Symbol(s),
+  g: "it's"
+}
+Point { x: 1, y: 2 } Point3 { x: 1, y: 2, z: 3 } [class Point] [class Point3 extends Point] [class (anonymous)] [class (anonymous) extends Point]
+Empty {} [ Empty {} ] [Object: null prototype] {} {} Point {}
+Object <[Object: null prototype] {}> {} [Object: null prototype] { a: 1 }
+{ a: [Getter/Setter], b: [Getter], c: [Setter] }
+<ref *1> {
+  name: 'x',
+  self: [Circular *1],
+  list: [ [Circular *1], { cycle: [Circular *1] } ]
+}
+<ref *2> { a: <ref *1> { b: [Circular *1], top: [Circular *2] } }
+Tagged [Tag] {} { Symbol(Symbol.toStringTag): 'T' } { Symbol(k): 1, Symbol(): 2 }
+{}
+{
+  aaaaaaaaaaaaaaaaaaaaaaaaa: 1,
+  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 2,
+  cccccccccccccccccccc: 3
+}
+{ one: { two: { three: {} } } } { one: { two: { three: [Object] } } }
+{
+  one: { two: 1, three: [ 1, 2, 3 ] },
+  four: { five: 'six', seven: Map(1) { 1 => 2 } }
+}
+{
+  first: 'a long enough string to matter here',
+  second: 'another long string, just as long'
+}
+{
+  f: [Function: f],
+  g: [Function: g],
+  h: [AsyncFunction: h],
+  i: [GeneratorFunction: i],
+  j: [AsyncGeneratorFunction: j],
+  k: [Function: k]
+}
+[Function: withProps] { x: 1 } [Function (anonymous)] { y: { z: 1 } } [Function: max] [Function (anonymous)] Object
+true Object [JSON] {} Object [Math] {} Object [Reflect] {}
+{ a: 1 } [Function: f] [ 1 ]
+[Arguments] { '0': 1, '1': 'b' } [Arguments] {}
+[
+  [Number: 1],
+  [String: 'abc'],
+  [Boolean: true],
+  [BigInt: 1n],
+  [Symbol: Symbol(q)]
+]
+[String: 'ab'] { x: 1 }
+[Object: null prototype] { ['__proto__']: 1 }
+Old { a: 1 } Foo(1) [Map] { 1 => 2 } Bar(3) [ <3 empty items> ]
+{ a: 1 }
+{ x: { y: { z: [] } } } { x: { y: { z: [Array] } } } { x: { y: { z: Set(0) {} } } } { x: { y: { z: [Function: z] } } }
+{ a: 'x\ny', 'k\n': 1, "it's": 2 } [ '\x1B[31mred\x1B[0m\x7F\x9B' ]
+[ `a "b" 'c'`, "a 'b'", 'a \'b\' "c" `d`', '\ud800', '😀', 'tab\t' ]

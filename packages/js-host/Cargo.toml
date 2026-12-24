@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Runs JavaScript files on bmux_js: console, timers, modules from files, process, URL and text encoding"
+edition     = { workspace = true }
+keywords    = ["bmux", "ecmascript", "javascript", "runtime", "scripts"]
+license     = { workspace = true }
+name        = "bmux_js_host"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_js     = { workspace = true }
+switchy_url = { workspace = true }
+
+[features]
+default          = ["time-zones"]
+fail-on-warnings = ["bmux_js/fail-on-warnings", "switchy_url/fail-on-warnings"]
+# The system's local time zone and named zones (the engine's IANA tz database); UTC without it.
+time-zones = ["bmux_js/intl-tzdb"]
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Runs JavaScript files for `bmux js`; never inside a run."
+runs   = false

@@ -1,0 +1,48 @@
+https://user:pa%20ss@example.com:8080/a/c%20d?x=1&y=2&x=3#frag https://example.com:8080 https: user pa%20ss example.com:8080 example.com 8080 /a/c%20d ?x=1&y=2&x=3 #frag
+https://user:pa%20ss@example.com:8080/a/c%20d?x=1&y=2&x=3#frag {"u":"https://user:pa%20ss@example.com:8080/a/c%20d?x=1&y=2&x=3#frag"}
+?x=1&x=3&z=a+b%26c https://user:pa%20ss@example.com:8080/a/c%20d?x=1&x=3&z=a+b%26c#frag
+é 1 [ [ 'q', 'é 1' ] ]
+http://user:pa%20ss@example.org/x%3Fy?q=%C3%A9+1
+http://h/a/x https://other/y file:///a/b
+http://xn--ber-goa.example/%C3%BC?%C3%BC [::1] 127.0.0.1
+TypeError true
+TypeError true
+TypeError true
+true false true
+a=1&a=0&b=2 3 [ '1', '0' ] true false null
+x=y&x=z a=b&c=
+a n
+b 2
+{ a: 'n', b: '2' } [ 'a', 'b' ] [ 'n', '2' ]
+URLSearchParams { 'a' => '1', 'b' => '2', 'a' => '3' } URLSearchParams {} [ URLSearchParams { 'a' => '1' } ]
+URL {
+  href: 'http://a/b?c=d#e',
+  origin: 'http://a',
+  protocol: 'http:',
+  username: '',
+  password: '',
+  host: 'a',
+  hostname: 'a',
+  port: '',
+  pathname: '/b',
+  search: '?c=d',
+  searchParams: URLSearchParams { 'c' => 'd' },
+  hash: '#e'
+}
+{
+  link: URL {
+    href: 'http://a/',
+    origin: 'http://a',
+    protocol: 'http:',
+    username: '',
+    password: '',
+    host: 'a',
+    hostname: 'a',
+    port: '',
+    pathname: '/',
+    search: '',
+    searchParams: URLSearchParams {},
+    hash: ''
+  }
+}
+[object URL] URL 1 URLSearchParams

@@ -1,0 +1,49 @@
+Error: outer
+    at outer (golden/errors.js:3:60)
+    at golden/errors.js:4:13 {
+  [cause]: TypeError: inner
+      at inner (golden/errors.js:2:26)
+      at outer (golden/errors.js:3:26)
+      at golden/errors.js:4:13
+}
+[
+  RangeError: in an array
+      at golden/errors.js:5:14
+] {
+  e: Error: two
+  lines
+      at golden/errors.js:5:51
+}
+Custom [Error]: custom
+    at new Custom (golden/errors.js:6:47)
+    at golden/errors.js:7:13 {
+  code: 5
+}
+Renamed: n
+    at new Named (golden/errors.js:8:1)
+    at golden/errors.js:9:13
+[Error: no stack] [ [Error: no stack] ]
+[just text]
+AggregateError: both
+    at golden/errors.js:14:13 {
+  [errors]: [
+    Error: one
+        at golden/errors.js:14:33,
+    2
+  ]
+}
+Error: a
+    at golden/errors.js:15:16 {
+  [cause]: {
+    b: Error: c
+        at golden/errors.js:15:45 {
+      [cause]: 'd'
+    }
+  }
+}
+<ref *1> Error: self
+    at golden/errors.js:17:14 {
+  cause: [Circular *1]
+}
+[[Error: null prototype]: orphan]
+AbortError
