@@ -1349,10 +1349,18 @@ impl Runtime {
             || self.max_heap.is_some_and(|max| self.bound_bytes() > max)
     }
 
+    /// Drops the current activation's pins, between two of its instructions: every live value
+    /// is in a register then. Native code may collect, and must not find what earlier
+    /// instructions made still pinned.
+    #[inline]
+    pub(crate) fn drop_pins(&mut self) {
+        self.heap.pins.truncate(self.pin_base);
+    }
+
     /// A collection check at an interpreter safe point: every live value of the current
     /// activation is in a register, so its pins can go first.
     pub(crate) fn safepoint_gc(&mut self) -> JsResult<()> {
-        self.heap.pins.truncate(self.pin_base);
+        self.drop_pins();
         self.maybe_gc()
     }
 

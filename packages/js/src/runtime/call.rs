@@ -216,6 +216,7 @@ impl Runtime {
         if self.native_depth > 400 {
             return self.range_error("Maximum call stack size exceeded");
         }
+        self.drop_pins();
         self.set_in_native(true);
         self.native_depth += 1;
         let saved_native = self.current_native.replace(callee);

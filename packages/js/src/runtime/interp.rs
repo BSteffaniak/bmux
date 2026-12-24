@@ -1184,6 +1184,7 @@ impl Runtime {
     )] // The complete instruction set; `reload!` keeps every frame local current even where
     // the instruction ends right after it.
     fn exec_slow(&mut self, mut instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
+        self.drop_pins();
         let mut fi = self.frames.len() - 1;
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
         // Names arrive as indices into the function's name table.

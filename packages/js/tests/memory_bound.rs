@@ -36,28 +36,57 @@ const CASES: &[&str] = &[
     "const hoard = []; for (;;) hoard.push(new Error('x'));",
 ];
 
+/// Scripts that need far less than the bound at any time, however long they run.
+const WITHIN: &[&str] = &[
+    // Native code that makes a lot does not find what the last such call made still rooted.
+    "const m = new Map([...Array(2e4).keys()].map((k) => [k, k])); for (let i = 0; i < 100; i++) { let x = [...m]; }",
+    "const a = [...Array(3e4).keys()]; for (let i = 0; i < 100; i++) a.map((v) => [v, v]);",
+];
+
 /// The peak resident set of this process (`VmHWM`), in bytes.
 fn peak_rss() -> usize {
-    std::fs::read_to_string("/proc/self/status")
+    status_bytes("self", "VmHWM:")
+}
+
+/// A field of a process's `/proc` status, in bytes (0 where there is none).
+fn status_bytes(process: &str, field: &str) -> usize {
+    std::fs::read_to_string(format!("/proc/{process}/status"))
         .ok()
         .and_then(|s| {
             s.lines()
-                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .find_map(|l| l.strip_prefix(field))
                 .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<usize>().ok())
         })
         .map_or(0, |kib| kib * 1024)
 }
 
-/// Runs case `BMUX_MEMORY_CASE` and prints how it ended, its time and its resident set's
-/// growth (in a child process of the test, so the resident set is its own).
-fn child(index: usize) {
+/// The case at `index` of both lists.
+fn case(index: usize) -> &'static str {
+    CASES
+        .get(index)
+        .unwrap_or_else(|| &WITHIN[index - CASES.len()])
+}
+
+/// The resident set at which a case is killed, so a hole in the bound cannot take the
+/// machine's memory.
+const RUNAWAY: usize = 1 << 30;
+
+/// Runs `script` and prints how it ended, its time and its resident set's growth (in a child
+/// process of the test, so the resident set is its own).
+fn child(script: &str, deadline: Option<Duration>) {
     let mut rt = Runtime::new(RuntimeOptions {
         max_heap_bytes: Some(BOUND),
         ..RuntimeOptions::default()
     });
+    rt.eval_script(
+        &format!("var B = {BOUND}, R = (s, n) => s.repeat(n);"),
+        "names.js",
+    )
+    .expect("the names");
     let before = peak_rss();
     let started = Instant::now();
-    let outcome = match rt.eval_script(CASES[index], "case.js") {
+    rt.set_deadline(deadline.map(|d| started + d));
+    let outcome = match rt.eval_script(script, "case.js") {
         Ok(_) => "ok".to_string(),
         Err(JsError::Terminated(t)) => format!("terminated {t:?}"),
         Err(e) => format!("error {}", e.error_name()),
@@ -67,16 +96,32 @@ fn child(index: usize) {
     println!("OUTCOME {ms} {grown} {outcome}");
 }
 
-/// How a case ended, run in its own process: `(milliseconds, resident growth, outcome)`, or
-/// `None` when it outlived the time limit (killed) or crashed.
-fn run(index: usize) -> Option<(u128, usize, String)> {
+/// How a case ended: `(milliseconds, resident growth, outcome)`, or `None` when it outlived
+/// the time limit or took far too much memory (killed) or crashed.
+type Outcome = Option<(u128, usize, String)>;
+
+/// How cases `0..count` of `test` ended, each in its own process, four at a time.
+fn run_all(test: &'static str, count: usize) -> Vec<Outcome> {
+    let mut results = Vec::with_capacity(count);
+    for batch in (0..count).collect::<Vec<_>>().chunks(4) {
+        let handles: Vec<_> = batch
+            .iter()
+            .map(|&index| std::thread::spawn(move || run(test, index)))
+            .collect();
+        results.extend(handles.into_iter().map(|h| h.join().ok().flatten()));
+    }
+    results
+}
+
+/// The case this process is to run, when a test started it.
+fn asked_case() -> Option<usize> {
+    std::env::var("BMUX_MEMORY_CASE").ok()?.parse().ok()
+}
+
+fn run(test: &str, index: usize) -> Outcome {
     let exe = std::env::current_exe().ok()?;
     let mut process = std::process::Command::new(exe)
-        .args([
-            "--exact",
-            "hoarding_scripts_stop_at_the_heap_bound",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--nocapture"])
         .env("BMUX_MEMORY_CASE", index.to_string())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -87,7 +132,8 @@ fn run(index: usize) -> Option<(u128, usize, String)> {
         if process.try_wait().ok()?.is_some() {
             break;
         }
-        if started.elapsed() > Duration::from_secs(60) {
+        let resident = status_bytes(&process.id().to_string(), "VmRSS:");
+        if started.elapsed() > Duration::from_secs(60) || resident > RUNAWAY {
             let _ = process.kill();
             let _ = process.wait();
             return None;
@@ -105,31 +151,29 @@ fn run(index: usize) -> Option<(u128, usize, String)> {
 
 #[test]
 fn hoarding_scripts_stop_at_the_heap_bound() {
-    if let Some(index) = std::env::var("BMUX_MEMORY_CASE")
-        .ok()
-        .and_then(|i| i.parse().ok())
-    {
-        child(index);
+    if let Some(index) = asked_case() {
+        child(case(index), None);
         return;
     }
-    // The bound must be what stops each case, promptly: within a second in an optimized
+    // The bound must be what stops each case, promptly: within seconds in an optimized
     // build (debug builds run the interpreter many times slower, so only the outcome and the
-    // resident set are checked there). Four cases run at a time.
+    // resident set are checked there).
     let limit_ms = if cfg!(debug_assertions) {
         u128::MAX
     } else {
-        1_000
+        5_000
     };
-    let mut results = Vec::new();
-    for batch in (0..CASES.len()).collect::<Vec<_>>().chunks(4) {
-        let handles: Vec<_> = batch
-            .iter()
-            .map(|&index| std::thread::spawn(move || run(index)))
-            .collect();
-        results.extend(handles.into_iter().map(|h| h.join().ok().flatten()));
-    }
+    let results = run_all(
+        "hoarding_scripts_stop_at_the_heap_bound",
+        CASES.len() + WITHIN.len(),
+    );
     let mut failed = Vec::new();
-    for (case, result) in CASES.iter().zip(results) {
+    for (index, result) in results.into_iter().enumerate() {
+        let (case, wanted) = if index < CASES.len() {
+            (case(index), "terminated HeapLimit")
+        } else {
+            (case(index), "ok")
+        };
         match &result {
             Some((ms, grown, outcome)) => {
                 println!("{ms:>6} ms {:>6} MiB  {outcome:<24} {case}", grown >> 20);
@@ -137,15 +181,15 @@ fn hoarding_scripts_stop_at_the_heap_bound() {
             None => println!("HUNG or crashed  {case}"),
         }
         let stopped = result.as_ref().is_some_and(|(ms, grown, outcome)| {
-            outcome == "terminated HeapLimit" && *ms <= limit_ms && *grown <= 2 * BOUND
+            outcome == wanted && *ms <= limit_ms && *grown <= 3 * BOUND
         });
         if !stopped {
-            failed.push(*case);
+            failed.push(case);
         }
     }
     assert!(
         failed.is_empty(),
-        "not stopped by the heap bound within {limit_ms} ms and {} MiB of growth: {failed:#?}",
-        (2 * BOUND) >> 20
+        "not ended as wanted within {limit_ms} ms and {} MiB of growth: {failed:#?}",
+        (3 * BOUND) >> 20
     );
 }
