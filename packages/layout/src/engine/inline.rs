@@ -1695,10 +1695,11 @@ fn layout_lines(
             grown.push(grow);
             acc += grow;
         }
-        let shift_at = |x: f32| -> f32 {
-            // The expansion accumulated before position x.
-            let mut s = 0.0;
-            for (i, p) in placed.iter().enumerate() {
+        // How far the pieces up to each one reach (empty where nothing is expanded).
+        let mut reach: Vec<f32> = Vec::new();
+        if acc > 0.0 {
+            let mut farthest = f32::NEG_INFINITY;
+            reach.extend(placed.iter().map(|p| {
                 let px = match p {
                     Placed::Text { x, .. }
                     | Placed::Open { x, .. }
@@ -1706,13 +1707,14 @@ fn layout_lines(
                     | Placed::Atomic { x, .. }
                     | Placed::Abs { x, .. } => *x,
                 };
-                if px <= x + EPSILON {
-                    s = shifts[i];
-                } else {
-                    break;
-                }
-            }
-            s
+                farthest = farthest.max(px);
+                farthest
+            }));
+        }
+        let shift_at = |x: f32| -> f32 {
+            // The expansion accumulated before position x.
+            let before = reach.partition_point(|&px| px <= x + EPSILON);
+            before.checked_sub(1).map_or(0.0, |i| shifts[i])
         };
 
         // Fragments.
