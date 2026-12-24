@@ -60,6 +60,7 @@ pub use bmux_html_models as models;
 mod assets;
 #[cfg(feature = "native")]
 mod cell_sheet;
+mod console;
 mod controls;
 mod document;
 pub mod frames;

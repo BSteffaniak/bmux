@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::assets::AssetLoader;
+use crate::console::{ConsoleBuffer, bounded};
 use crate::controls;
 use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
@@ -27,8 +28,6 @@ use crate::seams::{
 };
 use crate::snapshot::{self, DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget};
 
-/// Console messages a document keeps between [`Document::take_console`] calls.
-const CONSOLE_KEEP: usize = 1000;
 /// Layout passes per [`Document::layout`] while resize observers change the
 /// document.
 const LAYOUT_PASSES: usize = 4;
@@ -67,7 +66,7 @@ pub struct Hosted {
     /// Activations not yet reported.
     pub activations: Vec<Activation>,
     /// Console messages not yet taken.
-    pub console: Vec<ConsoleMessage>,
+    pub console: ConsoleBuffer,
     /// Script requests not yet carried out.
     pub requests: Vec<ScriptRequest>,
     /// The element a pointer button went down on.
@@ -107,7 +106,7 @@ impl Hosted {
             script: None,
             hooks: ScriptHooks::default(),
             activations: Vec::new(),
-            console: Vec::new(),
+            console: ConsoleBuffer::default(),
             requests: Vec::new(),
             pressed: None,
             dragging: None,
@@ -141,16 +140,9 @@ impl Hosted {
     }
 
     fn log(&mut self, level: ConsoleLevel, text: String) {
-        let message = ConsoleMessage { level, text };
+        let message = bounded(ConsoleMessage { level, text });
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
-        }
-        self.keep(message);
-    }
-
-    fn keep(&mut self, message: ConsoleMessage) {
-        if self.console.len() >= CONSOLE_KEEP {
-            self.console.remove(0);
         }
         self.console.push(message);
     }
@@ -168,7 +160,7 @@ impl Hosted {
         }));
         if let Ok((console, activations, requests)) = effects {
             for message in console {
-                self.keep(message);
+                self.console.push(message);
             }
             self.activations.extend(activations);
             self.requests.extend(requests);
@@ -547,7 +539,7 @@ impl Document {
     ///
     /// * The engine has crashed.
     pub fn take_console(&self) -> Result<Vec<ConsoleMessage>, HtmlError> {
-        self.with_page(|hosted| std::mem::take(&mut hosted.console))
+        self.with_page(|hosted| hosted.console.take())
     }
 
     /// The document's current URL: the URL it loaded with, or where a

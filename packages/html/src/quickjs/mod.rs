@@ -20,6 +20,7 @@ use bmux_web_api::{
 };
 
 use crate::assets::{AssetLoader, DocumentResponse};
+use crate::console::{ConsoleBuffer, bounded};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, PixelSize,
@@ -36,9 +37,6 @@ use crate::seams::{
 type Engine = bmux_web_api::bmux_js::BmuxJsEngine;
 #[cfg(all(feature = "quickjs", not(feature = "bmux_js")))]
 type Engine = bmux_web_api::quickjs::QuickJsEngine;
-
-/// Console messages kept for [`ScriptEngine::take_console`] between drains.
-const CONSOLE_KEEP: usize = 1000;
 
 /// Decoded images scripts load (by URL), with handles canvases draw from.
 #[derive(Default)]
@@ -227,7 +225,7 @@ pub struct PageHost {
     pub limits: ResourceLimits,
     pub viewport: Cell<Viewport>,
     /// Console messages, shared with the page's frames.
-    pub console: Rc<RefCell<Vec<ConsoleMessage>>>,
+    pub console: Rc<RefCell<ConsoleBuffer>>,
     /// Pages for `<iframe>` documents (`None`: no frames).
     pub frame_pages: Option<FramePages>,
     /// The document's origin, serialized (`null` when opaque).
@@ -618,15 +616,11 @@ impl WebHost for PageHost {
     }
 
     fn log(&self, level: ConsoleLevel, text: String) {
-        let message = ConsoleMessage { level, text };
+        let message = bounded(ConsoleMessage { level, text });
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
         }
-        let mut console = self.console.borrow_mut();
-        if console.len() >= CONSOLE_KEEP {
-            console.remove(0);
-        }
-        console.push(message);
+        self.console.borrow_mut().push(message);
     }
 
     fn open_window(&self, href: &str, target: &str, noopener: bool, handle: u64) -> bool {
@@ -1249,7 +1243,7 @@ impl QuickJs {
             hooks,
             limits,
             viewport: Cell::new(Viewport::new(80, 24)),
-            console: Rc::new(RefCell::new(Vec::new())),
+            console: Rc::default(),
             frame_pages,
             origin,
             ancestors: Vec::new(),
@@ -1599,7 +1593,7 @@ impl ScriptEngine for QuickJs {
     }
 
     fn take_console(&mut self) -> Vec<ConsoleMessage> {
-        std::mem::take(&mut *self.host.console.borrow_mut())
+        self.host.console.borrow_mut().take()
     }
 
     fn take_relaid(&mut self) -> bool {
