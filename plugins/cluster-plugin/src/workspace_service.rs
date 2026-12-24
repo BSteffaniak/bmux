@@ -548,6 +548,50 @@ mod tests {
         }
     }
 
+    /// Members do not report how much they can run.
+    #[test]
+    fn a_pane_goes_to_an_active_voting_worker_unless_a_member_is_named() {
+        let member = |digit: &str, endpoint: &str, worker| ClusterMember {
+            cluster_id: "c".into(),
+            node_id: format!("node:{}", digit.repeat(64)),
+            public_key: "k".into(),
+            endpoint: Some(endpoint.into()),
+            transport: None,
+            capabilities: bmux_cluster_plugin_api::cluster_types::ClusterNodeCapabilities {
+                worker,
+                ..crate::membership::initializer_capabilities()
+            },
+            credential_serial: String::new(),
+            credential_issuer_node_id: String::new(),
+            credential_issuer_public_key: String::new(),
+            credential_issued_at_unix_ms: 0,
+            credential_expires_at_unix_ms: 0,
+            credential_signature: String::new(),
+            negotiated_protocol: crate::membership::negotiate_protocol(
+                &crate::membership::current_protocol_offer(),
+                &crate::membership::current_protocol_offer(),
+            )
+            .unwrap(),
+            joined_at_unix_ms: 0,
+            updated_at_unix_ms: 0,
+            state: ClusterMemberState::Active,
+        };
+        let mut view = view();
+        view.members = vec![member("1", "gateway", false)];
+        assert!(choose_member(&view, None).is_err());
+        view.members.push(member("2", "worker", true));
+        let endpoint = |chosen: Result<&ClusterMember, String>| chosen.unwrap().endpoint.clone();
+        assert_eq!(
+            endpoint(choose_member(&view, None)).as_deref(),
+            Some("worker")
+        );
+        assert_eq!(
+            endpoint(choose_member(&view, Some("worker"))).as_deref(),
+            Some("worker")
+        );
+        assert!(choose_member(&view, Some("gateway")).is_err());
+    }
+
     #[test]
     fn workspace_names_are_single_uri_segments() {
         assert!(validate_workspace_name("dev").is_ok());

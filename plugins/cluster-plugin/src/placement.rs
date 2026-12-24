@@ -308,7 +308,9 @@ fn reject_candidate(
     match (candidate.capacity_used, candidate.capacity_total) {
         (Some(used), Some(total)) if total.saturating_sub(used) >= request.required_capacity => {}
         (Some(_), Some(_)) => return Some(PlacementRejection::InsufficientCapacity),
-        _ if explicit.is_none() => return Some(PlacementRejection::CapacityUnknown),
+        _ if explicit.is_none() && request.required_capacity > 0 => {
+            return Some(PlacementRejection::CapacityUnknown);
+        }
         _ => {}
     }
     match candidate.health {
