@@ -277,6 +277,26 @@ impl Session {
                 answered(machine_commands::client::get(&mut self.client, provider, id).await?)?;
         }
     }
+
+    /// Wait for a machine that is stopping. Any other is returned as it is.
+    async fn stopped(&mut self, mut found: Found) -> Result<Found> {
+        let started = Instant::now();
+        if found.machine.state == MachineState::Stopping {
+            eprintln!("{}: stopping", found.machine.name);
+        }
+        while found.machine.state == MachineState::Stopping {
+            ensure!(
+                started.elapsed() < START_LIMIT,
+                "{} is still stopping",
+                found.machine.name
+            );
+            rt::time::sleep(POLL).await;
+            let (provider, id) = (found.provider.clone(), found.machine.id.clone());
+            found.machine =
+                answered(machine_commands::client::get(&mut self.client, provider, id).await?)?;
+        }
+        Ok(found)
+    }
 }
 
 struct Found {
@@ -374,7 +394,7 @@ pub async fn create(context: &NativeCommandContext) -> Result<i32> {
     let mut session = Session::connect(context).await?;
     let named = option(arguments, "--provider");
     // A copy is made where the original is.
-    let (provider, copy_of) = match option(arguments, "--copy-of") {
+    let (provider, original) = match option(arguments, "--copy-of") {
         Some(source) => {
             let original = session.require(source).await?;
             ensure!(
@@ -382,12 +402,17 @@ pub async fn create(context: &NativeCommandContext) -> Result<i32> {
                 "{source} is on {}, and a copy stays with its provider",
                 original.provider
             );
-            (original.provider, Some(original.machine.id))
+            (original.provider.clone(), Some(original))
         }
         None => (session.choose(named, false)?, None),
     };
     unused(context, &mut session, name).await?;
-    let copied = copy_of.is_some();
+    let copied = original.is_some();
+    let copy_of = match original {
+        // Until it has stopped, a copy would have its disk as it was some time before.
+        Some(original) => Some(session.stopped(original).await?.machine.id),
+        None => None,
+    };
     let request = CreateRequest {
         name: name.to_owned(),
         copy_of,
