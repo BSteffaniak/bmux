@@ -30635,10 +30635,11 @@ mod tests {
     fn double_and_triple_clicks_select_the_word_and_the_line() {
         let mut view_state = attach_view_state_with_scrollback_fixture();
         let pane_id = focused_attach_pane_id(&view_state).expect("focused pane");
+        // On "  four" (viewport row 0), at its "o".
         let down = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 5,
-            row: 2,
+            column: 4,
+            row: 1,
             modifiers: KeyModifiers::empty(),
         };
         let now = Instant::now();
@@ -30650,12 +30651,12 @@ mod tests {
         assert!(!view_state.scrollback_active(), "one click selects nothing yet");
         assert!(press(&mut view_state));
         assert!(view_state.scrollback_active());
-        let word = selected_attach_text(&mut view_state).expect("a word is selected");
-        assert!(!word.is_empty() && !word.contains(' '), "word: {word:?}");
+        assert_eq!(selected_attach_text(&mut view_state).as_deref(), Some("four"));
         assert!(press(&mut view_state));
-        let line = selected_attach_text(&mut view_state).expect("the line is selected");
-        assert!(line.contains(word.trim()), "line {line:?} holds word {word:?}");
-        assert!(line.len() >= word.len());
+        assert_eq!(
+            selected_attach_text(&mut view_state).as_deref(),
+            Some("  four")
+        );
     }
 
     #[test]

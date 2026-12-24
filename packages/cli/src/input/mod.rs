@@ -2441,24 +2441,26 @@ mod tests {
             forwarded(processor.process_terminal_event(keypad(KeyCode::Enter))),
             b"\x1bOM"
         );
-        let media = key_event(KeyCode::Media(MediaKeyCode::PlayPause), KeyModifiers::NONE);
-        let shift = key_event(
-            KeyCode::Modifier(ModifierKeyCode::LeftShift),
-            KeyModifiers::SHIFT,
-        );
-        assert!(forwarded(processor.process_terminal_event(media)).is_empty());
-        assert!(forwarded(processor.process_terminal_event(shift)).is_empty());
+        let media = || key_event(KeyCode::Media(MediaKeyCode::PlayPause), KeyModifiers::NONE);
+        let shift = || {
+            key_event(
+                KeyCode::Modifier(ModifierKeyCode::LeftShift),
+                KeyModifiers::SHIFT,
+            )
+        };
+        assert!(forwarded(processor.process_terminal_event(media())).is_empty());
+        assert!(forwarded(processor.process_terminal_event(shift())).is_empty());
         let mut kitty = kitty_processor(0b1001);
         assert_eq!(
             forwarded(kitty.process_terminal_event(keypad(KeyCode::Char('1')))),
             b"\x1b[57400u"
         );
         assert_eq!(
-            forwarded(kitty.process_terminal_event(media)),
+            forwarded(kitty.process_terminal_event(media())),
             b"\x1b[57430u"
         );
         assert_eq!(
-            forwarded(kitty.process_terminal_event(shift)),
+            forwarded(kitty.process_terminal_event(shift())),
             b"\x1b[57441;2u"
         );
     }
