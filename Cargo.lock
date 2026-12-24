@@ -5214,6 +5214,7 @@ dependencies = [
  "bmux_github_machines_plugin",
  "bmux_image",
  "bmux_ipc",
+ "bmux_js_cli",
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_local_terminal",
@@ -6260,6 +6261,14 @@ dependencies = [
  "switchy_deflate",
  "switchy_regex",
  "switchy_unicode_normalization",
+]
+
+[[package]]
+name = "bmux_js_cli"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_cli_args",
+ "bmux_js_host",
 ]
 
 [[package]]

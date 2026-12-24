@@ -24,7 +24,7 @@ mod cli_parse;
     feature = "bundled-plugins",
     feature = "web",
     feature = "device-seal",
-    not(feature = "bench")
+    not(any(feature = "bench", feature = "js"))
 ))]
 mod cli_pin_tests;
 #[cfg(test)]
@@ -34,7 +34,7 @@ mod cli_styled_output_tests;
     feature = "bundled-plugins",
     feature = "web",
     feature = "device-seal",
-    not(feature = "bench")
+    not(any(feature = "bench", feature = "js"))
 ))]
 mod cli_tree_tests;
 mod config_cli;

@@ -1,0 +1,133 @@
+//! The program as a shell sees it: arguments, output, exit codes, limits and pipes.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn program(arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
+    command
+        .args(arguments)
+        .env("TZ", "UTC")
+        .current_dir(corpus())
+        .stdin(Stdio::null());
+    command
+}
+
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../js-host/tests/corpus")
+}
+
+fn run(arguments: &[&str]) -> (i32, String, String) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = program(arguments).output().unwrap();
+    (
+        status.code().unwrap(),
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
+#[test]
+fn files_run_with_their_arguments() {
+    let expected = std::fs::read_to_string(corpus().join("process.js.out")).unwrap();
+    for arguments in [
+        &["process.js", "one", "two three"][..],
+        &["run", "process.js", "one", "two three"],
+        &["--max-heap", "64", "./process.js", "one", "two three"],
+    ] {
+        let (code, out, err) = run(arguments);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (3, expected.as_str(), "")
+        );
+    }
+    let (_, out, _) = run(&[
+        "-p",
+        "process.argv.slice(1).concat(process.env.TZ, process.cwd().endsWith('corpus'))",
+        "a",
+        "-b",
+    ]);
+    assert_eq!(out, "[ 'a', '-b', 'UTC', true ]\n");
+}
+
+#[test]
+fn exit_codes_say_how_a_run_ended() {
+    for (arguments, expected, report) in [
+        (&["-e", "1"][..], 0, ""),
+        (&["-e", "process.exit(7)"], 7, ""),
+        (
+            &["-e", "throw new Error('x')"],
+            1,
+            "Uncaught Error: x\n    at [eval]:1:7",
+        ),
+        (&["-e", "Promise.reject(1)"], 1, "Uncaught (in promise) 1"),
+        (&["-e", "let let"], 1, "SyntaxError"),
+        (&["none.js"], 1, "Cannot run 'none.js'"),
+        (
+            &["-e", "await new Promise(() => {})"],
+            13,
+            "top-level await",
+        ),
+        (
+            &["--turn-limit", "0.05", "-e", "for (;;);"],
+            124,
+            "(0.05 s)",
+        ),
+        (
+            &["--time-limit", "0.05", "-e", "setInterval(() => {}, 1)"],
+            124,
+            "(0.05 s)",
+        ),
+        (
+            &["--max-heap", "16", "-e", "for (const a = [];;) a.push([])"],
+            1,
+            "(16 MB)",
+        ),
+        (&[], 2, "-e CODE"),
+        (&["--nope"], 2, "--nope"),
+        (&["--time-limit", "0", "-e", "1"], 2, "--time-limit"),
+    ] {
+        let (code, out, err) = run(arguments);
+        assert_eq!((code, out.as_str()), (expected, ""), "{arguments:?}: {err}");
+        assert!(err.contains(report), "{arguments:?}: {err}");
+        assert_eq!(err.is_empty(), report.is_empty(), "{arguments:?}: {err}");
+    }
+    let (code, help, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(help.contains("--max-heap"), "{help}");
+}
+
+/// Recursion ends in a `RangeError` that scripts can catch, not in a crash.
+#[test]
+fn deep_recursion_is_an_exception() {
+    for code in [
+        "function f() { return f() + 1 } try { f() } catch (e) { console.log(e.name) }",
+        "const f = () => [1].map(f); try { f() } catch (e) { console.log(e.name) }",
+        "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; try { JSON.stringify(a) } catch (e) { console.log(e.name) }",
+        "const f = { toString() { return `${f}` } }; try { `${f}` } catch (e) { console.log(e.name) }",
+    ] {
+        let (status, out, err) = run(&["-e", code]);
+        assert_eq!((status, out.as_str()), (0, "RangeError\n"), "{code}: {err}");
+    }
+}
+
+#[test]
+fn a_reader_that_goes_away_ends_the_run_quietly() {
+    let mut child = program(&["-e", "for (;;) console.log('line')"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0; 5];
+    let mut out = child.stdout.take().unwrap();
+    out.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"line\n");
+    drop(out);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(141));
+    assert!(output.stderr.is_empty());
+}

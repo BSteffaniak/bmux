@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-utilities", "development-tools"]
+description = "Command line of `bmux js`: runs JavaScript files on bmux_js"
+edition     = { workspace = true }
+keywords    = ["bmux", "command-line", "ecmascript", "javascript", "runtime"]
+license     = { workspace = true }
+name        = "bmux_js_cli"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "bmux-js"
+path = "src/main.rs"
+
+[dependencies]
+bmux_cli_args = { workspace = true }
+bmux_js_host  = { workspace = true, features = ["time-zones"] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_cli_args/fail-on-warnings",
+    "bmux_js_host/fail-on-warnings",
+]

@@ -185,7 +185,7 @@ pub fn bundled_cli_command_for_docs() -> Result<bmux_cli_args::Command> {
     feature = "bundled-plugins",
     feature = "web",
     feature = "device-seal",
-    not(feature = "bench")
+    not(any(feature = "bench", feature = "js"))
 ))]
 pub(super) fn bundled_command_inputs() -> Result<(BmuxConfig, PluginRegistry)> {
     let mut registry = PluginRegistry::new();
