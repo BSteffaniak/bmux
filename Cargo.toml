@@ -225,6 +225,14 @@ lto           = false
 opt-level     = 3
 strip         = "symbols"
 
+# Bcode's server (bmux's agent features) is one very large crate: compiled as a single
+# codegen unit its rustc peaks at 6.6 GB (plain and with a `speed` build's profile alike),
+# more than a release build can count on beside the rest of the build (earlyoom killed it
+# twice). In 16 units it peaks at 4.7 GB plain, 4.9 GB with the profile, in the same time.
+# Its code is not on bmux's hot paths.
+[profile.release.package.bcode_server]
+codegen-units = 16
+
 [profile.debug-release]
 debug    = true
 inherits = "release"
