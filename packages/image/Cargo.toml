@@ -22,6 +22,7 @@ bmux_tui                   = { workspace = true }
 memchr                     = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
 switchy_deflate = { workspace = true, optional = true }
+switchy_thread  = { workspace = true, features = ["std"] }
 switchy_uuid    = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -67,6 +68,7 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
     "switchy_deflate?/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
 ]
 iterm2 = []
 kitty = ["dep:switchy_deflate"]

@@ -6318,6 +6318,7 @@ dependencies = [
  "proptest",
  "serde",
  "switchy_deflate",
+ "switchy_thread",
  "switchy_uuid",
  "windows-sys 0.61.2",
 ]
