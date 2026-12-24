@@ -182,11 +182,14 @@ pub(super) static EFFECTIVE_LOG_LEVEL: OnceLock<Level> = OnceLock::new();
 pub(super) enum RuntimeLoggingHandle {
     Moosicbox {
         _handle: moosicbox_log_runtime::switchy_init::LoggingHandle,
+        _background: Vec<bmux_diagnostic_log::BackgroundGuard>,
     },
     Diagnostic {
         // Drop the non-blocking guard before finalizing the manifest handle.
         _guard: moosicbox_log_runtime::writer::WorkerGuard,
         handle: bmux_diagnostic_log::DiagnosticLogHandle,
+        // The server's standard error and the diagnostic events.
+        _background: Vec<bmux_diagnostic_log::BackgroundGuard>,
     },
 }
 

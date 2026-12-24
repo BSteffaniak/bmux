@@ -4,7 +4,10 @@ use bmux_client::{BmuxClient, ClientError};
 use bmux_clients_plugin_api::clients_state;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_contexts_plugin_api::contexts_commands::{self, ContextAck as ContextAckRecord};
-use bmux_diagnostic_log::{DiagnosticLogConfig, DiagnosticLogMode, DiagnosticLogWriter};
+use bmux_diagnostic_log::{
+    BackgroundGuard, BackgroundWriter, DiagnosticLogConfig, DiagnosticLogMode, DiagnosticLogWriter,
+    QueueLimit,
+};
 use bmux_error::{Context, Result};
 use bmux_recording_bootstrap::recording_plugin_config;
 use bmux_recording_plugin_api::ManualRecordingStartOptions;
@@ -1614,11 +1617,16 @@ pub(super) fn init_logging(
     // The library's stderr sink logs at the file's level; this one is filtered on
     // its own (see `stderr_log_level`).
     log_config.sinks.stderr = false;
+    let mut background = Vec::new();
     if let Some(level) = stderr_level {
-        log_config.extra_layers.push(Box::new(stderr_layer(level)));
+        let (layer, queued) = stderr_layer(level, scope);
+        log_config.extra_layers.push(Box::new(layer));
+        background.extend(queued);
     }
+    let (writers, background): (Vec<_>, Vec<_>) = background.into_iter().unzip();
     match moosicbox_log_runtime::switchy_init::init(log_config) {
         Ok(handle) => {
+            flush_on_panic(writers);
             switchy_log::info!(
                 scope = ?scope,
                 mode = ?mode,
@@ -1626,7 +1634,10 @@ pub(super) fn init_logging(
                 pid = std::process::id(),
                 "logging.initialized"
             );
-            return Some(RuntimeLoggingHandle::Moosicbox { _handle: handle });
+            return Some(RuntimeLoggingHandle::Moosicbox {
+                _handle: handle,
+                _background: background,
+            });
         }
         Err(error) => {
             eprintln!("bmux warning: failed to initialize file logging: {error}");
@@ -1668,11 +1679,56 @@ fn log_level_requested(
         })
 }
 
-fn stderr_layer(level: Level) -> FmtLayer {
+/// The layer writing to standard error, and its queue if it has one.
+///
+/// The background server's standard error is a file, so its lines are queued: a
+/// slow disk must not hold up the thread that logs. A command's lines are
+/// written at once, in order with its own output.
+fn stderr_layer(
+    level: Level,
+    scope: LogProcessScope,
+) -> (FmtLayer, Option<(BackgroundWriter, BackgroundGuard)>) {
     use std::io::IsTerminal as _;
-    FmtLayer::new(Stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .with_level(LevelFilter::from_level(level))
+    let queue = match scope {
+        LogProcessScope::Server => BackgroundWriter::start(
+            "bmux-stderr-log",
+            QueueLimit::default(),
+            std::io::stderr(),
+            |count| format!("bmux: {count} log lines were dropped here\n").into_bytes(),
+        )
+        .ok(),
+        LogProcessScope::Client | LogProcessScope::Command => None,
+    };
+    let layer = match &queue {
+        Some((writer, _)) => {
+            let writer = writer.clone();
+            FmtLayer::new(move || writer.clone())
+        }
+        None => FmtLayer::new(Stderr),
+    };
+    (
+        layer
+            .with_ansi(std::io::stderr().is_terminal())
+            .with_level(LevelFilter::from_level(level)),
+        queue,
+    )
+}
+
+/// Write out what `writers` have queued when a thread panics, so that the last
+/// lines before a crash reach the disk. Waits a moment at most.
+fn flush_on_panic(writers: Vec<BackgroundWriter>) {
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    if writers.is_empty() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        previous(panic);
+        let deadline = std::time::Instant::now() + WAIT;
+        for writer in &writers {
+            writer.flush(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+    }));
 }
 
 const fn log_mode_for_scope(config: &BmuxConfig, scope: LogProcessScope) -> DiagnosticLogMode {
@@ -1736,18 +1792,25 @@ fn init_segmented_logging(
     let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
     let filter = Filter::try_new(&default_log_filter(runtime_level))?;
     let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(FmtLayer::new(non_blocking_writer))];
+    let mut background = Vec::new();
     if let Some(level) = stderr_level {
-        layers.push(Box::new(stderr_layer(level)));
+        let (layer, queued) = stderr_layer(level, scope);
+        layers.push(Box::new(layer));
+        background.extend(queued);
     }
-    if let Some(diagnostics) =
+    if let Some((diagnostics, guard)) =
         OperationalDiagnosticsLayer::new(config.diagnostics.clone(), &paths.state_dir)
     {
+        background.push((diagnostics.writer().clone(), guard));
         layers.push(Box::new(diagnostics));
     }
+    let (writers, background): (Vec<_>, Vec<_>) = background.into_iter().unzip();
     moosicbox_log_runtime::switchy_init::install(Registry::new(filter, layers))?;
+    flush_on_panic(writers);
     Ok(RuntimeLoggingHandle::Diagnostic {
         _guard: guard,
         handle,
+        _background: background,
     })
 }
 
@@ -2102,6 +2165,44 @@ state/diagnostics/events.jsonl:
 {"timestamp_ms":_,"level":"WARN","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin in span","fields":{"id":"7","message":"pin in span"}}
 {"timestamp_ms":_,"level":"ERROR","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin inner","fields":{"id":"7","message":"pin inner"}}
 {"timestamp_ms":_,"level":"WARN","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin in debug span","fields":{"id":"7","k":"v","message":"pin in debug span"}}"#;
+
+    #[test]
+    fn a_panic_leaves_the_servers_last_lines_on_disk() {
+        // The logger and the panic hook are process-global; and the child dies
+        // without dropping its logging handle, as in a crash.
+        if std::env::var_os("BMUX_TEST_PANIC_LOG_CHILD").is_some() {
+            let _logging_guard =
+                init_logging(false, Some(LogLevel::Info), false, LogProcessScope::Server)
+                    .expect("initialize server logging");
+            let crashed = std::thread::spawn(|| {
+                for number in 0..500 {
+                    switchy_log::warn!(target: "bmux", number, "before the crash");
+                }
+                panic!("crash");
+            });
+            assert!(crashed.join().is_err());
+            std::process::abort();
+        }
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "runtime::bootstrap::tests::a_panic_leaves_the_servers_last_lines_on_disk",
+            ])
+            .env("BMUX_TEST_PANIC_LOG_CHILD", "1")
+            .env("BMUX_CONFIG_DIR", root.path().join("config"))
+            .env("BMUX_STATE_DIR", root.path().join("state"))
+            .env("BMUX_LOG_DIR", root.path().join("logs"))
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches("before the crash").count(), 500, "{stderr}");
+        let events =
+            std::fs::read_to_string(root.path().join("state/diagnostics/events.jsonl")).unwrap();
+        assert_eq!(events.lines().count(), 500, "{events}");
+    }
 
     #[test]
     fn command_logging_flushes_final_record_on_return() {

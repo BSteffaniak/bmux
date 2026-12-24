@@ -2,7 +2,12 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! Domain-agnostic segmented diagnostic log writer.
+//! Domain-agnostic diagnostic log writers: segmented files, and writes on a
+//! thread of their own.
+
+mod background;
+
+pub use background::{BackgroundGuard, BackgroundWriter, QueueLimit};
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
