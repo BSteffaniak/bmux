@@ -2559,6 +2559,24 @@ async fn frozen_scrollback_expires_while_nothing_happens() {
     .await;
     // Not by the history request that gave up waiting for its answer.
     assert!(started.elapsed() < HANG_GUARD, "{:?}", started.elapsed());
+    // Its capture was freed once, and nothing was read from it afterwards.
+    let served = attachment.server.operations.lock().unwrap().clone();
+    let mut after = served
+        .iter()
+        .skip_while(|operation| *operation != "attach-pane-scrollback-unpin");
+    assert!(after.next().is_some(), "not freed: {served:?}");
+    assert!(
+        !after.any(|operation| {
+            [
+                "attach-pane-scrollback-unpin",
+                "read-capture-slices",
+                "attach-history-slice-v1",
+                "attach-main-row-slice-v1",
+            ]
+            .contains(&operation.as_str())
+        }),
+        "used after it was freed: {served:?}"
+    );
     attachment.end().await;
 }
 
