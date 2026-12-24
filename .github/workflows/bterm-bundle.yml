@@ -9,6 +9,7 @@ on:
       - 'packages/frontend-runtime/**'
       - 'packages/attach*/**'
       - 'packages/raster/**'
+      - 'packages/cpu-dispatch/**'
       - 'packages/render-policy/**'
       - 'packages/scene-protocol*/**'
       - 'packages/presentation-*/**'
