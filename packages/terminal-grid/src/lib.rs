@@ -10,6 +10,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod charset;
+mod colors;
 pub use charset::CharacterState;
 mod filter;
 pub use filter::{FilterInterest, FilterVerdict, SequenceFilter, SequenceFilters};
@@ -46,20 +47,20 @@ mod frame_tests;
 #[cfg(test)]
 mod stream_compat_tests;
 
+pub use colors::{ProgramColors, parse_color_spec};
 pub use model::{
     Cell, CommittedFrameSummary, ContentAnchor, ContentBudget, ContentCursor, ContentPosition,
     ContentProjection, ContentRowSource, ContentRows, ContentSelectionRow, Cursor,
-    CursorAppearance, FrameApplied,
-    FrameApplyError, FrameSummary, GridLimits, GridMode, GridRowWindow, HistoryLineAssembly,
-    HistorySlice, HistorySliceEnd, HistorySliceError, MouseProtocolEncoding, MouseProtocolMode,
-    PhysicalRow, ProjectedRows, ProtocolState, ReplicaCursor, ScreenRowSource, ScreenRows,
-    ScreenSelectionRow, SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll,
-    physical_row_is_blank,
+    CursorAppearance, FrameApplied, FrameApplyError, FrameSummary, GridLimits, GridMode,
+    GridRowWindow, HistoryLineAssembly, HistorySlice, HistorySliceEnd, HistorySliceError,
+    MouseProtocolEncoding, MouseProtocolMode, PhysicalRow, ProjectedRows, ProtocolState,
+    ReplicaCursor, ScreenRowSource, ScreenRows, ScreenSelectionRow, SelectionCell, TerminalGrid,
+    TerminalGridError, ViewportScroll, physical_row_is_blank,
 };
 pub use parser::{
     ChunkMark, HeaderValues, IgnoreSequences, MAX_OBSERVED_DCS_BYTES, MAX_OBSERVED_OSC_BYTES,
     ProtocolProcessOutcome, SequenceHeader, SequenceObserver, StreamedString, TerminalGridStream,
-    TerminalProtocolTracker, parse_color_spec,
+    TerminalProtocolTracker,
 };
 pub use render::{
     content_text, full_screen_repaint_bytes, row_text, visible_text, visible_text_lines,

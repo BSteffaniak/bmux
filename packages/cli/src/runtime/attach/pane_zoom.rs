@@ -32,6 +32,20 @@ pub(super) struct PaneZoomSource {
     pub execution: Uuid,
 }
 
+/// Draw every cell of `buffer` blank in `style`, where a pane's blank cells have one (its
+/// program set the default background).
+fn fill_blank(buffer: &mut bmux_tui::buffer::Buffer, style: bmux_tui::style::Style) {
+    if style == bmux_tui::style::Style::new() {
+        return;
+    }
+    let area = buffer.area();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            buffer.set_cell(bmux_tui::geometry::Point::new(x, y), " ", style);
+        }
+    }
+}
+
 /// One immutable prepared view. Two views of one source own separate width
 /// indices. All rows, palette, cursor, and mappings belong to this exact capture.
 /// The caller owns admission/eviction and must bound its number of local views.
@@ -213,6 +227,7 @@ impl PaneZoomHistoryProjection {
             u16::try_from(self.content.width()).ok()?,
             u16::try_from(height).ok()?,
         ));
+        fill_blank(&mut buffer, style(bmux_terminal_grid::Style::default()));
         for (y, row) in self.content.rows().iter().enumerate() {
             let mut anchor = self.content.anchors()[y];
             for (x, cell) in row.cells().iter().enumerate() {
@@ -629,7 +644,14 @@ impl PaneZoomProjection {
         winning_clips: Vec<bmux_tui::geometry::Rect>,
         style: impl FnMut(bmux_terminal_grid::Style) -> bmux_tui::style::Style,
     ) -> Option<bmux_tui::grid_fragment::PreparedGridFragment> {
-        self.grid_fragment_with_selection(id, transform, winning_clips, style, |_| false, true)
+        self.grid_fragment_with_selection(
+            id,
+            transform,
+            winning_clips,
+            style,
+            |_| false,
+            Some(bmux_tui::frame::CursorStyle::DEFAULT),
+        )
     }
 
     pub fn grid_fragment_with_selection(
@@ -639,12 +661,13 @@ impl PaneZoomProjection {
         winning_clips: Vec<bmux_tui::geometry::Rect>,
         mut style: impl FnMut(bmux_terminal_grid::Style) -> bmux_tui::style::Style,
         mut selected: impl FnMut(ContentAnchor) -> bool,
-        cursor_owner: bool,
+        cursor_owner: Option<bmux_tui::frame::CursorStyle>,
     ) -> Option<bmux_tui::grid_fragment::PreparedGridFragment> {
         use bmux_tui::geometry::{Point, Rect};
         let columns = u16::try_from(self.columns).ok()?;
         let height = u16::try_from(self.height).ok()?;
         let mut buffer = bmux_tui::buffer::Buffer::empty(Rect::new(0, 0, columns, height));
+        fill_blank(&mut buffer, style(bmux_terminal_grid::Style::default()));
         for (y, row) in self.content.rows.iter().enumerate() {
             let mut anchor = self.content.sources.get(y)?.start;
             for (x, cell) in row.cells().iter().enumerate().take(self.columns) {
@@ -679,7 +702,7 @@ impl PaneZoomProjection {
             GridMode::Main => bmux_tui::grid_fragment::GridContentLayout::Flow,
             GridMode::Alternate => bmux_tui::grid_fragment::GridContentLayout::Positioned,
         });
-        if let Some((position, cursor)) = self.cursor.filter(|_| cursor_owner) {
+        if let (Some((position, cursor)), Some(cursor_style)) = (self.cursor, cursor_owner) {
             // A full-line insertion edge is drawn in its last cell, matching
             // the terminal's pending-wrap cursor. Keep the exact insertion
             // position separately for source mapping, never invent a row.
@@ -689,7 +712,7 @@ impl PaneZoomProjection {
                     u16::try_from(position.row).ok()?,
                 ),
                 visible: cursor.visible,
-                style: bmux_tui::frame::CursorStyle::DEFAULT,
+                style: cursor_style,
             })
         } else {
             Some(fragment)
@@ -1041,6 +1064,40 @@ mod tests {
         assert!(squeezed_fragment.buffer().cells().iter().all(|cell| {
             cell.width() == 1 && !cell.is_wide_continuation() && cell.symbol != "界"
         }));
+    }
+
+    #[test]
+    fn a_fragment_draws_blank_cells_and_the_cursor_as_its_program_set_them() {
+        use bmux_tui::frame::{CursorShape, CursorStyle};
+        use bmux_tui::geometry::{Point, Rect};
+        use bmux_tui::grid_fragment::GridTransform;
+        use bmux_tui::style::{Color, Style};
+        let stream = stream();
+        let view = PaneZoomProjection::capture(source(1), Uuid::from_u128(18), stream.grid(), 6, 3)
+            .unwrap();
+        let transform = GridTransform::new(Point::new(0, 0), 1000).unwrap();
+        let background = Style::new().bg(Color::Rgb(1, 2, 3));
+        let bar = CursorStyle {
+            shape: CursorShape::Bar,
+            ..CursorStyle::DEFAULT
+        };
+        let fragment = view
+            .grid_fragment_with_selection(
+                "view",
+                transform,
+                vec![Rect::new(0, 0, 6, 3)],
+                |_| background,
+                |_| false,
+                Some(bar),
+            )
+            .unwrap();
+        // Past the end of "next": no cell of the pane's, but the pane's background.
+        let blank = fragment.buffer().get(Point::new(5, 1)).unwrap();
+        assert_eq!(
+            (blank.symbol.as_str(), blank.style.bg),
+            (" ", background.bg)
+        );
+        assert_eq!(fragment.cursor().unwrap().style, bar);
     }
 
     #[test]

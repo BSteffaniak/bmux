@@ -1,10 +1,12 @@
 use crate::FilterVerdict;
+use crate::colors::parse_color_spec;
 use crate::model::{
     GridLimits, GridMode, MouseProtocolEncoding, MouseProtocolMode, ProtocolState, TerminalGrid,
     TerminalGridError,
 };
 pub use crate::vt_parser::{ChunkMark, StreamedString};
 use crate::vt_parser::{Params, Parser, Perform};
+use bmux_terminal_protocol::ColorSlot;
 use bmux_terminal_protocol::pointer_shape::{
     PointerShape, PointerShapeOperation, parse_pointer_shape,
 };
@@ -1155,17 +1157,56 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
         self.replacement.clear();
     }
 
+    /// Set (`Some`) or reset the default foreground, background or cursor color.
+    fn set_dynamic_color(&mut self, slot: ColorSlot, color: Option<[u8; 3]>) {
+        if slot == ColorSlot::Cursor {
+            self.grid.set_cursor_color(color);
+        } else {
+            self.grid.change_colors(|colors| colors.set(slot, color));
+        }
+    }
+
     fn apply_osc(&mut self, params: &[&[u8]]) {
         match params {
-            // OSC 12: the cursor color; a query (`?`) leaves it.
-            [b"12", spec, ..] if *spec != b"?" => {
-                if let Some(color) = parse_color_spec(spec) {
-                    self.grid.set_cursor_color(Some(color));
+            // OSC 4 ; index ; color (several pairs may share one string): palette entries.
+            [b"4", pairs @ ..] => {
+                self.grid.change_colors(|colors| {
+                    for [index, color] in pairs.as_chunks::<2>().0 {
+                        if let (Some(index), Some(color)) =
+                            (palette_index(index), parse_color_spec(color))
+                        {
+                            colors.set(ColorSlot::Palette(index), Some(color));
+                        }
+                    }
+                });
+                return;
+            }
+            // OSC 104 [; index ...]: those entries, or all, the terminal's own again.
+            [b"104", indexes @ ..] => {
+                self.grid.change_colors(|colors| {
+                    if indexes.iter().all(|index| index.is_empty()) {
+                        colors.reset_palette();
+                    }
+                    for index in indexes.iter().filter_map(|index| palette_index(index)) {
+                        colors.set(ColorSlot::Palette(index), None);
+                    }
+                });
+                return;
+            }
+            // OSC 10, 11, 12 ; color: the default foreground and background and the cursor's
+            // color. Further colors in one string set the slots after it. Queries (`?`) leave
+            // them.
+            [number @ (b"10" | b"11" | b"12"), specs @ ..] => {
+                let first = usize::from(number[1] - b'0');
+                for (slot, spec) in DYNAMIC_COLORS[first..].iter().zip(specs) {
+                    if let Some(color) = parse_color_spec(spec) {
+                        self.set_dynamic_color(*slot, Some(color));
+                    }
                 }
                 return;
             }
-            [b"112", ..] => {
-                self.grid.set_cursor_color(None);
+            [number @ (b"110" | b"111" | b"112"), ..] => {
+                self.set_dynamic_color(DYNAMIC_COLORS[usize::from(number[2] - b'0')], None);
                 return;
             }
             _ => {}
@@ -1592,6 +1633,17 @@ fn trailing_incomplete_sequence(bytes: &[u8]) -> Vec<u8> {
     prefix
 }
 
+/// What `OSC 10`, `OSC 11` and `OSC 12` set, in order.
+const DYNAMIC_COLORS: [ColorSlot; 3] = [
+    ColorSlot::Foreground,
+    ColorSlot::Background,
+    ColorSlot::Cursor,
+];
+
+/// The palette index an `OSC 4` or `OSC 104` names.
+fn palette_index(text: &[u8]) -> Option<u8> {
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
 
 /// The shape a `DECSCUSR` (`CSI Ps SP q`) asks for: its parameter, 0 when absent or unknown.
 fn decscusr_shape(params: &Params) -> u8 {
@@ -1602,43 +1654,6 @@ fn decscusr_shape(params: &Params) -> u8 {
         .and_then(|shape| u8::try_from(shape).ok())
         .filter(|shape| *shape <= 6)
         .unwrap_or(0)
-}
-
-/// An X11 color specification as `OSC 4`, `10`, `11` and `12` take it: `#rgb`, `#rrggbb`,
-/// `#rrrgggbbb`, `#rrrrggggbbbb`, or `rgb:r/g/b` with 1 to 4 hex digits per component, each
-/// scaled to 8 bits. Color names are not known.
-#[must_use]
-pub fn parse_color_spec(spec: &[u8]) -> Option<[u8; 3]> {
-    let spec = std::str::from_utf8(spec).ok()?.trim();
-    let scale = |digits: &str| -> Option<u8> {
-        if digits.is_empty() || digits.len() > 4 {
-            return None;
-        }
-        let value = u32::from_str_radix(digits, 16).ok()?;
-        let max = (1_u32 << (4 * digits.len())) - 1;
-        u8::try_from((value * 255 + max / 2) / max).ok()
-    };
-    if let Some(hex) = spec.strip_prefix('#') {
-        if hex.is_empty() || hex.len() % 3 != 0 || hex.len() > 12 {
-            return None;
-        }
-        let width = hex.len() / 3;
-        return Some([
-            scale(hex.get(..width)?)?,
-            scale(hex.get(width..2 * width)?)?,
-            scale(hex.get(2 * width..)?)?,
-        ]);
-    }
-    let rest = spec
-        .strip_prefix("rgb:")
-        .or_else(|| spec.strip_prefix("RGB:"))?;
-    let mut parts = rest.split('/');
-    let color = [
-        scale(parts.next()?)?,
-        scale(parts.next()?)?,
-        scale(parts.next()?)?,
-    ];
-    parts.next().is_none().then_some(color)
 }
 
 #[cfg(test)]

@@ -3549,7 +3549,8 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
     }
 
     fn osc(&mut self, grid: &TerminalGrid, params: &[&[u8]], _bell_terminated: bool) {
-        self.engine.answer_osc(params, self.replies);
+        self.engine
+            .answer_osc_with(params, |slot| grid.program_color(slot), self.replies);
         if let [b"99", metadata, payload @ ..] = params {
             self.signals
                 .extend(self.kitty_notifications.part(metadata, &payload.join(&b';')));

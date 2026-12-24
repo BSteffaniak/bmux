@@ -40,11 +40,11 @@ const FRAME_VERSION: u8 = 2;
 /// keyboard flags, so every other frame stays version 2, which replicas that predate the
 /// keyboard protocol still apply. Both are accepted.
 const FRAME_VERSION_KEYBOARD_MODES: u8 = 3;
-/// Version 3 followed by the cursor's appearance (`DECSCUSR` shape, `OSC 12` color): written
-/// only while a program set one, with the keyboard flag stacks before it (empty or not), so
-/// other frames keep the versions replicas that predate cursor styles apply. All are
-/// accepted.
-const FRAME_VERSION_CURSOR_APPEARANCE: u8 = 4;
+/// Version 3 followed by how the program asked for the terminal to look: the cursor's appearance
+/// (`DECSCUSR` shape, `OSC 12` color), then its colors (`OSC 4`, `10`, `11`). Written only while
+/// a program set any of it, with the keyboard flag stacks before it (empty or not), so other
+/// frames keep the versions replicas that predate it apply. All are accepted.
+const FRAME_VERSION_APPEARANCE: u8 = 4;
 
 const FLAG_RESET: u8 = 1;
 const FLAG_HISTORY_CLEARED: u8 = 2;
@@ -544,8 +544,8 @@ impl TerminalGrid {
 
     /// The frame encoding for this grid's state: the oldest that carries it.
     const fn frame_version(&self) -> u8 {
-        if !self.cursor_appearance.is_default() {
-            FRAME_VERSION_CURSOR_APPEARANCE
+        if !self.cursor_appearance.is_default() || self.program_colors.is_some() {
+            FRAME_VERSION_APPEARANCE
         } else if self.protocol.keyboard_modes.is_empty() {
             FRAME_VERSION
         } else {
@@ -554,13 +554,17 @@ impl TerminalGrid {
     }
 
     /// The protocol state's own sections `version` carries: the keyboard flag stacks, then the
-    /// cursor's appearance.
+    /// cursor's appearance and the program's colors.
     fn put_protocol_sections(&self, version: u8, out: &mut Vec<u8>) {
         if version >= FRAME_VERSION_KEYBOARD_MODES {
             put_blob(out, &self.protocol.keyboard_modes);
         }
-        if version >= FRAME_VERSION_CURSOR_APPEARANCE {
+        if version >= FRAME_VERSION_APPEARANCE {
             put_blob(out, &self.cursor_appearance);
+            match &self.program_colors {
+                Some(colors) => put_blob(out, colors.as_ref()),
+                None => put_blob(out, &crate::ProgramColors::default()),
+            }
         }
     }
 
@@ -609,7 +613,7 @@ impl TerminalGrid {
         let version = input.byte()?;
         if !matches!(
             version,
-            FRAME_VERSION | FRAME_VERSION_KEYBOARD_MODES | FRAME_VERSION_CURSOR_APPEARANCE
+            FRAME_VERSION | FRAME_VERSION_KEYBOARD_MODES | FRAME_VERSION_APPEARANCE
         ) {
             return Err(FrameApplyError::Malformed("unknown frame version"));
         }
@@ -689,11 +693,13 @@ impl TerminalGrid {
         } else {
             bmux_terminal_protocol::keyboard_mode::KeyboardModeState::default()
         };
-        self.cursor_appearance = if version >= FRAME_VERSION_CURSOR_APPEARANCE {
-            input.blob()?
+        let (cursor_appearance, colors) = if version >= FRAME_VERSION_APPEARANCE {
+            (input.blob()?, input.blob()?)
         } else {
-            super::CursorAppearance::default()
+            Default::default()
         };
+        self.cursor_appearance = cursor_appearance;
+        self.install_colors(colors);
         if !input.is_empty() {
             return Err(FrameApplyError::Malformed("trailing bytes"));
         }

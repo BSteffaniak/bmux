@@ -1177,6 +1177,8 @@ pub struct TerminalGrid {
     protocol: ProtocolState,
     /// The cursor's shape and color as the program set them (`DECSCUSR`, `OSC 12`).
     cursor_appearance: CursorAppearance,
+    /// The colors the program set (`OSC 4`, `10`, `11`); `None` while it set none.
+    program_colors: Option<std::sync::Arc<crate::ProgramColors>>,
     /// What replicas are sent frames from.
     damage: frame::Damage,
 }
@@ -1621,6 +1623,7 @@ impl TerminalGrid {
             scroll_region: None,
             protocol: ProtocolState::default(),
             cursor_appearance: CursorAppearance::default(),
+            program_colors: None,
             damage: frame::Damage::default(),
         })
     }
@@ -1731,11 +1734,9 @@ impl TerminalGrid {
             scroll_region: snapshot
                 .scroll_region
                 .map(|region| (usize::from(region.top), usize::from(region.bottom))),
-            protocol: ProtocolState {
-                keyboard_modes: snapshot.keyboard_modes,
-                ..snapshot.protocol
-            },
+            protocol: snapshot.protocol_state(),
             cursor_appearance: snapshot.cursor_appearance,
+            program_colors: snapshot.program_colors.clone().received(),
             damage: frame::Damage::default(),
         };
         grid.restore_snapshot_saved_state(snapshot);
@@ -2057,6 +2058,45 @@ impl TerminalGrid {
             self.cursor_appearance.color = color;
             self.bump_revision();
         }
+    }
+
+    /// The colors the program set over the terminal's own, `None` while it set none. Cells are
+    /// painted in [`ProgramColors::resolve`](crate::ProgramColors::resolve)d styles.
+    #[must_use]
+    pub fn program_colors(&self) -> Option<&crate::ProgramColors> {
+        self.program_colors.as_deref()
+    }
+
+    /// The color the program set for `slot`, if any.
+    #[must_use]
+    pub fn program_color(&self, slot: bmux_terminal_protocol::ColorSlot) -> Option<[u8; 3]> {
+        match slot {
+            bmux_terminal_protocol::ColorSlot::Cursor => self.cursor_appearance.color,
+            slot => self.program_colors.as_ref()?.get(slot),
+        }
+    }
+
+    /// Change the colors the program set (`OSC 4`, `10`, `11` and their resets).
+    pub(crate) fn change_colors(&mut self, change: impl FnOnce(&mut crate::ProgramColors)) {
+        let mut colors = self.program_colors.as_deref().cloned().unwrap_or_default();
+        change(&mut colors);
+        if self.install_colors(colors) {
+            self.bump_revision();
+        }
+    }
+
+    /// Draw in `colors`; whether they differ from the ones drawn in before. Every row then
+    /// looks different, though no cell changed.
+    fn install_colors(&mut self, colors: crate::ProgramColors) -> bool {
+        let colors = colors.received();
+        if self.program_colors == colors {
+            return false;
+        }
+        self.program_colors = colors;
+        for row in self.main_rows.iter_mut().chain(&mut self.alt_rows) {
+            row.changed = true;
+        }
+        true
     }
 
     /// Apply a kitty keyboard protocol request to the active screen's flag stack.
@@ -4965,6 +5005,7 @@ impl TerminalGrid {
             scroll_region: self.scroll_region,
             protocol: self.protocol,
             cursor_appearance: self.cursor_appearance,
+            program_colors: self.program_colors.clone(),
             damage: self.damage.clone(),
         };
         // The clone's allocations may be tighter; what it evicts must be what it counted.
@@ -4994,6 +5035,12 @@ impl TerminalGrid {
         )?;
         charge(self.alt_rows.capacity(), std::mem::size_of::<PhysicalRow>())?;
         charge(self.palette.capacity(), std::mem::size_of::<Style>())?;
+        charge(
+            self.program_colors
+                .as_ref()
+                .map_or(0, |colors| colors.retained_bytes()),
+            1,
+        )?;
         charge(
             self.terminal_state
                 .tab_stops

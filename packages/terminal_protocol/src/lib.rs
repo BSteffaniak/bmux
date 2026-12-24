@@ -107,6 +107,30 @@ pub struct ReportedColors {
     pub palette: Vec<Option<[u8; 3]>>,
 }
 
+/// A color a program can ask for or set: `OSC 10`, `OSC 11`, `OSC 12`, and `OSC 4` by index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColorSlot {
+    Foreground,
+    Background,
+    Cursor,
+    Palette(u8),
+}
+
+/// The palette color of `index` where nothing else is configured: [`DEFAULT_ANSI`], then
+/// xterm's color cube and gray ramp.
+#[must_use]
+pub fn default_palette_color(index: u8) -> [u8; 3] {
+    match index {
+        0..=15 => DEFAULT_ANSI[usize::from(index)],
+        16..=231 => {
+            let index = index - 16;
+            let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
+            [level(index / 36), level(index / 6 % 6), level(index % 6)]
+        }
+        _ => [8 + 10 * (index - 232); 3],
+    }
+}
+
 impl ReportedColors {
     /// The colors in `foreground`, `background` and `palette` written as `#rrggbb` (or `#rgb`).
     ///
@@ -120,7 +144,8 @@ impl ReportedColors {
         if palette.len() > 16 {
             return Err("at most 16 palette colors".to_string());
         }
-        let parse = |text: &str| parse_hex_color(text).ok_or_else(|| format!("invalid color '{text}'"));
+        let parse =
+            |text: &str| parse_hex_color(text).ok_or_else(|| format!("invalid color '{text}'"));
         Ok(Self {
             foreground: foreground.map(parse).transpose()?,
             background: background.map(parse).transpose()?,
@@ -197,6 +222,27 @@ impl TerminalProtocolEngine {
         self
     }
 
+    /// The color the terminal has for `slot`: the configured one, else the profile's.
+    fn color(&self, slot: ColorSlot) -> [u8; 3] {
+        match slot {
+            ColorSlot::Foreground | ColorSlot::Cursor => self
+                .colors
+                .foreground
+                .unwrap_or_else(|| foreground_color(self.profile)),
+            ColorSlot::Background => self
+                .colors
+                .background
+                .unwrap_or_else(|| background_color(self.profile)),
+            ColorSlot::Palette(index) => self
+                .colors
+                .palette
+                .get(usize::from(index))
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| default_palette_color(index)),
+        }
+    }
+
     #[must_use]
     pub const fn with_bracketed_paste_support(mut self, supported: bool) -> Self {
         self.bracketed_paste_supported = supported;
@@ -269,7 +315,20 @@ impl TerminalProtocolEngine {
 
     /// Answer an OSC string (split at `;`), appending any reply to `replies`.
     pub fn answer_osc(&self, params: &[&[u8]], replies: &mut Vec<u8>) {
-        if let Some((name, reply)) = osc_query_reply(params, self.profile, &self.colors) {
+        self.answer_osc_with(params, |_| None, replies);
+    }
+
+    /// [`Self::answer_osc`] for a program that set colors itself: it is told the ones
+    /// `program` returns, else those the terminal has.
+    pub fn answer_osc_with(
+        &self,
+        params: &[&[u8]],
+        program: impl Fn(ColorSlot) -> Option<[u8; 3]>,
+        replies: &mut Vec<u8>,
+    ) {
+        if let Some((name, reply)) = osc_query_reply(params, |slot| {
+            program(slot).unwrap_or_else(|| self.color(slot))
+        }) {
             if self.trace.is_some() {
                 let query = params.join(&b';');
                 self.trace_event("osc", name, ProtocolDirection::Query, &query);
@@ -569,64 +628,52 @@ fn dec_mode_status(profile: ProtocolProfile, mode: u16) -> u8 {
 
 fn osc_query_reply(
     params: &[&[u8]],
-    profile: ProtocolProfile,
-    colors: &ReportedColors,
+    color: impl Fn(ColorSlot) -> [u8; 3],
 ) -> Option<(&'static str, Vec<u8>)> {
+    let dynamic = |number: u8, slot| {
+        (
+            "osc_color_query",
+            format!("\x1b]{number};{}\x1b\\", osc_rgb(color(slot))).into_bytes(),
+        )
+    };
     match params {
-        [b"10", b"?"] => Some((
-            "osc_color_query",
-            format!(
-                "\x1b]10;{}\x1b\\",
-                colors
-                    .foreground
-                    .map_or_else(|| osc_foreground_color(profile).to_string(), osc_rgb)
-            )
-            .into_bytes(),
-        )),
-        [b"11", b"?"] => Some((
-            "osc_color_query",
-            format!(
-                "\x1b]11;{}\x1b\\",
-                colors
-                    .background
-                    .map_or_else(|| osc_background_color(profile).to_string(), osc_rgb)
-            )
-            .into_bytes(),
-        )),
-        // OSC 4 ; index ; ? (several pairs may share one string): the 16 ANSI colors.
-        [b"4", pairs @ ..] if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+        [b"10", b"?"] => Some(dynamic(10, ColorSlot::Foreground)),
+        [b"11", b"?"] => Some(dynamic(11, ColorSlot::Background)),
+        [b"12", b"?"] => Some(dynamic(12, ColorSlot::Cursor)),
+        // OSC 4 ; index ; ? (several pairs may share one string, among pairs that set).
+        [b"4", pairs @ ..] => {
             let mut reply = Vec::new();
-            for pair in pairs.chunks(2) {
+            for pair in pairs.as_chunks::<2>().0 {
                 let [index, b"?"] = pair else {
-                    return None;
+                    continue;
                 };
-                let index: usize = std::str::from_utf8(index).ok()?.parse().ok()?;
-                let color = *DEFAULT_ANSI.get(index)?;
-                let color = colors.palette.get(index).copied().flatten().unwrap_or(color);
-                reply.extend_from_slice(
-                    format!("\x1b]4;{index};{}\x1b\\", osc_rgb(color)).as_bytes(),
-                );
+                let Some(index) = std::str::from_utf8(index)
+                    .ok()
+                    .and_then(|index| index.parse::<u8>().ok())
+                else {
+                    continue;
+                };
+                let color = osc_rgb(color(ColorSlot::Palette(index)));
+                reply.extend_from_slice(format!("\x1b]4;{index};{color}\x1b\\").as_bytes());
             }
-            Some(("osc_palette_query", reply))
+            (!reply.is_empty()).then_some(("osc_palette_query", reply))
         }
         _ => None,
     }
 }
 
-fn osc_foreground_color(profile: ProtocolProfile) -> &'static str {
+const fn foreground_color(profile: ProtocolProfile) -> [u8; 3] {
     match profile {
-        ProtocolProfile::Bmux => "rgb:bfbf/bfbf/bfbf",
-        ProtocolProfile::Xterm | ProtocolProfile::Screen => "rgb:ffff/ffff/ffff",
-        ProtocolProfile::Conservative => "rgb:c0c0/c0c0/c0c0",
+        ProtocolProfile::Bmux => [0xbf; 3],
+        ProtocolProfile::Xterm | ProtocolProfile::Screen => [0xff; 3],
+        ProtocolProfile::Conservative => [0xc0; 3],
     }
 }
 
-fn osc_background_color(profile: ProtocolProfile) -> &'static str {
+const fn background_color(profile: ProtocolProfile) -> [u8; 3] {
     match profile {
-        ProtocolProfile::Bmux => "rgb:1a1a/1a1a/1a1a",
-        ProtocolProfile::Xterm | ProtocolProfile::Screen | ProtocolProfile::Conservative => {
-            "rgb:0000/0000/0000"
-        }
+        ProtocolProfile::Bmux => [0x1a; 3],
+        ProtocolProfile::Xterm | ProtocolProfile::Screen | ProtocolProfile::Conservative => [0; 3],
     }
 }
 
@@ -849,7 +896,10 @@ mod tests {
         assert_eq!(replies, b"\x1b]10;rgb:1010/2020/3030\x1b\\");
         replies.clear();
         engine.answer_osc(&[b"11", b"?"], &mut replies);
-        assert_eq!(replies, b"\x1b]11;rgb:1a1a/1a1a/1a1a\x1b\\", "unset: the profile's");
+        assert_eq!(
+            replies, b"\x1b]11;rgb:1a1a/1a1a/1a1a\x1b\\",
+            "unset: the profile's"
+        );
         replies.clear();
         engine.answer_osc(&[b"4", b"1", b"?", b"2", b"?"], &mut replies);
         assert_eq!(
@@ -859,6 +909,20 @@ mod tests {
         replies.clear();
         engine.answer_osc(&[b"4", b"1", b"#00ff00"], &mut replies);
         assert!(replies.is_empty(), "setting a color is no query");
+        // What the program set itself is what it is told; the rest is as before.
+        let program = |slot| match slot {
+            ColorSlot::Background => Some([1, 2, 3]),
+            ColorSlot::Palette(1) => Some([4, 5, 6]),
+            _ => None,
+        };
+        engine.answer_osc_with(&[b"11", b"?"], program, &mut replies);
+        engine.answer_osc_with(&[b"12", b"?"], program, &mut replies);
+        engine.answer_osc_with(&[b"4", b"1", b"?", b"231", b"?"], program, &mut replies);
+        assert_eq!(
+            String::from_utf8_lossy(&replies),
+            "\x1b]11;rgb:0101/0202/0303\x1b\\\x1b]12;rgb:1010/2020/3030\x1b\\\
+             \x1b]4;1;rgb:0404/0505/0606\x1b\\\x1b]4;231;rgb:ffff/ffff/ffff\x1b\\"
+        );
         assert!(ReportedColors::parse(Some("blue"), None, &[]).is_err());
         assert_eq!(parse_hex_color("#abc"), Some([0xaa, 0xbb, 0xcc]));
     }

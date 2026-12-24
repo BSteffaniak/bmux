@@ -692,6 +692,83 @@ fn cursor_appearance_replicates_and_frames_without_it_keep_the_previous_encoding
     );
 }
 
+/// Colors a program sets (`OSC 4`, `10`, `11`) recolor what is on the screen, reach replicas,
+/// snapshots and copies, and go with their resets.
+#[test]
+fn program_colors_replicate_resolve_and_reset() {
+    use crate::Color;
+    use bmux_terminal_protocol::ColorSlot;
+    let mut source = TerminalGridStream::new(20, 2, GridLimits::default()).unwrap();
+    let mut replica = Replica::new();
+    source.process(b"a\x1b[31mb\x1b[38;2;9;9;9mc");
+    replica.sync(&mut source, "text");
+    let _ = replica.grid.take_viewport_changes();
+
+    source.process(b"\x1b]4;1;#ff0000;200;rgb:00/ff/00\x07\x1b]10;#101010;#202020;#303030\x07");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 4);
+    replica.sync(&mut source, "colors");
+    assert_eq!(
+        replica.grid.take_viewport_changes(),
+        [true, true],
+        "every row is drawn again"
+    );
+    assert_eq!(
+        replica.grid.program_color(ColorSlot::Cursor),
+        Some([0x30; 3]),
+        "OSC 10 sets the slots after it too"
+    );
+    assert_eq!(
+        replica.grid.program_color(ColorSlot::Palette(200)),
+        Some([0, 255, 0])
+    );
+    let grid = &replica.grid;
+    let colors = grid.program_colors().expect("colors");
+    let rgb = |value| {
+        Some(Color::Rgb {
+            r: value,
+            g: value,
+            b: value,
+        })
+    };
+    let rows = grid.viewport_rows();
+    let resolved =
+        |column: usize| colors.resolve(grid.palette().get(rows[0].cells()[column].style()));
+    assert_eq!((resolved(0).fg, resolved(0).bg), (rgb(0x10), rgb(0x20)));
+    assert_eq!(resolved(1).fg, Some(Color::Rgb { r: 255, g: 0, b: 0 }));
+    assert_eq!(resolved(2).fg, rgb(9), "RGB cells keep their color");
+    let snapshot = source.grid().snapshot(0, 2);
+    let restored = crate::TerminalGrid::from_snapshot(&snapshot, GridLimits::default()).unwrap();
+    assert_eq!(restored.program_colors(), source.grid().program_colors());
+
+    // A query, a malformed color and an index out of range change nothing.
+    let before = source.grid().revision();
+    source.process(b"\x1b]11;?\x07\x1b]4;1;?\x07\x1b]4;1;red\x07\x1b]4;256;#ffffff\x07");
+    assert_eq!(source.grid().revision(), before);
+
+    source.process(b"\x1b]104;1\x07\x1b]110\x07");
+    replica.sync(&mut source, "some reset");
+    assert_eq!(replica.grid.program_color(ColorSlot::Palette(1)), None);
+    assert_eq!(replica.grid.program_color(ColorSlot::Foreground), None);
+    assert!(
+        replica
+            .grid
+            .program_color(ColorSlot::Palette(200))
+            .is_some()
+    );
+    source.process(b"\x1b]104\x07\x1b]111\x07\x1b]112\x07");
+    let (frame, _) = replica.frame(&mut source, usize::MAX);
+    assert_eq!(frame[0], 2, "all the terminal's own again");
+    replica.sync(&mut source, "reset");
+    assert!(replica.grid.program_colors().is_none());
+
+    source.process(b"\x1b]11;#ffffff\x07\x1bc");
+    assert!(
+        source.grid().program_colors().is_none(),
+        "RIS resets colors"
+    );
+}
+
 #[test]
 fn color_specs_parse_as_x11_writes_them() {
     use crate::parse_color_spec;
@@ -699,7 +776,15 @@ fn color_specs_parse_as_x11_writes_them() {
     assert_eq!(parse_color_spec(b"#f80"), Some([255, 136, 0]));
     assert_eq!(parse_color_spec(b"rgb:ffff/8080/0000"), Some([255, 128, 0]));
     assert_eq!(parse_color_spec(b"rgb:f/8/0"), Some([255, 136, 0]));
-    for bad in [&b"red"[..], b"#12345", b"rgb:1/2", b"rgb:1/2/3/4", b"#gg0000", b""] {
+    for bad in [
+        &b"red"[..],
+        b"#12345",
+        b"rgb:1/2",
+        b"rgb:1/2/3/4",
+        b"#gg0000",
+        b"#+f0000",
+        b"",
+    ] {
         assert_eq!(parse_color_spec(bad), None);
     }
 }

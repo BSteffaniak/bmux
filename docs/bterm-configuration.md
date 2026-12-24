@@ -479,7 +479,7 @@ option_as_alt = "both"                 # macOS: "both", "left", "right" or "none
 ```
 
 `option_as_alt` makes Option act as Alt on macOS, so `alt+1` bindings work,
-instead of typing composed characters (`¡`).
+instead of typing composed characters (`¡`), dead keys (Option+E) included.
 
 ## Keyboard
 
@@ -487,14 +487,19 @@ Keys keep what a terminal would report beyond the key: numeric keypad keys are
 keypad keys (`SS3` sequences in application keypad mode, `DECKPAM`; their own
 key numbers for programs using the kitty keyboard protocol), media keys and
 modifiers pressed alone reach programs that asked for them with the kitty
-keyboard protocol, and the left and right modifiers are told apart.
+keyboard protocol, and the left and right modifiers are told apart. Those
+programs get a key by its unshifted name (Ctrl+Shift+`-`, not Ctrl+`_`) and, when
+they ask for alternate keys, by what it types with Shift and on a US keyboard, so
+their shortcuts work on other layouts.
 
 ## Clipboard and selection
 
 Ctrl+Shift+C (Command-C on macOS, or a Copy key) copies the selection; with
 nothing selected it does nothing. Ctrl+Shift+V (Command-V, a Paste key) pastes.
 Shift with the left button selects text even over a program that takes the
-mouse (an editor, `htop`). A double click selects a word (letters, digits and
+mouse (an editor, `htop`). On Linux a finished selection becomes the primary
+selection, and a middle click focuses the pane under the pointer and pastes it there
+(with Shift, over a program that takes the mouse too). A double click selects a word (letters, digits and
 the characters paths and URLs are made of), a triple click the line; dragging
 after either extends the selection, and releasing copies it as a dragged
 selection is (`behavior.mouse.selection_release`).
@@ -534,10 +539,11 @@ palette = ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#1
 ```
 
 Unset, the pane terminal profile's colors are reported and drawn (`#bfbfbf` on
-`#1a1a1a` for `bmux-256color`). Programs that set palette entries themselves
-(`OSC 4`, `OSC 10`, `OSC 11` with a color, and `OSC 104` to reset) are not
-applied: cells reach frontends as palette indexes, which each frontend resolves
-with the configured palette.
+`#1a1a1a` for `bmux-256color`). A program can set colors of its own for its
+pane: palette entries (`OSC 4`) and the default foreground and background
+(`OSC 10`, `OSC 11`), reset by `OSC 104`, `OSC 110` and `OSC 111` or a full
+terminal reset. They recolor what is on the pane's screen, in Bterm and in
+terminals attached with `bmux attach` alike, and are what the pane then reports.
 
 ## Bell and notifications
 

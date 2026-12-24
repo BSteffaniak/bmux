@@ -2177,9 +2177,18 @@ struct GridRowRenderContext<'a> {
     selection_line: u64,
     runtime_appearance: &'a RuntimeAppearance,
     palette: &'a bmux_terminal_grid::StylePalette,
+    /// The colors the pane's program set over the terminal's own, if any.
+    colors: Option<&'a bmux_terminal_grid::ProgramColors>,
     before_content_cells: &'a BTreeMap<u16, RenderUnderCell>,
     /// Stretches of the row pane text rules transform, painted over the row.
     text_spans: &'a [text_transform::RowTextSpan],
+}
+
+impl GridRowRenderContext<'_> {
+    /// `style` in the colors the pane's program set.
+    fn colored(&self, style: GridStyle) -> GridStyle {
+        self.colors.map_or(style, |colors| colors.resolve(style))
+    }
 }
 
 /// The style a pane cell is painted in: its grid style, selected or not, with the content
@@ -2191,7 +2200,7 @@ fn pane_cell_style(
     selected: bool,
 ) -> bmux_tui::style::Style {
     let grid_style = cell.map(|cell| context.palette.get(cell.style()));
-    let mut style = grid_style.map_or_else(CellStyle::default, grid_cell_style);
+    let mut style = grid_cell_style(context.colored(grid_style.unwrap_or_default()));
     if selected {
         style = selected_style(style);
     }
@@ -2265,7 +2274,11 @@ fn paint_pane_row(
                 pane_cell_coverage(cell, raw_style, selected),
                 CellCoverage::Opaque
             ) {
-                let background = apply_content_effects(raw_style, context.runtime_appearance).bg;
+                let own = context.colored(
+                    cell.map_or_else(GridStyle::default, |cell| context.palette.get(cell.style())),
+                );
+                let background =
+                    apply_content_effects(grid_cell_style(own), context.runtime_appearance).bg;
                 let mut style = render_style_to_cell_style(under_cell.style);
                 if !matches!(background, CellColor::Default) {
                     style.bg = background;
@@ -4538,6 +4551,7 @@ fn queue_pane_content_for_surface(
                             selection_line: viewport_base.line_for_viewport_row(row),
                             runtime_appearance: stage.runtime_appearance,
                             palette: entry.scrollback_palette(scrollback.as_ref()),
+                            colors: entry.terminal_grid.grid().program_colors(),
                             before_content_cells: &before_cells,
                             text_spans: &text_scratch.spans,
                         },
@@ -4570,6 +4584,7 @@ fn queue_pane_content_for_surface(
                 selection_line: 0,
                 runtime_appearance: stage.runtime_appearance,
                 palette: &palette,
+                colors: None,
                 before_content_cells: &before_cells,
                 text_spans: &[],
             };
@@ -5044,6 +5059,7 @@ mod tests {
                     selection_line: 0,
                     runtime_appearance: appearance,
                     palette: grid.palette(),
+                    colors: grid.program_colors(),
                     before_content_cells: &before_content_cells,
                     text_spans: &[],
                 },
@@ -8660,6 +8676,7 @@ mod tests {
                         selection_line: 0,
                         runtime_appearance: &appearance,
                         palette: grid.palette(),
+                        colors: grid.program_colors(),
                         before_content_cells: &under,
                         text_spans: &[],
                     },
@@ -10775,6 +10792,7 @@ mod tests {
                     selection_line: 0,
                     runtime_appearance: &appearance,
                     palette: stream.grid().palette(),
+                    colors: stream.grid().program_colors(),
                     before_content_cells: &under,
                     text_spans: &[],
                 },
@@ -10786,5 +10804,59 @@ mod tests {
         let (_, style) = host.cell(0, 0);
         assert!(style.hidden, "{style:?}");
         assert!(style.strike, "{style:?}");
+    }
+
+    /// A pane is painted in the colors its program set (`OSC 4`, `10`, `11`), blank cells past
+    /// the text too; a selection and cells with colors of their own are as before.
+    #[test]
+    fn program_colors_paint_the_pane() {
+        use bmux_terminal_grid::Color;
+        let mut stream = bmux_terminal_grid::TerminalGridStream::new(
+            8,
+            2,
+            bmux_terminal_grid::GridLimits::default(),
+        )
+        .unwrap();
+        stream.process(b"a\x1b[31mb\x1b]4;1;#010203\x07\x1b]10;#111111\x07\x1b]11;#222222\x07");
+        let rows = stream.grid().viewport_rows();
+        let appearance = RuntimeAppearance::default();
+        let under = BTreeMap::new();
+        let mut host = TestHost::new(8, 2);
+        host.frame(true, |canvas| {
+            super::paint_pane_row(
+                canvas,
+                &GridRowRenderContext {
+                    row: &rows[0],
+                    selection: None,
+                    selection_line: 0,
+                    runtime_appearance: &appearance,
+                    palette: stream.grid().palette(),
+                    colors: stream.grid().program_colors(),
+                    before_content_cells: &under,
+                    text_spans: &[],
+                },
+                0,
+                0,
+                8,
+            );
+        });
+        let gray = |value| {
+            Some(Color::Rgb {
+                r: value,
+                g: value,
+                b: value,
+            })
+        };
+        let (_, text) = host.cell(0, 0);
+        assert_eq!((text.fg, text.bg), (gray(0x11), gray(0x22)));
+        let (_, red) = host.cell(1, 0);
+        assert_eq!(red.fg, Some(Color::Rgb { r: 1, g: 2, b: 3 }));
+        for column in [2, 7] {
+            assert_eq!(
+                host.cell(column, 0).1.bg,
+                gray(0x22),
+                "blank column {column}"
+            );
+        }
     }
 }

@@ -145,6 +145,9 @@ pub struct GridSnapshot {
     /// snapshots taken before cursor styles, which restore the terminal's cursor.
     #[serde(default, skip_serializing_if = "crate::CursorAppearance::is_default")]
     pub cursor_appearance: crate::CursorAppearance,
+    /// The colors the program set. Absent while it set none.
+    #[serde(default, skip_serializing_if = "crate::ProgramColors::is_default")]
+    pub program_colors: crate::ProgramColors,
     /// A synchronized update (DEC mode 2026) the program opened and has not finished. Legacy
     /// snapshots never carried it and restore with none open.
     #[serde(default)]
@@ -201,6 +204,14 @@ pub(crate) fn validate_retained_alternate(
 }
 
 impl GridSnapshot {
+    /// The protocol state, with the keyboard modes snapshots keep in a field of their own.
+    pub(crate) const fn protocol_state(&self) -> ProtocolState {
+        ProtocolState {
+            keyboard_modes: self.keyboard_modes,
+            ..self.protocol
+        }
+    }
+
     pub(crate) fn validate_terminal_state(&self) -> Result<(), &'static str> {
         self.terminal_state.validate(self.width)?;
         if self
@@ -324,15 +335,11 @@ impl GridSnapshot {
             current_style: grid.current_style(),
             autowrap: grid.autowrap(),
             pending_wrap: grid.pending_wrap(),
-            scroll_region: grid
-                .scroll_region()
-                .map(|(top, bottom)| ScrollRegionSnapshot {
-                    top: u16::try_from(top).unwrap_or(u16::MAX),
-                    bottom: u16::try_from(bottom).unwrap_or(u16::MAX),
-                }),
+            scroll_region: grid.scroll_region().map(scroll_region_snapshot),
             protocol: grid.protocol_state(),
             keyboard_modes: grid.protocol_state().keyboard_modes,
             cursor_appearance: grid.cursor_appearance(),
+            program_colors: grid.program_colors().cloned().unwrap_or_default(),
             synchronized_update: grid.synchronized_update(),
             pending_bytes: Vec::new(),
             styles,
@@ -346,6 +353,13 @@ impl GridSnapshot {
 
 const fn default_autowrap() -> bool {
     true
+}
+
+fn scroll_region_snapshot((top, bottom): (usize, usize)) -> ScrollRegionSnapshot {
+    ScrollRegionSnapshot {
+        top: u16::try_from(top).unwrap_or(u16::MAX),
+        bottom: u16::try_from(bottom).unwrap_or(u16::MAX),
+    }
 }
 
 fn cursor_snapshot(cursor: Cursor) -> CursorSnapshot {

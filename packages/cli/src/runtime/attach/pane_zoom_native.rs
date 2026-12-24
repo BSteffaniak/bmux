@@ -788,12 +788,13 @@ pub(super) fn fragments(view: &AttachViewState) -> bmux_error::Result<Vec<Prepar
                     format!("pane-zoom:{id}"),
                     transform,
                     clips,
-                    grid_style,
+                    program_style(view, projection.source.pane),
                     |anchor| {
                         selection_contains(view.pane_zoom.selection.as_ref(), projection, anchor)
                     },
-                    view.pane_zoom.cursor_owners.contains(id)
-                        && !view.retained_compositor.has_modal_scope(),
+                    (view.pane_zoom.cursor_owners.contains(id)
+                        && !view.retained_compositor.has_modal_scope())
+                    .then(|| program_cursor_style(view, projection.source.pane)),
                 )
                 .ok_or_else(|| bmux_error::err!("zoom fragment unsupported"))?
                 .with_viewport({
@@ -895,7 +896,7 @@ fn history_fragments(view: &AttachViewState) -> bmux_error::Result<Vec<PreparedG
                     transform,
                     clips,
                     height,
-                    grid_style,
+                    program_style(view, projection.source.pane),
                     |anchor| {
                         history_selected(
                             view.pane_zoom.history_selection.as_ref(),
@@ -985,6 +986,30 @@ fn history_images(
         let _ = (projection, id);
         Ok(fragment)
     }
+}
+
+/// How `pane`'s cells are drawn now: in the colors its program set, which recolor a capture as
+/// they recolor the screen.
+fn program_style(
+    view: &AttachViewState,
+    pane: Uuid,
+) -> impl Fn(bmux_terminal_grid::Style) -> bmux_tui::style::Style {
+    let colors = view
+        .pane_buffers
+        .get(&pane)
+        .and_then(|buffer| buffer.terminal_grid.grid().program_colors());
+    move |style| grid_style(colors.map_or(style, |colors| colors.resolve(style)))
+}
+
+/// The cursor style `pane`'s program asks for.
+fn program_cursor_style(view: &AttachViewState, pane: Uuid) -> bmux_tui::frame::CursorStyle {
+    view.pane_buffers
+        .get(&pane)
+        .map_or(bmux_tui::frame::CursorStyle::DEFAULT, |buffer| {
+            bmux_attach_pipeline::types::cursor_style(
+                buffer.terminal_grid.grid().cursor_appearance(),
+            )
+        })
 }
 
 fn grid_style(style: bmux_terminal_grid::Style) -> bmux_tui::style::Style {
