@@ -163,7 +163,15 @@ pub(super) async fn attach(paths: &ConfigPaths) -> Result<u8> {
                 }
                 _ = tick.tick() => {
                     let n = match tty.read(&mut buf) {
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        // Nothing typed yet, or a signal came first: the next tick reads again.
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            continue;
+                        }
                         other => other?,
                     };
                     // Ctrl-] releases this attachment, never the running shell.
