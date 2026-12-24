@@ -379,16 +379,74 @@ fn retained_target(
     (texture, bind)
 }
 
-/// wgpu's defaults, except that Android never labels GPU objects: the Android
-/// emulator's Vulkan driver crashes in `vkSetDebugUtilsObjectNameEXT`, which wgpu
-/// calls for every label in debug builds. `WGPU_DEBUG=1` still turns labels on.
+/// wgpu's defaults, then what its environment variables ask for (`WGPU_BACKEND`,
+/// `WGPU_DEBUG`, `WGPU_VALIDATION`, ...), on every platform. A `WGPU_BACKEND` naming no known
+/// backend is ignored.
+///
+/// Android never labels GPU objects by default: the Android emulator's Vulkan driver crashes
+/// in `vkSetDebugUtilsObjectNameEXT`, which wgpu calls for every label in debug builds.
+/// `WGPU_DEBUG=1` still turns labels on.
 fn instance_descriptor() -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     if cfg!(target_os = "android") {
         descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
-        descriptor.flags = descriptor.flags.with_env();
+    }
+    let backends = descriptor.backends;
+    let mut descriptor = descriptor.with_env();
+    if descriptor.backends.is_empty() {
+        descriptor.backends = backends;
     }
     descriptor
+}
+
+/// The adapter named by `WGPU_ADAPTER_NAME` (any part of its name, in any case), able to
+/// present to `surface` when there is one; an error naming the adapters there are when none
+/// matches. Without that variable, the adapter wgpu prefers, by `WGPU_POWER_PREF` (`low`,
+/// `high` or `none`) when it is set.
+async fn choose_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'static>>,
+) -> Result<wgpu::Adapter, RenderError> {
+    let wanted = std::env::var("WGPU_ADAPTER_NAME").unwrap_or_default();
+    if wanted.trim().is_empty() {
+        return instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
+                compatible_surface: surface,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| RenderError::Device(error.to_string()));
+    }
+    let adapters: Vec<_> = instance
+        .enumerate_adapters(wgpu::Backends::all())
+        .await
+        .into_iter()
+        .filter(|adapter| surface.is_none_or(|surface| adapter.is_surface_supported(surface)))
+        .collect();
+    let names: Vec<_> = adapters
+        .iter()
+        .map(|adapter| adapter.get_info().name)
+        .collect();
+    match named_adapter(&names, &wanted) {
+        Some(index) => Ok(adapters[index].clone()),
+        None => Err(RenderError::Device(format!(
+            "WGPU_ADAPTER_NAME={wanted}: no such usable adapter (found: {})",
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        ))),
+    }
+}
+
+/// The first of `names` containing `wanted`, in any case.
+fn named_adapter(names: &[String], wanted: &str) -> Option<usize> {
+    let wanted = wanted.trim().to_lowercase();
+    names
+        .iter()
+        .position(|name| name.to_lowercase().contains(&wanted))
 }
 
 /// The present mode a window surface supporting `supported` uses under `policy`: Immediate
@@ -428,13 +486,7 @@ impl Gpu {
         let surface = instance
             .create_surface(target.clone())
             .map_err(|e| RenderError::Device(e.to_string()))?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| RenderError::Device(e.to_string()))?;
+        let adapter = choose_adapter(&instance, Some(&surface)).await?;
         Self::with_adapter(
             instance,
             &adapter,
@@ -446,14 +498,11 @@ impl Gpu {
     }
 
     /// A renderer without a window, rendering into its retained composition only (read it
-    /// with [`Self::readback`]). For tests and benchmarks: the first adapter wgpu offers, or
-    /// else a software one (lavapipe, WARP) where one is installed.
+    /// with [`Self::readback`]). For tests and benchmarks: the adapter [`choose_adapter`]
+    /// picks, or else a software one (lavapipe, WARP) where one is installed.
     pub async fn offscreen(size: PhysicalSize) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = match instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-        {
+        let adapter = match choose_adapter(&instance, None).await {
             Ok(adapter) => adapter,
             Err(error) => instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
@@ -1936,6 +1985,67 @@ mod tests {
         assert_eq!(choose_present_mode(&[], PresentPolicy::LowLatency), Fifo);
     }
 
+    /// The variable telling [`wgpu_environment_is_honoured`] it is the child it started.
+    const ENVIRONMENT_CHILD: &str = "BTERM_TEST_WGPU_ENVIRONMENT_CHILD";
+
+    /// wgpu's variables choose the backend, flags and adapter on every platform. They are read
+    /// from the process's environment, so the test runs itself again under each.
+    #[test]
+    fn wgpu_environment_is_honoured() {
+        if std::env::var_os(ENVIRONMENT_CHILD).is_some() {
+            let descriptor = instance_descriptor();
+            println!(
+                "backends={:?} validation={}",
+                descriptor.backends,
+                descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION)
+            );
+            // No backend reaches a GPU here, so the choice fails and says for what.
+            if descriptor.backends == wgpu::Backends::NOOP {
+                let instance = wgpu::Instance::new(descriptor);
+                let error =
+                    switchy_async::owned::block_on(choose_adapter(&instance, None)).unwrap_err();
+                println!("adapter={error}");
+            }
+            return;
+        }
+        let child = |variables: &[(&str, &str)]| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "gpu::tests::wgpu_environment_is_honoured"])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(ENVIRONMENT_CHILD, "1");
+            for name in ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_VALIDATION"] {
+                command.env_remove(name);
+            }
+            let output = command.envs(variables.iter().copied()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let every = format!("backends={:?} ", wgpu::Backends::all());
+        assert!(child(&[]).contains(&every), "{}", child(&[]));
+        let vulkan = child(&[("WGPU_BACKEND", "vulkan"), ("WGPU_VALIDATION", "0")]);
+        assert!(
+            vulkan.contains("backends=Backends(VULKAN) validation=false"),
+            "{vulkan}"
+        );
+        assert!(child(&[("WGPU_VALIDATION", "1")]).contains("validation=true"));
+        // A value naming no backend would leave no adapter at all: ignored.
+        assert!(child(&[("WGPU_BACKEND", "")]).contains(&every));
+        let named = child(&[("WGPU_BACKEND", "noop"), ("WGPU_ADAPTER_NAME", "lavapipe")]);
+        assert!(named.contains("WGPU_ADAPTER_NAME=lavapipe"), "{named}");
+    }
+
+    #[test]
+    fn adapters_are_named_by_any_part_in_any_case() {
+        let names = [
+            "AMD Radeon 610M".to_owned(),
+            "llvmpipe (LLVM 21)".to_owned(),
+        ];
+        assert_eq!(named_adapter(&names, "LLVMpipe"), Some(1));
+        assert_eq!(named_adapter(&names, " radeon "), Some(0));
+        assert_eq!(named_adapter(&names, "nvidia"), None);
+    }
+
     #[test]
     fn frame_own_set_reports_explicit_capacity_failure() {
         let mut cache = AtlasCache::default();
@@ -2066,14 +2176,13 @@ mod tests {
     fn picture_pipeline_draws_through_the_homography() {
         use crate::native::{apply_uv_map, uv_map};
         let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter =
-            match switchy_async::owned::block_on(instance.request_adapter(&Default::default())) {
-                Ok(adapter) => adapter,
-                Err(error) => {
-                    crate::renderer::native_render_tests::no_adapter::<()>(&error);
-                    return;
-                }
-            };
+        let adapter = match switchy_async::owned::block_on(choose_adapter(&instance, None)) {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                crate::renderer::native_render_tests::no_adapter::<()>(&error);
+                return;
+            }
+        };
         let (device, queue) =
             switchy_async::owned::block_on(adapter.request_device(&Default::default())).unwrap();
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
