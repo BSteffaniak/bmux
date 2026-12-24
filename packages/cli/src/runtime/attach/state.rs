@@ -1261,6 +1261,8 @@ pub struct AttachViewState {
     pub prompt: AttachPromptState,
     pub transient_status: Option<String>,
     pub transient_status_until: Option<Instant>,
+    /// The status in the rows last published for a frame to draw.
+    pub(super) published_status: Option<String>,
     /// Display time owed to the current status. Its expiry starts when a
     /// frame first presents it, so a slow frame cannot consume it unseen.
     pub transient_status_ttl: Option<Duration>,
@@ -1912,6 +1914,7 @@ impl AttachViewState {
             prompt: AttachPromptState::default(),
             transient_status: None,
             transient_status_until: None,
+            published_status: None,
             transient_status_ttl: None,
             control_catalog_revision: 0,
             cached_tab_list: None,
@@ -2029,6 +2032,14 @@ impl AttachViewState {
             && let Some(ttl) = self.transient_status_ttl
         {
             self.transient_status_until = Some(now + ttl);
+        }
+    }
+
+    /// A frame was drawn. A status set after its rows were published is not on it: that one's
+    /// display time starts with the next frame.
+    pub(super) fn frame_presented(&mut self, now: Instant) {
+        if self.transient_status == self.published_status {
+            self.transient_status_presented(now);
         }
     }
 

@@ -7736,6 +7736,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let output_caught_up = terminal.output_caught_up();
     // A frame was due while the host was still taking the last one; render it when it catches up.
     let mut render_deferred = false;
+    // It was deferred in the pass just finished: a host that caught up (or a hold that ran out)
+    // since then notifies nobody, so the next pass checks once without waiting.
+    let mut deferred_last_pass = false;
     let mut producer_fences = super::producer_barriers::ProducerFences::new();
     let mut publication_tick = switchy_async::time::interval(Duration::from_secs(1));
     publication_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
@@ -7745,6 +7748,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut unrendered_paint: Option<UnrenderedPaint> = None;
     let reconnect_seed = super::reconnect::jitter_seed();
     let mut loop_rate = AttachLoopRate::new();
+    // The last pass left work that nothing else would wake the loop for: do it now.
+    let mut pass_due = false;
+    // The last pass got as far as publishing the attach-local rows.
+    let mut rows_published = false;
     // Each pass is one connection to the server: a lost one is reconnected in
     // place (see `reconnect`) and the attach loop resumes on the new one.
     'connection: loop {
@@ -7752,6 +7759,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut deferred_host_event: Option<AttachHostEvent> = None;
     let mut pre_render_preemptor = PreRenderInputPreemptor::default();
     let mut last_tab_selection_published: Option<(usize, Option<Uuid>)> = None;
+    // The layout was asked for and did not come. Only something that happens asks again: the
+    // status saying so would otherwise ask, and be set again, each time it expires.
+    let mut layout_missing = false;
     'attach_loop: loop {
         loop_rate.tick();
         let prompt_taken_down = view_state.prompt.discard_cancelled_scoped();
@@ -7770,8 +7780,20 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // While the host is still taking the last frame, nothing new is rendered; its catching up
         // wakes the loop to render once, against what the host then shows.
         let output_backlogged = terminal.output_backlogged();
+        let render_now_due = std::mem::take(&mut deferred_last_pass) && !output_backlogged;
         let resync_due = view_state.link.resync_due();
         let status_expires = view_state.transient_status_until;
+        // A status set after the last pass published its rows is not on the screen yet. (A due
+        // resync wakes the loop anyway, and spaces the retries that set such statuses.)
+        let status_unshown = std::mem::take(&mut rows_published)
+            && view_state.transient_status != view_state.published_status
+            && resync_due.is_none();
+        let next_pass_due = std::mem::take(&mut pass_due) || status_unshown;
+        let unfreeze_in = next_scrollback_unfreeze(
+            &view_state,
+            epoch_secs_now(),
+            attach_config.behavior.scrollback.auto_unfreeze_after,
+        );
         let resize_flush_deadline = resize_pacer.next_flush_deadline();
         let mouse_resize_flush_deadline = attach_mouse_resize_drag_flush_deadline(&view_state);
         let capture_deadline = if observer_capture_pending {
@@ -7809,6 +7831,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             view_state.async_services.as_ref(),
         );
         let barrier_read_at = barrier_sync.next_read(!producer_fences.is_empty());
+        // This pass only draws: the last one's leftovers, an expired status, or a plugin's surface
+        // (the status line is one). None of these can make a refused layout come.
+        let mut only_draws = false;
         switchy_async::select! {
             biased;
 
@@ -8419,7 +8444,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     Some(at) => switchy_async::time::sleep_until(at.into()).await,
                     None => std::future::pending().await,
                 }
-            } => {}
+            } => only_draws = true,
             // This timer is armed only for deferred damage, never idle polling.
             () = async {
                 match capture_deadline {
@@ -8433,6 +8458,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     _ => std::future::pending().await,
                 }
             } => {}
+            () = std::future::ready(()), if render_now_due => {}
             // Armed only while a pane's synchronized update is open.
             () = async {
                 match sync_deadline {
@@ -8452,6 +8478,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
                 }
             }
+            // Armed only while frozen scrollback is due to resume live output.
+            () = async {
+                match unfreeze_in {
+                    Some(wait) => switchy_async::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             // Published UIs are told the space their layouts were given.
             () = allocation_wake.notified() => {
                 let pending = allocation_feedback
@@ -8672,6 +8705,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             },
 
             surface_revision_result = surface_revision_rx.changed() => {
+                only_draws = true;
                 if surface_revision_result.is_err() {
                     switchy_log::warn!("plugin surface revision channel closed");
                     continue;
@@ -8722,6 +8756,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     window_list_rx = None;
                 }
             }
+
+            // The last pass left something undone: go on now. After the arms above, so work that
+            // takes many passes does not hold them up.
+            () = std::future::ready(()), if next_pass_due => only_draws = true,
 
             // Server-pushed events (layout changes, session events, pane output).
             // Polled last under `biased;` so a background-pane output flood never
@@ -8899,6 +8937,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             claim_key.as_deref(),
             Instant::now(),
         );
+        rows_published = true;
 
         let scrollback_config = &attach_config.behavior.scrollback;
         let now = Instant::now();
@@ -8909,12 +8948,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         ) {
             unpin_scrollback(&mut client, view_state.attached_id, pane_id, pin).await;
             view_state.scrollback_replay_pending = true;
+            let was_scrollback_active = view_state.scrollback_active();
             view_state.exit_scrollback_for(pane_id);
+            mark_pane_scrollback_or_selection_dirty(
+                &mut view_state,
+                pane_id,
+                was_scrollback_active,
+                AttachDirtySource::Scrollback,
+            );
             view_state.set_transient_status(
                 "frozen scrollback expired; resumed live output",
                 now,
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
+            // The keys of a focused pane go to it again.
+            attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         }
 
         // Content plugin surfaces embed joins the layout the server sends, so a
@@ -8935,7 +8983,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
         // A suspended attachment has no target to lay out.
         let dirty_layout_frame = !view_state.input_suspended
-            && (view_state.dirty.layout_needs_refresh || view_state.cached_layout_state.is_none());
+            && (view_state.dirty.layout_needs_refresh || view_state.cached_layout_state.is_none())
+            && !(layout_missing && only_draws && burst_drained_events == 0);
         // Hover, capture release and protocol-only updates can change pointer
         // presentation without cell damage (including while stationary).
         let pointer_shape = super::pointer_shape::resolve(&view_state);
@@ -8947,6 +8996,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let mut post_hydration_images_updated = false;
 
         if dirty_layout_frame { 'layout_refresh: {
+            layout_missing = true;
             view_state.post_hydration_layout_sync_pending = false;
             view_state.retarget_settled_view_change = None;
             if attach_try!('attach_loop, view_state, exit_reason, AttachOp::Resize,
@@ -9113,6 +9163,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // it routes no input.
             super::viewport_owner::refresh_in_background(&view_state, &mut owner_refresh);
             view_state.dirty.layout_needs_refresh = false;
+            layout_missing = false;
 
             // Scroll mode is derived from the focused pane's own scrollback
             // view, so resync the keymap here — this is the single point every
@@ -9221,7 +9272,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             pre_render_preemptor.reset();
             let presented_at = Instant::now();
             let render_elapsed = render_started_at.elapsed();
-            view_state.transient_status_presented(presented_at);
+            view_state.frame_presented(presented_at);
             view_state
                 .background_repaint_pacer
                 .observe_render_duration(render_elapsed, presented_at);
@@ -9266,6 +9317,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             )
             .await;
             pane_output_pending = false;
+            // This frame has no pictures yet, and new panes' output is not pushed yet.
+            pass_due = true;
             continue;
         }
 
@@ -9407,6 +9460,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // Output the server still holds is read on the next iteration; a pane that is
             // only mid-update waits for its next output event.
             pane_output_pending = last_round_had_data;
+            pass_due |= last_round_had_data;
             if drained_any_data
                 && !view_state.pane_scrollback.is_empty()
                 && let Err(error) =
@@ -9502,7 +9556,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         render_deferred = frame_needs_render
             && !background_render_deferred
             && terminal.output_backlogged();
+        deferred_last_pass = render_deferred;
         if !frame_needs_render || background_render_deferred || render_deferred {
+            if !frame_needs_render {
+                // The published status is what the screen shows, perhaps set again.
+                view_state.frame_presented(Instant::now());
+            }
             maybe_emit_attach_perf_window(
                 &mut perf_emitter,
                 &mut client,
@@ -9516,12 +9575,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
             if deferred_host_event.is_some() {
                 pre_render_preemptor.record_preemption();
+                // The frame is still due, whatever (perhaps no damage) made it so.
+                render_deferred = true;
                 continue 'attach_loop;
             }
             match switchy_async::future::FutureExt::now_or_never(terminal.next_event()) {
                 Some(Ok(Some(event))) => {
                     deferred_host_event = Some(event);
                     pre_render_preemptor.record_preemption();
+                    render_deferred = true;
                     continue 'attach_loop;
                 }
                 Some(Ok(None)) => {
@@ -9564,7 +9626,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         pre_render_preemptor.reset();
         let presented_at = Instant::now();
         let render_elapsed = render_started_at.elapsed();
-        view_state.transient_status_presented(presented_at);
+        view_state.frame_presented(presented_at);
         view_state
             .background_repaint_pacer
             .observe_render_duration(render_elapsed, presented_at);
@@ -11013,6 +11075,9 @@ fn publish_attach_local_rows(
             .dirty
             .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
     }
+    view_state
+        .published_status
+        .clone_from(&view_state.transient_status);
     fingerprint.surfaces_revision = view_state.presentation_surfaces.revision();
     view_state.last_local_rows_fingerprint = Some(fingerprint);
 }
@@ -16947,6 +17012,9 @@ pub(super) fn ensure_pane_scrollback_windows(
     }
     for (pane, window) in ready {
         publish_scrollback_window(view_state, pane, window);
+        view_state
+            .dirty
+            .mark_pane_dirty(pane, AttachDirtySource::PaneOutput);
     }
     if view_state.scrollback_fetch.is_none()
         && next.is_some()
@@ -17307,6 +17375,27 @@ fn expired_scrollback_pins(
                 .then_some((*pane_id, pin))
         })
         .collect()
+}
+
+/// How long until the first frozen scrollback expires (see [`expired_scrollback_pins`]). At
+/// least a second, the clock's step: a pass that could not expire it yet does not spin.
+fn next_scrollback_unfreeze(
+    view_state: &AttachViewState,
+    now_epoch_secs: u64,
+    timeout_secs: u64,
+) -> Option<Duration> {
+    if timeout_secs == 0 {
+        return None;
+    }
+    view_state
+        .pane_scrollback
+        .values()
+        .filter_map(|view| view.pin)
+        .map(|pin| {
+            let expires = pin.created_epoch_secs.saturating_add(timeout_secs);
+            Duration::from_secs(expires.saturating_sub(now_epoch_secs).max(1))
+        })
+        .min()
 }
 
 async fn unpin_scrollback(
@@ -32534,6 +32623,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![left_pane]
         );
+    }
+
+    #[test]
+    fn the_first_frozen_pane_to_expire_sets_the_wait() {
+        let (mut view_state, left_pane, right_pane) = attach_view_state_with_two_panes_fixture();
+        assert!(enter_attach_scrollback_for(&mut view_state, left_pane));
+        assert!(enter_attach_scrollback_for(&mut view_state, right_pane));
+        assert_eq!(next_scrollback_unfreeze(&view_state, 100, 60), None);
+        for (pane, created_epoch_secs) in [(left_pane, 70), (right_pane, 90)] {
+            if let Some(view) = view_state.scrollback_for_mut(pane) {
+                view.pin = Some(ScrollbackPin {
+                    capture: None,
+                    pin_id: 1,
+                    total_scrolled_rows: 10,
+                    max_scrollback_offset: 8,
+                    stream_end: 42,
+                    created_epoch_secs,
+                });
+            }
+        }
+        let wait = |now, timeout| next_scrollback_unfreeze(&view_state, now, timeout);
+        assert_eq!(wait(100, 60), Some(Duration::from_secs(30)));
+        assert_eq!(wait(500, 60), Some(Duration::from_secs(1)));
+        assert_eq!(wait(100, 0), None);
     }
 
     #[test]

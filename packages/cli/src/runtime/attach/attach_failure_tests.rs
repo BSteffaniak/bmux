@@ -13,7 +13,7 @@ use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, ErrorResponse, Response, ResponsePayload};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_commands;
 use bmux_test_support::wait::HANG_GUARD;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn server_error(code: bmux_ipc::ErrorCode, message: &str) -> ClientError {
@@ -1083,7 +1083,34 @@ struct FakeAttachServer {
     silent: Arc<std::sync::atomic::AtomicBool>,
     /// Requests read while `silent`.
     unanswered: Arc<AtomicUsize>,
+    answers: Arc<Mutex<BTreeMap<&'static str, FakeAnswer>>>,
+    /// Sends to the client, while the connection is open.
+    events: std::sync::Weak<SharedWriter>,
 }
+
+/// What the fake server does with an operation instead of its usual reply.
+#[derive(Clone)]
+enum FakeAnswer {
+    Reply(Vec<u8>),
+    Refuse,
+    Silence,
+}
+
+impl FakeAnswer {
+    /// What the server sends, if anything.
+    fn response(self) -> Option<Response> {
+        match self {
+            Self::Reply(payload) => Some(Response::Ok(ResponsePayload::ServiceInvoked { payload })),
+            Self::Refuse => Some(Response::Err(ErrorResponse {
+                code: bmux_ipc::ErrorCode::InvalidRequest,
+                message: "refused by the fake server".to_string(),
+            })),
+            Self::Silence => None,
+        }
+    }
+}
+
+type SharedWriter = switchy_async::sync::Mutex<bmux_ipc::transport::ErasedIpcStreamWriter>;
 
 /// Whether the fake server still has the session.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1097,37 +1124,71 @@ const FAKE_CONTEXT: Uuid = Uuid::from_u128(0xc0de);
 const FAKE_PANE: Uuid = Uuid::from_u128(0x9a4e);
 
 fn fake_layout_payload(zoomed: Option<bool>) -> Vec<u8> {
+    fake_layout_payload_of(&[FAKE_PANE], zoomed)
+}
+
+/// The layout of `panes`, one above the other; the first has the focus.
+fn fake_layout_payload_of(panes: &[Uuid], zoomed: Option<bool>) -> Vec<u8> {
     use bmux_attach_layout_protocol::{
         AttachFocusTarget, AttachRect, AttachScene, AttachSurface, AttachSurfaceKind,
-        PaneLayoutNode, PaneState, PaneSummary,
+        PaneLayoutNode, PaneSplitDirection, PaneState, PaneSummary,
     };
-    let mut payload = serde_json::json!({
-        "panes": [PaneSummary {
-            id: FAKE_PANE,
-            index: 1,
+    let height = 24 / u16::try_from(panes.len()).unwrap();
+    let mut summaries = Vec::new();
+    let mut surfaces = Vec::new();
+    let mut root = None;
+    for (index, &pane_id) in (0_u16..).zip(panes) {
+        let first = index == 0;
+        summaries.push(PaneSummary {
+            id: pane_id,
+            index: u32::from(index) + 1,
             name: None,
-            focused: true,
+            focused: first,
             state: PaneState::Running,
             state_reason: None,
-        }],
-        "layout_root": PaneLayoutNode::Leaf { pane_id: FAKE_PANE },
+        });
+        surfaces.push(AttachSurface {
+            id: Uuid::from_u128(0x5f + u128::from(index)),
+            kind: AttachSurfaceKind::Pane,
+            layer: bmux_attach_layout_protocol::AttachLayer::Pane,
+            z: 0,
+            pane_id: Some(pane_id),
+            rect: AttachRect {
+                x: 0,
+                y: index * height,
+                w: 80,
+                h: height,
+            },
+            content_rect: AttachRect {
+                x: 1,
+                y: index * height + 1,
+                w: 78,
+                h: height - 2,
+            },
+            interactive_regions: Vec::new(),
+            opaque: true,
+            visible: true,
+            accepts_input: true,
+            cursor_owner: first,
+        });
+        let leaf = PaneLayoutNode::Leaf { pane_id };
+        root = Some(match root {
+            None => leaf,
+            Some(above) => PaneLayoutNode::Split {
+                direction: PaneSplitDirection::Horizontal,
+                ratio_percent: 50,
+                first: Box::new(above),
+                second: Box::new(leaf),
+            },
+        });
+    }
+    let mut payload = serde_json::json!({
+        "panes": summaries,
+        "layout_root": root.unwrap(),
         "scene": AttachScene {
             session_id: FAKE_SESSION,
-            focus: AttachFocusTarget::Pane { pane_id: FAKE_PANE },
-            surfaces: vec![AttachSurface {
-                id: Uuid::from_u128(0x5f),
-                kind: AttachSurfaceKind::Pane,
-                layer: bmux_attach_layout_protocol::AttachLayer::Pane,
-                z: 0,
-                pane_id: Some(FAKE_PANE),
-                rect: AttachRect { x: 0, y: 0, w: 80, h: 24 },
-                content_rect: AttachRect { x: 1, y: 1, w: 78, h: 22 },
-                interactive_regions: Vec::new(),
-                opaque: true,
-                visible: true,
-                accepts_input: true,
-                cursor_owner: true,
-            }],
+            focus: AttachFocusTarget::Pane { pane_id: panes[0] },
+            surfaces,
         },
     });
     if let Some(zoomed) = zoomed {
@@ -1246,6 +1307,11 @@ impl FakeAttachServer {
         let kill = Arc::new(switchy_async::sync::Notify::new());
         let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let unanswered = Arc::new(AtomicUsize::new(0));
+        let answers = Arc::new(Mutex::new(BTreeMap::<&'static str, FakeAnswer>::new()));
+        let scripted = Arc::clone(&answers);
+        let (mut requests, writer) = ErasedIpcStream::new(Box::new(server_stream)).into_split();
+        let writer: Arc<SharedWriter> = Arc::new(switchy_async::sync::Mutex::new(writer));
+        let events = Arc::downgrade(&writer);
         let (seen, killed, mute, ignored) = (
             Arc::clone(&operations),
             Arc::clone(&kill),
@@ -1253,11 +1319,10 @@ impl FakeAttachServer {
             Arc::clone(&unanswered),
         );
         switchy_async::task::spawn(async move {
-            let mut stream = ErasedIpcStream::new(Box::new(server_stream));
             loop {
                 let envelope = switchy_async::select! {
                     () = killed.notified() => return,
-                    envelope = stream.recv_envelope() => match envelope {
+                    envelope = requests.recv_envelope() => match envelope {
                         Ok(envelope) => envelope,
                         Err(_) => return,
                     },
@@ -1285,14 +1350,21 @@ impl FakeAttachServer {
                     }
                     bmux_ipc::Request::InvokeService { operation, .. } => {
                         seen.lock().unwrap().push(operation.clone());
-                        fake_reply(&operation, session)
+                        let answer = scripted.lock().unwrap().get(operation.as_str()).cloned();
+                        let usual = || Some(fake_reply(&operation, session));
+                        match answer.map_or_else(usual, FakeAnswer::response) {
+                            Some(response) => response,
+                            None => continue,
+                        }
                     }
                     _ => Response::Err(ErrorResponse {
                         code: bmux_ipc::ErrorCode::NotFound,
                         message: "not served by the fake server".to_string(),
                     }),
                 };
-                if stream
+                if writer
+                    .lock()
+                    .await
                     .send_envelope(&Envelope::new(
                         envelope.request_id,
                         EnvelopeKind::Response,
@@ -1320,8 +1392,34 @@ impl FakeAttachServer {
                 kill,
                 silent,
                 unanswered,
+                answers,
+                events,
             },
         )
+    }
+
+    /// Answer `operation` like this from now on.
+    fn answer(&self, operation: &'static str, answer: FakeAnswer) {
+        self.answers.lock().unwrap().insert(operation, answer);
+    }
+
+    /// Send the client a pane runtime event.
+    async fn announce(&self, event: pane_events::PaneEvent) {
+        let event = bmux_ipc::Event::PluginBusEvent {
+            kind: pane_events::EVENT_KIND.as_str().to_string(),
+            payload: serde_json::to_vec(&event).unwrap(),
+        };
+        let writer = self.events.upgrade().expect("an open connection");
+        writer
+            .lock()
+            .await
+            .send_envelope(&Envelope::new(
+                0,
+                EnvelopeKind::Event,
+                bmux_ipc::encode(&event).unwrap(),
+            ))
+            .await
+            .unwrap();
     }
 
     fn served(&self, operation: &str) -> usize {
@@ -2056,4 +2154,617 @@ async fn a_withdrawn_prompt_leaves_an_idle_attachment_and_the_next_one_shows() {
     server.kill.notify_one();
     attach.await.unwrap().unwrap();
     retirement.retire().await.unwrap();
+}
+
+// ── An attachment nothing wakes ─────────────────────────────────────────
+
+/// An embedder's terminal that counts the attach loop's passes, and can be found behind once.
+struct WatchedTerminal {
+    embedder: EmbedderTerminal,
+    passes: Arc<AtomicUsize>,
+    /// The next question whether it is behind finds it so, and it has caught up right after.
+    behind: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Write for WatchedTerminal {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.embedder.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.embedder.flush()
+    }
+}
+
+impl AttachTerminal for WatchedTerminal {
+    fn geometry(&self) -> TerminalGeometry {
+        self.embedder.geometry()
+    }
+
+    fn output_backlogged(&self) -> bool {
+        self.behind.swap(false, Ordering::SeqCst)
+    }
+
+    fn enter_attach_mode(
+        &mut self,
+        kitty_keyboard_enabled: bool,
+        mouse_capture_enabled: bool,
+        outer_paste_capture_enabled: bool,
+    ) -> Result<bool> {
+        self.embedder.enter_attach_mode(
+            kitty_keyboard_enabled,
+            mouse_capture_enabled,
+            outer_paste_capture_enabled,
+        )
+    }
+
+    fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        self.embedder.next_event()
+    }
+
+    fn take_embedder_frontend(
+        &mut self,
+    ) -> Option<super::super::frontend_bindings::EmbedderFrontend> {
+        self.embedder.take_embedder_frontend()
+    }
+
+    // Called once in every pass.
+    fn observe_scrollback(&self, active: bool) {
+        self.passes.fetch_add(1, Ordering::SeqCst);
+        self.embedder.inner.observe_scrollback(active);
+    }
+
+    fn restore_after_attach_ui(&mut self) -> Result<()> {
+        self.embedder.restore_after_attach_ui()
+    }
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
+        self.embedder.detect_image_capabilities()
+    }
+
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.embedder.detect_left_right_margins()
+    }
+}
+
+/// An attachment to a server that pushes, so nothing polls: once settled, only what a test
+/// does wakes its loop. A test holds [`EMBEDDER_FRONTENDS`] while it has one.
+struct QuietAttachment {
+    server: FakeAttachServer,
+    prompts: bmux_plugin::prompt::PromptPort,
+    /// Dropped, it would end the frontend, and its prompts with it.
+    _actions: bmux_plugin::action_dispatch::ActionDispatchPort,
+    handle: HeadlessAttachTerminalHandle,
+    passes: Arc<AtomicUsize>,
+    behind: Arc<std::sync::atomic::AtomicBool>,
+    attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
+    retirement: super::super::frontend_bindings::EmbedderRetirement,
+    revision: u64,
+}
+
+const SECOND_PANE: Uuid = Uuid::from_u128(0x9a4f);
+
+fn attach_state_reply<T: serde::Serialize>(value: T) -> FakeAnswer {
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachStateError;
+    FakeAnswer::Reply(
+        bmux_plugin_sdk::encode_service_message(&Ok::<_, AttachStateError>(value)).unwrap(),
+    )
+}
+
+impl QuietAttachment {
+    async fn start(config: BmuxConfig) -> Self {
+        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
+        use bmux_pane_runtime_plugin_api::attach_runtime_commands as commands;
+        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+        server.answer(
+            "subscribe",
+            attach_state_reply(PacedFrameSubscription {
+                enabled: true,
+                stream: 1,
+                window: 4,
+            }),
+        );
+        // As every server that pushes: a read that finds no such service is tried again and again.
+        let barriers =
+            Ok::<_, commands::AttachCommandError>(Vec::<commands::InputProducerBarrierV2>::new());
+        server.answer(
+            "input-producer-barriers-v2",
+            FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&barriers).unwrap()),
+        );
+        let ((prompts, actions), frontend) =
+            super::super::frontend_bindings::EmbedderFrontend::new().unwrap();
+        let retirement = frontend.retirement();
+        let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
+        let passes = Arc::new(AtomicUsize::new(0));
+        let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut terminal = WatchedTerminal {
+            embedder: EmbedderTerminal {
+                inner,
+                frontend: Some(frontend),
+            },
+            passes: Arc::clone(&passes),
+            behind: Arc::clone(&behind),
+        };
+        let attach = switchy_async::task::spawn(async move {
+            run_session_attach_with_terminal_reconnecting(
+                client,
+                Some(&FAKE_SESSION.to_string()),
+                None,
+                false,
+                None,
+                &mut terminal,
+                Some(config),
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        eventually("pushed output", || server.served("subscribe") > 0).await;
+        let attachment = Self {
+            server,
+            prompts,
+            _actions: actions,
+            handle,
+            passes,
+            behind,
+            attach,
+            retirement,
+            revision: 0,
+        };
+        attachment.settle().await;
+        attachment
+    }
+
+    /// Wait until the loop sleeps.
+    async fn settle(&self) {
+        let mut last = (usize::MAX, Instant::now());
+        eventually("a sleeping attach loop", || {
+            let passes = self.passes.load(Ordering::SeqCst);
+            if passes != last.0 {
+                last = (passes, Instant::now());
+            }
+            last.1.elapsed() > Duration::from_millis(300)
+        })
+        .await;
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        screen(&self.handle).contains(text)
+    }
+
+    /// The server says the layout changed.
+    async fn layout_changed(&mut self) {
+        self.revision += 1;
+        self.server
+            .announce(pane_events::PaneEvent::AttachViewChanged {
+                context_id: Some(FAKE_CONTEXT),
+                session_id: FAKE_SESSION,
+                revision: self.revision,
+                components: vec![pane_events::AttachViewComponent::Layout],
+            })
+            .await;
+    }
+
+    /// The pane was split.
+    async fn split(&mut self) {
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+        let panes = [FAKE_PANE, SECOND_PANE];
+        self.server.answer(
+            "attach-layout-state",
+            attach_state_reply(state::AttachLayout {
+                session_id: FAKE_SESSION,
+                context_id: Some(FAKE_CONTEXT),
+                focused_pane_id: FAKE_PANE,
+                encoded: fake_layout_payload_of(&panes, Some(false)),
+            }),
+        );
+        self.server.answer(
+            "attach-snapshot-state",
+            attach_state_reply(state::AttachSnapshot {
+                session_id: FAKE_SESSION,
+                context_id: Some(FAKE_CONTEXT),
+                focused_pane_id: FAKE_PANE,
+                zoomed: false,
+                layout_encoded: fake_layout_payload_of(&panes, None),
+                chunks: Vec::new(),
+                pane_mouse_protocols: Vec::new(),
+                pane_input_modes: Vec::new(),
+            }),
+        );
+        self.layout_changed().await;
+    }
+
+    async fn pane_exited(&self) {
+        self.server
+            .announce(pane_events::PaneEvent::Exited {
+                session_id: FAKE_SESSION,
+                pane_id: FAKE_PANE,
+                reason: None,
+            })
+            .await;
+    }
+
+    /// Scroll up in the pane, whose scrollback is frozen; its history never comes.
+    async fn freeze(&self) {
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+        super::super::scrollback_modes::set_runtime_mode(
+            &attach_config_paths(),
+            FAKE_SESSION,
+            FAKE_PANE,
+            bmux_config::ScrollbackMode::Frozen,
+        )
+        .unwrap();
+        self.server.answer(
+            "attach-history-capture-v1",
+            attach_state_reply(state::HistoryCaptureV1 {
+                width: 78,
+                height: 22,
+                history_truncated: false,
+                history_line_count: 200,
+                capture_id: Uuid::from_u128(0xca97),
+                pin: state::PaneScrollbackPin {
+                    pane_id: FAKE_PANE,
+                    pin_id: 1,
+                    total_scrolled_rows: 100,
+                    max_scrollback_offset: 100,
+                    stream_end: 0,
+                },
+            }),
+        );
+        for operation in [
+            "read-capture-slices",
+            "attach-history-slice-v1",
+            "attach-main-row-slice-v1",
+        ] {
+            self.server.answer(operation, FakeAnswer::Silence);
+        }
+        self.handle
+            .send_event(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 10,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }))
+            .unwrap();
+        eventually("the frozen scrollback", || {
+            self.server.served("attach-history-capture-v1") > 0 && self.handle.scrollback_active()
+        })
+        .await;
+    }
+
+    /// How often the loop runs in ten seconds in which nothing happens.
+    async fn idle_passes(&self, showing: &str) -> usize {
+        let before = self.passes.load(Ordering::SeqCst);
+        switchy_async::time::sleep(Duration::from_secs(10)).await;
+        let passes = self.passes.load(Ordering::SeqCst) - before;
+        println!("idle for 10 s with {showing}: {passes} passes");
+        passes
+    }
+
+    async fn end(self) {
+        self.server.kill.notify_one();
+        self.attach.await.unwrap().unwrap();
+        self.retirement.retire().await.unwrap();
+    }
+}
+
+fn unfreezing_after(seconds: u64) -> BmuxConfig {
+    let mut config = BmuxConfig::default();
+    config.behavior.scrollback.auto_unfreeze_after = seconds;
+    config
+}
+
+/// The terminal catches up between the pass that puts the frame off and the next one, so its
+/// notification has nobody to wake.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_put_off_for_a_terminal_that_then_catches_up_is_drawn() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment.behind.store(true, Ordering::SeqCst);
+    let _question = attachment
+        .prompts
+        .submit(bmux_plugin::prompt::PromptRequest::confirm("Go on?"))
+        .unwrap();
+    eventually("the prompt", || attachment.shows("Go on?")).await;
+    assert!(
+        !attachment.behind.load(Ordering::SeqCst),
+        "a frame was put off"
+    );
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_set_after_its_rows_were_published_is_shown() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment
+        .server
+        .answer("attach-layout-state", FakeAnswer::Refuse);
+    attachment.layout_changed().await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    attachment.end().await;
+}
+
+/// The layout stays refused, so an event with nothing to draw sets the same status after the
+/// rows were published.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_set_again_with_nothing_to_draw_still_expires() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment
+        .server
+        .answer("attach-layout-state", FakeAnswer::Refuse);
+    attachment.layout_changed().await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    let refused = attachment.server.served("attach-layout-state");
+    attachment
+        .server
+        .announce(pane_events::PaneEvent::ClientAttached {
+            session_id: FAKE_SESSION,
+        })
+        .await;
+    eventually("another refusal", || {
+        attachment.server.served("attach-layout-state") > refused
+    })
+    .await;
+    eventually("no status", || !attachment.shows("layout refresh failed")).await;
+    attachment.end().await;
+}
+
+/// A finished history fetch can hold the rows of a position scrolled to meanwhile.
+#[switchy_async::test]
+async fn history_rows_that_are_already_here_are_drawn() {
+    let (mut client, _) = scripted_client(Vec::new(), HANG_GUARD).await;
+    let mut state = super::tests::attach_view_state_with_scrollback_fixture();
+    let pane = state.focused_pane_id().unwrap();
+    assert!(enter_attach_scrollback_for(&mut state, pane));
+    let (width, rows) = attach_pane_inner_size(&state, pane).unwrap();
+    let window = |offset| PaneScrollbackWindow {
+        images: Vec::new(),
+        projection_width: width,
+        row_anchors: Vec::new(),
+        palette: bmux_terminal_grid::StylePalette::default(),
+        scrollback_offset: offset,
+        max_scrollback_offset: 100,
+        total_scrolled_rows: 100,
+        rows: vec![bmux_terminal_grid::PhysicalRow::default(); rows],
+    };
+    publish_scrollback_window(&mut state, pane, window(1));
+    state.request_scroll_offset(pane, 2);
+    state.scrollback_cache.insert(pane, None, &window(2));
+    state.dirty.pane_dirty_ids.clear();
+
+    ensure_pane_scrollback_windows(&mut client, &mut state, false).unwrap();
+
+    let shown = state.pane_buffers[&pane].scrollback_window.as_ref();
+    assert_eq!(shown.map(|window| window.scrollback_offset), Some(2));
+    assert!(state.dirty.pane_dirty_ids.contains(&pane));
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frozen_scrollback_expires_while_nothing_happens() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(unfreezing_after(1)).await;
+    let started = Instant::now();
+    attachment.freeze().await;
+    eventually("live output", || {
+        !attachment.handle.scrollback_active() && attachment.shows("frozen scrollback expired")
+    })
+    .await;
+    // Not by the history request that gave up waiting for its answer.
+    assert!(started.elapsed() < HANG_GUARD, "{:?}", started.elapsed());
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_go_to_the_pane_again_once_its_frozen_scrollback_expired() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(unfreezing_after(1)).await;
+    attachment.freeze().await;
+    eventually("live output", || !attachment.handle.scrollback_active()).await;
+    attachment.settle().await;
+    // In scrollback this goes to its top.
+    attachment
+        .handle
+        .send_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+    eventually("the key at the pane", || {
+        attachment.server.served("pane-direct-input") > 0
+    })
+    .await;
+    attachment.end().await;
+}
+
+/// The server pushed output and stopped: what one round leaves is read in the next.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn output_left_after_a_full_round_is_read() {
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachPaneFrames;
+    use bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::GridCapabilities;
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let capabilities = GridCapabilities {
+        format_versions: vec![1],
+    };
+    let frames = |frames_still_pending| {
+        attach_state_reply(AttachPaneFrames {
+            frames: Vec::new(),
+            frames_still_pending,
+        })
+    };
+    let server = &attachment.server;
+    server.answer(
+        "capabilities",
+        FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&capabilities).unwrap()),
+    );
+    server.answer("frames", frames(false));
+    server.answer("subscribe", FakeAnswer::Refuse);
+    server.answer("attach-pane-frame-push", FakeAnswer::Refuse);
+    attachment.split().await;
+    eventually("a refused push", || {
+        attachment.server.served("attach-pane-frame-push") > 0
+    })
+    .await;
+    attachment.settle().await;
+
+    attachment.server.answer("frames", frames(true));
+    let before = attachment.server.served("frames");
+    attachment
+        .server
+        .announce(pane_events::PaneEvent::OutputAvailable {
+            session_id: FAKE_SESSION,
+            pane_id: FAKE_PANE,
+        })
+        .await;
+    eventually("more reads than one round makes", || {
+        attachment.server.served("frames") - before > 2 * ATTACH_OUTPUT_DRAIN_MAX_ROUNDS
+    })
+    .await;
+    attachment.server.answer("frames", frames(false));
+    attachment.settle().await;
+    attachment.end().await;
+}
+
+/// The frame of a changed layout is drawn before its new panes are pushed.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_pane_is_pushed_after_the_frame_that_shows_it() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    // Who sizes the session is asked meanwhile. The answer would wake the loop, but it may take
+    // long, and an observer never asks.
+    attachment
+        .server
+        .answer("current-viewport-owner", FakeAnswer::Silence);
+    let before = attachment.server.served("subscribe");
+    attachment.split().await;
+    eventually("the new pane's subscription", || {
+        attachment.server.served("subscribe") > before
+    })
+    .await;
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_sleeps() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let passes = attachment.idle_passes("nothing on it").await;
+    assert!(passes <= 2, "{passes}");
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_sleeps_under_a_prompt() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let _question = attachment
+        .prompts
+        .submit(bmux_plugin::prompt::PromptRequest::confirm("Go on?"))
+        .unwrap();
+    eventually("the prompt", || attachment.shows("Go on?")).await;
+    attachment.settle().await;
+    let passes = attachment.idle_passes("a prompt").await;
+    assert!(passes <= 2, "{passes}");
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_wakes_only_to_take_a_status_down() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment.pane_exited().await;
+    eventually("the status", || attachment.shows("exited")).await;
+    let passes = attachment.idle_passes("a status that expires").await;
+    assert!(!attachment.shows("exited"));
+    assert!(passes <= 6, "{passes}");
+    attachment.end().await;
+}
+
+/// The status saying so goes away, and the layout is not asked for again by that.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_layout_does_not_keep_the_attachment_busy() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let before = attachment.server.served("attach-layout-state");
+    attachment
+        .server
+        .answer("attach-layout-state", FakeAnswer::Refuse);
+    attachment.layout_changed().await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    let passes = attachment
+        .idle_passes("a layout the server refuses to send")
+        .await;
+    let asked = attachment.server.served("attach-layout-state") - before;
+    println!("asked for the layout {asked} times");
+    assert!(passes <= 3, "{passes}");
+    assert_eq!(asked, 1);
+    assert!(!attachment.shows("layout refresh failed"));
+    attachment.end().await;
+}
+
+/// Whatever happens next asks again, and a layout that then comes is taken.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_layout_is_asked_for_again_when_something_happens() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment
+        .server
+        .answer("attach-layout-state", FakeAnswer::Refuse);
+    attachment.layout_changed().await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    eventually("no status", || !attachment.shows("layout refresh failed")).await;
+    attachment.settle().await;
+
+    let asked = || attachment.server.served("attach-layout-state");
+    let refused = asked();
+    attachment
+        .handle
+        .send_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+    eventually("a request after a key", || asked() > refused).await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    eventually("no status", || !attachment.shows("layout refresh failed")).await;
+    attachment.settle().await;
+
+    let refused = asked();
+    attachment
+        .server
+        .answers
+        .lock()
+        .unwrap()
+        .remove("attach-layout-state");
+    let unrelated = pane_events::PaneEvent::ClientAttached {
+        session_id: FAKE_SESSION,
+    };
+    attachment.server.announce(unrelated.clone()).await;
+    eventually("a request after an event", || asked() > refused).await;
+    attachment.settle().await;
+    let taken = asked();
+    attachment.server.announce(unrelated).await;
+    attachment.settle().await;
+    assert_eq!(asked(), taken, "the layout came");
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_sleeps_over_frozen_scrollback() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(unfreezing_after(3600)).await;
+    attachment.freeze().await;
+    attachment.settle().await;
+    let passes = attachment.idle_passes("frozen scrollback").await;
+    assert!(attachment.handle.scrollback_active());
+    assert!(passes <= 2, "{passes}");
+    attachment.end().await;
 }
