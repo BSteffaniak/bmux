@@ -8870,6 +8870,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             break;
         }
 
+        // Also when a gate below ends the pass: a status that stays expired would wake the loop
+        // at once, every time.
+        let _ = view_state.clear_expired_transient_status(Instant::now());
+
         // Admission has already revoked old pointer/output authority. Do not
         // fetch, compose, or synchronously deliver more old-geometry frames
         // while a queued or burst-coalesced resize is waiting to update the
