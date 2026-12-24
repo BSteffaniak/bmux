@@ -120,6 +120,8 @@ Remote access and login startup are opt-in operations. Review their network
 exposure and supervision behavior before enabling them. Remote access is off
 until `bmux remote enable`, and only devices you approve while pairing can
 connect; see [Remote access and pairing](docs/remote-pairing.md).
+`bmux machine` creates remote machines and attaches to bmux on them; see the
+[machines plugin](plugins/machines-plugin/README.md).
 
 ## Development
 

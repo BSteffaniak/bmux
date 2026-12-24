@@ -4997,6 +4997,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_boat_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin_runtime",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
 name = "bmux_broadcast_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -5088,6 +5104,7 @@ dependencies = [
  "bmux_attach_view_protocol",
  "bmux_bench",
  "bmux_bench_cli",
+ "bmux_boat_plugin",
  "bmux_broadcast_plugin",
  "bmux_broadcast_plugin_api",
  "bmux_cli_args",
@@ -5129,6 +5146,7 @@ dependencies = [
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_local_terminal",
+ "bmux_machines_plugin",
  "bmux_marketplace_plugin",
  "bmux_mobile_core",
  "bmux_pane_runtime_plugin",
@@ -6169,6 +6187,40 @@ dependencies = [
  "bmux_error",
  "bmux_pty",
  "switchy_async",
+]
+
+[[package]]
+name = "bmux_machines_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_boat_plugin",
+ "bmux_client",
+ "bmux_codec",
+ "bmux_config",
+ "bmux_connections_plugin_api",
+ "bmux_error",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_test",
+ "serde",
+ "serde_json",
+ "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_fs 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
+name = "bmux_machines_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
 ]
 
 [[package]]

@@ -1,0 +1,228 @@
+// Remote machines from any service. A provider plugin contributes to the
+// `provider` point; naming, waiting, pairing and the `bmux machine` commands
+// are the same for every provider.
+plugin bmux.machines version 1;
+
+capability MACHINES = bmux.machines.manage;
+
+interface machine-types {
+    /// Where a machine is in its life.
+    enum machine-state {
+        /// Not yet usable, or usable but still slow because its disk is arriving.
+        starting,
+        running,
+        stopping,
+        /// Off, with its disk kept.
+        stopped,
+        /// Unusable. `detail` says why.
+        failed,
+    }
+
+    record machine {
+        /// The provider's own identifier.
+        id: string,
+        /// Name chosen at creation.
+        name: string,
+        state: machine-state,
+        /// One line about the state, when there is more to say.
+        detail: string?,
+        /// Absolute UNIX-seconds time at which it stops by itself.
+        stops_at: u64?,
+        /// The provider's name for its size.
+        size: string?,
+    }
+
+    record create-request {
+        name: string,
+        /// Machine whose disk to copy, by the provider's identifier. The
+        /// provider's plain system otherwise.
+        copy_of: string?,
+        /// The provider's name for a size. Its ordinary size otherwise.
+        size: string?,
+        /// Seconds until it stops by itself.
+        lifetime_seconds: u64,
+    }
+
+    /// A program on this computer that reaches the machine. Given one more
+    /// argument, a POSIX shell command line, it runs that on the machine:
+    /// input and output pass through, and it succeeds exactly when the
+    /// command does.
+    record reach {
+        program: string,
+        args: list<string>,
+    }
+
+    variant machine-error {
+        /// The machine does not exist, or was not created through the provider.
+        not-found,
+        /// The provider cannot do this at all: say what, for the user.
+        unsupported { reason: string },
+        failed { reason: string },
+    }
+
+    record provider {
+        /// Short name the user selects the provider by.
+        id: string,
+        /// Name shown to the user.
+        name: string,
+        /// What the user has to do before the provider can be used, if anything.
+        problem: string?,
+    }
+}
+
+/// One service's machines. Operations return promptly: a caller that needs a
+/// state asks with `get` until it is reached. A provider only shows and changes
+/// machines created through it, never others of the same account, and answers
+/// `unsupported` to what its service cannot do.
+extension-point provider version 1 {
+    data {
+        /// Short name the user selects the provider by.
+        id: string,
+        /// Name shown to the user.
+        name: string,
+    }
+    interface {
+        /// What the user has to do before the provider can be used, if anything.
+        query problem() -> string?;
+        /// Every machine created through this provider, in any state.
+        query list-machines() -> result<list<machine-types.machine>, machine-types.machine-error>;
+        /// One machine as it is now.
+        query get(id: string) -> result<machine-types.machine, machine-types.machine-error>;
+        /// Begin creating a machine. It carries none of the account's own secrets.
+        command create(request: machine-types.create-request) -> result<machine-types.machine, machine-types.machine-error>;
+        /// Set when a running machine stops by itself, in seconds from now.
+        command extend(id: string, lifetime_seconds: u64) -> result<machine-types.machine, machine-types.machine-error>;
+        /// Begin starting a stopped machine, for this many seconds.
+        command start(id: string, lifetime_seconds: u64) -> result<machine-types.machine, machine-types.machine-error>;
+        /// Begin stopping a machine, keeping its disk.
+        command stop(id: string) -> result<machine-types.machine, machine-types.machine-error>;
+        /// Delete a machine and its disk. Deleting one that no longer exists succeeds.
+        command delete(id: string) -> result<unit, machine-types.machine-error>;
+        /// How to run commands on a machine, with a terminal or without.
+        query reach(id: string, terminal: bool) -> result<machine-types.reach, machine-types.machine-error>;
+    }
+}
+
+/// Every provider's machines. Owner-local: a machine costs its owner money and
+/// `reach` is a way in. Commands throughout: even a look asks an outside service.
+@capability(MACHINES)
+@access(owner-local)
+interface machine-commands {
+    command providers() -> list<machine-types.provider>;
+    /// Every machine created through `provider`, in any state.
+    command list-machines(provider: string) -> result<list<machine-types.machine>, machine-types.machine-error>;
+    /// One machine as it is now.
+    command get(provider: string, id: string) -> result<machine-types.machine, machine-types.machine-error>;
+    /// Begin creating a machine. It carries none of the account's own secrets.
+    command create(provider: string, request: machine-types.create-request) -> result<machine-types.machine, machine-types.machine-error>;
+    /// Set when a running machine stops by itself, in seconds from now.
+    command extend(provider: string, id: string, lifetime_seconds: u64) -> result<machine-types.machine, machine-types.machine-error>;
+    /// Begin starting a stopped machine, for this many seconds.
+    command start(provider: string, id: string, lifetime_seconds: u64) -> result<machine-types.machine, machine-types.machine-error>;
+    /// Begin stopping a machine, keeping its disk.
+    command stop(provider: string, id: string) -> result<machine-types.machine, machine-types.machine-error>;
+    /// Delete a machine and its disk. Deleting one that no longer exists succeeds.
+    command delete(provider: string, id: string) -> result<unit, machine-types.machine-error>;
+    /// How to run commands on a machine, with a terminal or without.
+    command reach(provider: string, id: string, terminal: bool) -> result<machine-types.reach, machine-types.machine-error>;
+}
+
+world machines {
+    provide machine-commands;
+    // Attaching is the core's `attach` command.
+    require capability bmux.commands;
+    // Which saved hosts are machines.
+    require capability bmux.storage;
+    // A machine is a saved host of the connections plugin once it is paired.
+    require plugin bmux.connections ">=0.0.1-alpha.0";
+
+    provide feature bmux.machines;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Machines";
+    description "Create remote machines and attach to bmux on them";
+    live-reload;
+    roles backend;
+    execution native-standard;
+}
+
+cli-help "machine" {
+    summary "Create remote machines and attach to bmux on them";
+}
+
+cli-command create "Create a machine and wait until it runs" {
+    path machine create;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "Name for the machine";
+    option copy-of: string value-name "MACHINE" summary "Machine whose disk to copy";
+    option provider: string value-name "PROVIDER"
+        summary "Where to create it (default: the only provider that is ready)";
+    option size: string value-name "SIZE" summary "The provider's name for a size";
+    option hours: string value-name "HOURS" summary "Hours until it stops by itself (default 2)";
+}
+
+cli-command open "Attach to bmux on a machine" {
+    path machine open;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+}
+
+cli-command list "List the machines of every provider" {
+    path machine list;
+    execution caller-process;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command start "Start a stopped machine and wait until it runs" {
+    path machine start;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+    option hours: string value-name "HOURS" summary "Hours until it stops by itself (default 2)";
+}
+
+cli-command stop "Stop a machine, keeping its disk" {
+    path machine stop;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+}
+
+cli-command extend "Set when a machine stops by itself, from now" {
+    path machine extend;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+    option hours: string value-name "HOURS" summary "Hours until it stops by itself (default 2)";
+}
+
+cli-command shell "Open a shell on a machine, without bmux" {
+    path machine shell;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+}
+
+cli-command run "Run a command on a machine" {
+    path machine run;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+    positional 1 command: string multiple required trailing-var-arg allow-hyphen-values
+        value-name "COMMAND"
+        summary "One argument is a shell command line; several are a program and its arguments";
+}
+
+cli-command delete "Delete a machine with its disk, and forget it as a saved host" {
+    path machine delete;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The machine";
+}
+
+cli-help "machine create" { order 0; }
+cli-help "machine open" { order 1; }
+cli-help "machine list" { order 2; }
+cli-help "machine start" { order 3; }
+cli-help "machine stop" { order 4; }
+cli-help "machine extend" { order 5; }
+cli-help "machine shell" { order 6; }
+cli-help "machine run" { order 7; }
+cli-help "machine delete" { order 8; }

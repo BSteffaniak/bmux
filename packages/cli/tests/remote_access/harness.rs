@@ -290,7 +290,7 @@ impl Host {
     }
 
     /// A host CLI command to spawn, for one that runs until stopped.
-    #[cfg(feature = "bundled-plugin-ports")]
+    #[cfg(any(feature = "bundled-plugin-ports", feature = "bundled-plugin-boat"))]
     #[must_use]
     pub fn command(&self, args: &[&str]) -> Command {
         self.env.command(args)
@@ -419,6 +419,13 @@ impl Client {
     #[must_use]
     pub fn clipboard(&self) -> Option<String> {
         std::fs::read_to_string(clipboard_file(self.root())).ok()
+    }
+
+    /// The directory of programs its processes find before the system's.
+    #[cfg(feature = "bundled-plugin-boat")]
+    #[must_use]
+    pub fn programs(&self) -> PathBuf {
+        clipboard_capture(self.root())
     }
 
     /// Adds `toml` to this client's configuration.

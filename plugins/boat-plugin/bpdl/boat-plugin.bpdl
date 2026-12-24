@@ -1,0 +1,17 @@
+// boat.dev machines for the machines plugin, through the `boat` command.
+plugin bmux.boat version 1;
+import machines = bmux.machines;
+
+world boat {
+    require plugin bmux.machines ">=0.0.1-alpha.0";
+}
+
+component {
+    name "bmux boat.dev Machines";
+    description "Offer boat.dev machines to bmux machine";
+    live-reload;
+    roles backend;
+    execution native-standard;
+}
+
+contribute machines.provider@1 { id: "boat", name: "boat.dev" }

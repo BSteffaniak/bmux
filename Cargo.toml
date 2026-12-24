@@ -172,6 +172,9 @@ members = [
     "plugins/connections-plugin-api",
     "plugins/marketplace-plugin",
     "plugins/marketplace-plugin-api",
+    "plugins/machines-plugin",
+    "plugins/machines-plugin-api",
+    "plugins/boat-plugin",
     "plugins/ports-plugin",
     "plugins/ports-plugin-api",
     "plugins/command-palette-plugin",
@@ -324,6 +327,7 @@ bmux_attach_pipeline = { version = "0.0.1-alpha.5", default-features = false, pa
 bmux_attach_pipeline_models = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach_pipeline/models" }
 bmux_attach_token_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-token-state" }
 bmux_attach_view_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/attach-view-protocol" }
+bmux_boat_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/boat-plugin" }
 bmux_broadcast_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin" }
 bmux_broadcast_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/broadcast-plugin-api" }
 bmux_canvas = { version = "0.0.1-alpha.5", default-features = false, path = "packages/canvas" }
@@ -375,6 +379,8 @@ bmux_keybind = { version = "0.0.1-alpha.5", default-features = false, path = "pa
 bmux_keyboard = { version = "0.0.1-alpha.5", default-features = false, path = "packages/keyboard" }
 bmux_layout = { version = "0.0.1-alpha.5", default-features = false, path = "packages/layout" }
 bmux_local_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/local-terminal" }
+bmux_machines_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/machines-plugin" }
+bmux_machines_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/machines-plugin-api" }
 bmux_markdown = { version = "0.0.1-alpha.5", default-features = false, path = "packages/markdown" }
 bmux_marketplace_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/marketplace-plugin" }
 bmux_marketplace_plugin_api = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/marketplace-plugin-api" }

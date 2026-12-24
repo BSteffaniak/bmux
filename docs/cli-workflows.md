@@ -70,6 +70,12 @@ bmux remote rename desk desktop
 bmux remote forget desktop
 bmux remote doctor desktop       # step-by-step timings and the failing step
 
+# Remote machines from a provider such as boat.dev (plugins/machines-plugin)
+bmux machine create work
+bmux machine open work           # pairs this computer the first time, then attaches
+bmux machine list
+bmux machine delete work
+
 # Optional runtime instance selection (for parallel local runtimes)
 bmux --runtime dev server start --daemon
 

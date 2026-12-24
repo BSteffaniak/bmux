@@ -49,6 +49,21 @@ bmux remote disable
 See [Remote Access and Pairing](/docs/remote-pairing) for the full flow and
 settings.
 
+## Remote Machines
+
+Machines come from a provider plugin, such as boat.dev through its `boat`
+command. The first `open` pairs this computer; later ones connect directly.
+
+```bmux-cli
+bmux machine create work --hours 8
+bmux machine open work
+bmux machine run work "uname -a"
+bmux machine list
+bmux machine stop work
+bmux machine start work
+bmux machine delete work
+```
+
 ## Kiosk Access Flow
 
 ```bmux-cli

@@ -358,6 +358,14 @@ declare_bundled_plugins! {
     id = "bmux.connections",
     definition = bmux_connections_plugin::plugin_definition();
 
+    feature = "bundled-plugin-machines",
+    id = "bmux.machines",
+    definition = bmux_machines_plugin::plugin_definition();
+
+    feature = "bundled-plugin-boat",
+    id = "bmux.boat",
+    definition = bmux_boat_plugin::plugin_definition();
+
     feature = "bundled-plugin-ports",
     id = "bmux.ports",
     definition = bmux_ports_plugin::plugin_definition();

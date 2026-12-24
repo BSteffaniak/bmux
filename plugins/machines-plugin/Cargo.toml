@@ -1,0 +1,63 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Shipped remote machines plugin for bmux: create machines and attach to bmux on them"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "machines", "remote"]
+license     = { workspace = true }
+name        = "bmux_machines_plugin"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_client                 = { workspace = true }
+bmux_codec                  = { workspace = true }
+bmux_config                 = { workspace = true }
+bmux_connections_plugin_api = { workspace = true }
+bmux_error                  = { workspace = true }
+bmux_ipc                    = { workspace = true }
+bmux_machines_plugin_api    = { workspace = true }
+bmux_plugin                 = { workspace = true }
+bmux_plugin_schema_macros   = { workspace = true }
+bmux_plugin_sdk             = { workspace = true }
+serde                       = { workspace = true, features = ["derive", "std"] }
+serde_json                  = { workspace = true }
+switchy_async               = { workspace = true, features = ["io", "macros", "util"] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
+
+[dev-dependencies]
+bmux_boat_plugin    = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
+bmux_plugin_test    = { workspace = true }
+switchy_async       = { workspace = true, features = ["macros", "rt-multi-thread"] }
+switchy_fs          = { workspace = true, features = ["std"] }
+
+[package.metadata.cargo-machete]
+# BPDL-generated clients and providers reference these crates directly.
+ignored = ["bmux_codec", "bmux_ipc"]
+
+[features]
+# Package this crate as a dynamic library for one component. Only the
+# plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
+dynamic-backend = []
+dynamic-frontend = []
+fail-on-warnings = [
+    "bmux_client/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_config/fail-on-warnings",
+    "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_machines_plugin_api/fail-on-warnings",
+    "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+]

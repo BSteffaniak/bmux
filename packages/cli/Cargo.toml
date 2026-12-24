@@ -114,6 +114,7 @@ sshenv_vault = { workspace = true, optional = true }
 # Bundled plugins (optional, statically linked as rlib when enabled)
 bmux_agents_plugin = { workspace = true, optional = true }
 bmux_application_resurrection_plugin = { workspace = true, optional = true }
+bmux_boat_plugin = { workspace = true, optional = true }
 bmux_broadcast_plugin = { workspace = true, optional = true }
 bmux_broadcast_plugin_api = { workspace = true }
 bmux_clients_plugin = { workspace = true, optional = true }
@@ -133,6 +134,7 @@ bmux_decoration_plugin_api = { workspace = true }
 bmux_decoration_plugin_renderer = { workspace = true, optional = true }
 bmux_feedback_plugin = { workspace = true, optional = true }
 bmux_finder_plugin = { workspace = true, optional = true }
+bmux_machines_plugin = { workspace = true, optional = true }
 bmux_marketplace_plugin = { workspace = true, optional = true }
 bmux_pane_runtime_plugin = { workspace = true, optional = true }
 bmux_performance_plugin = { workspace = true, optional = true }
@@ -291,6 +293,8 @@ fail-on-warnings = [
     "bmux_keybind/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_pane_runtime_plugin?/fail-on-warnings",
+    "bmux_boat_plugin?/fail-on-warnings",
+    "bmux_machines_plugin?/fail-on-warnings",
     "bmux_marketplace_plugin?/fail-on-warnings",
     "bmux_ports_plugin?/fail-on-warnings",
     "bmux_permissions_plugin_api/fail-on-warnings",
@@ -391,6 +395,8 @@ bundled-plugins = [
     "bundled-plugin-contexts",
     "bundled-plugin-control-catalog",
     "bundled-plugin-pane-runtime",
+    "bundled-plugin-machines",
+    "bundled-plugin-boat",
     "bundled-plugin-marketplace",
     "bundled-plugin-ports",
     "bundled-plugin-performance",
@@ -423,6 +429,7 @@ bundled-plugins = [
 bundled-plugin-application-resurrection = [
     "dep:bmux_application_resurrection_plugin",
 ]
+bundled-plugin-boat = ["dep:bmux_boat_plugin"]
 bundled-plugin-broadcast = ["dep:bmux_broadcast_plugin"]
 bundled-plugin-cli = ["dep:bmux_plugin_cli_plugin"]
 bundled-plugin-clients = ["dep:bmux_clients_plugin"]
@@ -447,6 +454,7 @@ bundled-plugin-feedback-embedded-bcode = [
     "bundled-plugin-feedback",
 ]
 bundled-plugin-finder = ["dep:bmux_finder_plugin"]
+bundled-plugin-machines = ["dep:bmux_machines_plugin"]
 bundled-plugin-marketplace = ["dep:bmux_marketplace_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
