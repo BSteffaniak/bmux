@@ -25300,34 +25300,13 @@ mod tests {
         assert_eq!(extension_animation_deadline(&state, now), Some(now));
     }
 
-    /// Pulses pushed once keep the border breathing with nothing else happening: relaying them
-    /// marks a frame, each frame says when the next step is due, and that step's frame differs.
+    /// A scene that draws a thick border around `area`, the rectangle of `surface`.
     #[cfg(feature = "decoration-renderer")]
-    #[test]
-    fn pushed_pulses_draw_a_new_border_each_step_with_nothing_else_happening() {
-        use bmux_scene_protocol::scene_animations_v1::{ColorPulse, PaintPulse, SceneAnimations};
+    fn bordered_scene(
+        surface: Uuid,
+        area: AttachRect,
+    ) -> bmux_scene_protocol::scene_protocol::DecorationScene {
         use bmux_scene_protocol::scene_protocol as scene;
-        let session = Uuid::new_v4();
-        let pane = Uuid::new_v4();
-        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
-            session_id: session,
-            context_id: None,
-            can_write: true,
-        });
-        let mut layout = retry_test_layout(&mut state, pane, session);
-        state.presentation_only = true;
-        install_bundled_render_extensions(&mut state);
-        let (publisher, output) = super::super::observer::attach_observer_channel();
-        state.set_observer(publisher);
-        // A bordered pane: its content is inside the border the scene draws.
-        let surface = layout.scene.surfaces[0].id;
-        let area = layout.scene.surfaces[0].rect;
-        layout.scene.surfaces[0].content_rect = AttachRect {
-            x: area.x + 1,
-            y: area.y + 1,
-            w: area.w - 2,
-            h: area.h - 2,
-        };
         let rect = scene::Rect {
             x: area.x,
             y: area.y,
@@ -25354,30 +25333,60 @@ mod tests {
                 strikethrough: false,
             },
         };
+        scene::DecorationScene {
+            revision: 1,
+            surfaces: BTreeMap::from([(
+                surface,
+                scene::SurfaceDecoration {
+                    surface_id: surface,
+                    content_rect: scene::Rect {
+                        x: rect.x + 1,
+                        y: rect.y + 1,
+                        w: rect.w - 2,
+                        h: rect.h - 2,
+                    },
+                    rect,
+                    before_content_paint_commands: Vec::new(),
+                    paint_commands: vec![border],
+                    interactive_regions: Vec::new(),
+                },
+            )]),
+            animation: None,
+            input_hooks: Vec::new(),
+            visual_adapters: Vec::new(),
+        }
+    }
+
+    /// Pulses pushed once keep the border breathing with nothing else happening: relaying them
+    /// marks a frame, each frame says when the next step is due, and that step's frame differs.
+    #[cfg(feature = "decoration-renderer")]
+    #[test]
+    fn pushed_pulses_draw_a_new_border_each_step_with_nothing_else_happening() {
+        use bmux_scene_protocol::scene_animations_v1::{ColorPulse, PaintPulse, SceneAnimations};
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, pane, session);
+        state.presentation_only = true;
+        install_bundled_render_extensions(&mut state);
+        let (publisher, output) = super::super::observer::attach_observer_channel();
+        state.set_observer(publisher);
+        // A bordered pane: its content is inside the border the scene draws.
+        let surface = layout.scene.surfaces[0].id;
+        let area = layout.scene.surfaces[0].rect;
+        layout.scene.surfaces[0].content_rect = AttachRect {
+            x: area.x + 1,
+            y: area.y + 1,
+            w: area.w - 2,
+            h: area.h - 2,
+        };
         bmux_decoration_plugin_renderer::publish_relayed_scene_on(
             &state.presentation_events,
-            scene::DecorationScene {
-                revision: 1,
-                surfaces: BTreeMap::from([(
-                    surface,
-                    scene::SurfaceDecoration {
-                        surface_id: surface,
-                        content_rect: scene::Rect {
-                            x: rect.x + 1,
-                            y: rect.y + 1,
-                            w: rect.w - 2,
-                            h: rect.h - 2,
-                        },
-                        rect,
-                        before_content_paint_commands: Vec::new(),
-                        paint_commands: vec![border],
-                        interactive_regions: Vec::new(),
-                    },
-                )]),
-                animation: None,
-                input_hooks: Vec::new(),
-                visual_adapters: Vec::new(),
-            },
+            bordered_scene(surface, area),
         );
         render_observed_test_frame(&mut state, &layout);
         assert_eq!(extension_animation_deadline(&state, Instant::now()), None);
