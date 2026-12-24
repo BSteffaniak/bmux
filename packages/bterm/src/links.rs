@@ -262,6 +262,61 @@ fn reveal_command(path: &Path) -> std::process::Command {
     }
 }
 
+/// The plain-text URL (`https://…`, `http://…`, `file://…`, `mailto:…`, `ftp://…`) in `text`
+/// covering character `column`, if any: what a ctrl-click (cmd-click) on text a program
+/// printed without an OSC 8 link opens. It ends at whitespace, quotes and angle brackets, and
+/// loses trailing punctuation (`.`, `,`, `:`, `;`, `!`, `?`) and closing brackets it does not
+/// open (`(see https://a.b/c)`).
+pub(crate) fn plain_url_at(text: &[char], column: usize) -> Option<String> {
+    const SCHEMES: [&str; 5] = ["https://", "http://", "file://", "ftp://", "mailto:"];
+    let ends = |character: char| {
+        character.is_whitespace() || matches!(character, '"' | '\'' | '<' | '>' | '`' | '\0')
+    };
+    if column >= text.len() || ends(text[column]) {
+        return None;
+    }
+    let mut start = column;
+    while start > 0 && !ends(text[start - 1]) {
+        start -= 1;
+    }
+    let mut end = column + 1;
+    while end < text.len() && !ends(text[end]) {
+        end += 1;
+    }
+    let word: String = text[start..end].iter().collect();
+    // The URL may start inside the word (`(https://…`, `url=https://…`).
+    let (offset, scheme) = SCHEMES
+        .iter()
+        .filter_map(|scheme| {
+            word.to_ascii_lowercase()
+                .find(scheme)
+                .map(|offset| (offset, *scheme))
+        })
+        .min_by_key(|(offset, _)| *offset)?;
+    let offset_chars = word[..offset].chars().count();
+    let mut url: Vec<char> = word[offset..].chars().collect();
+    while let Some(&last) = url.last() {
+        let unbalanced = |open: char, close: char| {
+            last == close
+                && url.iter().filter(|&&c| c == close).count()
+                    > url.iter().filter(|&&c| c == open).count()
+        };
+        if matches!(last, '.' | ',' | ':' | ';' | '!' | '?')
+            || unbalanced('(', ')')
+            || unbalanced('[', ']')
+            || unbalanced('{', '}')
+        {
+            url.pop();
+        } else {
+            break;
+        }
+    }
+    let url_start = start + offset_chars;
+    let url_end = url_start + url.len();
+    let url: String = url.into_iter().collect();
+    (url.len() > scheme.len() && (url_start..url_end).contains(&column)).then_some(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +395,29 @@ mod tests {
             LinkAction::Refuse(_)
         ));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plain_urls_are_found_under_the_pointer_without_trailing_punctuation() {
+        let line: Vec<char> = "see (https://example.com/a_(b)?q=1), or mailto:me@x.org.".chars().collect();
+        let at = |needle: &str| {
+            let byte = "see (https://example.com/a_(b)?q=1), or mailto:me@x.org."
+                .find(needle)
+                .unwrap();
+            "see (https://example.com/a_(b)?q=1), or mailto:me@x.org."[..byte]
+                .chars()
+                .count()
+        };
+        assert_eq!(
+            super::plain_url_at(&line, at("example")).as_deref(),
+            Some("https://example.com/a_(b)?q=1")
+        );
+        assert_eq!(
+            super::plain_url_at(&line, at("me@")).as_deref(),
+            Some("mailto:me@x.org")
+        );
+        assert_eq!(super::plain_url_at(&line, at("see")), None);
+        assert_eq!(super::plain_url_at(&line, at("(https")), None, "before the URL");
+        assert_eq!(super::plain_url_at(&"https://".chars().collect::<Vec<_>>(), 2), None);
     }
 }

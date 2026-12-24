@@ -262,6 +262,14 @@ fn primary() -> Modifiers {
     }
 }
 
+/// The modifiers of the shipped zoom shortcuts: Cmd on macOS, Ctrl+Shift elsewhere.
+fn zoom_chord() -> Modifiers {
+    Modifiers {
+        shift: !cfg!(target_os = "macos"),
+        ..primary()
+    }
+}
+
 struct Harness {
     application: Application<Worker>,
     state: State,
@@ -298,7 +306,9 @@ impl Harness {
             self.inject(
                 context,
                 InputEvent::Key(KeyEvent {
-                    physical: PhysicalKey::Code("acceptance-position".into()),
+                    physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Equal),
+                    location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                    unmodified: None,
                     logical: LogicalKey::Character(text.into()),
                     phase,
                     modifiers,
@@ -345,7 +355,7 @@ impl Harness {
             // An unmatched key must reach the worker (all three phases), while
             // all following configured key/wheel events must be consumed.
             self.key(context, "u", Modifiers::default())?;
-            self.key(context, "=", primary())?;
+            self.key(context, "=", zoom_chord())?;
             self.stage = 1;
             return Ok(());
         }
@@ -443,9 +453,9 @@ impl Harness {
         self.before = commit.count;
         self.stage_started = Instant::now();
         match self.stage {
-            1 => self.key(context, "-", primary())?,
+            1 => self.key(context, "-", zoom_chord())?,
             2 => self.key(context, "s", primary())?,
-            3 => self.key(context, "0", primary())?,
+            3 => self.key(context, "0", zoom_chord())?,
             4 => self.inject(
                 context,
                 InputEvent::Scroll {
@@ -457,8 +467,8 @@ impl Harness {
             6 => {
                 // Multiple targets while 40ms preparation is in flight. Only a
                 // coalesced pending viewport is retained by the worker.
-                self.key(context, "=", primary())?;
-                self.key(context, "-", primary())?;
+                self.key(context, "=", zoom_chord())?;
+                self.key(context, "-", zoom_chord())?;
                 self.key(context, "f", primary())?;
             }
             7 => {
@@ -478,7 +488,7 @@ impl Harness {
                 self.application.event(context, PlatformEvent::Wake)?;
             }
             9 => self.key(context, "s", primary())?,
-            10 => self.key(context, "0", primary())?,
+            10 => self.key(context, "0", zoom_chord())?,
             11 => {
                 let (lock, changed) = &*self.state;
                 let mut state = lock.lock().unwrap();
@@ -513,7 +523,7 @@ impl Harness {
                     commit.viewport.generation
                 );
             }
-            14 => self.key(context, "0", primary())?,
+            14 => self.key(context, "0", zoom_chord())?,
             15 => {
                 self.application
                     .event(context, PlatformEvent::CloseRequested)?;

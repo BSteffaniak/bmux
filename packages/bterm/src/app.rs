@@ -110,6 +110,10 @@ bmux_cli_args::args! {
 pub struct Arguments {
     /// Attach only to this complete runtime root (config/runtime/data/state).
     pub runtime_root: Option<PathBuf> [.long().conflicts_with_all(["companion", "managed_root"])],
+    /// Attach to the standard BMUX runtime NAME, the one `bmux attach` (`bmux --runtime NAME
+    /// attach`) uses, at its usual (XDG) paths: `default` is the server you already run.
+    /// Attach only; never starts one. Overrides `[bterm.attach].runtime`.
+    pub runtime: Option<String> [.long().check(validate_runtime_name).conflicts_with_all(["runtime_root", "companion", "managed_root"])],
     /// Verified BMUX executable accompanied by bterm-bundle.json.
     pub companion: Option<PathBuf> [.long()],
     /// Complete persistent root for the managed companion.
@@ -152,6 +156,11 @@ impl Parser for Arguments {
                 .about("Native BMUX window"),
         )
     }
+}
+
+fn validate_runtime_name(value: &str) -> std::result::Result<(), bmux_cli_args::Rejection> {
+    crate::runtime_paths::validate_runtime_name(value)
+        .map_err(|error| bmux_cli_args::Rejection::Reason(error.to_string()))
 }
 
 fn validate_view_binding(value: &str) -> std::result::Result<(), bmux_cli_args::Rejection> {
@@ -216,6 +225,19 @@ pub trait AttachWorker: 'static {
     /// Optional diagnostics; never used for input/output authority.
     fn input_queue_metrics(&self) -> Option<bmux_cli::attach::QueueMetricsSnapshot> {
         None
+    }
+    /// Alerts the attachment admitted since the last call (the bell, notifications), for
+    /// the window to show.
+    fn take_alerts(&mut self) -> Vec<crate::alerts::Alert> {
+        Vec::new()
+    }
+    /// The window's new title, when the tab it shows changed its title.
+    fn take_title(&mut self) -> Option<String> {
+        None
+    }
+    /// Whether the pointer is over a hyperlink of the shown frame (the window shows a hand).
+    fn hovering_link(&self, _viewport: PresentationViewport) -> bool {
+        false
     }
     fn start(&mut self, output: NativeOutput, viewport: PresentationViewport) -> Result<()>;
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()>;
@@ -472,6 +494,9 @@ fn coalesce_pointer(
     true
 }
 
+/// The visual bell: white laid over the window, faintly.
+const VISUAL_BELL_COLOR: [u8; 4] = [255, 255, 255, 48];
+
 /// The window title while presentation is failing and the renderer is being rebuilt.
 const RECOVERING_TITLE: &str = "Bterm (display error, recovering)";
 
@@ -543,6 +568,32 @@ pub struct Application<W: AttachWorker> {
         bterm_native_platform::clipboard::ClipboardError,
     >,
     idle: IdleWindow,
+    /// How the bell and notifications show.
+    alerts: crate::alerts::AlertConfiguration,
+    /// Posts notifications and runs the bell command off this thread.
+    notifier: Option<crate::alerts::Notifier>,
+    /// When the visual bell's flash ends, while it shows.
+    flash_until: Option<std::time::Instant>,
+    /// The title the window shows (the shown tab's), restored after a recovery notice.
+    title: String,
+    /// Fullscreen and maximize shortcuts.
+    shortcuts: crate::window_shortcuts::WindowShortcuts,
+    /// Where the window's size is remembered on close, when it is.
+    size_file: Option<PathBuf>,
+    /// The colors cells are drawn in.
+    palette: bterm_native_renderer::TerminalPalette,
+    /// The cursor where programs leave it to the terminal, and its blinking.
+    cursor: crate::configuration::CursorConfiguration,
+    /// Whether the window has focus.
+    focused: bool,
+    /// Whether the pointer shows a hand over a hyperlink.
+    link_hover: bool,
+    /// The pointer the last presentation asked for, shown again off a hyperlink.
+    presented_pointer: Option<bterm_native_platform::CursorIcon>,
+    /// When a blinking cursor next shows or hides, while it blinks.
+    blink_next: Option<std::time::Instant>,
+    /// Until when the cursor blinks: a while after the last key or output.
+    blink_until: Option<std::time::Instant>,
 }
 
 /// Per-second activity of the window, for idle diagnostics: with `BTERM_RENDER_TELEMETRY=1`
@@ -639,6 +690,19 @@ impl<W: AttachWorker> Application<W> {
             cadence: FrameCadence::default(),
             clipboard: bterm_native_platform::clipboard::Clipboard::new(),
             idle: IdleWindow::new(),
+            alerts: crate::alerts::AlertConfiguration::default(),
+            notifier: None,
+            flash_until: None,
+            title: crate::window_title::DEFAULT_TITLE.to_string(),
+            shortcuts: crate::window_shortcuts::WindowShortcuts::default(),
+            size_file: None,
+            palette: bterm_native_renderer::TerminalPalette::default(),
+            cursor: crate::configuration::CursorConfiguration::default(),
+            focused: true,
+            link_hover: false,
+            presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
+            blink_next: None,
+            blink_until: None,
         })
     }
 
@@ -650,6 +714,19 @@ impl<W: AttachWorker> Application<W> {
     ) -> Result<Self> {
         let mut application = Self::new(worker)?;
         application.present_policy = native.window.present_mode.policy();
+        application.shortcuts = crate::window_shortcuts::WindowShortcuts::new(
+            &native.keyboard.toggle_fullscreen,
+            &native.keyboard.toggle_maximized,
+        )?;
+        application.alerts = native.alerts.clone();
+        application.cursor = native.cursor.clone();
+        application.notifier = match crate::alerts::Notifier::start() {
+            Ok(notifier) => Some(notifier),
+            Err(error) => {
+                eprintln!("bterm: notifications unavailable: {error}");
+                None
+            }
+        };
         application.typography = crate::window_typography::WindowTypography::new(native, store)?;
         Ok(application)
     }
@@ -762,6 +839,9 @@ impl<W: AttachWorker> Application<W> {
         renderer.set_telemetry_enabled(
             std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
         );
+        renderer.set_palette(self.palette);
+        renderer.set_cursor_options(self.cursor.options());
+        renderer.set_focused(self.focused);
         let (mode, latency) = renderer.presentation_config();
         eprintln!(
             "bterm: surface present mode {} ({mode}), max frame latency {latency}",
@@ -849,7 +929,34 @@ impl<W: AttachWorker> Application<W> {
         // Finite resolved font metrics and the explicit milli-scale bounds fit u16.
         let pane_cap = (256_000.0 / physical_font).floor().clamp(125.0, 8000.0) as u16;
         self.worker.pane_zoom_raster_cap(pane_cap, now)?;
+        let pointer_moved = matches!(
+            event,
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerMoved { .. })
+        );
+        match &event {
+            PlatformEvent::Focused(focused) => self.set_focused(context, *focused),
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Key(_)) => {
+                self.note_cursor_activity(now);
+            }
+            _ => {}
+        }
+        let shortcut = match &event {
+            PlatformEvent::Input(input) => self.shortcuts.input(input),
+            _ => None,
+        };
         let consumed = match &event {
+            _ if shortcut.is_some() => {
+                match shortcut.flatten() {
+                    Some(crate::window_shortcuts::WindowAction::ToggleFullscreen) => {
+                        context.toggle_fullscreen();
+                    }
+                    Some(crate::window_shortcuts::WindowAction::ToggleMaximized) => {
+                        context.toggle_maximized();
+                    }
+                    None => {}
+                }
+                true
+            }
             PlatformEvent::Input(input) => {
                 if let Some(action) = self.typography.scoped_input(input, now)? {
                     if action.scope == crate::zoom::ZoomScope::Pane {
@@ -882,6 +989,21 @@ impl<W: AttachWorker> Application<W> {
         self.typography.poll_save(now);
         if let Some(native) = self.worker.take_native_configuration() {
             let pane_policy = native.zoom.clone();
+            self.cursor = native.cursor.clone();
+            self.palette.cursor = native
+                .cursor
+                .color
+                .as_deref()
+                .and_then(bmux_terminal_protocol::parse_hex_color);
+            self.palette.cursor_text = native
+                .cursor
+                .text_color
+                .as_deref()
+                .and_then(bmux_terminal_protocol::parse_hex_color);
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_cursor_options(self.cursor.options());
+                renderer.set_palette(self.palette);
+            }
             let dpi = context.metrics().scale_factor as f32;
             let renderer = &mut self.renderer;
             if let Err(error) = self.typography.reconfigure(native, now, dpi, |typography| {
@@ -991,6 +1113,20 @@ impl<W: AttachWorker> Application<W> {
                 context.request_redraw();
             }
             PlatformEvent::CloseRequested => {
+                if let Some(file) = &self.size_file
+                    && !context.fills_screen()
+                {
+                    let size = context.logical_size();
+                    if let Err(error) = crate::window_size::save(
+                        file,
+                        crate::window_size::RememberedSize {
+                            width: size.width,
+                            height: size.height,
+                        },
+                    ) {
+                        eprintln!("bterm: window size not remembered: {error}");
+                    }
+                }
                 self.typography.flush();
                 self.worker.flush_pane_zoom();
                 if let Some(output) = &self.output {
@@ -1037,6 +1173,7 @@ impl<W: AttachWorker> Application<W> {
                         let last_output = &mut self.last_output;
                         let retained_output = &mut self.retained_output;
                         let presents = &mut self.idle.presents;
+                        let presented_pointer = &mut self.presented_pointer;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             if !active || metrics.physical_size.is_empty() {
                                 Err("native surface is not drawable".into())
@@ -1074,7 +1211,8 @@ impl<W: AttachWorker> Application<W> {
                                 *last_output = Some(delivery.identity);
                                 *presents += 1;
                                 if let Some(pointer) = delivery.pointer_shape {
-                                    context.set_pointer_icon(native_pointer_icon(pointer));
+                                    *presented_pointer = native_pointer_icon(pointer);
+                                    context.set_pointer_icon(*presented_pointer);
                                 }
                                 *retained_output = Some(delivery.clone());
                                 let cell = renderer.cell_size();
@@ -1206,13 +1344,14 @@ impl<W: AttachWorker> Application<W> {
                             }
                         } else {
                             self.retry = RetryBudget::default();
+                            self.note_cursor_activity(std::time::Instant::now());
                             if self.recovery_attempts > 0 || self.recovery_due.is_some() {
                                 self.recovery_attempts = 0;
                                 self.recovery_due = None;
                             }
                             if self.recovering_title {
                                 self.recovering_title = false;
-                                context.set_title(&WindowOptions::default().title);
+                                context.set_title(&self.title);
                             }
                         }
                     } else if replay_retained(
@@ -1247,6 +1386,18 @@ impl<W: AttachWorker> Application<W> {
             }
             event => self.worker.event(event, self.viewport)?,
         }
+        if pointer_moved {
+            let hovering = self.worker.hovering_link(self.viewport);
+            if hovering != self.link_hover {
+                self.link_hover = hovering;
+                context.set_pointer_icon(if hovering {
+                    Some(bterm_native_platform::CursorIcon::Pointer)
+                } else {
+                    self.presented_pointer
+                });
+            }
+        }
+        self.service_window(context);
         if self.worker.input_backlogged() {
             context.request_wake_at(std::time::Instant::now() + INPUT_BACKLOG_RETRY);
         }
@@ -1261,6 +1412,135 @@ impl<W: AttachWorker> Application<W> {
             }
         }
         Ok(())
+    }
+
+    /// Take what the attachment has for the window itself: a new title, and alerts to ring.
+    fn service_window(&mut self, context: &mut WindowContext<'_>) {
+        if let Some(title) = self.worker.take_title() {
+            self.title = title;
+            if !self.recovering_title {
+                context.set_title(&self.title);
+            }
+        }
+        let now = std::time::Instant::now();
+        let alerts = self.worker.take_alerts();
+        if !alerts.is_empty() {
+            let plan = self.alerts.plan(alerts, context.has_focus());
+            if plan.attention {
+                context.request_attention(Some(bterm_native_platform::Attention::Informational));
+            }
+            if let Some(notifier) = &self.notifier {
+                if plan.bell_command {
+                    notifier.run(&self.alerts.bell_command);
+                }
+                for (title, body) in plan.notifications {
+                    notifier.notify(title, body);
+                }
+            }
+            if plan.flash {
+                self.flash(context, true, now);
+            }
+        }
+        if self.flash_until.is_some_and(|until| now >= until) {
+            self.flash(context, false, now);
+        }
+        self.service_blink(context, now);
+    }
+
+    /// Output or a key: a blinking cursor shows now, and blinks a while longer.
+    fn note_cursor_activity(&mut self, now: std::time::Instant) {
+        self.blink_until = (self.cursor.blink_timeout_seconds > 0)
+            .then(|| now + std::time::Duration::from_secs(self.cursor.blink_timeout_seconds));
+        if self.blink_until.is_none() {
+            // Blinking forever: never stop.
+            self.blink_until = Some(now + std::time::Duration::from_secs(u64::from(u32::MAX)));
+        }
+        self.blink_next = None;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_cursor_blink_on(true);
+        }
+    }
+
+    /// Blink the cursor: show and hide it every interval while it blinks (its program or
+    /// `[bterm.cursor].blink` asks, the window has focus, and there was a key or output
+    /// lately). A cursor that stops blinking shows steadily; nothing then wakes the window.
+    fn service_blink(&mut self, context: &mut WindowContext<'_>, now: std::time::Instant) {
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        let blinks = self.active
+            && self
+                .retained_output
+                .as_ref()
+                .is_some_and(|retained| renderer.cursor_blinks(&retained.prepared))
+            && self.blink_until.is_some_and(|until| now < until);
+        if !blinks {
+            self.blink_next = None;
+            if !renderer.cursor_blink_on() {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_cursor_blink_on(true);
+                }
+                self.repaint_retained(context);
+            }
+            return;
+        }
+        let interval = std::time::Duration::from_millis(self.cursor.blink_interval_ms);
+        match self.blink_next {
+            Some(next) if now >= next => {
+                let on = !renderer.cursor_blink_on();
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_cursor_blink_on(on);
+                }
+                self.repaint_retained(context);
+                self.blink_next = Some(now + interval);
+            }
+            Some(_) => {}
+            None => self.blink_next = Some(now + interval),
+        }
+        if let Some(next) = self.blink_next {
+            context.request_wake_at(next);
+        }
+    }
+
+    /// The window gained or lost focus: its cursor is solid or hollow.
+    fn set_focused(&mut self, context: &mut WindowContext<'_>, focused: bool) {
+        self.focused = focused;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_focused(focused);
+        }
+        if focused {
+            self.note_cursor_activity(std::time::Instant::now());
+        }
+        self.repaint_retained(context);
+    }
+
+    /// Show the retained output again, as it is drawn now (cursor, visual bell): no new
+    /// interaction revision.
+    fn repaint_retained(&mut self, context: &mut WindowContext<'_>) {
+        if !self.active || context.metrics().physical_size.is_empty() {
+            return;
+        }
+        if let (Some(renderer), Some(retained)) = (&mut self.renderer, &self.retained_output)
+            && retained.identity.viewport_generation == self.viewport.generation
+            && let Err(error) = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
+        {
+            eprintln!("bterm: repaint failed: {error}");
+        }
+    }
+
+    /// Show (`on`) or end the visual bell, repainting the retained output with it.
+    fn flash(&mut self, context: &mut WindowContext<'_>, on: bool, now: std::time::Instant) {
+        let drawable = self.active && !context.metrics().physical_size.is_empty();
+        let Some(renderer) = self.renderer.as_mut().filter(|_| drawable) else {
+            self.flash_until = None;
+            return;
+        };
+        renderer.set_flash(on.then_some(VISUAL_BELL_COLOR));
+        self.flash_until = on.then(|| now + crate::alerts::VISUAL_BELL);
+        if on {
+            context.request_wake_at(now + crate::alerts::VISUAL_BELL);
+        }
+        self.repaint_retained(context);
     }
 
     fn reject_pending(&self, reason: &str) {
@@ -1334,6 +1614,16 @@ pub fn run() -> Result<()> {
     if arguments.command.is_none() {
         crate::desktop::prepare(arguments.desktop_session.as_deref(), sandbox.is_some())?;
     }
+    // Without an explicit root, `--runtime` (else `[bterm.attach].runtime`) names a standard
+    // runtime to attach to. Sandboxes and slots select their own.
+    let standard_runtime = if arguments.runtime_root.is_none() {
+        arguments
+            .runtime
+            .as_deref()
+            .or(configuration.native.attach.runtime.as_deref())
+    } else {
+        None
+    };
     let selection = if let Some(context) = &sandbox {
         RuntimeSelection::External {
             roots: sandbox_roots(context),
@@ -1351,6 +1641,10 @@ pub fn run() -> Result<()> {
         RuntimeSelection::External {
             roots: crate::runtime_paths::RuntimeRoots::from_root(root.clone())?,
         }
+    } else if let Some(name) = standard_runtime {
+        RuntimeSelection::External {
+            roots: crate::runtime_paths::RuntimeRoots::standard(name)?,
+        }
     } else {
         RuntimeSelection::resolve_configured(
             None,
@@ -1363,7 +1657,7 @@ pub fn run() -> Result<()> {
         let roots = selection.roots();
         let mut output = configuration.effective_json();
         output["execution"] = serde_json::json!({
-            "mode": if sandbox.is_some() { "sandbox-attach" } else if arguments.slot.is_some() { "slot-attach" } else if arguments.runtime_root.is_some() { "external" } else { "managed" },
+            "mode": if sandbox.is_some() { "sandbox-attach" } else if arguments.slot.is_some() { "slot-attach" } else if arguments.runtime_root.is_some() { "external" } else if standard_runtime.is_some() { "standard" } else { "managed" },
             "config_dir": roots.config_dir,
             "runtime_dir": roots.runtime_dir,
             "data_dir": roots.data_dir,
@@ -1391,8 +1685,16 @@ pub fn run() -> Result<()> {
     }
     let event_loop = bterm_native_platform::NativeEventLoop::prepare()
         .context("connect native desktop before companion startup")?;
-    let decorations = configuration.native.window.decorations;
     let native = configuration.native.clone();
+    let size_file = native
+        .window
+        .remember_size
+        .then(|| crate::window_size::path(&configuration.inputs.paths.state_dir));
+    let options = window_options(
+        &native,
+        size_file.as_deref().and_then(crate::window_size::load),
+    );
+    let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
     let preference_target = match &selection {
         RuntimeSelection::Managed { identity, .. } => format!(
             "managed:{}:{}",
@@ -1441,14 +1743,35 @@ pub fn run() -> Result<()> {
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
             backlog: InputBacklog::default(),
+            alerts: crate::alerts::AlertInbox::default(),
+            title: crate::window_title::TitleSlot::default(),
         },
-        WindowOptions {
-            decorations,
-            ..WindowOptions::default()
-        },
+        options,
         native,
         preferences,
+        size_file,
+        palette,
     )
+}
+
+/// The native window's creation options from `[bterm.window]` and `[bterm.keyboard]`, opening
+/// at the `remembered` size when there is one.
+fn window_options(
+    native: &crate::configuration::NativeConfiguration,
+    remembered: Option<crate::window_size::RememberedSize>,
+) -> WindowOptions {
+    let window = &native.window;
+    let (width, height) =
+        remembered.map_or((window.width, window.height), |size| (size.width, size.height));
+    WindowOptions {
+        decorations: window.decorations,
+        initial_size: bterm_native_platform::LogicalSize { width, height },
+        app_id: window.app_id.clone(),
+        maximized: window.maximized,
+        fullscreen: window.fullscreen,
+        option_as_alt: native.keyboard.option_as_alt.platform(),
+        ..WindowOptions::default()
+    }
 }
 
 fn sandbox_roots(
@@ -1668,6 +1991,10 @@ struct BmuxWorker {
     )>,
     /// Events held back while the attachment's queue is full (see [`InputBacklog`]).
     backlog: InputBacklog,
+    /// Alerts the attachment admitted, for the window.
+    alerts: crate::alerts::AlertInbox,
+    /// The shown tab's title, followed on the attach thread.
+    title: crate::window_title::TitleSlot,
 }
 
 impl AttachWorker for BmuxWorker {
@@ -1905,6 +2232,18 @@ impl AttachWorker for BmuxWorker {
             .map(bmux_cli::attach::NativeAttachHandle::input_queue_metrics)
     }
 
+    fn take_alerts(&mut self) -> Vec<crate::alerts::Alert> {
+        self.alerts.take()
+    }
+
+    fn take_title(&mut self) -> Option<String> {
+        self.title.take()
+    }
+
+    fn hovering_link(&self, viewport: PresentationViewport) -> bool {
+        BmuxWorker::hovering_link(self, viewport)
+    }
+
     fn start(&mut self, output: NativeOutput, viewport: PresentationViewport) -> Result<()> {
         let delivery = output.clone();
         // Frames go into the window's latest-wins mailbox and the attachment goes on
@@ -1946,6 +2285,19 @@ impl AttachWorker for BmuxWorker {
             });
         }
         host.set_clipboard(move |request| clipboard.clipboard_request(request));
+        let inbox = self.alerts.clone();
+        let alert_wake = output.clone();
+        host.set_alert_handler(move |admitted| {
+            inbox.post(admitted);
+            alert_wake.wake()
+        });
+        let title = self.title.clone();
+        let title_wake = output.clone();
+        host.set_presentation_events_tap(move |events| {
+            crate::window_title::follow(&events, title, move || {
+                let _ = title_wake.wake();
+            });
+        });
         self.handle = Some(handle);
         let config = self
             .config
@@ -2148,6 +2500,7 @@ impl AttachWorker for BmuxWorker {
                 ))
             }
             PlatformEvent::PasteRequested => Some(NativeAttachEvent::PasteFromClipboard),
+            PlatformEvent::CopyRequested => Some(NativeAttachEvent::CopySelection),
             PlatformEvent::Input(input) => Some(NativeAttachEvent::Input(input)),
             PlatformEvent::Focused(focused) => Some(NativeAttachEvent::Input(
                 bmux_frontend_runtime::input::InputEvent::Focus(focused),
@@ -2292,12 +2645,14 @@ fn run_window_prepared(
     options: WindowOptions,
     native: crate::configuration::NativeConfiguration,
     preferences: crate::zoom_preferences::PreferenceStore,
+    size_file: Option<PathBuf>,
+    palette: bterm_native_renderer::TerminalPalette,
 ) -> Result<()> {
+    let mut application = Application::configured(worker, native, Some(preferences))?;
+    application.size_file = size_file;
+    application.palette = palette;
     event_loop
-        .run(
-            options,
-            Application::configured(worker, native, Some(preferences))?,
-        )
+        .run(options, application)
         .context("run native window")
 }
 
@@ -2356,7 +2711,44 @@ impl BmuxWorker {
         // Within the viewport, so both fit a cell coordinate.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let point = bmux_tui::geometry::Point::new(column.floor() as u16, row.floor() as u16);
-        prepared.link_at(point).map(|link| link.uri.clone())
+        if let Some(link) = prepared.link_at(point) {
+            return Some(link.uri.clone());
+        }
+        // A URL the program printed as plain text.
+        let buffer = prepared.buffer();
+        let area = buffer.area();
+        let text: Vec<char> = (area.x..area.right())
+            .map(|x| {
+                buffer
+                    .get(bmux_tui::geometry::Point::new(x, point.y))
+                    .filter(|cell| !cell.is_wide_continuation())
+                    .and_then(|cell| cell.symbol.as_str().chars().next())
+                    .unwrap_or('\0')
+            })
+            .collect();
+        crate::links::plain_url_at(&text, usize::from(point.x.saturating_sub(area.x)))
+    }
+
+    /// Whether the pointer is over a link (OSC 8) in the committed frame.
+    fn hovering_link(&self, viewport: PresentationViewport) -> bool {
+        let Some((identity, committed, cell)) = self.committed_geometry else {
+            return false;
+        };
+        let Some((delivered, prepared)) = self.delivered.as_ref() else {
+            return false;
+        };
+        if committed.generation != viewport.generation || *delivered != identity {
+            return false;
+        }
+        let Some(pointer) = self.pointer else {
+            return false;
+        };
+        let Some([column, row]) = pointer_position(pointer, committed, cell) else {
+            return false;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let point = bmux_tui::geometry::Point::new(column.floor() as u16, row.floor() as u16);
+        prepared.link_at(point).is_some()
     }
 }
 
@@ -2743,6 +3135,8 @@ mod tests {
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
             backlog: InputBacklog::default(),
+            alerts: crate::alerts::AlertInbox::default(),
+            title: crate::window_title::TitleSlot::default(),
         }
     }
 

@@ -308,6 +308,13 @@ pub struct ConfigOptions {
 pub struct NativeConfiguration {
     pub window: WindowConfiguration,
     pub companion: CompanionConfiguration,
+    /// How the window shows the bell and notifications.
+    pub alerts: crate::alerts::AlertConfiguration,
+    /// Which runtime to attach to, when the command line names none.
+    pub attach: AttachConfiguration,
+    /// How the cursor is drawn where the program leaves it to the terminal.
+    pub cursor: CursorConfiguration,
+    pub keyboard: KeyboardConfiguration,
     pub typography: crate::typography::TypographyConfiguration,
     /// Shared zoom policy and explicitly scoped bindings; omitted scopes are window-local.
     /// Pane targets are resolved from committed local-view state, never server arrangements.
@@ -322,22 +329,40 @@ pub struct CompanionConfiguration {
     /// Idle grace period in seconds. Zero disables automatic idle retirement.
     /// Outstanding execution/recovery authority still prevents retirement.
     pub idle_after_seconds: u64,
+    /// Let the managed companion start remote access (`bmux.connections` remote,
+    /// `auto_start`) when its configuration asks. Off by default: a companion
+    /// inheriting the host's `bmux.toml` would otherwise listen on the address the
+    /// host's own server already holds.
+    pub remote_access: bool,
 }
 
 impl Default for CompanionConfiguration {
     fn default() -> Self {
         Self {
             idle_after_seconds: 900,
+            remote_access: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowConfiguration {
     pub decorations: bool,
     /// How the window's surface paces frames.
     pub present_mode: PresentMode,
+    /// Initial width in logical pixels, when no remembered size applies.
+    pub width: f64,
+    /// Initial height in logical pixels, when no remembered size applies.
+    pub height: f64,
+    /// Open at the size the last window closed at (not when it was maximized or
+    /// fullscreen), instead of `width` and `height`.
+    pub remember_size: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// The window's identity to the window system: the Wayland `app_id` and X11
+    /// `WM_CLASS` that docks, task switchers and window rules match.
+    pub app_id: String,
 }
 
 impl Default for WindowConfiguration {
@@ -345,6 +370,203 @@ impl Default for WindowConfiguration {
         Self {
             decorations: true,
             present_mode: PresentMode::default(),
+            width: 960.0,
+            height: 640.0,
+            remember_size: true,
+            maximized: false,
+            fullscreen: false,
+            app_id: "bterm".into(),
+        }
+    }
+}
+
+impl WindowConfiguration {
+    /// Reject sizes no window can have and identities window systems refuse.
+    ///
+    /// # Errors
+    /// A size outside 64..=32768 logical pixels, or an empty or non-ASCII `app_id`.
+    pub fn validate(&self) -> Result<()> {
+        for (name, value) in [("width", self.width), ("height", self.height)] {
+            ensure!(
+                value.is_finite() && (64.0..=32768.0).contains(&value),
+                "bterm.window.{name} must be between 64 and 32768 logical pixels"
+            );
+        }
+        ensure!(
+            !self.app_id.is_empty()
+                && self.app_id.len() <= 255
+                && self
+                    .app_id
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character)),
+            "bterm.window.app_id must be ASCII letters, digits, '.', '_' or '-'"
+        );
+        Ok(())
+    }
+}
+
+/// `[bterm.cursor]`: the cursor where the program in the pane leaves it to the terminal
+/// (`DECSCUSR 0`, no `OSC 12`). A program's own request wins.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CursorConfiguration {
+    /// `block`, `underline` or `bar`.
+    pub shape: CursorShape,
+    /// Whether the cursor blinks.
+    pub blink: bool,
+    /// Half a blink: how long the cursor shows, then how long it hides.
+    pub blink_interval_ms: u64,
+    /// Stop blinking (show the cursor steadily) this long after the last key or output,
+    /// so an idle window draws nothing. Zero blinks forever.
+    pub blink_timeout_seconds: u64,
+    /// The cursor's color (`#rrggbb`); the foreground color when unset.
+    pub color: Option<String>,
+    /// The color of the text under a block cursor; the background color when unset.
+    pub text_color: Option<String>,
+}
+
+impl Default for CursorConfiguration {
+    fn default() -> Self {
+        Self {
+            shape: CursorShape::Block,
+            blink: false,
+            blink_interval_ms: 530,
+            blink_timeout_seconds: 15,
+            color: None,
+            text_color: None,
+        }
+    }
+}
+
+/// `[bterm.cursor].shape`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
+impl CursorConfiguration {
+    /// Reject colors that do not parse and blink intervals no one could see.
+    ///
+    /// # Errors
+    /// A color that is not `#rrggbb`/`#rgb`, or an interval outside 100..=5000 ms.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (100..=5000).contains(&self.blink_interval_ms),
+            "bterm.cursor.blink_interval_ms must be between 100 and 5000"
+        );
+        for (name, color) in [("color", &self.color), ("text_color", &self.text_color)] {
+            if let Some(color) = color {
+                ensure!(
+                    bmux_terminal_protocol::parse_hex_color(color).is_some(),
+                    "bterm.cursor.{name} must be a #rrggbb color"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The renderer's default cursor.
+    #[must_use]
+    pub const fn options(&self) -> bterm_native_renderer::CursorOptions {
+        use bterm_native_renderer::DefaultCursorShape;
+        bterm_native_renderer::CursorOptions {
+            shape: match self.shape {
+                CursorShape::Block => DefaultCursorShape::Block,
+                CursorShape::Underline => DefaultCursorShape::Underline,
+                CursorShape::Bar => DefaultCursorShape::Bar,
+            },
+            blinking: self.blink,
+        }
+    }
+}
+
+/// The palette cells are drawn in: `behavior.terminal_colors` (what panes report to programs
+/// that ask), the cursor's colors from `[bterm.cursor]`.
+#[must_use]
+pub fn terminal_palette(
+    bmux: &BmuxConfig,
+    cursor: &CursorConfiguration,
+) -> bterm_native_renderer::TerminalPalette {
+    let colors = &bmux.behavior.terminal_colors;
+    let parse = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(bmux_terminal_protocol::parse_hex_color)
+    };
+    let mut palette = bterm_native_renderer::TerminalPalette::default();
+    if let Some(foreground) = parse(&colors.foreground) {
+        palette.foreground = foreground;
+    }
+    if let Some(background) = parse(&colors.background) {
+        palette.background = background;
+    }
+    for (slot, text) in palette.ansi.iter_mut().zip(&colors.palette) {
+        if let Some(color) = bmux_terminal_protocol::parse_hex_color(text) {
+            *slot = color;
+        }
+    }
+    palette.cursor = parse(&cursor.color);
+    palette.cursor_text = parse(&cursor.text_color);
+    palette
+}
+
+/// `[bterm.attach]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct AttachConfiguration {
+    /// Attach to this standard BMUX runtime (`default` is the server `bmux attach` uses)
+    /// instead of starting Bterm's own managed companion. `--runtime` overrides it; an
+    /// explicit `--runtime-root`, slot or sandbox ignores it.
+    pub runtime: Option<String>,
+}
+
+/// `[bterm.keyboard]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyboardConfiguration {
+    /// Which Option keys act as Alt on macOS (so `alt+1` bindings work) rather than
+    /// typing composed characters (`¡`): `both`, `left`, `right` or `none`.
+    pub option_as_alt: OptionAsAlt,
+    /// Shortcuts that switch the window between fullscreen and windowed; the program in
+    /// the pane never sees them. Empty disables it.
+    pub toggle_fullscreen: Vec<String>,
+    /// Shortcuts that maximize the window or restore its size.
+    pub toggle_maximized: Vec<String>,
+}
+
+impl Default for KeyboardConfiguration {
+    fn default() -> Self {
+        Self {
+            option_as_alt: OptionAsAlt::default(),
+            toggle_fullscreen: crate::window_shortcuts::default_fullscreen(),
+            toggle_maximized: crate::window_shortcuts::default_maximize(),
+        }
+    }
+}
+
+/// `[bterm.keyboard].option_as_alt`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OptionAsAlt {
+    None,
+    Left,
+    Right,
+    #[default]
+    Both,
+}
+
+impl OptionAsAlt {
+    #[must_use]
+    pub const fn platform(self) -> bterm_native_platform::input::OptionAsAlt {
+        use bterm_native_platform::input::OptionAsAlt as Platform;
+        match self {
+            Self::None => Platform::None,
+            Self::Left => Platform::Left,
+            Self::Right => Platform::Right,
+            Self::Both => Platform::Both,
         }
     }
 }
@@ -563,6 +785,15 @@ impl ConfigInputs {
             })?;
         native.typography.validate()?;
         native.zoom.validate()?;
+        native.window.validate()?;
+        native.cursor.validate()?;
+        if let Some(runtime) = &native.attach.runtime {
+            crate::runtime_paths::validate_runtime_name(runtime)?;
+        }
+        crate::window_shortcuts::WindowShortcuts::validate(
+            &native.keyboard.toggle_fullscreen,
+            &native.keyboard.toggle_maximized,
+        )?;
         // Match CLI startup precedence, but use only the captured environment.
         // Pin before snapshotting and hashing so a later ambient SHELL cannot
         // change server behavior while retaining the same managed target ID.
@@ -580,6 +811,9 @@ impl ConfigInputs {
                 .filter(|shell| !shell.trim().is_empty())
                 .unwrap_or(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
             resolved.bmux.general.default_shell = Some(shell.to_owned());
+        }
+        if !native.companion.remote_access {
+            disable_remote_access(&mut resolved.bmux);
         }
         // Pin the complete effective BMUX configuration so companion-side legacy
         // primary/state layers cannot reintroduce values omitted from a sparse
@@ -653,6 +887,23 @@ impl ResolvedConfiguration {
 
     pub fn reload(&self) -> Result<Self> {
         self.inputs.reload()?.resolve()
+    }
+}
+
+/// Turn off remote access's automatic start (`[plugins.settings."bmux.connections".remote]`
+/// `auto_start`) in a managed companion's configuration: the host's own server, configured by
+/// the same `bmux.toml`, holds its address.
+fn disable_remote_access(bmux: &mut BmuxConfig) {
+    if let Some(remote) = bmux
+        .plugins
+        .settings
+        .get_mut("bmux.connections")
+        .and_then(bmux_toml::Value::as_table_mut)
+        .and_then(|settings| settings.get_mut("remote"))
+        .and_then(bmux_toml::Value::as_table_mut)
+        && remote.contains_key("auto_start")
+    {
+        remote.insert("auto_start".to_owned(), bmux_toml::Value::Boolean(false));
     }
 }
 

@@ -94,6 +94,16 @@ pub struct NativeRenderer {
     ascent: f32,
     damage: DamageTracker,
     telemetry: Option<Box<Telemetry>>,
+    /// A translucent color laid over everything drawn while set: the visual bell.
+    flash: Option<[f32; 4]>,
+    /// The colors cells name by palette index or leave as the default.
+    palette: crate::palette::TerminalPalette,
+    /// The cursor where the program leaves its shape to the terminal.
+    cursor_options: crate::palette::CursorOptions,
+    /// Whether the window has focus: an unfocused window's cursor is hollow and steady.
+    focused: bool,
+    /// The blink phase of a blinking cursor: shown or not.
+    blink_on: bool,
 }
 impl NativeRenderer {
     pub async fn new(target: SurfaceTarget, options: RendererOptions) -> Result<Self, RenderError> {
@@ -125,6 +135,11 @@ impl NativeRenderer {
             ascent,
             damage: DamageTracker::default(),
             telemetry: None,
+            flash: None,
+            palette: crate::palette::TerminalPalette::default(),
+            cursor_options: crate::palette::CursorOptions::default(),
+            focused: true,
+            blink_on: true,
         })
     }
     /// What this renderer draws besides cells: every projected picture, perspective
@@ -159,6 +174,11 @@ impl NativeRenderer {
             ascent: geometry.baseline,
             damage: DamageTracker::default(),
             telemetry: None,
+            flash: None,
+            palette: crate::palette::TerminalPalette::default(),
+            cursor_options: crate::palette::CursorOptions::default(),
+            focused: true,
+            blink_on: true,
         })
     }
 
@@ -340,6 +360,179 @@ impl NativeRenderer {
         }
         result
     }
+    /// Lay `color` (straight sRGB with alpha) over the whole window until called again with
+    /// `None`: the visual bell. Either way the next present repaints every cell, so present
+    /// (an exposure of the retained output will do) to show the change.
+    pub fn set_flash(&mut self, color: Option<[u8; 4]>) {
+        let flash = color.map(|[r, g, b, a]| {
+            let [r, g, b, _] = linear([r, g, b]);
+            [r, g, b, f32::from(a) / 255.0]
+        });
+        if flash != self.flash {
+            self.flash = flash;
+            self.damage.invalidate();
+        }
+    }
+
+    /// Whether the visual bell's color is laid over the window.
+    #[must_use]
+    pub const fn flashing(&self) -> bool {
+        self.flash.is_some()
+    }
+
+    /// Draw cells in `palette`. Repaints everything on the next present when it changes.
+    pub fn set_palette(&mut self, palette: crate::palette::TerminalPalette) {
+        if palette != self.palette {
+            self.palette = palette;
+            self.damage.invalidate();
+        }
+    }
+
+    /// The palette cells are drawn in.
+    #[must_use]
+    pub const fn palette(&self) -> &crate::palette::TerminalPalette {
+        &self.palette
+    }
+
+    /// Draw the cursor this way where its program leaves the shape to the terminal.
+    pub fn set_cursor_options(&mut self, options: crate::palette::CursorOptions) {
+        if options != self.cursor_options {
+            self.cursor_options = options;
+            self.damage.invalidate();
+        }
+    }
+
+    /// Whether the window has focus: an unfocused window draws a hollow, steady cursor. The
+    /// cursor's cell repaints on the next present when it changes.
+    pub fn set_focused(&mut self, focused: bool) {
+        if focused != self.focused {
+            self.focused = focused;
+            self.damage_cursor();
+        }
+    }
+
+    /// Show or hide a blinking cursor (its blink phase); the cursor's cell repaints on the
+    /// next present when it changes.
+    pub fn set_cursor_blink_on(&mut self, on: bool) {
+        if on != self.blink_on {
+            self.blink_on = on;
+            self.damage_cursor();
+        }
+    }
+
+    /// Whether a blinking cursor is in its shown phase.
+    #[must_use]
+    pub const fn cursor_blink_on(&self) -> bool {
+        self.blink_on
+    }
+
+    /// Whether the cursor of `prepared` blinks as drawn now: visible, in a focused window,
+    /// and blinking by its program's request or the configured default.
+    #[must_use]
+    pub fn cursor_blinks(&self, prepared: &PreparedPresentation) -> bool {
+        self.focused
+            && prepared
+                .cursor()
+                .filter(|cursor| cursor.visible)
+                .is_some_and(|cursor| self.cursor_look(cursor.style).1)
+    }
+
+    /// The shape and blinking `style` draws with, the configured default filling in.
+    fn cursor_look(&self, style: bmux_tui::frame::CursorStyle) -> (DrawnCursor, bool) {
+        use crate::palette::DefaultCursorShape;
+        use bmux_tui::frame::CursorShape;
+        match style.shape {
+            CursorShape::Block => (DrawnCursor::Block, style.blinking),
+            CursorShape::Underline => (DrawnCursor::Underline, style.blinking),
+            CursorShape::Bar => (DrawnCursor::Bar, style.blinking),
+            CursorShape::Default => (
+                match self.cursor_options.shape {
+                    DefaultCursorShape::Block => DrawnCursor::Block,
+                    DefaultCursorShape::Underline => DrawnCursor::Underline,
+                    DefaultCursorShape::Bar => DrawnCursor::Bar,
+                },
+                self.cursor_options.blinking,
+            ),
+        }
+    }
+
+    /// Repaint the cursor's cells on the next present.
+    fn damage_cursor(&mut self) {
+        self.damage.force_cursor(self.cell);
+    }
+
+    /// Draw `cursor` in the cell rectangle `rect` (`width` cells wide) of `buffer`, inside
+    /// `clips`: a block (with its cell's text drawn over it in the cursor text color), an
+    /// underline or a bar, hollow in an unfocused window, not at all in a blink's off phase.
+    #[allow(clippy::too_many_arguments)] // The cell, its rectangle and its scale, as drawn.
+    fn draw_cursor<'a>(
+        &mut self,
+        cursor: bmux_tui::frame::Cursor,
+        cell: Option<bmux_tui::buffer::CellRef<'a>>,
+        rect: [f32; 4],
+        scale: f32,
+        clips: &[[f32; 4]],
+        uploaded: &mut HashMap<GlyphKey<'a>, [f32; 4]>,
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        let (shape, blinking) = self.cursor_look(cursor.style);
+        if blinking && self.focused && !self.blink_on {
+            return Ok(());
+        }
+        let palette = self.palette;
+        let color = linear(
+            cursor
+                .style
+                .color
+                .or(palette.cursor)
+                .unwrap_or(palette.foreground),
+        );
+        let [x, y, width, height] = rect;
+        // At least one physical pixel, about two at 1x, thicker on denser screens.
+        let thickness = (2.0 * scale * self.options.scale_factor).round().max(1.0);
+        let thin = (scale * self.options.scale_factor).round().max(1.0);
+        let rects: Vec<[f32; 4]> = if !self.focused {
+            vec![
+                [x, y, width, thin],
+                [x, y + height - thin, width, thin],
+                [x, y, thin, height],
+                [x + width - thin, y, thin, height],
+            ]
+        } else {
+            match shape {
+                DrawnCursor::Block => vec![rect],
+                DrawnCursor::Underline => vec![[x, y + height - thickness, width, thickness]],
+                DrawnCursor::Bar => vec![[x, y, thickness, height]],
+            }
+        };
+        for clip in clips {
+            for quad in &rects {
+                self.gpu.quad(*quad, None, color, *clip)?;
+            }
+            if self.focused
+                && shape == DrawnCursor::Block
+                && let Some(cell) = cell.filter(|cell| {
+                    !cell.is_wide_continuation() && !cell.style.modifiers.contains(Modifier::HIDDEN)
+                })
+            {
+                let text = linear(palette.cursor_text.unwrap_or(palette.background));
+                let Some(cell_clip) = intersect_clip(rect, *clip) else {
+                    continue;
+                };
+                self.draw_cell_foreground_in(
+                    cell,
+                    rect,
+                    scale,
+                    cell_clip,
+                    uploaded,
+                    measurement,
+                    Some(text),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Explicit diagnostic: compare current retained pixels with a forced complete
     /// reconstruction. Intended for isolated workloads, not interactive rendering.
     /// The complete rebuild becomes the new successful renderer baseline.
@@ -520,9 +713,13 @@ impl NativeRenderer {
         }
         for region in regions {
             self.gpu.set_damage_clip(region);
-            self.gpu.quad(region, None, [0.0, 0.0, 0.0, 1.0], region)?;
+            self.gpu
+                .quad(region, None, linear(self.palette.background), region)?;
             measurement.sample.repaint_pixels += (region[2] * region[3]) as u64;
             self.draw_region(prepared, &natives, measurement, region)?;
+            if let Some(flash) = self.flash {
+                self.gpu.quad(region, None, flash, region)?;
+            }
         }
         self.gpu.present()?;
         Ok(PresentReport {
@@ -628,7 +825,12 @@ impl NativeRenderer {
                 let px = f32::from(x - bounds.x) * cw;
                 let py = f32::from(y - bounds.y) * ch;
                 if background {
-                    let (_, bg) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+                    let (_, bg) = colors(
+                        cell.style.fg,
+                        cell.style.bg,
+                        cell.style.modifiers,
+                        &self.palette,
+                    );
                     self.gpu.quad([px, py, cw, ch], None, bg, clip)?;
                 }
                 if cell.is_wide_continuation() || cell.style.modifiers.contains(Modifier::HIDDEN) {
@@ -678,7 +880,12 @@ impl NativeRenderer {
                     let Some(cell_clip) = intersect_clip(rect, clip) else {
                         continue;
                     };
-                    let (_, bg) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+                    let (_, bg) = colors(
+                        cell.style.fg,
+                        cell.style.bg,
+                        cell.style.modifiers,
+                        &self.palette,
+                    );
                     self.gpu.quad(rect, None, bg, cell_clip)?;
                     if cell.style.modifiers.contains(Modifier::HIDDEN) {
                         continue;
@@ -708,8 +915,32 @@ impl NativeRenderer {
         uploaded: &mut HashMap<GlyphKey<'a>, [f32; 4]>,
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
+        self.draw_cell_foreground_in(cell, rect, scale, clip, uploaded, measurement, None)
+    }
+
+    /// [`Self::draw_cell_foreground`] in `color` instead of the cell's foreground when given
+    /// (the text under a block cursor).
+    #[allow(clippy::too_many_arguments)] // The drawing call's parameters and its color.
+    fn draw_cell_foreground_in<'a>(
+        &mut self,
+        cell: bmux_tui::buffer::CellRef<'a>,
+        rect: [f32; 4],
+        scale: f32,
+        clip: [f32; 4],
+        uploaded: &mut HashMap<GlyphKey<'a>, [f32; 4]>,
+        measurement: &mut Measurement,
+        color: Option<[f32; 4]>,
+    ) -> Result<(), RenderError> {
         let [x, y, cell_width, ch] = rect;
-        let (fg, _) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+        let fg = color.unwrap_or_else(|| {
+            colors(
+                cell.style.fg,
+                cell.style.bg,
+                cell.style.modifiers,
+                &self.palette,
+            )
+            .0
+        });
         let style = TextStyle {
             bold: cell.style.modifiers.contains(Modifier::BOLD),
             italic: cell.style.modifiers.contains(Modifier::ITALIC),
@@ -782,7 +1013,9 @@ impl NativeRenderer {
             let line = cell
                 .style
                 .underline_color
-                .map_or(fg, |underline| underline_color(underline, cell.style));
+                .map_or(fg, |underline| {
+                    underline_color(underline, cell.style, &self.palette)
+                });
             for rect in underline_rects(kind, [x, y, cell_width, ch], scale) {
                 self.gpu.quad(rect, None, line, clip)?;
             }
@@ -973,7 +1206,12 @@ impl NativeRenderer {
                 if sparse_background == Some(false) {
                     continue;
                 }
-                let (_, bg) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+                let (_, bg) = colors(
+                        cell.style.fg,
+                        cell.style.bg,
+                        cell.style.modifiers,
+                        &self.palette,
+                    );
                 self.gpu.quad(
                     [origin[0] + x * cw, origin[1] + y * ch, cw, ch],
                     None,
@@ -1029,24 +1267,22 @@ impl NativeRenderer {
                 self.draw_image(placement, origin, [cw, ch], visible_clip, measurement)?;
             }
             if let Some(cursor) = cursor.filter(|cursor| cursor.visible) {
-                for clip in uncovered_overlay_clips(
+                let clips = uncovered_overlay_clips(
                     visible_clip,
                     later,
                     self.cell,
                     &mut overlay_clip_budget,
-                )? {
-                    self.gpu.quad(
-                        [
-                            origin[0] + f32::from(cursor.position.x) * cw,
-                            origin[1] + f32::from(cursor.position.y) * ch + ch - 2.0 * scale,
-                            cw,
-                            2.0 * scale,
-                        ],
-                        None,
-                        [1.0; 4],
-                        clip,
-                    )?;
-                }
+                )?;
+                let cell = buffer.get(cursor.position);
+                let width = cell.map_or(1, |cell| cell.width().max(1));
+                let rect = [
+                    origin[0] + f32::from(cursor.position.x) * cw,
+                    origin[1] + f32::from(cursor.position.y) * ch,
+                    cw * f32::from(width),
+                    ch,
+                ];
+                let mut uploaded = HashMap::new();
+                self.draw_cursor(cursor, cell, rect, scale, &clips, &mut uploaded, measurement)?;
             }
         }
         measurement.stage(Some(Stage::Image));
@@ -1107,17 +1343,16 @@ impl NativeRenderer {
         }
         measurement.stage(None);
         if let Some(cursor) = prepared.cursor().filter(|cursor| cursor.visible) {
-            self.gpu.quad(
-                [
-                    f32::from(cursor.position.x) * cw,
-                    f32::from(cursor.position.y) * ch + ch - 2.0,
-                    cw,
-                    2.0,
-                ],
-                None,
-                [1.0; 4],
-                screen,
-            )?;
+            let cell = prepared.buffer().get(cursor.position);
+            let width = cell.map_or(1, |cell| cell.width().max(1));
+            let rect = [
+                f32::from(cursor.position.x) * cw,
+                f32::from(cursor.position.y) * ch,
+                cw * f32::from(width),
+                ch,
+            ];
+            let mut uploaded = HashMap::new();
+            self.draw_cursor(cursor, cell, rect, 1.0, &[screen], &mut uploaded, measurement)?;
         }
         Ok(())
     }
@@ -1309,9 +1544,21 @@ fn underline_rects(kind: UnderlineKind, cell: [f32; 4], scale: f32) -> Vec<[f32;
     }
 }
 
+/// A cursor shape as drawn, the configured default resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrawnCursor {
+    Block,
+    Underline,
+    Bar,
+}
+
 /// An underline color as drawn: as the foreground would be, dimmed with it.
-fn underline_color(color: Color, style: bmux_tui::style::Style) -> [f32; 4] {
-    let mut rgba = self::color(color, [220, 220, 220]);
+fn underline_color(
+    color: Color,
+    style: bmux_tui::style::Style,
+    palette: &crate::palette::TerminalPalette,
+) -> [f32; 4] {
+    let mut rgba = self::color(color, palette.foreground, palette);
     if style.modifiers.contains(Modifier::DIM) {
         for value in &mut rgba[..3] {
             *value *= 0.5;
@@ -1320,9 +1567,14 @@ fn underline_color(color: Color, style: bmux_tui::style::Style) -> [f32; 4] {
     rgba
 }
 
-fn colors(fg: Option<Color>, bg: Option<Color>, modifiers: Modifier) -> ([f32; 4], [f32; 4]) {
-    let mut fg = color(fg.unwrap_or_default(), [220, 220, 220]);
-    let mut bg = color(bg.unwrap_or_default(), [16, 16, 16]);
+fn colors(
+    fg: Option<Color>,
+    bg: Option<Color>,
+    modifiers: Modifier,
+    palette: &crate::palette::TerminalPalette,
+) -> ([f32; 4], [f32; 4]) {
+    let mut fg = color(fg.unwrap_or_default(), palette.foreground, palette);
+    let mut bg = color(bg.unwrap_or_default(), palette.background, palette);
     if modifiers.contains(Modifier::REVERSED) {
         std::mem::swap(&mut fg, &mut bg);
     }
@@ -1333,55 +1585,12 @@ fn colors(fg: Option<Color>, bg: Option<Color>, modifiers: Modifier) -> ([f32; 4
     }
     (fg, bg)
 }
-fn color(color: Color, default: [u8; 3]) -> [f32; 4] {
-    const ANSI: [[u8; 3]; 16] = [
-        [0, 0, 0],
-        [205, 49, 49],
-        [13, 188, 121],
-        [229, 229, 16],
-        [36, 114, 200],
-        [188, 63, 188],
-        [17, 168, 205],
-        [229, 229, 229],
-        [102, 102, 102],
-        [241, 76, 76],
-        [35, 209, 139],
-        [245, 245, 67],
-        [59, 142, 234],
-        [214, 112, 214],
-        [41, 184, 219],
-        [255, 255, 255],
-    ];
-    let rgb = match color {
-        Color::Default => default,
-        Color::Rgb(r, g, b) => [r, g, b],
-        Color::Indexed(i) => match i {
-            0..=15 => ANSI[usize::from(i)],
-            16..=231 => {
-                let i = i - 16;
-                let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
-                [level(i / 36), level(i / 6 % 6), level(i % 6)]
-            }
-            _ => [8 + 10 * (i - 232); 3],
-        },
-        Color::Black => ANSI[0],
-        Color::Red => ANSI[1],
-        Color::Green => ANSI[2],
-        Color::Yellow => ANSI[3],
-        Color::Blue => ANSI[4],
-        Color::Magenta => ANSI[5],
-        Color::Cyan => ANSI[6],
-        Color::White => ANSI[7],
-        Color::BrightBlack => ANSI[8],
-        Color::BrightRed => ANSI[9],
-        Color::BrightGreen => ANSI[10],
-        Color::BrightYellow => ANSI[11],
-        Color::BrightBlue => ANSI[12],
-        Color::BrightMagenta => ANSI[13],
-        Color::BrightCyan => ANSI[14],
-        Color::BrightWhite => ANSI[15],
-    };
-    // Vertex colors enter an sRGB framebuffer as linear values.
+fn color(color: Color, default: [u8; 3], palette: &crate::palette::TerminalPalette) -> [f32; 4] {
+    linear(palette.rgb(color, default))
+}
+
+/// An sRGB color as the vertex color an sRGB framebuffer takes: linear.
+fn linear(rgb: [u8; 3]) -> [f32; 4] {
     let linear = |v: u8| {
         let v = f32::from(v) / 255.0;
         if v <= 0.04045 {
@@ -1529,10 +1738,19 @@ mod tests {
     }
     #[test]
     fn indexed_endpoints_and_reverse_are_exact() {
-        assert_eq!(color(Color::Indexed(16), [1; 3]), [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(color(Color::Indexed(231), [1; 3]), [1.0; 4]);
-        let normal = colors(Some(Color::Red), Some(Color::Blue), Modifier::EMPTY);
-        let reverse = colors(Some(Color::Red), Some(Color::Blue), Modifier::REVERSED);
+        let palette = crate::palette::TerminalPalette::default();
+        assert_eq!(
+            color(Color::Indexed(16), [1; 3], &palette),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(color(Color::Indexed(231), [1; 3], &palette), [1.0; 4]);
+        let normal = colors(Some(Color::Red), Some(Color::Blue), Modifier::EMPTY, &palette);
+        let reverse = colors(
+            Some(Color::Red),
+            Some(Color::Blue),
+            Modifier::REVERSED,
+            &palette,
+        );
         assert_eq!(normal, (reverse.1, reverse.0));
     }
 }

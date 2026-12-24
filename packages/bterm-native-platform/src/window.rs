@@ -22,6 +22,16 @@ pub struct WindowOptions {
     /// Applied only when creating the window; changing configuration does not
     /// update an existing window. This does not disable resizing or focus.
     pub decorations: bool,
+    /// The application's identity to the window system: the Wayland `app_id` and the X11
+    /// `WM_CLASS`, which docks, task switchers and window rules match (and desktop files name
+    /// in `StartupWMClass`).
+    pub app_id: String,
+    /// Open maximized.
+    pub maximized: bool,
+    /// Open fullscreen (borderless, on the current monitor).
+    pub fullscreen: bool,
+    /// Which Option keys act as Alt on macOS.
+    pub option_as_alt: crate::input::OptionAsAlt,
 }
 
 impl Default for WindowOptions {
@@ -33,22 +43,49 @@ impl Default for WindowOptions {
                 width: 960.0,
                 height: 640.0,
             },
+            app_id: "bterm".into(),
+            maximized: false,
+            fullscreen: false,
+            option_as_alt: crate::input::OptionAsAlt::default(),
         }
     }
 }
 
 impl WindowOptions {
     fn attributes(&self) -> winit::window::WindowAttributes {
-        Window::default_attributes()
+        let attributes = Window::default_attributes()
             // AccessKit must attach before the native window becomes visible.
             .with_visible(false)
             .with_title(&self.title)
             .with_decorations(self.decorations)
+            .with_maximized(self.maximized)
+            .with_fullscreen(
+                self.fullscreen
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
+            )
             .with_inner_size(winit::dpi::LogicalSize::new(
                 self.initial_size.width,
                 self.initial_size.height,
-            ))
+            ));
+        #[cfg(target_os = "linux")]
+        let attributes = {
+            use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+            let attributes =
+                WindowAttributesExtWayland::with_name(attributes, &self.app_id, &self.app_id);
+            WindowAttributesExtX11::with_name(attributes, &self.app_id, &self.app_id)
+        };
+        attributes
     }
+}
+
+/// How urgently the window asks for the person's attention (a bell or notification while
+/// another window has focus).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attention {
+    /// Mark the window (a flashing task bar entry, an urgency hint).
+    Informational,
+    /// Ask more insistently where the platform distinguishes it (a bouncing dock icon).
+    Critical,
 }
 
 /// Owned lifecycle notifications. None acknowledge successful presentation.
@@ -62,6 +99,8 @@ pub enum PlatformEvent {
     CloseRequested,
     /// A native clipboard paste command (OS action or platform shortcut).
     PasteRequested,
+    /// A native clipboard copy command (OS action or platform shortcut): copy the selection.
+    CopyRequested,
     Wake,
     Input(crate::input::InputEvent),
 }
@@ -260,6 +299,51 @@ impl WindowContext<'_> {
     pub fn set_title(&self, title: &str) {
         self.window.set_title(title);
     }
+
+    /// Ask for the person's attention while another window has focus; `None` withdraws a
+    /// request not yet answered. The window system clears it once the window is focused.
+    pub fn request_attention(&self, attention: Option<Attention>) {
+        self.window.request_user_attention(attention.map(|attention| match attention {
+            Attention::Informational => winit::window::UserAttentionType::Informational,
+            Attention::Critical => winit::window::UserAttentionType::Critical,
+        }));
+    }
+
+    /// Whether the window has keyboard focus.
+    #[must_use]
+    pub fn has_focus(&self) -> bool {
+        self.window.has_focus()
+    }
+
+    /// Switch between fullscreen (borderless, on the window's monitor) and windowed.
+    pub fn toggle_fullscreen(&self) {
+        let fullscreen = self.window.fullscreen().is_none();
+        self.window.set_fullscreen(
+            fullscreen.then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor())),
+        );
+    }
+
+    /// Switch between maximized and its previous size.
+    pub fn toggle_maximized(&self) {
+        self.window.set_maximized(!self.window.is_maximized());
+    }
+
+    /// Whether the window is fullscreen or maximized: its size then is the screen's, not one
+    /// to remember for the next window.
+    #[must_use]
+    pub fn fills_screen(&self) -> bool {
+        self.window.fullscreen().is_some() || self.window.is_maximized()
+    }
+
+    /// The window's inner size in logical pixels.
+    #[must_use]
+    pub fn logical_size(&self) -> LogicalSize {
+        let size = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+        LogicalSize {
+            width: size.width,
+            height: size.height,
+        }
+    }
     pub fn set_ime_enabled(&self, enabled: bool) {
         self.window.set_ime_allowed(enabled);
     }
@@ -404,7 +488,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             self.active = false;
             self.redraw_deadline.set(None);
             self.wake_deadline.set(None);
-            self.input = crate::input::InputAdapter::default();
+            self.input = crate::input::InputAdapter::new(self.options.option_as_alt);
             if let Some(adapter) = self.accessibility.as_mut() {
                 adapter.invalidate();
             }
@@ -459,7 +543,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             is_synthetic,
             ..
         } = &event
-            && let Some(invoke) = self.input.paste_action(
+            && let Some((shortcut, invoke)) = self.input.clipboard_action(
                 event.physical_key,
                 &event.logical_key,
                 event.state,
@@ -468,7 +552,13 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             )
         {
             if invoke {
-                self.dispatch(event_loop, PlatformEvent::PasteRequested);
+                self.dispatch(
+                    event_loop,
+                    match shortcut {
+                        crate::input::ClipboardShortcut::Paste => PlatformEvent::PasteRequested,
+                        crate::input::ClipboardShortcut::Copy => PlatformEvent::CopyRequested,
+                    },
+                );
             }
             // Consume the OS action including repeats/releases: it must not
             // also reach the terminal as a second keyboard input.
@@ -548,6 +638,7 @@ fn run_prepared(
         proxy: event_loop.create_proxy(),
         pending: Arc::new(WakeGate::default()),
     };
+    let input = crate::input::InputAdapter::new(options.option_as_alt);
     let mut host = Host {
         options,
         application,
@@ -555,7 +646,7 @@ fn run_prepared(
         proxy,
         active: false,
         shown: false,
-        input: crate::input::InputAdapter::default(),
+        input,
         redraw_deadline: Cell::new(None),
         wake_deadline: Cell::new(None),
         accessibility: None,
@@ -615,6 +706,7 @@ mod tests {
                     height: 600.0,
                 },
                 decorations,
+                ..WindowOptions::default()
             };
             let attributes = options.attributes();
             assert_eq!(attributes.decorations, decorations);
@@ -628,6 +720,8 @@ mod tests {
             assert_eq!(attributes.resizable, native_defaults.resizable);
             assert_eq!(attributes.active, native_defaults.active);
             assert_eq!(attributes.enabled_buttons, native_defaults.enabled_buttons);
+            assert!(!attributes.maximized);
+            assert!(attributes.fullscreen.is_none());
             // Keep the AccessKit-before-show lifecycle for both choices.
             assert!(!attributes.visible);
         }

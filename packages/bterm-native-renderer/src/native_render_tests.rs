@@ -724,3 +724,148 @@ fn malformed_images_show_a_placeholder_and_the_frame_still_draws() {
     let with = pixel(&renderer.readback().unwrap(), x, y);
     assert_ne!(with, without, "the placeholder shows where the image would");
 }
+
+/// A frame of blank cells with the cursor at (2, 1) drawn in `style`.
+fn cursor_frame(area: Rect, style: bmux_tui::frame::CursorStyle) -> std::sync::Arc<PreparedPresentation> {
+    let mut state = PresentationState::new(area);
+    std::sync::Arc::new(
+        state
+            .prepare(Damage::Full, |cx| {
+                cx.fill(LocalRect::terminal(area), " ", Style::new());
+                cx.set_cursor(Point::new(2, 1), true);
+                cx.set_cursor_style(style);
+            })
+            .unwrap(),
+    )
+}
+
+/// The cursor cell's pixels: its centre, its bottom row's centre, and its left column's centre.
+fn cursor_probes(renderer: &NativeRenderer, pixels: &[u8]) -> ([u8; 4], [u8; 4], [u8; 4]) {
+    let [cw, ch] = renderer.cell_size();
+    let (x, y) = (2.0 * cw, ch);
+    let at = |dx: f32, dy: f32| pixel(pixels, (x + dx) as u32, (y + dy) as u32);
+    (
+        at(cw / 2.0, ch / 2.0),
+        at(cw / 2.0, ch - 1.0),
+        at(0.5, ch / 2.0),
+    )
+}
+
+/// Programs' cursor shapes are drawn as asked, in the palette's colors: a filled block, a line
+/// under the cell, a bar at its left; hollow in an unfocused window; hidden in a blink's off
+/// phase; the configured default where the program leaves it.
+#[test]
+fn cursor_shapes_focus_and_blinking_are_drawn() {
+    use bmux_tui::frame::{CursorShape, CursorStyle};
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let palette = crate::palette::TerminalPalette {
+        foreground: [200, 200, 200],
+        background: [10, 20, 30],
+        cursor: Some([0, 255, 0]),
+        ..crate::palette::TerminalPalette::default()
+    };
+    renderer.set_palette(palette);
+    let background = [10, 20, 30, 255];
+    let green = [0, 255, 0, 255];
+    let style = |shape| CursorStyle {
+        shape,
+        blinking: false,
+        color: None,
+    };
+    let mut probe = |renderer: &mut NativeRenderer, frame| {
+        renderer.present_shared(frame).unwrap();
+        cursor_probes(renderer, &renderer.readback().unwrap())
+    };
+    assert_eq!(
+        probe(&mut renderer, cursor_frame(area, style(CursorShape::Block))),
+        (green, green, green),
+        "block"
+    );
+    assert_eq!(
+        probe(&mut renderer, cursor_frame(area, style(CursorShape::Underline))),
+        (background, green, background),
+        "underline"
+    );
+    assert_eq!(
+        probe(&mut renderer, cursor_frame(area, style(CursorShape::Bar))),
+        (background, background, green),
+        "bar"
+    );
+    // The program's own color (OSC 12) wins over the palette's.
+    let red = CursorStyle {
+        color: Some([255, 0, 0]),
+        ..style(CursorShape::Block)
+    };
+    assert_eq!(probe(&mut renderer, cursor_frame(area, red)).0, [255, 0, 0, 255]);
+    // Left to the terminal: the configured default shape.
+    renderer.set_cursor_options(crate::palette::CursorOptions {
+        shape: crate::palette::DefaultCursorShape::Bar,
+        blinking: false,
+    });
+    let default = cursor_frame(area, CursorStyle::DEFAULT);
+    assert_eq!(probe(&mut renderer, default.clone()), (background, background, green));
+    // Unfocused: a hollow box, repainted by an exposure without a new frame.
+    renderer.set_cursor_options(crate::palette::CursorOptions::default());
+    renderer.present_shared(cursor_frame(area, style(CursorShape::Block))).unwrap();
+    renderer.set_focused(false);
+    let blocked = cursor_frame(area, style(CursorShape::Block));
+    renderer.present_exposure(blocked.clone()).unwrap();
+    let (centre, bottom, left) = cursor_probes(&renderer, &renderer.readback().unwrap());
+    assert_eq!((centre, bottom, left), (background, green, green), "hollow");
+    renderer.set_focused(true);
+    // Blinking: hidden in the off phase, only while focused.
+    let blinking = cursor_frame(
+        area,
+        CursorStyle {
+            blinking: true,
+            ..style(CursorShape::Block)
+        },
+    );
+    renderer.present_shared(blinking.clone()).unwrap();
+    assert!(renderer.cursor_blinks(&blinking));
+    renderer.set_cursor_blink_on(false);
+    renderer.present_exposure(blinking.clone()).unwrap();
+    assert_eq!(cursor_probes(&renderer, &renderer.readback().unwrap()).0, background);
+    renderer.set_cursor_blink_on(true);
+    renderer.present_exposure(blinking.clone()).unwrap();
+    assert_eq!(cursor_probes(&renderer, &renderer.readback().unwrap()).0, green);
+    renderer.set_focused(false);
+    assert!(!renderer.cursor_blinks(&blinking), "an unfocused cursor is steady");
+}
+
+/// Default-colored cells and the window's edge are drawn in the palette's background, and the
+/// visual bell lays its color over everything until it ends.
+#[test]
+fn the_palette_background_and_the_visual_bell_are_drawn() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    renderer.set_palette(crate::palette::TerminalPalette {
+        background: [40, 0, 80],
+        ..crate::palette::TerminalPalette::default()
+    });
+    let mut state = PresentationState::new(area);
+    let blank = std::sync::Arc::new(
+        state
+            .prepare(Damage::Full, |cx| {
+                cx.fill(LocalRect::terminal(area), " ", Style::new());
+            })
+            .unwrap(),
+    );
+    renderer.present_shared(blank.clone()).unwrap();
+    let pixels = renderer.readback().unwrap();
+    assert_eq!(pixel(&pixels, 5, 5), [40, 0, 80, 255]);
+    // Past the last whole cell, the edge is the background too.
+    assert_eq!(pixel(&pixels, 479, 359), [40, 0, 80, 255]);
+    renderer.set_flash(Some([255, 255, 255, 128]));
+    renderer.present_exposure(blank.clone()).unwrap();
+    let flashed = pixel(&renderer.readback().unwrap(), 5, 5);
+    assert!(flashed[0] > 100 && flashed[1] > 100, "flashed: {flashed:?}");
+    renderer.set_flash(None);
+    renderer.present_exposure(blank).unwrap();
+    assert_eq!(pixel(&renderer.readback().unwrap(), 5, 5), [40, 0, 80, 255]);
+}

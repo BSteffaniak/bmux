@@ -67,6 +67,14 @@ fn primary() -> Modifiers {
     }
 }
 
+/// The modifiers of the shipped zoom shortcuts: Cmd on macOS, Ctrl+Shift elsewhere.
+fn zoom_chord() -> Modifiers {
+    Modifiers {
+        shift: !cfg!(target_os = "macos"),
+        ..primary()
+    }
+}
+
 #[test]
 fn named_view_restore_requires_actual_source_and_does_not_overwrite_local_intent() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -165,10 +173,12 @@ fn fractional_scoped_actions_preserve_distinct_local_view_state() {
         state.bind(view.clone()).unwrap();
     }
     let key = InputEvent::Key(KeyEvent {
-        physical: PhysicalKey::Code("equal".into()),
+        physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Equal),
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Character("=".into()),
         phase: KeyPhase::Press,
-        modifiers: primary(),
+        modifiers: zoom_chord(),
         text: None,
     });
     let action = matcher.input(&key).unwrap();

@@ -299,11 +299,11 @@ Bterm window. Real-application visual acceptance, native IME/screen-reader
 checks, mixed-DPI validation, and Linux native validation remain outstanding.
 
 Pane zoom ships with primary-Alt-plus/minus/reset keyboard shortcuts for the
-focused pane and primary-Alt-wheel zoom for the pane under the pointer.
+focused pane (Ctrl+Shift+Alt on Linux) and primary-Alt-wheel zoom for the pane
+under the pointer.
 `primary`
-is Command on macOS and Control elsewhere; Alt is Option on macOS. Whole-window
-primary-plus/minus/reset shortcuts remain unchanged. Plus accepts `=` and `+`,
-including the Shift-`+` variant, for both scopes.
+is Command on macOS and Control elsewhere; Alt is Option on macOS. Plus accepts
+`=` and `+` for both scopes.
 
 Set `scope = "pane"` on custom keyboard bindings or wheel policy to select pane
 content rather than the whole window. Omitted keyboard binding scopes remain
@@ -353,8 +353,12 @@ namespace, not live zoom state or input authority.
 ### Keyboard, wheel, and exact sizes
 
 `primary` means Command on macOS and Control elsewhere. Default shortcuts are
-primary-plus (`=` or `+`, including primary-Shift-`+`), primary-minus, and
-primary-`0` to reset. Reset means scale `1.0`, returning to the configured base
+Command-plus (`=` or `+`, including Command-Shift-`+`), Command-minus and
+Command-`0` on macOS, and Ctrl+Shift with the same keys elsewhere: plain
+Ctrl+`-`, Ctrl+`=` and Ctrl+`0` belong to programs in the terminal (readline's
+undo, editors), as in other terminals. A binding names a key's character with
+Shift held or without it: Ctrl+Shift+`-` matches a `-` binding although the key
+types `_`. Reset means scale `1.0`, returning to the configured base
 size, not a hard-coded 16-pixel font. Steps multiply the target by `step` rather
 than adding an integer to the font size. Scales are clamped to the configured
 bounds, which must include `1.0`.
@@ -443,3 +447,132 @@ resource authority. Existing windows do not restyle through a live setter.
 The platform forwards the request to its native window backend on macOS and
 Linux; a window manager/compositor may affect the visible result. Configuration
 inspection reports the requested policy, not the compositor's visible result.
+
+## Window
+
+```toml
+[bterm.window]
+width = 960.0          # logical pixels, when no remembered size applies
+height = 640.0
+remember_size = true   # open at the size the last window closed at
+maximized = false
+fullscreen = false
+app_id = "bterm"       # Wayland app_id / X11 WM_CLASS, for docks and window rules
+```
+
+The window's title is the title the program in the focused pane of the shown tab
+set (`OSC 0`/`OSC 2`), else what runs there, else its directory's name, as the
+tabs plugin reports it. On GNOME Wayland, which draws no server-side titlebars,
+Bterm draws its own (winit's Adwaita decorations).
+
+A closing window that is neither maximized nor fullscreen saves its size in
+`window-size.json` under Bterm's state directory; the next window opens at it.
+
+Window shortcuts are matched before keys reach the attachment, so the program in
+the pane never sees them:
+
+```toml
+[bterm.keyboard]
+toggle_fullscreen = ["ctrl+shift+f11"]  # ctrl+super+f on macOS
+toggle_maximized = ["ctrl+shift+f10"]
+option_as_alt = "both"                 # macOS: "both", "left", "right" or "none"
+```
+
+`option_as_alt` makes Option act as Alt on macOS, so `alt+1` bindings work,
+instead of typing composed characters (`¡`).
+
+## Keyboard
+
+Keys keep what a terminal would report beyond the key: numeric keypad keys are
+keypad keys (`SS3` sequences in application keypad mode, `DECKPAM`; their own
+key numbers for programs using the kitty keyboard protocol), media keys and
+modifiers pressed alone reach programs that asked for them with the kitty
+keyboard protocol, and the left and right modifiers are told apart.
+
+## Clipboard and selection
+
+Ctrl+Shift+C (Command-C on macOS, or a Copy key) copies the selection; with
+nothing selected it does nothing. Ctrl+Shift+V (Command-V, a Paste key) pastes.
+Shift with the left button selects text even over a program that takes the
+mouse (an editor, `htop`). A double click selects a word (letters, digits and
+the characters paths and URLs are made of), a triple click the line; dragging
+after either extends the selection, and releasing copies it as a dragged
+selection is (`behavior.mouse.selection_release`).
+
+Ctrl-click (Command-click on macOS) opens a hyperlink: an `OSC 8` link, or a
+URL printed as plain text (`https://`, `http://`, `file://`, `ftp://`,
+`mailto:`). The pointer shows a hand over `OSC 8` links.
+
+## Cursor and colors
+
+Programs choose the cursor's shape and blinking (`DECSCUSR`) and color
+(`OSC 12`); where they leave it to the terminal Bterm draws:
+
+```toml
+[bterm.cursor]
+shape = "block"            # "block", "underline" or "bar"
+blink = false
+blink_interval_ms = 530
+blink_timeout_seconds = 15 # stop blinking this long after the last key or output; 0 never
+# color = "#e0e0e0"        # the foreground color when unset
+# text_color = "#101010"   # text under a block cursor; the background when unset
+```
+
+An unfocused window draws a hollow, steady cursor. The terminal attach path
+passes the pane's cursor style on to the outer terminal and restores the
+terminal's own on detach.
+
+The palette is BMUX configuration, so what panes report to programs that ask
+(`OSC 10`, `OSC 11`, `OSC 4`) is what Bterm draws:
+
+```toml
+[behavior.terminal_colors]
+foreground = "#bfbfbf"
+background = "#1a1a1a"
+palette = ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
+           "#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]
+```
+
+Unset, the pane terminal profile's colors are reported and drawn (`#bfbfbf` on
+`#1a1a1a` for `bmux-256color`). Programs that set palette entries themselves
+(`OSC 4`, `OSC 10`, `OSC 11` with a color, and `OSC 104` to reset) are not
+applied: cells reach frontends as palette indexes, which each frontend resolves
+with the configured palette.
+
+## Bell and notifications
+
+```toml
+[bterm.alerts]
+visual_bell = "always"   # flash on the bell: "always", "unfocused" or "never"
+attention = true         # urgency hint / dock bounce while another window has focus
+bell_command = []        # e.g. ["canberra-gtk-play", "--id", "bell"] for an audible bell
+notifications = "always" # desktop notifications: "always", "unfocused" or "never"
+```
+
+The window shows what BMUX's alert gate admits: pane bells by
+`behavior.bell_action`, the agents plugin's alerts (which keep the tab you are
+looking at quiet while the window has focus), and notifications programs send
+(`OSC 9`, `OSC 777;notify`, kitty's `OSC 99`) from tabs you are not looking at.
+Notifications go to the desktop's notification service (`org.freedesktop.Notifications`
+on Linux, Notification Center on macOS).
+
+## Attaching to your BMUX server
+
+By default Bterm runs its own managed companion server. To use the sessions of
+the server `bmux attach` uses, name its runtime:
+
+```sh
+bterm --runtime default
+```
+
+or in configuration:
+
+```toml
+[bterm.attach]
+runtime = "default"
+```
+
+This attaches only; it never starts a server. A managed companion inheriting
+the host's `bmux.toml` does not start remote access (`bmux.connections`
+`remote.auto_start`), whose address the host's own server holds, unless
+`[bterm.companion] remote_access = true`.

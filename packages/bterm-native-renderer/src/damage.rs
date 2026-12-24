@@ -7,15 +7,41 @@ const MAX_REGIONS: usize = 4096;
 pub(crate) struct DamageTracker {
     generation: u64,
     previous: Option<std::sync::Arc<PreparedPresentation>>,
+    /// Pixels to repaint next time whatever changed (the cursor, drawn differently).
+    forced: Vec<[f32; 4]>,
 }
 impl DamageTracker {
     pub fn invalidate(&mut self) {
         self.previous = None;
+        self.forced.clear();
     }
     pub fn committed(&mut self, prepared: std::sync::Arc<PreparedPresentation>) -> u64 {
         self.generation = self.generation.saturating_add(1);
         self.previous = Some(prepared);
+        self.forced.clear();
         self.generation
+    }
+
+    /// Repaint the cursor of the output last shown on the next present: it is drawn
+    /// differently now (blinking, focus). A cursor inside a retained local grid repaints
+    /// everything.
+    pub fn force_cursor(&mut self, cell: [f32; 2]) {
+        let Some(previous) = &self.previous else {
+            return;
+        };
+        if !previous.grid_fragments().is_empty() {
+            self.invalidate();
+            return;
+        }
+        if let Some(cursor) = previous.cursor() {
+            // Two cells: a cursor on a wide character covers both.
+            self.forced.push([
+                f32::from(cursor.position.x) * cell[0],
+                f32::from(cursor.position.y) * cell[1],
+                cell[0] * 2.0,
+                cell[1],
+            ]);
+        }
     }
 
     /// Complete snapshots may skip producer revisions. Never apply their deltas to an
@@ -142,6 +168,7 @@ impl DamageTracker {
             next.native_pictures(),
             cell,
         ));
+        regions.extend_from_slice(&self.forced);
         if regions.len() > MAX_REGIONS {
             return vec![screen];
         }

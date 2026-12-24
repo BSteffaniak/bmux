@@ -7,6 +7,7 @@ mod fonts;
 mod gpu;
 mod images;
 mod native;
+pub mod palette;
 mod renderer;
 pub mod text;
 mod text_cache;
@@ -18,6 +19,7 @@ pub type SurfaceTarget = std::sync::Arc<dyn wgpu::DisplayAndWindowHandle>;
 
 pub use bmux_frontend_runtime::geometry::PhysicalSize;
 pub use native::PICTURE_CAPABILITIES;
+pub use palette::{CursorOptions, DefaultCursorShape, TerminalPalette};
 pub use renderer::{
     FrameTelemetry, NativeRenderer, PresentPolicy, PresentReport, RenderError, RendererOptions,
     TelemetrySummary,

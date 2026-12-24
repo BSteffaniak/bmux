@@ -16,7 +16,17 @@ path = "src/main.rs"
 
 [dependencies]
 bmux_attach_pipeline = { workspace = true }
-bmux_cli = { workspace = true, features = ["kitty-keyboard"] }
+# What the attachment needs, declared here rather than unified in from the companion's
+# build: keys, paste and images as the window shows them, compressed transfers, and the plugins
+# and fonts an attachment runs and draws with. Not `web` (browser presentation) or `device-seal`.
+bmux_cli = { workspace = true, features = [
+    "bracketed-paste",
+    "bundled-fonts",
+    "bundled-plugins",
+    "compression",
+    "image-protocols",
+    "kitty-keyboard",
+] }
 bmux_cli_args = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
@@ -24,6 +34,7 @@ bmux_error = { workspace = true }
 bmux_frontend_runtime = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_tabs_plugin_api         = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
 bmux_toml = { workspace = true }
@@ -59,6 +70,9 @@ switchy_fs        = { workspace = true, features = ["std"] }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
+
 [features]
 default = []
 fail-on-warnings = [
@@ -72,6 +86,7 @@ fail-on-warnings = [
     "bmux_frontend_runtime/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
+    "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_terminal_protocol/fail-on-warnings",
     "bmux_toml/fail-on-warnings",

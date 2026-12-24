@@ -34,19 +34,42 @@ impl Default for ZoomConfiguration {
     }
 }
 
+/// The modifiers of the shipped zoom shortcuts: Cmd on macOS, where the terminal never sees
+/// it; Ctrl+Shift elsewhere, since Ctrl+-, Ctrl+= and Ctrl+0 belong to programs in the
+/// terminal (readline's undo, editors), as in other terminals.
+fn default_zoom_modifiers() -> Vec<ZoomModifier> {
+    if cfg!(target_os = "macos") {
+        vec![ZoomModifier::Primary]
+    } else {
+        vec![ZoomModifier::Primary, ZoomModifier::Shift]
+    }
+}
+
 fn default_bindings() -> Vec<ZoomBinding> {
-    let window = vec![
-        ZoomBinding::primary("=", ZoomAction::In),
-        ZoomBinding::primary("+", ZoomAction::In),
-        ZoomBinding {
-            scope: ZoomScope::Window,
-            key: "+".into(),
-            modifiers: vec![ZoomModifier::Primary, ZoomModifier::Shift],
-            action: ZoomAction::In,
-        },
-        ZoomBinding::primary("-", ZoomAction::Out),
-        ZoomBinding::primary("0", ZoomAction::Reset),
+    let binding = |key: &str, action| ZoomBinding {
+        scope: ZoomScope::Window,
+        key: key.into(),
+        modifiers: default_zoom_modifiers(),
+        action,
+    };
+    let mut window = vec![
+        binding("=", ZoomAction::In),
+        binding("+", ZoomAction::In),
+        binding("-", ZoomAction::Out),
+        binding("0", ZoomAction::Reset),
     ];
+    if cfg!(target_os = "macos") {
+        // Cmd+Shift+= types `+` on US layouts.
+        window.insert(
+            2,
+            ZoomBinding {
+                scope: ZoomScope::Window,
+                key: "+".into(),
+                modifiers: vec![ZoomModifier::Primary, ZoomModifier::Shift],
+                action: ZoomAction::In,
+            },
+        );
+    }
     let pane = window
         .iter()
         .cloned()
@@ -177,6 +200,7 @@ pub struct ZoomBinding {
 }
 
 impl ZoomBinding {
+    #[cfg(test)]
     fn primary(key: &str, action: ZoomAction) -> Self {
         Self {
             scope: ZoomScope::Window,
@@ -358,8 +382,15 @@ impl ZoomInputMatcher {
                 let LogicalKey::Character(text) = &key.logical else {
                     return None;
                 };
+                // With Shift held the layout types another character (`+` for `=`, `)` for
+                // `0`): a binding names either it or the key it is on.
+                let unmodified = match &key.unmodified {
+                    Some(LogicalKey::Character(base)) => Some(base.as_str()),
+                    _ => None,
+                };
                 let binding = self.configuration.bindings.iter().find(|binding| {
-                    binding.key.eq_ignore_ascii_case(text)
+                    (binding.key.eq_ignore_ascii_case(text)
+                        || unmodified.is_some_and(|base| binding.key.eq_ignore_ascii_case(base)))
                         && matches_modifiers(&binding.modifiers, key.modifiers)
                 })?;
                 // Refuse new ownership rather than silently dropping a release identity.
@@ -370,7 +401,7 @@ impl ZoomInputMatcher {
                     scope: binding.scope,
                     action: binding.action,
                 };
-                self.held.push((key.physical.clone(), action));
+                self.held.push((key.physical, action));
                 Some(action)
             }
             InputEvent::Scroll { delta, modifiers }
@@ -542,7 +573,9 @@ mod tests {
 
     fn key(phase: KeyPhase, modifiers: Modifiers) -> InputEvent {
         InputEvent::Key(KeyEvent {
-            physical: PhysicalKey::Code("Equal".into()),
+            physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Equal),
+            location: bmux_frontend_runtime::input::KeyLocation::Standard,
+            unmodified: None,
             logical: LogicalKey::Character("=".into()),
             phase,
             modifiers,
@@ -563,12 +596,32 @@ mod tests {
         }
     }
 
+    /// The modifiers of the shipped zoom shortcuts.
+    fn zoom_chord() -> Modifiers {
+        Modifiers {
+            shift: !cfg!(target_os = "macos"),
+            ..primary()
+        }
+    }
+
+    /// A distinct physical key per test character.
+    fn test_code(key: &str) -> bmux_frontend_runtime::input::KeyCode {
+        use bmux_frontend_runtime::input::KeyCode;
+        match key {
+            "=" => KeyCode::Equal,
+            "+" => KeyCode::NumpadAdd,
+            "-" => KeyCode::Minus,
+            "0" => KeyCode::Digit0,
+            _ => KeyCode::KeyZ,
+        }
+    }
+
     #[test]
     fn matcher_reload_preserves_held_ownership_after_binding_removed() {
         let mut configuration = ZoomConfiguration::default();
         let mut matcher = ZoomInputMatcher::new(&configuration).unwrap();
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(ScopedZoomAction {
                 scope: ZoomScope::Window,
                 action: ZoomAction::In
@@ -591,7 +644,7 @@ mod tests {
                 action: ZoomAction::Consume
             })
         );
-        assert_eq!(matcher.input(&key(KeyPhase::Press, primary())), None);
+        assert_eq!(matcher.input(&key(KeyPhase::Press, zoom_chord())), None);
     }
 
     #[test]
@@ -599,7 +652,7 @@ mod tests {
         let configuration = ZoomConfiguration::default();
         let mut matcher = ZoomInputMatcher::new(&configuration).unwrap();
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(ScopedZoomAction {
                 scope: ZoomScope::Window,
                 action: ZoomAction::In
@@ -627,7 +680,7 @@ mod tests {
             })
         );
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(ScopedZoomAction {
                 scope: ZoomScope::Window,
                 action: ZoomAction::In
@@ -645,7 +698,9 @@ mod tests {
         let event = |phase| {
             InputEvent::Key(KeyEvent {
                 phase,
-                physical: PhysicalKey::Code("Digit0".into()),
+                physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Digit0),
+                location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                unmodified: None,
                 logical: LogicalKey::Character("0".into()),
                 modifiers: primary(),
                 text: None,
@@ -851,7 +906,7 @@ mod tests {
     fn owned_lifecycle_survives_modifier_release_and_focus_clears() {
         let mut matcher = ZoomInputMatcher::new(&ZoomConfiguration::default()).unwrap();
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(ScopedZoomAction {
                 scope: ZoomScope::Window,
                 action: ZoomAction::In
@@ -871,29 +926,40 @@ mod tests {
                 action: ZoomAction::Consume
             })
         );
-        assert_eq!(matcher.input(&key(KeyPhase::Repeat, primary())), None);
-        matcher.input(&key(KeyPhase::Press, primary()));
+        assert_eq!(matcher.input(&key(KeyPhase::Repeat, zoom_chord())), None);
+        matcher.input(&key(KeyPhase::Press, zoom_chord()));
         matcher.input(&InputEvent::Focus(false));
-        assert_eq!(matcher.input(&key(KeyPhase::Release, primary())), None);
+        assert_eq!(matcher.input(&key(KeyPhase::Release, zoom_chord())), None);
     }
 
     #[test]
     fn shipped_keyboard_shortcuts_distinguish_window_and_focused_pane() {
         let policy: ZoomConfiguration = serde_json::from_str("{}").unwrap();
         policy.validate().unwrap();
+        // What the shipped shortcuts type with their modifiers held on a US layout: Shift
+        // turns `-` into `_` and `0` into `)`, and the binding still matches its key.
+        let shifted = !cfg!(target_os = "macos");
+        let typed = |key: &'static str| match (key, shifted) {
+            ("-", true) => "_",
+            ("0", true) => ")",
+            ("=", true) => "+",
+            _ => key,
+        };
         for (key, shift, action) in [
-            ("=", false, ZoomAction::In),
-            ("+", false, ZoomAction::In),
+            ("=", shifted, ZoomAction::In),
+            ("+", shifted, ZoomAction::In),
             ("+", true, ZoomAction::In),
-            ("-", false, ZoomAction::Out),
-            ("0", false, ZoomAction::Reset),
+            ("-", shifted, ZoomAction::Out),
+            ("0", shifted, ZoomAction::Reset),
         ] {
             for (alt, scope) in [(false, ZoomScope::Window), (true, ZoomScope::Pane)] {
                 let mut matcher = ZoomInputMatcher::new(&policy).unwrap();
                 let event = |phase| {
                     InputEvent::Key(KeyEvent {
-                        physical: PhysicalKey::Code(format!("test-{key}")),
-                        logical: LogicalKey::Character(key.into()),
+                        physical: PhysicalKey::Code(test_code(key)),
+                        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                        unmodified: Some(LogicalKey::Character(key.into())),
+                        logical: LogicalKey::Character(typed(key).into()),
                         phase,
                         modifiers: Modifiers {
                             alt,
@@ -915,6 +981,25 @@ mod tests {
                     })
                 );
             }
+        }
+    }
+
+    /// Plain Ctrl+-, Ctrl+= and Ctrl+0 reach the terminal on Linux: zoom takes Ctrl+Shift.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn ctrl_minus_equal_and_zero_stay_with_the_terminal() {
+        let mut matcher = ZoomInputMatcher::new(&ZoomConfiguration::default()).unwrap();
+        for key in ["=", "-", "0"] {
+            let event = InputEvent::Key(KeyEvent {
+                physical: PhysicalKey::Code(test_code(key)),
+                location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                unmodified: Some(LogicalKey::Character(key.into())),
+                logical: LogicalKey::Character(key.into()),
+                phase: KeyPhase::Press,
+                modifiers: primary(),
+                text: None,
+            });
+            assert_eq!(matcher.input(&event), None, "ctrl+{key}");
         }
     }
 
@@ -975,7 +1060,7 @@ mod tests {
             action: ZoomAction::In,
         };
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(expected)
         );
         policy.bindings[0].scope = ZoomScope::Window;
@@ -993,7 +1078,7 @@ mod tests {
             })
         );
         assert_eq!(
-            matcher.input(&key(KeyPhase::Press, primary())),
+            matcher.input(&key(KeyPhase::Press, zoom_chord())),
             Some(ScopedZoomAction {
                 scope: ZoomScope::Window,
                 action: ZoomAction::Out

@@ -34,9 +34,19 @@ fn primary() -> Modifiers {
     }
 }
 
+/// The modifiers of the shipped zoom shortcuts: Cmd on macOS, Ctrl+Shift elsewhere.
+fn zoom_chord() -> Modifiers {
+    Modifiers {
+        shift: !cfg!(target_os = "macos"),
+        ..primary()
+    }
+}
+
 fn key(text: &str, phase: KeyPhase, modifiers: Modifiers) -> InputEvent {
     InputEvent::Key(KeyEvent {
-        physical: PhysicalKey::Code("zoom-test-position".into()),
+        physical: PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Equal),
+        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+        unmodified: None,
         logical: LogicalKey::Character(text.into()),
         phase,
         modifiers,
@@ -249,9 +259,9 @@ fn invalid_actions_do_not_poison_a_valid_controller() {
 #[test]
 fn shortcut_owns_repeat_and_release_even_when_modifiers_are_released_first() {
     let mut matcher = ZoomInputMatcher::new(&ZoomConfiguration::default()).unwrap();
-    assert_eq!(matcher.input(&key("=", KeyPhase::Repeat, primary())), None);
+    assert_eq!(matcher.input(&key("=", KeyPhase::Repeat, zoom_chord())), None);
     assert_eq!(
-        matcher.input(&key("=", KeyPhase::Press, primary())),
+        matcher.input(&key("=", KeyPhase::Press, zoom_chord())),
         window_action(ZoomAction::In)
     );
     assert_eq!(
@@ -267,11 +277,11 @@ fn shortcut_owns_repeat_and_release_even_when_modifiers_are_released_first() {
         None
     );
     assert_eq!(
-        matcher.input(&key("0", KeyPhase::Press, primary())),
+        matcher.input(&key("0", KeyPhase::Press, zoom_chord())),
         window_action(ZoomAction::Reset)
     );
     assert_eq!(matcher.input(&InputEvent::Focus(false)), None);
-    assert_eq!(matcher.input(&key("0", KeyPhase::Repeat, primary())), None);
+    assert_eq!(matcher.input(&key("0", KeyPhase::Repeat, zoom_chord())), None);
 }
 
 #[test]
@@ -312,10 +322,10 @@ fn window_local_matchers_and_controllers_do_not_share_transient_state() {
     let mut first = ZoomInputMatcher::new(&configuration).unwrap();
     let mut second = ZoomInputMatcher::new(&configuration).unwrap();
     assert_eq!(
-        first.input(&key("=", KeyPhase::Press, primary())),
+        first.input(&key("=", KeyPhase::Press, zoom_chord())),
         window_action(ZoomAction::In)
     );
-    assert_eq!(second.input(&key("=", KeyPhase::Release, primary())), None);
+    assert_eq!(second.input(&key("=", KeyPhase::Release, zoom_chord())), None);
     let now = Instant::now();
     let mut first = ZoomController::new(configuration.clone(), None).unwrap();
     let second = ZoomController::new(configuration, None).unwrap();

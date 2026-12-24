@@ -399,12 +399,15 @@ mod tests {
             first
                 .input(
                     &InputEvent::Key(bterm_native_platform::input::KeyEvent {
-                        physical: bterm_native_platform::input::PhysicalKey::Code("Equal".into()),
+                        physical: bterm_native_platform::input::PhysicalKey::Code(bmux_frontend_runtime::input::KeyCode::Equal),
+                        location: bmux_frontend_runtime::input::KeyLocation::Standard,
+                        unmodified: None,
                         logical: bterm_native_platform::input::LogicalKey::Character("=".into()),
                         phase: bterm_native_platform::input::KeyPhase::Press,
                         modifiers: bterm_native_platform::input::Modifiers {
                             super_key: cfg!(target_os = "macos"),
                             control: !cfg!(target_os = "macos"),
+                            shift: !cfg!(target_os = "macos"),
                             ..Default::default()
                         },
                         text: None,

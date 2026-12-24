@@ -31,12 +31,22 @@ fn profile_directory(profile: &str) -> &str {
     if profile == "dev" { "debug" } else { profile }
 }
 
-fn build_arguments(target: &str, profile: &str) -> Result<Vec<String>> {
+/// The cargo invocations that build a bundle: the companion (`bmux` and its tools, with the
+/// product's features), then `bterm` on its own. Built apart, `bterm` links BMUX with only the
+/// features its manifest declares: building both in one invocation would unify the
+/// companion's (the web host among them) into it.
+fn build_arguments(target: &str, profile: &str) -> Result<[Vec<String>; 2]> {
     let profile = self::profile(Some(profile))?;
-    let mut arguments =
+    let companion =
         crate::build::arguments(target, profile, &crate::build::Features::default())?;
-    arguments.extend(["-p".into(), "bterm".into(), "--bin".into(), "bterm".into()]);
-    Ok(arguments)
+    let frontend = [
+        "build", "--locked", "--target", target, "--profile", profile, "-p", "bterm", "--bin",
+        "bterm",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    Ok([companion, frontend])
 }
 
 fn cargo() -> Command {
@@ -232,10 +242,11 @@ pub(crate) fn build(workspace: &Path, profile: &str) -> Result<BuiltBundle> {
         .open(owned.join("run.lock"))?;
     lock.try_lock()
         .map_err(|err| error(format!("another bterm build/run may be active: {err}")))?;
-    let arguments = build_arguments(&target, profile)?;
-    let status = cargo().args(arguments).current_dir(workspace).status()?;
-    if !status.success() {
-        return Err(error(format!("bterm build failed: {status}")));
+    for arguments in build_arguments(&target, profile)? {
+        let status = cargo().args(arguments).current_dir(workspace).status()?;
+        if !status.success() {
+            return Err(error(format!("bterm build failed: {status}")));
+        }
     }
     let bundle = owned.join(if target.contains("apple-darwin") {
         "Bterm.app"
@@ -313,20 +324,25 @@ mod tests {
     #[test]
     fn every_product_artifact_uses_the_exact_selected_profile() {
         for profile in ["dev", "release", "profiling", "custom-fast_2"] {
-            let arguments = build_arguments("aarch64-apple-darwin", profile).unwrap();
-            assert_eq!(
-                arguments.iter().filter(|arg| *arg == "--profile").count(),
-                1
-            );
-            assert!(
-                arguments
-                    .windows(2)
-                    .any(|pair| pair == ["--profile", profile])
-            );
-            for binary in ["bmux", "xtask", "bterm"] {
-                assert!(arguments.windows(2).any(|pair| pair == ["--bin", binary]));
+            let [companion, frontend] = build_arguments("aarch64-apple-darwin", profile).unwrap();
+            for arguments in [&companion, &frontend] {
+                assert_eq!(
+                    arguments.iter().filter(|arg| *arg == "--profile").count(),
+                    1
+                );
+                assert!(
+                    arguments
+                        .windows(2)
+                        .any(|pair| pair == ["--profile", profile])
+                );
+                assert!(!arguments.iter().any(|arg| arg == "--release"));
             }
-            assert!(!arguments.iter().any(|arg| arg == "--release"));
+            for binary in ["bmux", "xtask"] {
+                assert!(companion.windows(2).any(|pair| pair == ["--bin", binary]));
+            }
+            // Bterm alone, so the companion's features (the web host) stay out of it.
+            assert!(frontend.windows(2).any(|pair| pair == ["--bin", "bterm"]));
+            assert!(!frontend.iter().any(|arg| arg == "bmux_cli"));
         }
     }
 

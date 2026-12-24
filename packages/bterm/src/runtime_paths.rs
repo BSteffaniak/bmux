@@ -211,6 +211,30 @@ impl RuntimeRoots {
         })
     }
 
+    /// The standard BMUX runtime `name` at its usual paths, as `bmux --runtime NAME attach`
+    /// finds it: the platform's config, data, state and runtime directories (on Linux the
+    /// XDG ones), honoring `BMUX_RUNTIME_DIR`, `BMUX_CONFIG_DIR`, `BMUX_DATA_DIR` and
+    /// `BMUX_STATE_DIR`. Nothing is created.
+    ///
+    /// # Errors
+    /// An invalid runtime name.
+    pub fn standard(name: &str) -> Result<Self> {
+        validate_runtime_name(name)?;
+        let paths = ConfigPaths::from_overrides(
+            name,
+            std::env::var_os("BMUX_RUNTIME_DIR").as_deref(),
+            std::env::var_os("BMUX_CONFIG_DIR").as_deref(),
+            std::env::var_os("BMUX_DATA_DIR").as_deref(),
+        );
+        Ok(Self {
+            config_dir: paths.config_dir,
+            runtime_dir: paths.runtime_dir,
+            data_dir: paths.data_dir,
+            state_dir: std::env::var_os("BMUX_STATE_DIR")
+                .map_or(paths.state_dir, PathBuf::from),
+        })
+    }
+
     /// Resolve a dedicated root using the same layout for managed and external runtimes.
     /// The root must be absolute and must not contain `..`; nothing is created.
     pub fn from_root(root: PathBuf) -> Result<Self> {
@@ -310,6 +334,22 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf> {
             Err(error) => return Err(error).context("normalize selected runtime root"),
         }
     }
+}
+
+/// A runtime name as `bmux --runtime` takes it: letters, digits, `-` and `_`.
+///
+/// # Errors
+/// An empty name, or one with other characters (a path).
+pub fn validate_runtime_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "-_".contains(character)),
+        "runtime name must be 1-64 ASCII letters, digits, '-' or '_'"
+    );
+    Ok(())
 }
 
 pub(crate) fn validate_absolute(path: &Path) -> Result<()> {

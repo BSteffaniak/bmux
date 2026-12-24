@@ -328,7 +328,8 @@ impl NativeOutput {
     ) -> Result<Option<String>> {
         let deadline = Instant::now() + OUTPUT_TIMEOUT;
         self.check(deadline)?;
-        if let bmux_cli::attach::NativeClipboardRequest::WriteText(text) = &request
+        if let bmux_cli::attach::NativeClipboardRequest::WriteText(text)
+        | bmux_cli::attach::NativeClipboardRequest::WritePrimary(text) = &request
             && text.len() > bterm_native_platform::clipboard::MAX_CLIPBOARD_BYTES
         {
             bail!("native clipboard payload exceeds transfer budget");
@@ -464,6 +465,12 @@ impl NativeOutputReceiver {
                                 }
                                 bmux_cli::attach::NativeClipboardRequest::WriteText(text) => {
                                     clipboard.write_text(text).map(|()| None)
+                                }
+                                bmux_cli::attach::NativeClipboardRequest::ReadPrimary => {
+                                    clipboard.read_primary()
+                                }
+                                bmux_cli::attach::NativeClipboardRequest::WritePrimary(text) => {
+                                    clipboard.write_primary(&text).map(|()| None)
                                 }
                             }
                             .map_err(|error| format!("native clipboard: {error:?}")),

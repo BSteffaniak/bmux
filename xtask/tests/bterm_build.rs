@@ -26,7 +26,8 @@ fn build_only_replaces_bundle_without_launching_or_requiring_runtime_environment
     );
     executable(
         &tools.join("cargo"),
-        "#!/bin/sh\ncase \"$1\" in\nmetadata) cat \"$FIXTURE_METADATA\";;\nbuild) case \" $* \" in\n*\" --bin bterm \"*) echo build >> \"$FIXTURE_BUILD_LOG\";;\n*) exit 98;;\nesac;;\n*) exit 99;;\nesac\n",
+        // The companion (`bmux`) is built first, then `bterm` on its own.
+        "#!/bin/sh\ncase \"$1\" in\nmetadata) cat \"$FIXTURE_METADATA\";;\nbuild) case \" $* \" in\n*\" --bin bterm \"*) echo build >> \"$FIXTURE_BUILD_LOG\";;\n*\" --bin bmux \"*) ;;\n*) exit 98;;\nesac;;\n*) exit 99;;\nesac\n",
     );
     let metadata = temp.path().join("metadata.json");
     fs::write(

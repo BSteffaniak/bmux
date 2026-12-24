@@ -259,6 +259,7 @@ fn companion_policy_serializes_and_round_trips_as_u64() {
     let configured = NativeConfiguration {
         companion: CompanionConfiguration {
             idle_after_seconds: u64::MAX,
+            remote_access: false,
         },
         ..NativeConfiguration::default()
     };
@@ -590,6 +591,8 @@ fn fractional_typography_is_deterministic_and_not_runtime_identity() {
 #[test]
 fn zoom_scope_resolution_ships_both_scopes_and_accepts_explicit_overrides() {
     use crate::zoom::ZoomScope;
+    // `=`, `+`, `-` and `0` per scope, and Cmd+Shift+`+` on macOS.
+    let shipped_zoom_bindings = if cfg!(target_os = "macos") { 5 } else { 4 };
     let legacy = inputs().resolve().unwrap();
     assert_eq!(
         legacy
@@ -599,7 +602,7 @@ fn zoom_scope_resolution_ships_both_scopes_and_accepts_explicit_overrides() {
             .iter()
             .filter(|binding| binding.scope == ZoomScope::Window)
             .count(),
-        5
+        shipped_zoom_bindings
     );
     assert_eq!(
         legacy
@@ -609,7 +612,7 @@ fn zoom_scope_resolution_ships_both_scopes_and_accepts_explicit_overrides() {
             .iter()
             .filter(|binding| binding.scope == ZoomScope::Pane)
             .count(),
-        5
+        shipped_zoom_bindings
     );
     assert_eq!(legacy.native.zoom.wheel.scope, ZoomScope::Pane);
     let mut input = inputs();

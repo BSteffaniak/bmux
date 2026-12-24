@@ -3,6 +3,7 @@
 //! plugin resources, layout, or hit-test state. Closing its window detaches the
 //! frontend; the explicitly selected companion remains independent.
 
+pub mod alerts;
 pub mod app;
 pub mod compatibility;
 pub mod configuration;
@@ -20,6 +21,9 @@ pub mod runtime_paths;
 pub mod runtime_selection;
 pub mod typography;
 pub mod window;
+mod window_shortcuts;
+mod window_size;
+pub mod window_title;
 mod window_typography;
 pub mod zoom;
 pub mod zoom_preferences;
