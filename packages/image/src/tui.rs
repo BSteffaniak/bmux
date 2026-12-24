@@ -126,7 +126,7 @@ fn content_identity(payload: &TuiImagePayload, limit: usize) -> ContentIdentity 
             *height,
             match format {
                 ImagePixelFormat::Rgb8 => 1,
-                ImagePixelFormat::Rgba8 => 2,
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 2,
             },
             limit,
         ),
@@ -1544,7 +1544,7 @@ fn decode_payload_cancellable(
             validate_pixels(key, bytes, *width, *height, *format, config.max_image_bytes)?;
             let format = match format {
                 ImagePixelFormat::Rgb8 => PixelFormat::Rgb8,
-                ImagePixelFormat::Rgba8 => PixelFormat::Rgba8,
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => PixelFormat::Rgba8,
             };
             (bytes.clone(), *width, *height, format)
         }
@@ -1606,7 +1606,7 @@ fn validate_pixels(
 ) -> Result<(), TuiImageError> {
     let bytes_per_pixel = match format {
         ImagePixelFormat::Rgb8 => 3_u64,
-        ImagePixelFormat::Rgba8 => 4_u64,
+        ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 4_u64,
     };
     let expected = u64::from(width)
         .checked_mul(u64::from(height))

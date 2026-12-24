@@ -1016,7 +1016,7 @@ async fn prepare_images(
                 format,
             } => {
                 let rgba = match format {
-                    ImagePixelFormat::Rgba8 => bytes.clone(),
+                    ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => bytes.clone(),
                     ImagePixelFormat::Rgb8 => bytes
                         .as_chunks::<3>()
                         .0

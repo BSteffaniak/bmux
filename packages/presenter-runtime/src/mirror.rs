@@ -221,7 +221,7 @@ impl MirrorFrame {
                         bytes: Vec::new(),
                         width: *width,
                         height: *height,
-                        rgba: *format == ImagePixelFormat::Rgba8,
+                        rgba: *format != ImagePixelFormat::Rgb8,
                     },
                 ),
             };
@@ -499,17 +499,7 @@ fn validate_images(
                     width,
                     height,
                     format,
-                } => (
-                    &**bytes,
-                    *width,
-                    *height,
-                    if *format == ImagePixelFormat::Rgba8 {
-                        4
-                    } else {
-                        3
-                    },
-                    false,
-                ),
+                } => (&**bytes, *width, *height, format.bytes_per_pixel(), false),
             })
     });
     // Both projections share encoded-wire and decoded-image allocation budgets.

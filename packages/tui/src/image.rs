@@ -96,6 +96,10 @@ pub enum ImagePixelFormat {
     Rgb8,
     /// Four bytes per pixel in red, green, blue, alpha order.
     Rgba8,
+    /// [`Self::Rgba8`] in which every pixel is opaque: every alpha byte is 255. Showing it
+    /// needs no blending and no look at the alpha, and its bytes go to a GPU as they are.
+    /// Treating it as [`Self::Rgba8`] is always right.
+    Rgba8Opaque,
 }
 
 impl ImagePixelFormat {
@@ -104,7 +108,16 @@ impl ImagePixelFormat {
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
             Self::Rgb8 => 3,
-            Self::Rgba8 => 4,
+            Self::Rgba8 | Self::Rgba8Opaque => 4,
+        }
+    }
+
+    /// Whether the format says that every pixel is opaque.
+    #[must_use]
+    pub const fn is_opaque(self) -> bool {
+        match self {
+            Self::Rgb8 | Self::Rgba8Opaque => true,
+            Self::Rgba8 => false,
         }
     }
 }

@@ -182,7 +182,7 @@ fn pixel_presenters_get_the_view_at_full_resolution() {
             ImagePayload::Pixels {
                 width: 800,
                 height: 480,
-                format: ImagePixelFormat::Rgba8,
+                format: ImagePixelFormat::Rgba8Opaque,
                 ..
             }
         ));
@@ -1830,7 +1830,7 @@ fn write_pixel_view(game: &mut Game, area: Rect, path: &std::path::Path) {
         bytes,
         width,
         height,
-        format: ImagePixelFormat::Rgba8,
+        format: ImagePixelFormat::Rgba8Opaque,
     }) = game.racer.scene().image()
     {
         // Where the image is occluded by legible board text, the cells show.

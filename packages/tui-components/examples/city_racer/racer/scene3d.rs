@@ -489,7 +489,9 @@ impl Scene3d {
         let cells = submit(self, [1, 2], &spec.stream(CELL_STREAM).cells(cells));
         // The billboards' raster tags its surfaces by their order in the layout, the same in
         // both draws, so the cells' text still finds its surfaces in the half-block frame.
-        let spec = spec.stream(PIXEL_STREAM).image(ImagePixelFormat::Rgba8);
+        let spec = spec
+            .stream(PIXEL_STREAM)
+            .image(ImagePixelFormat::Rgba8Opaque);
         let pixels = showing.density.map(|density| submit(self, density, &spec));
         self.cells = self.collect(cells);
         self.pixels = pixels.map_or_else(DrawnView::default, |pixels| self.collect(pixels));

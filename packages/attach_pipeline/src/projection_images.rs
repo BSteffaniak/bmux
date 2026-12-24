@@ -27,7 +27,7 @@ pub fn compact_payload(
     let pixels = u64::from(*width) * u64::from(*height);
     let channels = match format {
         ImagePixelFormat::Rgb8 => 3,
-        ImagePixelFormat::Rgba8 => 4,
+        ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 4,
     };
     if pixels == 0
         || pixels > MAX_IMAGE_PIXELS
@@ -171,7 +171,7 @@ fn validate_projection_payload(payload: &ImagePayload) -> Result<usize, String> 
         }
         ImagePayload::Pixels { format, .. } => {
             let channels = match format {
-                ImagePixelFormat::Rgba8 => 4_u64,
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 4_u64,
                 ImagePixelFormat::Rgb8 => 3_u64,
             };
             if u64::try_from(bytes.len()).map_err(|error| error.to_string())?

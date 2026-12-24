@@ -397,7 +397,7 @@ fn image_bytes(read: &Readback<'_>, format: ImagePixelFormat) -> Arc<[u8]> {
     if let Some(bytes) = Arc::get_mut(&mut bytes) {
         for (to, from) in bytes.chunks_exact_mut(to.max(1)).zip(read.rows()) {
             match format {
-                ImagePixelFormat::Rgba8 => to.copy_from_slice(from),
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => to.copy_from_slice(from),
                 ImagePixelFormat::Rgb8 => {
                     for (to, [r, g, b, _]) in
                         to.as_chunks_mut().0.iter_mut().zip(from.as_chunks().0)

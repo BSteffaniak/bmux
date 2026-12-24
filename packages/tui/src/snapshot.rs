@@ -946,6 +946,7 @@ fn image(contribution: &ImageContribution) -> String {
                     match format {
                         ImagePixelFormat::Rgb8 => "rgb8",
                         ImagePixelFormat::Rgba8 => "rgba8",
+                        ImagePixelFormat::Rgba8Opaque => "rgba8-opaque",
                     },
                     bytes.len(),
                     digest(bytes)

@@ -28,7 +28,7 @@ fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
         ImagePayload::Pixels { bytes, format, .. } => {
             let expected = match format {
                 ImagePixelFormat::Rgb8 => length / 4 * 3,
-                ImagePixelFormat::Rgba8 => length,
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => length,
             };
             if bytes.len() != expected {
                 return Err(RenderError::Image(format!(
@@ -50,7 +50,7 @@ pub(crate) fn decode(payload: &ImagePayload) -> Result<(u32, u32, Vec<u8>), Rend
     let rgba = match payload {
         ImagePayload::Pixels {
             bytes,
-            format: ImagePixelFormat::Rgba8,
+            format: ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque,
             ..
         } => bytes.to_vec(),
         ImagePayload::Pixels {
@@ -134,7 +134,7 @@ pub(crate) fn cache_key(payload: &ImagePayload) -> Result<ContentKey<'_>, Render
             *height,
             match format {
                 ImagePixelFormat::Rgb8 => 1,
-                ImagePixelFormat::Rgba8 => 2,
+                ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 2,
             },
             bytes,
         ),

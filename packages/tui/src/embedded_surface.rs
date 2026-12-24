@@ -14,7 +14,7 @@ use crate::component::{
 };
 use crate::event::{Event, EventOutcome};
 use crate::geometry::Rect;
-use crate::image::{ImageContribution, ImageLifecycle, ImagePayload, ImagePixelFormat};
+use crate::image::{ImageContribution, ImageLifecycle, ImagePayload};
 use crate::image_scene::ImageScene;
 use crate::paint::{LocalRect, PaintCx};
 use crate::picture::{Picture, PictureBudget, PictureRecording};
@@ -501,16 +501,7 @@ fn validate_images(
                 width,
                 height,
                 format,
-            } => (
-                bytes,
-                *width,
-                *height,
-                if *format == ImagePixelFormat::Rgba8 {
-                    4
-                } else {
-                    3
-                },
-            ),
+            } => (bytes, *width, *height, format.bytes_per_pixel()),
         };
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(SurfaceError::Limit);

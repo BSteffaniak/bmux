@@ -567,7 +567,7 @@ impl BrowserFrame {
                     *height,
                     Some(match format {
                         ImagePixelFormat::Rgb8 => 3,
-                        ImagePixelFormat::Rgba8 => 4,
+                        ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 4,
                     }),
                 ),
             };

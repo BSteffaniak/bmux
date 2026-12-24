@@ -75,8 +75,8 @@ impl RenderSpec {
         self
     }
 
-    /// Ask for an image in `format`. Every pixel is opaque; [`ImagePixelFormat::Rgba8`] is the
-    /// cheapest to make.
+    /// Ask for an image in `format`. Every pixel is opaque; [`ImagePixelFormat::Rgba8Opaque`] is
+    /// the cheapest to make and to show.
     #[must_use]
     pub const fn image(mut self, format: ImagePixelFormat) -> Self {
         self.image = Some(format);
