@@ -142,37 +142,37 @@ counts pixels that are the same in two frames but were shown in another colour.
 
 | Pictures | Colours | ms, best / middle run | choosing them | KiB a frame | PSNR, dB | still pixels changed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| moving benchmark (gradient), 320 x 320 | fixed cube (before) | 0.6 / 1.0 |  | 20 | 24.9 | 0.00% |
+| moving benchmark (gradient), 320 x 320 | fixed cube (before) | 0.6 / 1.0 | none | 20 | 24.9 | 0.00% |
 | moving benchmark (gradient), 320 x 320 | 128 registers (default) | 6.3 / 10.1 | 2.9 / 4.6 | 17 | 30.9 | 0.00% |
 | moving benchmark (gradient), 320 x 320 | 256 registers | 7.0 / 11.7 | 2.8 / 4.3 | 27 | 33.9 | 0.00% |
 | moving benchmark (gradient), 320 x 320 | 128, ordered | 9.9 / 15.9 | 2.6 / 4.2 | 62 | 25.4 | 0.00% |
 | moving benchmark (gradient), 320 x 320 | 128, error diffusion | 13.3 / 21.1 | 2.9 / 4.6 | 44 | 27.9 | 0.00% |
-| racer, day, 640 x 384 | fixed cube (before) | 1.1 / 1.6 |  | 22 | 25.1 | 0.00% |
+| racer, day, 640 x 384 | fixed cube (before) | 1.1 / 1.6 | none | 22 | 25.1 | 0.00% |
 | racer, day, 640 x 384 | 128 registers (default) | 3.6 / 5.5 | 2.2 / 3.4 | 20 | 48.2 | 0.15% |
 | racer, day, 640 x 384 | 256 registers | 2.5 / 3.1 | 1.0 / 1.2 | 23 | 48.4 | 0.00% |
 | racer, day, 640 x 384 | 128, ordered | 4.9 / 6.4 | 2.4 / 3.1 | 28 | 47.8 | 0.15% |
 | racer, day, 640 x 384 | 128, error diffusion | 9.1 / 10.9 | 2.3 / 2.8 | 64 | 42.4 | 14.68% |
-| racer, night, 640 x 384 | fixed cube (before) | 1.2 / 1.5 |  | 30 | 23.8 | 0.00% |
+| racer, night, 640 x 384 | fixed cube (before) | 1.2 / 1.5 | none | 30 | 23.8 | 0.00% |
 | racer, night, 640 x 384 | 128 registers (default) | 3.6 / 4.3 | 2.1 / 2.5 | 26 | 44.6 | 0.87% |
 | racer, night, 640 x 384 | 256 registers | 3.8 / 4.9 | 2.2 / 2.9 | 28 | 45.8 | 0.52% |
 | racer, night, 640 x 384 | 128, ordered | 5.2 / 6.5 | 2.1 / 2.5 | 55 | 42.8 | 3.10% |
 | racer, night, 640 x 384 | 128, error diffusion | 10.9 / 13.5 | 2.1 / 2.5 | 96 | 39.3 | 27.41% |
-| test picture, 640 x 384 | fixed cube (before) | 1.2 / 1.9 |  | 42 | 24.8 | 0.00% |
+| test picture, 640 x 384 | fixed cube (before) | 1.2 / 1.9 | none | 42 | 24.8 | 0.00% |
 | test picture, 640 x 384 | 128 registers (default) | 9.8 / 12.3 | 3.7 / 4.3 | 130 | 41.1 | 0.06% |
 | test picture, 640 x 384 | 256 registers | 11.1 / 12.3 | 3.6 / 4.2 | 158 | 42.1 | 0.90% |
 | test picture, 640 x 384 | 128, ordered | 10.4 / 12.7 | 3.2 / 4.1 | 181 | 39.0 | 0.05% |
 | test picture, 640 x 384 | 128, error diffusion | 23.3 / 24.6 | 3.7 / 3.9 | 181 | 38.8 | 38.50% |
-| racer, day, 1600 x 960 | fixed cube (before) | 6.3 / 7.5 |  | 56 | 25.1 | 0.00% |
+| racer, day, 1600 x 960 | fixed cube (before) | 6.3 / 7.5 | none | 56 | 25.1 | 0.00% |
 | racer, day, 1600 x 960 | 128 registers (default) | 11.5 / 13.5 | 4.8 / 6.0 | 51 | 47.7 | 0.09% |
 | racer, day, 1600 x 960 | 256 registers | 11.0 / 12.6 | 4.3 / 4.8 | 56 | 48.4 | 0.02% |
 | racer, day, 1600 x 960 | 128, ordered | 18.3 / 21.7 | 4.6 / 5.6 | 101 | 47.3 | 0.52% |
 | racer, day, 1600 x 960 | 128, error diffusion | 45.3 / 50.8 | 4.8 / 5.4 | 363 | 41.1 | 19.68% |
-| racer, night, 1600 x 960 | fixed cube (before) | 6.6 / 7.4 |  | 77 | 23.8 | 0.00% |
+| racer, night, 1600 x 960 | fixed cube (before) | 6.6 / 7.4 | none | 77 | 23.8 | 0.00% |
 | racer, night, 1600 x 960 | 128 registers (default) | 12.8 / 13.7 | 5.3 / 5.8 | 64 | 44.7 | 0.91% |
 | racer, night, 1600 x 960 | 256 registers | 13.4 / 14.4 | 5.6 / 6.6 | 69 | 45.9 | 0.45% |
 | racer, night, 1600 x 960 | 128, ordered | 21.3 / 25.3 | 5.1 / 5.8 | 216 | 43.1 | 1.66% |
 | racer, night, 1600 x 960 | 128, error diffusion | 55.0 / 60.3 | 5.2 / 6.0 | 501 | 38.4 | 31.16% |
-| test picture, 1600 x 960 | fixed cube (before) | 7.5 / 9.1 |  | 248 | 25.0 | 0.00% |
+| test picture, 1600 x 960 | fixed cube (before) | 7.5 / 9.1 | none | 248 | 25.0 | 0.00% |
 | test picture, 1600 x 960 | 128 registers (default) | 46.8 / 57.2 | 13.1 / 15.5 | 743 | 40.7 | 0.00% |
 | test picture, 1600 x 960 | 256 registers | 54.5 / 59.2 | 13.2 / 14.0 | 888 | 41.8 | 0.00% |
 | test picture, 1600 x 960 | 128, ordered | 51.7 / 57.9 | 12.7 / 14.8 | 1072 | 37.8 | 0.00% |
