@@ -1496,7 +1496,13 @@ pub fn install<'js, R: JsRuntime<'js>>(
             _ => None,
         };
         let mut at = Some(parent);
+        let mut steps = 0_usize;
         while let Some(a) = at {
+            // (Only a node with something inside contains another one: asked in deep trees.)
+            steps += 1;
+            if steps == 32 && s.host.children(child).is_empty() {
+                break;
+            }
             if a == child {
                 return Err(rt.throw_dom_exception(
                     "HierarchyRequestError",
@@ -1533,6 +1539,22 @@ pub fn install<'js, R: JsRuntime<'js>>(
         };
         let listened = s.bindings.listened.borrow();
         let mut out = Vec::new();
+        // Many listened nodes, and a subtree smaller than them: look through it.
+        if listened.len() > 32 {
+            let mut inside = Vec::new();
+            let mut stack = vec![root];
+            while inside.len() < listened.len()
+                && let Some(at) = stack.pop()
+            {
+                inside.push(at);
+                stack.extend(s.host.children(at));
+            }
+            if stack.is_empty() {
+                inside.retain(|node| listened.contains(node));
+                inside.sort_unstable();
+                return JsResult::Ok(inside.into_iter().map(number).collect());
+            }
+        }
         for &node in listened.iter() {
             let mut at = Some(node);
             while let Some(a) = at {

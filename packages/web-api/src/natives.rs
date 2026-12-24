@@ -2,6 +2,7 @@
 //! against [`JsRuntime`]. Each one calls the page through [`WebHost`]; none
 //! names a DOM, layout, or JavaScript engine type.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use bmux_html_models::{
@@ -581,6 +582,36 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             stack.extend(s.host.children(at));
         }
         JsResult::Ok(out)
+    });
+    // The roots of the trees outside the document that hold the nodes given, each once.
+    native!("detachedRoots", |s, rt, a| {
+        let mut seen = BTreeSet::new();
+        let mut roots = Vec::new();
+        for at in a.numbers(0)?.into_iter().filter_map(node) {
+            if s.host.node_type(at).is_none() || s.host.is_connected(at) {
+                continue;
+            }
+            let mut root = at;
+            let mut steps = 0_usize;
+            // (What a node before climbed through leads to its root; remembered past the few
+            // levels that most trees have.)
+            let new = loop {
+                if steps > 32 && !seen.insert(root) {
+                    break false;
+                }
+                steps += 1;
+                match s.host.parent(root) {
+                    Some(parent) => root = parent,
+                    None => break s.host.node_type(root) != Some(9),
+                }
+            };
+            if new {
+                roots.push(root);
+            }
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        JsResult::Ok(ids(roots))
     });
     native!("connected", |s, rt, a| JsResult::Ok(
         a.node(0)?.is_some_and(|n| s.host.is_connected(n))

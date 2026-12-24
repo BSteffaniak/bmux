@@ -153,11 +153,16 @@
   const cache = new Map(); // id -> WeakRef(wrapper)
   const pinned = new Set(); // connected wrappers with listeners
   const listened = new Map(); // id -> WeakRef to a wrapper that has listeners
+  let finalized = []; // the ids whose wrappers a collection freed, released together
   const registry = new FinalizationRegistry((id) => {
     const entry = cache.get(id);
     if (entry && entry.deref() === undefined) cache.delete(id);
-    forgetListened(id);
-    releaseIfUnreferenced(id);
+    if (finalized.push(id) > 1) return;
+    Promise.resolve().then(() => {
+      const ids = finalized;
+      finalized = [];
+      releaseWrappers(ids);
+    });
   });
 
   function cached(id) {
@@ -173,10 +178,8 @@
   }
   // Collections freed the wrappers of `ids` (the engine's table): release what nothing wraps.
   function releaseWrappers(ids) {
-    for (const id of ids) {
-      forgetListened(id);
-      releaseIfUnreferenced(id);
-    }
+    if (listened.size > 0) for (const id of ids) forgetListened(id);
+    for (const root of H.detachedRoots(ids)) releaseIfUnreferenced(root);
   }
   // The wrapper of `id` was collected: drop its entry among the listened ones.
   function forgetListened(id) {
@@ -192,12 +195,10 @@
     return cached(id) !== undefined;
   }
 
-  function releaseIfUnreferenced(id) {
-    if (H.kind(id) < 0) return;
-    let root = id;
-    for (let p = H.parent(root); p >= 0; p = H.parent(root)) root = p;
-    if (H.kind(root) === 9 || H.connected(root)) return;
-    if (alive(root)) return;
+  // Releases the tree at `root`, which is outside the document, unless something wraps a
+  // node of it.
+  function releaseIfUnreferenced(root) {
+    if (H.kind(root) < 0 || alive(root)) return;
     for (const n of H.subtree(root)) if (alive(n)) return;
     H.release(root);
   }
@@ -310,7 +311,7 @@
           if (inner) repinOne(n, inner);
         }
       }
-      if (!alive(id)) releaseIfUnreferenced(id);
+      if (!alive(id)) releaseWrappers([id]);
     }
   }
 
@@ -870,30 +871,35 @@
   const escText = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
   const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/\u00a0/g, "&nbsp;");
 
-  function serialize(id, out) {
-    const kind = H.kind(id);
-    if (kind === 3) {
-      const p = H.parent(id);
-      const ptag = p >= 0 ? H.tag(p) : null;
-      out.push(ptag && RAW.has(ptag) ? H.text(id) : escText(H.text(id)));
-    } else if (kind === 8) {
-      out.push("<!--" + H.text(id) + "-->");
-    } else if (kind === 1) {
-      const tag = H.tag(id);
-      if (tag === "bmux-fragment") {
-        for (const c of H.children(id)) serialize(c, out);
-        return;
-      }
-      const svg = H.ns(id) === SVGNS;
-      out.push("<" + tag);
-      if (tag === "svg" && H.getAttr(id, "xmlns") === undefined) out.push(' xmlns="' + SVGNS + '"');
-      for (const name of H.attrNames(id)) out.push(" " + name + '="' + escAttr(H.getAttr(id, name)) + '"');
-      out.push(">");
-      if (!svg && VOID.has(tag)) return;
-      for (const c of H.children(id)) serialize(c, out);
-      out.push("</" + tag + ">");
-    } else if (kind === 9) {
-      for (const c of H.children(id)) serialize(c, out);
+  // (With a list of what comes next, nodes and end tags: trees can be deeper than the stack.)
+  function serialize(root, out) {
+    const next = [root];
+    const inside = (id) => {
+      const kids = H.children(id);
+      for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i]);
+    };
+    while (next.length > 0) {
+      const id = next.pop();
+      if (typeof id === "string") { out.push(id); continue; }
+      const kind = H.kind(id);
+      if (kind === 3) {
+        const p = H.parent(id);
+        const ptag = p >= 0 ? H.tag(p) : null;
+        out.push(ptag && RAW.has(ptag) ? H.text(id) : escText(H.text(id)));
+      } else if (kind === 8) {
+        out.push("<!--" + H.text(id) + "-->");
+      } else if (kind === 1) {
+        const tag = H.tag(id);
+        if (tag === "bmux-fragment") { inside(id); continue; }
+        const svg = H.ns(id) === SVGNS;
+        out.push("<" + tag);
+        if (tag === "svg" && H.getAttr(id, "xmlns") === undefined) out.push(' xmlns="' + SVGNS + '"');
+        for (const name of H.attrNames(id)) out.push(" " + name + '="' + escAttr(H.getAttr(id, name)) + '"');
+        out.push(">");
+        if (!svg && VOID.has(tag)) continue;
+        next.push("</" + tag + ">");
+        inside(id);
+      } else if (kind === 9) inside(id);
     }
   }
 
@@ -925,8 +931,10 @@
     if (ref !== null && ref !== undefined && H.parent(ref[ID]) !== pid) {
       throw new DOMException("The node before which the new node is to be inserted is not a child of this node.", "NotFoundError");
     }
-    for (let a = pid; a >= 0; a = H.parent(a)) {
+    for (let a = pid, steps = 1; a >= 0; a = H.parent(a), steps++) {
       if (a === cid) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
+      // (Only a node with something inside contains another one: asked in deep trees.)
+      if (steps === 32 && H.children(cid).length === 0) break;
     }
     const oldParent = H.parent(cid);
     const leaving = ceDefinitions.size && H.connected(cid) ? customIn(cid) : null;
@@ -1033,7 +1041,7 @@
     getRootNode() { let r = this[ID]; for (let p = H.parent(r); p >= 0; p = H.parent(r)) r = p; return wrap(r); }
     compareDocumentPosition(o) {
       if (o === this) return 0;
-      const chain = (n) => { const c = []; for (let id = n[ID]; id >= 0; id = H.parent(id)) c.unshift(id); return c; };
+      const chain = (n) => { const c = []; for (let id = n[ID]; id >= 0; id = H.parent(id)) c.push(id); return c.reverse(); };
       const a = chain(this), b = chain(o);
       if (a[0] !== b[0]) return 1 | 32 | (a[0] < b[0] ? 4 : 2);
       let i = 0;
@@ -1058,19 +1066,29 @@
     return out.join("");
   }
 
+  // (With a list of the nodes to copy into copies: trees can be deeper than the stack.)
   function cloneInto(node, deep) {
-    const id = node[ID];
-    const kind = H.kind(id);
-    let copy;
-    if (kind === 3) copy = H.createText(H.text(id));
-    else if (kind === 8) copy = H.createComment(H.text(id));
-    else if (kind === 1) {
-      const ns = H.ns(id);
-      copy = ns && ns !== XHTML ? H.createNS(ns, H.tag(id)) : H.create(H.tag(id));
-      for (const name of H.attrNames(id)) H.setAttr(copy, name, H.getAttr(id, name));
-      if (deep) for (const c of H.children(id)) H.insert(copy, cloneInto(wrap(c), true)[ID], -1);
-    } else throw new DOMException("cannot clone this node", "NotSupportedError");
-    return wrap(copy);
+    const next = [node[ID], -1];
+    let root = null;
+    while (next.length > 0) {
+      const into = next.pop(), id = next.pop();
+      const kind = H.kind(id);
+      let copy;
+      if (kind === 3) copy = H.createText(H.text(id));
+      else if (kind === 8) copy = H.createComment(H.text(id));
+      else if (kind === 1) {
+        const ns = H.ns(id);
+        copy = ns && ns !== XHTML ? H.createNS(ns, H.tag(id)) : H.create(H.tag(id));
+        for (const name of H.attrNames(id)) H.setAttr(copy, name, H.getAttr(id, name));
+        if (deep) {
+          const kids = H.children(id);
+          for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i], copy);
+        }
+      } else throw new DOMException("cannot clone this node", "NotSupportedError");
+      if (into >= 0) H.insert(into, copy, -1);
+      else root = wrap(copy);
+    }
+    return root;
   }
 
   const ChildNodeMethods = {
