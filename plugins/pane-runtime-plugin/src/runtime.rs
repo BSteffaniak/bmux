@@ -4972,8 +4972,77 @@ fn is_bmux_nested_share(dir: &std::path::Path) -> bool {
             == Some(std::ffi::OsStr::new("shell-integration"))
 }
 
+/// Where a pane's nested Nushell callbacks live below its share directory:
+/// outside the autoload directory, so that only the one that fits is loaded.
+const NESTED_NU_JOB_CALLBACK: &str = "nushell/bmux-callback-job.nu";
+const NESTED_NU_FOREGROUND_CALLBACK: &str = "nushell/bmux-callback-foreground.nu";
+
+/// The callback of a Nushell with `job recv` (0.104 and later).
 #[allow(clippy::literal_string_with_formatting_args)]
-const fn shell_integration_nested_nu() -> &'static str {
+const fn shell_integration_nested_nu_job_callback() -> &'static str {
+    r"# Report a lifecycle boundary and return the host's answer.
+#
+# The callback runs as a background job, which never takes the terminal. Nushell
+# hands a foreground command's terminal back only some time after it reports the
+# command's exit; a command started in between never gets the terminal at all,
+# and that can be the next callback, or the user's own command.
+def __bmux_nested_callback [operation: string, text: string, cwd: string] {
+  let shell = $nu.current-exe
+  let shell_pid = ($nu.pid | into string)
+  let job = (job spawn {
+    let answer = (try {
+      ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $shell $shell_pid $text $cwd | complete
+    } catch {|error| { exit_code: 1, stdout: '', stderr: $error.msg } })
+    $answer | job send 0 --tag (job id)
+  })
+  # An interrupted hook ends its callback too, before the next one can start.
+  let answer = (try { job recv --tag $job } catch {|error|
+    try { job kill $job }
+    { exit_code: 1, stdout: '', stderr: $error.msg }
+  })
+  # A job still listed would make `exit` warn about it.
+  while ($job in (job list | get id)) { sleep 1ms }
+  if $answer.exit_code != 0 {
+    error make --unspanned { msg: ($answer.stderr | str trim) }
+  }
+  $answer.stdout
+}
+"
+}
+
+/// The callback of an earlier Nushell, which can only run it in the foreground:
+/// a command started right after it may rarely not get the terminal.
+#[allow(clippy::literal_string_with_formatting_args)]
+const fn shell_integration_nested_nu_foreground_callback() -> &'static str {
+    r"# Report a lifecycle boundary and return the host's answer.
+def __bmux_nested_callback [operation: string, text: string, cwd: string] {
+  ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $nu.current-exe ($nu.pid | into string) $text $cwd
+}
+"
+}
+
+/// `path` as a Nushell string literal.
+fn nu_string(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The hooks of a Nushell below the pane's shell, whose callbacks are in `share`.
+fn shell_integration_nested_nu(share: &std::path::Path) -> String {
+    format!(
+        "# An earlier Nushell cannot parse the job commands, so only one file is loaded.
+const __bmux_nested_callback_path = (if ((version).major > 0) or ((version).minor >= 104) {{ {} }} else {{ {} }})
+source $__bmux_nested_callback_path
+
+{}",
+        nu_string(&share.join(NESTED_NU_JOB_CALLBACK)),
+        nu_string(&share.join(NESTED_NU_FOREGROUND_CALLBACK)),
+        shell_integration_nested_nu_hooks(),
+    )
+}
+
+#[allow(clippy::literal_string_with_formatting_args)]
+const fn shell_integration_nested_nu_hooks() -> &'static str {
     r"# Install once per Nushell process, like the Bash and Zsh integrations: an
 # inherited XDG_DATA_DIRS can list more than one bmux share directory, and
 # duplicate hooks would report every lifecycle boundary twice.
@@ -4989,14 +5058,14 @@ if (($env.APPLICATION_RESURRECTION_HOST? | default '') != '') and (($env.BMUX_SH
   }
   $env.config = ($env.config
     | upsert hooks.pre_prompt (($env.config.hooks.pre_prompt? | default []) | append {||
-        let cwd = (^$env.BMUX_SHELL_CALLBACK __shell-invocation location $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string))
+        let cwd = (__bmux_nested_callback location '' ($env.PWD | into string))
         if (($cwd | str length) > 0) { cd $cwd }
-        print --no-newline (^$env.BMUX_SHELL_CALLBACK __shell-invocation prompt $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string))
+        print --no-newline (__bmux_nested_callback prompt '' ($env.PWD | into string))
       })
     | upsert hooks.pre_execution (($env.config.hooks.pre_execution? | default []) | append {||
         let text = (commandline)
         if (($text | str trim | str length) > 0) {
-          let started = (^$env.BMUX_SHELL_CALLBACK __shell-invocation start $nu.current-exe ($nu.pid | into string) $text ($env.PWD | into string))
+          let started = (__bmux_nested_callback start $text ($env.PWD | into string))
         }
       }))
 }
@@ -8764,10 +8833,22 @@ impl SessionRuntimeManager {
             if let Some(root) = &shell_integration_root {
                 let share = root.join("nested-share");
                 let config = share.join("nushell/vendor/autoload/bmux.nu");
-                if let Err(error) =
-                    write_shell_integration_file(&config, shell_integration_nested_nu())
-                {
-                    warn!(%error, "nested shell integration unavailable");
+                // The hooks last: they load one of the callbacks.
+                let hooks = shell_integration_nested_nu(&share);
+                for (path, contents) in [
+                    (
+                        share.join(NESTED_NU_JOB_CALLBACK),
+                        shell_integration_nested_nu_job_callback(),
+                    ),
+                    (
+                        share.join(NESTED_NU_FOREGROUND_CALLBACK),
+                        shell_integration_nested_nu_foreground_callback(),
+                    ),
+                    (config, hooks.as_str()),
+                ] {
+                    if let Err(error) = write_shell_integration_file(&path, contents) {
+                        warn!(%error, "nested shell integration unavailable");
+                    }
                 }
                 let fish_config = share.join("fish/vendor_conf.d/bmux.fish");
                 if let Err(error) = write_shell_integration_file(
@@ -25269,7 +25350,7 @@ exit 7"#
 
     #[test]
     fn nested_nu_integration_installs_once_per_process() {
-        let config = shell_integration_nested_nu();
+        let config = shell_integration_nested_nu_hooks();
 
         // An inherited XDG_DATA_DIRS (bmux started inside a bmux pane) can
         // autoload this file twice; doubled hooks would report each boundary
@@ -25286,10 +25367,42 @@ exit 7"#
         // without waiting for it: the start callback then raced the command it
         // announces (and the prompt callback the next command), and on a loaded
         // host the application's handshake reached the host first.
-        let config = shell_integration_nested_nu();
-        let calls = config.matches("^$env.BMUX_SHELL_CALLBACK").count();
+        let hooks = shell_integration_nested_nu_hooks();
+        assert!(!hooks.contains("BMUX_SHELL_CALLBACK __"));
+        let calls = hooks.matches("__bmux_nested_callback ").count();
         assert_eq!(calls, 3);
-        assert_eq!(config.matches("(^$env.BMUX_SHELL_CALLBACK").count(), calls);
+        assert_eq!(hooks.matches("(__bmux_nested_callback ").count(), calls);
+    }
+
+    /// A callback in the foreground can leave the terminal with its dead process
+    /// group when the next command starts: that one never gets it.
+    #[test]
+    fn nested_nu_callbacks_never_take_the_terminal() {
+        let job = shell_integration_nested_nu_job_callback();
+        let (before, body) = job.split_once("(job spawn {").unwrap();
+        let (body, after) = body.split_once("\n  })").unwrap();
+        assert_eq!(body.matches("^$env.BMUX_SHELL_CALLBACK").count(), 1);
+        // No other external command, whose terminal would come back late too.
+        for outside in [before, after, shell_integration_nested_nu_hooks()] {
+            let code = outside
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'));
+            assert!(code.clone().all(|line| !line.contains('^')), "{outside}");
+        }
+    }
+
+    #[test]
+    fn nested_nu_integration_loads_the_callback_its_version_can_parse() {
+        let share = std::path::Path::new(r#"/a b/it's "x"\y"#);
+        let config = shell_integration_nested_nu(share);
+        let selection = config.lines().nth(1).unwrap();
+        assert!(selection.contains("((version).minor >= 104)"));
+        let (job, foreground) = selection.split_once(" else ").unwrap();
+        assert!(job.ends_with(r#"{ "/a b/it's \"x\"\\y/nushell/bmux-callback-job.nu" }"#));
+        assert!(foreground.ends_with(r#"\\y/nushell/bmux-callback-foreground.nu" })"#));
+        // An earlier Nushell reports an error for commands it does not know.
+        assert!(!shell_integration_nested_nu_foreground_callback().contains("job"));
+        assert!(!config.contains("(job "));
     }
 
     #[test]
