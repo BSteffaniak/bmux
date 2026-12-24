@@ -104,6 +104,16 @@ pub struct SelectionData {
     pub direction: SelectionDirection,
 }
 
+/// What is left of extracting or cloning a range's contents, with the node it goes into.
+enum Contents {
+    /// Everything between two points.
+    Between(BoundaryPoint, BoundaryPoint, NodeId),
+    /// Nodes with their subtrees.
+    Whole(Vec<NodeId>, NodeId),
+    /// The start of a node, up to a point.
+    Last(NodeId, BoundaryPoint, NodeId),
+}
+
 impl Dom {
     // ----- Boundary points --------------------------------------------------------------
 
@@ -209,14 +219,7 @@ impl Dom {
     /// * [`DomError::InvalidState`] for a released range.
     pub fn common_ancestor_container(&self, range: RangeId) -> DomResult<NodeId> {
         let r = self.range_data(range)?;
-        let mut container = r.start.node;
-        while !self.is_inclusive_ancestor(container, r.end.node) {
-            match self.node(container).parent {
-                Some(parent) => container = parent,
-                None => break,
-            }
-        }
-        Ok(container)
+        Ok(self.paths_part(r.start.node, r.end.node).0)
     }
 
     fn validate_boundary(&self, node: NodeId, offset: usize) -> DomResult<()> {
@@ -573,18 +576,10 @@ impl Dom {
         start: BoundaryPoint,
         end: BoundaryPoint,
     ) -> BoundaryPoint {
-        if self.is_inclusive_ancestor(start.node, end.node) {
-            return start;
+        match self.paths_part(start.node, end.node) {
+            (common, Some(first), _) => BoundaryPoint::new(common, self.index(first) + 1),
+            (_, None, _) => start,
         }
-        let mut reference = start.node;
-        while let Some(parent) = self.node(reference).parent {
-            if self.is_inclusive_ancestor(parent, end.node) {
-                break;
-            }
-            reference = parent;
-        }
-        let parent = self.node(reference).parent.unwrap_or(reference);
-        BoundaryPoint::new(parent, self.index(reference) + 1)
     }
 
     /// `deleteContents()`.
@@ -633,26 +628,13 @@ impl Dom {
         start: BoundaryPoint,
         end: BoundaryPoint,
     ) -> DomResult<(Option<NodeId>, Vec<NodeId>, Option<NodeId>)> {
-        let mut common = start.node;
-        while !self.is_inclusive_ancestor(common, end.node) {
-            common = self.node(common).parent.unwrap_or(common);
-        }
-        let first_partial = if self.is_inclusive_ancestor(start.node, end.node) {
-            None
-        } else {
-            self.children(common)
-                .find(|&c| self.is_partially_contained(c, start, end))
-        };
-        let last_partial = if self.is_inclusive_ancestor(end.node, start.node) {
-            None
-        } else {
-            self.children(common)
-                .filter(|&c| self.is_partially_contained(c, start, end))
-                .last()
-        };
-        let contained: Vec<NodeId> = self
-            .children(common)
-            .filter(|&c| self.is_contained(c, start, end))
+        // A partially contained child is one above only one of the two points.
+        let (common, first_partial, last_partial) = self.paths_part(start.node, end.node);
+        let first_index = first_partial.map_or(start.offset, |first| self.index(first) + 1);
+        let end_index = last_partial.map_or(end.offset, |last| self.index(last));
+        let contained: Vec<NodeId> = (self.children(common))
+            .skip(first_index)
+            .take(end_index.saturating_sub(first_index))
             .collect();
         if contained
             .iter()
@@ -661,6 +643,24 @@ impl Dom {
             return Err(DomError::HierarchyRequest);
         }
         Ok((first_partial, contained, last_partial))
+    }
+
+    /// The lowest inclusive ancestor of both `a` and `b`, with its children above each (none
+    /// for a node that is that ancestor).
+    fn paths_part(&self, a: NodeId, b: NodeId) -> (NodeId, Option<NodeId>, Option<NodeId>) {
+        let above_a: Vec<NodeId> = self.inclusive_ancestors(a).collect();
+        let above_b: Vec<NodeId> = self.inclusive_ancestors(b).collect();
+        let shared = (above_a.iter().rev())
+            .zip(above_b.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let above = |path: &[NodeId]| path.iter().rev().nth(shared).copied();
+        let common = above_a.iter().rev().nth(shared.saturating_sub(1));
+        (
+            common.copied().unwrap_or(a),
+            above(&above_a),
+            above(&above_b),
+        )
     }
 
     fn clone_with_data(&mut self, node: NodeId, data: String) -> NodeId {
@@ -691,52 +691,95 @@ impl Dom {
         start: BoundaryPoint,
         end: BoundaryPoint,
     ) -> DomResult<(NodeId, Option<BoundaryPoint>)> {
+        let point = if start == end {
+            None
+        } else if start.node == end.node && self.is_character_data(start.node) {
+            Some(start)
+        } else {
+            Some(self.new_position_after_removal(start, end))
+        };
+        Ok((self.contents_between(start, end, true)?, point))
+    }
+
+    /// The contents of `(start, end)` in a new fragment: moved there to `extract` them, or
+    /// cloned. The partially contained nodes wait in a list, not on the stack: there is one
+    /// pair of them per level of the tree.
+    fn contents_between(
+        &mut self,
+        start: BoundaryPoint,
+        end: BoundaryPoint,
+        extract: bool,
+    ) -> DomResult<NodeId> {
         let document = self.node(start.node).owner;
         let fragment = self.create_document_fragment(document);
-        if start == end {
-            return Ok((fragment, None));
-        }
-        if start.node == end.node && self.is_character_data(start.node) {
-            let data = self.substring_data(start.node, start.offset, end.offset - start.offset)?;
-            let copy = self.clone_with_data(start.node, data);
-            self.append_unchecked(fragment, copy);
-            self.replace_data_internal(start.node, start.offset, end.offset - start.offset, "");
-            return Ok((fragment, Some(start)));
-        }
-        let (first, contained, last) = self.range_children_parts(start, end)?;
-        let new_point = self.new_position_after_removal(start, end);
-        if let Some(first) = first {
-            if self.is_character_data(first) {
-                let len = self.length(start.node);
-                let data = self.substring_data(start.node, start.offset, len - start.offset)?;
-                let copy = self.clone_with_data(start.node, data);
-                self.append_unchecked(fragment, copy);
-                self.replace_data_internal(start.node, start.offset, len - start.offset, "");
-            } else {
-                let copy = self.clone_node_into(first, None, false, None);
-                self.append_unchecked(fragment, copy);
-                let len = self.length(first);
-                let (sub, _) = self.extract_between(start, BoundaryPoint::new(first, len))?;
-                self.append_unchecked(copy, sub);
+        let mut work = vec![Contents::Between(start, end, fragment)];
+        while let Some(step) = work.pop() {
+            match step {
+                Contents::Between(start, end, _) if start == end => {}
+                Contents::Between(start, end, into)
+                    if start.node == end.node && self.is_character_data(start.node) =>
+                {
+                    self.part_of_data(start, end.offset, into, extract)?;
+                }
+                Contents::Between(start, end, into) => {
+                    let (first, contained, last) = self.range_children_parts(start, end)?;
+                    work.extend(last.map(|last| Contents::Last(last, end, into)));
+                    work.push(Contents::Whole(contained, into));
+                    let Some(first) = first else {
+                        continue;
+                    };
+                    if self.is_character_data(first) {
+                        let length = self.length(start.node);
+                        self.part_of_data(start, length, into, extract)?;
+                    } else {
+                        let copy = self.clone_node_into(first, None, false, None);
+                        self.append_unchecked(into, copy);
+                        let end = BoundaryPoint::new(first, self.length(first));
+                        work.push(Contents::Between(start, end, copy));
+                    }
+                }
+                Contents::Whole(nodes, into) => {
+                    for node in nodes {
+                        let node = if extract {
+                            node
+                        } else {
+                            self.clone_node_into(node, None, true, None)
+                        };
+                        self.append_unchecked(into, node);
+                    }
+                }
+                Contents::Last(last, end, into) => {
+                    let start = BoundaryPoint::new(last, 0);
+                    if self.is_character_data(last) {
+                        self.part_of_data(start, end.offset, into, extract)?;
+                    } else {
+                        let copy = self.clone_node_into(last, None, false, None);
+                        self.append_unchecked(into, copy);
+                        work.push(Contents::Between(start, end, copy));
+                    }
+                }
             }
         }
-        for child in contained {
-            self.append_unchecked(fragment, child);
+        Ok(fragment)
+    }
+
+    /// Appends to `into` a copy of the character data node at `start` with its data up to
+    /// `end`, which is deleted from the node itself to `extract` it.
+    fn part_of_data(
+        &mut self,
+        start: BoundaryPoint,
+        end: usize,
+        into: NodeId,
+        extract: bool,
+    ) -> DomResult<()> {
+        let count = end - start.offset;
+        let data = self.substring_data(start.node, start.offset, count)?;
+        let copy = self.clone_with_data(start.node, data);
+        self.append_unchecked(into, copy);
+        if extract {
+            self.replace_data_internal(start.node, start.offset, count, "");
         }
-        if let Some(last) = last {
-            if self.is_character_data(last) {
-                let data = self.substring_data(end.node, 0, end.offset)?;
-                let copy = self.clone_with_data(end.node, data);
-                self.append_unchecked(fragment, copy);
-                self.replace_data_internal(end.node, 0, end.offset, "");
-            } else {
-                let copy = self.clone_node_into(last, None, false, None);
-                self.append_unchecked(fragment, copy);
-                let (sub, _) = self.extract_between(BoundaryPoint::new(last, 0), end)?;
-                self.append_unchecked(copy, sub);
-            }
-        }
-        Ok((fragment, Some(new_point)))
+        Ok(())
     }
 
     /// `cloneContents()`.
@@ -746,53 +789,7 @@ impl Dom {
     /// * [`DomError::HierarchyRequest`] when a doctype would be cloned.
     pub fn clone_contents(&mut self, range: RangeId) -> DomResult<NodeId> {
         let r = self.range_data(range)?;
-        self.clone_between(r.start, r.end)
-    }
-
-    fn clone_between(&mut self, start: BoundaryPoint, end: BoundaryPoint) -> DomResult<NodeId> {
-        let document = self.node(start.node).owner;
-        let fragment = self.create_document_fragment(document);
-        if start == end {
-            return Ok(fragment);
-        }
-        if start.node == end.node && self.is_character_data(start.node) {
-            let data = self.substring_data(start.node, start.offset, end.offset - start.offset)?;
-            let copy = self.clone_with_data(start.node, data);
-            self.append_unchecked(fragment, copy);
-            return Ok(fragment);
-        }
-        let (first, contained, last) = self.range_children_parts(start, end)?;
-        if let Some(first) = first {
-            if self.is_character_data(first) {
-                let len = self.length(start.node);
-                let data = self.substring_data(start.node, start.offset, len - start.offset)?;
-                let copy = self.clone_with_data(start.node, data);
-                self.append_unchecked(fragment, copy);
-            } else {
-                let copy = self.clone_node_into(first, None, false, None);
-                self.append_unchecked(fragment, copy);
-                let len = self.length(first);
-                let sub = self.clone_between(start, BoundaryPoint::new(first, len))?;
-                self.append_unchecked(copy, sub);
-            }
-        }
-        for child in contained {
-            let copy = self.clone_node_into(child, None, true, None);
-            self.append_unchecked(fragment, copy);
-        }
-        if let Some(last) = last {
-            if self.is_character_data(last) {
-                let data = self.substring_data(end.node, 0, end.offset)?;
-                let copy = self.clone_with_data(end.node, data);
-                self.append_unchecked(fragment, copy);
-            } else {
-                let copy = self.clone_node_into(last, None, false, None);
-                self.append_unchecked(fragment, copy);
-                let sub = self.clone_between(BoundaryPoint::new(last, 0), end)?;
-                self.append_unchecked(copy, sub);
-            }
-        }
-        Ok(fragment)
+        self.contents_between(r.start, r.end, false)
     }
 
     /// `insertNode(node)`.

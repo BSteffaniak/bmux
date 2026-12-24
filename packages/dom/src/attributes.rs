@@ -433,17 +433,17 @@ impl Dom {
         match local.as_str() {
             "id" => {
                 let old_id = self.element_data(element).and_then(|d| d.id);
-                let root = self.root(element);
-                let indexed = matches!(
-                    self.node(root).data,
-                    NodeData::Document(_) | NodeData::ShadowRoot(_)
-                );
-                if indexed && let Some(old_id) = old_id {
+                let root = self.tree_scope(element);
+                if let Some(root) = root
+                    && let Some(old_id) = old_id
+                {
                     self.id_index_remove(root, old_id, element);
                 }
                 self.update_attribute_caches(element, name.local, new);
                 let new_id = self.element_data(element).and_then(|d| d.id);
-                if indexed && let Some(new_id) = new_id {
+                if let Some(root) = root
+                    && let Some(new_id) = new_id
+                {
                     self.id_index_add(root, new_id, element);
                 }
                 if connected {
@@ -482,9 +482,8 @@ impl Dom {
                 }
             }
             "name" if self.is_html_element(element, "slot") => {
-                let root = self.root(element);
-                if self.node(root).is_shadow_root() {
-                    self.assign_slottables_for_tree(root);
+                if self.in_shadow_tree(element) {
+                    self.assign_slottables_for_tree(self.root(element));
                 }
                 if connected {
                     self.invalidations
@@ -561,18 +560,25 @@ impl Dom {
         }
     }
 
-    /// Add (or remove) the ids in `node`'s inclusive descendants to `root`'s index.
-    pub(crate) fn index_ids(&mut self, node: NodeId, root: NodeId, add: bool) {
-        let ids: Vec<(Atom, NodeId)> = self
-            .inclusive_descendants(node)
-            .filter_map(|d| self.element_data(d).and_then(|e| e.id).map(|id| (id, d)))
-            .collect();
-        for (id, element) in ids {
-            if add {
-                self.id_index_add(root, id, element);
-            } else {
-                self.id_index_remove(root, id, element);
+    /// Add (or remove) `node`'s inclusive descendants to the tree of `root`, a document or
+    /// shadow root: the flags that say so, and the ids in its index.
+    pub(crate) fn index_tree(&mut self, node: NodeId, root: NodeId, add: bool) {
+        let scope = if self.node(root).is_document() {
+            NodeFlags::IN_DOCUMENT
+        } else {
+            NodeFlags::IN_SHADOW_TREE
+        };
+        let mut next = Some(node);
+        while let Some(current) = next {
+            self.node_mut(current).flags.set(scope, add);
+            if let Some(id) = self.element_data(current).and_then(|e| e.id) {
+                if add {
+                    self.id_index_add(root, id, current);
+                } else {
+                    self.id_index_remove(root, id, current);
+                }
             }
+            next = self.next_in_tree(current, node);
         }
     }
 

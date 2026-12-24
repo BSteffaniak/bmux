@@ -1129,10 +1129,25 @@ impl Dom {
     #[must_use]
     pub fn root(&self, node: NodeId) -> NodeId {
         let mut current = node;
-        while let Some(parent) = self.node(current).parent {
+        loop {
+            let n = self.node(current);
+            if n.flags.contains(NodeFlags::IN_DOCUMENT) {
+                return n.owner;
+            }
+            let Some(parent) = n.parent else {
+                return current;
+            };
             current = parent;
         }
-        current
+    }
+
+    /// The document or shadow root whose tree holds `node`: `None` for one in a fragment or
+    /// a detached element, found without a look at its ancestors.
+    pub(crate) fn tree_scope(&self, node: NodeId) -> Option<NodeId> {
+        let n = self.node(node);
+        let scoped = NodeFlags(NodeFlags::IN_DOCUMENT.0 | NodeFlags::IN_SHADOW_TREE.0);
+        let root = matches!(n.data, NodeData::Document(_) | NodeData::ShadowRoot(_));
+        (root || n.flags.intersects(scoped)).then(|| self.root(node))
     }
 
     /// The *shadow-including root*: the root, crossing from shadow roots to hosts.

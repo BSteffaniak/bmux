@@ -320,6 +320,22 @@ impl Dom {
     }
 }
 
+/// What is left to serialize.
+enum Serialize {
+    /// A node with its subtree.
+    Node(NodeId),
+    /// A node and the siblings after it, with their subtrees.
+    Siblings(NodeId),
+    /// A node's shadow root and children.
+    Children(NodeId),
+    /// A node's children (or template contents).
+    Content(NodeId),
+    /// An element's end tag.
+    EndTag(NodeId),
+    /// The end of a shadow root's template.
+    EndShadow,
+}
+
 /// Serialization options.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SerializeOptions<'a> {
@@ -380,19 +396,60 @@ impl Dom {
     #[must_use]
     pub fn serialize_children(&self, node: NodeId, options: SerializeOptions<'_>) -> String {
         let mut out = String::new();
-        self.serialize_children_into(node, options, &mut out);
+        self.serialize_steps(vec![Serialize::Children(node)], options, &mut out);
         out
     }
 
-    fn serialize_children_into(
+    /// Serializes what `steps` say, the last first. (A list, not recursion: trees can be
+    /// deeper than the stack.)
+    fn serialize_steps(
+        &self,
+        mut steps: Vec<Serialize>,
+        options: SerializeOptions<'_>,
+        out: &mut String,
+    ) {
+        while let Some(step) = steps.pop() {
+            match step {
+                Serialize::Node(node) => self.serialize_start(node, options, &mut steps, out),
+                Serialize::Siblings(node) => {
+                    if let Some(next) = self.node(node).next_sibling {
+                        steps.push(Serialize::Siblings(next));
+                    }
+                    self.serialize_start(node, options, &mut steps, out);
+                }
+                Serialize::Children(node) => {
+                    self.serialize_shadow(node, options, &mut steps, out);
+                }
+                Serialize::Content(node) => {
+                    let container = self
+                        .element_data(node)
+                        .and_then(|d| d.template_contents)
+                        .filter(|_| self.is_html_element(node, "template"))
+                        .unwrap_or(node);
+                    steps.extend(self.node(container).first_child.map(Serialize::Siblings));
+                }
+                Serialize::EndTag(node) => {
+                    out.push_str("</");
+                    out.push_str(&self.serialized_tag(node));
+                    out.push('>');
+                }
+                Serialize::EndShadow => out.push_str("</template>"),
+            }
+        }
+    }
+
+    /// The children of `node`: its shadow root first, where `options` ask for it.
+    fn serialize_shadow(
         &self,
         node: NodeId,
         options: SerializeOptions<'_>,
+        steps: &mut Vec<Serialize>,
         out: &mut String,
     ) {
         if self.node(node).is_element() && serializes_as_void(self, node) {
             return;
         }
+        steps.push(Serialize::Content(node));
         if let Some(shadow) = self.shadow_root(node)
             && let Some(data) = self.shadow_data(shadow)
             && ((options.serializable_shadow_roots && data.serializable)
@@ -414,28 +471,33 @@ impl Dom {
                 out.push_str(" shadowrootclonable=\"\"");
             }
             out.push('>');
-            self.serialize_children_into(shadow, options, out);
-            out.push_str("</template>");
-        }
-        let container = self
-            .element_data(node)
-            .and_then(|d| d.template_contents)
-            .filter(|_| self.is_html_element(node, "template"))
-            .unwrap_or(node);
-        for child in self.children(container) {
-            self.serialize_node_into(child, options, out);
+            steps.push(Serialize::EndShadow);
+            steps.push(Serialize::Children(shadow));
         }
     }
 
-    fn serialize_node_into(&self, node: NodeId, options: SerializeOptions<'_>, out: &mut String) {
+    /// The name an element's tags take.
+    fn serialized_tag(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+        match self.element_data(node).map(|data| data.name) {
+            Some(name) if matches!(name.ns, Ns::Html | Ns::Svg | Ns::MathMl) => {
+                self.atom(name.local).into()
+            }
+            _ => self.qualified_name(node).unwrap_or_default().into(),
+        }
+    }
+
+    /// `node` up to its children, which go to `steps` with its end tag.
+    fn serialize_start(
+        &self,
+        node: NodeId,
+        options: SerializeOptions<'_>,
+        steps: &mut Vec<Serialize>,
+        out: &mut String,
+    ) {
         match &self.node(node).data {
             NodeData::Element(data) => {
-                let tag = match data.name.ns {
-                    Ns::Html | Ns::Svg | Ns::MathMl => self.atom(data.name.local).to_string(),
-                    _ => self.qualified_name(node).unwrap_or_default(),
-                };
                 out.push('<');
-                out.push_str(&tag);
+                out.push_str(&self.serialized_tag(node));
                 for attr in &data.attrs {
                     out.push(' ');
                     let local = self.atom(attr.name.local);
@@ -464,10 +526,8 @@ impl Dom {
                 if serializes_as_void(self, node) {
                     return;
                 }
-                self.serialize_children_into(node, options, out);
-                out.push_str("</");
-                out.push_str(&tag);
-                out.push('>');
+                steps.push(Serialize::EndTag(node));
+                steps.push(Serialize::Children(node));
             }
             NodeData::Text(text) | NodeData::CData(text) => {
                 let literal = self.parent(node).is_some_and(|p| {
@@ -507,9 +567,7 @@ impl Dom {
                 out.push('>');
             }
             NodeData::Document(_) | NodeData::Fragment { .. } | NodeData::ShadowRoot(_) => {
-                for child in self.children(node) {
-                    self.serialize_node_into(child, options, out);
-                }
+                steps.extend(self.node(node).first_child.map(Serialize::Siblings));
             }
         }
     }
@@ -524,7 +582,8 @@ impl Dom {
     #[must_use]
     pub fn outer_html(&self, node: NodeId) -> String {
         let mut out = String::new();
-        self.serialize_node_into(node, SerializeOptions::default(), &mut out);
+        let options = SerializeOptions::default();
+        self.serialize_steps(vec![Serialize::Node(node)], options, &mut out);
         out
     }
 

@@ -590,11 +590,13 @@ impl Dom {
             if self.is_slot_in_shadow_tree(parent) && self.assigned_nodes_empty(parent) {
                 self.signal_slot_change(parent);
             }
-            let root = self.root(parent);
-            if self.node(root).is_shadow_root() && self.subtree_has_slot(n) {
-                self.assign_slottables_for_tree(root);
+            if let Some(root) = self.tree_scope(parent) {
+                self.index_tree(n, root, true);
+                if self.node(root).is_shadow_root() && self.subtree_has_slot(n) {
+                    self.assign_slottables_for_tree(root);
+                }
             }
-            self.insertion_steps(n, parent, root);
+            self.insertion_steps(n, parent);
         }
         if !suppress_observers && !self.registrations.is_empty() {
             self.queue_tree_mutation_record(parent, nodes.to_vec(), Vec::new(), previous, child);
@@ -604,13 +606,7 @@ impl Dom {
 
     /// The insertion steps for `node` (just linked under `parent`) and its shadow-including
     /// descendants.
-    fn insertion_steps(&mut self, node: NodeId, parent: NodeId, root: NodeId) {
-        if matches!(
-            self.node(root).data,
-            NodeData::Document(_) | NodeData::ShadowRoot(_)
-        ) {
-            self.index_ids(node, root, true);
-        }
+    fn insertion_steps(&mut self, node: NodeId, parent: NodeId) {
         let connected = self.node(parent).flags.contains(NodeFlags::CONNECTED);
         if connected {
             let n = self.node(node);
@@ -683,7 +679,7 @@ impl Dom {
         self.iterators_pre_remove(node);
         let old_previous = self.node(node).prev_sibling;
         let old_next = self.node(node).next_sibling;
-        let old_root = self.root(parent);
+        let old_root = self.tree_scope(parent);
         let was_connected = self.node(node).flags.contains(NodeFlags::CONNECTED);
         self.unlink(node);
         if was_connected {
@@ -700,11 +696,14 @@ impl Dom {
         if self.is_slot_in_shadow_tree(parent) && self.assigned_nodes_empty(parent) {
             self.signal_slot_change(parent);
         }
-        if self.node(old_root).is_shadow_root() && self.subtree_has_slot(node) {
-            self.assign_slottables_for_tree(old_root);
-            self.assign_slottables_for_tree(node);
+        if let Some(root) = old_root {
+            if self.node(root).is_shadow_root() && self.subtree_has_slot(node) {
+                self.assign_slottables_for_tree(root);
+                self.assign_slottables_for_tree(node);
+            }
+            self.index_tree(node, root, false);
         }
-        self.removing_steps(node, parent, old_root, was_connected);
+        self.removing_steps(node, parent, was_connected);
         if !self.registrations.is_empty() {
             let ancestors: Vec<NodeId> = self.inclusive_ancestors(parent).collect();
             self.add_transient_observers(&ancestors, node);
@@ -725,19 +724,7 @@ impl Dom {
         }
     }
 
-    fn removing_steps(
-        &mut self,
-        node: NodeId,
-        old_parent: NodeId,
-        old_root: NodeId,
-        was_connected: bool,
-    ) {
-        if matches!(
-            self.node(old_root).data,
-            NodeData::Document(_) | NodeData::ShadowRoot(_)
-        ) {
-            self.index_ids(node, old_root, false);
-        }
+    fn removing_steps(&mut self, node: NodeId, old_parent: NodeId, was_connected: bool) {
         // The parser's form association does not survive a move.
         if let Some(data) = self.element_data_mut(node) {
             data.form_owner = None;
@@ -796,10 +783,16 @@ impl Dom {
     }
 
     pub(crate) fn adopt_into(&mut self, node: NodeId, document: NodeId) {
-        if self.node(node).parent.is_some() {
-            self.remove_node(node, false);
-        }
-        if self.node(node).owner != document {
+        // (Every insertion comes here, and few have more to adopt: the list starts empty.)
+        let mut work = Vec::new();
+        let mut next = Some((node, document));
+        while let Some((node, document)) = next.take().or_else(|| work.pop()) {
+            if self.node(node).parent.is_some() {
+                self.remove_node(node, false);
+            }
+            if self.node(node).owner == document {
+                continue;
+            }
             let mut contents = Vec::new();
             for d in self.shadow_including_inclusive_descendants(node) {
                 self.node_mut(d).owner = document;
@@ -813,11 +806,7 @@ impl Dom {
             // document's template contents owner.
             if !contents.is_empty() {
                 let owner = self.template_contents_owner(document);
-                for c in contents {
-                    if self.node(c).owner != owner {
-                        self.adopt_into(c, owner);
-                    }
-                }
+                work.extend(contents.into_iter().rev().map(|c| (c, owner)));
             }
         }
     }
@@ -847,7 +836,7 @@ impl Dom {
         Ok(self.clone_node_into(node, None, deep, None))
     }
 
-    /// *Clone a node*.
+    /// *Clone a node*. (Work waits on a list, not the stack: trees can be deeper than it.)
     pub(crate) fn clone_node_into(
         &mut self,
         node: NodeId,
@@ -856,16 +845,37 @@ impl Dom {
         parent: Option<NodeId>,
     ) -> NodeId {
         let document = document.unwrap_or_else(|| self.node(node).owner);
+        let mut work = Vec::new();
+        let copy = self.clone_one_into(node, document, subtree, parent, &mut work);
+        while let Some((node, document, parent)) = work.pop() {
+            self.clone_one_into(node, document, true, Some(parent), &mut work);
+        }
+        copy
+    }
+
+    /// Clones `node` itself under `parent` and, for a `subtree`, adds what is below it to
+    /// `work`: the nodes to clone whole, their documents and their parents, last first. (The
+    /// contents of a clonable shadow root always follow.)
+    fn clone_one_into(
+        &mut self,
+        node: NodeId,
+        document: NodeId,
+        subtree: bool,
+        parent: Option<NodeId>,
+        work: &mut Vec<(NodeId, NodeId, NodeId)>,
+    ) -> NodeId {
         let copy = self.clone_single_node(node, document);
-        self.cloning_steps(node, copy, subtree);
+        let contents = self.cloning_steps(node, copy, subtree);
         if let Some(parent) = parent {
             self.insert_node(copy, parent, None, false);
         }
+        let start = work.len();
+        if let Some((contents, copy_contents)) = contents {
+            let owner = self.node(copy_contents).owner;
+            work.extend(self.children(contents).map(|c| (c, owner, copy_contents)));
+        }
         if subtree {
-            let children: Vec<NodeId> = self.children(node).collect();
-            for child in children {
-                self.clone_node_into(child, Some(document), true, Some(copy));
-            }
+            work.extend(self.children(node).map(|c| (c, document, copy)));
         }
         let shadow = self.element_data(node).and_then(|data| data.shadow_root);
         if let Some(shadow) = shadow
@@ -884,12 +894,10 @@ impl Dom {
                 if let NodeData::ShadowRoot(d) = &mut self.node_mut(copy_shadow).data {
                     d.declarative = declarative;
                 }
-                let children: Vec<NodeId> = self.children(shadow).collect();
-                for child in children {
-                    self.clone_node_into(child, Some(document), true, Some(copy_shadow));
-                }
+                work.extend(self.children(shadow).map(|c| (c, document, copy_shadow)));
             }
         }
+        work[start..].reverse();
         copy
     }
 
@@ -931,11 +939,15 @@ impl Dom {
         self.alloc(Some(document), data)
     }
 
-    /// The HTML cloning steps: form state, script flags and template contents.
-    fn cloning_steps(&mut self, node: NodeId, copy: NodeId, subtree: bool) {
-        let Some(source) = self.element_data(node) else {
-            return;
-        };
+    /// The HTML cloning steps: form state, script flags and template contents (the two
+    /// fragments between which the caller clones, for a `subtree`).
+    fn cloning_steps(
+        &mut self,
+        node: NodeId,
+        copy: NodeId,
+        subtree: bool,
+    ) -> Option<(NodeId, NodeId)> {
+        let source = self.element_data(node)?;
         let form = source.form.clone();
         let script = source.script;
         let contents = source.template_contents;
@@ -945,16 +957,11 @@ impl Dom {
             }
             data.script.already_started = script.already_started;
         }
-        if subtree
-            && let Some(contents) = contents
-            && let Some(copy_contents) = self.element_data(copy).and_then(|d| d.template_contents)
-        {
-            let owner = self.node(copy_contents).owner;
-            let children: Vec<NodeId> = self.children(contents).collect();
-            for child in children {
-                self.clone_node_into(child, Some(owner), true, Some(copy_contents));
-            }
+        if !subtree {
+            return None;
         }
+        let copy_contents = self.element_data(copy).and_then(|d| d.template_contents);
+        contents.zip(copy_contents)
     }
 
     // ----- Normalize, text content, character data -----------------------------------------
@@ -1281,11 +1288,31 @@ impl Dom {
     /// `isEqualNode(other)`.
     #[must_use]
     pub fn is_equal_node(&self, a: NodeId, b: NodeId) -> bool {
+        let mut pairs = vec![(a, b)];
+        while let Some((a, b)) = pairs.pop() {
+            if !self.is_equal_alone(a, b) {
+                return false;
+            }
+            let mut ca = self.children(a);
+            let mut cb = self.children(b);
+            loop {
+                match (ca.next(), cb.next()) {
+                    (None, None) => break,
+                    (Some(x), Some(y)) => pairs.push((x, y)),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether two nodes are equal but for their children.
+    fn is_equal_alone(&self, a: NodeId, b: NodeId) -> bool {
         let (na, nb) = (self.node(a), self.node(b));
         if na.node_type() != nb.node_type() {
             return false;
         }
-        let same = match (&na.data, &nb.data) {
+        match (&na.data, &nb.data) {
             (NodeData::Doctype(x), NodeData::Doctype(y)) => x == y,
             (NodeData::Element(x), NodeData::Element(y)) => Self::elements_equal(x, y),
             (
@@ -1299,18 +1326,6 @@ impl Dom {
             | (NodeData::CData(x), NodeData::CData(y))
             | (NodeData::Comment(x), NodeData::Comment(y)) => x == y,
             _ => true,
-        };
-        if !same {
-            return false;
-        }
-        let mut ca = self.children(a);
-        let mut cb = self.children(b);
-        loop {
-            match (ca.next(), cb.next()) {
-                (None, None) => return true,
-                (Some(x), Some(y)) if self.is_equal_node(x, y) => {}
-                _ => return false,
-            }
         }
     }
 
@@ -1330,43 +1345,41 @@ impl Dom {
     #[must_use]
     pub fn lookup_namespace_uri(&self, node: NodeId, prefix: Option<&str>) -> Option<String> {
         let prefix = prefix.filter(|p| !p.is_empty());
-        match &self.node(node).data {
-            NodeData::Element(data) => {
-                if prefix == Some("xml") {
-                    return Some(crate::node::XML_NS.to_string());
-                }
-                if prefix == Some("xmlns") {
-                    return Some(crate::node::XMLNS_NS.to_string());
-                }
-                let element_prefix = data.name.prefix.map(|p| self.atom(p));
-                if data.name.ns != Ns::None && element_prefix == prefix {
-                    return Some(data.name.ns.url(&self.atoms).to_string());
-                }
-                for attr in &data.attrs {
-                    if attr.name.ns != Ns::Xmlns {
-                        continue;
-                    }
-                    let attr_prefix = attr.name.prefix.map(|p| self.atom(p));
-                    let local = self.atom(attr.name.local);
-                    let matches = prefix.map_or_else(
-                        || attr_prefix.is_none() && local == "xmlns",
-                        |p| attr_prefix == Some("xmlns") && local == p,
-                    );
-                    if matches {
-                        return (!attr.value.is_empty()).then(|| attr.value.clone());
-                    }
-                }
-                self.parent_element(node)
-                    .and_then(|p| self.lookup_namespace_uri(p, prefix))
-            }
-            NodeData::Document(_) => self
-                .document_element(node)
-                .and_then(|e| self.lookup_namespace_uri(e, prefix)),
+        let mut element = match &self.node(node).data {
+            NodeData::Element(_) => Some(node),
+            NodeData::Document(_) => self.document_element(node),
             NodeData::Doctype(_) | NodeData::Fragment { .. } | NodeData::ShadowRoot(_) => None,
-            _ => self
-                .parent_element(node)
-                .and_then(|p| self.lookup_namespace_uri(p, prefix)),
+            _ => self.parent_element(node),
+        };
+        while let Some(current) = element {
+            let data = self.element_data(current)?;
+            if prefix == Some("xml") {
+                return Some(crate::node::XML_NS.to_string());
+            }
+            if prefix == Some("xmlns") {
+                return Some(crate::node::XMLNS_NS.to_string());
+            }
+            let element_prefix = data.name.prefix.map(|p| self.atom(p));
+            if data.name.ns != Ns::None && element_prefix == prefix {
+                return Some(data.name.ns.url(&self.atoms).to_string());
+            }
+            for attr in &data.attrs {
+                if attr.name.ns != Ns::Xmlns {
+                    continue;
+                }
+                let attr_prefix = attr.name.prefix.map(|p| self.atom(p));
+                let local = self.atom(attr.name.local);
+                let matches = prefix.map_or_else(
+                    || attr_prefix.is_none() && local == "xmlns",
+                    |p| attr_prefix == Some("xmlns") && local == p,
+                );
+                if matches {
+                    return (!attr.value.is_empty()).then(|| attr.value.clone());
+                }
+            }
+            element = self.parent_element(current);
         }
+        None
     }
 
     /// `lookupPrefix(namespace)`.
@@ -1383,22 +1396,25 @@ impl Dom {
     }
 
     fn locate_prefix(&self, element: NodeId, namespace: &str) -> Option<String> {
-        let data = self.element_data(element)?;
-        if data.name.ns.url(&self.atoms) == namespace
-            && let Some(prefix) = data.name.prefix
-        {
-            return Some(self.atom(prefix).to_string());
-        }
-        for attr in &data.attrs {
-            if attr.name.ns == Ns::Xmlns
-                && attr.name.prefix.map(|p| self.atom(p)) == Some("xmlns")
-                && attr.value == namespace
+        let mut next = Some(element);
+        while let Some(element) = next {
+            let data = self.element_data(element)?;
+            if data.name.ns.url(&self.atoms) == namespace
+                && let Some(prefix) = data.name.prefix
             {
-                return Some(self.atom(attr.name.local).to_string());
+                return Some(self.atom(prefix).to_string());
             }
+            for attr in &data.attrs {
+                if attr.name.ns == Ns::Xmlns
+                    && attr.name.prefix.map(|p| self.atom(p)) == Some("xmlns")
+                    && attr.value == namespace
+                {
+                    return Some(self.atom(attr.name.local).to_string());
+                }
+            }
+            next = self.parent_element(element);
         }
-        self.parent_element(element)
-            .and_then(|p| self.locate_prefix(p, namespace))
+        None
     }
 
     /// `isDefaultNamespace(namespace)`.

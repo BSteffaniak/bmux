@@ -4,7 +4,9 @@
 use crate::dom::Dom;
 use crate::error::{DomError, DomResult};
 use crate::names;
-use crate::node::{NodeData, NodeId, Ns, ShadowRootData, ShadowRootMode, SlotAssignmentMode};
+use crate::node::{
+    NodeData, NodeFlags, NodeId, Ns, ShadowRootData, ShadowRootMode, SlotAssignmentMode,
+};
 
 /// `ShadowRootInit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,7 +169,8 @@ impl Dom {
     /// Whether `node` is in a shadow tree (its root is a shadow root).
     #[must_use]
     pub fn in_shadow_tree(&self, node: NodeId) -> bool {
-        self.node(self.root(node)).is_shadow_root()
+        let node = self.node(node);
+        node.flags.contains(NodeFlags::IN_SHADOW_TREE) || node.is_shadow_root()
     }
 
     // ----- Slots and slottables ---------------------------------------------------------
@@ -283,19 +286,19 @@ impl Dom {
         if !self.in_shadow_tree(slot) {
             return result;
         }
-        let mut slottables = self.find_slottables(slot);
-        if slottables.is_empty() {
-            slottables = self
-                .children(slot)
-                .filter(|&c| self.is_slottable(c))
-                .collect();
-        }
-        for node in slottables {
-            if self.is_slot_in_shadow_tree(node) {
-                result.extend(self.find_flattened_slottables(node));
-            } else {
+        // Slots stand for what they hold: they wait here with what follows them.
+        let mut waiting = vec![slot];
+        while let Some(node) = waiting.pop() {
+            if node != slot && !self.is_slot_in_shadow_tree(node) {
                 result.push(node);
+                continue;
             }
+            let start = waiting.len();
+            waiting.extend(self.find_slottables(node));
+            if waiting.len() == start {
+                waiting.extend(self.children(node).filter(|&c| self.is_slottable(c)));
+            }
+            waiting[start..].reverse();
         }
         result
     }

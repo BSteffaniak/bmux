@@ -416,6 +416,10 @@ impl NodeFlags {
     /// The node was linked into a parent at some point (linking it again moves it; see
     /// [`crate::Dom::order_version`]).
     pub const EVER_LINKED: Self = Self(1 << 10);
+    /// The node is below a document (not across a shadow root), so its root is its owner.
+    pub const IN_DOCUMENT: Self = Self(1 << 11);
+    /// The node is below a shadow root.
+    pub const IN_SHADOW_TREE: Self = Self(1 << 12);
 
     /// Whether every bit of `other` is set.
     #[must_use]
