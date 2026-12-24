@@ -356,12 +356,14 @@ pub struct Terminal<W> {
     encoding: bool,
     /// Frames are wrapped in a synchronized update (DEC mode 2026).
     synchronized_output: bool,
+    /// The cursor style the terminal was last told to draw; `None` when a failed write leaves
+    /// it unknown. Kept apart from the last frame's cursor: a frame without one changes nothing.
+    cursor_style: Option<crate::frame::CursorStyle>,
 }
 
 /// Have the terminal draw `cursor`'s style (`DECSCUSR` for its shape and blinking, `OSC 12`
-/// and `OSC 112` for its color) when it differs from the style the last frame showed
-/// (`shown`; `None` when unknown, taken as the terminal's default). A frame without a cursor
-/// leaves the style as it was.
+/// and `OSC 112` for its color) when it differs from the style it draws now (`shown`; `None`
+/// when unknown, which says all of it). A frame without a cursor leaves the style as it was.
 fn write_cursor_style<W: Write>(
     writer: &mut W,
     shown: Option<crate::frame::CursorStyle>,
@@ -370,8 +372,12 @@ fn write_cursor_style<W: Write>(
     let Some(cursor) = cursor else {
         return Ok(());
     };
+    if let Some(shown) = shown {
+        return writer.write_all(&cursor_style_sequence(shown, cursor.style));
+    }
+    writer.write_all(b"\x1b[0 q\x1b]112\x1b\\")?;
     writer.write_all(&cursor_style_sequence(
-        shown.unwrap_or_default(),
+        crate::frame::CursorStyle::DEFAULT,
         cursor.style,
     ))
 }
@@ -477,6 +483,7 @@ impl<W: Write> Terminal<W> {
             last_over: false,
             encoding: true,
             synchronized_output: true,
+            cursor_style: Some(crate::frame::CursorStyle::DEFAULT),
         }
     }
 
@@ -501,6 +508,7 @@ impl<W: Write> Terminal<W> {
             last_over: false,
             encoding: true,
             synchronized_output: self.synchronized_output,
+            cursor_style: self.cursor_style,
         }
     }
 
@@ -534,6 +542,7 @@ impl<W: Write> Terminal<W> {
             last_over: false,
             encoding: true,
             synchronized_output: self.synchronized_output,
+            cursor_style: self.cursor_style,
         }
     }
 
@@ -544,6 +553,7 @@ impl<W: Write> Terminal<W> {
         self.pointer_output = staged.pointer_output;
         self.committed_damage = staged.committed_damage;
         self.applied_scrolls = staged.applied_scrolls;
+        self.cursor_style = staged.cursor_style;
     }
 
     /// Write raw control bytes (for example terminal capability queries)
@@ -680,6 +690,9 @@ impl<W: Write> Terminal<W> {
     pub fn invalidate_after_failed_delivery<V>(&mut self, candidate: &Terminal<V>) {
         self.pointer_output
             .invalidate_after_failed_delivery(&candidate.pointer_output);
+        if self.cursor_style != candidate.cursor_style {
+            self.cursor_style = None;
+        }
         self.state.reset();
     }
 
@@ -1150,7 +1163,7 @@ impl<W: Write> Terminal<W> {
             ..self.output
         };
         let synchronized = self.synchronized_output;
-        let shown_cursor_style = self.state.cursor().map(|cursor| cursor.style);
+        let shown_cursor_style = self.cursor_style;
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
         let no_delta = ImageSceneDelta::default();
@@ -1205,6 +1218,9 @@ impl<W: Write> Terminal<W> {
         self.over_storage = Some(changes);
         match result {
             Ok(stats) => {
+                if let Some(cursor) = cursor {
+                    self.cursor_style = Some(cursor.style);
+                }
                 self.state
                     .install_painted_over(buffer, cursor, std::sync::Arc::clone(&links));
                 if let Some((images, scene, delta)) = images {
@@ -1219,6 +1235,7 @@ impl<W: Write> Terminal<W> {
                 // The lent cells were painted but not shown: the next frame repaints in full.
                 self.state.reset();
                 self.applied_scrolls.clear();
+                self.cursor_style = None;
                 Err(TryDrawError::Io(error))
             }
         }
@@ -1326,7 +1343,6 @@ impl<W: Write> Terminal<W> {
         let depth = self.output;
         let synchronized = self.synchronized_output;
         let mut applied = Vec::new();
-        let shown_cursor_style = self.state.cursor().map(|cursor| cursor.style);
         let result = self
             .state
             .present_prepared(prepared, |prepared, previous| {
@@ -1365,7 +1381,7 @@ impl<W: Write> Terminal<W> {
                             Result::is_ok,
                         )?;
                         writer.write_all(encoded)?;
-                        write_cursor_style(writer, shown_cursor_style, prepared.cursor())?;
+                        write_cursor_style(writer, self.cursor_style, prepared.cursor())?;
                         overlay(writer, prepared.image_scene(), prepared.image_delta())?;
                         restore_prepared_cursor(writer, prepared)?;
                         if let Some(transaction) = &transaction {
@@ -1391,7 +1407,17 @@ impl<W: Write> Terminal<W> {
             self.committed_damage = damage;
             self.applied_scrolls = applied;
         }
+        self.note_cursor_style(result.is_ok());
         result
+    }
+
+    /// Remember the cursor style the frame just written left the terminal drawing.
+    const fn note_cursor_style(&mut self, written: bool) {
+        if !written {
+            self.cursor_style = None;
+        } else if let Some(cursor) = self.state.cursor() {
+            self.cursor_style = Some(cursor.style);
+        }
     }
 
     /// The scrolls to emit for `prepared` under the selected acceleration: a declared scroll,
@@ -1741,6 +1767,17 @@ mod tests {
         assert!(
             reset.contains("\x1b[0 q") && reset.contains("\x1b]112\x1b\\"),
             "{reset:?}"
+        );
+        // A frame without a cursor leaves the terminal's style as it was, and the next frame
+        // knows it.
+        let _ = draw(&mut terminal, bar, "d");
+        terminal
+            .draw(|cx| cx.write_line(LocalRect::new(0, 0, 8, 1), &crate::text::Line::from("e")))
+            .unwrap();
+        let after = draw(&mut terminal, CursorStyle::DEFAULT, "f");
+        assert!(
+            after.contains("\x1b[0 q") && after.contains("\x1b]112\x1b\\"),
+            "{after:?}"
         );
         assert_eq!(
             super::cursor_style_sequence(CursorStyle::DEFAULT, CursorStyle::DEFAULT),
