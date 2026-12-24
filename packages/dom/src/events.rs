@@ -9,6 +9,7 @@
 //! runs.
 
 use crate::dom::{Activation, Dom};
+use crate::memory::listener_bytes;
 use crate::node::{NodeData, NodeId, ShadowRootMode};
 
 /// Something events are dispatched to.
@@ -649,14 +650,17 @@ impl Dom {
         }
         let id = ListenerId(self.next_listener);
         self.next_listener += 1;
-        list.push(Listener {
+        let listener = Listener {
             id,
             event_type: event_type.to_string(),
             callback,
             capture: options.capture,
             passive,
             once: options.once,
-        });
+        };
+        let bytes = listener_bytes(&listener);
+        list.push(listener);
+        self.note_bytes(0, bytes);
         Some(id)
     }
 
@@ -668,17 +672,27 @@ impl Dom {
         callback: ListenerCallback,
         capture: bool,
     ) {
-        if let Some(list) = self.listeners.get_mut(&target) {
-            list.retain(|l| {
-                !(l.event_type == event_type && l.callback == callback && l.capture == capture)
-            });
-        }
+        self.remove_listeners(target, |l| {
+            l.event_type == event_type && l.callback == callback && l.capture == capture
+        });
     }
 
     /// Remove a listener by id (an aborted `AbortSignal`).
     pub fn remove_listener_by_id(&mut self, target: EventTarget, id: ListenerId) {
+        self.remove_listeners(target, |l| l.id == id);
+    }
+
+    fn remove_listeners(&mut self, target: EventTarget, which: impl Fn(&Listener) -> bool) {
         if let Some(list) = self.listeners.get_mut(&target) {
-            list.retain(|l| l.id != id);
+            let mut bytes = 0;
+            list.retain(|l| {
+                let removed = which(l);
+                if removed {
+                    bytes += listener_bytes(l);
+                }
+                !removed
+            });
+            self.note_bytes(bytes, 0);
         }
     }
 

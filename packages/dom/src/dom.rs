@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use crate::error::{DomError, DomResult};
 use crate::events::{EventTarget, Listener};
 use crate::forms::FormState;
+use crate::memory::{listener_bytes, node_bytes};
 use crate::names;
 use crate::node::{
     Atom, Attr, DoctypeData, DocumentData, ElementData, Interner, Node, NodeData, NodeFlags,
@@ -19,7 +20,7 @@ use crate::style::Invalidation;
 use crate::traversal::{IteratorData, IteratorId};
 
 #[derive(Debug, Clone)]
-struct Slot {
+pub struct Slot {
     generation: NonZeroU32,
     node: Option<Node>,
 }
@@ -52,6 +53,13 @@ pub struct Dom {
     free_slots: Vec<u32>,
     live: usize,
     pub(crate) atoms: Interner,
+    /// What nodes and listeners hold (see [`Dom::memory_bytes`]).
+    pub(crate) bytes: usize,
+    /// What the strings of `invalidations` hold.
+    pub(crate) invalidation_bytes: usize,
+    pub(crate) memory_limit: usize,
+    /// Stands for every node that markup past the memory limit makes.
+    pub(crate) left_out: Option<NodeId>,
     document: NodeId,
     /// Incremented on every tree or attribute mutation (live collections compare it).
     version: u64,
@@ -151,6 +159,10 @@ impl Dom {
             free_slots: Vec::new(),
             live: 0,
             atoms,
+            bytes: 0,
+            invalidation_bytes: 0,
+            memory_limit: usize::MAX,
+            left_out: None,
             known,
             document: NodeId::new(0, NonZeroU32::MIN),
             version: 0,
@@ -320,17 +332,8 @@ impl Dom {
     // ----- Allocation -------------------------------------------------------------------
 
     pub(crate) fn alloc(&mut self, owner: Option<NodeId>, data: NodeData) -> NodeId {
-        let node = |owner| Node {
-            parent: None,
-            first_child: None,
-            last_child: None,
-            prev_sibling: None,
-            next_sibling: None,
-            owner,
-            flags: NodeFlags::default(),
-            data,
-        };
         self.live += 1;
+        self.bytes += node_bytes(&data);
         let id = if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.slots[index as usize];
             NodeId::new(index, slot.generation)
@@ -342,8 +345,22 @@ impl Dom {
             });
             NodeId::new(index, NonZeroU32::MIN)
         };
-        self.slots[id.index()].node = Some(node(owner.unwrap_or(id)));
+        self.slots[id.index()].node = Some(Node {
+            parent: None,
+            first_child: None,
+            last_child: None,
+            prev_sibling: None,
+            next_sibling: None,
+            owner: owner.unwrap_or(id),
+            flags: NodeFlags::default(),
+            data,
+        });
         id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_node_data(&self) -> impl Iterator<Item = &Node> {
+        self.slots.iter().filter_map(|slot| slot.node.as_ref())
     }
 
     /// Whether `id` names a live node.
@@ -430,7 +447,12 @@ impl Dom {
         if self.get(id).is_some_and(Node::is_shadow_root) {
             self.id_index.retain(|(root, _), _| *root != id);
         }
-        self.listeners.remove(&EventTarget::Node(id));
+        if let Some(list) = self.listeners.remove(&EventTarget::Node(id)) {
+            self.note_bytes(list.iter().map(listener_bytes).sum(), 0);
+        }
+        if let Some(node) = self.get(id) {
+            self.note_bytes(node_bytes(&node.data), 0);
+        }
         self.registrations.remove(&id);
         self.slottables.remove(&id);
         self.slot_states.remove(&id);

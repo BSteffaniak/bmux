@@ -5,6 +5,7 @@
 //! the `selectedcontent` mirror.
 
 use crate::dom::Dom;
+use crate::memory::value_bytes;
 use crate::names;
 use crate::node::{NodeData, NodeId, Ns};
 use crate::style::Invalidation;
@@ -76,6 +77,16 @@ impl Dom {
     fn form_state_mut(&mut self, node: NodeId) -> Option<&mut FormState> {
         self.element_data_mut(node)
             .and_then(|d| d.form.as_deref_mut())
+    }
+
+    /// Sets a control's own value (`None`: it follows its attribute or contents).
+    fn store_value(&mut self, node: NodeId, value: Option<String>) {
+        if let Some(state) = self.form_state_mut(node) {
+            let old = value_bytes(Some(state));
+            state.value = value;
+            let new = value_bytes(Some(state));
+            self.note_bytes(old, new);
+        }
     }
 
     /// An `input` element's type state (`"text"` for missing and unknown values).
@@ -161,17 +172,14 @@ impl Dom {
             match self.value_mode(element) {
                 ValueMode::Value => {
                     let sanitized = self.sanitize_value(element, value);
-                    if let Some(state) = self.form_state_mut(element) {
-                        state.value = Some(sanitized);
-                    }
+                    self.store_value(element, Some(sanitized));
                 }
                 ValueMode::Default | ValueMode::DefaultOn => self.set_attr(element, "value", value),
                 ValueMode::Filename => {}
             }
         } else if self.is_html_element(element, "textarea") {
-            if let Some(state) = self.form_state_mut(element) {
-                state.value = Some(value.replace("\r\n", "\n").replace('\r', "\n"));
-            }
+            let value = value.replace("\r\n", "\n").replace('\r', "\n");
+            self.store_value(element, Some(value));
         } else if self.is_html_element(element, "select") {
             let options = self.select_options(element);
             let mut found = false;
@@ -557,18 +565,14 @@ impl Dom {
                 // Moving between value modes: a value-mode value survives as the attribute
                 // only when the new mode is not "value".
                 let mode = self.value_mode(element);
-                if mode != ValueMode::Value
-                    && let Some(state) = self.form_state_mut(element)
-                {
-                    state.value = None;
-                } else if mode == ValueMode::Value {
+                if mode == ValueMode::Value {
                     let current = self.form_state(element).and_then(|s| s.value.clone());
                     if let Some(current) = current {
                         let sanitized = self.sanitize_value(element, &current);
-                        if let Some(state) = self.form_state_mut(element) {
-                            state.value = Some(sanitized);
-                        }
+                        self.store_value(element, Some(sanitized));
                     }
+                } else {
+                    self.store_value(element, None);
                 }
             }
             "selected" if self.is_html_element(element, "option") => {
@@ -769,8 +773,8 @@ impl Dom {
             self.update_selectedcontent(control);
         } else {
             let checked = self.has_attr(control, "checked");
+            self.store_value(control, None);
             if let Some(state) = self.form_state_mut(control) {
-                state.value = None;
                 state.checked = checked;
                 state.dirty_checked = false;
                 state.user_interacted = false;

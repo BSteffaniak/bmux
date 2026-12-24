@@ -789,6 +789,7 @@ impl Dom {
         hints: &dyn InvalidationHints,
     ) -> Vec<(u64, RestyleHint)> {
         let pending = std::mem::take(&mut self.invalidations);
+        self.invalidation_bytes = 0;
         let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
         let mut result = Vec::new();
         let child_lists = self.child_changes(&pending);

@@ -40,6 +40,7 @@ pub mod error;
 pub mod events;
 pub mod focus;
 pub mod forms;
+mod memory;
 pub mod mutation;
 pub mod names;
 pub mod node;

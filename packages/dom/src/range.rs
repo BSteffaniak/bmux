@@ -666,7 +666,9 @@ impl Dom {
     fn clone_with_data(&mut self, node: NodeId, data: String) -> NodeId {
         let copy = self.clone_node_into(node, None, false, None);
         if let Some(text) = self.node_mut(copy).character_data_mut() {
+            let (old, new) = (text.len(), data.len());
             *text = data;
+            self.note_bytes(old, new);
         }
         copy
     }

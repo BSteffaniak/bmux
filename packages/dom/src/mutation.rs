@@ -3,6 +3,7 @@
 
 use crate::dom::{Activation, Dom};
 use crate::error::{DomError, DomResult};
+use crate::memory::value_bytes;
 use crate::node::{
     Attr, DocumentData, ElementData, NodeData, NodeFlags, NodeId, NodeType, Ns, utf16_len,
     utf16_to_byte,
@@ -957,13 +958,17 @@ impl Dom {
     ) -> Option<(NodeId, NodeId)> {
         let source = self.element_data(node)?;
         let form = source.form.clone();
+        let bytes = value_bytes(form.as_deref());
         let script = source.script;
         let contents = source.template_contents;
         if let Some(data) = self.element_data_mut(copy) {
-            if form.is_some() {
-                data.form = form;
-            }
             data.script.already_started = script.already_started;
+            // (Elements of the same name both have form state, or neither.)
+            if form.is_some() && data.form.is_some() {
+                let old = value_bytes(data.form.as_deref());
+                data.form = form;
+                self.note_bytes(old, bytes);
+            }
         }
         if !subtree {
             return None;
@@ -1171,6 +1176,7 @@ impl Dom {
             let start = utf16_to_byte(text, offset).unwrap_or(text.len());
             let end = utf16_to_byte(text, offset + count).unwrap_or(text.len());
             text.replace_range(start..end, data);
+            self.note_bytes(end - start, data.len());
         }
         self.bump_version();
         if !self.ranges.is_empty() {
@@ -1189,6 +1195,7 @@ impl Dom {
         }
         if let Some(text) = self.node_mut(node).character_data_mut() {
             text.push_str(data);
+            self.note_bytes(0, data.len());
         }
         self.bump_version();
         self.character_data_changed(node);

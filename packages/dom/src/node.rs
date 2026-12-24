@@ -96,6 +96,8 @@ pub struct Atom(pub(crate) u32);
 pub(crate) struct Interner {
     strings: Vec<Arc<str>>,
     map: BTreeMap<Arc<str>, u32>,
+    /// The bytes of the strings, with their entries.
+    bytes: usize,
 }
 
 impl Interner {
@@ -105,9 +107,15 @@ impl Interner {
         }
         let index = u32::try_from(self.strings.len()).expect("fewer than 2^32 atoms");
         let shared: Arc<str> = Arc::from(text);
+        // (An entry in each list, and the counts of the shared string.)
+        self.bytes += text.len() + 2 * size_of::<Arc<str>>() + 3 * size_of::<usize>();
         self.strings.push(shared.clone());
         self.map.insert(shared, index);
         Atom(index)
+    }
+
+    pub(crate) const fn bytes(&self) -> usize {
+        self.bytes
     }
 
     pub(crate) fn get(&self, text: &str) -> Option<Atom> {

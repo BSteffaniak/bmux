@@ -8,6 +8,7 @@ use bmux_css::properties::PropertyDeclarationBlock;
 
 use crate::dom::Dom;
 use crate::error::{DomError, DomResult};
+use crate::memory::{attribute_bytes, style_bytes};
 use crate::names;
 use crate::node::{Atom, Attr, NodeData, NodeFlags, NodeId, Ns, QualName};
 use crate::style::Invalidation;
@@ -329,6 +330,7 @@ impl Dom {
         self.handle_attribute_changes(element, name, Some(&old));
         if let Some(data) = self.element_data_mut(element) {
             data.attrs[index].value = value.to_string();
+            self.note_bytes(old.len(), value.len());
         }
         self.attribute_change_steps(element, name, Some(&old), Some(value));
     }
@@ -337,10 +339,16 @@ impl Dom {
         let name = attr.name;
         let value = attr.value.clone();
         self.handle_attribute_changes(element, name, None);
+        self.push_attribute(element, attr);
+        self.attribute_change_steps(element, name, None, Some(&value));
+    }
+
+    fn push_attribute(&mut self, element: NodeId, attr: Attr) {
+        let bytes = attribute_bytes(&attr);
         if let Some(data) = self.element_data_mut(element) {
             data.attrs.push(attr);
+            self.note_bytes(0, bytes);
         }
-        self.attribute_change_steps(element, name, None, Some(&value));
     }
 
     fn remove_attribute_at(&mut self, element: NodeId, index: usize) {
@@ -351,6 +359,7 @@ impl Dom {
         self.handle_attribute_changes(element, attr.name, Some(&attr.value));
         if let Some(data) = self.element_data_mut(element) {
             data.attrs.remove(index);
+            self.note_bytes(attribute_bytes(&attr), 0);
         }
         self.attribute_change_steps(element, attr.name, Some(&attr.value), None);
     }
@@ -368,9 +377,7 @@ impl Dom {
     pub(crate) fn init_attribute(&mut self, element: NodeId, attr: Attr) {
         let name = attr.name;
         let value = attr.value.clone();
-        if let Some(data) = self.element_data_mut(element) {
-            data.attrs.push(attr);
-        }
+        self.push_attribute(element, attr);
         if name.ns == Ns::None {
             self.update_attribute_caches(element, name.local, Some(&value));
         }
@@ -401,12 +408,19 @@ impl Dom {
             "style" => {
                 let block =
                     value.map(|v| Arc::new(PropertyDeclarationBlock::parse_style_attribute(v)));
+                let bytes = style_bytes(block.as_ref());
                 if let Some(data) = self.element_data_mut(element) {
-                    data.style = block;
+                    let old = std::mem::replace(&mut data.style, block);
+                    self.note_bytes(style_bytes(old.as_ref()), bytes);
                 }
             }
             _ => {}
         }
+    }
+
+    /// The strings of a queued invalidation, held until the next style flush.
+    fn note_change_strings(&mut self, old: Option<&str>, new: Option<&str>) {
+        self.invalidation_bytes += old.map_or(0, str::len) + new.map_or(0, str::len);
     }
 
     /// The attribute change steps.
@@ -447,6 +461,7 @@ impl Dom {
                     self.id_index_add(root, new_id, element);
                 }
                 if connected {
+                    self.note_change_strings(old, new);
                     self.invalidations.push(Invalidation::Id {
                         node: element,
                         old: old.map(str::to_string),
@@ -457,6 +472,7 @@ impl Dom {
             "class" => {
                 self.update_attribute_caches(element, name.local, new);
                 if connected {
+                    self.note_change_strings(old, new);
                     self.invalidations.push(Invalidation::Class {
                         node: element,
                         old: old.map(str::to_string).unwrap_or_default(),

@@ -77,6 +77,23 @@ impl<'a> DomSink<'a> {
         }
     }
 
+    /// The node that stands for each one the memory limit leaves out. It joins no tree, and
+    /// nothing joins it.
+    fn left_out(&mut self) -> NodeId {
+        if let Some(node) = self.dom.left_out {
+            return node;
+        }
+        let node = self
+            .dom
+            .alloc(Some(self.document), NodeData::Fragment { host: None });
+        self.dom.left_out = Some(node);
+        node
+    }
+
+    fn is_left_out(&self, node: NodeId) -> bool {
+        self.dom.left_out == Some(node)
+    }
+
     /// Try to turn a `<template shadowrootmode>` about to be inserted into `parent` into a
     /// declarative shadow root. Returns whether it did.
     fn try_declarative_shadow_root(&mut self, parent: NodeId, template: NodeId) -> bool {
@@ -139,6 +156,9 @@ impl TreeSink for DomSink<'_> {
         attrs: Vec<PAttribute>,
         _: ElementFlags,
     ) -> NodeId {
+        if self.dom.memory_full() {
+            return self.left_out();
+        }
         let name = self.convert_name(&name);
         let attrs = attrs.iter().map(|a| self.convert_attr(a)).collect();
         let element = self.dom.new_element(self.document, name, attrs);
@@ -151,10 +171,16 @@ impl TreeSink for DomSink<'_> {
     }
 
     fn create_comment(&mut self, text: &str) -> NodeId {
+        if self.dom.memory_full() {
+            return self.left_out();
+        }
         self.dom.create_comment(self.document, text)
     }
 
     fn create_processing_instruction(&mut self, target: &str, data: &str) -> NodeId {
+        if self.dom.memory_full() {
+            return self.left_out();
+        }
         self.dom.alloc(
             Some(self.document),
             NodeData::ProcessingInstruction {
@@ -172,6 +198,9 @@ impl TreeSink for DomSink<'_> {
     }
 
     fn insert(&mut self, parent: &NodeId, before: Option<&NodeId>, child: &NodeId) {
+        if self.is_left_out(*parent) || self.is_left_out(*child) {
+            return;
+        }
         if self.dom.node(*child).parent.is_none()
             && self.try_declarative_shadow_root(*parent, *child)
         {
@@ -182,6 +211,9 @@ impl TreeSink for DomSink<'_> {
     }
 
     fn insert_text(&mut self, parent: &NodeId, before: Option<&NodeId>, text: &str) {
+        if self.dom.memory_full() || self.is_left_out(*parent) {
+            return;
+        }
         let prev = before.map_or_else(
             || self.dom.node(*parent).last_child,
             |b| self.dom.node(*b).prev_sibling,
@@ -212,6 +244,9 @@ impl TreeSink for DomSink<'_> {
     }
 
     fn add_attributes_if_missing(&mut self, element: &NodeId, attrs: Vec<PAttribute>) {
+        if self.dom.memory_full() {
+            return;
+        }
         for attr in attrs {
             let attr = self.convert_attr(&attr);
             let present = self
@@ -230,6 +265,9 @@ impl TreeSink for DomSink<'_> {
     }
 
     fn reparent_children(&mut self, from: &NodeId, to: &NodeId) {
+        if self.is_left_out(*to) {
+            return;
+        }
         while let Some(child) = self.dom.node(*from).first_child {
             self.dom.insert_node(child, *to, None, false);
         }
