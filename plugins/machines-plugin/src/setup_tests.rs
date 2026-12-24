@@ -8,6 +8,17 @@ use switchy_fs::standard::temp_dir::{TempDir, tempdir};
 
 const LINK: &str = "bmux-pair:secret";
 
+/// The commands the machine's scripts use. Its `PATH` has these and no others: not
+/// this computer's own `bmux`, and wherever this system keeps them.
+const COMMANDS: [&str; 4] = ["cat", "mkdir", "sh", "sleep"];
+
+fn find(command: &str) -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+        .map(|directory| directory.join(command))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no {command} on PATH"))
+}
+
 struct World {
     root: TempDir,
 }
@@ -71,17 +82,21 @@ echo '{{"event":"paired","alias":"work","host_key":"key"}}'"#,
             root: tempdir().unwrap(),
         };
         std::fs::create_dir(world.path("bin")).unwrap();
+        std::fs::create_dir(world.path("system")).unwrap();
+        for command in COMMANDS {
+            std::os::unix::fs::symlink(find(command), world.path("system").join(command)).unwrap();
+        }
         let root = world.root.path().display();
         // A login that greets, and finds what its user installed.
         std::fs::write(
             world.path(".profile"),
-            format!("echo Welcome!\nPATH='{root}/bin:/usr/bin:/bin'\n"),
+            format!("echo Welcome!\nPATH='{root}/bin:{root}/system'\n"),
         )
         .unwrap();
         std::fs::write(
             world.path("reach"),
             format!(
-                r#"exec env -i HOME='{root}' LOG='{root}/log' SHELL=/bin/sh PATH=/usr/bin:/bin sh -c "$1""#
+                r#"exec env -i HOME='{root}' LOG='{root}/log' SHELL=/bin/sh PATH='{root}/system' sh -c "$1""#
             ),
         )
         .unwrap();
