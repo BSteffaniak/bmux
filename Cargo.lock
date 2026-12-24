@@ -7173,8 +7173,8 @@ dependencies = [
  "bmux_tui_runtime",
  "bytemuck",
  "libm",
- "switchy_async 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "switchy_log 0.6.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_async",
+ "switchy_log",
 ]
 
 [[package]]

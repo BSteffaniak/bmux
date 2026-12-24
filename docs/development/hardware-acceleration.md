@@ -700,6 +700,46 @@ What to know about it:
 `tools/codec-reference` keeps the crate, outside this workspace, to repeat the
 comparison: `cargo run --release --bin png -- bench FILE...`.
 
+### Small PNGs
+
+The fast setting (`switchy_deflate`'s run-length level) fits its Huffman code to the
+picture. It used to do so only past 256 KiB of filtered rows; smaller pictures got a
+built-in code made for photographs. Now a smaller picture is held, its symbols are
+counted, and it is written with whichever of its own, the built-in and the format's
+fixed code is smallest, headers included. Larger pictures encode to the same bytes as
+before.
+
+| Fast encode, 64x64 RGBA | before | now | `png` crate, fast |
+| --- | ---: | ---: | ---: |
+| kitty-images benchmark | 6,875 B | 2,682 B | 4,838 B |
+| photo | 7,873 B | 6,484 B | 6,967 B |
+| icon | 7,167 B | 6,806 B | 7,428 B |
+| screenshot crop | 2,523 B | 2,357 B | 2,624 B |
+| chart crop | 342 B | 180 B | 329 B |
+| gradient | 6,849 B | 2,696 B | 5,324 B |
+
+The same pictures at 16x16 to 128x128 came out 5 to 62% smaller than before. An encode
+allocates 7 to 10 times, from 21 to 129, but more bytes for a small picture (44 KB,
+from 30 KB, for the benchmark's), as its rows are held.
+
+Looking at the picture twice costs time. User cycles per encode, portable filters:
+
+| Picture | before | now |
+| --- | ---: | ---: |
+| kitty-images benchmark, 64x64 | 162 K | 169 K |
+| gradient, 64x64 | 161 K | 167 K |
+| photo, 64x64 | 164 K | 173 K |
+| screenshot crop, 64x64 (mostly flat) | 74 K | 113 K |
+| photo, 16x16 | 21 K | 28 K |
+| gradient, 512x512 | 3.39 M | 3.85 M |
+| screenshot, 512x512 | 2.80 M | 2.44 M |
+| photo, 512x512 | 11.9 M | 9.1 M |
+
+So a small, mostly flat picture takes up to half more cycles, a 16x16 photo about a
+third more and a 512x512 gradient 10 to 14% more. Large photos and screenshots take
+fewer, as both passes handle eight bytes at a time. The `png` crate's fast mode was
+quicker than either on every picture here.
+
 ### Images in a scrolling pane
 
 A scroll used to copy every visible image twice, encoded and decoded: once for the
