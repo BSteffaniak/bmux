@@ -741,6 +741,19 @@ fn program_colors_replicate_resolve_and_reset() {
     let restored = crate::TerminalGrid::from_snapshot(&snapshot, GridLimits::default()).unwrap();
     assert_eq!(restored.program_colors(), source.grid().program_colors());
 
+    // Rebuilt over a grid drawn before the colors, its rows still need drawing.
+    let mut rebuilt = restored.clone();
+    let mut drawn = restored.clone();
+    let _ = drawn.take_viewport_scroll();
+    let _ = drawn.take_viewport_changes();
+    rebuilt.keep_changes_since(&drawn);
+    assert_eq!(rebuilt.take_viewport_changes(), [false, false]);
+    let mut rebuilt = restored;
+    drawn.change_colors(|colors| *colors = crate::ProgramColors::default());
+    let _ = drawn.take_viewport_changes();
+    rebuilt.keep_changes_since(&drawn);
+    assert_eq!(rebuilt.take_viewport_changes(), [true, true]);
+
     // A query, a malformed color and an index out of range change nothing.
     let before = source.grid().revision();
     source.process(b"\x1b]11;?\x07\x1b]4;1;?\x07\x1b]4;1;red\x07\x1b]4;256;#ffffff\x07");

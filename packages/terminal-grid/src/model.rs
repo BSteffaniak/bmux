@@ -2856,6 +2856,7 @@ impl TerminalGrid {
         if self.width != previous.width
             || self.height != previous.height
             || self.mode != previous.mode
+            || self.program_colors != previous.program_colors
             || previous.viewport_scroll != ViewportScroll::None
         {
             return;
