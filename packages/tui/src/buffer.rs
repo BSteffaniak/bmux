@@ -13,8 +13,8 @@
 
 mod cell;
 
-pub use cell::{Cell, CellIter, CellRef, CellSymbol, Cells};
-pub(crate) use cell::{CellMatcher, SharedTables, Tables, ascii_run, same_cell};
+pub use cell::{Cell, CellIter, CellMatcher, CellRef, CellSymbol, Cells};
+pub(crate) use cell::{SharedTables, Tables, ascii_run, same_cell};
 
 use crate::geometry::{Point, Rect, Size};
 use crate::style::Style;

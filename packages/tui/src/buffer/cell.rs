@@ -155,6 +155,12 @@ impl Cell {
         self.text[META] & TABLE != 0 || self.style & EXTENDED != 0
     }
 
+    /// Whether two cells of the same buffer have the same style.
+    #[must_use]
+    pub const fn same_style(self, other: Self) -> bool {
+        self.style == other.style
+    }
+
     /// The packed style.
     pub(crate) const fn style_bits(self) -> u64 {
         self.style
@@ -792,8 +798,9 @@ pub fn same_cell(a: Cell, a_tables: &Tables, b: Cell, b_tables: &Tables) -> bool
     CellMatcher::new(a_tables, b_tables).same(a, b)
 }
 
-/// Compares cells of one set of tables with cells of another, as [`same_cell`] does, for runs
-/// of cells: neighbouring cells mostly share a style, so the last pair of style entries found
+/// Compares runs of cells of one set of tables with cells of another, as [`same_cell`] does.
+///
+/// Neighbouring cells mostly share a style, so the last pair of style entries found
 /// equal is remembered and not resolved again.
 pub struct CellMatcher<'tables> {
     a_tables: &'tables Tables,
@@ -1146,6 +1153,25 @@ impl<'buffer> Cells<'buffer> {
         self.cells
             .chunks_exact(size)
             .map(move |cells| Self::new(cells, tables))
+    }
+
+    /// Cell `index`'s symbol alone, for a caller that needs no style.
+    ///
+    /// # Panics
+    /// Panics if `index` is out of range, as indexing a slice does.
+    #[must_use]
+    pub fn symbol(self, index: usize) -> &'buffer str {
+        self.tables.text(&self.cells[index])
+    }
+
+    /// Compares these cells' compact form ([`Self::raw`]) with `other`'s, resolving only what
+    /// must be: the fast way to find where two frames differ.
+    #[must_use]
+    pub fn matcher<'tables>(self, other: Cells<'tables>) -> CellMatcher<'tables>
+    where
+        'buffer: 'tables,
+    {
+        CellMatcher::new(self.tables, other.tables)
     }
 
     /// The compact cells, meaningful with the buffer they came from.
