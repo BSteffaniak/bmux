@@ -12,6 +12,10 @@ use std::fmt::Write as _;
 use crate::models::{NodeId, PixelSize};
 use crate::seams::{Dom, NodeKind, SVG_NAMESPACE};
 
+/// Levels of elements written below an `<svg>`: the rasterizer draws no deeper ones, and
+/// refuses a document that nests much deeper.
+const MAX_DEPTH: usize = 128;
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -56,11 +60,15 @@ pub fn intrinsic_size<D: Dom + ?Sized>(dom: &D, svg: NodeId) -> Option<PixelSize
 /// Serialize the SVG subtree at `svg` as a standalone document.
 pub fn serialize<D: Dom + ?Sized>(dom: &D, svg: NodeId) -> String {
     let mut out = String::new();
-    write_node(dom, svg, true, &mut out);
+    write_node(dom, svg, 0, &mut out);
     out
 }
 
-fn write_node<D: Dom + ?Sized>(dom: &D, node: NodeId, root: bool, out: &mut String) {
+fn write_node<D: Dom + ?Sized>(dom: &D, node: NodeId, depth: usize, out: &mut String) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let root = depth == 0;
     match dom.kind(node) {
         Some(NodeKind::Text) => out.push_str(&escape(&dom.text_content(node))),
         Some(NodeKind::Element) => {
@@ -86,7 +94,7 @@ fn write_node<D: Dom + ?Sized>(dom: &D, node: NodeId, root: bool, out: &mut Stri
             }
             out.push('>');
             for child in dom.children(node) {
-                write_node(dom, child, false, out);
+                write_node(dom, child, depth + 1, out);
             }
             let _ = write!(out, "</{tag}>");
         }
@@ -125,9 +133,17 @@ fn number<D: Dom + ?Sized>(dom: &D, node: NodeId, name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The text lines of HTML content, split at line breaks and block elements.
+/// The text lines of HTML content, split at line breaks and block elements. (What is left
+/// waits in a list, the last first: content can nest deeper than the stack.)
 fn lines<D: Dom + ?Sized>(dom: &D, node: NodeId, current: &mut String, out: &mut Vec<String>) {
-    for child in dom.children(node) {
+    let mut waiting: Vec<Option<NodeId>> = dom.children(node).into_iter().map(Some).collect();
+    waiting.reverse();
+    while let Some(next) = waiting.pop() {
+        let Some(child) = next else {
+            // The end of a block element.
+            out.push(std::mem::take(current));
+            continue;
+        };
         match dom.kind(child) {
             Some(NodeKind::Text) => current.push_str(&dom.text_content(child)),
             Some(NodeKind::Element) => {
@@ -140,13 +156,13 @@ fn lines<D: Dom + ?Sized>(dom: &D, node: NodeId, current: &mut String, out: &mut
                     tag.as_str(),
                     "div" | "p" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
                 );
-                if block && !current.trim().is_empty() {
-                    out.push(std::mem::take(current));
-                }
-                lines(dom, child, current, out);
                 if block {
-                    out.push(std::mem::take(current));
+                    if !current.trim().is_empty() {
+                        out.push(std::mem::take(current));
+                    }
+                    waiting.push(None);
                 }
+                waiting.extend(dom.children(child).into_iter().rev().map(Some));
             }
             _ => {}
         }

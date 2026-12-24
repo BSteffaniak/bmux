@@ -796,6 +796,7 @@ impl NativePage {
         };
         let has_boxes =
             |boxes: &LayoutTree, key: u64| !boxes.box_tree().boxes_of(NodeKey(key)).is_empty();
+        let mut known = BTreeMap::new();
         for &bits in &changes.restyled {
             let Some(entry) = self.styles.nodes.get(bits) else {
                 return false;
@@ -806,7 +807,7 @@ impl NativePage {
             if !has_boxes(boxes, bits) {
                 // Inside a `display: none` subtree (no boxes before or after) nothing
                 // changes; an element that starts generating boxes changes shape.
-                if entry.layout.is_display_none() || !renders(dom, &self.styles, id) {
+                if entry.layout.is_display_none() || !renders(dom, &self.styles, id, &mut known) {
                     continue;
                 }
                 reshaped.extend([parent(bits), Some(NodeKey(bits))]);
@@ -2188,12 +2189,26 @@ fn fragments_extent(tree: &FragmentTree, cell: CellSize, edge: Edge) -> u32 {
 }
 
 /// Whether an element sits in the rendered tree (no `display: none` ancestor, not
-/// hidden by a closed `<details>` or a `<select>`).
-fn renders(dom: &bmux_dom::Dom, styles: &Styles, element: Id) -> bool {
+/// hidden by a closed `<details>` or a `<select>`). `known` holds the answers so far, so
+/// that every element of a deep tree does not climb it all.
+fn renders(
+    dom: &bmux_dom::Dom,
+    styles: &Styles,
+    element: Id,
+    known: &mut BTreeMap<Id, bool>,
+) -> bool {
+    let mut climbed = Vec::new();
     let mut at = element;
-    while let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) {
+    let answer = loop {
+        if let Some(&answer) = known.get(&at) {
+            break answer;
+        }
+        climbed.push(at);
+        let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) else {
+            break true;
+        };
         if !dom.node(parent).is_element() {
-            return true;
+            break true;
         }
         let mut children = Vec::new();
         source::box_children(dom, parent, &mut children);
@@ -2202,11 +2217,12 @@ fn renders(dom: &bmux_dom::Dom, styles: &Styles, element: Id) -> bool {
                 .get(parent)
                 .is_none_or(|entry| entry.layout.is_display_none())
         {
-            return false;
+            break false;
         }
         at = parent;
-    }
-    true
+    };
+    known.extend(climbed.into_iter().map(|id| (id, answer)));
+    answer
 }
 
 /// Whether an attribute change of `element` can change the boxes it generates (table

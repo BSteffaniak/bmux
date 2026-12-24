@@ -17,7 +17,11 @@ pub fn replace(dom: &mut Arena, source: &str) {
     };
     let scratch = dom.parse_html_document(source.as_bytes(), opts);
     let live = dom.document();
-    reconcile_children(dom, live, scratch);
+    // (A list, not recursion: scripts can have nested the live tree deeper than the stack.)
+    let mut pairs = vec![(live, scratch)];
+    while let Some((live, fresh)) = pairs.pop() {
+        reconcile_children(dom, live, fresh, &mut pairs);
+    }
     let _ = dom.free(scratch);
 }
 
@@ -40,7 +44,8 @@ fn same_shape(dom: &Arena, a: Id, b: Id) -> bool {
     }
 }
 
-fn reconcile_children(dom: &mut Arena, live: Id, fresh: Id) {
+/// Reconciles the children of two kept nodes; those kept in turn go to `pairs`.
+fn reconcile_children(dom: &mut Arena, live: Id, fresh: Id, pairs: &mut Vec<(Id, Id)>) {
     let old: Vec<Id> = dom.children(live).collect();
     let new: Vec<Id> = dom.children(fresh).collect();
     for (index, &incoming) in new.iter().enumerate() {
@@ -55,7 +60,7 @@ fn reconcile_children(dom: &mut Arena, live: Id, fresh: Id) {
                         dom.set_data(current, &text);
                     }
                 } else {
-                    reconcile_children(dom, current, incoming);
+                    pairs.push((current, incoming));
                 }
             }
             Some(&current) => {

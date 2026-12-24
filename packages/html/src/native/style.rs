@@ -3,7 +3,7 @@
 //! cell-grid normalization of box lengths, and computed values serialized for scripts.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -1069,11 +1069,12 @@ impl Styles {
         visit.sort_unstable();
         visit.dedup();
         let mut cache = MetricsCache::new();
+        let mut rendered = BTreeSet::new();
         for bits in visit {
             let Some(element) = Id::from_bits(bits).filter(|&id| dom.is_alive(id)) else {
                 continue;
             };
-            if !dom.is_connected(element) || !self.renders(dom, element) {
+            if !dom.is_connected(element) || !self.renders(dom, element, &mut rendered) {
                 // Inside a `display: none` subtree (or out of the tree): no prepared style.
                 if self.drop_style(element) {
                     changed = true;
@@ -1105,6 +1106,7 @@ impl Styles {
                 }
                 // Its children stop rendering.
                 (None | Some(false), false) => {
+                    rendered.clear();
                     for gone in dom.descendants(element) {
                         if self.drop_style(gone) {
                             changed = true;
@@ -1121,18 +1123,33 @@ impl Styles {
     }
 
     /// Whether every flat-tree ancestor of `element` has a prepared style and renders its
-    /// children (no `display: none` ancestor).
-    fn renders(&self, dom: &Arena, element: Id) -> bool {
+    /// children (no `display: none` ancestor). `known` holds elements found so before, so
+    /// that every element of a deep tree does not climb it all.
+    fn renders(&self, dom: &Arena, element: Id, known: &mut BTreeSet<Id>) -> bool {
+        // (Only past the levels that most trees have.)
+        let mut climbed = Vec::new();
+        let mut steps = 0_usize;
         let mut at = element;
-        while let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) {
+        loop {
+            steps += 1;
+            if steps > 64 {
+                if known.contains(&at) {
+                    break;
+                }
+                climbed.push(at);
+            }
+            let Some(parent) = dom.flat_tree_parent(at).or_else(|| dom.parent(at)) else {
+                break;
+            };
             if !dom.node(parent).is_element() {
-                return true;
+                break;
             }
             match self.nodes.get(parent.to_bits()) {
                 Some(entry) if !entry.layout.reset.display.is_none() => at = parent,
                 _ => return false,
             }
         }
+        known.extend(climbed);
         true
     }
 

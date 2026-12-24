@@ -523,3 +523,9 @@ shows in the host phases.
   parsing and before each script, not on every DOM change.
 * SVG text measurement reads font longhands (attributes, inline styles and the
   SVG's own `<style>` rules), not the `font` shorthand.
+* Trees may be of any depth, but only so much of one is shown: the parser nests
+  elements at most 512 deep (deeper ones become siblings, as in browsers),
+  layout gives elements boxes down to 600 levels (deeper ones have none of
+  their own and lay out as `display: contents`, so their text still shows, in
+  the box above), and an inline SVG is drawn down to 128 levels below its
+  `<svg>` (deeper shapes are left out).
