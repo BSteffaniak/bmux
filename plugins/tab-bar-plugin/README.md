@@ -90,9 +90,9 @@ personal view, never the shared order; the selection menu also offers Remove
 selected from view next to the confirmed Close selected tabs…. A refused or
 failed close (or removal) is shown on the status line. After a removal the bar
 offers to undo it for a few seconds ("Removed NAME (prefix u: undo)"), and a
-view whose workspace has no tab left says "View empty: open the finder to add
-tabs" (that attachment has no input target meanwhile). A view other than the
-default is named ("View: NAME"), and while the attachment follows another
+view whose workspace has no tab left says "View empty: open a tab, or add one
+with the finder" (that attachment has no input target meanwhile). A view other
+than the default is named ("View: NAME"), and while the attachment follows another
 client the bar says which tab it shows and whether that tab is in the view
 ("Following CLIENT on NAME (not in your view)"). Rename and menu
 keyboard input is captured by the plugin and mutations go through generated

@@ -416,6 +416,49 @@ async fn projections_omit_dangling_and_moved_members_and_prefer_labels() {
     assert_eq!(projection.view_revision, view.revision + 1);
 }
 
+/// A server that restores no tabs starts with a view that arranges only tabs of
+/// the one before.
+#[switchy_async::test]
+async fn a_view_of_an_earlier_servers_tabs_shows_the_live_ones() {
+    let mut fixture = Fixture::new(2);
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh().await;
+    let view_id = fixture.sink.only_to(client(1)).view_id;
+
+    fixture.attachments = Attachments::default();
+    fixture.remove_tab(tab(1));
+    fixture.remove_tab(tab(2));
+    fixture.add_tab(tab(3), Some("t3"), WS);
+    fixture.host.select(client(1), tab(3));
+    fixture.refresh().await;
+    let projection = fixture.sink.only_to(client(1));
+    assert_eq!(projection.view_id, view_id);
+    assert_eq!(members(&projection, WS), [(tab(3), "t3".into(), true)]);
+
+    // Tabs restored later are still where their owner had them.
+    fixture.add_tab(tab(1), Some("t1"), WS);
+    fixture.refresh().await;
+    assert_eq!(
+        members(&fixture.sink.only_to(client(1)), WS),
+        [(tab(1), "t1".into(), false), (tab(3), "t3".into(), true)]
+    );
+}
+
+/// Closing the last tab of a view does not fill it with the tabs of others,
+/// also before the deletion is pruned from it.
+#[switchy_async::test]
+async fn a_view_whose_tabs_were_closed_stays_empty() {
+    let fixture = Fixture::new(1);
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh().await;
+    fixture.sink.take();
+    fixture.add_tab(tab(2), None, WS);
+    fixture.remove_tab(tab(1));
+    fixture.host.select(client(1), tab(2));
+    fixture.refresh().await;
+    assert_eq!(members(&fixture.sink.only_to(client(1)), WS), []);
+}
+
 #[switchy_async::test]
 async fn attachments_sharing_a_view_see_its_edits_with_their_own_active_tab() {
     let fixture = Fixture::new(3);

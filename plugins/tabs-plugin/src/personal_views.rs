@@ -53,7 +53,9 @@
 //! idempotent. A `Closed` missed while the server was down leaves a dangling
 //! reference, which is retained like any merely absent tab: projection filters
 //! references to tabs that are not live (matching `arrangements.rs`), so a
-//! dangling id never becomes an interactive tab.
+//! dangling id never becomes an interactive tab. When every reference of an
+//! arrangement dangles, because a server started that restores no tabs, the
+//! arrangement is seeded again beside them.
 use crate::TabsHost;
 use crate::durable_storage::ArrangementMutation;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
@@ -417,14 +419,37 @@ impl StoredView {
         Ok(())
     }
 
-    /// Seed `workspace_id` once from the canonical shared order. Returns the
-    /// arrangement's index. Never truncates: a seed exceeding the bounds
-    /// fails with `limit-exceeded`.
-    fn seed(&mut self, workspace_id: Uuid, catalog: &dyn Catalog) -> Result<usize> {
-        if let Some(index) = self.workspace_index(workspace_id) {
-            return Ok(index);
+    /// Whether every tab arranged in `workspace_id` is gone, as after a server
+    /// that restores none of them started. An arrangement its owner emptied has
+    /// no members, and is not lost.
+    fn lost(&self, workspace_id: Uuid, catalog: &dyn Catalog) -> Result<bool> {
+        let Some(workspace) = self.workspace(workspace_id) else {
+            return Ok(false);
+        };
+        for member in &workspace.members {
+            if catalog.live_workspace_of(member.context_id)?.is_some() {
+                return Ok(false);
+            }
         }
-        if self.workspaces.len() >= MAX_WORKSPACES_PER_VIEW {
+        Ok(!workspace.members.is_empty())
+    }
+
+    /// Seed `workspace_id` from the canonical shared order: once, and again when
+    /// its arrangement is [lost](Self::lost). Returns the arrangement's index.
+    /// Never truncates: a seed exceeding the bounds fails with `limit-exceeded`.
+    ///
+    /// Lost members stay, in case their tabs are restored later, unless they
+    /// would leave the view little room for new ones.
+    fn seed(&mut self, workspace_id: Uuid, catalog: &dyn Catalog) -> Result<usize> {
+        let existing = self.workspace_index(workspace_id);
+        if let Some(index) = existing {
+            if !self.lost(workspace_id, catalog)? {
+                return Ok(index);
+            }
+            if self.member_count() > MAX_MEMBERS_PER_VIEW / 2 {
+                self.workspaces[index].members.clear();
+            }
+        } else if self.workspaces.len() >= MAX_WORKSPACES_PER_VIEW {
             return Err(limit("workspace-arrangements"));
         }
         let mut seen = BTreeSet::new();
@@ -452,6 +477,10 @@ impl StoredView {
                 context_id,
                 label: None,
             });
+        }
+        if let Some(index) = existing {
+            self.workspaces[index].members.extend(members);
+            return Ok(index);
         }
         self.workspaces.push(StoredWorkspace {
             workspace_id,
@@ -699,7 +728,7 @@ impl Command {
             } => {
                 let view = document.view_mut(*view_id)?;
                 view.check_revision(*expected_revision)?;
-                if view.workspace(*workspace_id).is_none() {
+                if view.workspace(*workspace_id).is_none() || view.lost(*workspace_id, catalog)? {
                     view.seed(*workspace_id, catalog)?;
                     view.bump()?;
                 }
@@ -716,8 +745,12 @@ impl Command {
                 let workspace_id = catalog
                     .live_workspace_of(*context_id)?
                     .ok_or(PersonalViewError::InvalidReference)?;
-                let seeded = view.workspace(workspace_id).is_none();
-                let index = view.seed(workspace_id, catalog)?;
+                let arranged = view.workspace_index(workspace_id);
+                let seeded = arranged.is_none();
+                let index = match arranged {
+                    Some(index) => index,
+                    None => view.seed(workspace_id, catalog)?,
+                };
                 if let Some(existing) = view.workspaces[index]
                     .members
                     .iter()

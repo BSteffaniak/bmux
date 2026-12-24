@@ -197,7 +197,7 @@ pub fn view_hints(
     if no_tabs_shown && projection.following.is_none() {
         hints.push(hint(
             "personal-view-empty",
-            "View empty: open the finder to add tabs".into(),
+            "View empty: open a tab, or add one with the finder".into(),
             Severity::Warning,
             i32::MAX,
         ));
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(view_hints(Some(&projection(None)), false, 0), Vec::new());
         assert_eq!(
             texts(&view_hints(Some(&projection(None)), true, 0)),
-            ["View empty: open the finder to add tabs"]
+            ["View empty: open a tab, or add one with the finder"]
         );
 
         let removed = projection(Some(PersonalViewRemoval {
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(
             texts(&view_hints(Some(&removed), true, 10_000)),
             [
-                "View empty: open the finder to add tabs",
+                "View empty: open a tab, or add one with the finder",
                 "Removed logs (prefix u: undo)"
             ]
         );

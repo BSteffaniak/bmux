@@ -13,7 +13,8 @@
 //! `tabs-personal-attachment` call, whichever comes first. A new binding is
 //! bound to the owner's default view (`ensure-default`); the refresh then seeds
 //! the attachment's active workspace once from the canonical order
-//! (`initialize-workspace`). Every attach is a fresh attach, so no earlier
+//! (`initialize-workspace`), again when the arrangement holds only tabs of an
+//! earlier server. Every attach is a fresh attach, so no earlier
 //! binding is resumed.
 //!
 //! # Owner without an invocation
@@ -266,6 +267,10 @@ pub struct Attachments {
     /// Serializes refreshes so publications for one client never reorder.
     /// Held across the refresh's onward calls.
     refresh: switchy_async::sync::Mutex<()>,
+    /// Every tab a refresh found live. An arrangement of tabs none of which
+    /// this server ever ran is from an earlier one; one whose tabs were just
+    /// closed is about to be emptied, and stays so.
+    seen: Mutex<BTreeSet<Uuid>>,
     wake: switchy_async::sync::Notify,
 }
 
@@ -711,6 +716,9 @@ impl Attachments {
                 return failures;
             }
         };
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.extend(contexts.iter().map(|context| context.id));
+        }
         for client in clients {
             if let Err(error) = self.track_follow(env, client, &contexts).await {
                 failures.push(format!("follow of {client}: {error}"));
@@ -796,16 +804,13 @@ impl Attachments {
             || binding.held_workspace.unwrap_or_else(Uuid::nil),
             |context| workspace_of(context),
         );
-        // Seed the attachment's active workspace once, from the canonical
-        // order, on first access. Only a live selection names a workspace,
+        // Seed the attachment's active workspace from the canonical order, on
+        // first access and when only an earlier server's tabs are left. Only a live selection names a workspace,
         // and only the attachment's own: a followed tab is shown, never
         // arranged.
         if selected.is_some()
             && binding.follow.is_none()
-            && !view
-                .workspaces
-                .iter()
-                .any(|arrangement| arrangement.workspace_id == active_workspace)
+            && !self.is_arranged(&view, active_workspace)
         {
             view = Self::initialize(env, binding.owner, view, active_workspace).await?;
         }
@@ -856,6 +861,24 @@ impl Attachments {
         Ok(())
     }
 
+    /// Whether `view` arranges `workspace`, with a tab this server ran or with
+    /// none because its owner emptied it.
+    fn is_arranged(&self, view: &PersonalView, workspace: Uuid) -> bool {
+        let Ok(seen) = self.seen.lock() else {
+            return true;
+        };
+        view.workspaces
+            .iter()
+            .find(|arrangement| arrangement.workspace_id == workspace)
+            .is_some_and(|arrangement| {
+                arrangement.members.is_empty()
+                    || arrangement
+                        .members
+                        .iter()
+                        .any(|member| seen.contains(&member.context_id))
+            })
+    }
+
     /// Seed `workspace` in `view`, retrying once on a concurrent edit.
     async fn initialize<C: Host>(
         env: &Env<'_, C>,
@@ -864,6 +887,13 @@ impl Attachments {
         workspace: Uuid,
     ) -> std::result::Result<PersonalView, String> {
         let catalog = env.catalog().await;
+        let arranged = |view: &PersonalView| {
+            view.workspaces
+                .iter()
+                .any(|arrangement| arrangement.workspace_id == workspace)
+        };
+        // One seeded by a concurrent edit is as good; a lost one is still there.
+        let lost = arranged(&view);
         for _ in 0..2 {
             match env
                 .apply(
@@ -877,16 +907,12 @@ impl Attachments {
                 )
                 .await
             {
-                Ok(_) | Err(PersonalViewError::RevisionConflict { .. }) => {
+                outcome @ (Ok(_) | Err(PersonalViewError::RevisionConflict { .. })) => {
                     view = env
                         .get_view(owner, view.view_id)
                         .await
                         .map_err(|error| format!("{error:?}"))?;
-                    if view
-                        .workspaces
-                        .iter()
-                        .any(|arrangement| arrangement.workspace_id == workspace)
-                    {
+                    if arranged(&view) && (outcome.is_ok() || !lost) {
                         return Ok(view);
                     }
                 }

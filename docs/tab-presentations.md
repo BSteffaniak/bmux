@@ -176,8 +176,8 @@ everyone…, Rename for me… (a personal label), Clear my label, Remove from
 view
 and Close for everyone… (confirmed). Drag reorder and the group menu's Move
 left/right reorder your personal view, never anyone else's. The bar also shows
-hints: "View empty: open the finder to add tabs", "Removed NAME (prefix u:
-undo)" for a few seconds after a removal, "View: NAME" when the view is not
+hints: "View empty: open a tab, or add one with the finder", "Removed NAME
+(prefix u: undo)" for a few seconds after a removal, "View: NAME" when the view is not
 your default, and "Following …" while following another client. Domain
 mutations use generated `bmux.tabs` service clients.
 
