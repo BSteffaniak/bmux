@@ -26,7 +26,9 @@ use crate::value::{Atom, Gc, JsResult, PropertyKey, Termination, Throw, Val, Val
 // it, and `exec` is all it holds). Without it, an unrelated change elsewhere in the crate moved
 // `exec` by 16 bytes and changed the cycles of whole workloads by 10-15% (its instructions
 // unchanged). Rust has no stable function alignment attribute yet. ELF (Linux, Android) and
-// Mach-O (Apple) on x86_64 and AArch64; elsewhere `exec` keeps the default alignment.
+// Mach-O (Apple) on x86_64 and AArch64; elsewhere `exec` keeps the default alignment. So do
+// Apple debug builds: Apple's linker extends the reach of calls (128 MB on AArch64) only within
+// `__text`, and a debug bmux has more code than that before this section.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(target_os = "linux", target_os = "android")
@@ -38,7 +40,8 @@ std::arch::global_asm!(
 );
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    target_vendor = "apple"
+    target_vendor = "apple",
+    not(debug_assertions)
 ))]
 std::arch::global_asm!(
     ".section __TEXT,__bmux_js_exec,regular,pure_instructions",
@@ -226,7 +229,8 @@ impl Runtime {
     #[cfg_attr(
         all(
             any(target_arch = "x86_64", target_arch = "aarch64"),
-            target_vendor = "apple"
+            target_vendor = "apple",
+            not(debug_assertions)
         ),
         unsafe(link_section = "__TEXT,__bmux_js_exec,regular,pure_instructions")
     )]
