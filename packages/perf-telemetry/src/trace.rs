@@ -13,7 +13,9 @@
 //! `BMUX_PHASE_TIMING_MODE=buffered`, written to stderr otherwise.
 
 use std::sync::OnceLock;
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 use std::sync::atomic::{AtomicU64, Ordering};
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -22,7 +24,9 @@ use crate::PhaseChannel;
 
 /// The clock's reference: this process's monotonic clock at one instant, and the
 /// system (wall) clock read at the same instant.
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static ANCHOR: OnceLock<(Instant, u64)> = OnceLock::new();
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static NEXT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Whether latency marks are recorded (the `BMUX_LATENCY_TRACE` variable is set).

@@ -1,4 +1,6 @@
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 use std::sync::{Mutex, OnceLock};
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -18,10 +20,15 @@ struct BufferedPhaseEvent {
     payload: Value,
 }
 
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static PHASE_BUFFER: OnceLock<Mutex<Vec<BufferedPhaseEvent>>> = OnceLock::new();
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static ENABLED_CHANNELS: OnceLock<u8> = OnceLock::new();
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static BUFFERED_MODE: OnceLock<bool> = OnceLock::new();
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static BUFFER_LIMIT: OnceLock<usize> = OnceLock::new();
+// simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 static PHASE_FILTER: OnceLock<Option<Vec<String>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +108,7 @@ where
 }
 
 fn enabled_channels_mask() -> u8 {
+    // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
     *ENABLED_CHANNELS.get_or_init(|| compute_enabled_mask(|var| std::env::var_os(var).is_some()))
 }
 
@@ -199,10 +207,14 @@ pub fn take_buffered(channel: PhaseChannel) -> Vec<Value> {
 
 fn buffered_mode_enabled() -> bool {
     *BUFFERED_MODE.get_or_init(|| {
-        matches!(
-            std::env::var(TIMING_MODE_ENV).as_deref(),
+        // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
+        let set = std::env::var_os(BUFFERED_ENV).is_some();
+        // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
+        let mode = std::env::var(TIMING_MODE_ENV);
+        set || matches!(
+            mode.as_deref(),
             Ok("buffered" | "buffer" | "batch" | "batched")
-        ) || std::env::var_os(BUFFERED_ENV).is_some()
+        )
     })
 }
 
@@ -223,6 +235,7 @@ fn buffer_event(channel: PhaseChannel, payload: Value) {
 
 fn buffer_limit() -> usize {
     *BUFFER_LIMIT.get_or_init(|| {
+        // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
         std::env::var(BUFFER_LIMIT_ENV)
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
@@ -238,6 +251,7 @@ fn write_phase_event(channel: PhaseChannel, payload: &Value) {
 fn phase_filter_allows(payload: &Value) -> bool {
     let Some(patterns) = PHASE_FILTER
         .get_or_init(|| {
+            // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
             std::env::var_os(FILTER_ENV).map(|filter| {
                 filter
                     .to_string_lossy()
