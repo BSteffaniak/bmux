@@ -41,6 +41,9 @@ const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
 /// the stack it touched for as long as it is open.
 #[cfg(feature = "bmux_js")]
 const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// The free memory each heap of the allocator may keep.
+#[cfg(feature = "bmux_js")]
+const FREE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
 /// Rounds of script requests and `scroll` events per operation (listeners may scroll
 /// again).
 const SCROLL_EVENT_ROUNDS: usize = 8;
@@ -1080,6 +1083,13 @@ fn run_worker(
     // abort the process.
     #[cfg(feature = "bmux_js")]
     bmux_web_api::bmux_js::set_thread_stack(SCRIPT_STACK_BYTES);
+    // Workers come and go with their pages: what a page's thread freed does not stay with the
+    // allocator.
+    #[cfg(feature = "bmux_js")]
+    {
+        static LIMITED: std::sync::Once = std::sync::Once::new();
+        LIMITED.call_once(|| bmux_web_api::bmux_js::limit_free_memory(FREE_MEMORY_BYTES));
+    }
     let created = {
         #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         let _create = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::DocumentCreate);
@@ -1124,6 +1134,9 @@ fn run_worker(
     #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     let _teardown = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Teardown);
     drop(hosted);
+    // Closing a heavy page frees its memory for the system, not only for the process.
+    #[cfg(feature = "bmux_js")]
+    bmux_web_api::bmux_js::release_thread_memory();
 }
 
 /// Paint changes scripts made (canvas drawing, scrolling) and layout changes they left.

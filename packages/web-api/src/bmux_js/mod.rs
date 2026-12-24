@@ -22,9 +22,9 @@ pub use bmux_js::bytecode::stats as code_stats;
 
 mod definitions;
 mod image_key;
-pub use bmux_js::heap::release_free_memory;
 /// Collection timing for benchmarks: a process-wide observer of every `bmux_js` collection.
 pub use bmux_js::heap::{CollectionEvent, set_collection_observer};
+pub use bmux_js::heap::{limit_free_memory, release_free_memory, release_thread_memory};
 pub use bmux_js::stack::set_thread_stack;
 /// Documents set up from the process's realm image of the prelude's definitions, and whether
 /// it has one (diagnostics).

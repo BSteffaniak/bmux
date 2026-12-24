@@ -19,7 +19,7 @@ pub use elements::{DenseVec, Elements, ElemsMut, ElemsRef, Iter as DenseIter, Sp
 pub use slots::{CellBox, EnvSlots, PackedSlot, Relocate, SlotVec};
 use std::collections::BTreeMap;
 
-pub use bmux_vmem::release_free_memory;
+pub use bmux_vmem::{limit_free_memory, release_free_memory, release_thread_memory};
 pub use image::{Declined, HeapImage, Names};
 #[cfg(test)]
 pub(crate) use space::FAIL_MID_RESTORE;
