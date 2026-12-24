@@ -419,9 +419,14 @@ impl BoxTree {
         changed: &[NodeKey],
     ) -> Option<Vec<BoxId>> {
         let mut roots = std::collections::BTreeSet::new();
+        // What was climbed through already leads to a root that is known (remembered past
+        // the few levels a climb usually takes).
+        let mut seen = std::collections::BTreeSet::new();
         for &start in changed {
             let mut node = start;
-            loop {
+            let mut steps = 0_usize;
+            while steps <= 16 || seen.insert(node) {
+                steps += 1;
                 if let [id] = self.boxes_of(node)
                     && self.is_rebuild_root(*id)
                 {
