@@ -40,6 +40,18 @@ pub enum OptionAsAlt {
     Both,
 }
 
+#[cfg(target_os = "macos")]
+impl From<OptionAsAlt> for winit::platform::macos::OptionAsAlt {
+    fn from(value: OptionAsAlt) -> Self {
+        match value {
+            OptionAsAlt::None => Self::None,
+            OptionAsAlt::Left => Self::OnlyLeft,
+            OptionAsAlt::Right => Self::OnlyRight,
+            OptionAsAlt::Both => Self::Both,
+        }
+    }
+}
+
 /// A native clipboard shortcut, recognized before terminal key encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClipboardShortcut {
@@ -52,21 +64,11 @@ pub(crate) enum ClipboardShortcut {
 #[derive(Debug, Default)]
 pub(crate) struct InputAdapter {
     modifiers: Modifiers,
-    /// Which Alt keys are held, left and right, when the platform says.
-    alt_sides: (bool, bool),
     ime: ImeState,
     clipboard_key: Option<(winit::keyboard::PhysicalKey, ClipboardShortcut)>,
-    option_as_alt: OptionAsAlt,
 }
 
 impl InputAdapter {
-    pub(crate) fn new(option_as_alt: OptionAsAlt) -> Self {
-        Self {
-            option_as_alt,
-            ..Self::default()
-        }
-    }
-
     /// Native clipboard command recognition, separate from terminal key encoding: the
     /// shortcut and whether to act on it now (a press). Tracks the physical key so releasing
     /// modifiers first cannot leak a key-up to the terminal.
@@ -120,21 +122,6 @@ impl InputAdapter {
             .map(|(_, invoke)| invoke)
     }
 
-    /// Whether the Option key now held acts as Alt (see [`OptionAsAlt`]).
-    fn option_is_alt(&self) -> bool {
-        if !cfg!(target_os = "macos") || !self.modifiers.alt {
-            return false;
-        }
-        let (left, right) = self.alt_sides;
-        match self.option_as_alt {
-            OptionAsAlt::None => false,
-            OptionAsAlt::Both => true,
-            // When the platform cannot tell sides apart, either counts.
-            OptionAsAlt::Left => left || !right,
-            OptionAsAlt::Right => right || !left,
-        }
-    }
-
     // Winit's KeyEvent has private platform fields. This seam tests the exact
     // translation without fabricating platform-specific native event internals.
     #[allow(clippy::too_many_arguments)] // One field per winit key-event part, for tests.
@@ -164,18 +151,11 @@ impl InputAdapter {
             }
             winit::keyboard::PhysicalKey::Unidentified(_) => PhysicalKey::Unidentified,
         };
-        let unmodified = unmodified.map(logical_key);
-        // An Option key acting as Alt types no composed character: the key is the one the
-        // layout gives without modifiers, as Alt elsewhere.
-        let (logical, text) = match (&unmodified, self.option_is_alt()) {
-            (Some(base @ LogicalKey::Character(_)), true) => (base.clone(), None),
-            _ => (logical_key(logical), text),
-        };
         Some(InputEvent::Key(KeyEvent {
             physical,
-            logical,
+            logical: logical_key(logical),
             location: key_location(location),
-            unmodified,
+            unmodified: unmodified.map(logical_key),
             phase,
             modifiers: self.modifiers,
             text: if phase == KeyPhase::Release {
@@ -190,8 +170,6 @@ impl InputAdapter {
         match event {
             WindowEvent::ModifiersChanged(value) => {
                 self.modifiers = modifiers(value.state());
-                let pressed = winit::keyboard::ModifiersKeyState::Pressed;
-                self.alt_sides = (value.lalt_state() == pressed, value.ralt_state() == pressed);
                 None
             }
             // Synthesized held-key presses on focus entry are not fresh user input.
@@ -258,7 +236,6 @@ impl InputAdapter {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.modifiers = Modifiers::default();
-                    self.alt_sides = (false, false);
                     self.clipboard_key = None;
                     self.ime.cancel();
                 }

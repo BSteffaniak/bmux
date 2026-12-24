@@ -69,11 +69,20 @@ impl WindowOptions {
             ));
         #[cfg(target_os = "linux")]
         let attributes = {
-            use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+            use winit::platform::{
+                wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+            };
             let attributes =
                 WindowAttributesExtWayland::with_name(attributes, &self.app_id, &self.app_id);
             WindowAttributesExtX11::with_name(attributes, &self.app_id, &self.app_id)
         };
+        // The window composes no characters with an Option key that acts as Alt, dead keys
+        // (Option+E) included.
+        #[cfg(target_os = "macos")]
+        let attributes = winit::platform::macos::WindowAttributesExtMacOS::with_option_as_alt(
+            attributes,
+            self.option_as_alt.into(),
+        );
         attributes
     }
 }
@@ -303,10 +312,11 @@ impl WindowContext<'_> {
     /// Ask for the person's attention while another window has focus; `None` withdraws a
     /// request not yet answered. The window system clears it once the window is focused.
     pub fn request_attention(&self, attention: Option<Attention>) {
-        self.window.request_user_attention(attention.map(|attention| match attention {
-            Attention::Informational => winit::window::UserAttentionType::Informational,
-            Attention::Critical => winit::window::UserAttentionType::Critical,
-        }));
+        self.window
+            .request_user_attention(attention.map(|attention| match attention {
+                Attention::Informational => winit::window::UserAttentionType::Informational,
+                Attention::Critical => winit::window::UserAttentionType::Critical,
+            }));
     }
 
     /// Whether the window has keyboard focus.
@@ -319,7 +329,8 @@ impl WindowContext<'_> {
     pub fn toggle_fullscreen(&self) {
         let fullscreen = self.window.fullscreen().is_none();
         self.window.set_fullscreen(
-            fullscreen.then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor())),
+            fullscreen
+                .then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor())),
         );
     }
 
@@ -338,7 +349,10 @@ impl WindowContext<'_> {
     /// The window's inner size in logical pixels.
     #[must_use]
     pub fn logical_size(&self) -> LogicalSize {
-        let size = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+        let size = self
+            .window
+            .inner_size()
+            .to_logical::<f64>(self.window.scale_factor());
         LogicalSize {
             width: size.width,
             height: size.height,
@@ -488,7 +502,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             self.active = false;
             self.redraw_deadline.set(None);
             self.wake_deadline.set(None);
-            self.input = crate::input::InputAdapter::new(self.options.option_as_alt);
+            self.input = crate::input::InputAdapter::default();
             if let Some(adapter) = self.accessibility.as_mut() {
                 adapter.invalidate();
             }
@@ -638,7 +652,6 @@ fn run_prepared(
         proxy: event_loop.create_proxy(),
         pending: Arc::new(WakeGate::default()),
     };
-    let input = crate::input::InputAdapter::new(options.option_as_alt);
     let mut host = Host {
         options,
         application,
@@ -646,7 +659,7 @@ fn run_prepared(
         proxy,
         active: false,
         shown: false,
-        input,
+        input: crate::input::InputAdapter::default(),
         redraw_deadline: Cell::new(None),
         wake_deadline: Cell::new(None),
         accessibility: None,
