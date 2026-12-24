@@ -1026,6 +1026,7 @@ impl Gpu {
         if self.check_failure().is_err() {
             return;
         }
+        let _ = self.release_idle(std::time::Instant::now());
         self.masks.allocator.begin();
         self.colours.allocator.begin();
         let masks = self.masks.resize(&self.device, &self.queue, false);
