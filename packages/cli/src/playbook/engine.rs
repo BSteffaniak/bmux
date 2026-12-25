@@ -343,7 +343,7 @@ impl RealAttachPlaybookRuntime {
         Ok(committed)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "bundled-plugin-playbook"))]
     async fn send_chord(&self, chord: &str, deadline: Instant) -> Result<Uuid> {
         self.wait_until_ready().await?;
         let strokes = crate::input::parse_key_chord(chord)

@@ -285,7 +285,10 @@ impl Host {
     }
 
     /// A host CLI command to spawn, for one that runs until stopped.
-    #[cfg(any(feature = "bundled-plugin-ports", feature = "bundled-plugin-boat"))]
+    #[cfg(any(
+        feature = "bundled-plugin-ports",
+        all(feature = "bundled-plugin-machines", feature = "bundled-plugin-boat")
+    ))]
     #[must_use]
     pub fn command(&self, args: &[&str]) -> Command {
         self.env.command(args)
@@ -417,7 +420,7 @@ impl Client {
     }
 
     /// The directory of programs its processes find before the system's.
-    #[cfg(feature = "bundled-plugin-boat")]
+    #[cfg(all(feature = "bundled-plugin-machines", feature = "bundled-plugin-boat"))]
     #[must_use]
     pub fn programs(&self) -> PathBuf {
         clipboard_capture(self.root())
