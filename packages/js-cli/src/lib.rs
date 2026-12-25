@@ -47,6 +47,7 @@ fn run(program: &Program, limits: Limits) -> u8 {
             .collect(),
         directory,
         limits,
+        gc_interval: gc_interval(),
     };
     let mut host = Host::new(system, &options);
     let result = match program {
@@ -60,6 +61,14 @@ fn run(program: &Program, limits: Limits) -> u8 {
     // The process ends next, which gives the heap back faster than freeing it does.
     std::mem::forget(host);
     code
+}
+
+/// `BMUX_JS_GC_STRESS=BYTES` collects that often, in builds for tests only.
+fn gc_interval() -> Option<usize> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("BMUX_JS_GC_STRESS").ok()?.parse().ok()
 }
 
 /// `process.argv`: this program, the script's absolute path if there is one, its arguments.

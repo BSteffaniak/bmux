@@ -89,6 +89,9 @@ pub struct HostOptions {
     pub directory: PathBuf,
     /// The bounds.
     pub limits: Limits,
+    /// Collect after every so many bytes allocated, which turns a value the host forgot to
+    /// root into a failing test; `None` for the engine's own schedule.
+    pub gc_interval: Option<usize>,
 }
 
 /// Why a run ended before its event loop did.
@@ -279,6 +282,9 @@ impl Host {
             time_zone: system.time_zone(),
             ..RuntimeOptions::default()
         });
+        if options.gc_interval.is_some() {
+            rt.set_gc_interval(options.gc_interval);
+        }
         rt.set_random_seed(system.random_seed());
         rt.set_rejection_tracking(true);
         let state = Rc::new(State {
@@ -296,7 +302,6 @@ impl Host {
         install_prelude(&mut rt, &state);
         console::install(&mut rt, &state);
         let process = process::install(&mut rt, &state, options);
-        let process = rt.root_table().root(Value::Object(process));
         install_timers(&mut rt, &state);
         let loader = Rc::clone(&state);
         rt.set_module_loader(Box::new(move |specifier, referrer| {
@@ -652,11 +657,8 @@ impl Host {
     pub fn finish(&mut self, result: Result<(), Stop>) -> u8 {
         let (code, report) = match result {
             Ok(()) => {
-                let process = self.process.value();
-                let code = self.guarded(|rt, _| match process {
-                    Value::Object(process) => Ok(process::chosen_exit_code(rt, process)?),
-                    _ => Ok(0),
-                });
+                let process = self.process.clone();
+                let code = self.guarded(|rt, _| Ok(process::chosen_exit_code(rt, &process)?));
                 match code {
                     Ok(code) => return code,
                     Err(Stop::Error(report)) => (1, report),

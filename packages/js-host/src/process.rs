@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use bmux_js::host::Rooted;
 use bmux_js::value::{PropertyKey, Termination, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
@@ -48,9 +49,9 @@ fn exit_code(rt: &mut Runtime, value: &Value) -> JsResult<Option<u8>> {
 }
 
 /// `process.exitCode`, 0 when it was not set.
-pub fn chosen_exit_code(rt: &mut Runtime, process: Gc) -> JsResult<u8> {
+pub fn chosen_exit_code(rt: &mut Runtime, process: &Rooted) -> JsResult<u8> {
     let key = rt.key("exitCode");
-    let value = rt.get(process, key)?;
+    let value = rt.get_v(&process.value(), key)?;
     Ok(exit_code(rt, &value)?.unwrap_or(0))
 }
 
@@ -77,8 +78,11 @@ fn stream(rt: &mut Runtime, state: &Rc<State>, stream: Stream) -> Value {
 }
 
 /// Defines the global `process`; returns the object.
-pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Gc {
+///
+/// (Raw cells are fine while this runs: only running script collects.)
+pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Rooted {
     let process = rt.new_object();
+    let rooted = rt.root_table().root(Value::Object(process));
     let set = |rt: &mut Runtime, object: Gc, name: &str, value: Value| {
         let key = rt.key(name);
         // A plain new property of a plain object: it cannot fail.
@@ -108,11 +112,12 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Gc
         Ok(rt.string_value(&directory))
     });
     let exiting = Rc::clone(state);
+    let exit_process = rooted.clone();
     rt.define_function(process, "exit", 1, move |rt, _, args| {
         let given = args.first().cloned().unwrap_or_default();
         let code = match exit_code(rt, &given)? {
             Some(code) => code,
-            None => chosen_exit_code(rt, process)?,
+            None => chosen_exit_code(rt, &exit_process)?,
         };
         exiting.exit(code);
         Err(Throw::Terminate(Termination::Interrupted))
@@ -121,7 +126,7 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Gc
     let name = rt.string_value("process");
     let _ = rt.define_hidden(&Value::Object(process), &tag, name);
     rt.set_global("process", Value::Object(process));
-    process
+    rooted
 }
 
 /// Whether `key` holds a string property of the JSON object `value`, and which.

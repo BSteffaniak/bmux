@@ -401,46 +401,57 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
     rt.set_global("console", console);
 }
 
+/// A cell of `console.table`.
+fn table_cell(rt: &mut Runtime, state: &State, value: &Value) -> JsResult<String> {
+    let nested = matches!(
+        rt.object_view(value),
+        Some(view) if !matches!(view, ObjectView::Array { .. } | ObjectView::TypedArray { .. })
+    ) && rt.own_enumerable_keys(value)?.len() > 2;
+    let options = InspectOptions {
+        max_entries: 3,
+        break_length: usize::MAX,
+        ..InspectOptions::default()
+    };
+    if nested {
+        return Ok("[Object]".to_string());
+    }
+    state.inspect(
+        rt,
+        value,
+        &InspectOptions {
+            depth: 0,
+            ..options
+        },
+    )
+}
+
 /// `console.table`: the rows of an array, object, map or set; `None` for a primitive.
 fn table(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Option<String>> {
     const VALUES: &str = "Values";
     let Some(data @ Value::Object(object)) = args.first() else {
         return Ok(None);
     };
-    let cell = |rt: &mut Runtime, value: &Value| -> JsResult<String> {
-        let nested = matches!(
-            rt.object_view(value),
-            Some(view) if !matches!(view, ObjectView::Array { .. } | ObjectView::TypedArray { .. })
-        ) && rt.own_enumerable_keys(value)?.len() > 2;
-        let options = InspectOptions {
-            max_entries: 3,
-            break_length: usize::MAX,
-            ..InspectOptions::default()
-        };
-        if nested {
-            return Ok("[Object]".to_string());
-        }
-        state.inspect(
-            rt,
-            value,
-            &InspectOptions {
-                depth: 0,
-                ..options
-            },
-        )
-    };
+    // Showing a cell can run script, which may take the other rows out of `data`.
+    let roots = rt.root_table();
+    let keep = |value: &Value| roots.root(value.clone());
     match rt.object_view(data) {
         Some(ObjectView::Map(entries)) => {
+            let _kept: Vec<_> = entries.iter().map(|(k, v)| (keep(k), keep(v))).collect();
             let mut rows = Vec::new();
             for (i, (key, value)) in entries.iter().enumerate() {
-                rows.push(vec![i.to_string(), cell(rt, key)?, cell(rt, value)?]);
+                rows.push(vec![
+                    i.to_string(),
+                    table_cell(rt, state, key)?,
+                    table_cell(rt, state, value)?,
+                ]);
             }
             return Ok(Some(draw(&["(iteration index)", "Key", VALUES], &rows)));
         }
         Some(ObjectView::Set(values)) => {
+            let _kept: Vec<_> = values.iter().map(keep).collect();
             let mut rows = Vec::new();
             for (i, value) in values.iter().enumerate() {
-                rows.push(vec![i.to_string(), cell(rt, value)?]);
+                rows.push(vec![i.to_string(), table_cell(rt, state, value)?]);
             }
             return Ok(Some(draw(&["(iteration index)", VALUES], &rows)));
         }
@@ -461,6 +472,7 @@ fn table(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Option<Str
     for index in rt.own_enumerable_keys(data)? {
         let key = rt.key(&index);
         let item = rt.get(*object, key)?;
+        let _kept = keep(&item);
         let mut cells = BTreeMap::new();
         let mut value = None;
         if let Value::Object(row) = &item {
@@ -472,14 +484,15 @@ fn table(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Option<Str
                 let key = rt.key(&name);
                 if rt.has_own_property(*row, key)? {
                     let shown = rt.get(*row, key)?;
-                    cells.insert(name.clone(), cell(rt, &shown)?);
+                    let _kept = keep(&shown);
+                    cells.insert(name.clone(), table_cell(rt, state, &shown)?);
                 }
                 if !columns.contains(&name) {
                     columns.push(name);
                 }
             }
         } else if only.is_none() {
-            value = Some(cell(rt, &item)?);
+            value = Some(table_cell(rt, state, &item)?);
         }
         rows.push((index, cells, value));
     }

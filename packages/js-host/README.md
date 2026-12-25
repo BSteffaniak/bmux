@@ -72,6 +72,12 @@ cd packages/js-host/tests/corpus
 TZ=UTC NODE_NO_WARNINGS=1 node NAME one 'two three' > NAME.out
 ```
 
+`BMUX_JS_GC_STRESS=1024` makes these tests collect after every so many bytes,
+which turns a value
+the host forgot to root into a failure (skip `limits_end`, which fills a heap;
+`--release` keeps
+it to seconds).
+
 `tests/golden/` holds what is meant to differ from Node: escaping and stack
 traces, recorded
 from this host.

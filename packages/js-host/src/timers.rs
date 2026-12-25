@@ -1,6 +1,6 @@
 //! Timers and immediates.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bmux_js::host::Rooted;
@@ -30,7 +30,8 @@ pub struct Timers {
     queue: BTreeMap<(Duration, u64), Timer>,
     /// Each pending timer's place in `queue`.
     places: BTreeMap<u32, (Duration, u64)>,
-    immediates: VecDeque<(u32, Callback)>,
+    /// By id, which is the order they were set in.
+    immediates: BTreeMap<u32, Callback>,
     next_id: u32,
     next_order: u64,
     /// The time timers count from: when the current round of the event loop began.
@@ -86,7 +87,7 @@ impl Timers {
     /// Calls `callback` after this round's timers.
     pub fn set_immediate(&mut self, callback: Callback) -> u32 {
         let id = self.id();
-        self.immediates.push_back((id, callback));
+        self.immediates.insert(id, callback);
         id
     }
 
@@ -98,7 +99,7 @@ impl Timers {
         if self.repeating == Some(id) {
             self.repeating = None;
         }
-        self.immediates.retain(|(i, _)| *i != id);
+        self.immediates.remove(&id);
     }
 
     /// The order number timers set from now on come after.
@@ -143,8 +144,8 @@ impl Timers {
 
     /// Takes the next immediate with an id up to `last`.
     pub fn take_immediate(&mut self, last: u32) -> Option<Callback> {
-        self.immediates.front().filter(|(id, _)| *id <= last)?;
-        self.immediates.pop_front().map(|(_, callback)| callback)
+        let first = self.immediates.first_entry()?;
+        (*first.key() <= last).then(|| first.remove())
     }
 
     /// When the next timer is due.

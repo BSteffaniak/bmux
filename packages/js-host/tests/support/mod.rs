@@ -77,6 +77,9 @@ pub fn run_with(
             env: vec![("PATH".to_string(), "/bin".to_string())],
             directory: PathBuf::from("/"),
             limits,
+            gc_interval: std::env::var("BMUX_JS_GC_STRESS")
+                .ok()
+                .and_then(|bytes| bytes.parse().ok()),
         };
         let mut host = Host::new(Rc::clone(&system) as Rc<dyn System>, &options);
         let result = program(&mut host);

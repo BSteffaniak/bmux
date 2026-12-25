@@ -1,0 +1,18 @@
+TaggedMap(2) [M] {
+  { id: 'value 1', list: [ 1, '1' ] } => { id: 'value 2', list: [ 2, '2' ] },
+  'k' => { id: 'value 3', list: [ 3, '3' ] }
+}
+TaggedSet(2) [S] {
+  { id: 'value 1', list: [ 1, '1' ] },
+  { id: 'value 2', list: [ 2, '2' ] }
+}
+{ a: Object [Taking] {}, b: null, c: null }
+[ Tagged [T] {}, <2 empty items> ]
+┌───────────────────┬──────────────────────────────────┬──────────────────────────────────┐
+│ (iteration index) │ Key                              │ Values                           │
+├───────────────────┼──────────────────────────────────┼──────────────────────────────────┤
+│ 0                 │ Tagged [T] {}                    │ { id: 'value 7', list: [Array] } │
+│ 1                 │ { id: 'value 8', list: [Array] } │ { id: 'value 9', list: [Array] } │
+└───────────────────┴──────────────────────────────────┴──────────────────────────────────┘
+Gone {}
+Error: message cause 1

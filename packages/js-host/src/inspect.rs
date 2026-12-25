@@ -240,6 +240,33 @@ impl Inspector<'_> {
         }
     }
 
+    /// [`Self::keep`] in the middle of a condition: always true.
+    fn kept(&self, value: &Value) -> bool {
+        self.keep(value);
+        true
+    }
+
+    /// What `value` is, with the values that says kept alive.
+    fn view(&self, value: &Value) -> ObjectView {
+        let view = self.rt.object_view(value).unwrap_or(ObjectView::Ordinary);
+        // One more than is shown would only be counted.
+        let most = self.options.max_entries;
+        match &view {
+            ObjectView::Map(entries) | ObjectView::CollectionIterator { entries, .. } => {
+                for (key, value) in entries.iter().take(most) {
+                    self.keep(key);
+                    self.keep(value);
+                }
+            }
+            ObjectView::Set(values) => values.iter().take(most).for_each(|v| self.keep(v)),
+            ObjectView::Promise(SettledState::Fulfilled(value) | SettledState::Rejected(value))
+            | ObjectView::Boxed(value)
+            | ObjectView::Proxy(Some((value, _))) => self.keep(value),
+            _ => {}
+        }
+        view
+    }
+
     /// `result`, with an exception as `None`.
     fn attempt<T>(result: JsResult<T>) -> JsResult<Option<T>> {
         match result {
@@ -306,15 +333,14 @@ impl Inspector<'_> {
         };
         self.keep(value);
         let mut object = *object;
-        let mut view = self.rt.object_view(value).unwrap_or(ObjectView::Ordinary);
+        let mut view = self.view(value);
         // A proxy is shown as its target, so no trap runs.
         while let ObjectView::Proxy(inner) = view {
             let Some((target @ Value::Object(g), _)) = inner else {
                 return Ok("<Revoked Proxy>".to_string());
             };
-            self.keep(&target);
             object = g;
-            view = self.rt.object_view(&target).unwrap_or(ObjectView::Ordinary);
+            view = self.view(&target);
         }
         if self.seen.contains(&object) {
             let at = self
@@ -345,6 +371,7 @@ impl Inspector<'_> {
         if !self.rt.is_callable(&method) {
             return Ok(None);
         }
+        self.keep(&method);
         // Throws for a prototype object, which is then shown as any other.
         let Some(shown) = Self::attempt(self.rt.call(&method, &this, &[]))? else {
             return Ok(None);
@@ -365,6 +392,7 @@ impl Inspector<'_> {
             entries: Entries::Object,
         };
         let content = Value::Object(content);
+        self.keep(&content);
         let output = if self.rt.is_array_object(&content) {
             let mut pairs = Vec::new();
             for pair in self.rt.list_from_array_like(&content)? {
@@ -420,11 +448,13 @@ impl Inspector<'_> {
                 break;
             }
             hops += 1;
+            self.keep(&Value::Object(holder));
             if let Some(constructor) = Self::attempt(self.rt.get_own_property(holder, key))?
                 .flatten()
                 .and_then(|d| d.value)
                 && let Value::Object(function) = constructor
                 && self.rt.is_callable(&constructor)
+                && self.kept(&constructor)
                 && let Some(name) = self.read_text(function, "name")?
                 && !name.is_empty()
                 && Self::attempt(self.rt.ordinary_has_instance(&constructor, &value))? == Some(true)
@@ -441,7 +471,8 @@ impl Inspector<'_> {
             return Ok(Some(format!("{name} <Complex prototype>")));
         }
         let above = Value::Object(prototype);
-        let view = self.rt.object_view(&above).unwrap_or(ObjectView::Ordinary);
+        self.keep(&above);
+        let view = self.view(&above);
         let prototype = match self.constructor_name(prototype, &view, depth + 1)? {
             Some(name) => name,
             // Only its head: its properties are too deep to be shown.
@@ -1007,6 +1038,7 @@ impl Inspector<'_> {
         if constructor.is_none() {
             base.push_str(" extends [null prototype]");
         } else if let Some(parent) = self.rt.get_prototype_of(object)?
+            && self.kept(&Value::Object(parent))
             && let Some(name) = self.read_text(parent, "name")?
             && !name.is_empty()
         {
