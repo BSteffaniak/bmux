@@ -65,7 +65,10 @@ pub(super) struct ExecutionCapture {
     pub(super) geometry_revision: AtomicU64,
     pub(super) output_watermark: AtomicU64,
     pub(super) outcome: Mutex<(Option<u32>, Option<String>, Option<String>)>,
+    /// Everything there is to observe, output included (see [`Self::subscribe`]).
     changes: switchy_async::sync::watch::Sender<()>,
+    /// Everything but output (see [`Self::subscribe_lifecycle`]).
+    lifecycle: switchy_async::sync::watch::Sender<()>,
     admission: Arc<Semaphore>,
 }
 
@@ -96,6 +99,7 @@ impl Default for ExecutionCapture {
             output_watermark: AtomicU64::new(0),
             outcome: Mutex::new((None, None, None)),
             changes: switchy_async::sync::watch::channel(()).0,
+            lifecycle: switchy_async::sync::watch::channel(()).0,
             admission: Arc::new(Semaphore::new(64)),
         }
     }
@@ -210,13 +214,28 @@ impl ExecutionCapture {
         Ok(())
     }
 
+    /// Woken by every change, and by output, which can be thousands of times a second.
     pub(super) fn subscribe(&self) -> switchy_async::sync::watch::Receiver<()> {
         self.changes.subscribe()
     }
 
+    /// Woken by every change but output alone: exit, failure, capture, retirement and the end of
+    /// output.
+    pub(super) fn subscribe_lifecycle(&self) -> switchy_async::sync::watch::Receiver<()> {
+        self.lifecycle.subscribe()
+    }
+
+    /// Something other than the output watermark changed. Call it after making the change.
     pub(super) fn notify(&self) {
+        self.lifecycle.send_replace(());
         self.changes.send_replace(());
     }
+
+    /// Only output was projected: nothing the pane's own task waits for.
+    pub(super) fn notify_output(&self) {
+        self.changes.send_replace(());
+    }
+
     pub(super) async fn authorize_spawn(&self) -> bmux_error::Result<()> {
         let authorization = self
             .spawn_authorization
@@ -2232,6 +2251,43 @@ mod tests {
         b.unwrap();
         assert!(!first.has_changed().unwrap());
         assert!(!second.has_changed().unwrap());
+    }
+
+    #[switchy_async::test]
+    async fn output_wakes_its_observers_but_not_the_panes_task() {
+        let capture = super::ExecutionCapture::default();
+        let mut observer = capture.subscribe();
+        let mut task = capture.subscribe_lifecycle();
+        for _ in 0..3 {
+            capture.notify_output();
+            observer.changed().await.unwrap();
+            assert!(!task.has_changed().unwrap());
+        }
+
+        // Everything the pane's task checks wakes it, also when it happens between its check and
+        // its wait, and among output.
+        let output_ended = |capture: &super::ExecutionCapture| {
+            capture.output_drained.store(true, super::Ordering::SeqCst);
+            capture.notify();
+        };
+        let exits = |capture: &super::ExecutionCapture| {
+            capture.record_exit(&Err(std::io::Error::other("wait failed")));
+        };
+        let changes: [&dyn Fn(&super::ExecutionCapture); 5] = [
+            &output_ended,
+            &exits,
+            &|capture| capture.record_error("reader failed".into()),
+            &|capture| capture.record_cleanup_error("cleanup failed".into()),
+            &|capture| capture.fail_capture("capture failed"),
+        ];
+        for change in changes {
+            capture.notify_output();
+            change(&capture);
+            capture.notify_output();
+            task.changed().await.unwrap();
+            assert!(!task.has_changed().unwrap());
+            observer.changed().await.unwrap();
+        }
     }
 
     #[switchy_async::test]

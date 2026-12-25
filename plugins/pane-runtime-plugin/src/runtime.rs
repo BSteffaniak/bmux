@@ -10150,7 +10150,7 @@ impl SessionRuntimeManager {
                                     break;
                                 }
                                 if execution_for_reader.commit_projection().is_err() { break; }
-                                execution_for_reader.notify();
+                                execution_for_reader.notify_output();
                                 drop(requested_size);
                                 for report in reports {
                                     if let PaneShellMetadataEvent::AgentReport { state, agent, message } = report {
@@ -10384,7 +10384,9 @@ impl SessionRuntimeManager {
                     kill_unreaped_leader(&execution_for_task, &mut child_killer);
                 }};
             }
-            let mut execution_changes = execution_for_task.subscribe();
+            // Not woken by output: a program can print thousands of reads a second, and
+            // nothing below waits for one.
+            let mut execution_changes = execution_for_task.subscribe_lifecycle();
             execution_for_task.notify();
             // Stop the pane: end everything in its session, release its lifetime, and reap
             // its leader.
