@@ -597,11 +597,13 @@ async fn an_attached_client_follows_the_change() {
 }
 
 /// A signed repository in a folder, offering one edition of the live plugin.
+#[cfg(feature = "bundled-plugin-marketplace")]
 struct Repository {
     folder: PathBuf,
     key: bmux_plugin_repository::SecretKey,
 }
 
+#[cfg(feature = "bundled-plugin-marketplace")]
 impl Repository {
     fn new(root: &Path) -> Self {
         Self {
@@ -643,6 +645,7 @@ impl Repository {
 
 /// Take bmux's own repository out, as a person can, so that nothing here depends
 /// on what it offers or on the network.
+#[cfg(feature = "bundled-plugin-marketplace")]
 fn without_own_repository(server: &support::ServerEnv) {
     let own = bmux_plugin_repository::RepositoryLocation::parse("github:BSteffaniak/bmux")
         .expect("bmux's own repository")
@@ -654,6 +657,7 @@ fn without_own_repository(server: &support::ServerEnv) {
 }
 
 /// Both parts of each of `editions`, packaged apart from each other.
+#[cfg(feature = "bundled-plugin-marketplace")]
 fn packaged<const N: usize>(server: &support::ServerEnv, editions: [&str; N]) -> [PathBuf; N] {
     editions.map(|edition| {
         let into = server.root().join("packaged").join(edition);
@@ -666,7 +670,10 @@ fn packaged<const N: usize>(server: &support::ServerEnv, editions: [&str; N]) ->
 
 /// A person adds a repository and installs from it in an attached client whose
 /// machine is not the server's: the panel shows only once both have their part.
-#[cfg(feature = "bundled-plugin-playbook")]
+#[cfg(all(
+    feature = "bundled-plugin-marketplace",
+    feature = "bundled-plugin-playbook"
+))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_marketplace_screen_installs_on_both_machines() {
     let mut server = support::ServerEnv::new("market-ui");
@@ -760,6 +767,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     server.finish();
 }
 
+#[cfg(feature = "bundled-plugin-marketplace")]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_marketplace_commands_install_update_and_remove() {
     let mut server = support::ServerEnv::new("marketplace");
