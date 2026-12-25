@@ -154,6 +154,7 @@ mod tests {
     }
 
     /// The processes current after a sample, however it read them.
+    #[cfg(target_os = "linux")] // As its only test.
     fn sampled(
         scope: &mut ProcessScope,
         system: &mut System,
