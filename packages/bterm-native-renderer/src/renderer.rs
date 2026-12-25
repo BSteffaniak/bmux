@@ -9,6 +9,7 @@ use crate::{
     text::{BitmapFormat, RendererGeometry, RendererTypography, TextRasterizer, TextStyle},
 };
 use bmux_frontend_runtime::geometry::PhysicalSize;
+use bmux_render_policy::AdapterRequest;
 use bmux_tui::{
     image::ImagePayload,
     presentation::PreparedPresentation,
@@ -24,12 +25,16 @@ pub use telemetry::{FrameTelemetry, TelemetrySummary};
 use telemetry::{Measurement, Stage, Telemetry};
 
 /// Window-local raster and framebuffer configuration. Sizes are physical except font_size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RendererOptions {
     pub size: PhysicalSize,
     /// Font size in logical pixels.
     pub font_size: f32,
     pub scale_factor: f32,
+    /// Which GPU to draw with. By default what the environment asks for
+    /// (`WGPU_ADAPTER_NAME`, `BMUX_RENDER_ADAPTER`, ...); a program with settings passes
+    /// `bmux_render_policy::gpu_request` of them.
+    pub gpu: AdapterRequest,
 }
 impl Default for RendererOptions {
     fn default() -> Self {
@@ -40,6 +45,7 @@ impl Default for RendererOptions {
             },
             font_size: 16.0,
             scale_factor: 1.0,
+            gpu: crate::device::environment_request(),
         }
     }
 }
@@ -67,6 +73,9 @@ pub struct PresentReport {
 pub enum RenderError {
     #[error("native device: {0}")]
     Device(String),
+    /// No GPU can be had now. After the wait, when there is one, asking again may give one.
+    #[error("no GPU: {0}")]
+    Unavailable(String, Option<std::time::Duration>),
     #[error("native surface: {0}")]
     Surface(String),
     #[error("native image: {0}")]
@@ -136,7 +145,7 @@ impl NativeRenderer {
         options.font_size = typography.font_size;
         let text = TextRasterizer::with_typography(&typography)?;
         let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
-        let gpu = Gpu::new(target, options.size, policy).await?;
+        let gpu = Gpu::new(target, options.size, &options.gpu, policy)?;
         Ok(Self::assemble(gpu, text, options, typography, geometry))
     }
 
@@ -195,7 +204,7 @@ impl NativeRenderer {
         };
         let text = TextRasterizer::with_typography(&typography)?;
         let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
-        let gpu = Gpu::offscreen(options.size).await?;
+        let gpu = Gpu::offscreen(options.size, &options.gpu)?;
         Ok(Self::assemble(gpu, text, options, typography, geometry))
     }
 
@@ -203,6 +212,12 @@ impl NativeRenderer {
     #[cfg(test)]
     pub(crate) const fn presented_frames(&self) -> u64 {
         self.gpu.presented
+    }
+
+    /// The device it draws with, for tests.
+    #[cfg(test)]
+    pub(crate) const fn context(&self) -> &bmux_gpu::GpuContext {
+        self.gpu.context()
     }
 
     /// How many quad runs the last frame split into, for tests.
@@ -348,6 +363,18 @@ impl NativeRenderer {
     pub fn present_mode_name(&self) -> &'static str {
         self.gpu.present_mode_name()
     }
+    /// What it draws with, as `key=value` fields for logs and telemetry: the adapter, its kind,
+    /// API and driver, and the CPU's SIMD level.
+    #[must_use]
+    pub fn adapter_summary(&self) -> String {
+        crate::device::summary(self.gpu.context())
+    }
+    /// What went wrong choosing the adapter: ones that failed before it, and software
+    /// rendering nobody asked for.
+    #[must_use]
+    pub fn adapter_warnings(&self) -> &[String] {
+        self.gpu.context().warnings()
+    }
     /// Poll lifetime counters and last-128-attempt percentiles, including failures.
     /// Summary calculation is bounded and happens only when requested by the caller.
     pub fn telemetry_summary(&self) -> Option<TelemetrySummary> {
@@ -400,13 +427,13 @@ impl NativeRenderer {
         if arrivals.in_grid {
             self.damage.invalidate();
         }
-        let mut result = self.present_inner(&prepared, &mut measurement, exposure);
+        let mut result = self.present_watched(&prepared, &mut measurement, exposure);
         // A frame that found an atlas full of other frames' bitmaps has scheduled its reset:
         // draw the same changes again at once against the empty atlas, rather than failing.
         if result.is_err() && self.gpu.atlas_evictable() {
             measurement = Measurement::new(enabled);
             self.gpu.begin_telemetry(enabled);
-            result = self.present_inner(&prepared, &mut measurement, exposure);
+            result = self.present_watched(&prepared, &mut measurement, exposure);
         }
         if result.is_err() {
             self.damage.invalidate();
@@ -736,11 +763,27 @@ impl NativeRenderer {
         Ok(Pixels::Ready(()))
     }
 
+    /// [`Self::present_inner`] with everything the device rejects from its first upload on
+    /// failing the frame, and the renderer with it.
+    fn present_watched(
+        &mut self,
+        prepared: &PreparedPresentation,
+        measurement: &mut Measurement,
+        exposure: bool,
+    ) -> Result<PresentReport, RenderError> {
+        let mut errors = Some(self.gpu.watch_errors());
+        let result = self.present_inner(prepared, measurement, exposure, &mut errors);
+        // Still there if the frame ended before it was submitted.
+        let settled = errors.map_or(Ok(()), |errors| self.gpu.settle(errors));
+        result.and_then(|report| settled.map(|()| report))
+    }
+
     fn present_inner(
         &mut self,
         prepared: &PreparedPresentation,
         measurement: &mut Measurement,
         exposure: bool,
+        errors: &mut Option<crate::device::ErrorScopes>,
     ) -> Result<PresentReport, RenderError> {
         if self.options.size.is_empty() {
             return Err(RenderError::Suspended);
@@ -873,7 +916,7 @@ impl NativeRenderer {
                 self.gpu.quad(region, flash, region)?;
             }
         }
-        self.gpu.present()?;
+        self.gpu.present(errors)?;
         Ok(PresentReport {
             generation: 0,
             telemetry: None,

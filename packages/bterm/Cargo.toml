@@ -36,6 +36,7 @@ bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_tabs_plugin_api         = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_render_policy = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
 bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
@@ -87,6 +88,7 @@ fail-on-warnings = [
     "bmux_frontend_runtime/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_terminal_protocol/fail-on-warnings",

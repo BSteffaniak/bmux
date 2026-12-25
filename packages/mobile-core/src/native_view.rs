@@ -255,6 +255,7 @@ impl NativeTerminalView {
                 size,
                 scale_factor: surface.scale,
                 font_size: *lock(&self.font_size),
+                ..RendererOptions::default()
             },
         ))
         .map_err(backend)?;

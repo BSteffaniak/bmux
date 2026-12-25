@@ -11,11 +11,14 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_cpu_dispatch     = { workspace = true }
 bmux_decode_pool      = { workspace = true }
 bmux_fonts            = { workspace = true, features = ["bundled-nerd-fonts", "system"] }
 bmux_frontend_runtime = { workspace = true }
+bmux_gpu              = { workspace = true }
 bmux_perf_telemetry   = { workspace = true }
 bmux_raster           = { workspace = true }
+bmux_render_policy    = { workspace = true }
 bmux_tui              = { workspace = true }
 bytemuck              = { workspace = true, features = ["derive"] }
 memmap2               = { workspace = true }
@@ -61,7 +64,9 @@ fail-on-warnings = [
     "bmux_frontend_runtime/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
     "bmux_fonts/fail-on-warnings",
+    "bmux_gpu/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
 ]
 
 [package.metadata.cargo-machete]

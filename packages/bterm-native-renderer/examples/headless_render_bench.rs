@@ -299,6 +299,7 @@ fn run(
             },
             font_size: options.font_size,
             scale_factor: options.scale,
+            ..RendererOptions::default()
         }))?;
     let [cell_width, cell_height] = renderer.cell_size();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Bounded sizes.

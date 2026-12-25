@@ -408,6 +408,15 @@ impl SharedGpu {
         }
     }
 
+    /// How often in a row the GPU failed (was lost, or gave no device). A renderer that has no
+    /// CPU path may fall back to a software adapter after a few.
+    #[must_use]
+    pub fn failures(&self) -> u32 {
+        let mut state = self.state();
+        self.notice_loss(&mut state);
+        state.failures
+    }
+
     /// Forgets failures and failed checks, so the GPU is tried afresh: for a changed
     /// configuration or a user's request.
     pub fn reset(&self) {

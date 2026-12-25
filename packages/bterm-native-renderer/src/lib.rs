@@ -4,6 +4,7 @@
 
 mod atlas;
 mod damage;
+mod device;
 mod fonts;
 mod gpu;
 mod grid;

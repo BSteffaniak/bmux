@@ -246,6 +246,27 @@ fn a_lost_device_is_replaced_later() {
     assert!(acquire().is_ok());
 }
 
+/// A device that stopped answering is given up by the renderer that noticed, for all.
+#[test]
+fn an_abandoned_device_is_lost_to_every_holder() {
+    if skipped() {
+        return;
+    }
+    let gpu = SharedGpu::new(RetryPolicy::default());
+    let options = ContextOptions::default();
+    let one = gpu.acquire("one", &software(), &options).unwrap();
+    let other = gpu.acquire("other", &software(), &options).unwrap();
+    assert_eq!(gpu.failures(), 0);
+    one.abandon("it hangs");
+    assert!(other.is_lost());
+    assert_eq!(other.lost_reason().as_deref(), Some("it hangs"));
+    assert_eq!(gpu.failures(), 1);
+    assert!(matches!(
+        gpu.acquire("one", &software(), &options),
+        Err(Unavailable::RetryIn(..))
+    ));
+}
+
 #[test]
 fn a_failed_self_check_keeps_one_renderer_off_the_gpu() {
     if skipped() {

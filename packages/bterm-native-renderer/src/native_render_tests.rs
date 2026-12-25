@@ -54,6 +54,27 @@ pub(crate) fn no_adapter<T>(error: &dyn std::fmt::Display) -> Option<T> {
     None
 }
 
+/// A renderer whose device is gone fails every frame, saying why, and never panics.
+#[test]
+fn a_lost_device_fails_frames_and_resizes_quietly() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let prepared = PresentationState::new(area(&renderer))
+        .prepare(Damage::Full, |_| {})
+        .unwrap();
+    renderer.present(&prepared).unwrap();
+    renderer.context().abandon("it hangs");
+    renderer.resize(PhysicalSize {
+        width: 320,
+        height: 200,
+    });
+    for _ in 0..2 {
+        let error = renderer.present(&prepared).unwrap_err().to_string();
+        assert!(error.contains("it hangs"), "{error}");
+    }
+}
+
 pub(super) fn area(renderer: &NativeRenderer) -> Rect {
     let [cw, ch] = renderer.cell_size();
     Rect::new(0, 0, (480.0 / cw) as u16, (360.0 / ch) as u16)

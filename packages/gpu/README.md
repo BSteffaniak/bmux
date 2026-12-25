@@ -16,7 +16,9 @@ through the separate `bmux-gpu-probe` executable.
   what was granted and one line to log (`GpuContext::summary`).
 - `SharedGpu` owns the process's context: one device for every renderer, retried
   later after it is lost (`RetryPolicy`), and kept from a renderer whose self-check
-  failed on it (`SharedGpu::self_check`) for the rest of the session.
+  failed on it (`SharedGpu::self_check`) for the rest of the session. A renderer
+  that sees the device stop answering calls `GpuContext::abandon`; one without a
+  CPU path falls back to a software adapter by `SharedGpu::failures`.
 - `ReadbackRing` reads buffers and textures back without waiting for the GPU each
   frame; `SharedTexture` hands a texture to another renderer on the same context;
   `PipelineCacheFile` keeps compiled Vulkan pipelines between runs.

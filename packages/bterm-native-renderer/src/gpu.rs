@@ -1,9 +1,11 @@
 //! Private bounded texture upload and a single alpha-blended quad batch.
 use crate::SurfaceTarget;
 use crate::atlas::{Allocator, MAX_SIDE, Slot};
+use crate::device::{self, ErrorScopes};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
-use std::sync::{Arc, Mutex};
+use bmux_gpu::GpuContext;
+use bmux_render_policy::AdapterRequest;
 
 const MAX_INSTANCES: usize = 1_000_000;
 const MAX_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
@@ -248,7 +250,8 @@ pub(crate) struct Gpu {
     /// `None` for an offscreen renderer (tests): frames render into the retained
     /// composition only.
     window: Option<WindowSurface>,
-    instance: wgpu::Instance,
+    /// The device's owner, which hears of its loss.
+    context: GpuContext,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -276,7 +279,6 @@ pub(crate) struct Gpu {
     #[cfg(test)]
     pub(crate) presented: u64,
     size: PhysicalSize,
-    failure: Arc<Mutex<Option<String>>>,
     telemetry: Option<FrameTelemetry>,
     pictures: PictureResources,
     /// Where each run of `instances` is drawn; empty when the whole scene is atlas quads drawn
@@ -618,75 +620,6 @@ fn atlas_bind(
     })
 }
 
-/// wgpu's defaults, then what its environment variables ask for (`WGPU_BACKEND`,
-/// `WGPU_DEBUG`, `WGPU_VALIDATION`, ...), on every platform. A `WGPU_BACKEND` naming no known
-/// backend is ignored.
-///
-/// GPU objects are not labelled by default, which wgpu does in debug builds with
-/// `vkSetDebugUtilsObjectNameEXT`: that call crashes in Vulkan loaders before 1.4.345 while
-/// another thread makes or drops a device, and in the Android emulator's driver always.
-/// `WGPU_DEBUG=1` turns labels on.
-fn instance_descriptor() -> wgpu::InstanceDescriptor {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
-    let backends = descriptor.backends;
-    let mut descriptor = descriptor.with_env();
-    if descriptor.backends.is_empty() {
-        descriptor.backends = backends;
-    }
-    descriptor
-}
-
-/// The adapter named by `WGPU_ADAPTER_NAME` (any part of its name, in any case), able to
-/// present to `surface` when there is one; an error naming the adapters there are when none
-/// matches. Without that variable, the adapter wgpu prefers, by `WGPU_POWER_PREF` (`low`,
-/// `high` or `none`) when it is set.
-async fn choose_adapter(
-    instance: &wgpu::Instance,
-    surface: Option<&wgpu::Surface<'static>>,
-) -> Result<wgpu::Adapter, RenderError> {
-    let wanted = std::env::var("WGPU_ADAPTER_NAME").unwrap_or_default();
-    if wanted.trim().is_empty() {
-        return instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
-                compatible_surface: surface,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| RenderError::Device(error.to_string()));
-    }
-    let adapters: Vec<_> = instance
-        .enumerate_adapters(wgpu::Backends::all())
-        .await
-        .into_iter()
-        .filter(|adapter| surface.is_none_or(|surface| adapter.is_surface_supported(surface)))
-        .collect();
-    let names: Vec<_> = adapters
-        .iter()
-        .map(|adapter| adapter.get_info().name)
-        .collect();
-    match named_adapter(&names, &wanted) {
-        Some(index) => Ok(adapters[index].clone()),
-        None => Err(RenderError::Device(format!(
-            "WGPU_ADAPTER_NAME={wanted}: no such usable adapter (found: {})",
-            if names.is_empty() {
-                "none".to_owned()
-            } else {
-                names.join(", ")
-            }
-        ))),
-    }
-}
-
-/// The first of `names` containing `wanted`, in any case.
-fn named_adapter(names: &[String], wanted: &str) -> Option<usize> {
-    let wanted = wanted.trim().to_lowercase();
-    names
-        .iter()
-        .position(|name| name.to_lowercase().contains(&wanted))
-}
-
 /// The present mode a window surface supporting `supported` uses under `policy`: Immediate
 /// when asked for and supported, else Mailbox (newest frame shown at the next vblank, no
 /// tearing, never blocks), else Fifo (always supported; queued to one frame, see
@@ -715,79 +648,58 @@ const SURFACE_FRAME_LATENCY: u32 = 1;
 const COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Gpu {
-    pub async fn new(
+    pub fn new(
         target: SurfaceTarget,
         size: PhysicalSize,
+        request: &AdapterRequest,
         policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(instance_descriptor());
-        let surface = instance
-            .create_surface(target.clone())
-            .map_err(|e| RenderError::Device(e.to_string()))?;
-        let adapter = choose_adapter(&instance, Some(&surface)).await?;
-        Self::with_adapter(
-            instance,
-            &adapter,
+        let (context, surface) = device::for_window(&target, request)?;
+        Self::checked(
+            context,
             Some(WindowSurface { surface, target }),
             size,
             policy,
         )
-        .await
     }
 
     /// A renderer without a window, rendering into its retained composition only (read it
-    /// with [`Self::readback`]). For tests and benchmarks: the adapter [`choose_adapter`]
-    /// picks, or else a software one (lavapipe, WARP) where one is installed.
-    pub async fn offscreen(size: PhysicalSize) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = match choose_adapter(&instance, None).await {
-            Ok(adapter) => adapter,
-            Err(error) => instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    force_fallback_adapter: true,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|fallback| {
-                    RenderError::Device(format!("{error}; software fallback: {fallback}"))
-                })?,
-        };
-        Self::with_adapter(instance, &adapter, None, size, PresentPolicy::default()).await
+    /// with [`Self::readback`]). For tests and benchmarks: on a device of its own, so that
+    /// losing one leaves the others alone.
+    pub fn offscreen(size: PhysicalSize, request: &AdapterRequest) -> Result<Self, RenderError> {
+        let context = device::own(request)?;
+        Self::checked(context, None, size, PresentPolicy::default())
     }
 
-    async fn with_adapter(
-        instance: wgpu::Instance,
-        adapter: &wgpu::Adapter,
+    /// [`Self::with_context`], refusing a renderer whose resources the device rejected.
+    fn checked(
+        context: GpuContext,
         window: Option<WindowSurface>,
         size: PhysicalSize,
         policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("bterm renderer"),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| RenderError::Device(e.to_string()))?;
+        let errors = ErrorScopes::begin(context.device());
+        let gpu = Self::with_context(context, window, size, policy)?;
+        errors
+            .finish()
+            .map_or(Ok(gpu), |error| Err(RenderError::Device(error)))
+    }
+
+    fn with_context(
+        context: GpuContext,
+        window: Option<WindowSurface>,
+        size: PhysicalSize,
+        policy: PresentPolicy,
+    ) -> Result<Self, RenderError> {
+        let adapter = context.adapter();
+        let device = context.device().clone();
+        let queue = context.queue().clone();
         if !retained_size_allowed(size)
             || size.width > device.limits().max_texture_dimension_2d
             || size.height > device.limits().max_texture_dimension_2d
         {
             return Err(RenderError::Capacity("surface exceeds device limits"));
         }
-        let failure = Arc::new(Mutex::new(None));
-        let lost = Arc::clone(&failure);
-        device.set_device_lost_callback(move |reason, message| {
-            if let Ok(mut error) = lost.lock() {
-                *error = Some(format!("device lost ({reason:?}): {message}"));
-            }
-        });
-        let uncaptured = Arc::clone(&failure);
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            if let Ok(mut failure) = uncaptured.lock() {
-                *failure = Some(format!("{error}"));
-            }
-        }));
         let config = if let Some(window) = &window {
             let mut config = window
                 .surface
@@ -880,7 +792,7 @@ impl Gpu {
             retained_valid: false,
             damage_clip: None,
             window,
-            instance,
+            context,
             device,
             queue,
             config,
@@ -896,7 +808,6 @@ impl Gpu {
             #[cfg(test)]
             presented: 0,
             size,
-            failure,
             telemetry: None,
             pictures: PictureResources::default(),
             images: ImageTextures::default(),
@@ -904,16 +815,47 @@ impl Gpu {
             offscreen: None,
         })
     }
+    /// The device it draws with.
+    pub(crate) const fn context(&self) -> &GpuContext {
+        &self.context
+    }
+
+    /// Start collecting what the device rejects of this thread's work, for [`Self::settle`].
+    pub(crate) fn watch_errors(&self) -> ErrorScopes {
+        ErrorScopes::begin(&self.device)
+    }
+
+    /// End `errors`: anything rejected leaves this renderer unusable, as what it holds may be
+    /// broken.
+    pub(crate) fn settle(&mut self, errors: ErrorScopes) -> Result<(), RenderError> {
+        if let Some(error) = errors.finish() {
+            self.completion_failure.get_or_insert_with(|| {
+                format!("GPU validation failed; renderer must be recreated: {error}")
+            });
+        }
+        self.check_failure()
+    }
+
+    /// Configure the window's surface again, as `config` says.
+    fn configure_surface(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let errors = self.watch_errors();
+        window.surface.configure(&self.device, &self.config);
+        // Kept for the next frame to report.
+        let _ = self.settle(errors);
+    }
+
     fn check_failure(&self) -> Result<(), RenderError> {
         if let Some(error) = &self.completion_failure {
             return Err(RenderError::Device(error.clone()));
         }
-        let failure = self
-            .failure
-            .lock()
-            .map_err(|_| RenderError::Device("device error lock poisoned".into()))?;
-        if let Some(error) = failure.as_ref() {
-            return Err(RenderError::Device(error.clone()));
+        if self.context.is_lost() {
+            return Err(RenderError::Device(format!(
+                "device lost: {}",
+                self.context.lost_reason().unwrap_or_default()
+            )));
         }
         Ok(())
     }
@@ -929,6 +871,11 @@ impl Gpu {
             submission_index: Some(submission),
             timeout: Some(COMPLETION_TIMEOUT),
         });
+        if let Err(error) = &waited {
+            // The next renderer must not get this device again.
+            self.context
+                .abandon(&format!("it did not finish a frame: {error}"));
+        }
         require_completion(
             waited.map(|_| ()).map_err(|error| error.to_string()),
             &mut self.completion_failure,
@@ -956,6 +903,7 @@ impl Gpu {
             && size.width <= self.device.limits().max_texture_dimension_2d
             && size.height <= self.device.limits().max_texture_dimension_2d
         {
+            let errors = self.watch_errors();
             self.retained_valid = false;
             self.config.width = size.width;
             self.config.height = size.height;
@@ -965,6 +913,8 @@ impl Gpu {
             if let Some(window) = &self.window {
                 window.surface.configure(&self.device, &self.config);
             }
+            // Kept for the next frame to report.
+            let _ = self.settle(errors);
         }
     }
     pub fn presentation_config(&self) -> (u32, u32) {
@@ -1704,7 +1654,9 @@ impl Gpu {
         Ok(result)
     }
 
-    pub fn present(&mut self) -> Result<(), RenderError> {
+    /// Submit the frame and show it. `errors` has watched the frame since before its first
+    /// resource ([`Self::watch_errors`]) and ends once its commands are submitted.
+    pub fn present(&mut self, errors: &mut Option<ErrorScopes>) -> Result<(), RenderError> {
         self.check_failure()?;
         if !retained_size_allowed(self.size)
             || self.size.width > self.device.limits().max_texture_dimension_2d
@@ -1741,7 +1693,8 @@ impl Gpu {
             Some(wgpu::CurrentSurfaceTexture::Lost) => {
                 if let Some(window) = &mut self.window {
                     window.surface = self
-                        .instance
+                        .context
+                        .instance()
                         .create_surface(window.target.clone())
                         .map_err(|error| RenderError::Surface(error.to_string()))?;
                     window.surface.configure(&self.device, &self.config);
@@ -1764,7 +1717,6 @@ impl Gpu {
         }
         previous?;
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let scene = self.instances.len() as u32;
         let recent = self.peak.note(self.instances.len());
         let slot = &mut self.instance_slots[self.instance_slot];
@@ -1907,23 +1859,19 @@ impl Gpu {
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
-        let validation = validation_scope.pop();
         self.instance_slots[self.instance_slot].submission = Some(submission);
         self.instance_slot = (self.instance_slot + 1) % FRAMES_IN_FLIGHT;
-        // wgpu validates on the CPU as commands are recorded and submitted, so the scope's
-        // result is ready now: no GPU wait stands between this frame and its present.
+        // wgpu validates on the CPU as commands are recorded and submitted, so the scopes'
+        // results are ready now: no GPU wait stands between this frame and its present.
         let validation_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let validation_error = switchy_async::owned::block_on(validation);
+        let settled = match errors.take() {
+            Some(errors) => self.settle(errors),
+            None => self.check_failure(),
+        };
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_validation_ns = elapsed_ns(validation_start);
         }
-        if let Some(error) = validation_error {
-            self.completion_failure = Some(format!(
-                "GPU validation failed; renderer must be recreated: {error}"
-            ));
-            self.check_failure()?;
-        }
-        self.check_failure()?;
+        settled?;
         let present_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let suboptimal = output.as_ref().is_some_and(|(_, suboptimal)| *suboptimal);
         if let Some((frame, _)) = output {
@@ -1942,8 +1890,8 @@ impl Gpu {
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.present_call_ns = elapsed_ns(present_start);
         }
-        if suboptimal && let Some(window) = &self.window {
-            window.surface.configure(&self.device, &self.config);
+        if suboptimal {
+            self.configure_surface();
         }
         Ok(())
     }
@@ -2279,76 +2227,6 @@ mod tests {
         assert_eq!(choose_present_mode(&[], PresentPolicy::LowLatency), Fifo);
     }
 
-    /// The variable telling [`wgpu_environment_is_honoured`] it is the child it started.
-    const ENVIRONMENT_CHILD: &str = "BTERM_TEST_WGPU_ENVIRONMENT_CHILD";
-
-    /// wgpu's variables choose the backend, flags and adapter on every platform. They are read
-    /// from the process's environment, so the test runs itself again under each.
-    #[test]
-    fn wgpu_environment_is_honoured() {
-        if std::env::var_os(ENVIRONMENT_CHILD).is_some() {
-            let descriptor = instance_descriptor();
-            println!(
-                "backends={:?} validation={} labels={}",
-                descriptor.backends,
-                descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION),
-                descriptor.flags.contains(wgpu::InstanceFlags::DEBUG)
-            );
-            // No backend reaches a GPU here, so the choice fails and says for what.
-            if descriptor.backends == wgpu::Backends::NOOP {
-                let instance = wgpu::Instance::new(descriptor);
-                let error =
-                    switchy_async::owned::block_on(choose_adapter(&instance, None)).unwrap_err();
-                println!("adapter={error}");
-            }
-            return;
-        }
-        let child = |variables: &[(&str, &str)]| {
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command
-                .args(["--exact", "gpu::tests::wgpu_environment_is_honoured"])
-                .args(["--nocapture", "--test-threads=1"])
-                .env(ENVIRONMENT_CHILD, "1");
-            for name in [
-                "WGPU_BACKEND",
-                "WGPU_ADAPTER_NAME",
-                "WGPU_VALIDATION",
-                "WGPU_DEBUG",
-            ] {
-                command.env_remove(name);
-            }
-            let output = command.envs(variables.iter().copied()).output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-            String::from_utf8(output.stdout).unwrap()
-        };
-        let every = format!("backends={:?} ", wgpu::Backends::all());
-        assert!(child(&[]).contains(&every), "{}", child(&[]));
-        let vulkan = child(&[("WGPU_BACKEND", "vulkan"), ("WGPU_VALIDATION", "0")]);
-        assert!(
-            vulkan.contains("backends=Backends(VULKAN) validation=false"),
-            "{vulkan}"
-        );
-        assert!(child(&[("WGPU_VALIDATION", "1")]).contains("validation=true"));
-        // Labels crash older Vulkan loaders, so only when asked for.
-        assert!(child(&[]).contains("labels=false"));
-        assert!(child(&[("WGPU_DEBUG", "1")]).contains("labels=true"));
-        // A value naming no backend would leave no adapter at all: ignored.
-        assert!(child(&[("WGPU_BACKEND", "")]).contains(&every));
-        let named = child(&[("WGPU_BACKEND", "noop"), ("WGPU_ADAPTER_NAME", "lavapipe")]);
-        assert!(named.contains("WGPU_ADAPTER_NAME=lavapipe"), "{named}");
-    }
-
-    #[test]
-    fn adapters_are_named_by_any_part_in_any_case() {
-        let names = [
-            "AMD Radeon 610M".to_owned(),
-            "llvmpipe (LLVM 21)".to_owned(),
-        ];
-        assert_eq!(named_adapter(&names, "LLVMpipe"), Some(1));
-        assert_eq!(named_adapter(&names, " radeon "), Some(0));
-        assert_eq!(named_adapter(&names, "nvidia"), None);
-    }
-
     #[test]
     fn instance_buffers_grow_in_powers_and_shrink_to_recent_need() {
         assert_eq!(instance_capacity(1, 0, 0).unwrap(), 64);
@@ -2442,16 +2320,14 @@ mod tests {
     #[test]
     fn picture_pipeline_draws_through_the_homography() {
         use crate::native::{apply_uv_map, uv_map};
-        let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = match switchy_async::owned::block_on(choose_adapter(&instance, None)) {
-            Ok(adapter) => adapter,
+        let context = match device::own(&device::environment_request()) {
+            Ok(context) => context,
             Err(error) => {
                 crate::renderer::native_render_tests::no_adapter::<()>(&error);
                 return;
             }
         };
-        let (device, queue) =
-            switchy_async::owned::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (device, queue) = (context.device(), context.queue());
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let (tw, th) = (16_u32, 8_u32);
         let colours = [
@@ -2509,7 +2385,7 @@ mod tests {
             matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], 0.1, 0.0, 1.0,
         ];
         let map = uv_map(perspective, bounds, cell, [tw, th]).unwrap();
-        let pipeline = picture_pipeline(&device, format);
+        let pipeline = picture_pipeline(device, format);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,

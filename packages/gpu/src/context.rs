@@ -292,10 +292,10 @@ impl GpuContext {
         let faults = Arc::new(Faults::default());
         let lost = Arc::clone(&faults);
         device.set_device_lost_callback(move |reason, message| {
-            *lost
-                .lost_reason
+            lost.lost_reason
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(format!("{reason:?}: {message}"));
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| format!("{reason:?}: {message}"));
             lost.lost.store(true, Ordering::Release);
         });
         // wgpu's own handler panics.
@@ -393,6 +393,19 @@ impl GpuContext {
     #[must_use]
     pub fn is_lost(&self) -> bool {
         self.0.faults.lost.load(Ordering::Acquire)
+    }
+
+    /// Treats the device as gone: for a renderer that saw it stop answering, which the driver
+    /// may never report. Every holder of this context finds it lost.
+    pub fn abandon(&self, reason: &str) {
+        self.0
+            .faults
+            .lost_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| reason.to_owned());
+        self.0.faults.lost.store(true, Ordering::Release);
+        self.0.device.destroy();
     }
 
     /// Why the device is gone.

@@ -10,7 +10,7 @@ use bmux_error::{Context, Result, bail};
 use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
-use bterm_native_renderer::{NativeRenderer, RendererOptions};
+use bterm_native_renderer::{NativeRenderer, RenderError, RendererOptions};
 use std::path::PathBuf;
 
 mod frame_admission;
@@ -316,6 +316,8 @@ pub struct Application<W: AttachWorker> {
     retry: RetryBudget,
     /// How the window's surface paces presentation (`[bterm.window].present_mode`).
     present_policy: bterm_native_renderer::PresentPolicy,
+    /// Which GPU draws the window (`[rendering]`, `[rendering.bterm]`, the environment).
+    gpu: bmux_render_policy::AdapterRequest,
     /// When presentation keeps failing, the renderer is rebuilt rather than the window
     /// closed: the next attempt, while one is pending.
     recovery_due: Option<std::time::Instant>,
@@ -379,6 +381,7 @@ impl<W: AttachWorker> Application<W> {
             metrics: None,
             retry: RetryBudget::default(),
             present_policy: bterm_native_renderer::PresentPolicy::default(),
+            gpu: RendererOptions::default().gpu,
             recovery_due: None,
             recovery_attempts: 0,
             recovering_title: false,
@@ -538,24 +541,25 @@ impl<W: AttachWorker> Application<W> {
             .interval(now, || context.nominal_refresh_millihertz())
     }
 
-    fn create_renderer(&self, context: &WindowContext<'_>) -> Result<NativeRenderer> {
+    fn create_renderer(
+        &self,
+        context: &WindowContext<'_>,
+    ) -> std::result::Result<NativeRenderer, RenderError> {
         let metrics = context.metrics();
         let typography = self
             .typography
             .resolved(std::time::Instant::now(), metrics.scale_factor as f32);
-        let mut renderer = self
-            .runtime
-            .block_on(NativeRenderer::with_typography(
-                std::sync::Arc::new(context.surface_target()),
-                RendererOptions {
-                    size: metrics.physical_size,
-                    scale_factor: metrics.scale_factor as f32,
-                    font_size: typography.font_size,
-                },
-                typography,
-                self.present_policy,
-            ))
-            .context("initialize native renderer")?;
+        let mut renderer = self.runtime.block_on(NativeRenderer::with_typography(
+            std::sync::Arc::new(context.surface_target()),
+            RendererOptions {
+                size: metrics.physical_size,
+                scale_factor: metrics.scale_factor as f32,
+                font_size: typography.font_size,
+                gpu: self.gpu.clone(),
+            },
+            typography,
+            self.present_policy,
+        ))?;
         renderer.set_telemetry_enabled(telemetry::enabled());
         let proxy = context.proxy();
         renderer.decode_images_in_background(move || {
@@ -570,6 +574,10 @@ impl<W: AttachWorker> Application<W> {
             "bterm: surface present mode {} ({mode}), max frame latency {latency}",
             renderer.present_mode_name()
         );
+        eprintln!("bterm: drawing with {}", renderer.adapter_summary());
+        for warning in renderer.adapter_warnings() {
+            eprintln!("bterm: {warning}");
+        }
         Ok(renderer)
     }
 
@@ -597,9 +605,13 @@ impl<W: AttachWorker> Application<W> {
             Ok(renderer) => renderer,
             Err(error) => {
                 self.recovery_attempts = self.recovery_attempts.saturating_add(1);
-                let delay = recovery_delay(self.recovery_attempts);
+                // A lost GPU is given a while to come back, and says how long.
+                let delay = match error {
+                    RenderError::Unavailable(_, Some(wait)) => wait,
+                    _ => recovery_delay(self.recovery_attempts),
+                };
                 eprintln!(
-                    "bterm: renderer rebuild failed: {error:#}; trying again in {}ms",
+                    "bterm: renderer rebuild failed: {error}; trying again in {}ms",
                     delay.as_millis()
                 );
                 self.recovery_due = Some(now + delay);
@@ -825,7 +837,10 @@ impl<W: AttachWorker> Application<W> {
                 self.cadence.invalidate();
                 context.set_ime_enabled(true);
                 let metrics = context.metrics();
-                self.renderer = Some(self.create_renderer(context)?);
+                self.renderer = Some(
+                    self.create_renderer(context)
+                        .context("initialize native renderer")?,
+                );
                 startup_timing::mark("renderer_ready");
                 self.resize(metrics)?;
                 self.active = true;
@@ -1423,6 +1438,7 @@ fn start(
         size_file.as_deref().and_then(crate::window_size::load),
     );
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
+    let gpu = window_gpu(&configuration.bmux);
     let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
         &configuration,
@@ -1481,8 +1497,18 @@ fn start(
         native,
         preferences,
         size_file,
-        palette,
+        (palette, gpu),
     )
+}
+
+/// Which GPU `[rendering]`, `[rendering.bterm]` and the environment choose for the window.
+fn window_gpu(config: &bmux_config::BmuxConfig) -> bmux_render_policy::AdapterRequest {
+    use bmux_render_policy::{Consumer, gpu_request};
+    let settings = config.rendering.settings(Consumer::Bterm);
+    for invalid in &settings.invalid {
+        eprintln!("bterm: {invalid}");
+    }
+    gpu_request(Consumer::Bterm, &settings).unwrap_or_default()
 }
 
 /// The native window's creation options from `[bterm.window]` and `[bterm.keyboard]`, opening
@@ -2259,11 +2285,15 @@ fn run_window_prepared(
     native: crate::configuration::NativeConfiguration,
     preferences: crate::zoom_preferences::PreferenceStore,
     size_file: Option<PathBuf>,
-    palette: bterm_native_renderer::TerminalPalette,
+    (palette, gpu): (
+        bterm_native_renderer::TerminalPalette,
+        bmux_render_policy::AdapterRequest,
+    ),
 ) -> Result<()> {
     let mut application = Application::configured(worker, native, Some(preferences))?;
     application.size_file = size_file;
     application.palette = palette;
+    application.gpu = gpu;
     event_loop
         .run(options, application)
         .context("run native window")

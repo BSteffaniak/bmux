@@ -78,9 +78,7 @@ impl Consumer {
                 gpu: GpuPath::Required,
                 threads: CpuPath::OneThread("bterm draws on one thread"),
                 no_simd: Some("bterm has no SIMD kernels of its own"),
-                caveat: Some(
-                    "bterm does not read these settings yet: it takes the first adapter that can draw to its window",
-                ),
+                caveat: None,
             },
             Self::Raster3d => Support {
                 gpu: GpuPath::Optional,

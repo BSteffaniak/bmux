@@ -10,9 +10,11 @@ const PRIMARY: Backends = Backends::VULKAN
     .union(Backends::DX12);
 
 /// The enabled APIs in the two groups they are tried in: primary, then OpenGL.
-/// `WGPU_BACKEND` limits them.
+/// `WGPU_BACKEND` limits them; a value naming no backend is ignored.
 pub fn backend_groups() -> [Backends; 2] {
-    let allowed = Backends::from_env().unwrap_or(PRIMARY | Backends::GL);
+    let allowed = Backends::from_env()
+        .filter(|backends| !backends.is_empty())
+        .unwrap_or(PRIMARY | Backends::GL);
     [allowed & PRIMARY, allowed & Backends::GL]
 }
 
@@ -32,13 +34,18 @@ pub fn instance(
     display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
 ) -> wgpu::Instance {
     static LOADING: Mutex<()> = Mutex::new(());
+    let mut descriptor = descriptor(backends);
+    descriptor.display = display;
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    wgpu::Instance::new(descriptor)
+}
+
+fn descriptor(backends: Backends) -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
     descriptor.flags = flags();
     descriptor.backend_options = descriptor.backend_options.with_env();
-    descriptor.display = display;
-    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
-    wgpu::Instance::new(descriptor)
+    descriptor
 }
 
 /// What the policy needs to know of an adapter found at `index`.
@@ -100,4 +107,61 @@ pub fn enumerate() -> Vec<AdapterInfo> {
         );
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variable telling [`wgpu_environment_is_honoured`] it is the child it started.
+    const CHILD: &str = "BMUX_GPU_TEST_ENVIRONMENT_CHILD";
+
+    /// wgpu's variables choose the backends and flags on every platform. They are read from
+    /// the process's environment, so the test runs itself again under each. No driver loads.
+    #[test]
+    fn wgpu_environment_is_honoured() {
+        if std::env::var_os(CHILD).is_some() {
+            let [primary, fallback] = backend_groups();
+            let flags = descriptor(primary).flags;
+            let validation = flags.contains(wgpu::InstanceFlags::VALIDATION);
+            let labels = flags.contains(wgpu::InstanceFlags::DEBUG);
+            println!(
+                "primary={primary:?} fallback={fallback:?} validation={validation} labels={labels}"
+            );
+            return;
+        }
+        let child = |variables: &[(&str, &str)]| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "adapters::tests::wgpu_environment_is_honoured"])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(CHILD, "1");
+            for name in ["WGPU_BACKEND", "WGPU_VALIDATION", "WGPU_DEBUG"] {
+                command.env_remove(name);
+            }
+            let output = command.envs(variables.iter().copied()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let none = Backends::empty();
+        let every = format!("primary={PRIMARY:?} fallback={:?} ", Backends::GL);
+        assert!(child(&[]).contains(&every), "{}", child(&[]));
+        // Labels crash older Vulkan loaders, so only when asked for.
+        assert!(child(&[]).contains("labels=false"));
+        assert!(child(&[("WGPU_DEBUG", "1")]).contains("labels=true"));
+        let vulkan = child(&[("WGPU_BACKEND", "vulkan"), ("WGPU_VALIDATION", "0")]);
+        let expected = format!(
+            "primary={:?} fallback={none:?} validation=false",
+            Backends::VULKAN
+        );
+        assert!(vulkan.contains(&expected), "{vulkan}");
+        assert!(child(&[("WGPU_VALIDATION", "1")]).contains("validation=true"));
+        // A value naming no backend would leave no adapter at all: ignored.
+        assert!(child(&[("WGPU_BACKEND", "")]).contains(&every));
+        let noop = child(&[("WGPU_BACKEND", "noop")]);
+        assert!(
+            noop.contains(&format!("primary={none:?} fallback={none:?}")),
+            "{noop}"
+        );
+    }
 }
