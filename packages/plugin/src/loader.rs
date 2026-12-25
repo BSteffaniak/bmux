@@ -3604,7 +3604,7 @@ minimum = "1.0"
         let path = super::storage_file_path(&context.connection, "caller.plugin", "theme");
         for expected in [None, Some(b"other-host".to_vec())] {
             if let Some(bytes) = &expected {
-                crate::host_builtins::write_storage_value(&path, bytes).unwrap();
+                crate::host_storage::write(&path, bytes).unwrap();
             } else {
                 std::fs::remove_file(&path).unwrap();
             }

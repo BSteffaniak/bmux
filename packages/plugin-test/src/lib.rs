@@ -204,18 +204,23 @@ impl TestHost {
     #[must_use]
     pub fn new(mode: Mode) -> Self {
         let dir = fresh_dir::data_dir();
-        let mut host = Self::in_data_dir(mode, dir.path().to_path_buf());
+        let mut host = Self::over(mode, dir.path().to_path_buf(), false);
         host.owned_data_dir = Some(dir);
         host
     }
 
     /// An empty host on an existing installation data directory, kept when
-    /// the host goes: a host restarted on another one's data, say.
+    /// the host goes, with what its plugins stored: a host restarted on another
+    /// one's data, say.
     ///
     /// # Panics
     /// Never in practice: a fresh host declares the point once.
     #[must_use]
     pub fn in_data_dir(mode: Mode, data_dir: std::path::PathBuf) -> Self {
+        Self::over(mode, data_dir, true)
+    }
+
+    fn over(mode: Mode, data_dir: std::path::PathBuf, stores_files: bool) -> Self {
         let extensions = Arc::new(ExtensionPoints::new());
         bmux_plugin::host_lifecycle::declare(&extensions)
             .expect("a fresh host declares the lifecycle point once");
@@ -225,7 +230,7 @@ impl TestHost {
             mode,
             runtime: PluginRuntimeScopeId::new(),
             bus: Arc::new(EventBus::new()),
-            routes: Arc::new(Routes::new(data_dir.clone())),
+            routes: Arc::new(Routes::new(data_dir.clone(), stores_files)),
             extensions,
             plugins: Vec::new(),
             provided: Vec::new(),

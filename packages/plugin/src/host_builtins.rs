@@ -14,8 +14,6 @@ use bmux_plugin_sdk::{
 };
 use std::{
     collections::BTreeMap,
-    fs,
-    io::Read,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -315,24 +313,8 @@ fn storage_get(
     let cache_us = 0_u128;
     let fs_started = timing.then(Instant::now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
-    let value = match fs::File::open(path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            file.take((bmux_plugin_sdk::abi::MAX_BUFFER_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(|error| protocol(error.to_string()))?;
-            if bytes.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
-                return Err(protocol("stored value exceeds transport bound"));
-            }
-            Some(bytes)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(PluginError::ServiceProtocol {
-                details: format!("failed reading storage value: {error}"),
-            });
-        }
-    };
+    let value = crate::host_storage::read(&path)
+        .map_err(|error| protocol(format!("failed reading storage value: {error}")))?;
     let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_hit = false;
     let value_len = value.as_ref().map_or(0, Vec::len);
@@ -374,14 +356,8 @@ fn storage_set(
     let validate_us = validate_started.map_or(0, |t| t.elapsed().as_micros());
     let fs_started = timing.then(Instant::now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| PluginError::ServiceProtocol {
-            details: format!("failed creating storage directory: {error}"),
-        })?;
-    }
-    write_storage_value(&path, &request.value).map_err(|error| PluginError::ServiceProtocol {
-        details: format!("failed writing storage value: {error}"),
-    })?;
+    crate::host_storage::write(&path, &request.value)
+        .map_err(|error| protocol(format!("failed writing storage value: {error}")))?;
     let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_us = 0_u128;
     let encode_started = timing.then(Instant::now);
@@ -586,15 +562,8 @@ pub fn emit_plugin_log(
     Ok(())
 }
 
-pub fn write_storage_value(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::filesystem::replace(path, bytes)
-}
-
 pub fn storage_file_path(connection: &HostConnectionInfo, plugin_id: &str, key: &str) -> PathBuf {
-    PathBuf::from(&connection.data_dir)
-        .join("plugin-storage")
-        .join(plugin_id)
-        .join(format!("{key}.bin"))
+    crate::host_storage::path(Path::new(&connection.data_dir), plugin_id, key)
 }
 
 pub fn validate_storage_key(key: &str) -> Result<()> {
@@ -619,6 +588,7 @@ mod tests {
     use bmux_plugin_sdk::{
         ServiceKind, StorageGetRequest, StorageGetResponse, StorageKey, StorageSetRequest,
     };
+    use std::fs;
 
     fn scope() -> (ActivationScope, InvocationScope) {
         let instance =

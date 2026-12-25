@@ -14,6 +14,15 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     sync_parent(path)
 }
 
+/// Make the entries of `directory` durable: what was created, renamed or removed in it. Nothing
+/// to do on Windows, whose moves here are written through.
+///
+/// # Errors
+/// Returns errors opening or flushing the directory.
+pub fn sync_directory(directory: &Path) -> io::Result<()> {
+    names::sync_directory(directory)
+}
+
 /// Create directory `path` and any missing parents, and make all of them durable: a directory
 /// lost to a power cut takes along every file published in it.
 ///

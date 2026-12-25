@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use switchy_thread::sync::{Arc, Mutex, Weak};
 
-use bmux_plugin::{CallbackEntryLease, LoadedExecution, WeakCallbackEntryLease};
+use bmux_plugin::{CallbackEntryLease, LoadedExecution, WeakCallbackEntryLease, host_storage};
 use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};
 use bmux_plugin_sdk::definition::PluginFuture;
 use bmux_plugin_sdk::{
@@ -201,8 +201,10 @@ enum Provider {
 /// itself.
 pub struct Routes {
     providers: Mutex<BTreeMap<String, Provider>>,
-    /// The storage primitive's values, keyed by `(plugin, key)`.
+    /// The storage primitive's values, keyed by `(plugin, key)`, unless `stores_files`.
     storage: Mutex<BTreeMap<(String, String), Vec<u8>>>,
+    /// Whether what plugins store is kept in files, as a server's host keeps it.
+    stores_files: bool,
     /// The capabilities each loaded plugin was granted, for the host
     /// dispatch of calls it serves on behalf of a client.
     grants: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -228,11 +230,13 @@ pub struct HostCallDeadline {
 }
 
 impl Routes {
-    /// Routes for a host whose installation data lives in `data_dir`.
-    pub fn new(data_dir: PathBuf) -> Self {
+    /// Routes for a host whose installation data lives in `data_dir`, and what its plugins
+    /// store too when `stores_files`.
+    pub fn new(data_dir: PathBuf, stores_files: bool) -> Self {
         Self {
             providers: Mutex::default(),
             storage: Mutex::default(),
+            stores_files,
             grants: Mutex::default(),
             deadlines: Mutex::default(),
             executions: Mutex::default(),
@@ -266,8 +270,9 @@ impl Routes {
     }
 
     /// Serve the host's storage primitive (`bmux.storage`: `storage-query/v1`
-    /// get and `storage-command/v1` set) for `caller`, in memory and per
-    /// plugin as a real host keeps it; `None` for any other call.
+    /// get and `storage-command/v1` set) for `caller`, per plugin as a real
+    /// host keeps it: in its files on an installation the host does not own, else in
+    /// memory; `None` for any other call.
     fn storage(
         &self,
         caller: &str,
@@ -280,27 +285,39 @@ impl Routes {
             return None;
         }
         let key = |key: &bmux_plugin_sdk::StorageKey| (caller.to_owned(), key.to_string());
+        let file = |key: &bmux_plugin_sdk::StorageKey| {
+            host_storage::path(&self.data_dir, caller, key.as_ref())
+        };
         let served = match (interface, operation) {
             ("storage-query/v1", "get") => bmux_plugin_sdk::decode_service_message::<
                 StorageGetRequest,
             >(payload)
             .and_then(|request| {
-                let value = self
-                    .storage
-                    .lock()
-                    .map_err(|_| failure("storage poisoned"))?
-                    .get(&key(&request.key))
-                    .cloned();
+                let value = if self.stores_files {
+                    host_storage::read(&file(&request.key))
+                        .map_err(|error| failure(error.to_string()))?
+                } else {
+                    self.storage
+                        .lock()
+                        .map_err(|_| failure("storage poisoned"))?
+                        .get(&key(&request.key))
+                        .cloned()
+                };
                 bmux_plugin_sdk::encode_service_message(&StorageGetResponse { value })
             }),
             ("storage-command/v1", "set") => bmux_plugin_sdk::decode_service_message::<
                 StorageSetRequest,
             >(payload)
             .and_then(|request| {
-                self.storage
-                    .lock()
-                    .map_err(|_| failure("storage poisoned"))?
-                    .insert(key(&request.key), request.value);
+                if self.stores_files {
+                    host_storage::write(&file(&request.key), &request.value)
+                        .map_err(|error| failure(error.to_string()))?;
+                } else {
+                    self.storage
+                        .lock()
+                        .map_err(|_| failure("storage poisoned"))?
+                        .insert(key(&request.key), request.value);
+                }
                 bmux_plugin_sdk::encode_service_message(&())
             }),
             _ => return None,
