@@ -1319,6 +1319,25 @@ reads only the changes), at a load of 9 to 15:
   texture, which takes over; smaller moves pass through that texture and back.
 - **Pipelines** are kept compiled in `pipelines` under bterm's cache folder. Those that only
   pictures and images need are compiled on another thread after the first frame.
+- **GPU layers** show another renderer's texture without a copy: next section.
 
 Nothing here has been measured on a quiet machine yet, nor tried on NVIDIA, Intel, macOS or
 Android.
+
+## GPU layers: pictures without a copy
+
+`bmux_tui::gpu_layer`, `bmux_raster3d_gpu::SceneTargets::share`,
+`packages/bterm-native-renderer/src/layers.rs`.
+
+A producer on the window's own GPU context pushes a texture as an opaque `Arc<dyn Any>` with a
+key, a place, a generation and a fallback. `bmux_tui` knows no GPU: it stages the layer only for a
+presenter that declared the same `GpuContextToken`.
+
+- **Everyone else gets the fallback.** If it is an image, it is always contributed as one, so whatever
+  copies a frame (recordings, attach, embedded surfaces, browsers) has it. If there is none, the
+  cells painted below are the fallback. Layers and tokens have no serialized form.
+- **The pointer never leaves its library.** A token holds an address of the `bmux_tui` copy that
+  made it. A plugin in its own process, or in a library built apart, sees no token at all: the
+  presentation stream's hello does not carry one.
+- **A picture in use is not drawn into.** `SceneTargets` draws the next frame into another texture
+  while someone holds the last one, and reuses up to four.
