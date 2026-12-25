@@ -101,3 +101,7 @@ switchy_async = { workspace = true, optional = true, features = [
     "test-util",
     "tokio",
 ] }
+
+[[test]]
+name              = "game_terminal_api"
+required-features = ["terminal-io"]

@@ -1145,6 +1145,89 @@ fn a_buffer_becomes_an_image_of_its_pixels() {
     assert_eq!(placement.lifecycle, bmux_tui::image::ImageLifecycle::Frame);
 }
 
+/// The bytes of an RGB image of `size`.
+fn rgb_bytes(payload: &bmux_tui::image::ImagePayload, size: (u32, u32)) -> Vec<u8> {
+    let bmux_tui::image::ImagePayload::Pixels {
+        bytes,
+        width,
+        height,
+        format: bmux_tui::image::ImagePixelFormat::Rgb8,
+    } = payload
+    else {
+        panic!("{payload:?}");
+    };
+    assert_eq!((*width, *height), size);
+    bytes.to_vec()
+}
+
+#[test]
+fn payload_closures_see_every_pixel_in_order_and_shade_what_they_say() {
+    let camera = Camera::new(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO);
+    let view = View::new(&camera, Size::new(30, 10), 2.0).expect("a view");
+    let mut raster = Rasterizer::new();
+    let mut frame = FrameBuffer::new();
+    let environment = Environment::default();
+    raster.begin(&mut frame, &view, &environment);
+    raster.draw(
+        &mut frame,
+        &view,
+        &environment,
+        &unit_box(RED),
+        &Instance::IDENTITY,
+    );
+    let size = (30, 20);
+    let plain = rgb_bytes(&frame.image_payload(), size);
+
+    // A shade that changes nothing gives the plain image, and is asked for each pixel once, row
+    // by row, with its colour or `None` for the sky.
+    let mut asked = Vec::new();
+    let same = frame.image_payload_shaded(|x, y, scene| {
+        asked.push((x, y));
+        assert_eq!(scene, frame.depth(x, y).and_then(|_| frame.pixel(x, y)));
+        scene.unwrap_or(environment.sky)
+    });
+    assert_eq!(rgb_bytes(&same, size), plain);
+    let order: Vec<_> = (0..20).flat_map(|y| (0..30).map(move |x| (x, y))).collect();
+    assert_eq!(asked, order);
+
+    // Shading after the fact equals the plain image of a frame painted with those colours.
+    let shade = |x: u16, y: u16, scene: Option<Rgb>| {
+        let [column, row] = [x, y].map(|at| u8::try_from(at).expect("a small frame"));
+        let sky = Rgb::new(column, row, 7);
+        scene.map_or(sky, |color| {
+            Rgb::new(color.r ^ column, color.g / 2, color.b.wrapping_add(row))
+        })
+    };
+    let mut painted = frame.clone();
+    let (colors, _, _) = painted.buffers_mut(frame.pixels());
+    for (color, &(x, y)) in colors.iter_mut().zip(&order) {
+        let scene = frame.depth(x, y).and_then(|_| frame.pixel(x, y));
+        *color = super::frame::pack(shade(x, y, scene));
+    }
+    let shaded = rgb_bytes(&frame.image_payload_shaded(shade), size);
+    assert_eq!(shaded, rgb_bytes(&painted.image_payload(), size));
+    assert_ne!(shaded, plain);
+
+    // The sky by rows: asked once per row, `None` leaves the row as it is.
+    let sky = |row: u16| row.is_multiple_of(2).then(|| Rgb::new(9, 8, 200));
+    let mut rows = Vec::new();
+    let graded = frame.image_payload_with(|row| {
+        rows.push(row);
+        sky(row)
+    });
+    assert_eq!(rows, (0..20).collect::<Vec<_>>());
+    let expected = frame.image_payload_shaded(|_, y, scene| {
+        scene.unwrap_or_else(|| sky(y).unwrap_or(environment.sky))
+    });
+    assert_eq!(rgb_bytes(&graded, size), rgb_bytes(&expected, size));
+    assert_eq!(rgb_bytes(&frame.image_payload_with(|_| None), size), plain);
+
+    // Nothing to shade.
+    let empty = FrameBuffer::new();
+    let none = empty.image_payload_shaded(|_, _, _| unreachable!("no pixels"));
+    assert_eq!(rgb_bytes(&none, (0, 0)), [0_u8; 0]);
+}
+
 #[test]
 fn quantizing_rounds_each_channel_to_its_step() {
     assert_eq!(quantize(Rgb::new(1, 2, 3), 0), Rgb::new(1, 2, 3));

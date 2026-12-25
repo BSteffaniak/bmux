@@ -273,6 +273,65 @@ impl FrameBuffer {
         }
     }
 
+    /// [`Self::image_payload`] with the pixels nothing covered (the sky) coloured by
+    /// `uncovered(row)`, asked once per row from the top, where it gives a colour (a gradient
+    /// behind the scene).
+    #[must_use]
+    pub fn image_payload_with(
+        &self,
+        mut uncovered: impl FnMut(u16) -> Option<Rgb>,
+    ) -> ImagePayload {
+        let mut row = None;
+        let mut sky = None;
+        self.shaded_payload(|_, y, color, covered| {
+            if row != Some(y) {
+                row = Some(y);
+                sky = uncovered(y).map(pack);
+            }
+            match sky {
+                Some(sky) if !covered => sky,
+                _ => color,
+            }
+        })
+    }
+
+    /// [`Self::image_payload`] with every pixel passed through `shade(x, y, scene)`, row by row
+    /// from the top left, where `scene` is its colour, or `None` where nothing covered it (the
+    /// sky): for an image shaded per pixel (stars, a palette, the program's own fog) without
+    /// reading the buffer pixel by pixel.
+    #[must_use]
+    pub fn image_payload_shaded(
+        &self,
+        mut shade: impl FnMut(u16, u16, Option<Rgb>) -> Rgb,
+    ) -> ImagePayload {
+        self.shaded_payload(|x, y, color, covered| {
+            pack(shade(x, y, covered.then(|| unpack(color))))
+        })
+    }
+
+    /// The image of `shade(x, y, packed colour, whether something covered it)`.
+    fn shaded_payload(&self, mut shade: impl FnMut(u16, u16, u32, bool) -> u32) -> ImagePayload {
+        let mut bytes = Vec::with_capacity(self.color.len() * 3);
+        // A buffer without columns has no rows to walk either.
+        let width = usize::from(self.width).max(1);
+        let rows = self
+            .color
+            .chunks_exact(width)
+            .zip(self.depth.chunks_exact(width));
+        for (y, (colors, depths)) in (0..self.height).zip(rows) {
+            for (x, (color, depth)) in (0..self.width).zip(colors.iter().zip(depths)) {
+                let [r, g, b, _] = shade(x, y, *color, *depth > 0.0).to_le_bytes();
+                bytes.extend_from_slice(&[r, g, b]);
+            }
+        }
+        ImagePayload::Pixels {
+            bytes: bytes.into(),
+            width: u32::from(self.width),
+            height: u32::from(self.height),
+            format: ImagePixelFormat::Rgb8,
+        }
+    }
+
     /// An image contribution showing `payload` (from [`Self::image_payload`]) stretched over
     /// `area` (cells, local to the paint context it is pushed through with
     /// [`PaintCx::push_image`]), for this frame only.

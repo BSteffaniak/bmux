@@ -195,6 +195,10 @@ required-features = [
 ]
 
 [[test]]
+name              = "raster3d_game_api"
+required-features = ["raster3d"]
+
+[[test]]
 name              = "raster3d_frames"
 required-features = ["raster3d"]
 
