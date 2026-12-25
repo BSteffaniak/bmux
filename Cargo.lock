@@ -6177,6 +6177,7 @@ dependencies = [
  "bmux_raster",
  "bmux_svg",
  "bmux_text",
+ "bmux_vmem",
  "bmux_web_api",
  "bmux_web_fetch",
  "switchy_thread",

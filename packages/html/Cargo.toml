@@ -17,6 +17,9 @@ bmux_cell_geometry = { workspace = true }
 bmux_html_models   = { workspace = true }
 bmux_web_fetch     = { workspace = true }
 
+# native, scripts: closed pages give their memory back to the system
+bmux_vmem = { workspace = true, optional = true }
+
 # svg-raster
 bmux_fonts  = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true, features = ["formats"] }
@@ -66,6 +69,7 @@ fail-on-warnings = [
     "bmux_raster?/fail-on-warnings",
     "bmux_fonts?/fail-on-warnings",
     "bmux_svg?/fail-on-warnings",
+    "bmux_vmem?/fail-on-warnings",
     "bmux_web_api?/fail-on-warnings",
     "bmux_css?/fail-on-warnings",
     "bmux_dom?/fail-on-warnings",
@@ -94,6 +98,7 @@ native = [
     "bmux_paint/raster",
     "bmux_svg?/dom",
     "dep:bmux_text",
+    "dep:bmux_vmem",
     "dep:switchy_thread",
 ]
 # Page scripts on the owned bmux_js engine. With `quickjs` too, bmux_js runs them (QuickJS is
@@ -108,8 +113,14 @@ script-profile = ["bmux_js", "bmux_web_api?/script-profile"]
 quickjs = ["bmux_web_api/quickjs", "scripts"]
 # The script host both engines share: the web platform (bmux_web_api), page fonts and
 # rasters. It runs nothing on its own; `bmux_js` and `quickjs` each enable it with their engine.
-scripts = ["dep:bmux_fonts", "bmux_fonts/system", "dep:bmux_raster", "dep:bmux_web_api"]
-serde   = ["bmux_html_models/serde"]
+scripts = [
+    "dep:bmux_fonts",
+    "bmux_fonts/system",
+    "dep:bmux_raster",
+    "dep:bmux_vmem",
+    "dep:bmux_web_api",
+]
+serde = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []
 # Scripted <canvas> (Canvas 2D) drawn with bmux_canvas, on whichever engine is enabled
