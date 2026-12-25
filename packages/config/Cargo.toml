@@ -57,6 +57,7 @@ fail-on-warnings = [
 # The files, environment and user of a simulation run.
 simulator = [
     "bmux_config_composition/simulator",
+    "bmux_cpu_dispatch/simulator",
     "bmux_ipc/simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",

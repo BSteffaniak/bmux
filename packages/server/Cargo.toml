@@ -55,7 +55,10 @@ bmux_test_tmp = { workspace = true }
 # Local endpoints, files, threads, clocks and identifiers of a simulation run.
 device-seal = []
 simulator = [
+    "bmux_config/simulator",
     "bmux_ipc/simulator",
+    "bmux_plugin_runtime/simulator",
+    "bmux_plugin_sdk/simulator",
     "switchy_async/thread-simulator",
     "switchy_fs/simulator",
     "switchy_thread/simulator",

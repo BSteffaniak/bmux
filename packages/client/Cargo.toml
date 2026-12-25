@@ -80,7 +80,9 @@ serde = ["bmux_codec/serde", "bmux_keyboard/serde"]
 
 # Local endpoints, files, threads, clocks and randomness of a simulation run.
 simulator = [
+    "bmux_config/simulator",
     "bmux_ipc/simulator",
+    "bmux_plugin_sdk/simulator",
     "switchy_async/thread-simulator",
     "switchy_random/simulator",
     "switchy_thread/simulator",

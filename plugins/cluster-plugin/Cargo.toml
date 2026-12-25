@@ -74,6 +74,9 @@ fail-on-warnings = [
 # Run on simulated tasks, threads, time, files and identifiers, for deterministic simulation
 # (never enabled in the main workspace; see simulation/).
 simulator = [
+    "bmux_config/simulator",
+    "bmux_ipc/simulator",
+    "bmux_plugin_sdk/simulator",
     "dep:switchy_simulation",
     "switchy_async/thread-simulator",
     "switchy_fs/simulator",

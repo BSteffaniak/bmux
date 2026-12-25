@@ -69,7 +69,7 @@ fail-on-warnings = [
 ]
 quic = ["bmux_plugin_runtime/quic"]
 # Per-run state, tasks and threads for the plugins a simulation runs.
-simulator = ["bmux_plugin_runtime/simulator"]
+simulator = ["bmux_ipc/simulator", "bmux_plugin_runtime/simulator"]
 # A dynamic plugin whose image runs `switchy_async` on Tokio by design; see
 # bmux_plugin_runtime's `dylib-tokio` feature.
 dylib-tokio = ["bmux_plugin_runtime/dylib-tokio"]
