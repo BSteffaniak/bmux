@@ -1,7 +1,8 @@
 // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
 use std::sync::{Mutex, OnceLock};
 // simulation-safe: only for telemetry, which writes to stderr and which no run reads back.
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_time::Instant;
 
 use serde::Serialize;
 use serde_json::{Map, Value};

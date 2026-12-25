@@ -40,7 +40,10 @@ use bmux_attach_layout_protocol::{
     AttachPaneChunk, AttachPaneInputMode, AttachPaneMouseProtocol, AttachScene, PaneLayoutNode,
     PaneSummary,
 };
-use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_config::{
+    BmuxConfig, ConfigPaths,
+    principal_id::{self, PrincipalIdError},
+};
 pub use bmux_ipc::ErrorClass;
 pub use bmux_ipc::Event as ServerEvent;
 use bmux_ipc::transport::{
@@ -59,10 +62,10 @@ use bmux_plugin_sdk::{
     TypedDispatchClientResult, TypedServiceClientError,
 };
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use switchy_error_derive::Error;
 use switchy_log::{debug, trace, warn};
+use switchy_thread::sync::{Arc, Mutex as StdMutex};
 use switchy_uuid::Uuid;
 
 /// Result type for client operations.
@@ -483,7 +486,7 @@ impl BmuxClient {
         timeout: Duration,
     ) -> Result<Self> {
         let endpoint = endpoint_from_paths(paths);
-        let principal_id = load_or_create_principal_id(paths)?;
+        let principal_id = principal_id::load_or_create(paths)?;
         Self::connect_with_principal(&endpoint, timeout, client_name, principal_id).await
     }
 
@@ -692,14 +695,14 @@ impl BmuxClient {
         let request_kind = request_kind_name(&request);
         let request_detail = request_detail(&request);
         let timeout_ms = self.timeout.as_millis();
-        let started_at = std::time::Instant::now();
+        let started_at = switchy_time::Instant::now();
         debug!(
             request_id,
             request = request_kind,
             timeout_ms,
             "ipc.request.start"
         );
-        let encode_started = std::time::Instant::now();
+        let encode_started = switchy_time::Instant::now();
         let sent =
             with_negotiated_deadline(self.negotiated_protocol.as_ref(), self.timeout, request);
         let payload = encode(&sent)?;
@@ -707,7 +710,7 @@ impl BmuxClient {
         let encode_us = encode_started.elapsed().as_micros();
         let envelope = Envelope::new(request_id, EnvelopeKind::Request, payload);
 
-        let send_started = std::time::Instant::now();
+        let send_started = switchy_time::Instant::now();
         let write_timing = bmux_plugin_sdk::rt::time::timeout(
             self.timeout,
             self.stream.send_envelope_with_timing(&envelope),
@@ -734,7 +737,7 @@ impl BmuxClient {
             "ipc.request.sent"
         );
 
-        let recv_started = std::time::Instant::now();
+        let recv_started = switchy_time::Instant::now();
         let response_envelope =
             bmux_plugin_sdk::rt::time::timeout(self.timeout, self.stream.recv_envelope())
                 .await
@@ -754,7 +757,7 @@ impl BmuxClient {
 
         validate_response_envelope(&response_envelope, request_id, request_kind, &started_at)?;
 
-        let decode_started = std::time::Instant::now();
+        let decode_started = switchy_time::Instant::now();
         let response: Response = decode(&response_envelope.payload).map_err(ClientError::from)?;
         let decode_us = decode_started.elapsed().as_micros();
         debug!(
@@ -1538,14 +1541,14 @@ impl StreamingBmuxClient {
         let request_id = self.take_request_id();
         let request_kind = request_kind_name(&request);
         let request_detail = request_detail(&request);
-        let started_at = std::time::Instant::now();
+        let started_at = switchy_time::Instant::now();
         debug!(
             request_id,
             request = request_kind,
             "streaming_ipc.request.start"
         );
 
-        let encode_started = std::time::Instant::now();
+        let encode_started = switchy_time::Instant::now();
         let sent =
             with_negotiated_deadline(self.negotiated_protocol.as_ref(), self.timeout, request);
         let payload = encode(&sent)?;
@@ -1561,7 +1564,7 @@ impl StreamingBmuxClient {
         }
         self.request_started.notify_one();
 
-        let send_started = std::time::Instant::now();
+        let send_started = switchy_time::Instant::now();
         self.send_pending_request(request_id, &envelope).await?;
         let send_us = send_started.elapsed().as_micros();
 
@@ -1570,7 +1573,7 @@ impl StreamingBmuxClient {
         let timed_out = Arc::clone(&self.timed_out);
         let transport_failure = self.transport_failure.clone();
         let reply_task = spawn_task(async move {
-            let recv_started = std::time::Instant::now();
+            let recv_started = switchy_time::Instant::now();
             let response = bmux_plugin_sdk::rt::time::timeout(timeout, rx)
                 .await
                 .map_err(|_| {
@@ -2060,7 +2063,7 @@ fn validate_response_envelope(
     response_envelope: &Envelope,
     request_id: u64,
     request_kind: &str,
-    started_at: &std::time::Instant,
+    started_at: &switchy_time::Instant,
 ) -> Result<()> {
     if response_envelope.request_id != request_id {
         warn!(
@@ -2279,37 +2282,22 @@ fn endpoint_from_paths(paths: &ConfigPaths) -> IpcEndpoint {
     }
 }
 
-fn load_or_create_principal_id(paths: &ConfigPaths) -> Result<Uuid> {
-    let path = paths.principal_id_file();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| ClientError::PrincipalIdWrite {
-            path: path.display().to_string(),
-            source,
-        })?;
-    }
-
-    match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            let raw = content.trim();
-            Uuid::parse_str(raw).map_err(|_| ClientError::PrincipalIdParse {
+impl From<PrincipalIdError> for ClientError {
+    fn from(error: PrincipalIdError) -> Self {
+        match error {
+            PrincipalIdError::Read { path, source } => Self::PrincipalIdRead {
                 path: path.display().to_string(),
-                value: raw.to_string(),
-            })
+                source,
+            },
+            PrincipalIdError::Write { path, source } => Self::PrincipalIdWrite {
+                path: path.display().to_string(),
+                source,
+            },
+            PrincipalIdError::Invalid { path, value } => Self::PrincipalIdParse {
+                path: path.display().to_string(),
+                value,
+            },
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let principal_id = Uuid::new_v4();
-            std::fs::write(&path, principal_id.to_string()).map_err(|source| {
-                ClientError::PrincipalIdWrite {
-                    path: path.display().to_string(),
-                    source,
-                }
-            })?;
-            Ok(principal_id)
-        }
-        Err(source) => Err(ClientError::PrincipalIdRead {
-            path: path.display().to_string(),
-            source,
-        }),
     }
 }
 
@@ -2369,13 +2357,11 @@ impl<T> std::future::Future for ClientTask<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BmuxClient, ClientStream, ConfigPaths, ConnectionPoolAcquireError, ConnectionPoolLimits,
-        EndpointConnectionPool, StreamingBmuxClient, load_or_create_principal_id,
+        BmuxClient, ClientStream, ConnectionPoolAcquireError, ConnectionPoolLimits,
+        EndpointConnectionPool, StreamingBmuxClient,
     };
     use bmux_ipc::transport::ErasedIpcStream;
-    use std::fs;
     use std::time::Duration;
-    use switchy_fs::standard::temp_dir::TempDir;
     use switchy_uuid::Uuid;
 
     mod error_class {
@@ -2656,45 +2642,6 @@ mod tests {
         ));
     }
 
-    fn temp_dir() -> TempDir {
-        switchy_fs::standard::temp_dir::Builder::new()
-            .prefix("bmux-client-test-")
-            .tempdir()
-            .expect("temp dir should be created")
-    }
-
-    #[test]
-    fn load_or_create_principal_id_creates_and_persists_value() {
-        let root = temp_dir();
-        let paths = ConfigPaths::new(
-            root.path().join("config"),
-            root.path().join("runtime"),
-            root.path().join("data"),
-            root.path().join("state"),
-        );
-        let first = load_or_create_principal_id(&paths).expect("principal id should be created");
-        let second = load_or_create_principal_id(&paths).expect("principal id should be reused");
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn load_or_create_principal_id_rejects_invalid_file_contents() {
-        let root = temp_dir();
-        let paths = ConfigPaths::new(
-            root.path().join("config"),
-            root.path().join("runtime"),
-            root.path().join("data"),
-            root.path().join("state"),
-        );
-        let path = paths.principal_id_file();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("principal parent should exist");
-        }
-        fs::write(&path, "not-a-uuid").expect("principal file should be written");
-        let error = load_or_create_principal_id(&paths).expect_err("invalid principal should fail");
-        assert!(error.to_string().contains("invalid principal id"));
-    }
-
     #[switchy_async::test]
     async fn request_timeout_can_be_scoped_and_restored_without_changing_identity() {
         let (stream, _peer) = switchy_async::io::duplex(8192);
@@ -2873,10 +2820,10 @@ mod tests {
             (reader, writer)
         });
         // The queue fills, and the client stops reading what the server sends past it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = switchy_time::Instant::now() + Duration::from_secs(30);
         while client.event_rx.len() < super::EVENT_QUEUE_CAPACITY {
             assert!(
-                std::time::Instant::now() < deadline,
+                switchy_time::Instant::now() < deadline,
                 "the queue never filled"
             );
             switchy_async::time::sleep(Duration::from_millis(5)).await;

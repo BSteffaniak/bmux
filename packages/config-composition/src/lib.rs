@@ -16,6 +16,7 @@
 //! [`Document::origin`] maps any path to its nearest recorded source.
 mod app_dirs;
 mod capture;
+mod files;
 mod located;
 mod profile;
 mod value;

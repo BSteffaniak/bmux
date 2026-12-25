@@ -78,9 +78,9 @@ impl UnixSecurityPolicy {
     ///
     /// # Errors
     /// Returns an error for invalid policy, missing/insecure parents, or filesystem failure.
-    #[cfg(unix)]
+    #[cfg(any(unix, feature = "simulator"))]
     pub fn prepare_parent(self, path: &std::path::Path) -> std::io::Result<()> {
-        super::unix_security::prepare_parent_with_policy(path, self)
+        super::platform::prepare_parent(path, self)
     }
 
     /// Prepare an owner-private directory, optionally migrating safe legacy modes.
@@ -104,16 +104,7 @@ impl UnixSecurityPolicy {
                 "private directory preparation requires strict ownership, modes, and symlink policy",
             ));
         }
-        #[cfg(unix)]
-        {
-            super::unix_security::prepare_directory(path, self, migrate)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = migrate;
-            std::fs::create_dir_all(path)?;
-            Ok(false)
-        }
+        super::platform::prepare_directory(path, self, migrate)
     }
 
     pub(super) fn validate(self) -> std::io::Result<()> {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin_sdk::rt::time::Instant;
 use switchy_async::sync::Notify;

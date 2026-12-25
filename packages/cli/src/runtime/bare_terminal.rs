@@ -66,7 +66,12 @@ impl Listener {
     pub(super) async fn serve(&self, shell: &str) -> Result<()> {
         let mut execution = None;
         loop {
-            let mut stream = self.listener.accept().await?;
+            let mut stream = self
+                .listener
+                .accept_next(|error| {
+                    switchy_log::warn!(%error, "local terminal connection not accepted");
+                })
+                .await;
             if let Err(error) = serve_attachment(&mut stream, shell, &mut execution).await {
                 switchy_log::debug!(%error, "local terminal disconnected");
             }

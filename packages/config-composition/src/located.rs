@@ -250,6 +250,7 @@ fn datetime_struct_name() -> Option<&'static str> {
             tuple ignored_any identifier
         }
     }
+    // simulation-safe: a constant of `bmux_toml`, computed once; the same in every run
     static NAME: OnceLock<Option<&'static str>> = OnceLock::new();
     *NAME.get_or_init(|| {
         let probe = Probe(Cell::new(None));

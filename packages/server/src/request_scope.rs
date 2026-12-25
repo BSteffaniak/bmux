@@ -8,8 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: only names the type; every instant is read with `switchy_time`
+use std::time::Instant;
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_time::instant_now;
 
 switchy_async::task_local! {
     static CURRENT: RequestScope;
@@ -100,7 +103,7 @@ impl RequestScope {
     /// The nested calls still running, oldest (outermost) first, with how
     /// long each has run: `a.op 5012ms > b.op 4990ms`. Empty when none.
     pub(crate) fn describe_waits(&self) -> String {
-        self.trace.describe_in_flight(Instant::now())
+        self.trace.describe_in_flight(switchy_time::Instant::now())
     }
 
     /// The slowest nested call that finished, with how long it took.
@@ -129,7 +132,7 @@ struct NestedCallTrace {
 #[derive(Default)]
 struct TraceState {
     next_id: u64,
-    in_flight: BTreeMap<u64, (String, Instant)>,
+    in_flight: BTreeMap<u64, (String, switchy_time::Instant)>,
     slowest: Option<(String, Duration)>,
 }
 
@@ -140,7 +143,9 @@ impl NestedCallTrace {
         };
         let id = state.next_id;
         state.next_id += 1;
-        state.in_flight.insert(id, (label, Instant::now()));
+        state
+            .in_flight
+            .insert(id, (label, switchy_time::Instant::now()));
         id
     }
 
@@ -160,7 +165,7 @@ impl NestedCallTrace {
         }
     }
 
-    fn describe_in_flight(&self, now: Instant) -> String {
+    fn describe_in_flight(&self, now: switchy_time::Instant) -> String {
         let Ok(state) = self.state.lock() else {
             return String::new();
         };
@@ -202,7 +207,7 @@ pub async fn watch_invocation<F: Future>(
     invocation: F,
 ) -> F::Output {
     let scope = RequestScope::current();
-    let started = Instant::now();
+    let started = instant_now();
     let mut invocation = std::pin::pin!(invocation);
     let mut next_report = FIRST_SLOW_REPORT;
     let mut deadline_reported = false;
@@ -214,8 +219,8 @@ pub async fn watch_invocation<F: Future>(
         };
         switchy_async::select! {
             output = &mut invocation => return output,
-            () = switchy_async::time::sleep_until(switchy_async::time::Instant::from_std(wake)) => {
-                let now = Instant::now();
+            () = switchy_async::time::sleep(wake.saturating_duration_since(instant_now())) => {
+                let now = instant_now();
                 let past_deadline = scope.deadline.is_some_and(|deadline| now >= deadline);
                 deadline_reported |= past_deadline;
                 if now >= report_at {
@@ -257,7 +262,7 @@ mod tests {
     #[switchy_async::test]
     async fn the_current_scope_follows_run_and_defaults_to_no_deadline() {
         assert_eq!(RequestScope::current().deadline(), None);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = instant_now() + Duration::from_secs(5);
         let seen = RequestScope::root(Some(deadline))
             .run(async { RequestScope::current().deadline() })
             .await;

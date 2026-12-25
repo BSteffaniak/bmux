@@ -9,8 +9,9 @@
 #![allow(clippy::module_name_repetitions)]
 
 use bmux_config::{BmuxConfig, PerformanceRecordingLevel as ConfigPerformanceRecordingLevel};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::{Arc, RwLock};
+use switchy_time::{Instant, now as system_now};
 
 /// Runtime performance telemetry capture level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -356,8 +357,6 @@ impl PerformanceEventRateLimiter {
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    let now = system_now().duration_since(UNIX_EPOCH).unwrap_or_default();
     now.as_millis() as u64
 }

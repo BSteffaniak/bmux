@@ -63,10 +63,7 @@ const fn splitmix64(mut value: u64) -> u64 {
 /// A jitter seed that differs between processes and runs.
 #[must_use]
 pub fn jitter_seed() -> u64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.subsec_nanos());
-    splitmix64(u64::from(nanos) ^ (u64::from(std::process::id()) << 32))
+    splitmix64(switchy_random::Rng::new().next_u64())
 }
 
 #[cfg(test)]

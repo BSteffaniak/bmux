@@ -587,6 +587,7 @@ switchy_http                  = { git = "https://github.com/MoosicBox/MoosicBox"
 switchy_http_cache            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http_cookie           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http_wire             = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_local_socket          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_log                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_macro_toolkit         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_p2p                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

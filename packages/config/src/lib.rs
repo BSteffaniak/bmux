@@ -228,8 +228,8 @@ impl ConfigLoadOverrides {
     pub fn from_env_with_cli(cli_config_path: Option<PathBuf>) -> Self {
         Self {
             base_config_path: None,
-            env_config_path: std::env::var_os(BMUX_CONFIG_ENV).map(PathBuf::from),
-            env_config_toml: std::env::var("BMUX_CONFIG_TOML").ok(),
+            env_config_path: switchy_env::var_os(BMUX_CONFIG_ENV).map(PathBuf::from),
+            env_config_toml: switchy_env::var("BMUX_CONFIG_TOML").ok(),
             cli_config_path,
         }
     }
@@ -264,6 +264,7 @@ impl ConfigLoadOverrides {
 pub mod artifact_approval;
 pub mod keybind;
 pub mod paths;
+pub mod principal_id;
 mod rendering;
 pub mod web;
 
@@ -274,10 +275,13 @@ pub use rendering::{
     RenderingBtermConfig, RenderingConfig, RenderingHtmlConfig, RenderingRaster3dConfig,
 };
 
-fn process_config_overrides() -> &'static std::sync::RwLock<Option<ConfigLoadOverrides>> {
-    static OVERRIDES: std::sync::OnceLock<std::sync::RwLock<Option<ConfigLoadOverrides>>> =
-        std::sync::OnceLock::new();
-    OVERRIDES.get_or_init(|| std::sync::RwLock::new(None))
+// simulation-safe: the command line's overrides, set at startup and never inside a run
+type ProcessOverrides = std::sync::RwLock<Option<ConfigLoadOverrides>>;
+
+fn process_config_overrides() -> &'static ProcessOverrides {
+    // simulation-safe: the command line's overrides, set at startup and never inside a run
+    static OVERRIDES: std::sync::OnceLock<ProcessOverrides> = std::sync::OnceLock::new();
+    OVERRIDES.get_or_init(ProcessOverrides::default)
 }
 
 #[derive(Debug)]
@@ -745,7 +749,7 @@ fn merged_raw_config_value_with_overrides(
     explicit_overrides: Option<&ConfigLoadOverrides>,
 ) -> Result<Option<bmux_toml::Value>> {
     let mut source_paths = Vec::new();
-    if base_path.exists() {
+    if switchy_fs::exists(base_path) {
         source_paths.push(base_path.to_path_buf());
     }
 
@@ -802,19 +806,19 @@ fn merged_raw_config_value_with_overrides(
     // base layer entirely when `BMUX_NO_BASE_CONFIG` is truthy.
     if !base_config_disabled()
         && let Some(base) = resolved_overrides.base_config_path.as_ref()
-        && base.exists()
+        && switchy_fs::exists(base)
     {
         source_paths.insert(0, base.clone());
     }
 
     let state_overlay_path = ConfigPaths::default().state_config_file();
-    if state_overlay_path.exists() {
+    if switchy_fs::exists(&state_overlay_path) {
         source_paths.push(state_overlay_path);
     }
 
     if let Some(value) = resolved_overrides.env_config_path {
         let path = resolve_config_override_path(value.as_os_str());
-        if !path.exists() {
+        if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
         source_paths.push(path);
@@ -841,7 +845,7 @@ fn merged_raw_config_value_with_overrides(
     }
     if let Some(value) = resolved_overrides.cli_config_path {
         let path = resolve_config_override_path(value.as_os_str());
-        if !path.exists() {
+        if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
         layers.push((
@@ -888,7 +892,7 @@ fn merged_raw_config_value_for_scope(
 }
 
 fn base_config_disabled() -> bool {
-    std::env::var(bmux_slots::NO_BASE_CONFIG_ENV).is_ok_and(|v| {
+    switchy_env::var(bmux_slots::NO_BASE_CONFIG_ENV).is_ok_and(|v| {
         let t = v.trim().to_ascii_lowercase();
         matches!(t.as_str(), "1" | "true" | "yes" | "on")
     })
@@ -3085,7 +3089,7 @@ impl BmuxConfig {
     }
 
     fn expand_env_tokens(input: &str) -> (String, Vec<String>) {
-        Self::expand_env_tokens_with_lookup(input, |name| std::env::var_os(name))
+        Self::expand_env_tokens_with_lookup(input, switchy_env::var_os)
     }
 
     fn expand_env_tokens_with_lookup(
@@ -3252,7 +3256,7 @@ impl BmuxConfig {
     }
 
     fn env_path_override(name: &str) -> Option<PathBuf> {
-        let raw = std::env::var_os(name)?;
+        let raw = switchy_env::var_os(name)?;
         if raw.is_empty() {
             return None;
         }
@@ -3385,7 +3389,7 @@ impl BmuxConfig {
             Some(paths.state_config_file()),
         ];
         for path in optional_paths.into_iter().flatten() {
-            if path.exists() {
+            if switchy_fs::exists(&path) {
                 merge_toml_value(&mut merged, load_toml_file(&path)?);
                 loaded_any = true;
             }
@@ -3394,7 +3398,7 @@ impl BmuxConfig {
             .into_iter()
             .flatten()
         {
-            if !path.exists() {
+            if !switchy_fs::exists(path) {
                 return Err(ConfigError::FileNotFound { path: path.clone() });
             }
             merge_toml_value(&mut merged, load_toml_file(path)?);
@@ -3527,7 +3531,7 @@ impl BmuxConfig {
         let (config, resolution) =
             Self::load_from_raw_value_with_resolution(raw_value, forced_profile)?;
         let mut sources = Vec::new();
-        if path.exists() {
+        if switchy_fs::exists(path) {
             sources.push(ScopedConfigSource {
                 path: path.to_path_buf(),
                 applied: true,
@@ -3770,14 +3774,14 @@ impl BmuxConfig {
     pub fn save_to_path(&self, path: &std::path::Path) -> Result<()> {
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            switchy_fs::sync::create_dir_all(parent)?;
         }
 
         let contents = bmux_toml::to_string_pretty(self).map_err(|e| ConfigError::ParseError {
             error: e.to_string(),
         })?;
 
-        std::fs::write(path, contents)?;
+        switchy_fs::sync::write(path, contents)?;
         Ok(())
     }
 

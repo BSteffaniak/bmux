@@ -1844,8 +1844,13 @@ mod tests {
 
     #[test]
     fn hostile_nested_deadline_chain_is_refused_without_overflowing() {
-        // Enough for the deepest chain the decoder accepts, even unoptimized.
-        const STACK: usize = 1024 * 1024;
+        // Enough for the deepest chain the decoder accepts, even unoptimized (whose frames are
+        // larger on Windows; an optimized build stays within the smaller stack there too).
+        const STACK: usize = if cfg!(all(windows, debug_assertions)) {
+            4 * 1024 * 1024
+        } else {
+            1024 * 1024
+        };
         let leaf = encode(&Request::Ping).expect("encode leaf");
         let one = encode(&Request::Ping.with_deadline(std::time::Duration::ZERO))
             .expect("encode one level");

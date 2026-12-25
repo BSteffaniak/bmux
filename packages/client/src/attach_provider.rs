@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock, Weak};
+use switchy_thread::sync::{Arc, RwLock, Weak};
 
 use crate::BmuxClient;
 

@@ -11,8 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml = { workspace = true }
-serde     = { workspace = true }
+bmux_toml  = { workspace = true }
+serde      = { workspace = true }
+switchy_fs = { workspace = true, optional = true, features = ["sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -25,9 +26,9 @@ switchy_fs = { workspace = true, features = ["std"] }
 default          = []
 fail-on-warnings = ["bmux_toml/fail-on-warnings"]
 
+# The files of a simulation run, in place of the system's.
+simulator = ["dep:switchy_fs", "switchy_fs/simulator"]
+
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Linked by code the simulations run, but not exercised by them yet: before a simulation runs
-# it, remove this table so the check scans it.
-reason = "Configuration capture and composition; the simulations never load configuration in a run: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
-runs   = false
+native = ["files/native.rs"]

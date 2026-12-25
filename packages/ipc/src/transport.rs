@@ -1,11 +1,16 @@
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 #[path = "unix_security.rs"]
 mod unix_security;
 
-#[cfg(unix)]
+// Each target's local transport: its listener, its stream, connecting, and preparing the
+// private directory an endpoint lives in.
+#[cfg(feature = "simulator")]
+#[path = "transport/simulated.rs"]
+mod platform;
+#[cfg(all(unix, not(feature = "simulator")))]
 #[path = "transport/unix.rs"]
 mod platform;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 #[path = "transport/windows.rs"]
 mod platform;
 
@@ -23,12 +28,23 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Instant;
 use switchy_async::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use switchy_error_derive::Error;
+use switchy_time::Instant;
 
-#[cfg(windows)]
-use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
+/// Whether accepting a peer (or checking who it is) failed because it already left.
+///
+/// A disconnected readiness probe is not a listener failure: accepting goes on to the next
+/// peer (yielding, to bound the work repeated disconnects make). Policy mismatches stay
+/// errors, and unchecked streams are never admitted.
+fn peer_left(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    )
+}
 
 /// Local IPC listener abstraction.
 ///
@@ -39,28 +55,13 @@ use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 /// Dropping closes this handle only; duplicated descriptors remain independent.
 #[derive(Debug)]
 pub struct LocalIpcListener {
-    inner: ListenerInner,
-    #[cfg(unix)]
-    security: UnixSecurityPolicy,
-}
-
-#[derive(Debug)]
-enum ListenerInner {
-    #[cfg(unix)]
-    Unix(switchy_async::net::UnixListener),
-    #[cfg(windows)]
-    WindowsNamedPipe {
-        pipe_name: String,
-        // Keep an instance open from bind through drop so another listener
-        // cannot claim first-instance ownership between accepts.
-        pending: switchy_async::sync::Mutex<NamedPipeServer>,
-    },
+    inner: platform::Listener,
 }
 
 /// Local IPC stream abstraction.
 #[derive(Debug)]
 pub struct LocalIpcStream {
-    inner: StreamInner,
+    inner: platform::Stream,
     reader: Box<FrameReader>,
 }
 
@@ -90,7 +91,7 @@ pub struct ErasedIpcStream {
 /// The transport under an [`ErasedIpcStream`]. A local one is kept as itself, so that its halves
 /// need no lock between them.
 enum ErasedInner {
-    Local(StreamInner),
+    Local(platform::Stream),
     Dyn(Box<dyn AsyncReadWrite>),
 }
 
@@ -100,34 +101,13 @@ impl std::fmt::Debug for ErasedIpcStream {
     }
 }
 
-#[derive(Debug)]
-enum StreamInner {
-    #[cfg(unix)]
-    Unix(switchy_async::net::UnixStream),
-    #[cfg(windows)]
-    WindowsServer(NamedPipeServer),
-    #[cfg(windows)]
-    WindowsClient(NamedPipeClient),
-}
-
-/// The halves of a local stream: on Unix two handles to one socket, which read and write it
-/// without a lock between them. A named pipe has no such split.
-#[cfg(unix)]
-type LocalReadHalf = switchy_async::net::unix::OwnedReadHalf;
-#[cfg(unix)]
-type LocalWriteHalf = switchy_async::net::unix::OwnedWriteHalf;
-#[cfg(windows)]
-type LocalReadHalf = switchy_async::io::ReadHalf<StreamInner>;
-#[cfg(windows)]
-type LocalWriteHalf = switchy_async::io::WriteHalf<StreamInner>;
-
 enum ErasedReadHalf {
-    Local(LocalReadHalf),
+    Local(platform::ReadHalf),
     Dyn(switchy_async::io::ReadHalf<Box<dyn AsyncReadWrite>>),
 }
 
 enum ErasedWriteHalf {
-    Local(LocalWriteHalf),
+    Local(platform::WriteHalf),
     Dyn(switchy_async::io::WriteHalf<Box<dyn AsyncReadWrite>>),
 }
 
@@ -172,52 +152,8 @@ impl LocalIpcListener {
         policy: UnixSecurityPolicy,
     ) -> Result<Self, IpcTransportError> {
         policy.validate()?;
-        #[cfg(not(unix))]
-        if policy != UnixSecurityPolicy::strict() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Unix IPC policy on non-Unix platform",
-            )
-            .into());
-        }
-        #[cfg(unix)]
-        {
-            if let IpcEndpoint::UnixSocket(path) = endpoint {
-                unix_security::prepare_parent_with_policy(path, policy)?;
-                // A path too long for sun_path binds through its alias; the socket
-                // itself is created at `path`.
-                let listener =
-                    switchy_async::net::UnixListener::bind(bmux_socket_path::address(path)?)?;
-                // The validated private parent prevents access before chmod.
-                // Never change the process-wide umask in a multithreaded host.
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    std::fs::set_permissions(
-                        path,
-                        std::fs::Permissions::from_mode(policy.socket_mode),
-                    )?;
-                }
-                return Ok(Self {
-                    inner: ListenerInner::Unix(listener),
-                    security: policy,
-                });
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            if let IpcEndpoint::WindowsNamedPipe(pipe_name) = endpoint {
-                let pending = platform::create_server(pipe_name, true)?;
-                return Ok(Self {
-                    inner: ListenerInner::WindowsNamedPipe {
-                        pipe_name: pipe_name.clone(),
-                        pending: switchy_async::sync::Mutex::new(pending),
-                    },
-                });
-            }
-        }
-
-        Err(IpcTransportError::UnsupportedEndpoint)
+        let inner = platform::Listener::bind(endpoint, policy)?;
+        Ok(Self { inner })
     }
 
     /// Accept an incoming local connection.
@@ -226,49 +162,45 @@ impl LocalIpcListener {
     ///
     /// Returns an error when accepting fails.
     pub async fn accept(&self) -> Result<LocalIpcStream, IpcTransportError> {
-        match &self.inner {
-            #[cfg(unix)]
-            ListenerInner::Unix(listener) => loop {
-                let (stream, _) = listener.accept().await?;
-                if let Err(error) =
-                    unix_security::verify_peer_with_policy(&stream, self.security.peer)
-                {
-                    if !matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotConnected
-                            | std::io::ErrorKind::ConnectionReset
-                            | std::io::ErrorKind::ConnectionAborted
-                    ) {
-                        return Err(error.into());
-                    }
-                    // A disconnected readiness probe is not a listener failure.
-                    // Keep policy mismatches as errors; never admit unchecked
-                    // streams. Yield to bound work under repeated disconnects.
-                    drop(stream);
+        loop {
+            match self.inner.accept().await {
+                Ok(inner) => return Ok(LocalIpcStream::new(inner)),
+                Err(IpcTransportError::Io(error)) if peer_left(&error) => {
                     switchy_async::task::yield_now().await;
-                    continue;
                 }
-                return Ok(LocalIpcStream::new(StreamInner::Unix(stream)));
-            },
-            #[cfg(windows)]
-            ListenerInner::WindowsNamedPipe { pipe_name, pending } => {
-                let server = {
-                    let mut pending = pending.lock().await;
-                    pending.connect().await?;
-                    // Create the successor while the connected instance still
-                    // owns the name. On failure retain ownership and report it.
-                    let next = platform::create_server(pipe_name, false)?;
-                    std::mem::replace(&mut *pending, next)
-                };
-                Ok(LocalIpcStream::new(StreamInner::WindowsServer(server)))
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Accept the next local connection, whatever it takes.
+    ///
+    /// A failed accept concerns one connection, or a shortage that passes (this process or the
+    /// system is out of file descriptors): what the listener's owner serves already goes on, so
+    /// each failure is only `report`ed, and accepting resumes after a pause that grows from
+    /// [`ACCEPT_PAUSE`] while failures repeat.
+    pub async fn accept_next(&self, mut report: impl FnMut(&IpcTransportError)) -> LocalIpcStream {
+        let mut pause = ACCEPT_PAUSE;
+        loop {
+            match self.accept().await {
+                Ok(stream) => return stream,
+                Err(error) => {
+                    report(&error);
+                    switchy_async::time::sleep(pause).await;
+                    pause = (pause * 2).min(MAX_ACCEPT_PAUSE);
+                }
             }
         }
     }
 }
 
+/// How long [`LocalIpcListener::accept_next`] pauses after a failure, at first and at most.
+const ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+const MAX_ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Write half of a split [`LocalIpcStream`].
 pub struct IpcStreamWriter {
-    inner: LocalWriteHalf,
+    inner: platform::WriteHalf,
     /// Optional frame compression codec, activated after capability negotiation.
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
 }
@@ -294,7 +226,7 @@ impl std::fmt::Debug for ErasedIpcStreamWriter {
 
 /// Read half of a split [`LocalIpcStream`].
 pub struct IpcStreamReader {
-    inner: LocalReadHalf,
+    inner: platform::ReadHalf,
     reader: Box<FrameReader>,
 }
 
@@ -431,6 +363,21 @@ impl ErasedIpcStreamWriter {
         write_frame(&mut self.inner, frame).await
     }
 
+    /// Write one encoded frame, however long it takes, as long as the peer keeps reading:
+    /// only `stall` without progress ends it. What was written of the frame stays on the
+    /// wire, so nothing may be written after an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a write fails, or [`io::ErrorKind::TimedOut`] after a stall.
+    pub async fn write_raw_frame_unless_stalled(
+        &mut self,
+        frame: &[u8],
+        stall: std::time::Duration,
+    ) -> Result<(), IpcTransportError> {
+        write_frame_unless_stalled(&mut self.inner, frame, stall).await
+    }
+
     /// Enable frame-level compression for all subsequent `send_envelope` calls.
     pub fn enable_frame_compression(
         &mut self,
@@ -513,7 +460,7 @@ impl ErasedIpcStreamReader {
 }
 
 impl LocalIpcStream {
-    fn new(inner: StreamInner) -> Self {
+    fn new(inner: platform::Stream) -> Self {
         Self {
             inner,
             reader: Box::default(),
@@ -527,7 +474,7 @@ impl LocalIpcStream {
     /// request/response traffic.
     #[must_use]
     pub fn into_split(self) -> (IpcStreamReader, IpcStreamWriter) {
-        let (read_half, write_half) = self.inner.into_split();
+        let (read_half, write_half) = platform::split(self.inner);
         (
             IpcStreamReader {
                 inner: read_half,
@@ -560,7 +507,8 @@ impl LocalIpcStream {
         endpoint: &IpcEndpoint,
         peer: IdentityPolicy,
     ) -> Result<Self, IpcTransportError> {
-        platform::connect(endpoint, peer).await
+        let inner = platform::connect(endpoint, peer).await?;
+        Ok(Self::new(inner))
     }
 
     /// Send a single framed envelope.
@@ -738,7 +686,7 @@ impl ErasedIpcStream {
     pub fn into_split(self) -> (ErasedIpcStreamReader, ErasedIpcStreamWriter) {
         let (read_half, write_half) = match self.inner {
             ErasedInner::Local(stream) => {
-                let (read, write) = stream.into_split();
+                let (read, write) = platform::split(stream);
                 (ErasedReadHalf::Local(read), ErasedWriteHalf::Local(write))
             }
             ErasedInner::Dyn(stream) => {
@@ -765,8 +713,7 @@ impl ErasedIpcStream {
 // `switchy_async::io::split()`, etc. — enabling line-based protocols (like the playbook
 // interactive NDJSON protocol) on top of the cross-platform transport.
 //
-// Safety: all inner stream types (`UnixStream`, `NamedPipeServer`,
-// `NamedPipeClient`) implement `Unpin`, so `Pin::new(s)` is sound.
+// Every platform's stream is `Unpin`, so `Pin::new` is sound.
 
 impl AsyncRead for LocalIpcStream {
     fn poll_read(
@@ -798,24 +745,6 @@ impl AsyncWrite for LocalIpcStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
-    }
-}
-
-impl StreamInner {
-    /// Two halves for concurrent reading and writing.
-    ///
-    /// On Unix, dropping the write half ends the peer's reads, whether or not the read half
-    /// lives on.
-    fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
-        #[cfg(unix)]
-        {
-            let Self::Unix(stream) = self;
-            stream.into_split()
-        }
-        #[cfg(windows)]
-        {
-            switchy_async::io::split(self)
-        }
     }
 }
 
@@ -865,26 +794,41 @@ macro_rules! delegate_write {
     };
 }
 
-delegate_read!(StreamInner {
-    #[cfg(unix)]
-    Unix,
-    #[cfg(windows)]
-    WindowsServer,
-    #[cfg(windows)]
-    WindowsClient,
-});
-delegate_write!(StreamInner {
-    #[cfg(unix)]
-    Unix,
-    #[cfg(windows)]
-    WindowsServer,
-    #[cfg(windows)]
-    WindowsClient,
-});
 delegate_read!(ErasedInner { Local, Dyn });
 delegate_write!(ErasedInner { Local, Dyn });
 delegate_read!(ErasedReadHalf { Local, Dyn });
 delegate_write!(ErasedWriteHalf { Local, Dyn });
+
+/// How much of a frame [`ErasedIpcStreamWriter::write_raw_frame_unless_stalled`] offers at once: a
+/// transport that takes writes whole (a Windows pipe) still shows its progress.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+/// Write `frame`, giving up once the peer takes nothing of it for `stall`.
+async fn write_frame_unless_stalled<T>(
+    stream: &mut T,
+    frame: &[u8],
+    stall: std::time::Duration,
+) -> Result<(), IpcTransportError>
+where
+    T: AsyncWrite + Unpin,
+{
+    let stalled = |_| io::Error::new(io::ErrorKind::TimedOut, "the peer stopped reading");
+    let mut rest = frame;
+    while !rest.is_empty() {
+        let chunk = &rest[..rest.len().min(WRITE_CHUNK)];
+        let written = switchy_async::time::timeout(stall, stream.write(chunk))
+            .await
+            .map_err(stalled)??;
+        if written == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+        }
+        rest = &rest[written..];
+    }
+    switchy_async::time::timeout(stall, stream.flush())
+        .await
+        .map_err(stalled)??;
+    Ok(())
+}
 
 async fn write_frame<T>(stream: &mut T, frame: &[u8]) -> Result<(), IpcTransportError>
 where
@@ -895,7 +839,7 @@ where
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(feature = "simulator")))]
 #[path = "security_policy_tests.rs"]
 mod security_policy_tests;
 
@@ -907,9 +851,8 @@ mod security_policy_tests;
 ///
 /// # Errors
 /// The peer does not satisfy `policy`, or this platform cannot verify peers.
-#[cfg(unix)]
 pub fn verify_peer_uid(peer_uid: u32, policy: IdentityPolicy) -> Result<(), IpcTransportError> {
-    unix_security::verify_peer_uid_with_policy(peer_uid, policy).map_err(Into::into)
+    platform::verify_peer_uid(peer_uid, policy).map_err(Into::into)
 }
 
 /// Create and validate an owner-private directory for local IPC artifacts.
@@ -929,26 +872,17 @@ pub fn prepare_private_directory(
     path: &std::path::Path,
     migrate_legacy: bool,
 ) -> std::io::Result<bool> {
-    #[cfg(unix)]
-    {
-        UnixSecurityPolicy::strict()
-            .prepare_private_directory(path, migrate_legacy)
-            .map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "preparing private IPC directory {}: {error}",
-                        path.display()
-                    ),
-                )
-            })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = migrate_legacy;
-        std::fs::create_dir_all(path)?;
-        Ok(false)
-    }
+    UnixSecurityPolicy::strict()
+        .prepare_private_directory(path, migrate_legacy)
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "preparing private IPC directory {}: {error}",
+                    path.display()
+                ),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -1288,7 +1222,7 @@ mod tests {
         let socket_path = directory.0.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&socket_path);
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
-        let super::ListenerInner::Unix(socket) = &listener.inner;
+        let socket = listener.inner.socket();
         // SAFETY: dup creates a separately owned descriptor for this live socket.
         let duplicate = unsafe { libc::dup(socket.as_raw_fd()) };
         assert!(duplicate >= 0);

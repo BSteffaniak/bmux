@@ -123,6 +123,7 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_error_derive",
+ "switchy_time",
  "switchy_uuid",
 ]
 
@@ -146,6 +147,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
+ "switchy_time",
 ]
 
 [[package]]

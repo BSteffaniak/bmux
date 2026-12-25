@@ -71,10 +71,9 @@ dylib-tokio = ["bmux_plugin_runtime/dylib-tokio"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Linked by code the simulations run, but not exercised by them yet: before a simulation runs
-# it, remove this table so the check scans it.
-reason = "Plugin SDK types the pane runtime plugin is written against; the simulations do not exercise its code: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
-runs   = false
+# The server recognises checked service frames. Plugins themselves are not loaded in a run yet;
+# before one is, drop this so the check scans everything.
+only = ["service_contract.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

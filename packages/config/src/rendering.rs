@@ -134,7 +134,7 @@ impl RenderingConfig {
     /// environment, each value with where it came from.
     #[must_use]
     pub fn settings(&self, consumer: Consumer) -> Settings {
-        self.settings_with_environment(consumer, &|name| std::env::var(name).ok())
+        self.settings_with_environment(consumer, &|name| switchy_env::var(name).ok())
     }
 
     /// As [`Self::settings`], reading environment variables through `get`.
@@ -173,7 +173,7 @@ impl RenderingConfig {
     pub fn process_simd(&self) -> (Setting<Limit>, Option<InvalidSetting>) {
         let layer = Settings::default().layer(self.layer());
         (
-            process_simd(layer.simd, &|name| std::env::var(name).ok()),
+            process_simd(layer.simd, &|name| switchy_env::var(name).ok()),
             invalid_simd("[rendering]", &self.simd),
         )
     }

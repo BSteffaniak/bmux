@@ -28,10 +28,13 @@ use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every instant is read with `switchy_time`
+use std::time::Instant;
+use std::time::{Duration, UNIX_EPOCH};
 use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use switchy_log::{Instrument as _, debug, info, warn};
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_time::instant_now;
 use switchy_uuid::Uuid;
 
 use bmux_performance_state::{
@@ -275,7 +278,7 @@ pub struct BmuxServer {
 }
 
 struct ServerState {
-    local_terminal_bound: std::sync::OnceLock<()>,
+    local_terminal_bound: std::sync::OnceLock<()>, // simulation-safe: the server's own, set once
     stream_provenance: bmux_plugin::stream_admission::StreamProvenanceRegistry,
     /// BPDL access classes declared for each routed service endpoint.
     route_access: Mutex<BTreeMap<ServiceEndpoint, DeclaredAccess>>,
@@ -328,7 +331,7 @@ struct ServerState {
     /// Service `(interface_id, operation)` routes promoted to the per-connection
     /// express ordered lane. An operation of `"*"` promotes every command
     /// operation on that interface.
-    express_routes: std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>,
+    express_routes: switchy_thread::sync::RwLock<BTreeMap<String, BTreeSet<String>>>,
     service_resolver: Mutex<Option<Arc<ServiceResolverHandler>>>,
     /// The plugin bus kinds forwarded to streaming clients.
     plugin_forwarders: Mutex<Vec<PluginForwarder>>,
@@ -1649,7 +1652,7 @@ impl AttachTokenManager {
         self.prune_expired();
 
         let attach_token = Uuid::new_v4();
-        let expires_at = Instant::now() + self.ttl;
+        let expires_at = instant_now() + self.ttl;
         #[allow(clippy::cast_possible_truncation)]
         let expires_at_epoch_ms = epoch_millis_now().saturating_add(self.ttl.as_millis() as u64);
         self.tokens.insert(
@@ -1676,7 +1679,7 @@ impl AttachTokenManager {
         let Some(entry) = self.tokens.get(&attach_token).copied() else {
             return Err(AttachTokenValidationError::NotFound);
         };
-        if entry.expires_at <= Instant::now() {
+        if entry.expires_at <= instant_now() {
             self.tokens.remove(&attach_token);
             return Err(AttachTokenValidationError::Expired);
         }
@@ -1699,7 +1702,7 @@ impl AttachTokenManager {
     }
 
     fn prune_expired(&mut self) {
-        let now = Instant::now();
+        let now = instant_now();
         self.tokens.retain(|_, entry| entry.expires_at > now);
     }
 }
@@ -1743,7 +1746,7 @@ impl bmux_attach_token_state::AttachTokens for ServerAttachTokens {
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    let now = SystemTime::now()
+    let now = switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     now.as_millis() as u64
@@ -1963,7 +1966,7 @@ impl BmuxServer {
             endpoint,
             ipc_security: bmux_ipc::transport::UnixSecurityPolicy::strict(),
             state: Arc::new(ServerState {
-                local_terminal_bound: std::sync::OnceLock::new(),
+                local_terminal_bound: std::sync::OnceLock::new(), // simulation-safe: as declared
                 attach_tokens,
                 performance_settings,
                 operation_lock: AsyncMutex::new(()),
@@ -1990,7 +1993,7 @@ impl BmuxServer {
                 server_control_principal_id,
                 handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
                 service_registry: Mutex::new(ServiceRegistry::default()),
-                express_routes: std::sync::RwLock::new(BTreeMap::new()),
+                express_routes: switchy_thread::sync::RwLock::new(BTreeMap::new()),
                 service_resolver: Mutex::new(None),
                 plugin_forwarders: Mutex::new(Vec::new()),
                 #[cfg(feature = "device-seal")]
@@ -2073,8 +2076,8 @@ impl BmuxServer {
         // retained on the API for backward compatibility until
         // callers are migrated; pass `None` here.
         let snapshot_manager: Option<()> = None;
-        let server_control_principal_id =
-            load_or_create_principal_id(paths).unwrap_or_else(|error| {
+        let server_control_principal_id = bmux_config::principal_id::load_or_create(paths)
+            .unwrap_or_else(|error| {
                 warn!("failed loading server control principal id: {error}");
                 Uuid::new_v4()
             });
@@ -2788,7 +2791,8 @@ impl BmuxServer {
     ///
     /// # Errors
     ///
-    /// Returns initialization and accept-loop failures.
+    /// Returns initialization failures. A failed accept is not one: it is logged, and the server
+    /// goes on serving the connections it has.
     #[allow(clippy::too_many_lines)] // Initialization and shutdown share one listener lifetime.
     pub async fn run_with_listener(
         &self,
@@ -2855,30 +2859,21 @@ impl BmuxServer {
                         }
                     });
                 }
-                accepted = listener.accept() => {
-                    match accepted {
-                        Ok(stream) => {
-                            let Some(slot) = ConnectionSlot::try_acquire(&transport_admission) else {
-                                warn!("transport admission exhausted; rejecting connection");
-                                continue;
-                            };
-                            let slot = Arc::new(slot);
-                            let state = Arc::clone(&self.state);
-                            let shutdown_tx = self.shutdown_tx.clone();
-                            connections.spawn(async move {
-                                if let Err(error) = handle_connection(state, shutdown_tx, stream.into(), None, slot).await {
-                                    warn!("connection handler failed: {error:#}");
-                                }
-                            });
+                stream = listener.accept_next(|error| {
+                    warn!("bmux server listener accept failed on {:?}: {error:#}", self.endpoint);
+                }) => {
+                    let Some(slot) = ConnectionSlot::try_acquire(&transport_admission) else {
+                        warn!("transport admission exhausted; rejecting connection");
+                        continue;
+                    };
+                    let slot = Arc::new(slot);
+                    let state = Arc::clone(&self.state);
+                    let shutdown_tx = self.shutdown_tx.clone();
+                    connections.spawn(async move {
+                        if let Err(error) = handle_connection(state, shutdown_tx, stream.into(), None, slot).await {
+                            warn!("connection handler failed: {error:#}");
                         }
-                        Err(error) => {
-                            warn!(
-                                "bmux server listener accept failed on {:?}: {error:#}",
-                                self.endpoint
-                            );
-                            return Err(error).context("accept loop failed");
-                        }
-                    }
+                    });
                 }
             }
         };
@@ -3787,9 +3782,9 @@ async fn handle_connection(
             }
             Err(error) => return Err(error).context("failed receiving request envelope"),
         };
-        let received_at = Instant::now();
+        let received_at = instant_now();
 
-        let request_decode_started = Instant::now();
+        let request_decode_started = switchy_time::Instant::now();
         let request = match parse_request(&envelope) {
             Ok(request) => request,
             Err(error) => {
@@ -3914,7 +3909,7 @@ async fn handle_connection(
                 let mut push_perf_rate_limiter =
                     PerformanceEventRateLimiter::new(push_perf_settings);
                 let mut push_perf_window = Duration::from_millis(push_perf_settings.window_ms);
-                let mut push_window_started_at = Instant::now();
+                let mut push_window_started_at = switchy_time::Instant::now();
                 let mut push_window_sent_events = 0_u64;
                 let mut push_window_sent_bytes = 0_u64;
                 let mut push_window_lagged_events = 0_u64;
@@ -3926,7 +3921,7 @@ async fn handle_connection(
                         push_perf_rate_limiter =
                             PerformanceEventRateLimiter::new(push_perf_settings);
                         push_perf_window = Duration::from_millis(push_perf_settings.window_ms);
-                        push_window_started_at = Instant::now();
+                        push_window_started_at = switchy_time::Instant::now();
                         push_window_sent_events = 0;
                         push_window_sent_bytes = 0;
                         push_window_lagged_events = 0;
@@ -4041,7 +4036,7 @@ async fn handle_connection(
                                     }
 
                                     let _ = push_perf_rate_limiter.encode_payload(payload);
-                                    push_window_started_at = Instant::now();
+                                    push_window_started_at = switchy_time::Instant::now();
                                     push_window_sent_events = 0;
                                     push_window_sent_bytes = 0;
                                     push_window_lagged_events = 0;
@@ -4289,7 +4284,7 @@ impl RequestServer {
         let request_kind = request_kind_name(&request);
         let service_metadata = ipc_timing.then(|| ipc_service_request_metadata(&request));
         let exclusive = request_requires_exclusive(&request);
-        let started_at = Instant::now();
+        let started_at = switchy_time::Instant::now();
         debug!(
             client_id = %client_id.0,
             request_id,
@@ -4297,7 +4292,7 @@ impl RequestServer {
             exclusive,
             "server.request.start"
         );
-        let handle_started = ipc_timing.then(Instant::now);
+        let handle_started = ipc_timing.then(switchy_time::Instant::now);
         // Providers learn that nobody reads the reply only for a single
         // service invocation: a pipeline's steps feed each other.
         let provider_reply_expected = reply_expected
@@ -4305,7 +4300,7 @@ impl RequestServer {
                 request,
                 Request::InvokeService { .. } | Request::InvokeServiceAsPlugin { .. }
             );
-        let mut response = if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        let mut response = if deadline.is_some_and(|deadline| instant_now() >= deadline) {
             // Not started, so it had no effect: safe to refuse.
             Response::Err(ErrorResponse {
                 code: ErrorCode::Timeout,
@@ -4360,7 +4355,7 @@ impl RequestServer {
             // Nobody reads it: the outcome was logged above, and that is all.
             return Ok(());
         }
-        let response_send_started = ipc_timing.then(Instant::now);
+        let response_send_started = ipc_timing.then(switchy_time::Instant::now);
         // ServerStop has already requested shutdown. Its acknowledgement must
         // still be queued (with the same finite capacity deadline), rather than
         // cancelled by the shutdown it initiated.
@@ -4435,11 +4430,13 @@ impl RequestServer {
     }
 }
 
+/// Write queued frames until both queues close, or the peer reads nothing for `stall`. A slow
+/// peer that keeps reading is served, however long a frame takes.
 async fn write_queued_frames(
     mut writer: bmux_ipc::transport::ErasedIpcStreamWriter,
     mut control_frames: mpsc::BoundedReceiver<Vec<u8>>,
     mut bulk_frames: mpsc::BoundedReceiver<Vec<u8>>,
-    deadline: Duration,
+    stall: Duration,
 ) {
     let mut control_open = true;
     let mut bulk_open = true;
@@ -4484,22 +4481,15 @@ async fn write_queued_frames(
         } else {
             control_run = 0;
         }
-        // A timeout may leave a partial frame on the wire. Close the transport
+        // Whatever fails may leave a partial frame on the wire. Close the transport
         // and discard both queues; never resume or retry this frame.
-        match switchy_async::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
-            Ok(Ok(())) => bmux_perf_telemetry::trace::mark("server.frame_written", |fields| {
+        match writer.write_raw_frame_unless_stalled(&frame, stall).await {
+            Ok(()) => bmux_perf_telemetry::trace::mark("server.frame_written", |fields| {
                 fields.insert("lane".into(), lane.into());
                 fields.insert("bytes".into(), frame.len().into());
             }),
-            Ok(Err(error)) => {
+            Err(error) => {
                 warn!(%error, "transport writer failed; closing connection");
-                break;
-            }
-            Err(_) => {
-                warn!(
-                    deadline_ms = deadline.as_millis(),
-                    "transport writer deadline exceeded; closing connection"
-                );
                 break;
             }
         }
@@ -4847,7 +4837,7 @@ async fn dispatch_request(
             // the span must follow the future: an entered guard held across an
             // await corrupts the subscriber's span stack when tasks interleave.
             async {
-                let started_at = std::time::Instant::now();
+                let started_at = switchy_time::Instant::now();
                 // Per-call entry log for Command-kind typed dispatches at
                 // `debug` so hot commands never pay synchronous `info` log
                 // formatting/flushing under default `bmux=info` while still
@@ -4885,7 +4875,7 @@ async fn dispatch_request(
                     caller_plugin_id: None,
                     scope: request_scope::RequestScope::current(),
                 };
-                let registry_started = std::time::Instant::now();
+                let registry_started = switchy_time::Instant::now();
                 let dispatch = {
                     let registry = state
                         .service_registry
@@ -4894,7 +4884,7 @@ async fn dispatch_request(
                     registry.dispatch(route, invoke_context, payload)
                 };
                 let registry_us = registry_started.elapsed().as_micros();
-                let resolver_started = std::time::Instant::now();
+                let resolver_started = switchy_time::Instant::now();
                 let invocation = match dispatch {
                     Ok(invocation) => Some(invocation),
                     Err((route, payload)) => {
@@ -4921,7 +4911,7 @@ async fn dispatch_request(
                 };
                 let resolver_us = resolver_started.elapsed().as_micros();
 
-                let invocation_started = std::time::Instant::now();
+                let invocation_started = switchy_time::Instant::now();
                 let response = if let Some(invocation) = invocation {
                     match request_scope::watch_invocation(&interface_id, &operation, invocation)
                         .await
@@ -5505,30 +5495,6 @@ fn parse_request(envelope: &Envelope) -> Result<Request> {
     decode(&envelope.payload).context("failed to decode request payload")
 }
 
-fn load_or_create_principal_id(paths: &ConfigPaths) -> Result<Uuid> {
-    let path = paths.principal_id_file();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed creating principal id dir {}", parent.display()))?;
-    }
-
-    match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            let raw = content.trim();
-            Uuid::parse_str(raw)
-                .with_context(|| format!("invalid principal id in {}: {}", path.display(), raw))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let principal_id = Uuid::new_v4();
-            std::fs::write(&path, principal_id.to_string())
-                .with_context(|| format!("failed writing principal id file {}", path.display()))?;
-            Ok(principal_id)
-        }
-        Err(error) => Err(error)
-            .with_context(|| format!("failed reading principal id file {}", path.display())),
-    }
-}
-
 async fn send_ok(
     stream: &mut ErasedIpcStream,
     request_id: u64,
@@ -5598,11 +5564,11 @@ async fn send_response_via_channel(
     deadline: Duration,
     frame_codec: Option<&dyn bmux_ipc::compression::CompressionCodec>,
 ) -> Result<IpcResponseSendTiming> {
-    let response_encode_started = Instant::now();
+    let response_encode_started = switchy_time::Instant::now();
     let payload = encode(response).context("failed encoding response payload")?;
     let response_encode_us = response_encode_started.elapsed().as_micros();
     let envelope = Envelope::new(request_id, EnvelopeKind::Response, payload);
-    let frame_encode_started = Instant::now();
+    let frame_encode_started = switchy_time::Instant::now();
     let frame = if frame_codec.is_some() {
         bmux_ipc::frame::encode_frame_compressed(&envelope, frame_codec)
             .context("failed encoding compressed response frame")?
@@ -5610,7 +5576,7 @@ async fn send_response_via_channel(
         bmux_ipc::frame::encode_frame(&envelope).context("failed encoding response frame")?
     };
     let frame_encode_us = frame_encode_started.elapsed().as_micros();
-    let queue_started = Instant::now();
+    let queue_started = switchy_time::Instant::now();
     // Reserve before enqueueing: cancellation/timeout must not publish a frame.
     // A connection has at most MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION response
     // producers, so waiting retains a bounded number of extra frames.

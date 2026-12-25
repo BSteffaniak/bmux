@@ -38,20 +38,30 @@ bmux_recording_runtime     = { workspace = true }
 bmux_session_models        = { workspace = true, features = ["serde"] }
 
 # External dependencies
-bmux_codec   = { workspace = true }
-bmux_error   = { workspace = true }
-serde        = { workspace = true, features = ["derive"] }
-serde_json   = { workspace = true, features = ["std"] }
-switchy_log  = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native"] }
+bmux_codec     = { workspace = true }
+bmux_error     = { workspace = true }
+serde          = { workspace = true, features = ["derive"] }
+serde_json     = { workspace = true, features = ["std"] }
+switchy_fs     = { workspace = true, features = ["std", "sync"] }
+switchy_log    = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time   = { workspace = true, features = ["std"] }
+switchy_uuid   = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
-switchy_fs    = { workspace = true, features = ["std"] }
-
 
 [features]
+# Local endpoints, files, threads, clocks and identifiers of a simulation run.
 device-seal = []
+simulator = [
+    "bmux_ipc/simulator",
+    "switchy_async/thread-simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
 # Default features
 default = []
 

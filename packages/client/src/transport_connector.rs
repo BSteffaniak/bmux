@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, RwLock, Weak};
 
 use crate::{AttachEndpointConnectFuture, AttachEndpointConnector, BmuxClient, ClientError};
 

@@ -11,6 +11,8 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_env = { workspace = true, features = ["std"] }
+switchy_fs  = { workspace = true, features = ["std", "sync"] }
 # Internal bmux packages
 bmux_config_composition = { workspace = true }
 bmux_config_doc         = { workspace = true }
@@ -28,6 +30,7 @@ serde                = { workspace = true, features = ["derive"] }
 switchy              = { workspace = true, features = ["fs-native-directories"] }
 switchy_error_derive = { workspace = true }
 switchy_log          = { workspace = true }
+switchy_uuid         = { workspace = true, features = ["native"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -51,9 +54,25 @@ fail-on-warnings = [
     "bmux_toml/fail-on-warnings",
 ]
 
+# The files, environment and user of a simulation run.
+simulator = [
+    "bmux_config_composition/simulator",
+    "bmux_ipc/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_uuid/simulator",
+]
+
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Linked by code the simulations run, but not exercised by them yet: before a simulation runs
-# it, remove this table so the check scans it.
-reason = "Configuration loading and types; the simulations never load configuration in a run: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
-runs   = false
+os-named-in = ["paths.rs"]
+# Configuration a server or client loads. Application startup, artifact approval and web
+# settings are read only by the CLI and the web host, which no simulation runs.
+only = [
+    "engine.rs",
+    "keybind.rs",
+    "lib.rs",
+    "paths.rs",
+    "principal_id.rs",
+    "rendering.rs",
+]

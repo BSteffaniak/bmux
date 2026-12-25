@@ -12,8 +12,8 @@ use crate::frame::{
 };
 use std::io;
 use std::ops::Range;
-use std::time::Instant;
 use switchy_async::io::{AsyncRead, AsyncReadExt, ReadBuf};
+use switchy_time::Instant;
 
 const HEADER_BYTES: usize = 4;
 

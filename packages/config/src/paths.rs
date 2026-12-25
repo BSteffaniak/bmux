@@ -175,7 +175,7 @@ impl ConfigPaths {
         self.config_dir_candidates
             .iter()
             .map(|dir| dir.join(relative))
-            .find(|p| p.exists())
+            .find(|p| switchy_fs::exists(p))
             .unwrap_or_else(|| self.config_dir.join(relative))
     }
 
@@ -317,8 +317,8 @@ impl ConfigPaths {
     /// machine do not collide.
     #[must_use]
     pub fn server_named_pipe(&self) -> String {
-        let user_raw = std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
+        let user_raw = switchy_env::var("USER")
+            .or_else(|_| switchy_env::var("USERNAME"))
             .unwrap_or_else(|_| "unknown".to_string());
         let user = sanitize_endpoint_component(&user_raw);
         let runtime_hash = stable_fnv1a64(self.runtime_dir.to_string_lossy().as_bytes());
@@ -369,14 +369,14 @@ impl ConfigPaths {
     ///
     /// Returns an error if any directory cannot be created.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.config_dir)?;
+        switchy_fs::sync::create_dir_all(&self.config_dir)?;
         self.ensure_runtime_dir()?;
-        std::fs::create_dir_all(&self.data_dir)?;
-        std::fs::create_dir_all(self.state_dir())?;
-        std::fs::create_dir_all(self.recordings_dir())?;
-        std::fs::create_dir_all(self.plugins_dir())?;
-        std::fs::create_dir_all(self.sessions_dir())?;
-        std::fs::create_dir_all(self.logs_dir())?;
+        switchy_fs::sync::create_dir_all(&self.data_dir)?;
+        switchy_fs::sync::create_dir_all(self.state_dir())?;
+        switchy_fs::sync::create_dir_all(self.recordings_dir())?;
+        switchy_fs::sync::create_dir_all(self.plugins_dir())?;
+        switchy_fs::sync::create_dir_all(self.sessions_dir())?;
+        switchy_fs::sync::create_dir_all(self.logs_dir())?;
         Ok(())
     }
 }
@@ -388,9 +388,9 @@ fn default_runtime_root(xdg_runtime_dir: Option<&std::ffi::OsStr>) -> PathBuf {
             return PathBuf::from(path).join("bmux");
         }
         // Do not use USER/UID environment variables as an identity boundary.
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        std::env::temp_dir().join(format!("bmux-{uid}"))
+        let user = switchy_fs::sync::current_uid()
+            .map_or_else(|_| "bmux".to_owned(), |uid| format!("bmux-{uid}"));
+        std::env::temp_dir().join(user)
     }
     #[cfg(not(unix))]
     {
@@ -418,7 +418,7 @@ fn sanitize_endpoint_component(value: &str) -> String {
 }
 
 fn default_state_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("BMUX_STATE_DIR") {
+    if let Some(path) = switchy_env::var_os("BMUX_STATE_DIR") {
         return PathBuf::from(path);
     }
 
@@ -445,7 +445,7 @@ fn default_state_dir() -> PathBuf {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_STATE_HOME").map_or_else(
+        switchy_env::var_os("XDG_STATE_HOME").map_or_else(
             || {
                 switchy::fs::directories::home_dir().map_or_else(
                     || PathBuf::from(".").join("bmux").join("state"),
@@ -458,11 +458,11 @@ fn default_state_dir() -> PathBuf {
 }
 
 fn default_log_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("BMUX_LOG_DIR") {
+    if let Some(path) = switchy_env::var_os("BMUX_LOG_DIR") {
         return PathBuf::from(path);
     }
 
-    if let Some(path) = std::env::var_os("BMUX_STATE_DIR") {
+    if let Some(path) = switchy_env::var_os("BMUX_STATE_DIR") {
         return PathBuf::from(path).join("logs");
     }
 
@@ -537,7 +537,7 @@ fn build_config_dir_candidates() -> Vec<PathBuf> {
 fn resolve_first_existing(candidates: &[PathBuf]) -> PathBuf {
     candidates
         .iter()
-        .find(|p| p.exists())
+        .find(|p| switchy_fs::exists(p))
         .unwrap_or(&candidates[0])
         .clone()
 }
@@ -574,7 +574,7 @@ impl ConfigPaths {
         );
 
         let runtime_root = runtime_dir_override.map_or_else(
-            || default_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()),
+            || default_runtime_root(switchy_env::var_os("XDG_RUNTIME_DIR").as_deref()),
             PathBuf::from,
         );
         let runtime_dir = if runtime_name == "default" {
@@ -606,9 +606,9 @@ impl ConfigPaths {
     #[must_use]
     pub fn for_slot(slot: &bmux_slots::Slot) -> Self {
         // Env-level per-directory overrides still win.
-        let runtime_root = std::env::var_os("BMUX_RUNTIME_DIR")
+        let runtime_root = switchy_env::var_os("BMUX_RUNTIME_DIR")
             .map_or_else(|| slot.runtime_dir.clone(), PathBuf::from);
-        let runtime_name = std::env::var("BMUX_RUNTIME_NAME")
+        let runtime_name = switchy_env::var("BMUX_RUNTIME_NAME")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -619,13 +619,13 @@ impl ConfigPaths {
             runtime_root.join("runtimes").join(&runtime_name)
         };
 
-        let config_dir = std::env::var_os("BMUX_CONFIG_DIR")
+        let config_dir = switchy_env::var_os("BMUX_CONFIG_DIR")
             .map_or_else(|| slot.config_dir.clone(), PathBuf::from);
 
-        let data_dir =
-            std::env::var_os("BMUX_DATA_DIR").map_or_else(|| slot.data_dir.clone(), PathBuf::from);
+        let data_dir = switchy_env::var_os("BMUX_DATA_DIR")
+            .map_or_else(|| slot.data_dir.clone(), PathBuf::from);
 
-        let state_dir = std::env::var_os("BMUX_STATE_DIR")
+        let state_dir = switchy_env::var_os("BMUX_STATE_DIR")
             .map_or_else(|| slot.state_dir.clone(), PathBuf::from);
 
         let mut paths = Self::new(config_dir.clone(), runtime_dir, data_dir, state_dir);
@@ -636,7 +636,7 @@ impl ConfigPaths {
 
 impl Default for ConfigPaths {
     fn default() -> Self {
-        let runtime_name = std::env::var("BMUX_RUNTIME_NAME")
+        let runtime_name = switchy_env::var("BMUX_RUNTIME_NAME")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -644,9 +644,9 @@ impl Default for ConfigPaths {
 
         Self::from_overrides(
             &runtime_name,
-            std::env::var_os("BMUX_RUNTIME_DIR").as_deref(),
-            std::env::var_os("BMUX_CONFIG_DIR").as_deref(),
-            std::env::var_os("BMUX_DATA_DIR").as_deref(),
+            switchy_env::var_os("BMUX_RUNTIME_DIR").as_deref(),
+            switchy_env::var_os("BMUX_CONFIG_DIR").as_deref(),
+            switchy_env::var_os("BMUX_DATA_DIR").as_deref(),
         )
     }
 }

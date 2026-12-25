@@ -1,9 +1,9 @@
+use crate::files::{self as fs, io_error};
 use crate::{
     Codec, ConfigValue, DecodeFailure, Document, Error, ErrorKind, MergePolicy, Result, SourceId,
     TextLocation,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -1035,20 +1035,17 @@ fn read_regular(
     if !expected.is_file() {
         return Err(Error::new(ErrorKind::NotRegular));
     }
-    let file = safe_open(
-        if policy == SymlinkPolicy::Follow {
-            canonical
-        } else {
-            path
-        },
-        policy,
-    )?;
+    let file = fs::open(if policy == SymlinkPolicy::Follow {
+        canonical
+    } else {
+        path
+    })?;
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() {
         return Err(Error::new(ErrorKind::NotRegular));
     }
     let checked = fs::metadata(canonical).map_err(io_error)?;
-    if !same_file(&metadata, &checked) || !same_file(&metadata, &expected) {
+    if !fs::same_file(&metadata, &checked) || !fs::same_file(&metadata, &expected) {
         return Err(Error::new(ErrorKind::Io));
     }
     if metadata.len() > max as u64 {
@@ -1081,88 +1078,16 @@ fn normalize(path: &Path) -> PathBuf {
     }
     out
 }
-fn io_error(error: std::io::Error) -> Error {
-    Error::new(if error.kind() == std::io::ErrorKind::NotFound {
-        ErrorKind::Missing
-    } else {
-        ErrorKind::Io
-    })
-}
 fn reject_symlinks(path: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for part in path.components() {
         current.push(part);
         if fs::symlink_metadata(&current)
             .map_err(io_error)?
-            .file_type()
             .is_symlink()
         {
             return Err(Error::new(ErrorKind::Symlink));
         }
     }
     Ok(())
-}
-#[cfg(unix)]
-fn safe_open(path: &Path, _: SymlinkPolicy) -> Result<File> {
-    // Follow callers supply the canonical target. Walk it without following any
-    // newly introduced links, closing the canonicalize/open symlink race.
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    let mut directory: OwnedFd = File::open("/").map_err(io_error)?.into();
-    let parts: Vec<_> = path
-        .components()
-        .filter_map(|part| {
-            if matches!(part, Component::Normal(_) | Component::ParentDir) {
-                Some(part.as_os_str())
-            } else {
-                None
-            }
-        })
-        .collect();
-    if parts.is_empty() {
-        return Err(Error::new(ErrorKind::NotRegular));
-    }
-    for (index, part) in parts.iter().enumerate() {
-        let name =
-            CString::new(part.as_bytes()).map_err(|_| Error::new(ErrorKind::InvalidPolicy))?;
-        let flags = libc::O_RDONLY
-            | libc::O_CLOEXEC
-            | libc::O_NONBLOCK
-            | libc::O_NOFOLLOW
-            | if index + 1 < parts.len() {
-                libc::O_DIRECTORY
-            } else {
-                0
-            };
-        // SAFETY: name is NUL terminated; directory owns a live descriptor;
-        // successful openat returns a new descriptor owned exclusively below.
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io_error(std::io::Error::last_os_error()));
-        }
-        // SAFETY: fd was just returned by openat and is not owned elsewhere.
-        directory = unsafe { OwnedFd::from_raw_fd(fd) };
-    }
-    Ok(File::from(directory))
-}
-#[cfg(not(unix))]
-fn safe_open(path: &Path, _: SymlinkPolicy) -> Result<File> {
-    // No portable nonblocking open is available. Do not risk blocking on special files.
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        return Err(Error::new(ErrorKind::NotRegular));
-    }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(io_error)
-}
-#[cfg(unix)]
-fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    left.dev() == right.dev() && left.ino() == right.ino()
-}
-#[cfg(not(unix))]
-fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
-    left.len() == right.len() && left.is_file() == right.is_file()
 }
