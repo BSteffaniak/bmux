@@ -360,6 +360,10 @@ what each line costs besides its text. It used to be counted as decoded cells, w
 The last two were not measured before the change. Text that changes style in every cell keeps fewer
 lines than configured; of plain ASCII, about 29,000 would fit. Memory includes the screen.
 
+What the server keeps for one wide pane with much styling (420x90, the `plain-stream` text of the
+render benchmarks: screen, history, parser and output buffer) grew from 1.9 to 9.3 MB, for 800 and
+6,793 lines. Once history is full, replaying the text 50 times more takes no further memory.
+
 Attaching and resizing take as long as before (under 1 ms), and showing the top of history takes 1 ms
 instead of 12, since the lines below it are no longer decoded. Copy mode copies what a pane holds,
 and all such copies together may hold 48 MiB.
@@ -666,8 +670,15 @@ shows it, and waits when 64 events are queued, while the recording's writer wait
 for `fsync`.
 
 It takes a recording: rolling recording is off by default
-(`recording.rolling_window_secs = 0`). Manual recordings use the same queue, but
-were not measured.
+(`recording.rolling_window_secs = 0`). Manual recordings use the same queue.
+
+A queue that never holds up the display, with one `fsync` per batch of events, was
+written and measured on 2026-12-24, but did not land. In 14 rounds beside a
+program that wrote and synced one 256 MiB file, with rolling and manual
+recordings, 1 echo took over 200 ms without it (340 ms) and none with it, which
+could be chance (p = 0.50). The median echo was 2.3 ms without it and 2.4 ms with
+it. That load did not bring the pauses back, so it does not show whether the queue
+cures them.
 
 ### GPUs that must stay closed
 
@@ -693,8 +704,8 @@ Tests and the export benchmark use CPU encoders only.
 - AV1 and VP9 over VAAPI: this Radeon has neither encoder, and the trial refuses
   them.
 
-Still open: a recording queue that never holds up the display, with one `fsync`
-per batch of events.
+Still open: whether the new recording queue ends the pauses above, under a load
+that causes them.
 
 ## HW1: the raster3d CPU path
 
