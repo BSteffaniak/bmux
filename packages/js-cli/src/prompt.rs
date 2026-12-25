@@ -17,7 +17,8 @@ const NO_TIMER: Duration = Duration::from_secs(3600);
 const HELP: &str = "\
 Enter runs an input, or starts another line when it is not whole yet; Alt-Enter always does.
 Up and Down bring back earlier inputs. `_` is the last value. `await` works anywhere.
-Ctrl-C stops what runs or drops what is typed, Ctrl-L clears the screen, Ctrl-D leaves.";
+Ctrl-C stops what runs or drops what is typed, Ctrl-L clears the screen, Ctrl-D leaves.
+";
 
 /// Why the prompt ends early.
 enum End {
@@ -47,17 +48,18 @@ pub fn run(host: &mut Host, env: &[(String, String)]) -> Result<(), Stop> {
 }
 
 fn read_and_run(host: &mut Host, mut history: History) -> Result<(), End> {
-    println!(
-        "bmux js {} (.help, Ctrl-D leaves)",
-        env!("CARGO_PKG_VERSION")
-    );
+    say(concat!(
+        "bmux js ",
+        env!("CARGO_PKG_VERSION"),
+        " (.help, Ctrl-D leaves)\n"
+    ))?;
     while let Some(input) = read_input(host, &history)? {
-        println!("{}", echo(&input));
+        say(&(echo(&input) + "\n"))?;
         history.add(&input);
         match input.trim() {
             "" => {}
             ".exit" => break,
-            ".help" => println!("{HELP}"),
+            ".help" => say(HELP)?,
             _ => {
                 host.run_input(&input)?;
                 host.end_line()?;
@@ -65,6 +67,12 @@ fn read_and_run(host: &mut Host, mut history: History) -> Result<(), End> {
         }
     }
     Ok(())
+}
+
+fn say(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 /// Lets the user type an input, and timers run meanwhile; `None` to leave. The terminal is as
@@ -80,12 +88,9 @@ fn read_input(host: &mut Host, history: &History) -> Result<Option<String>, End>
         match action? {
             Some(Action::Enter) => return Ok(Some(editor.text())),
             Some(Action::Leave) => return Ok(None),
-            Some(Action::ClearScreen) => {
-                print!("\x1b[H\x1b[2J");
-                io::stdout().flush()?;
-            }
+            Some(Action::ClearScreen) => say("\x1b[H\x1b[2J")?,
             Some(Action::Interrupt) if !hint => {
-                println!("Ctrl-D leaves");
+                say("Ctrl-D leaves\n")?;
                 hint = true;
             }
             Some(_) => {}
