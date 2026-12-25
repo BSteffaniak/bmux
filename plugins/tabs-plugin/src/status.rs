@@ -121,9 +121,23 @@ pub struct RetainedSignals {
     pub screen_revision: u64,
 }
 
+/// The notifications a pane sent while no coding agent ran in it: what its
+/// tab counts (the agents plugin alerts for an agent's).
+#[derive(Debug, Clone, Default)]
+struct PaneNotices {
+    count: u64,
+    /// The latest one's text, and its place among all panes' notifications.
+    latest: Option<String>,
+    order: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct StatusBoard {
     panes: HashMap<Uuid, PaneSignals>,
+    /// Each pane's notifications outside an agent. Counted as they arrive, so
+    /// an agent that ends leaves none of its own to look new.
+    notices: HashMap<Uuid, PaneNotices>,
+    notices_taken: u64,
     /// Each pane's retained signals as last taken.
     seen: HashMap<Uuid, RetainedSignals>,
     /// The panes in the last reading; `None` before the first.
@@ -375,6 +389,16 @@ impl StatusBoard {
             let seen = seen.filter(|seen| {
                 seen.notifications <= retained.notifications && seen.bells <= retained.bells
             });
+            let sent = retained
+                .notifications
+                .saturating_sub(seen.as_ref().map_or(0, |seen| seen.notifications));
+            if sent > 0 && !self.agents.contains_key(&retained.pane_id) {
+                self.notices_taken += 1;
+                let notices = self.notices.entry(retained.pane_id).or_default();
+                notices.count += sent;
+                notices.latest.clone_from(&retained.last_notification);
+                notices.order = self.notices_taken;
+            }
             let signals = self.panes.entry(retained.pane_id).or_default();
             signals.title = retained
                 .title
@@ -442,6 +466,7 @@ impl StatusBoard {
             .collect::<HashSet<_>>();
         self.panes.retain(|pane, _| live.contains(pane));
         self.seen.retain(|pane, _| live.contains(pane));
+        self.notices.retain(|pane, _| live.contains(pane));
         self.forget_missing_tabs(tabs, now_ms);
         for pane in tabs.iter().flat_map(|tab| &tab.panes) {
             if let Some(signals) = self.panes.get_mut(&pane.id) {
@@ -536,23 +561,28 @@ impl StatusBoard {
             .collect()
     }
 
-    /// Each tab's bells, summed over its panes, when they differ from what was
-    /// last published; records them when so.
+    /// Each tab's bells and notifications, summed over its panes, when they
+    /// differ from what was last published; records them when so.
     pub fn changed_bells(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabBells>> {
         let bells = tabs
             .iter()
             .map(|tab| {
-                let seen = || tab.panes.iter().filter_map(|pane| self.seen.get(&pane.id));
-                // An agent's notifications are the agents plugin's to alert for.
-                let notifying =
-                    || seen().filter(|signals| !self.agents.contains_key(&signals.pane_id));
+                let notices = || {
+                    let panes = tab.panes.iter();
+                    panes.filter_map(|pane| self.notices.get(&pane.id))
+                };
                 TabBells {
                     tab_id: tab.tab_id,
-                    bells: seen().map(|signals| signals.bells).sum(),
-                    notifications: notifying().map(|signals| signals.notifications).sum(),
-                    last_notification: notifying()
-                        .filter(|signals| signals.notifications > 0)
-                        .find_map(|signals| signals.last_notification.clone()),
+                    bells: tab
+                        .panes
+                        .iter()
+                        .filter_map(|pane| self.seen.get(&pane.id))
+                        .map(|signals| signals.bells)
+                        .sum(),
+                    notifications: notices().map(|notices| notices.count).sum(),
+                    last_notification: notices()
+                        .max_by_key(|notices| notices.order)
+                        .and_then(|notices| notices.latest.clone()),
                 }
             })
             .collect::<Vec<_>>();
@@ -937,6 +967,63 @@ mod tests {
         // Nor does it come back once nobody does.
         let status = board.build(&tabs, &HashSet::new(), 3, &mut |_| None);
         assert_eq!(status[0].state, TabState::Idle);
+    }
+
+    /// A tab counts the notifications its panes send, with the newest one's
+    /// text whichever pane sent it. An agent's are left out, also once the
+    /// agent has ended: they would look new then.
+    #[test]
+    fn tabs_count_notifications_sent_outside_agents() {
+        let mut board = StatusBoard::default();
+        let tabs = [tab(1, &[(11, true, None), (12, false, None)])];
+        let sent = |pane: u128, notifications: u64| RetainedSignals {
+            pane_id: Uuid::from_u128(pane),
+            notifications,
+            last_notification: Some(format!("{pane} sent {notifications}")),
+            ..RetainedSignals::default()
+        };
+        let published = |board: &mut StatusBoard| {
+            board.changed_bells(&tabs).map(|tabs| {
+                let tab = tabs.into_iter().next().unwrap();
+                (tab.notifications, tab.last_notification.unwrap())
+            })
+        };
+        board.apply_signals(&[sent(11, 1)], 0);
+        assert_eq!(published(&mut board), Some((1, "11 sent 1".into())));
+        board.apply_signals(&[sent(11, 1), sent(12, 1)], 1);
+        assert_eq!(published(&mut board), Some((2, "12 sent 1".into())));
+        board.apply_signals(&[sent(11, 2), sent(12, 1)], 2);
+        assert_eq!(published(&mut board), Some((3, "11 sent 2".into())));
+
+        board.set_agents(&AgentSnapshot {
+            panes: vec![PaneAgent {
+                session_id: Uuid::from_u128(9),
+                pane_id: Uuid::from_u128(12),
+                agent: "claude".into(),
+                state: AgentState::Working,
+                source: bmux_agents_plugin_api::agent_states::AgentSource::Report,
+                rule: None,
+                message: None,
+                changed_at_ms: 3,
+                finished_at_ms: None,
+                background_shell_count: None,
+                background_shell_since_ms: None,
+            }],
+            revision: 1,
+        });
+        board.apply_signals(&[sent(11, 2), sent(12, 5)], 3);
+        assert_eq!(published(&mut board), None, "the agent's own");
+        board.set_agents(&AgentSnapshot {
+            panes: Vec::new(),
+            revision: 2,
+        });
+        board.apply_signals(&[sent(11, 2), sent(12, 5)], 4);
+        assert_eq!(published(&mut board), None, "the agent ended");
+        board.apply_signals(&[sent(11, 2), sent(12, 6)], 5);
+        assert_eq!(published(&mut board), Some((4, "12 sent 6".into())));
+        // A restarted program counts from the start again.
+        board.apply_signals(&[sent(11, 1), sent(12, 6)], 6);
+        assert_eq!(published(&mut board), Some((5, "11 sent 1".into())));
     }
 
     /// A tab whose agent finished while nobody looked is published done
