@@ -298,6 +298,12 @@ impl TerminalGrid {
             last.rows = last.rows.saturating_add(rows);
             return;
         }
+        // Room is made first: one move over the limit would double the buffer for good.
+        while self.damage.moves.len() >= MAX_LOGGED_MOVES {
+            if let Some((epoch, _)) = self.damage.moves.pop_front() {
+                self.damage.moves_from = epoch + 1;
+            }
+        }
         self.damage.moves.push_back((
             open,
             FrameMove {
@@ -307,11 +313,6 @@ impl TerminalGrid {
                 rows,
             },
         ));
-        while self.damage.moves.len() > MAX_LOGGED_MOVES {
-            if let Some((epoch, _)) = self.damage.moves.pop_front() {
-                self.damage.moves_from = epoch + 1;
-            }
-        }
     }
 
     /// Note a change replicas cannot follow row by row (a resize, a reset): each is sent a reset
@@ -1214,5 +1215,64 @@ impl<'a> Reader<'a> {
         let length = self.count()?;
         bmux_codec::from_positional_bytes(self.take(length)?)
             .map_err(|_| FrameApplyError::Malformed("undecodable state"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GridLimits;
+
+    /// The move log keeps its newest 4,096 moves in a buffer for just as many. A replica that
+    /// lacks exactly those still gets a delta, and one that lacks one more a reset frame.
+    #[test]
+    fn a_full_move_log_keeps_its_newest_moves_without_growing() {
+        const SCROLLS: usize = MAX_LOGGED_MOVES + 100;
+        let new_grid = || TerminalGrid::new(12, 3, GridLimits::default()).unwrap();
+        let mut grid = new_grid();
+        let mut frame = Vec::new();
+        grid.process(b"a\r\nb\r\nc");
+        let mut next = grid
+            .write_frame_since(ReplicaCursor::default(), usize::MAX, &mut frame)
+            .next;
+
+        // One scroll an epoch, so none joins the move before it.
+        let mut replicas = Vec::new();
+        for scroll in 1..=SCROLLS {
+            grid.process(format!("\r\nline {scroll}").as_bytes());
+            let lacks = SCROLLS - scroll;
+            if lacks == MAX_LOGGED_MOVES || lacks == MAX_LOGGED_MOVES + 1 {
+                let mut replica = (lacks, new_grid(), ReplicaCursor::default());
+                next = grid
+                    .write_frame_since(replica.2, usize::MAX, &mut frame)
+                    .next;
+                replica.1.apply_frame(&frame, &mut replica.2).unwrap();
+                replicas.push(replica);
+            } else {
+                next = grid.write_frame_since(next, usize::MAX, &mut frame).next;
+            }
+        }
+
+        let moves = &grid.damage.moves;
+        assert_eq!(moves.len(), MAX_LOGGED_MOVES);
+        assert_eq!(moves.capacity(), MAX_LOGGED_MOVES);
+        let oldest = next.epoch + 1 - MAX_LOGGED_MOVES as u64;
+        assert!(
+            moves
+                .iter()
+                .map(|(epoch, _)| *epoch)
+                .eq(oldest..=next.epoch)
+        );
+        assert_eq!(grid.damage.moves_from, oldest);
+
+        assert_eq!(replicas.len(), 2);
+        for (lacks, mut replica, mut cursor) in replicas {
+            let summary = grid.write_frame_since(cursor, usize::MAX, &mut frame);
+            let logged = lacks == MAX_LOGGED_MOVES;
+            assert_eq!(summary.reset, !logged, "lacks {lacks}: {summary:?}");
+            assert_eq!(summary.moves, if logged { lacks } else { 0 });
+            replica.apply_frame(&frame, &mut cursor).unwrap();
+            assert_eq!(replica.snapshot(0, 100_000), grid.snapshot(0, 100_000));
+        }
     }
 }
