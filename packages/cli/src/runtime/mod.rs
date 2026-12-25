@@ -315,7 +315,13 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
             let file_only = command_enters_raw_mode(cli.command.as_ref()) || cli.core_builtins_only;
             let logging_scope = logging_scope_for_command(cli.command.as_ref());
             startup_future_marker("runtime.before_logging", 0);
-            let _logging_guard = init_logging(verbose, Some(log_level), file_only, logging_scope);
+            let _logging_guard = init_logging(
+                command_state.as_ref().map(|state| &state.config),
+                verbose,
+                Some(log_level),
+                file_only,
+                logging_scope,
+            );
             startup_future_marker("runtime.after_logging", 0);
             switchy_log::info!(
                 scope = ?logging_scope,
@@ -355,7 +361,13 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
                 || command_state
                     .as_ref()
                     .is_some_and(|state| state.command_owns_terminal(&plugin_id, &command_name));
-            let _logging_guard = init_logging(false, Some(log_level), file_only, logging_scope);
+            let _logging_guard = init_logging(
+                command_state.as_ref().map(|state| &state.config),
+                false,
+                Some(log_level),
+                file_only,
+                logging_scope,
+            );
             switchy_log::info!(plugin_id, command_name, "runtime.cli.plugin_start");
             maybe_print_slot_startup_banner(enters_raw_mode);
             plugin_runtime::run_plugin_command_with_target(

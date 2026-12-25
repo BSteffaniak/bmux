@@ -198,6 +198,11 @@ impl SelectedTarget {
     )]
     pub async fn resolve(context: ConnectionContext<'_>) -> Result<Self> {
         let config = BmuxConfig::load().context("failed loading bmux config")?;
+        Self::resolve_in(&config, context)
+    }
+
+    /// [`Self::resolve`] with the configuration this process already loaded.
+    pub fn resolve_in(config: &BmuxConfig, context: ConnectionContext<'_>) -> Result<Self> {
         let selected = context
             .target_override
             .map(str::trim)
@@ -208,7 +213,7 @@ impl SelectedTarget {
         let Some(target) = selected else {
             return Ok(Self(ActiveTarget::Local));
         };
-        resolve_target_reference(&config, &host_transport_connectors(), target.trim()).map(Self)
+        resolve_target_reference(config, &host_transport_connectors(), target.trim()).map(Self)
     }
 
     pub const fn is_local(&self) -> bool {

@@ -2818,10 +2818,10 @@ pub(super) async fn run_plugin_command_with_target(
     // Resolve once without requiring a live daemon. A host-independent command
     // may run without opening any connection; an actual host request must use
     // this exact selected target or fail, never reconnect to a later default.
-    let target = crate::connection::StopTarget::resolve(crate::connection::ConnectionContext::new(
-        target_override,
-    ))
-    .await
+    let target = crate::connection::StopTarget::resolve_in(
+        &state.config,
+        crate::connection::ConnectionContext::new(target_override),
+    )
     .map_err(|error| format!("selected command target unavailable: {error:#}"));
     let execution =
         run_command_on_selected_target(state, plugin_id, command_name, args, target).await?;

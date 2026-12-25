@@ -14,6 +14,7 @@ use bmux_recording_plugin_api::ManualRecordingStartOptions;
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
 use bmux_server::BmuxServer;
 use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -1550,7 +1551,9 @@ pub(super) enum LogProcessScope {
     Command,
 }
 
+/// Start logging as `config` says, or as the configuration on disk does.
 pub(super) fn init_logging(
+    config: Option<&BmuxConfig>,
     verbose: bool,
     cli_level: Option<LogLevel>,
     file_only: bool,
@@ -1572,7 +1575,10 @@ pub(super) fn init_logging(
         LogLevel::Debug => "debug",
         LogLevel::Trace => "trace",
     };
-    let config = BmuxConfig::load().unwrap_or_default();
+    let config = config.map_or_else(
+        || Cow::Owned(BmuxConfig::load().unwrap_or_default()),
+        Cow::Borrowed,
+    );
     let mode = log_mode_for_scope(&config, scope);
     let stderr_level = stderr_log_level(
         file_only,
@@ -2040,8 +2046,8 @@ mod tests {
                 "server" => (LogLevel::Debug, true, LogProcessScope::Server),
                 other => panic!("unknown scope {other}"),
             };
-            let _logging_guard =
-                init_logging(false, Some(level), file_only, scope).expect("initialize logging");
+            let _logging_guard = init_logging(None, false, Some(level), file_only, scope)
+                .expect("initialize logging");
             emit_pinned_records();
             return;
         }
@@ -2171,9 +2177,14 @@ state/diagnostics/events.jsonl:
         // The logger and the panic hook are process-global; and the child dies
         // without dropping its logging handle, as in a crash.
         if std::env::var_os("BMUX_TEST_PANIC_LOG_CHILD").is_some() {
-            let _logging_guard =
-                init_logging(false, Some(LogLevel::Info), false, LogProcessScope::Server)
-                    .expect("initialize server logging");
+            let _logging_guard = init_logging(
+                None,
+                false,
+                Some(LogLevel::Info),
+                false,
+                LogProcessScope::Server,
+            )
+            .expect("initialize server logging");
             let crashed = std::thread::spawn(|| {
                 for number in 0..500 {
                     switchy_log::warn!(target: "bmux", number, "before the crash");
@@ -2209,9 +2220,14 @@ state/diagnostics/events.jsonl:
         // The tracing subscriber is process-global; use a fresh process so no
         // other test can install it or retain this command's logging handle.
         if std::env::var_os("BMUX_TEST_COMMAND_LOG_CHILD").is_some() {
-            let _logging_guard =
-                init_logging(false, Some(LogLevel::Info), true, LogProcessScope::Command)
-                    .expect("initialize command file logging");
+            let _logging_guard = init_logging(
+                None,
+                false,
+                Some(LogLevel::Info),
+                true,
+                LogProcessScope::Command,
+            )
+            .expect("initialize command file logging");
             switchy_log::info!(target: "bmux", "command-log-final-record");
             return;
         }
