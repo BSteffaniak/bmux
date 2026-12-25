@@ -413,6 +413,10 @@ two numbers do not describe an image in a pane.
 
 ### Fetching images
 
+This fixes a bug first: images had to fit in one reply of a plugin, 1 MiB of JSON, and larger ones
+were dropped silently. With a real server and client on one machine, PNGs of 60, 198 and 270 KB were
+shown, and 300 KB, 1.5 MB and a 1920x1080 photo never.
+
 The server announces images; the client fetches their bytes in parts of at most 240 KiB
 (`packages/cli/src/runtime/attach/image_fetch.rs`), apart from keys and frames. What it has asked for
 and not received is bounded (`image_pace.rs`): a constant 480 KiB on the same machine, and to other
