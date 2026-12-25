@@ -201,7 +201,13 @@ struct Sent {
 
 /// How long a client waits for an answer: longer than any call takes, so one that runs out of
 /// it was lost.
-const ANSWER: Duration = Duration::from_secs(60);
+///
+/// The slowest call sends the largest entry (32 KiB) and is answered with it, through the
+/// smallest socket buffer (16 bytes): 4096 buffers full, each a turn of the client and of the
+/// server on the one executor they share with three more clients doing the same. That took up to
+/// 38 ms a buffer, 155 s a call, in 40 runs where every call was that one (133 s in the drawn run
+/// that showed it). This is about four times that.
+const ANSWER: Duration = Duration::from_mins(10);
 
 /// A connection, and [`Machine::downs`] before it was made.
 struct Connected {
