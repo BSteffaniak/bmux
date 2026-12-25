@@ -1,0 +1,23 @@
+[package]
+authors     = { workspace = true }
+categories  = ["concurrency", "multimedia::images"]
+description = "Bounded background decoding whose latest request per image wins, for frame loops that must not wait"
+edition     = { workspace = true }
+keywords    = ["bmux", "decode", "image", "pool", "threads"]
+license     = { workspace = true }
+name        = "bmux_decode_pool"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+switchy_thread = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+bmux_raster = { workspace = true, features = ["formats"] }
+
+[features]
+default          = []
+fail-on-warnings = ["switchy_thread/fail-on-warnings"]
+# Threads and locks of a simulation run.
+simulator = ["switchy_thread/simulator"]

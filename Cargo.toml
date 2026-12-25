@@ -58,6 +58,7 @@ members = [
     "packages/config-doc-derive",
     "packages/context-state",
     "packages/cpu-dispatch",
+    "packages/decode-pool",
     "packages/diagnostic-log",
     "packages/error",
     "packages/event/models",
@@ -387,6 +388,7 @@ bmux_context_state = { version = "0.0.1-alpha.5", default-features = false, path
 bmux_cpu_dispatch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/cpu-dispatch" }
 bmux_css = { version = "0.0.1-alpha.5", default-features = false, path = "packages/css" }
 bmux_diagnostic_log = { version = "0.0.1-alpha.5", default-features = false, path = "packages/diagnostic-log" }
+bmux_decode_pool = { version = "0.0.1-alpha.5", default-features = false, path = "packages/decode-pool" }
 bmux_dom = { version = "0.0.1-alpha.5", default-features = false, path = "packages/dom" }
 bmux_env = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bmux-env" }
 bmux_error = { version = "0.0.1-alpha.5", default-features = false, path = "packages/error" }
