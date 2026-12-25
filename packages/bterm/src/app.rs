@@ -32,7 +32,7 @@ use self::input_backlog::{INPUT_BACKLOG_RETRY, InputBacklog};
 use self::output_pacer::{OutputPacer, Turn};
 use self::pane_binding::{live_pane_binding, same_live_pane};
 use self::pointer::{accumulate_scroll, link_modifier, native_pointer_icon, pointer_position};
-use self::recovery::{PRESENT_RETRIES, RetryBudget, recovery_delay};
+use self::recovery::{NewSize, PRESENT_RETRIES, RetryBudget, after_resize, recovery_delay};
 use self::startup::AttachThread;
 pub use self::startup::StartupPhase;
 use self::startup_screen::StartupScreen;
@@ -594,16 +594,34 @@ impl<W: AttachWorker> Application<W> {
         Ok(renderer)
     }
 
+    /// Whether the window has a surface to draw on.
+    fn drawable(&self, context: &WindowContext<'_>) -> bool {
+        self.active && !context.metrics().physical_size.is_empty()
+    }
+
+    /// Rebuild the renderer if an earlier rebuild failed and its wait is over. A window that
+    /// cannot be drawn on keeps the rebuild for the resize that changes that.
+    fn rebuild_when_due(&mut self, context: &mut WindowContext<'_>) -> Result<()> {
+        if self.drawable(context)
+            && self
+                .recovery_due
+                .reached(std::time::Instant::now(), |at| context.request_wake_at(at))
+        {
+            self.recover_renderer(context, "an earlier rebuild failed")?;
+        }
+        Ok(())
+    }
+
     /// Presentation failed past its retries: rebuild the renderer (a lost device or surface
     /// is the usual cause) instead of closing the window, keeping the attachment alive. The
     /// window title says so until a frame is shown again. A failed rebuild is tried again
     /// later, backing off to a few seconds.
     fn recover_renderer(&mut self, context: &mut WindowContext<'_>, reason: &str) -> Result<()> {
         let now = std::time::Instant::now();
-        self.recovery_due.clear();
-        if !self.active || context.metrics().physical_size.is_empty() {
+        if !self.drawable(context) {
             return Ok(());
         }
+        self.recovery_due.clear();
         eprintln!("bterm: native presentation failing ({reason}); rebuilding the renderer");
         context.set_title(RECOVERING_TITLE);
         self.recovering_title = true;
@@ -908,6 +926,7 @@ impl<W: AttachWorker> Application<W> {
                     self.create_renderer(context)
                         .context("initialize native renderer")?,
                 );
+                self.recovery_due.clear();
                 startup_timing::mark("renderer_ready");
                 self.resize(metrics)?;
                 self.active = true;
@@ -942,12 +961,21 @@ impl<W: AttachWorker> Application<W> {
                 if self.renderer.is_some() {
                     self.resize(metrics)?;
                 }
-                if metrics.physical_size.is_empty() || self.renderer.is_none() {
-                    self.suspend_projection(context)?;
-                } else {
-                    self.active = true;
-                    self.worker
-                        .event(PlatformEvent::Resized(metrics), self.viewport)?;
+                match after_resize(
+                    metrics.physical_size.is_empty(),
+                    self.renderer.is_some(),
+                    self.recovery_due.is_set(),
+                ) {
+                    NewSize::Suspend => self.suspend_projection(context)?,
+                    NewSize::Draw => {
+                        self.active = true;
+                        self.worker
+                            .event(PlatformEvent::Resized(metrics), self.viewport)?;
+                    }
+                    NewSize::AwaitRebuild => {
+                        self.active = true;
+                        self.rebuild_when_due(context)?;
+                    }
                 }
                 context.request_redraw();
             }
@@ -969,12 +997,7 @@ impl<W: AttachWorker> Application<W> {
                     context.exit();
                     return Ok(());
                 }
-                if self
-                    .recovery_due
-                    .reached(std::time::Instant::now(), |at| context.request_wake_at(at))
-                {
-                    self.recover_renderer(context, "an earlier rebuild failed")?;
-                }
+                self.rebuild_when_due(context)?;
                 if self.retry.take_due(std::time::Instant::now()) {
                     self.worker.retry_presentation(self.viewport.generation)?;
                 }

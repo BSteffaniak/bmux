@@ -15,6 +15,27 @@ pub(super) fn recovery_delay(attempts: u32) -> Duration {
     FIRST_REBUILD * (1 << attempts.saturating_sub(1).min(REBUILD_DOUBLINGS))
 }
 
+/// What a window does at a new size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewSize {
+    /// Nothing can be drawn: the attachment is told so.
+    Suspend,
+    /// Lay out and draw at the new size.
+    Draw,
+    /// Its renderer waits to be rebuilt, which takes the size it finds then.
+    AwaitRebuild,
+}
+
+/// What follows a resize. A window whose renderer waits to be rebuilt (`rebuilding`) stays
+/// active: suspended, nothing would rebuild it and it would never be drawn again.
+pub(super) const fn after_resize(empty: bool, renderer: bool, rebuilding: bool) -> NewSize {
+    match (empty, renderer, rebuilding) {
+        (true, _, _) | (false, false, false) => NewSize::Suspend,
+        (false, true, _) => NewSize::Draw,
+        (false, false, true) => NewSize::AwaitRebuild,
+    }
+}
+
 /// The retries left for the current presentation, and when the next one is due.
 #[derive(Default)]
 pub(super) struct RetryBudget {
@@ -56,6 +77,17 @@ mod tests {
         assert_eq!(recovery_delay(2), Duration::from_millis(500));
         assert_eq!(recovery_delay(5), Duration::from_secs(4));
         assert_eq!(recovery_delay(50), Duration::from_secs(4));
+    }
+
+    /// A window resized while its renderer waits to be rebuilt goes on waiting for it, and one
+    /// without an area does when it has one again.
+    #[test]
+    fn a_resize_does_not_give_up_a_waiting_rebuild() {
+        assert_eq!(after_resize(false, false, true), NewSize::AwaitRebuild);
+        assert_eq!(after_resize(true, false, true), NewSize::Suspend);
+        assert_eq!(after_resize(false, true, false), NewSize::Draw);
+        assert_eq!(after_resize(true, true, false), NewSize::Suspend);
+        assert_eq!(after_resize(false, false, false), NewSize::Suspend);
     }
 
     #[test]
