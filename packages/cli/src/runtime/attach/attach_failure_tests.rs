@@ -2165,6 +2165,7 @@ struct WatchedTerminal {
     passes: Arc<AtomicUsize>,
     /// The next question whether it is behind finds it so, and it has caught up right after.
     behind: Arc<std::sync::atomic::AtomicBool>,
+    surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
 }
 
 impl Write for WatchedTerminal {
@@ -2215,6 +2216,10 @@ impl AttachTerminal for WatchedTerminal {
         self.embedder.inner.observe_scrollback(active);
     }
 
+    fn observe_surfaces(&self, surfaces: &Arc<bmux_plugin::surface::PluginSurfaceRegistry>) {
+        let _ = self.surfaces.set(Arc::clone(surfaces));
+    }
+
     fn restore_after_attach_ui(&mut self) -> Result<()> {
         self.embedder.restore_after_attach_ui()
     }
@@ -2243,6 +2248,8 @@ struct QuietAttachment {
     handle: HeadlessAttachTerminalHandle,
     passes: Arc<AtomicUsize>,
     behind: Arc<std::sync::atomic::AtomicBool>,
+    /// The surfaces plugins publish to the attachment.
+    surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
     attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
     retirement: super::super::frontend_bindings::EmbedderRetirement,
     revision: u64,
@@ -2283,6 +2290,7 @@ impl QuietAttachment {
         let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
         let passes = Arc::new(AtomicUsize::new(0));
         let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let surfaces = Arc::default();
         let mut terminal = WatchedTerminal {
             embedder: EmbedderTerminal {
                 inner,
@@ -2290,6 +2298,7 @@ impl QuietAttachment {
             },
             passes: Arc::clone(&passes),
             behind: Arc::clone(&behind),
+            surfaces: Arc::clone(&surfaces),
         };
         let attach = switchy_async::task::spawn(async move {
             run_session_attach_with_terminal_reconnecting(
@@ -2314,6 +2323,7 @@ impl QuietAttachment {
             handle,
             passes,
             behind,
+            surfaces,
             attach,
             retirement,
             revision: 0,
@@ -2350,6 +2360,25 @@ impl QuietAttachment {
                 components: vec![pane_events::AttachViewComponent::Layout],
             })
             .await;
+    }
+
+    /// A plugin publishes a panel, which embeds a pane's content when it says so.
+    fn publish_panel(&self, revision: u64, embeds: bool) {
+        use bmux_plugin::surface::{PluginSurfaceSnapshot, PluginSurfaceTarget};
+        let mut panel = tests::embedding_panel("panel", SECOND_PANE);
+        panel.revision = revision;
+        panel.target = PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 0, 20, 24));
+        if !embeds {
+            panel
+                .items
+                .retain(|item| !matches!(item.item, bmux_plugin::RenderLayerItem::Embed(_)));
+        }
+        let surfaces = vec![panel];
+        self.surfaces
+            .get()
+            .unwrap()
+            .publish("test.panel", PluginSurfaceSnapshot { revision, surfaces })
+            .unwrap();
     }
 
     /// The pane was split.
@@ -2803,6 +2832,36 @@ async fn a_refused_layout_does_not_keep_the_attachment_busy() {
     assert!(passes <= 3, "{passes}");
     assert_eq!(asked, 1);
     assert!(!attachment.shows("layout refresh failed"));
+    attachment.end().await;
+}
+
+/// A plugin's surface asks for a refused layout only when it changes what it embeds.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_layout_is_asked_for_again_for_new_embedded_content() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment
+        .server
+        .answer("attach-layout-state", FakeAnswer::Refuse);
+    attachment.layout_changed().await;
+    eventually("the refusal", || attachment.shows("layout refresh failed")).await;
+    eventually("no status", || !attachment.shows("layout refresh failed")).await;
+    attachment.settle().await;
+    attachment
+        .server
+        .answers
+        .lock()
+        .unwrap()
+        .remove("attach-layout-state");
+
+    let asked = || attachment.server.served("attach-layout-state");
+    let refused = asked();
+    attachment.publish_panel(1, false);
+    eventually("the panel", || attachment.shows("panel")).await;
+    attachment.settle().await;
+    assert_eq!(asked(), refused, "the panel only draws");
+    attachment.publish_panel(2, true);
+    eventually("a request for the embed", || asked() > refused).await;
     attachment.end().await;
 }
 

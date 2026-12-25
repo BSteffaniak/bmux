@@ -182,6 +182,8 @@ pub trait AttachTerminal: Write {
 
     #[cfg(test)]
     fn observe_scrollback(&self, _active: bool) {}
+    #[cfg(test)]
+    fn observe_surfaces(&self, _surfaces: &Arc<bmux_plugin::surface::PluginSurfaceRegistry>) {}
 
     #[cfg(any(
         feature = "image-sixel",
@@ -309,6 +311,8 @@ trait AttachHost {
 
     #[cfg(test)]
     fn observe_scrollback(&self, _active: bool) {}
+    #[cfg(test)]
+    fn observe_surfaces(&self, _surfaces: &Arc<bmux_plugin::surface::PluginSurfaceRegistry>) {}
 
     #[cfg(any(
         feature = "image-sixel",
@@ -394,6 +398,10 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     #[cfg(test)]
     fn observe_scrollback(&self, active: bool) {
         self.0.observe_scrollback(active);
+    }
+    #[cfg(test)]
+    fn observe_surfaces(&self, surfaces: &Arc<bmux_plugin::surface::PluginSurfaceRegistry>) {
+        self.0.observe_surfaces(surfaces);
     }
     #[cfg(any(
         feature = "image-sixel",
@@ -7674,6 +7682,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
     let mut layout_revision_rx = view_state.presentation_layouts.subscribe();
     let mut surface_revision_rx = view_state.presentation_surfaces.subscribe();
+    #[cfg(test)]
+    terminal.observe_surfaces(&view_state.presentation_surfaces);
     refresh_observed_geometry(terminal, &mut client, view_state.attached_id).await?;
     view_state.driver_geometry = Some(terminal.geometry());
     // Failing to attach at all ends the attach: no failure policy before the
@@ -9121,6 +9131,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 view_state
                     .dirty
                     .mark_layout_refresh(AttachDirtySource::SceneChanged);
+                // The surface did more than draw: a layout refused before is asked for again.
+                layout_missing = false;
             }
         }
         // A suspended attachment has no target to lay out.
@@ -25097,7 +25109,10 @@ mod tests {
         assert_eq!(state.embed_focus, None);
     }
 
-    fn embedding_panel(label: &str, embedded: Uuid) -> bmux_plugin::surface::PluginSurface {
+    pub(super) fn embedding_panel(
+        label: &str,
+        embedded: Uuid,
+    ) -> bmux_plugin::surface::PluginSurface {
         use bmux_plugin::surface::{PluginSurface, PluginSurfaceId};
         PluginSurface {
             items: vec![
