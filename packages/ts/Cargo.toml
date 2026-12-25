@@ -1,0 +1,23 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "parser-implementations"]
+description = "Turns TypeScript into JavaScript by erasing its types, keeping lines and columns"
+edition     = { workspace = true }
+keywords    = ["bmux", "ecmascript", "javascript", "typescript"]
+license     = { workspace = true }
+name        = "bmux_ts"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dev-dependencies]
+bmux_js = { workspace = true }
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Reads TypeScript for `bmux js`; never inside a run."
+runs   = false

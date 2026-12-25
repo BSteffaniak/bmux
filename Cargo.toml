@@ -160,6 +160,7 @@ members = [
     "packages/js",
     "packages/js-cli",
     "packages/js-host",
+    "packages/ts",
     "packages/paint",
     "packages/toml",
     "packages/connections-admin",
@@ -480,6 +481,7 @@ bmux_terminal_protocol = { version = "0.0.1-alpha.5", default-features = false, 
 bmux_text = { version = "0.0.1-alpha.5", default-features = false, path = "packages/text" }
 bmux_text_edit = { version = "0.0.1-alpha.5", default-features = false, path = "packages/text-edit" }
 bmux_toml = { version = "0.0.1-alpha.5", default-features = false, path = "packages/toml" }
+bmux_ts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/ts" }
 bmux_tui = { version = "0.0.1-alpha.5", default-features = false, path = "packages/tui" }
 bmux_tui_components = { version = "0.0.1-alpha.5", default-features = false, path = "packages/tui-components" }
 bmux_tui_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/tui-runtime" }

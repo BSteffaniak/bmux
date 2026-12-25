@@ -1,0 +1,694 @@
+//! Expressions.
+
+use crate::lexer::{Kind, Token, is_line_end};
+use crate::parser::{Parsed, Parser, SuperCall};
+
+/// What an expression turned out to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// An arrow function: no operator can follow.
+    Arrow,
+    Other,
+}
+
+/// How tightly an operator binds, from 1. `as` is with the relational ones.
+fn precedence(token: &Token<'_>, no_in: bool) -> Option<u8> {
+    Some(match (token.kind, token.text) {
+        (Kind::Name, "in") if !no_in => RELATIONAL,
+        (Kind::Name, "instanceof") => RELATIONAL,
+        (Kind::Name, "as" | "satisfies") if !token.on_new_line => RELATIONAL,
+        (Kind::Punctuator, text) => match text {
+            "||" | "&&" | "??" => 1,
+            "|" | "^" | "&" => 2,
+            "==" | "!=" | "===" | "!==" => 3,
+            "<" | ">" | "<=" | ">=" => RELATIONAL,
+            "<<" | ">>" | ">>>" => 5,
+            "+" | "-" => 6,
+            "*" | "/" | "%" => 7,
+            "**" => 8,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+const RELATIONAL: u8 = 4;
+
+fn is_assignment(token: &Token<'_>) -> bool {
+    token.kind == Kind::Punctuator
+        && matches!(
+            token.text,
+            "=" | "+="
+                | "-="
+                | "*="
+                | "/="
+                | "%="
+                | "**="
+                | "<<="
+                | ">>="
+                | ">>>="
+                | "&="
+                | "|="
+                | "^="
+                | "&&="
+                | "||="
+                | "??="
+        )
+}
+
+/// Whether type arguments can come before `token`. Otherwise their `<` was an operator.
+fn can_follow_type_arguments(token: &Token<'_>) -> bool {
+    match token.kind {
+        Kind::Template | Kind::End => true,
+        Kind::Punctuator => match token.text {
+            "<" | ">" | "<<" | "+" | "-" => false,
+            "[" | "{" | "!" | "~" | "++" | "--" | "@" => token.on_new_line,
+            _ => true,
+        },
+        Kind::Name => {
+            token.on_new_line
+                || matches!(token.text, "as" | "satisfies")
+                || !(token.is_identifier()
+                    || matches!(
+                        token.text,
+                        "class"
+                            | "delete"
+                            | "false"
+                            | "function"
+                            | "import"
+                            | "new"
+                            | "null"
+                            | "super"
+                            | "this"
+                            | "true"
+                            | "typeof"
+                            | "void"
+                    ))
+        }
+        _ => token.on_new_line,
+    }
+}
+
+impl<'a> Parser<'a> {
+    pub fn expression(&mut self) -> Parsed<()> {
+        self.assignment()?;
+        while self.eat(",")? {
+            self.assignment()?;
+        }
+        Ok(())
+    }
+
+    /// An expression without a comma.
+    pub fn assignment(&mut self) -> Parsed<()> {
+        loop {
+            self.check_depth()?;
+            if self.at_word("yield") && self.context.is_generator {
+                self.bump()?;
+                let ends = self.token.kind == Kind::End
+                    || self.at_word("in")
+                    || self.at_word("of")
+                    || (self.token.kind == Kind::Punctuator
+                        && matches!(self.token.text, ")" | "]" | "}" | "," | ";" | ":"));
+                if self.token.on_new_line || ends {
+                    return Ok(());
+                }
+                self.eat("*")?;
+                continue;
+            }
+            if self.conditional()? == Shape::Arrow || !is_assignment(&self.token) {
+                return Ok(());
+            }
+            self.bump()?;
+        }
+    }
+
+    fn conditional(&mut self) -> Parsed<Shape> {
+        loop {
+            if self.binary()? == Shape::Arrow {
+                return Ok(Shape::Arrow);
+            }
+            if !self.at("?") || self.at_optional_mark() {
+                return Ok(Shape::Other);
+            }
+            self.bump()?;
+            let before = self.context;
+            self.context.no_in = false;
+            self.context.colon_ends = true;
+            self.assignment()?;
+            self.context = before;
+            self.expect(":")?;
+            if self.at_word("yield") && self.context.is_generator {
+                self.assignment()?;
+                return Ok(Shape::Other);
+            }
+        }
+    }
+
+    /// Whether the `?` that is next is that of an optional parameter.
+    fn at_optional_mark(&self) -> bool {
+        let next = self.peek();
+        next.kind == Kind::Punctuator && matches!(next.text, ":" | "," | ")" | "=")
+    }
+
+    fn binary(&mut self) -> Parsed<Shape> {
+        // Where the operand of an `as` would start.
+        let mut start = self.token.start;
+        loop {
+            if self.unary()? == Shape::Arrow {
+                return Ok(Shape::Arrow);
+            }
+            // The `as` before the operator.
+            let mut erased = None;
+            let operator = loop {
+                if self.at(">") {
+                    self.token = self.lexer.joined_angles(self.token);
+                }
+                let Some(operator) = precedence(&self.token, self.context.no_in) else {
+                    return Ok(Shape::Other);
+                };
+                if !(self.at_word("as") || self.at_word("satisfies")) {
+                    break operator;
+                }
+                let word = self.token.start;
+                self.bump()?;
+                self.ty()?;
+                self.erase(word);
+                erased = Some(word);
+            };
+            if operator > RELATIONAL
+                && let Some(word) = erased
+            {
+                // `a + b as T * c` is `(a + b) * c`.
+                self.edits.insert(start, "(");
+                self.edits.insert(word, ")");
+            }
+            self.bump()?;
+            if operator < RELATIONAL {
+                start = self.token.start;
+            }
+        }
+    }
+
+    fn unary(&mut self) -> Parsed<Shape> {
+        self.check_depth()?;
+        loop {
+            match (self.token.kind, self.token.text) {
+                (Kind::Punctuator, "+" | "-" | "~" | "!" | "++" | "--")
+                | (Kind::Name, "typeof" | "void" | "delete") => {}
+                (Kind::Name, "new") if !self.peek().is(".") => {}
+                (Kind::Name, "await") if self.at_await() => {}
+                (Kind::Punctuator, "<") => return self.assertion_or_arrow(),
+                _ => break,
+            }
+            self.bump()?;
+        }
+        if self.primary()? == Shape::Arrow {
+            return Ok(Shape::Arrow);
+        }
+        self.postfix()?;
+        Ok(Shape::Other)
+    }
+
+    /// Whether `await` is an operator here. Outside of async functions it can be a name.
+    fn at_await(&self) -> bool {
+        let next = self.peek();
+        self.context.is_async
+            || (!next.on_new_line
+                && match next.kind {
+                    Kind::Name => {
+                        !matches!(next.text, "in" | "of" | "instanceof" | "as" | "satisfies")
+                    }
+                    Kind::Punctuator => matches!(next.text, "(" | "[" | "{" | "<" | "!"),
+                    Kind::End => false,
+                    _ => true,
+                })
+    }
+
+    /// `<T>a` or `<T>(a) => b`.
+    fn assertion_or_arrow(&mut self) -> Parsed<Shape> {
+        let start = self.token;
+        let mark = self.mark();
+        if self.type_parameters().is_ok() && self.at("(") {
+            let end = self.previous_end;
+            let open = self.token;
+            if self.parentheses(false)? == Shape::Arrow {
+                self.erase_arrow_parameters(start.start, end, open);
+                return Ok(Shape::Arrow);
+            }
+            self.postfix()?;
+            self.erase_assertion(start, end, open);
+            return Ok(Shape::Other);
+        }
+        self.go_back(&mark);
+        self.bump()?;
+        self.ty()?;
+        self.expect(">")?;
+        let end = self.previous_end;
+        let operand = self.token;
+        self.unary()?;
+        self.erase_assertion(start, end, operand);
+        Ok(Shape::Other)
+    }
+
+    /// Blanks the `<T>` from `start` to `end`, before an operand that ends with the last token.
+    fn erase_assertion(&mut self, start: Token<'a>, end: usize, operand: Token<'a>) {
+        let splits = self.source[start.start..operand.start].contains(is_line_end);
+        if splits || matches!(operand.text, "{" | "function" | "class" | "async") {
+            // `return <T>` and `a` on the next line, or `() => <T>{}`.
+            self.edits.replace(start.start, start.start + 1, "(");
+            self.edits.blank(start.start + 1, end, false);
+            self.edits.insert(self.previous_end, ")");
+        } else {
+            self.edits.blank(start.start, end, false);
+        }
+    }
+
+    /// Blanks the type parameters of an arrow function. If they take more than one line, its `(`
+    /// comes in their place, since what is before may have to be on the same line.
+    fn erase_arrow_parameters(&mut self, start: usize, end: usize, open: Token<'a>) {
+        if self.source[start..open.start].contains(is_line_end) {
+            self.edits.replace(start, start + 1, "(");
+            self.edits.blank(start + 1, open.end(), false);
+        } else {
+            self.edits.blank(start, end, false);
+        }
+    }
+
+    /// What comes after an operand: members, calls, `!`, type arguments.
+    fn postfix(&mut self) -> Parsed<()> {
+        loop {
+            match (self.token.kind, self.token.text) {
+                (Kind::Template, _) => self.template(Self::expression)?,
+                (Kind::Punctuator, ".") => {
+                    self.bump()?;
+                    self.member_name()?;
+                }
+                (Kind::Punctuator, "?.") => {
+                    self.bump()?;
+                    if matches!(self.token.kind, Kind::Name | Kind::Private) {
+                        self.member_name()?;
+                    } else if !(self.at("[")
+                        || self.at("(")
+                        || self.at_open_angle()
+                        || self.token.kind == Kind::Template)
+                    {
+                        return self.unexpected();
+                    }
+                }
+                (Kind::Punctuator, "[") => {
+                    self.bump()?;
+                    self.inside(Self::expression)?;
+                    self.expect("]")?;
+                }
+                (Kind::Punctuator, "(") => self.arguments()?,
+                (Kind::Punctuator, "!") if !self.token.on_new_line => {
+                    let start = self.token.start;
+                    self.bump()?;
+                    self.erase(start);
+                }
+                (Kind::Punctuator, "<" | "<<") => {
+                    if !self.guess_type_arguments() {
+                        return Ok(());
+                    }
+                }
+                (Kind::Punctuator, "++" | "--") if !self.token.on_new_line => {
+                    self.bump()?;
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// What a class extends, with its type arguments, which a `{` comes after.
+    pub fn operand_of_extends(&mut self) -> Parsed<()> {
+        self.primary()?;
+        self.postfix()?;
+        if self.at_open_angle() {
+            let start = self.token.start;
+            // The guess was that these are none.
+            self.no_type_arguments.remove(&start);
+            self.type_arguments()?;
+            self.erase(start);
+        }
+        Ok(())
+    }
+
+    fn member_name(&mut self) -> Parsed<()> {
+        if !matches!(self.token.kind, Kind::Name | Kind::Private) {
+            return self.expected("a name");
+        }
+        self.bump()?;
+        Ok(())
+    }
+
+    /// Blanks type arguments, if that is what the `<` starts.
+    fn guess_type_arguments(&mut self) -> bool {
+        let start = self.token.start;
+        let mark = self.mark();
+        if self.type_arguments().is_ok()
+            // `a < b >> c` and `a < b >= c`
+            && !self.source[self.previous_end..].starts_with(['>', '='])
+            && can_follow_type_arguments(&self.token)
+        {
+            self.erase(start);
+            return true;
+        }
+        self.go_back(&mark);
+        false
+    }
+
+    /// `(a, ...b)`
+    fn arguments(&mut self) -> Parsed<()> {
+        self.expect("(")?;
+        self.inside(|parser| {
+            while !parser.at(")") {
+                parser.eat("...")?;
+                parser.assignment()?;
+                if !parser.eat(",")? {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        self.expect(")")
+    }
+
+    /// A template, whose values `read` reads.
+    pub fn template(&mut self, read: fn(&mut Self) -> Parsed<()>) -> Parsed<()> {
+        let start = self.token.start;
+        while !self.lexer.template(start)? {
+            self.token = self.lexer.next()?;
+            self.inside(read)?;
+            if !self.at("}") {
+                return self.expected("'}'");
+            }
+        }
+        self.previous_end = self.lexer.at;
+        self.token = self.lexer.next()?;
+        Ok(())
+    }
+
+    fn reference(&mut self) -> Parsed<()> {
+        self.references.push((self.token.text, self.token.start));
+        self.bump()?;
+        Ok(())
+    }
+
+    fn primary(&mut self) -> Parsed<Shape> {
+        match self.token.kind {
+            Kind::Number | Kind::String | Kind::Private => {
+                self.bump()?;
+            }
+            Kind::Template => self.template(Self::expression)?,
+            Kind::End => return self.unexpected(),
+            Kind::Name => return self.named(),
+            Kind::Punctuator => match self.token.text {
+                "(" => return self.parentheses(false),
+                "[" => self.array()?,
+                "{" => self.object()?,
+                "/" | "/=" => {
+                    self.lexer.regular_expression(self.token.start)?;
+                    self.previous_end = self.lexer.at;
+                    self.token = self.lexer.next()?;
+                }
+                _ => return self.unexpected(),
+            },
+        }
+        Ok(Shape::Other)
+    }
+
+    fn named(&mut self) -> Parsed<Shape> {
+        match self.token.text {
+            "this" | "null" | "true" | "false" => {
+                self.bump()?;
+            }
+            "function" => self.function_expression()?,
+            "class" => {
+                self.class()?;
+            }
+            "super" => {
+                let start = self.token.start;
+                self.bump()?;
+                if self.at("(") {
+                    self.arguments()?;
+                    self.super_calls.push(SuperCall {
+                        start,
+                        end: self.previous_end,
+                        alone: false,
+                    });
+                }
+            }
+            "import" => {
+                self.bump()?;
+                if self.at("(") {
+                    self.arguments()?;
+                } else {
+                    self.expect(".")?;
+                    self.member_name()?;
+                }
+            }
+            "new" => {
+                // `new.target`
+                self.bump()?;
+                self.expect(".")?;
+                self.member_name()?;
+            }
+            "async" => return self.async_or_name(),
+            _ => return self.name_or_arrow(false),
+        }
+        Ok(Shape::Other)
+    }
+
+    /// `a` or `a => b`
+    fn name_or_arrow(&mut self, is_async: bool) -> Parsed<Shape> {
+        if !self.token.is_identifier() {
+            return self.unexpected();
+        }
+        if self.peek().is("=>") {
+            self.bump()?;
+            self.arrow_body(is_async)?;
+            return Ok(Shape::Arrow);
+        }
+        self.reference()?;
+        Ok(Shape::Other)
+    }
+
+    fn async_or_name(&mut self) -> Parsed<Shape> {
+        let (next, lexer) = self.lexer.peek();
+        if next.on_new_line {
+            return self.name_or_arrow(false);
+        }
+        if next.is_word("function") {
+            self.function_expression()?;
+            return Ok(Shape::Other);
+        }
+        if next.is_identifier() && lexer.peek().0.is("=>") {
+            self.bump()?;
+            return self.name_or_arrow(true);
+        }
+        if next.is("(") {
+            self.reference()?;
+            return self.parentheses(true);
+        }
+        if next.is("<") {
+            let mark = self.mark();
+            self.bump()?;
+            let start = self.token.start;
+            if self.type_parameters().is_ok() && self.at("(") {
+                let end = self.previous_end;
+                let open = self.token;
+                if self.parentheses(true)? == Shape::Arrow {
+                    self.erase_arrow_parameters(start, end, open);
+                    return Ok(Shape::Arrow);
+                }
+            }
+            self.go_back(&mark);
+        }
+        self.name_or_arrow(false)
+    }
+
+    /// `(a)`, `(a: T): U => b`, or after `async` its arguments. Which one is known at the end, so
+    /// this reads what any of them can have.
+    fn parentheses(&mut self, after_async: bool) -> Parsed<Shape> {
+        self.expect("(")?;
+        let mut only_parameters = self.at(")");
+        self.inside(|parser| {
+            while !parser.at(")") {
+                let start = parser.token.start;
+                if parser.at_word("this") && parser.peek().is(":") {
+                    parser.bump()?;
+                    parser.bump()?;
+                    parser.ty()?;
+                    parser.eat(",")?;
+                    parser.erase(start);
+                    only_parameters = true;
+                    continue;
+                }
+                only_parameters |= parser.eat("...")?;
+                parser.assignment()?;
+                let mark = parser.token.start;
+                let optional = parser.eat("?")?;
+                if optional && !parser.at(":") {
+                    parser.erase(mark);
+                }
+                let typed = parser.annotation(Some(mark))?;
+                if optional || typed {
+                    only_parameters = true;
+                    if parser.eat("=")? {
+                        parser.assignment()?;
+                    }
+                }
+                if !parser.eat(",")? {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        let close = self.token.start;
+        self.expect(")")?;
+        only_parameters &= !after_async;
+        if self.at(":") {
+            if !self.context.colon_ends || only_parameters {
+                self.arrow_with_type(close, after_async)?;
+                return Ok(Shape::Arrow);
+            }
+            if self.no_type_arguments.insert(close) {
+                let mark = self.mark();
+                if self.arrow_with_type(close, after_async).is_ok() && self.at(":") {
+                    self.no_type_arguments.remove(&close);
+                    return Ok(Shape::Arrow);
+                }
+                self.go_back(&mark);
+            }
+        }
+        if self.at("=>") {
+            self.arrow_body(after_async)?;
+            return Ok(Shape::Arrow);
+        }
+        if only_parameters {
+            return self.expected("'=>'");
+        }
+        Ok(Shape::Other)
+    }
+
+    /// `: T => a` after the `)` at `close`.
+    fn arrow_with_type(&mut self, close: usize, is_async: bool) -> Parsed<()> {
+        let start = self.token.start;
+        self.expect(":")?;
+        self.return_type()?;
+        let end = self.previous_end;
+        if !self.at("=>") {
+            return self.expected("'=>'");
+        }
+        if self.source[close..end].contains(is_line_end) {
+            // The `)` and the `=>` have to be on one line.
+            let last = self.source[..end].char_indices().next_back();
+            let last = last.map_or(start, |(at, _)| at);
+            self.edits.blank(close, last, false);
+            self.edits.replace(last, end, ")");
+        } else {
+            self.edits.blank(start, end, false);
+        }
+        self.arrow_body(is_async)
+    }
+
+    fn arrow_body(&mut self, is_async: bool) -> Parsed<()> {
+        self.expect("=>")?;
+        let before = self.context;
+        self.context.is_async = is_async;
+        self.context.is_generator = false;
+        if self.at("{") {
+            self.function_body()?;
+        } else {
+            self.assignment()?;
+        }
+        self.context = before;
+        Ok(())
+    }
+
+    fn array(&mut self) -> Parsed<()> {
+        self.expect("[")?;
+        self.inside(|parser| {
+            while !parser.at("]") {
+                if parser.eat(",")? {
+                    continue;
+                }
+                parser.eat("...")?;
+                parser.assignment()?;
+                if !parser.at("]") && !parser.at(",") {
+                    return parser.expected("']'");
+                }
+            }
+            Ok(())
+        })?;
+        self.expect("]")
+    }
+
+    fn object(&mut self) -> Parsed<()> {
+        self.expect("{")?;
+        self.inside(|parser| {
+            while !parser.at("}") {
+                parser.property()?;
+                if !parser.eat(",")? {
+                    break;
+                }
+            }
+            Ok(())
+        })?;
+        self.expect("}")
+    }
+
+    fn property(&mut self) -> Parsed<()> {
+        if self.eat("...")? {
+            return self.assignment();
+        }
+        let mut is_async = false;
+        while matches!(self.token.text, "async" | "get" | "set") {
+            let next = self.peek();
+            let is_name = next.kind == Kind::Punctuator && !matches!(next.text, "[" | "*");
+            if is_name || next.kind == Kind::End {
+                break;
+            }
+            is_async |= self.at_word("async");
+            self.bump()?;
+        }
+        let is_generator = self.eat("*")?;
+        let name = self.token;
+        self.property_name()?;
+        if self.at("(") || self.at("<") {
+            self.function(is_async, is_generator)?;
+            return Ok(());
+        }
+        if self.eat(":")? {
+            return self.assignment();
+        }
+        if !name.is_identifier() {
+            return self.expected("':'");
+        }
+        self.references.push((name.text, usize::MAX));
+        // As in the pattern `{ a = 1 }`.
+        if self.eat("=")? {
+            self.assignment()?;
+        }
+        Ok(())
+    }
+
+    /// The name of a member of an object or a class.
+    pub fn property_name(&mut self) -> Parsed<()> {
+        if self.eat("[")? {
+            self.inside(Self::assignment)?;
+            return self.expect("]");
+        }
+        if matches!(
+            self.token.kind,
+            Kind::Punctuator | Kind::Template | Kind::End
+        ) {
+            if self.at("@") {
+                return self.unexpected();
+            }
+            return self.expected("the name of a member");
+        }
+        self.bump()?;
+        Ok(())
+    }
+}

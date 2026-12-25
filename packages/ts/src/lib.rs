@@ -1,0 +1,104 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! Turns TypeScript into JavaScript by erasing its types. Nothing is checked.
+//!
+//! [`to_javascript`] replaces what only the type checker reads with blanks, so that everything
+//! else stays on its line and in its column, and errors and stack traces are right without a
+//! source map. Enums, namespaces, parameter properties and `import x = …` become the code they
+//! stand for, on the lines they were on.
+//!
+//! The parser finds where types begin and end. It leaves most rules of JavaScript itself to the
+//! engine that runs the result.
+
+mod class;
+mod constant;
+mod edit;
+mod enums;
+mod expression;
+mod function;
+mod lexer;
+mod modules;
+mod namespace;
+mod parser;
+mod statement;
+mod types;
+
+use std::borrow::Cow;
+
+pub use edit::JavaScript;
+
+/// How to read TypeScript.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Native stack the parser may use before it reports source that nests too deeply.
+    pub stack_bytes: usize,
+    /// Keep imported names that no value uses. Otherwise they are taken for types and dropped,
+    /// and with the last name of an import the import itself, as `tsc` does.
+    pub keep_unused_imports: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            stack_bytes: 512 << 10,
+            keep_unused_imports: false,
+        }
+    }
+}
+
+/// Why source cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// Human readable description.
+    pub message: Cow<'static, str>,
+    /// Byte offset into the source.
+    pub offset: usize,
+    /// The source ends too early: text after it could make it whole.
+    pub unfinished: bool,
+    /// Not the source's fault: it nests deeper than [`Options::stack_bytes`] allows.
+    pub too_deep: bool,
+}
+
+impl SyntaxError {
+    /// The line and column of the error in `source`, from 1. Columns count UTF-16 units, as
+    /// JavaScript's do.
+    #[must_use]
+    pub fn position(&self, source: &str) -> (usize, usize) {
+        let mut offset = self.offset.min(source.len());
+        while !source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let before = &source[..offset];
+        let mut line = 1;
+        let mut start = 0;
+        let mut characters = before.char_indices().peekable();
+        while let Some((at, c)) = characters.next() {
+            let pair = c == '\r' && characters.peek().is_some_and(|(_, next)| *next == '\n');
+            if lexer::is_line_end(c) && !pair {
+                line += 1;
+                start = at + c.len_utf8();
+            }
+        }
+        (line, before[start..].encode_utf16().count() + 1)
+    }
+}
+
+impl core::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} (at offset {})", self.message, self.offset)
+    }
+}
+
+impl std::error::Error for SyntaxError {}
+
+/// The JavaScript of a TypeScript source.
+///
+/// # Errors
+///
+/// * The source is not TypeScript, uses what is not supported (decorators, JSX), or nests too
+///   deeply.
+pub fn to_javascript(source: &str, options: &Options) -> Result<JavaScript, SyntaxError> {
+    parser::Parser::new(source, options).run()
+}
