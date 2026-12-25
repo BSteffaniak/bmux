@@ -189,8 +189,23 @@ impl From<&str> for FetchError {
     }
 }
 
+/// A history window, and why its images are missing if they could not be fetched.
+pub struct Loaded {
+    pub window: PaneScrollbackWindow,
+    pub images_failed: Option<String>,
+}
+
+impl From<PaneScrollbackWindow> for Loaded {
+    fn from(window: PaneScrollbackWindow) -> Self {
+        Self {
+            window,
+            images_failed: None,
+        }
+    }
+}
+
 pub(super) enum Outcome {
-    Ready(Box<PaneScrollbackWindow>),
+    Ready(Box<Loaded>),
     Unavailable,
     Failed(String),
 }
@@ -215,13 +230,15 @@ pub(super) async fn fetch(
     >,
 ) -> Outcome {
     let mut client = client.with_backpressure();
-    match fetch_with_client(&mut client, request, cache).await {
-        Ok(window) => Outcome::Ready(Box::new(window)),
+    match load(&mut client, request, cache).await {
+        Ok(loaded) => Outcome::Ready(Box::new(loaded)),
         Err(FetchError::Unavailable) => Outcome::Unavailable,
         Err(FetchError::Failed(error)) => Outcome::Failed(error),
     }
 }
 
+/// The window for `request`; images that could not be fetched are left out of it.
+#[cfg(test)]
 pub async fn fetch_with_client(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
@@ -229,6 +246,19 @@ pub async fn fetch_with_client(
         switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>,
     >,
 ) -> Result<PaneScrollbackWindow, FetchError> {
+    load(client, request, cache)
+        .await
+        .map(|loaded| loaded.window)
+}
+
+/// The window for `request`, and whether its images are missing.
+pub async fn load(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    request: Request,
+    cache: std::sync::Arc<
+        switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>,
+    >,
+) -> Result<Loaded, FetchError> {
     let original = {
         let mut resident = cache.lock().await;
         if let Some(pin) = request.pin {
@@ -245,7 +275,7 @@ pub async fn fetch_with_client(
                 request.rows,
                 request.projection(),
             ) {
-                return Ok(window);
+                return Ok(window.into());
             }
         }
         resident.clone()
@@ -263,11 +293,11 @@ async fn fetch_owned(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
     cache: &mut crate::pane_runtime_client::CapturedHistoryCache,
-) -> Result<PaneScrollbackWindow, FetchError> {
+) -> Result<Loaded, FetchError> {
     if let Some(pin) = request.pin {
         return fetch_captured(client, request, pin, cache).await;
     }
-    fetch_live(client, request).await
+    fetch_live(client, request).await.map(Loaded::from)
 }
 
 async fn fetch_captured(
@@ -275,7 +305,7 @@ async fn fetch_captured(
     request: Request,
     pin: ScrollbackPin,
     cache: &mut crate::pane_runtime_client::CapturedHistoryCache,
-) -> Result<PaneScrollbackWindow, FetchError> {
+) -> Result<Loaded, FetchError> {
     let offset = if request.boundary == Some(Boundary::Newest) {
         0
     } else {
@@ -299,24 +329,25 @@ async fn fetch_captured(
             }
             if let Some(images) = cache.cached_images(request.width, &window.row_anchors) {
                 window.images = images;
-                return Ok(*window);
+                return Ok((*window).into());
             }
-            let origin = window.row_anchors.first().ok_or("missing capture origin")?;
-            let reply = bmux_pane_runtime_plugin_api::attach_runtime_state::client::attach_history_images_v3(
-                        client, request.session, request.pane, pin.pin_id, origin.capture_id,
-                        u16::try_from(request.width).map_err(|error| error.to_string())?,
-                        origin.line_index,
-                        u32::try_from(origin.column).map_err(|error| error.to_string())?,
-                        u16::try_from(window.rows.len()).map_err(|error| error.to_string())?,
-                    ).await.map_err(|error| error.to_string())?
-                        .map_err(|error| format!("historical images: {error:?}"))?;
-            if reply.capture_id != origin.capture_id || reply.encoded.len() > 8 * 1024 * 1024 {
-                return Err("invalid historical image response".into());
-            }
-            window.images =
-                serde_json::from_slice(&reply.encoded).map_err(|error| error.to_string())?;
-            cache.retain_images(request.width, &window.row_anchors, &window.images);
-            Ok(*window)
+            let origin = *window.row_anchors.first().ok_or("missing capture origin")?;
+            // The text is complete: images that cannot be had must not keep it from the reader.
+            let images_failed = match captured_images(client, request, pin, origin, &window).await {
+                Ok(images) => {
+                    window.images = images;
+                    cache.retain_images(request.width, &window.row_anchors, &window.images);
+                    None
+                }
+                Err(error) => {
+                    switchy_log::warn!(pane = %request.pane, %error, "history images not shown");
+                    Some(error)
+                }
+            };
+            Ok(Loaded {
+                window: *window,
+                images_failed,
+            })
         }
         // Never degrade a capture-bound request to a text-only live
         // snapshot, losing its graphics and logical source identity.
@@ -329,6 +360,35 @@ async fn fetch_captured(
             Err(FetchError::Failed(error.to_string()))
         }
     }
+}
+
+/// The images of a captured `window`, which starts at `origin`.
+async fn captured_images(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    request: Request,
+    pin: ScrollbackPin,
+    origin: CapturedHistoryAnchor,
+    window: &PaneScrollbackWindow,
+) -> Result<Vec<bmux_attach_image_protocol::AttachPaneImage>, String> {
+    let reply =
+        bmux_pane_runtime_plugin_api::attach_runtime_state::client::attach_history_images_v3(
+            client,
+            request.session,
+            request.pane,
+            pin.pin_id,
+            origin.capture_id,
+            u16::try_from(request.width).map_err(|error| error.to_string())?,
+            origin.line_index,
+            u32::try_from(origin.column).map_err(|error| error.to_string())?,
+            u16::try_from(window.rows.len()).map_err(|error| error.to_string())?,
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:?}"))?;
+    if reply.capture_id != origin.capture_id || reply.encoded.len() > 8 * 1024 * 1024 {
+        return Err("invalid historical image response".into());
+    }
+    serde_json::from_slice(&reply.encoded).map_err(|error| error.to_string())
 }
 
 async fn fetch_live(

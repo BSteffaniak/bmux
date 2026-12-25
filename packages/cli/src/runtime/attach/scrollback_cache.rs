@@ -106,6 +106,17 @@ impl ScrollbackCache {
         });
     }
 
+    /// Forget the window of `pane` at `offset`, so that it is fetched when next shown.
+    pub fn forget(&mut self, pane: Uuid, offset: usize) {
+        self.entries.retain(|entry| {
+            let kept = entry.pane != pane || entry.window.scrollback_offset != offset;
+            if !kept {
+                self.bytes -= entry.bytes;
+            }
+            kept
+        });
+    }
+
     pub fn get(
         &self,
         pane: Uuid,

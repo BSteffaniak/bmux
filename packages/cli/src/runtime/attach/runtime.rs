@@ -9486,15 +9486,23 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 let succeeded = matches!(&history, Ok(super::scrollback_fetch::Outcome::Ready(_)));
                 if valid {
                     match history {
-                        Ok(super::scrollback_fetch::Outcome::Ready(window)) => {
+                        Ok(super::scrollback_fetch::Outcome::Ready(loaded)) => {
+                            let super::scrollback_fetch::Loaded { window, images_failed } = *loaded;
                             // Live responses may advance physical numbering. Old
                             // entries must not be interpreted in the new epoch.
                             if let Some(total) = request.total {
                                 view_state.scrollback_cache.advance(request.pane, total, window.total_scrolled_rows);
                             }
                             view_state.history_prefetch = request.warm_range(&window).into();
-                            publish_scrollback_window(&mut view_state, request.pane, *window);
+                            let shown = window.scrollback_offset;
+                            publish_scrollback_window(&mut view_state, request.pane, window);
                             view_state.dirty.mark_pane_dirty(request.pane, AttachDirtySource::PaneOutput);
+                            if images_failed.is_some() {
+                                // Coming back asks for them again, rather than showing the
+                                // kept rows as if nothing were missing.
+                                view_state.scrollback_cache.forget(request.pane, shown);
+                                view_state.set_transient_status("images in this part of the history could not be loaded", Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+                            }
                         }
                         result => {
                             let error = match result {
@@ -9513,10 +9521,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     view_state.attached_id,
                     current.and_then(|view| view.pin),
                     attach_pane_inner_size(&view_state, request.pane),
-                ) && let Ok(super::scrollback_fetch::Outcome::Ready(window)) = history {
+                ) && let Ok(super::scrollback_fetch::Outcome::Ready(loaded)) = history
+                    && loaded.images_failed.is_none()
+                {
                     // Superseded navigation must not discard useful immutable
                     // rows or publish the old position over newer user intent.
-                    view_state.scrollback_cache.insert(request.pane, request.pin, &window);
+                    view_state.scrollback_cache.insert(request.pane, request.pin, &loaded.window);
                 }
                 if !valid || succeeded {
                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,

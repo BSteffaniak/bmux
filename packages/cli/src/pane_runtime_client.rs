@@ -1104,6 +1104,74 @@ pub mod history_tests {
     }
 
     #[switchy_async::test]
+    async fn text_of_the_history_shows_when_its_images_cannot_be_had() {
+        use crate::runtime::attach::scrollback_fetch::{Request, load};
+        /// Serves text; answers for images as a server does whose reply would be too large.
+        struct NoImages(usize);
+        impl bmux_plugin_sdk::TypedDispatchClient for NoImages {
+            async fn invoke_service_raw(
+                &mut self,
+                capability: &str,
+                kind: bmux_ipc::InvokeServiceKind,
+                interface: &str,
+                operation: &str,
+                payload: Vec<u8>,
+            ) -> bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>> {
+                if operation == "attach-history-images-v3" {
+                    self.0 += 1;
+                    return Err(bmux_plugin_sdk::TypedDispatchClientError::server_code(
+                        interface,
+                        operation,
+                        bmux_ipc::ErrorCode::Internal,
+                        "service response too large",
+                    ));
+                }
+                HistoryClient
+                    .invoke_service_raw(capability, kind, interface, operation, payload)
+                    .await
+            }
+        }
+        let pin = bmux_attach_pipeline::ScrollbackPin {
+            capture: Some(bmux_attach_pipeline::ScrollbackCapture {
+                identity: Uuid::new_v4(),
+                lines: 0,
+                truncated: false,
+                width: 2,
+                height: 60,
+            }),
+            pin_id: 1,
+            total_scrolled_rows: 0,
+            max_scrollback_offset: 0,
+            stream_end: 0,
+            created_epoch_secs: 0,
+        };
+        let request = Request {
+            boundary: None,
+            session: Uuid::new_v4(),
+            pane: Uuid::new_v4(),
+            pin: Some(pin),
+            offset: 0,
+            width: 2,
+            rows: 60,
+            total: None,
+            anchor: None,
+            delta: 0,
+        };
+        let cache = std::sync::Arc::new(switchy_async::sync::Mutex::new(
+            super::CapturedHistoryCache::default(),
+        ));
+        let mut client = NoImages(0);
+        for asked in 1..=2 {
+            let loaded = load(&mut client, request, cache.clone()).await.unwrap();
+            assert_eq!(loaded.window.rows.len(), 60);
+            assert_eq!(loaded.window.images, []);
+            assert!(loaded.images_failed.unwrap().contains("too large"));
+            // Not remembered as rows without images: coming back asks again.
+            assert_eq!(client.0, asked);
+        }
+    }
+
+    #[switchy_async::test]
     async fn small_capture_assembles_each_screen_row_once() {
         struct CountingClient(usize);
         impl bmux_plugin_sdk::TypedDispatchClient for CountingClient {
