@@ -203,7 +203,17 @@ impl NativeRenderer {
     /// `NativeAttachHost::set_picture_capabilities`).
     #[must_use]
     pub fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
-        crate::PICTURE_CAPABILITIES.with_shared_gpu(crate::layers::token(self.gpu.context()))
+        use bmux_tui::capabilities::{DisplayCapabilities, TerminalGraphics};
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A cell is small.
+        let cell = self.cell.map(|side| (side.round() as u16).max(1));
+        let graphics = TerminalGraphics {
+            presenter: true,
+            cell: Some(cell),
+            ..TerminalGraphics::default()
+        };
+        crate::PICTURE_CAPABILITIES
+            .with_shared_gpu(crate::layers::token(self.gpu.context()))
+            .with_display(Some(DisplayCapabilities::TRUE_COLOR.graphics(graphics)))
     }
     /// A renderer without a window, rendering into its retained composition only: for
     /// tests and headless benchmarks (`examples/headless_render_bench.rs`) on any machine

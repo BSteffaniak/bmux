@@ -223,7 +223,7 @@ impl PaintCx<'_, '_> {
     /// [`Self::native_under`] without recording: capture the cells now, when the frame's
     /// presenter draws pictures at all.
     pub(crate) fn capture_native_under(&mut self, at: LocalRect) {
-        if self.frame.picture_capabilities() == PictureCapabilities::CELLS_ONLY {
+        if self.frame.picture_capabilities().draws_cells_only() {
             return;
         }
         let area = translate_and_clip(self.origin_x, self.origin_y, at, self.frame.area())

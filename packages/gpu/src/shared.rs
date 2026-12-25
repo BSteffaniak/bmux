@@ -199,6 +199,17 @@ impl SharedGpu {
         state.contexts.first().map(|(context, _)| context.clone())
     }
 
+    /// Every live context, the first made first. Never makes one.
+    #[must_use]
+    pub fn contexts(&self) -> Vec<GpuContext> {
+        let mut state = self.state();
+        self.notice_loss(&mut state);
+        let contexts = state.contexts.iter();
+        let contexts = contexts.map(|(context, _)| context.clone()).collect();
+        drop(state);
+        contexts
+    }
+
     /// The live context `request` allows, or a new one on the adapter it picks. Blocks while drivers
     /// load.
     ///

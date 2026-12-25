@@ -16,7 +16,7 @@ pub enum TerminalBackground {
 }
 
 /// Best-effort terminal color depth.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum TerminalColorDepth {
     /// Color presentation was explicitly disabled.
     Monochrome,
@@ -176,7 +176,7 @@ impl GlyphSupport {
 
 /// Which mosaic glyphs, finer than half blocks, a terminal shows. (Half blocks are taken for
 /// granted.)
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct TerminalGlyphs {
     /// Quadrants, 2 × 2 (`U+2596` to `U+259F`).
     pub quadrants: GlyphSupport,
@@ -310,7 +310,7 @@ impl TerminalGlyphs {
 /// `bmux_image` detects a terminal's (`HostImageCapabilities::graphics`) and encodes for it; a
 /// presenter that draws images itself (a window, a browser) says so. What is presented
 /// elsewhere as well (another viewer, a recording) still needs cells.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[allow(clippy::struct_excessive_bools)] // Independent facts: a target has any mix of them.
 pub struct TerminalGraphics {
     /// The presenter draws image contributions itself, at its own resolution.
@@ -323,6 +323,92 @@ pub struct TerminalGraphics {
     pub iterm2: bool,
     /// A cell's size in pixels, where known.
     pub cell: Option<[u16; 2]>,
+}
+
+/// What the terminal, window or browser a frame is shown on can show.
+///
+/// It says nothing about anyone else who may see the same frame (a remote viewer, a recording),
+/// so who shows pixels paints cells under them.
+///
+/// A presenter's owner declares it
+/// ([`PictureCapabilities::with_display`](crate::native_picture::PictureCapabilities::with_display)),
+/// and what paints reads it from the frame ([`PaintCx::display`](crate::paint::PaintCx::display)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DisplayCapabilities {
+    /// Its colours.
+    pub colors: TerminalColorDepth,
+    /// Its glyphs beyond half blocks.
+    pub glyphs: TerminalGlyphs,
+    /// The pictures it shows.
+    pub graphics: TerminalGraphics,
+    /// Its 16 ANSI colours, where they are known.
+    pub ansi: Option<[bmux_color::Rgb; 16]>,
+}
+
+impl DisplayCapabilities {
+    /// A terminal of which nothing is known but that it has every colour: half blocks.
+    pub const TRUE_COLOR: Self = Self {
+        colors: TerminalColorDepth::TrueColor,
+        glyphs: TerminalGlyphs {
+            quadrants: GlyphSupport::Unknown,
+            sextants: GlyphSupport::Unknown,
+            octants: GlyphSupport::Unknown,
+            braille: GlyphSupport::Unknown,
+        },
+        graphics: TerminalGraphics {
+            presenter: false,
+            kitty: false,
+            sixel: false,
+            iterm2: false,
+            cell: None,
+        },
+        ansi: None,
+    };
+
+    /// The colours and glyphs of the terminal this process runs in, by its environment. Its
+    /// graphics are for whoever writes images to it to add ([`Self::graphics`]).
+    #[must_use]
+    pub fn detect() -> Self {
+        Self {
+            colors: TerminalCapabilities::detect().color_depth,
+            glyphs: TerminalGlyphs::detect(),
+            ..Self::TRUE_COLOR
+        }
+    }
+
+    /// Return these with `colors`.
+    #[must_use]
+    pub const fn colors(mut self, colors: TerminalColorDepth) -> Self {
+        self.colors = colors;
+        self
+    }
+
+    /// Return these with `glyphs`.
+    #[must_use]
+    pub const fn glyphs(mut self, glyphs: TerminalGlyphs) -> Self {
+        self.glyphs = glyphs;
+        self
+    }
+
+    /// Return these with `graphics`.
+    #[must_use]
+    pub const fn graphics(mut self, graphics: TerminalGraphics) -> Self {
+        self.graphics = graphics;
+        self
+    }
+
+    /// Return these with the terminal's 16 colours.
+    #[must_use]
+    pub const fn ansi(mut self, colors: Option<[bmux_color::Rgb; 16]>) -> Self {
+        self.ansi = colors;
+        self
+    }
+}
+
+impl Default for DisplayCapabilities {
+    fn default() -> Self {
+        Self::TRUE_COLOR
+    }
 }
 
 /// How an ANSI encoder writes styles: colors reduced to a depth, the features the host shows,

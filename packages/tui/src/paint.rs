@@ -1415,6 +1415,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         }
     }
 
+    /// What the display this is painted for shows, if its presenter's owner declared it.
+    #[must_use]
+    pub const fn display(&self) -> Option<crate::capabilities::DisplayCapabilities> {
+        self.frame.picture_capabilities().display
+    }
+
+    /// The GPU context whose textures the presenter samples itself, for
+    /// [`Self::push_gpu_layer`].
+    #[must_use]
+    pub const fn shared_gpu(&self) -> Option<crate::gpu_layer::GpuContextToken> {
+        self.frame.picture_capabilities().shared_gpu
+    }
+
     /// Show a finished texture of the presenter's own GPU ([`crate::gpu_layer`]), translated
     /// and clipped as an image is.
     ///

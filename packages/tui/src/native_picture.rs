@@ -32,6 +32,7 @@
 mod tests;
 
 use crate::buffer::Buffer;
+use crate::capabilities::DisplayCapabilities;
 use crate::geometry::{Point, Rect};
 use crate::gpu_layer::GpuContextToken;
 use crate::picture::{Picture, PictureCellCoverage};
@@ -93,6 +94,9 @@ pub struct PictureCapabilities {
     /// The GPU context whose textures the presenter samples itself ([`crate::gpu_layer`]). Only
     /// a presenter in this process has one: it never crosses a process or a wire.
     pub shared_gpu: Option<GpuContextToken>,
+    /// What the display shows, for whatever paints differently for it. Undeclared, nothing may
+    /// be assumed of it, and what is painted is the same everywhere.
+    pub display: Option<DisplayCapabilities>,
 }
 
 impl PictureCapabilities {
@@ -101,6 +105,7 @@ impl PictureCapabilities {
         native: NativeProjections::None,
         pixel_fallback: false,
         shared_gpu: None,
+        display: None,
     };
 
     /// A presenter drawing `native` projections itself, without a pixel fallback.
@@ -110,6 +115,7 @@ impl PictureCapabilities {
             native,
             pixel_fallback: false,
             shared_gpu: None,
+            display: None,
         }
     }
 
@@ -125,6 +131,19 @@ impl PictureCapabilities {
     pub const fn with_shared_gpu(mut self, shared_gpu: Option<GpuContextToken>) -> Self {
         self.shared_gpu = shared_gpu;
         self
+    }
+
+    /// These capabilities with what the display shows.
+    #[must_use]
+    pub const fn with_display(mut self, display: Option<DisplayCapabilities>) -> Self {
+        self.display = display;
+        self
+    }
+
+    /// Whether the presenter draws nothing but cells itself, whatever its display shows.
+    #[must_use]
+    pub const fn draws_cells_only(self) -> bool {
+        !self.draws_pictures() && self.shared_gpu.is_none()
     }
 
     /// Whether any projected picture is drawn other than through cells.
@@ -157,6 +176,8 @@ impl PictureCapabilities {
             shared_gpu: self
                 .shared_gpu
                 .filter(|_| self.shared_gpu == other.shared_gpu),
+            // Of two displays nothing may be assumed.
+            display: self.display.filter(|_| self.display == other.display),
         }
     }
 }

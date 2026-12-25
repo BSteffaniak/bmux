@@ -313,8 +313,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 }
             }
         }
-        if self.frame.picture_capabilities()
-            != crate::native_picture::PictureCapabilities::CELLS_ONLY
+        if !self.frame.picture_capabilities().draws_cells_only()
             && (inner.native_over_own || self.native_unders_overlap(picture))
         {
             // The cells path captures every native draw's underlay before copying the cells;
@@ -428,9 +427,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 u16::try_from(i64::from(y) - origin_y).unwrap_or(0),
             )
         };
-        if self.frame.picture_capabilities()
-            != crate::native_picture::PictureCapabilities::CELLS_ONLY
-        {
+        if !self.frame.picture_capabilities().draws_cells_only() {
             // Native draws capture the cells under them before their fallback replaces them:
             // the copy writes every cell at once, so capture first, in order.
             for &index in &inner.metadata_ops {

@@ -656,6 +656,14 @@ impl<W: Write> Terminal<W> {
         self.output.color_depth = depth;
     }
 
+    /// Declare what this terminal shows to whatever paints its frames
+    /// ([`PaintCx::display`](crate::paint::PaintCx::display)); undeclared at first. A change
+    /// repaints everything.
+    pub fn set_display(&mut self, display: Option<crate::capabilities::DisplayCapabilities>) {
+        let capabilities = self.state.picture_capabilities().with_display(display);
+        self.state.set_picture_capabilities(capabilities);
+    }
+
     /// Host pointer-shape capability (detected from the environment unless
     /// set explicitly).
     #[must_use]
