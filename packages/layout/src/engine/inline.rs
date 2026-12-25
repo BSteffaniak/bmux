@@ -498,39 +498,58 @@ fn prepared(e: &mut Engine<'_>, container: BoxId, cb_width: Option<f32>) -> Arc<
     prepared
 }
 
-/// The inline content of a context resuming at `node`'s source text offset `offset`: what
-/// precedes it goes (text, atomic inlines, floats, inline boxes that closed), the text item
-/// holding it starts there, and the inline boxes still open around it stay open. `None`
-/// when the context does not hold that text.
+/// The inline content of a context resuming at a source text offset `resumed` holds: what
+/// precedes it goes (text, atomic inlines, floats and positioned boxes that do not go on,
+/// inline boxes that closed), the text item holding it starts there, and the inline boxes
+/// still open around it stay open. Of several offsets the last counts (the others are of
+/// earlier pages). When none is left but text was shown to its end, what follows that text
+/// stays. `None` when the context holds no such text.
 fn resume_items(
     e: &Engine<'_>,
     text: &str,
     items: &[Item],
     maps: &[SourceMap],
-    (node, offset): (crate::input::NodeKey, usize),
+    resumed: &crate::fragmentation::Resumed,
 ) -> Option<Vec<Item>> {
     let tree = e.tree;
-    let (index, at) = items.iter().enumerate().find_map(|(index, item)| {
+    // The first item to stay (and where it starts), and the node saying so.
+    let mut first: Option<(usize, Option<usize>)> = None;
+    let mut last = None;
+    for (index, item) in items.iter().enumerate() {
         let ItemKind::Text { start, end } = item.kind else {
-            return None;
+            continue;
         };
-        if tree.get(item.box_id).node != Some(node) {
-            return None;
+        let Some(node) = tree.get(item.box_id).node else {
+            continue;
+        };
+        let Some(&offset) = resumed.texts.get(&node) else {
+            continue;
+        };
+        if offset == crate::fragmentation::Resumed::SHOWN {
+            first = Some((index + 1, None));
+            continue;
+        }
+        if last == Some(node) {
+            continue;
         }
         let map = &maps[item.map];
         // The first context offset at or past the source offset, within this item.
-        let mut at = None;
         let mut position = start;
         while position < end {
             if map.source(position) >= offset {
-                at = Some(position);
+                first = Some((index, Some(position)));
+                last = Some(node);
                 break;
             }
             position += text[position..].chars().next().map_or(1, char::len_utf8);
         }
-        at.map(|at| (index, at))
-    })?;
+    }
+    let (index, at) = first?;
+    let goes_on = |item: &Item| {
+        matches!(item.kind, ItemKind::Float | ItemKind::Abs) && resumed.aside.contains(&item.box_id)
+    };
     let mut open: Vec<usize> = Vec::new();
+    let mut aside: Vec<usize> = Vec::new();
     for (i, item) in items[..index].iter().enumerate() {
         match item.kind {
             ItemKind::Open => open.push(i),
@@ -539,16 +558,23 @@ fn resume_items(
                     open.remove(position);
                 }
             }
+            _ if goes_on(item) => aside.push(i),
             _ => {}
         }
     }
+    open.extend(aside);
+    open.sort_unstable();
     let mut out: Vec<Item> = open.into_iter().map(|i| items[i]).collect();
-    let mut first = items[index];
-    if let ItemKind::Text { end, .. } = first.kind {
-        first.kind = ItemKind::Text { start: at, end };
+    let mut rest = items[index..].iter().copied();
+    if let Some(at) = at
+        && let Some(mut item) = rest.next()
+    {
+        if let ItemKind::Text { end, .. } = item.kind {
+            item.kind = ItemKind::Text { start: at, end };
+        }
+        out.push(item);
     }
-    out.push(first);
-    out.extend_from_slice(&items[index + 1..]);
+    out.extend(rest);
     Some(out)
 }
 

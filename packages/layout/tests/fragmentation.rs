@@ -770,6 +770,97 @@ fn width_changes_neither_repeat_nor_lose_text_in_columns() {
     }
 }
 
+/// Boxes beside each other each go on where they were at every width: each breaks its lines
+/// elsewhere there, and a short one that ended does not come back.
+#[test]
+fn width_changes_neither_repeat_nor_lose_text_side_by_side() {
+    let mut expected: Vec<String> = (1..=160).map(|w| format!("w{w}")).collect();
+    let text = |words: std::ops::RangeInclusive<usize>| {
+        expected[*words.start() - 1..*words.end()].join(" ")
+    };
+    let (long, short, middle) = (text(1..=80), text(81..=90), text(91..=160));
+    let shapes = [
+        format!("<table><tr><td>{long}</td><td>{short}</td><td>{middle}</td></tr></table>"),
+        format!("<table><tr><td>{middle}</td><td><p>{short}</p><p>{long}</p></td></tr></table>"),
+        format!(
+            "<table><tr><td><table><tr><td>{long}</td><td>{short}</td></tr></table></td><td>{middle}</td></tr></table>"
+        ),
+        format!(
+            r#"<div style="display:flex"><div>{long}</div><div style="align-self:start">{short}</div><div>{middle}</div></div>"#
+        ),
+        format!(
+            r#"<div style="display:grid;grid-template-columns:1fr 1fr"><div>{long}</div><div>{middle}</div></div><p>{short}</p>"#
+        ),
+        format!(
+            r#"<div><div style="float:left;width:50%">{long}</div><p>{short}</p><p>{middle}</p></div>"#
+        ),
+        format!(r#"<p><span style="float:left;width:50%">{long}</span>{middle} {short}</p>"#),
+        format!(
+            r#"<div style="position:relative">{short} <div style="position:absolute;top:10px;width:50%">{long}</div> {middle}</div>"#
+        ),
+        format!(
+            r#"<table><tr><td><div style="columns:2;column-gap:0">{long}</div></td><td>{short} {middle}</td></tr></table>"#
+        ),
+        format!(
+            r#"<div style="columns:2;column-gap:0"><table><tr><td>{long}</td><td>{middle}</td></tr></table>{short}</div>"#
+        ),
+    ];
+    expected.sort();
+    let mut wrong = Vec::new();
+    for shape in shapes {
+        let pages = pages_of_three_widths(
+            &format!(
+                r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1">{shape}</div>"#
+            ),
+            60,
+        );
+        let mut found = words(&pages);
+        found.sort();
+        if found != expected {
+            wrong.push(format!(
+                "{} words on {} pages of {shape}",
+                found.len(),
+                pages.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Over random content with parallel flows, pages of changing widths hold every word once.
+#[test]
+fn parallel_flows_on_pages_of_changing_widths_keep_every_word_once() {
+    let mut rng = Rng(0x005e_a5e5);
+    // (The shortest of the wrong ones says most.)
+    let (mut wrong, mut shortest) = (0, None::<String>);
+    for _ in 0..documents(1000) {
+        let mut word = 0;
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        random_flow(&mut rng, 0, true, &mut word, &mut markup);
+        markup.push_str("</div>");
+        let markup = markup.replace("width:100px", "width:100%");
+        let pages = pages_of_three_widths(&markup, 60 + word as usize);
+        let mut found = words(&pages);
+        found.sort();
+        let mut expected: Vec<String> = (1..=word).map(|w| format!("w{w}")).collect();
+        expected.sort();
+        if found != expected {
+            wrong += 1;
+            if shortest.as_ref().is_none_or(|s| s.len() > markup.len()) {
+                shortest = Some(markup);
+            }
+        }
+    }
+    let Some(markup) = shortest else { return };
+    let pages = pages_of_three_widths(&markup, usize::MAX);
+    let texts = pages.iter().map(|page| words(std::slice::from_ref(page)));
+    let texts: Vec<String> = texts.map(|words| words.join(" ")).collect();
+    panic!(
+        "{wrong} documents are wrong, one of them:\n{markup}\n{}",
+        texts.join("\n")
+    );
+}
+
 /// Random content on pages of several widths always comes to its end.
 #[test]
 fn random_content_on_pages_of_many_widths_ends() {

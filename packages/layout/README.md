@@ -425,10 +425,13 @@ and 13 MiB in debug ones.
   containing block outside it keep the styles of the flow's frame.
 - Fragmentation cuts laid-out content rather than laying it out again per fragmentainer: a
   box's inline size cannot change between columns. A page of another inline size lays the
-  document out again at it and goes on from the same content: a paragraph broken mid-way
-  is laid out from the exact text offset (`Engine::resume`: the inline content before it
-  goes, inline boxes still open around it stay), so nothing repeats or is lost; a box
-  sliced mid-way goes on from the same offset into it. Page-margin boxes (`@top-center` and the like) are not boxes of this tree:
+  document out again at it and goes on from the same content: text already shown is left
+  out (`Engine::resume`: a paragraph broken mid-way is laid out from the exact text offset,
+  the inline content before it goes, inline boxes still open around it stay), and boxes
+  beside each other (cells, flex and grid items, floats) each go on from their own place
+  (`FlowPlace`); a box sliced mid-way goes on from the same offset into it. When the new
+  layout would skip text still to come, the pages keep the layout there is. Page-margin
+  boxes (`@top-center` and the like) are not boxes of this tree:
   `bmux_css` resolves them per page (`PageBox::margin_boxes`, `MarginBoxKind::rect`) and
   hosts paint them (`bmux_html`'s print path draws their text).
 - Masonry, `text-wrap: balance`, `text-transform` widths, `shape-outside` (ignored by design),

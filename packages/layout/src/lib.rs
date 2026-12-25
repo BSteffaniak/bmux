@@ -746,6 +746,9 @@ impl LayoutTree {
         let mut forced = None;
         // Where the content was last laid out again for a page of another inline size.
         let mut relaid = None;
+        // The text it goes on from there. (What was shown stays shown: laid out without it,
+        // the content no longer says so.)
+        let mut resumed = fragmentation::Resumed::default();
         loop {
             let name = flow.name_at(from);
             let index = pages.len();
@@ -780,50 +783,57 @@ impl LayoutTree {
             // layout every page ends further down than it starts.
             let place = ((page_area.width - flow.inline).abs() > 0.5)
                 .then(|| Place::of(&flow, &self.boxes, &carry, from))
-                .filter(|place| relaid.as_ref().is_none_or(|last| place.is_past(last)));
+                .filter(|place| relaid.as_ref().is_none_or(|last| place.is_past(last)))
+                // What earlier pages showed is left out of the new layout, so nothing before
+                // the break repeats.
+                .filter(|_| {
+                    let info = flow.info(&self.boxes, fragmentation::PlanBudget::NONE);
+                    resumed.show(&flow.items, &info, &carry, start)
+                });
             if let Some(place) = place {
-                let anchor = place.anchor.clone();
                 relaid = Some(place);
                 // The columns of multi-column containers go on from their own places.
-                let columns = fragmentation::ColumnsPlace::all(
-                    &flow.items,
-                    &flow.info(&self.boxes, fragmentation::PlanBudget::NONE),
-                    &carry,
-                );
-                // A paragraph broken mid-way goes on from the exact text: its content is laid
-                // out again from there, so nothing before the break repeats.
-                let resume = match &anchor {
-                    _ if !columns.is_empty() => fragmentation::ColumnsPlace::text(&columns),
-                    Some(fragmentation::Anchor::Text { node, offset }) => Some((*node, *offset)),
-                    _ => None,
-                };
+                // So do boxes beside each other.
+                let info = flow.info(&self.boxes, fragmentation::PlanBudget::NONE);
+                let columns = fragmentation::ColumnsPlace::all(&flow.items, &info, &carry);
+                let beside = fragmentation::FlowPlace::all(&flow.items, &info, &carry, start);
+                let anchor =
+                    fragmentation::FlowPlace::next(&flow.items, &info, &carry, (start, from));
+                drop(info);
+                let resume = Some(&resumed).filter(|resumed| !resumed.texts.is_empty());
                 // Laying out again counts too: past the budget it plans nothing either.
                 let share = budget.is_spent().then_some(0);
                 let before = self.stats.columns.total.steps;
-                flow = self.paged_flow(spec.area(), measurer, resume, share);
+                let laid = self.paged_flow(spec.area(), measurer, resume, share);
                 budget.steps += self.stats.columns.total.steps - before;
                 if budget.steps > budget.most
                     && budget.ran_out(
                         engine::multicol::FRAGMENT_STEPS
-                            * fragmentation::fragment_count(&flow.items),
+                            * fragmentation::fragment_count(&laid.items),
                     )
                 {
                     self.stats.columns.total.fallbacks += 1;
                 }
-                let (going_on, columns_from) = fragmentation::ColumnsPlace::find(
-                    &columns,
-                    &flow.items,
-                    &flow.info(&self.boxes, fragmentation::PlanBudget::NONE),
-                );
-                from = columns_from
+                let info = laid.info(&self.boxes, fragmentation::PlanBudget::NONE);
+                let (going_on, found) =
+                    fragmentation::ColumnsPlace::find(&columns, &beside, &laid.items, &info);
+                let at = found
                     .or_else(|| {
                         let anchor = anchor.as_ref()?;
-                        fragmentation::locate(&flow.items, anchor)
+                        fragmentation::locate(&laid.items, anchor)
                     })
                     .unwrap_or(from)
-                    .clamp(0.0, flow.end);
-                start = from;
-                carry = going_on;
+                    .clamp(0.0, laid.end);
+                // Unless the places found would skip text: the page goes on with the layout
+                // there is instead.
+                let whole = resumed.is_all_left(&laid.items, &info, &going_on, at);
+                drop(info);
+                if whole {
+                    flow = laid;
+                    from = at;
+                    start = from;
+                    carry = going_on;
+                }
             }
             let info = flow.info(&self.boxes, budget);
             let lead = if index == 0 {
@@ -893,7 +903,7 @@ impl LayoutTree {
         &mut self,
         area: Size,
         measurer: &dyn TextMeasurer,
-        resume: Option<(NodeKey, usize)>,
+        resume: Option<&fragmentation::Resumed>,
         share: Option<usize>,
     ) -> PagedFlow {
         let viewport = Size::new(
@@ -983,7 +993,7 @@ impl LayoutTree {
         &mut self,
         viewport: Viewport,
         measurer: &dyn TextMeasurer,
-        resume: Option<(NodeKey, usize)>,
+        resume: Option<&fragmentation::Resumed>,
         fragmenting: bool,
         paged_share: Option<usize>,
     ) -> Arc<Fragment> {

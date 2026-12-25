@@ -704,18 +704,16 @@ impl Slice {
     /// The window that a box at `top` continuing into this fragmentainer shows of its own
     /// content: from where its content goes on ([`Carry`]) to this one's end, so it takes
     /// the room its lag adds (`fit` plans the fragmentainer with it).
-    fn of(&self, fragment: &Fragment, top: f32) -> Self {
+    fn of(&self, fragment: &Fragment) -> Self {
         match self.carry.get(fragment) {
-            Some(from) if top < self.start - EPSILON && (from - self.start).abs() >= EPSILON => {
-                Self {
-                    start: from,
-                    origin: from,
-                    end: self.end.max(from),
-                    carry: self.carry.clone(),
-                    bound: self.bound,
-                    limit: self.limit,
-                }
-            }
+            Some(from) if (from - self.start).abs() >= EPSILON => Self {
+                start: from,
+                origin: from,
+                end: self.end.max(from),
+                carry: self.carry.clone(),
+                bound: self.bound,
+                limit: self.limit,
+            },
             _ => self.clone(),
         }
     }
@@ -765,6 +763,34 @@ impl Carry {
             return None;
         }
         self.columns.get(&Self::key(fragment))
+    }
+
+    /// Whether `fragment` at `top` goes on into a fragmentainer starting at `start`. (One
+    /// found again at another width may even be below it: [`FlowPlace`].)
+    fn goes_on(&self, fragment: &Fragment, top: f32, start: f32) -> bool {
+        self.get(fragment).is_some() || top < start - EPSILON && self.resume(fragment).is_some()
+    }
+
+    /// Makes the boxes of `items` holding what goes on go on too, from `y`, as
+    /// [`Self::after`] does.
+    fn hold(&mut self, items: &[(Point, Arc<Fragment>)], y: f32) {
+        fn visit(f: &Fragment, top: f32, carry: &mut Carry, y: f32) -> bool {
+            let mut holds = carry.resume(f).is_some();
+            if !holds {
+                for (offset, child) in children(f) {
+                    holds |= visit(child, top + offset.y, carry, y);
+                }
+                if holds && top < y - EPSILON {
+                    carry.flows.entry(Carry::key(f)).or_insert(y);
+                }
+            }
+            holds || carry.get(f).is_some()
+        }
+        if !self.is_empty() {
+            for (origin, f) in items {
+                visit(f, origin.y, self, y);
+            }
+        }
     }
 
     /// How far the furthest-lagging flow is behind `end` (the previous fragmentainer's end):
@@ -819,10 +845,13 @@ impl Carry {
             }
             // A box whose content lags goes on even past its own end.
             // (A multi-column container going on may go on past its laid-out end.)
-            let carried = top < window.start - EPSILON
-                && (window.carry.get(f).is_some() || window.carry.resume(f).is_some());
+            let carried = window.carry.goes_on(f, top, window.start);
             let (reach_top, reach_bottom) = reach(f, top);
             if reach_top >= window.end - EPSILON {
+                // (One found again below the window's end stays where it goes on.)
+                if let Some(from) = window.carry.get(f) {
+                    out.flows.insert(Carry::key(f), from);
+                }
                 return false;
             }
             let flow = column_flow(f, info);
@@ -860,7 +889,7 @@ impl Carry {
                 out.columns.insert(Carry::key(f), next);
                 return true;
             }
-            let own = window.of(f, top);
+            let own = window.of(f);
             let mut from: Option<f32> = None;
             let mut inner = false;
             for (offset, child) in children(f) {
@@ -2712,7 +2741,10 @@ fn piece(
     let bottom = top + fragment.size.height;
     let reach_top = top + fragment.overflow.y.min(0.0);
     let reach_bottom = top + fragment.overflow.bottom().max(fragment.size.height);
-    let starts_here = top >= slice.start - EPSILON && top < slice.end - EPSILON;
+    // A box whose content lags behind the break goes on past its own end (a multi-column
+    // container's content too).
+    let carried = slice.carry.goes_on(fragment, top, slice.start);
+    let starts_here = !carried && top >= slice.start - EPSILON && top < slice.end - EPSILON;
     if starts_here && reach_bottom <= slice.end + EPSILON && reach_top >= slice.start - EPSILON {
         return Some((origin, Arc::clone(fragment), 0.0));
     }
@@ -2722,10 +2754,6 @@ fn piece(
         let here = starts_here && !(nested && pushed(fragment, top, slice, info));
         return here.then(|| (origin, Arc::clone(fragment), 0.0));
     }
-    // A box whose content lags behind the break goes on past its own end (a multi-column
-    // container's content too).
-    let carried = top < slice.start - EPSILON
-        && (slice.carry.get(fragment).is_some() || slice.carry.resume(fragment).is_some());
     if (!carried && reach_bottom <= slice.start + EPSILON) || reach_top >= slice.end - EPSILON {
         return None;
     }
@@ -2738,7 +2766,7 @@ fn piece(
         return Some(columns_piece(fragment, origin, slice, info, flow));
     }
     let breaks = box_breaks(info, fragment);
-    let cut_top = top < slice.start - EPSILON;
+    let cut_top = carried || top < slice.start - EPSILON;
     // A box continuing from the previous fragmentainer starts at this one's origin.
     let piece_top = if cut_top {
         slice.origin
@@ -2748,7 +2776,7 @@ fn piece(
     .min(slice.end);
     let piece_bottom = bottom.clamp(piece_top, slice.end);
     // Its own window: a box lagging behind the break shows its content from further back.
-    let own = slice.of(fragment, top);
+    let own = slice.of(fragment);
     let inner_top = if cut_top { own.origin } else { piece_top }.min(own.end);
     let inner_bottom = bottom.clamp(inner_top, own.end);
     let cut_bottom = bottom > own.end + EPSILON;
@@ -3455,7 +3483,10 @@ pub fn remaining(
         if f.flags.out_of_flow || top + f.size.height.max(f.overflow.bottom()) < y - EPSILON {
             return 0;
         }
-        let starts = top >= y - EPSILON;
+        // (A box beside others goes on from its own place.)
+        let own = carry.get(f);
+        let starts = own.is_none() && top >= y - EPSILON;
+        let y = own.unwrap_or(y);
         if matches!(f.kind, FragmentKind::Line { .. }) {
             return if starts { characters(f) } else { 0 };
         }
@@ -3517,6 +3548,8 @@ pub struct ColumnsPlace {
     anchor: Option<Anchor>,
     /// The multi-column containers going on in that content.
     inside: Vec<Self>,
+    /// The boxes beside each other going on in it.
+    beside: Vec<FlowPlace>,
 }
 
 impl ColumnsPlace {
@@ -3538,15 +3571,20 @@ impl ColumnsPlace {
                 part: resume.part,
                 anchor: None,
                 inside: Vec::new(),
+                beside: Vec::new(),
             };
             if resume.at.started
                 && let Some(ColumnPart::Set(set)) = flow.parts.get(resume.part)
             {
-                // From the earliest content still to come.
-                let Resume { origin, carry, .. } = &resume.at;
-                let y = carry.earliest().map_or(*origin, |at| at.min(*origin));
-                place.anchor = anchor_at(&set.items, y);
+                let Resume {
+                    start,
+                    origin,
+                    carry,
+                    ..
+                } = &resume.at;
+                place.anchor = FlowPlace::next(&set.items, info, carry, (*start, *origin));
                 place.inside = ColumnsPlace::all(&set.items, info, carry);
+                place.beside = FlowPlace::all(&set.items, info, carry, *start);
             }
             out.push(place);
         }
@@ -3559,26 +3597,12 @@ impl ColumnsPlace {
         out
     }
 
-    /// The text the columns go on from, when one container goes on from text.
-    #[must_use]
-    pub fn text(places: &[Self]) -> Option<(crate::input::NodeKey, usize)> {
-        let [place] = places else {
-            return None;
-        };
-        if !place.inside.is_empty() {
-            return Self::text(&place.inside);
-        }
-        match place.anchor {
-            Some(Anchor::Text { node, offset }) => Some((node, offset)),
-            _ => None,
-        }
-    }
-
-    /// `places` in `items` (the same content laid out again): what goes on there, and the
-    /// first block offset it goes on from.
+    /// `places` and the boxes `beside` each other in `items` (the same content laid out
+    /// again): what goes on there, and the block offset the page starts at.
     #[must_use]
     pub fn find(
         places: &[Self],
+        beside: &[FlowPlace],
         items: &[(Point, Arc<Fragment>)],
         info: &dyn BreakInfo,
     ) -> (Carry, Option<f32>) {
@@ -3594,7 +3618,7 @@ impl ColumnsPlace {
             children(f).find_map(|(offset, child)| container(child, top + offset.y, node, info))
         }
         let mut carry = Carry::NONE;
-        let mut first: Option<f32> = None;
+        let mut found = ColumnsAt::new();
         for place in places {
             let Some((f, top, flow)) = items
                 .iter()
@@ -3604,9 +3628,12 @@ impl ColumnsPlace {
             };
             let (at, y) = match flow.parts.get(place.part) {
                 Some(ColumnPart::Set(set))
-                    if place.anchor.is_some() || !place.inside.is_empty() =>
+                    if place.anchor.is_some()
+                        || !place.inside.is_empty()
+                        || !place.beside.is_empty() =>
                 {
-                    let (carry, inside) = Self::find(&place.inside, &set.items, info);
+                    let (carry, inside) =
+                        Self::find(&place.inside, &place.beside, &set.items, info);
                     let anchor = place.anchor.as_ref();
                     let y = inside
                         .or_else(|| anchor.and_then(|anchor| locate(&set.items, anchor)))
@@ -3632,9 +3659,523 @@ impl ColumnsPlace {
             let y = (top + content_offset(f) + y)
                 .min(top + f.size.height - 2.0 * EPSILON)
                 .max(top + 2.0 * EPSILON);
-            first = Some(first.map_or(y, |first| first.min(y)));
+            found.insert(Carry::key(f), y);
+        }
+        let first = FlowPlace::find(beside, items, info, &mut carry, &found);
+        if let Some(first) = first {
+            carry.hold(items, first);
         }
         (carry, first)
+    }
+}
+
+/// The text earlier pages showed, which content laid out for a page of another inline size
+/// leaves out: only what is still to come takes room there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resumed {
+    /// The source offsets text nodes go on from, [`Self::SHOWN`] for those shown to their
+    /// ends.
+    pub texts: BTreeMap<crate::input::NodeKey, usize>,
+    /// The floats and positioned boxes still to come or going on.
+    pub aside: std::collections::BTreeSet<BoxId>,
+    /// Where the text still to come starts in each text node.
+    left: BTreeMap<crate::input::NodeKey, usize>,
+}
+
+/// Where the last piece of text shown starts in each text node of some content, and the
+/// first still to come.
+#[derive(Default)]
+struct Texts {
+    shown: BTreeMap<crate::input::NodeKey, usize>,
+    left: BTreeMap<crate::input::NodeKey, usize>,
+}
+
+impl Texts {
+    /// Takes the text in `f` as `shown` or still to come.
+    fn take(&mut self, f: &Fragment, shown: bool) {
+        if let (FragmentKind::Text(text), Some(node)) = (&f.kind, f.node) {
+            let start = text.source_range.start;
+            if shown {
+                let shown = self.shown.entry(node).or_insert(start);
+                *shown = start.max(*shown);
+            } else {
+                let left = self.left.entry(node).or_insert(start);
+                *left = start.min(*left);
+            }
+        }
+        for child in &f.children {
+            self.take(&child.fragment, shown);
+        }
+    }
+}
+
+impl Resumed {
+    /// Whether `items`, laid out with this, hold all the text still to come at or after `y`,
+    /// with `carry` lagging behind it.
+    #[must_use]
+    pub fn is_all_left(
+        &self,
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> bool {
+        let mut texts = Texts::default();
+        for (origin, f) in items {
+            Self::default().walk(f, origin.y, info, carry, y, &mut texts);
+        }
+        self.left
+            .iter()
+            .all(|(node, from)| texts.left.get(node).is_some_and(|left| left <= from))
+    }
+
+    /// The offset of text that was all shown.
+    pub const SHOWN: usize = usize::MAX;
+
+    /// Adds what comes before block offset `y` of `items`, with `carry` lagging behind it.
+    /// (What earlier layouts left out stays left out.) Whether what is still to come can be
+    /// laid out alone: not when text shown comes after some that was not (columns cut where
+    /// they stand).
+    #[must_use]
+    pub fn show(
+        &mut self,
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> bool {
+        let mut texts = Texts::default();
+        self.aside.clear();
+        for (origin, f) in items {
+            self.walk(f, origin.y, info, carry, y, &mut texts);
+        }
+        let mut left = texts.left.iter();
+        if left.any(|(node, from)| texts.shown.get(node).is_some_and(|shown| shown > from)) {
+            return false;
+        }
+        for &node in texts.shown.keys() {
+            let from = texts.left.get(&node).copied().unwrap_or(Self::SHOWN);
+            self.texts.insert(node, from);
+        }
+        self.left = texts.left;
+        true
+    }
+
+    /// [`Self::show`] in `f` (at `top`).
+    fn walk(
+        &mut self,
+        f: &Fragment,
+        top: f32,
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+        texts: &mut Texts,
+    ) {
+        // (Headers and footers show again.)
+        if box_breaks(info, f).table_part != TablePart::None {
+            return;
+        }
+        let started = top < y - EPSILON || carry.get(f).is_some();
+        if let Some(flow) = column_flow(f, info) {
+            let Some(resume) = carry.resume(f) else {
+                texts.take(f, started);
+                return;
+            };
+            for (index, part) in flow.parts.iter().enumerate() {
+                match part {
+                    ColumnPart::Set(set) if index == resume.part && resume.at.started => {
+                        let Resume { start, carry, .. } = &resume.at;
+                        for (at, f) in &set.items {
+                            self.walk(f, at.y, info, carry, *start, texts);
+                        }
+                    }
+                    ColumnPart::Set(set) => {
+                        for (_, f) in &set.items {
+                            texts.take(f, index < resume.part);
+                        }
+                    }
+                    ColumnPart::Spanner(_, f) => texts.take(f, index < resume.part),
+                }
+            }
+            return;
+        }
+        let own = carry.get(f).unwrap_or(y);
+        if let (true, Some(id)) = (f.flags.float || f.flags.out_of_flow, f.box_id)
+            && (!started || breakable(f, info) && reach(f, top).1 > own + EPSILON)
+        {
+            self.aside.insert(id);
+        }
+        if !breakable(f, info) {
+            texts.take(f, started);
+            return;
+        }
+        for (offset, child) in children(f) {
+            self.walk(child, top + offset.y, info, carry, own, texts);
+        }
+    }
+}
+
+/// Where one of the boxes beside each other that a page starts in the middle of (the cells
+/// of a table row, flex and grid items, floats and what is beside them) goes on, to find
+/// again when the content is laid out at another inline size. Each breaks its lines
+/// elsewhere then, so no one place in the content is right for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowPlace {
+    /// The box (`None` for the lines beside floats).
+    id: Option<BoxId>,
+    at: FlowAt,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum FlowAt {
+    /// It was all shown.
+    Ended,
+    /// None of it was.
+    Whole,
+    /// From a place in its content, or how far from its top.
+    From(Option<Anchor>, f32),
+    /// From the places of the boxes beside each other in it.
+    Inside(Vec<FlowPlace>),
+    /// From the place of a multi-column container going on: it, or one in it
+    /// ([`ColumnsPlace`]).
+    Columns(BoxId),
+}
+
+/// Where multi-column containers found again go on from, by their fragments' addresses.
+type ColumnsAt = BTreeMap<usize, f32>;
+
+impl FlowPlace {
+    /// The places of the outermost boxes beside each other that block offset `y` of `items`
+    /// is in the middle of, with `carry` lagging behind it; empty when none are.
+    #[must_use]
+    pub fn all(
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> Vec<Self> {
+        Self::among(&mut items.iter().map(|(at, f)| (at.y, f)), info, carry, y)
+    }
+
+    /// The first content of `items` at or after `start`, with `carry` lagging behind it, for
+    /// a page whose content's top is at `origin`.
+    #[must_use]
+    pub fn next(
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        (start, origin): (f32, f32),
+    ) -> Option<Anchor> {
+        let siblings: Vec<_> = items.iter().map(|(origin, f)| (origin.y, f)).collect();
+        match Self::next_among(&siblings, info, carry, start) {
+            Some(FlowAt::From(Some(Anchor::Box { node, offset_bits }), top)) => {
+                // (An unforced break leaves the margin out.)
+                let offset = f32::from_bits(offset_bits);
+                let offset_bits = offset.max((origin - top).min(0.0)).to_bits();
+                Some(Anchor::Box { node, offset_bits })
+            }
+            Some(FlowAt::From(Some(anchor), _)) => Some(anchor),
+            _ => anchor_at(items, origin),
+        }
+    }
+
+    /// The places among siblings (at their block offsets).
+    fn among(
+        siblings: &mut dyn Iterator<Item = (f32, &Arc<Fragment>)>,
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> Vec<Self> {
+        let flows: Vec<(f32, f32, &Arc<Fragment>)> = siblings
+            .filter(|(_, f)| !f.flags.marker)
+            .map(|(top, f)| (top, reach(f, top).1, f))
+            .collect();
+        // What `y` is in the middle of, and all that is beside it.
+        let range = flows
+            .iter()
+            .filter(|(top, bottom, f)| {
+                !f.flags.out_of_flow && *top < y - EPSILON && *bottom > y + EPSILON
+            })
+            .fold(None, |range: Option<(f32, f32)>, &(top, bottom, _)| {
+                Some(range.map_or((top, bottom), |(lo, hi)| (lo.min(top), hi.max(bottom))))
+            });
+        let Some((lo, hi)) = range else {
+            return Vec::new();
+        };
+        let beside: Vec<_> = flows
+            .iter()
+            .filter(|(top, bottom, f)| {
+                !f.flags.out_of_flow &&
+                // (One whose text was left out takes no room.)
+                *top < hi - EPSILON && (*bottom > lo + EPSILON || *top >= lo - EPSILON)
+            })
+            .collect();
+        // Where each goes on.
+        let own = |f: &Fragment| carry.get(f).unwrap_or(y);
+        let inside = |f: &Fragment, top: f32| {
+            let mut children = children(f).map(|(offset, child)| (top + offset.y, child));
+            Self::among(&mut children, info, carry, own(f))
+        };
+        // (Floats, and boxes positioned over the flow, are beside other content at another
+        // inline size.)
+        if let [&(top, _, only)] = beside[..]
+            && !flows
+                .iter()
+                .any(|(_, _, f)| f.flags.float || f.flags.out_of_flow)
+        {
+            return if breakable(only, info) && column_flow(only, info).is_none() {
+                inside(only, top)
+            } else {
+                Vec::new()
+            };
+        }
+        let mut places = Vec::new();
+        let mut lines = false;
+        for (top, bottom, f) in flows {
+            if matches!(f.kind, FragmentKind::Line { .. }) {
+                // The lines still to come go on from the first one's text.
+                if !lines
+                    && top >= y - EPSILON
+                    && let Some(anchor) = line_text(f)
+                {
+                    lines = true;
+                    places.push(Self {
+                        id: None,
+                        at: FlowAt::From(Some(anchor), 0.0),
+                    });
+                }
+                continue;
+            }
+            let from = own(f);
+            let at = if top >= y - EPSILON && carry.get(f).is_none() {
+                FlowAt::Whole
+            } else if column_flow(f, info).is_none()
+                && (bottom <= from + EPSILON || !breakable(f, info))
+            {
+                FlowAt::Ended
+            } else {
+                let inside = if column_flow(f, info).is_some() {
+                    Vec::new()
+                } else {
+                    inside(f, top)
+                };
+                if inside.is_empty() {
+                    Self::next_in(f, top, info, carry, from).unwrap_or(FlowAt::Ended)
+                } else {
+                    FlowAt::Inside(inside)
+                }
+            };
+            places.push(Self { id: f.box_id, at });
+        }
+        places
+    }
+
+    /// The first content of `f` (at `top`) at or after `y`; `None` when nothing is left but
+    /// room (a cell as tall as its row).
+    fn next_in(
+        f: &Fragment,
+        top: f32,
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> Option<FlowAt> {
+        if column_flow(f, info).is_some() {
+            return carry.resume(f).and(f.box_id).map(FlowAt::Columns);
+        }
+        let siblings: Vec<_> = children(f)
+            .map(|(offset, child)| (top + offset.y, child))
+            .collect();
+        match Self::next_among(&siblings, info, carry, y) {
+            Some(FlowAt::From(anchor, at)) => return Some(FlowAt::From(anchor, at - top)),
+            Some(found) => return Some(found),
+            None => {}
+        }
+        // An empty box is its room.
+        let empty = siblings
+            .iter()
+            .all(|(_, child)| child.flags.out_of_flow || child.flags.marker);
+        (empty && y < top + f.size.height - EPSILON).then(|| {
+            let offset_bits = (y - top).max(0.0).to_bits();
+            let anchor = f.node.map(|node| Anchor::Box { node, offset_bits });
+            FlowAt::From(anchor, y - top)
+        })
+    }
+
+    /// The first content of `siblings` (at their block offsets) at or after `y`, from that
+    /// offset.
+    fn next_among(
+        siblings: &[(f32, &Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &Carry,
+        y: f32,
+    ) -> Option<FlowAt> {
+        let is_line = |f: &Fragment| matches!(f.kind, FragmentKind::Line { .. });
+        // (Floats once nothing in the flow is left.)
+        let floats = siblings
+            .iter()
+            .filter(|(_, f)| f.flags.float && !f.flags.out_of_flow);
+        let flow = siblings.iter().filter(|(_, f)| in_flow(f) || is_line(f));
+        // A float still to come, unless content of the flow comes before it.
+        let float = floats
+            .clone()
+            .filter(|(top, _)| *top >= y - EPSILON)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .and_then(|&(top, f)| Some((top, f.node?)));
+        let earlier = |top: f32, found: FlowAt| match float {
+            Some((float, node)) if float < top - EPSILON => {
+                let offset_bits = 0.0_f32.to_bits();
+                FlowAt::From(Some(Anchor::Box { node, offset_bits }), float)
+            }
+            _ => found,
+        };
+        for &(top, f) in flow.chain(floats) {
+            let starts = top >= y - EPSILON && carry.get(f).is_none();
+            if is_line(f) {
+                if starts {
+                    return Some(earlier(top, FlowAt::From(line_text(f), top)));
+                }
+                continue;
+            }
+            if starts && let Some(node) = f.node {
+                // (With the margin a forced break keeps.)
+                let gap = (top - y).clamp(0.0, f.margin.top.max(0.0));
+                let offset_bits = (-gap).to_bits();
+                let at = FlowAt::From(Some(Anchor::Box { node, offset_bits }), top);
+                return Some(earlier(top, at));
+            }
+            if !starts && (!breakable(f, info) || reach(f, top).1 <= y + EPSILON) {
+                continue;
+            }
+            let own = carry.get(f).unwrap_or(y);
+            match Self::next_in(f, top, info, carry, own) {
+                Some(FlowAt::From(anchor, at)) => {
+                    return Some(earlier(top + at, FlowAt::From(anchor, top + at)));
+                }
+                Some(found) => return Some(found),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// Finds `places` in `items` (the same content laid out again) and adds where each goes
+    /// on to `carry`; `columns` is where the multi-column containers do. Returns where the
+    /// page starts.
+    fn find(
+        places: &[Self],
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+        carry: &mut Carry,
+        columns: &ColumnsAt,
+    ) -> Option<f32> {
+        type Boxes<'a> = BTreeMap<BoxId, (f32, &'a Arc<Fragment>)>;
+        fn note<'a>(f: &'a Arc<Fragment>, top: f32, boxes: &mut Boxes<'a>) {
+            if let (Some(id), FragmentKind::Box) = (f.box_id, &f.kind) {
+                boxes.entry(id).or_insert((top, f));
+            }
+            for (offset, child) in children(f) {
+                note(child, top + offset.y, boxes);
+            }
+        }
+        /// Where the content of a box holding `places` goes on.
+        fn visit(
+            places: &[FlowPlace],
+            boxes: &Boxes<'_>,
+            items: &[(Point, Arc<Fragment>)],
+            info: &dyn BreakInfo,
+            carry: &mut Carry,
+            columns: &ColumnsAt,
+        ) -> Option<f32> {
+            // The first place anything goes on from, the last top of a multi-column container
+            // that goes on, and the first top of a box still to come.
+            let mut first: Option<f32> = None;
+            let mut last_top = f32::NEG_INFINITY;
+            let mut ended: Option<f32> = None;
+            let mut whole = f32::INFINITY;
+            let mut going_on = Vec::new();
+            for place in places {
+                let Some(id) = place.id else {
+                    if let FlowAt::From(Some(anchor), _) = &place.at
+                        && let Some(y) = locate(items, anchor)
+                    {
+                        first = Some(first.map_or(y, |first| first.min(y)));
+                        whole = whole.min(y);
+                    }
+                    continue;
+                };
+                let Some(&(top, f)) = boxes.get(&id) else {
+                    continue;
+                };
+                let end = reach(f, top).1;
+                let over = f.flags.out_of_flow;
+                let y = match &place.at {
+                    FlowAt::Columns(id) => {
+                        let at = boxes.get(id).and_then(|(_, f)| columns.get(&Carry::key(f)));
+                        let Some(&y) = at else { continue };
+                        if place.id == Some(*id) {
+                            // (It says itself where it goes on from, past its top.)
+                            first = Some(first.map_or(y, |first| first.min(y)));
+                            last_top = last_top.max(top + 2.0 * EPSILON);
+                            continue;
+                        }
+                        y
+                    }
+                    FlowAt::Ended => end,
+                    FlowAt::Whole => top,
+                    FlowAt::From(anchor, offset) => anchor
+                        .as_ref()
+                        .and_then(|anchor| {
+                            let item = (Point::new(0.0, top), Arc::clone(f));
+                            locate(std::slice::from_ref(&item), anchor)
+                        })
+                        .unwrap_or(top + offset)
+                        .clamp(top, end),
+                    FlowAt::Inside(inside) => {
+                        visit(inside, boxes, items, info, carry, columns).unwrap_or(end)
+                    }
+                };
+                // (A positioned box goes where the flow does.)
+                if over {
+                    going_on.push((f, top, y));
+                    continue;
+                }
+                if matches!(place.at, FlowAt::Ended) {
+                    ended = Some(ended.map_or(end, |ended| ended.max(end)));
+                } else {
+                    first = Some(first.map_or(y, |first| first.min(y)));
+                }
+                if matches!(place.at, FlowAt::Whole) {
+                    // (What starts below the page's start is on it by itself.)
+                    whole = whole.min(top);
+                    if !breakable(f, info) {
+                        continue;
+                    }
+                }
+                going_on.push((f, top, y));
+            }
+            // Past the tops of the multi-column containers that go on (what goes on from before
+            // it lags), but not of what starts.
+            // When all ended, past all of them.
+            let from = first.or(ended)?.max(last_top).min(whole);
+            for (f, top, y) in going_on {
+                // (Nothing is left of one that ended above: it does not lag.)
+                let ended = y >= reach(f, top).1 - EPSILON && y < from + EPSILON;
+                let starts = y < top + EPSILON && top >= from - EPSILON;
+                if !ended && !starts {
+                    carry.flows.insert(Carry::key(f), y);
+                }
+            }
+            Some(from)
+        }
+        let first = columns.values().copied().reduce(f32::min);
+        if places.is_empty() {
+            return first;
+        }
+        let mut boxes = Boxes::new();
+        for (origin, f) in items {
+            note(f, origin.y, &mut boxes);
+        }
+        visit(places, &boxes, items, info, carry, columns).or(first)
     }
 }
 

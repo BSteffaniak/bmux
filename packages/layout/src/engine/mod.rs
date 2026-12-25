@@ -355,10 +355,10 @@ pub struct Engine<'a> {
     pub subgrids: std::collections::BTreeMap<BoxId, grid::SubgridTracks>,
     /// The viewport, physical (the initial containing block orthogonal flows fall back to).
     pub viewport: crate::Viewport,
-    /// Lay the inline content holding this text node's source offset out from there (the
-    /// rest of a paragraph a page of another width continues; see `fragmentation`). Set
+    /// Lay the inline content holding these text nodes' source offsets out from there (the
+    /// rest of paragraphs a page of another width continues; see `fragmentation`). Set
     /// only for a layout with caches of its own.
-    pub resume: Option<(crate::input::NodeKey, usize)>,
+    pub resume: Option<&'a crate::fragmentation::Resumed>,
     /// Progressive layout: the root's block flow stops once it reaches this block position
     /// (its formatting context's), so the content up to there is laid out exactly and the
     /// rest later ([`crate::LayoutTree::set_progressive_stop`]).
