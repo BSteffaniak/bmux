@@ -1887,6 +1887,88 @@ async fn a_presentation_only_view_reconnects_in_place_with_the_banner_in_a_frame
     assert_eq!(outcome.exit_reason, AttachExitReason::Detached);
 }
 
+/// A server refuses an observer all but a few calls, for as long as it is attached. The observer
+/// repeats none of them, and does not ask for the input barriers at all: it has no input.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_repeats_no_refused_call() {
+    let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+    server.answer(
+        "observer-grant",
+        FakeAnswer::Reply(
+            bmux_plugin_sdk::encode_service_message(&Ok::<
+                _,
+                attach_terminal_commands::AttachCommandError,
+            >(
+                attach_terminal_commands::AttachGrant {
+                    token: Uuid::new_v4(),
+                    session_id: FAKE_SESSION,
+                    context_id: Some(FAKE_CONTEXT),
+                    expires_epoch_ms: u64::MAX,
+                },
+            ))
+            .unwrap(),
+        ),
+    );
+    server.answer(
+        "observer-open",
+        FakeAnswer::Reply(
+            bmux_plugin_sdk::encode_service_message(&Ok::<
+                _,
+                attach_terminal_commands::AttachCommandError,
+            >(
+                attach_terminal_commands::AttachReady {
+                    session_id: FAKE_SESSION,
+                    context_id: Some(FAKE_CONTEXT),
+                    can_write: false,
+                },
+            ))
+            .unwrap(),
+        ),
+    );
+    server.answer("input-producer-barriers-v2", FakeAnswer::Refuse);
+    let (mut driver, viewport) =
+        super::super::headless::headless_attach_channel(TerminalGeometry { cols: 80, rows: 24 })
+            .unwrap();
+    driver.observe_only = true;
+    let (publisher, _observer) = super::super::observer::attach_observer_channel();
+    let attach = switchy_async::task::spawn(async move {
+        run_session_attach_with_terminal_reconnecting(
+            client,
+            Some(&FAKE_SESSION.to_string()),
+            None,
+            false,
+            None,
+            &mut driver,
+            Some(BmuxConfig::default()),
+            None,
+            Some(publisher),
+            None,
+        )
+        .await
+    });
+    eventually("the first hydrate", || {
+        server.served("attach-snapshot-state") > 0
+    })
+    .await;
+    switchy_async::time::sleep(Duration::from_secs(1)).await;
+    server.operations.lock().unwrap().clear();
+    switchy_async::time::sleep(Duration::from_secs(5)).await;
+    assert!(!attach.is_finished(), "the observer stays attached");
+    let mut asked = BTreeMap::<String, usize>::new();
+    for operation in server.operations.lock().unwrap().iter() {
+        *asked.entry(operation.clone()).or_default() += 1;
+    }
+    println!("asked in 5 s: {asked:?}");
+    assert_eq!(asked.get("input-producer-barriers-v2"), None);
+    assert!(asked.values().all(|times| *times <= 5), "{asked:?}");
+    viewport.close();
+    switchy_async::time::timeout(HANG_GUARD, attach)
+        .await
+        .expect("closing the view ends the attachment")
+        .unwrap()
+        .expect("a clean exit");
+}
+
 /// A transport connector for one fake server, so its client is
 /// connector-backed (remote) like a paired host's.
 struct FakeRemoteConnector(Mutex<Option<bmux_client::BmuxClient>>);

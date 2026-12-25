@@ -7949,7 +7949,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // Input producer barriers are read in the background (see `producer_barriers`): polled
     // until the server says it tells this client when they change (it pushes output), then
     // read on its notices, with a slow safety read only while input is fenced.
-    let mut barrier_sync = super::producer_barriers::ProducerBarrierSync::new();
+    let mut barrier_sync = if view_state.observation_only {
+        super::producer_barriers::ProducerBarrierSync::for_observer()
+    } else {
+        super::producer_barriers::ProducerBarrierSync::new()
+    };
     let mut catalog_refresh = super::background_call::BackgroundCall::new();
     let mut owner_refresh = super::background_call::BackgroundCall::new();
     let output_caught_up = terminal.output_caught_up();

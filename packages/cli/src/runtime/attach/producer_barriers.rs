@@ -26,8 +26,10 @@ use bmux_error::Result;
 pub(super) const UNANNOUNCED_READ_INTERVAL: Duration = Duration::from_millis(20);
 /// How often barriers are read while input is fenced, once changes are announced.
 pub(super) const FENCED_SAFETY_READ_INTERVAL: Duration = Duration::from_secs(1);
-/// How long a failed read waits before it is tried again.
+/// How long the first read after a failed or refused one waits. Each further one in a row
+/// doubles it, up to [`FAILED_READ_MAX_RETRY`]: a server may refuse them for good.
 pub(super) const FAILED_READ_RETRY: Duration = Duration::from_millis(250);
+pub(super) const FAILED_READ_MAX_RETRY: Duration = Duration::from_secs(5);
 
 /// The fences this attachment holds, by barrier `(pane, nonce, generation)`: the input
 /// generation each fenced.
@@ -46,6 +48,10 @@ pub(super) enum BarrierRead {
 
 /// When barriers are read, and the read in flight.
 pub(super) struct ProducerBarrierSync {
+    /// This attachment produces input, so barriers concern it.
+    produces_input: bool,
+    /// Reads failed or refused in a row.
+    failures: u32,
     /// The server pushes a notice when this client's barriers change.
     announced: bool,
     /// A read should start (a change was announced, or none was read yet).
@@ -67,6 +73,8 @@ impl ProducerBarrierSync {
     /// A sync that reads at once, then at the unannounced cadence.
     pub(super) const fn new() -> Self {
         Self {
+            produces_input: true,
+            failures: 0,
             announced: false,
             wanted: true,
             not_before: None,
@@ -75,9 +83,21 @@ impl ProducerBarrierSync {
         }
     }
 
+    /// The sync of an attachment that only observes: it reads nothing. It has no input to fence,
+    /// and the server refuses it the barriers.
+    pub(super) fn for_observer() -> Self {
+        Self {
+            produces_input: false,
+            ..Self::new()
+        }
+    }
+
     /// A new connection: nothing read or announced on the old one carries over.
     pub(super) fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self {
+            produces_input: self.produces_input,
+            ..Self::new()
+        };
     }
 
     /// The server pushes notices of changes from now on.
@@ -103,7 +123,7 @@ impl ProducerBarrierSync {
     /// It never reads the clock: a later reading than the caller's would put a read to start at
     /// once in the caller's future, so it would never start and its timer would fire for ever.
     pub(super) fn next_read(&self, now: Instant, fenced: bool) -> Option<Instant> {
-        if self.read.running() {
+        if !self.produces_input || self.read.running() {
             return None;
         }
         if self.wanted {
@@ -158,21 +178,34 @@ impl ProducerBarrierSync {
     }
 
     /// The read in flight finished: what it found to apply, if anything. A failed read is
-    /// tried again shortly.
+    /// tried again after a wait, and periodic reads slow down while the server refuses them. A
+    /// change the server announces later is read at once either way.
     pub(super) fn finish(
         &mut self,
         read: std::result::Result<BarrierRead, RecvError>,
         now: Instant,
     ) -> Option<Vec<InputProducerBarrierV2>> {
         match read {
-            Ok(BarrierRead::Barriers(barriers)) => Some(barriers),
-            Ok(BarrierRead::Unanswered) => None,
+            Ok(BarrierRead::Barriers(barriers)) => {
+                self.failures = 0;
+                Some(barriers)
+            }
+            Ok(BarrierRead::Unanswered) => {
+                self.back_off(now);
+                None
+            }
             Ok(BarrierRead::Failed) | Err(_) => {
                 self.wanted = true;
-                self.not_before = Some(now + FAILED_READ_RETRY);
+                self.back_off(now);
                 None
             }
         }
+    }
+
+    fn back_off(&mut self, now: Instant) {
+        let delay = FAILED_READ_RETRY.saturating_mul(1 << self.failures.min(16));
+        self.failures = self.failures.saturating_add(1);
+        self.not_before = Some(now + delay.min(FAILED_READ_MAX_RETRY));
     }
 
     /// The result of the read in flight, for the attach loop to wait on (pending forever while
@@ -441,6 +474,67 @@ mod tests {
         }
     }
 
+    /// How many reads start in the minute after `now` when each comes back as `answer` says.
+    fn reads_in_a_minute(
+        sync: &mut ProducerBarrierSync,
+        now: Instant,
+        answer: impl Fn() -> BarrierRead,
+    ) -> usize {
+        let mut reads = 0;
+        while let Some(at) = sync.next_read(now, false)
+            && at < now + Duration::from_secs(60)
+        {
+            started(sync, at).send(answer()).unwrap();
+            let read = switchy_async::future::FutureExt::now_or_never(sync.read_finished())
+                .expect("read came back");
+            let _ = sync.finish(read, at);
+            reads += 1;
+            assert!(reads < 100, "reads do not slow down");
+        }
+        reads
+    }
+
+    /// A server that keeps refusing the barriers is asked ever less often, also one that never
+    /// announces changes; a change it announces is still read at once.
+    #[test]
+    fn refused_reads_back_off() {
+        for refusal in [|| BarrierRead::Unanswered, || BarrierRead::Failed] {
+            let now = Instant::now();
+            let mut sync = ProducerBarrierSync::new();
+            let reads = reads_in_a_minute(&mut sync, now, refusal);
+            assert!((10..=20).contains(&reads), "{reads} reads");
+            sync.changed();
+            assert_eq!(sync.next_read(now, false), Some(now));
+        }
+    }
+
+    /// Once a read is answered again, the next failure waits as short as the first did.
+    #[test]
+    fn an_answered_read_ends_the_backoff() {
+        let now = Instant::now();
+        let mut sync = ProducerBarrierSync::new();
+        reads_in_a_minute(&mut sync, now, || BarrierRead::Failed);
+        assert!(
+            sync.finish(Ok(BarrierRead::Barriers(Vec::new())), now)
+                .is_some()
+        );
+        assert!(sync.finish(Ok(BarrierRead::Failed), now).is_none());
+        assert_eq!(sync.next_read(now, false), Some(now + FAILED_READ_RETRY));
+    }
+
+    /// An observer never asks for barriers, which the server would refuse it: not on
+    /// connecting, not on a notice, not on a new connection.
+    #[test]
+    fn an_observer_reads_no_barriers() {
+        let now = Instant::now();
+        let mut sync = ProducerBarrierSync::for_observer();
+        assert_eq!(sync.next_read(now, false), None);
+        sync.changed();
+        assert_eq!(sync.next_read(now, false), None);
+        sync.reset();
+        assert_eq!(sync.next_read(now, false), None);
+    }
+
     /// A failed read is tried again after a short wait, not at once and not never.
     #[test]
     fn failed_reads_retry_after_a_pause() {
@@ -457,7 +551,11 @@ mod tests {
         let dropped =
             switchy_async::future::FutureExt::now_or_never(sync.read_finished()).expect("closed");
         assert!(sync.finish(dropped, now).is_none());
-        assert_eq!(sync.next_read(now, false), Some(now + FAILED_READ_RETRY));
+        assert_eq!(
+            sync.next_read(now, false),
+            Some(now + 2 * FAILED_READ_RETRY),
+            "the second in a row waits longer"
+        );
 
         sync.reset();
         assert!(
