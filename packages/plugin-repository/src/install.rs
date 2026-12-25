@@ -74,8 +74,23 @@ impl PluginRepositories {
     /// plugins have changed since ([`Error::Stale`]), and for a library that
     /// cannot be read or fails a check. Nothing of it is active then.
     pub async fn stage(&self, plan: &InstallPlan) -> Result<StagedInstall> {
+        self.stage_with(plan, |_| {}).await
+    }
+
+    /// [`Self::stage`], telling `downloaded` how many of the plan's
+    /// [`InstallPlan::download_bytes`] have arrived so far. It is called often,
+    /// from the thread that downloads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stage`].
+    pub async fn stage_with(
+        &self,
+        plan: &InstallPlan,
+        downloaded: impl Fn(u64) + Send + 'static,
+    ) -> Result<StagedInstall> {
         let plan = plan.clone();
-        self.run(move |inner| inner.stage(&plan)).await
+        self.run(move |inner| inner.stage(&plan, &downloaded)).await
     }
 
     /// Make staged plugins the active versions, keeping the replaced ones for
@@ -98,7 +113,7 @@ impl PluginRepositories {
     /// As both.
     pub async fn apply(&self, plan: &InstallPlan) -> Result<Vec<PluginSelection>> {
         let plan = plan.clone();
-        self.run(move |inner| inner.activate(&inner.stage(&plan)?))
+        self.run(move |inner| inner.activate(&inner.stage(&plan, &|_| {})?))
             .await
     }
 
@@ -209,7 +224,7 @@ impl Inner {
         FileLock::acquire(&path).map_err(io(&path))
     }
 
-    fn stage(&self, plan: &InstallPlan) -> Result<StagedInstall> {
+    fn stage(&self, plan: &InstallPlan, downloaded: &dyn Fn(u64)) -> Result<StagedInstall> {
         if !plan.conflicts.is_empty() {
             return Err(Error::Conflicts(plan.conflicts.clone()));
         }
@@ -219,6 +234,7 @@ impl Inner {
             self.remove_interrupted()?;
             self.new_staging()?
         };
+        let mut arrived = 0;
         for step in &plan.steps {
             let release = &step.source.release;
             for artifact in &step.source.artifacts {
@@ -227,7 +243,10 @@ impl Inner {
                     let bytes = fs::read(path).map_err(io(path))?;
                     verify_library(&bytes, release, artifact)?;
                 } else {
-                    self.download(&staging, step, artifact)?;
+                    self.download(&staging, step, artifact, &|bytes| {
+                        downloaded(arrived + bytes);
+                    })?;
+                    arrived += artifact.size;
                 }
             }
         }
@@ -308,7 +327,13 @@ impl Inner {
 
     /// Download one library into `staging`, check it and lay it out as it will
     /// be installed.
-    fn download(&self, staging: &Staging, step: &PlannedPlugin, artifact: &Artifact) -> Result<()> {
+    fn download(
+        &self,
+        staging: &Staging,
+        step: &PlannedPlugin,
+        artifact: &Artifact,
+        downloaded: &dyn Fn(u64),
+    ) -> Result<()> {
         let release = &step.source.release;
         let limit = self.config.limits.library_bytes;
         if artifact.size > limit {
@@ -317,9 +342,9 @@ impl Inner {
                 limit,
             });
         }
-        let library = self
-            .fetcher
-            .file(&step.location, &artifact.file, artifact.size)?;
+        let library =
+            self.fetcher
+                .file(&step.location, &artifact.file, artifact.size, downloaded)?;
         let facts = verify_library(&library, release, artifact)?;
         let layout = staging.root();
         lay_out(&layout, &facts, artifact, &library)?;

@@ -1,9 +1,11 @@
 //! Untrusted text made safe to print.
 
-/// `text` without characters that could control a terminal or reorder what a
-/// person reads (C0, C1, DEL, bidirectional controls, line separators and
-/// invisible marks), trimmed and at most `limit` characters. Line breaks and
-/// tabs become spaces.
+/// `text` without characters that could deceive, at most `limit` characters.
+///
+/// Those are ones that control a terminal or reorder what a person reads (C0,
+/// C1, DEL, bidirectional controls, line separators and invisible marks). Line
+/// breaks and tabs become spaces.
+#[must_use]
 pub fn clean(text: &str, limit: usize) -> String {
     let cleaned: String = text
         .chars()

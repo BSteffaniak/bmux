@@ -55,8 +55,15 @@ impl Fetcher {
     }
 
     /// The bytes of `file`, which must be exactly `size` long; no more are read.
-    /// They stay in memory, so nothing unchecked reaches a disk.
-    pub fn file(&self, location: &RepositoryLocation, file: &str, size: u64) -> Result<Vec<u8>> {
+    /// They stay in memory, so nothing unchecked reaches a disk. `arrived` is
+    /// told how many there are so far.
+    pub fn file(
+        &self,
+        location: &RepositoryLocation,
+        file: &str,
+        size: u64,
+        arrived: &dyn Fn(u64),
+    ) -> Result<Vec<u8>> {
         let wrong_size = |actual| Error::Size {
             file: file.to_owned(),
             expected: size,
@@ -68,10 +75,13 @@ impl Fetcher {
             return Err(wrong_size(length));
         }
         let mut bytes = Vec::new();
-        reader
-            .take(size.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| read_error(location, &name, error))?;
+        Counted {
+            reader: reader.take(size.saturating_add(1)),
+            count: 0,
+            arrived,
+        }
+        .read_to_end(&mut bytes)
+        .map_err(|error| read_error(location, &name, error))?;
         if bytes.len() as u64 != size {
             return Err(wrong_size(bytes.len() as u64));
         }
@@ -130,6 +140,22 @@ impl Fetcher {
         }
         let client = builder.build()?;
         Ok(self.client.get_or_init(|| client))
+    }
+}
+
+/// A reader that says how much was read.
+struct Counted<'a, R> {
+    reader: R,
+    count: u64,
+    arrived: &'a dyn Fn(u64),
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buffer)?;
+        self.count += read as u64;
+        (self.arrived)(self.count);
+        Ok(read)
     }
 }
 

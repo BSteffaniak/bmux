@@ -75,3 +75,4 @@ pub use plan::{
 };
 pub use publish::{Keep, PublishOptions, PublishReport, PublishSource, publish};
 pub use repositories::{PluginRepositories, Probe, RepositoryInfo};
+pub use text::clean;

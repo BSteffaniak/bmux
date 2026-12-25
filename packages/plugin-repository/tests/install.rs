@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use bmux_plugin::{PLUGIN_SELECTION_FILE, discover_installed_artifacts};
 use bmux_plugin_repository::{
@@ -177,7 +178,16 @@ async fn a_library_that_is_not_what_the_index_states_is_refused() {
     // Nothing was installed and no download is left behind.
     assert_eq!(host.root_entries(), [""; 0]);
 
+    // One that is complete says how much of it has arrived.
     std::fs::write(&file, &good).unwrap();
+    let arrived = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&arrived);
+    host.stage_with(&plan, move |bytes| told.lock().unwrap().push(bytes))
+        .await
+        .unwrap();
+    let arrived = arrived.lock().unwrap().clone();
+    assert!(arrived.is_sorted(), "{arrived:?}");
+    assert_eq!(arrived.last(), Some(&plan.download_bytes));
     host.apply(&plan).await.unwrap();
     assert_eq!(host.active("example.one").await.as_deref(), Some("1.0.0"));
 }
