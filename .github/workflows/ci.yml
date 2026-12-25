@@ -740,6 +740,17 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
+      # bmux_cli's feature sets still filled hosted Linux runners' disks. None of its jobs use
+      # these preinstalled toolchains (the Android app has its own workflow). Never on a
+      # self-hosted machine, where they would be the owner's.
+      - name: Make room for bmux_cli's builds
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted' && matrix.package.name == 'cli'
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
+          df -h /
+
       - name: Test suite for ${{ matrix.package.name }}
         id: test-suite
         uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
@@ -768,8 +779,16 @@ jobs:
                   echo "Skipping {{matrix.package.name}}'s tests with simulator: it runs only inside simulations"
                   exit 0
                 fi
+                # Says how full bmux_cli's Linux jobs get: before, after and once cleaned.
+                room() {
+                  if [ "$RUNNER_OS" = Linux ] && [ "{{matrix.package.name}}" = cli ]; then
+                    echo "disk $1"; df -h /
+                  fi
+                }
+                room "before the tests"
                 status=0
                 {{if matrix.package.env}}{{matrix.package.env}} {{endif}}cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov test --no-report {{if runner.debug}}-vv {{endif}}--no-default-features {{clippier.feature-flags}}{{if matrix.package.cargo}} {{matrix.package.cargo}}{{endif}} --no-fail-fast || status=$?
+                room "after the tests"
                 # `--no-report` also turns off cargo-llvm-cov's own cleanup, so each feature set's
                 # instrumented package artifacts (bmux_cli's: a hundred linked test binaries) and
                 # coverage profiles stayed behind; nothing reads them, and bmux_cli's filled a
@@ -777,6 +796,7 @@ jobs:
                 # The matrix's package name lacks its `bmux_` prefix, so cargo is asked for the package.
                 cargo{{if matrix.package.nightly}} +nightly{{endif}} llvm-cov clean --profraw-only
                 cargo{{if matrix.package.nightly}} +nightly{{endif}} clean --package "$(cargo pkgid)" --target-dir "$(cargo metadata --format-version=1 --no-deps | jq -r .target_directory)/llvm-cov-target"
+                room "after the cleanup"
                 exit $status
               label: "Tests"
               strategy: "sequential"
