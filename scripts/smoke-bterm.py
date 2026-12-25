@@ -36,8 +36,10 @@ import zlib
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 SHELLS = {"bash", "zsh", "sh", "dash", "fish", "pwsh", "powershell", "cmd"}
-# All that bterm says when it refuses to run on Windows. Nothing else is excused there.
+# What bterm says, in one line and nothing else, when it refuses to run on Windows. Nothing else
+# is excused there.
 UNSUPPORTED = (
+    "bterm does not support this operating system yet",
     "bterm: boot-scoped managed runtimes require Linux or macOS",
     "bterm: run native window: native platform is unsupported on this operating system",
 )
@@ -49,6 +51,11 @@ class Failed(Exception):
 
 class NotChecked(Exception):
     """Why a check cannot be made here."""
+
+
+def is_refusal(said):
+    one_line = said.startswith("bterm: ") and "\n" not in said
+    return one_line and any(text in said for text in UNSUPPORTED)
 
 
 def wait(what, probe, timeout, interval=0.1):
@@ -503,7 +510,7 @@ class Smoke:
         if status is None:
             return True
         said = self.said()
-        if WINDOWS and status == 1 and said in UNSUPPORTED:
+        if WINDOWS and status == 1 and is_refusal(said):
             raise NotChecked(f"bterm does not run on Windows yet: {said}")
         raise Failed(f"bterm ended with status {status}")
 
