@@ -1159,8 +1159,11 @@ impl ImageRegistry {
         }
     }
 
-    /// A transmission's image data, loaded from its medium and checked against its format;
-    /// the Kitty error reply when it cannot be.
+    /// A transmission's image data, loaded from its medium and checked against its format, with
+    /// its width and height; the Kitty error reply when it cannot be.
+    ///
+    /// A PNG's size is the one in its header, as in Kitty, Ghostty and `WezTerm`: programs need
+    /// not give one, and one that differs is ignored.
     #[cfg(feature = "kitty")]
     fn load_kitty(
         format: crate::model::KittyFormat,
@@ -1169,7 +1172,7 @@ impl ImageRegistry {
         height: u32,
         details: &crate::model::KittyTransmitDetails,
         limit: usize,
-    ) -> Result<Vec<u8>, &'static str> {
+    ) -> Result<(Vec<u8>, u32, u32), &'static str> {
         use crate::model::KittyFormat;
         let data = crate::codec::kitty::medium::load(data, details, limit)?;
         let channels = match format {
@@ -1179,7 +1182,17 @@ impl ImageRegistry {
                 if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return Err("EINVAL: not PNG data");
                 }
-                return Ok(data);
+                let options = bmux_raster::png::Options {
+                    max_width: u32::MAX,
+                    max_height: u32::MAX,
+                    budget: limit as u64,
+                    text: false,
+                    icc_profile: false,
+                };
+                let (width, height) = bmux_raster::png::Decoder::new(&data, &options)
+                    .map(|png| (png.header().width, png.header().height))
+                    .map_err(|_| "EBADPNG: PNG data cannot be read")?;
+                return Ok((data, width, height));
             }
         };
         // Sizes come from the pane's output: never let their product overflow.
@@ -1191,7 +1204,7 @@ impl ImageRegistry {
         }) {
             return Err("EINVAL: image data does not match its size");
         }
-        Ok(data)
+        Ok((data, width, height))
     }
 
     /// Owe the pane's program Kitty's answer to a command about `image_id`: none for a command
@@ -1382,9 +1395,9 @@ impl ImageRegistry {
                         };
                     let quiet = details.quiet;
                     let display = details.display.clone();
-                    let data = match Self::load_kitty(format, data, width, height, &details, limit)
-                    {
-                        Ok(data) => data,
+                    let loaded = Self::load_kitty(format, data, width, height, &details, limit);
+                    let (data, width, height) = match loaded {
+                        Ok(loaded) => loaded,
                         Err(error) => {
                             let placement_id = display.as_ref().map_or(0, |p| p.placement_id);
                             self.kitty_reply(image_id, placement_id, quiet, Err(error));
@@ -1892,6 +1905,58 @@ mod tests {
             let image = registry.images().last().unwrap();
             assert_eq!(image.cell_size, ImageCellSize { cols, rows });
         }
+    }
+
+    /// A PNG has the size in its header, whether or not the program gives one, sent whole or in
+    /// parts; what is not a readable PNG is refused.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn kitty_png_sizes_come_from_the_png() {
+        use crate::codec::kitty::parse_command;
+        let png = bmux_raster::encode_png(40, 32, 4, &[9; 40 * 32 * 4]).unwrap();
+        let text = crate::codec::base64::base64_encode(&png);
+        let half = text.len() / 8 * 4;
+        let send = |registry: &mut ImageRegistry, body: &str| {
+            let at = ImagePosition { row: 0, col: 0 };
+            registry.handle_kitty_command(parse_command(body.as_bytes(), at).unwrap(), 8, 16);
+        };
+        for size in ["", ",s=40,v=32", ",s=7,v=900"] {
+            for parts in [
+                vec![format!("Ga=T,f=100,i=3{size};{text}")],
+                vec![
+                    format!("Ga=T,f=100,i=3{size},m=1;{}", &text[..half]),
+                    format!("Gm=0;{}", &text[half..]),
+                ],
+                vec![
+                    format!("Ga=t,f=100,i=3{size};{text}"),
+                    "Ga=p,i=3".to_owned(),
+                ],
+            ] {
+                let mut registry = ImageRegistry::default();
+                for part in &parts {
+                    send(&mut registry, part);
+                }
+                let [image] = registry.images() else {
+                    panic!("{parts:?} shows {} images", registry.images().len());
+                };
+                assert_eq!(
+                    (image.pixel_size.width, image.pixel_size.height),
+                    (40, 32),
+                    "{parts:?}"
+                );
+                assert_eq!(image.cell_size, ImageCellSize { cols: 5, rows: 2 });
+                let pixels = image.payload.pixels.as_ref().unwrap();
+                assert_eq!((pixels.width, pixels.height), (40, 32));
+            }
+        }
+        let mut registry = ImageRegistry::default();
+        let cut = crate::codec::base64::base64_encode(&png[..20]);
+        send(&mut registry, &format!("Ga=T,f=100,i=3,s=40,v=32;{cut}"));
+        assert!(registry.images().is_empty());
+        assert_eq!(
+            registry.take_replies(),
+            b"\x1b_Gi=3;EBADPNG: PNG data cannot be read\x1b\\"
+        );
     }
 
     /// A placement with a source rectangle shows that part of the image in its cells: the

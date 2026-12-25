@@ -27,7 +27,8 @@ unless they ask for quiet), so a program probing for support finds it. Images
 may be sent inline, zlib-compressed, or through a file, a temporary file
 (deleted
 once read) or, on Linux, a shared memory object; transmit-and-display (`a=T`)
-places the image at the cursor. Unicode placeholders and animation are not
+places the image at the cursor. A PNG (`f=100`) has the size it says itself,
+whatever `s=` and `v=` say. Unicode placeholders and animation are not
 supported.
 
 Applications can use the implemented image operations without a bmux-specific
@@ -292,6 +293,8 @@ Your terminal and the bmux server exchange images apart from the text of your pa
 says where an image is; your side then fetches the image itself in small pieces, unless it still
 has it. What that means for you:
 
+- Large images appear. Before, an image that took more than about 290 KB as PNG was never shown,
+  without a message; a screenshot or a photo easily takes more.
 - Text and keys go first. A large image over a slow connection appears a little later; it does
   not hold up your typing.
 - An image that moves (you scroll, zoom, or change tabs) is not sent again. Your side keeps the
