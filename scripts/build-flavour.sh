@@ -28,9 +28,15 @@ cd "$root"
 mode=build
 options=()
 target=()
+plain=no
+[ "${BMUX_FLAVOUR:-}" != plain ] || plain=yes
 while [ $# -gt 0 ]; do
   case "$1" in
-    --flavour | --install | --profile) options+=("$1" "$2"); shift 2 ;;
+    --flavour)
+      options+=("$1" "$2")
+      if [ "$2" = plain ]; then plain=yes; else plain=no; fi
+      shift 2 ;;
+    --install | --profile) options+=("$1" "$2"); shift 2 ;;
     --strict | --keep-symbols) options+=("$1"); shift ;;
     --target) target=(--target "$2"); shift 2 ;;
     --profile-only) mode=profile; shift ;;
@@ -43,16 +49,38 @@ shift
 train=()
 case "$what" in
   bmux)
-    # Each playbook in a sandbox of its own, as the playbook integration tests run them.
+    # Published builds do not contain the playbook plugin, so the training loads it as an
+    # installed library. A library works only in a bmux of its own build: both take
+    # BMUX_BUILD_ID, or this checkout's.
+    if [ "$plain" = no ]; then
+      packaged=$(python3 -B scripts/package-plugin.py --build --locked --release \
+        --implementation-manifest plugins/playbook-plugin/Cargo.toml --component frontend \
+        --artifact-id bmux_playbook_plugin-frontend \
+        --install-root "${CARGO_TARGET_DIR:-$root/target}/flavour/training-plugins" | tail -n 1)
+      # A plugin configured by its manifest needs the library named in it.
+      export BMUX_TRAINING_PLUGIN="${CARGO_TARGET_DIR:-$root/target}/flavour/training-plugin.toml"
+      for library in "$packaged"/*.dylib "$packaged"/*.so; do
+        [ ! -f "$library" ] || { printf 'entry = "%s"\n' "$library"; cat "$packaged/plugin.toml"; }
+      done >"$BMUX_TRAINING_PLUGIN"
+      test -s "$BMUX_TRAINING_PLUGIN"
+    fi
+    # Each playbook in a sandbox of its own, as the playbook integration tests run them. The
+    # one that counts the help's lines counts those of every plugin; published builds have fewer.
     play='d=$(mktemp -d); for x in config runtime data state logs; do mkdir -m 700 "$d/$x"; done;
-      BMUX_CONFIG_DIR=$d/config BMUX_RUNTIME_DIR=$d/runtime BMUX_DATA_DIR=$d/data
-      BMUX_STATE_DIR=$d/state BMUX_LOG_DIR=$d/logs BMUX_PLAYBOOK_ENV_MODE=clean
-      "$BIN" playbook run --json packages/cli/tests/fixtures/playbooks/'
+      printf "[plugins.sources.\"bmux.playbook\"]\nsource = \"dynamic\"\nmanifest = \"%s\"\n" \
+        "$BMUX_TRAINING_PLUGIN" >"$d/config/bmux.toml";
+      sed "/help_overlay.scroll. equals=.96/d" "packages/cli/tests/fixtures/playbooks/$playbook.dsl" >"$d/run.dsl";
+      export BMUX_CONFIG_DIR="$d/config" BMUX_RUNTIME_DIR="$d/runtime" BMUX_DATA_DIR="$d/data";
+      export BMUX_STATE_DIR="$d/state" BMUX_LOG_DIR="$d/logs" BMUX_PLAYBOOK_ENV_MODE=clean;
+      "$BIN" playbook run --json "$d/run.dsl"; status=$?; rm -rf "$d"; [ $status = 0 ] || exit $status'
     for playbook in echo_hello attach_sim_scrollback_selection attach_sim_pane_resize \
       attach_sim_help_overlay_scroll structured_reflow_scrollback; do
-      train+=(--train "$play$playbook.dsl"'; status=$?; rm -rf "$d"; exit $status')
+      train+=(--train "playbook=$playbook; $play")
     done
-    train+=(--train '"$BIN" --version && "$BIN" --help')
+    # Startup, only together with a playbook: training in which every command fails is an
+    # error, which this one must not hide.
+    train+=(--train "playbook=echo_hello; $play"'
+      "$BIN" --version && "$BIN" --help')
     # The arguments `clippier dist build` uses (clippier.toml [dist], release.yml build-args).
     cargo_args=(build --locked --profile release "${target[@]}" --package bmux_cli --bin bmux
       --no-default-features --features release)

@@ -347,6 +347,7 @@
               llvmProfileTools
               pkgs.pkg-config
               pkgs.git
+              pkgs.python3
             ]
             ++ pkgs.lib.optionals (flavour == "lean" && pkgs.stdenv.hostPlatform.isLinux) [
               pkgs.valgrind

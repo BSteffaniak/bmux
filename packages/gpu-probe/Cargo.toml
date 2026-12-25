@@ -25,3 +25,6 @@ fail-on-warnings = [
     "bmux_gpu/fail-on-warnings",
     "bmux_render_policy/fail-on-warnings",
 ]
+# Nothing of its own: a release builds bmux and this program with one `--features`
+# (release.yml), which must exist in both.
+release = []
