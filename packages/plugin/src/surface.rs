@@ -2283,7 +2283,7 @@ mod tests {
             damage::Damage,
             geometry::Rect,
             gpu_layer::{GpuContextToken, GpuLayer},
-            image::ImagePayload,
+            image::{ImageContribution, ImagePayload},
             native_picture::{NativeProjections, PictureCapabilities},
             presentation::PresentationState,
         };
@@ -2297,6 +2297,11 @@ mod tests {
 
         let area = Rect::new(0, 0, 8, 4);
         let source: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(());
+        let fallback = ImagePayload::Png {
+            bytes: b"fallback".to_vec().into(),
+            width: 1,
+            height: 1,
+        };
         let mut state = PresentationState::new(area);
         state.set_picture_capabilities(declared);
         let prepared = state
@@ -2309,11 +2314,7 @@ mod tests {
                     clip: area,
                     z: 0,
                     generation: 1,
-                    fallback: Some(ImagePayload::Png {
-                        bytes: b"fallback".to_vec().into(),
-                        width: 1,
-                        height: 1,
-                    }),
+                    fallback: Some(fallback.clone()),
                 });
             })
             .unwrap();
@@ -2325,7 +2326,13 @@ mod tests {
         let bytes = bmux_plugin_sdk::encode_service_message(&surface).unwrap();
         let read: EmbeddedSurface = bmux_plugin_sdk::decode_service_message(&bytes).unwrap();
         assert_eq!(read, surface);
-        assert!(bytes.windows(8).any(|part| part == b"fallback"));
+        let [ImageContribution::Present(image)] = &read.frame.images[..] else {
+            panic!(
+                "the fallback, for whoever shows it: {:?}",
+                read.frame.images
+            );
+        };
+        assert_eq!((image.key.as_str(), &image.payload), ("view", &fallback));
     }
 
     #[test]
