@@ -214,7 +214,21 @@ impl Runtime {
         self.modules
             .by_name
             .insert((self.realm, name.to_string()), idx);
-        let mut requested = Vec::new();
+        match self.load_requests(name, requests) {
+            Ok(requested) => self.modules.records[idx].requested = requested,
+            Err(error) => {
+                // Neither this module nor what loaded since (which may import it) can link, so
+                // the next import of them must load them again.
+                self.modules.by_name.retain(|_, module| *module < idx);
+                return Err(error);
+            }
+        }
+        Ok(idx)
+    }
+
+    /// Loads the modules `name` imports; returns their indices.
+    fn load_requests(&mut self, name: &str, requests: Vec<Rc<str>>) -> Result<Vec<usize>, JsError> {
+        let mut requested = Vec::with_capacity(requests.len());
         for spec in requests {
             let realm = super::Realm(self.realm);
             let loaded = self.module_loader.as_mut().map_or_else(
@@ -230,8 +244,7 @@ impl Runtime {
             };
             requested.push(self.load_module(&resolved, &src)?);
         }
-        self.modules.records[idx].requested = requested;
-        Ok(idx)
+        Ok(requested)
     }
 
     fn resolve_export(&self, m: usize, name: Atom, set: &mut Vec<(usize, Atom)>) -> Resolution {

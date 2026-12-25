@@ -126,3 +126,28 @@ fn object_views_run_no_script() {
         Some(ObjectView::Boxed(Value::Bool(true)))
     ));
 }
+
+#[test]
+fn a_module_whose_dependency_is_missing_fails_every_time() {
+    let mut rt = runtime();
+    let there = std::rc::Rc::new(std::cell::Cell::new(false));
+    let missing = std::rc::Rc::clone(&there);
+    rt.set_module_loader(Box::new(move |specifier, _| match specifier {
+        "a" => Ok((
+            "a".to_string(),
+            "import 'b'; import { x } from 'c'; globalThis.x = x;".to_string(),
+        )),
+        "b" => Ok(("b".to_string(), "import 'a';".to_string())),
+        "c" if missing.get() => Ok(("c".to_string(), "export const x = 1;".to_string())),
+        _ => Err(format!("no module {specifier}")),
+    }));
+    let source = "globalThis.failures = 0;
+        for (const name of ['a', 'a', 'b']) await import(name).catch(() => { failures++; });";
+    rt.eval_module(source, "main").unwrap();
+    let failures = rt.get_global("failures").unwrap();
+    assert!(matches!(failures, Value::Number(3.0)), "{failures:?}");
+    there.set(true);
+    rt.eval_module("await import('a');", "again").unwrap();
+    let x = rt.get_global("x").unwrap();
+    assert!(matches!(x, Value::Number(1.0)), "{x:?}");
+}
