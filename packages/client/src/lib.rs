@@ -35,7 +35,6 @@ pub use transport_connector::{
     TransportOrigin,
 };
 
-use bmux_attach_image_protocol::CompressionId;
 use bmux_attach_layout_protocol::{
     AttachPaneChunk, AttachPaneInputMode, AttachPaneMouseProtocol, AttachScene, PaneLayoutNode,
     PaneSummary,
@@ -46,6 +45,9 @@ use bmux_config::{
 };
 pub use bmux_ipc::ErrorClass;
 pub use bmux_ipc::Event as ServerEvent;
+use bmux_ipc::compression_policy::{
+    ConnectionLocality, compression_capabilities, negotiated_frame_codec,
+};
 use bmux_ipc::transport::{
     ErasedIpcStream, ErasedIpcStreamReader, ErasedIpcStreamWriter, IpcStreamReader,
     IpcStreamWriter, IpcTransportError, IpcWriteTiming, LocalIpcStream,
@@ -300,6 +302,7 @@ pub struct BmuxClient {
     /// Set when a transport connector opened this client; `None` is the local
     /// socket default.
     transport_origin: Option<TransportOrigin>,
+    locality: ConnectionLocality,
     transport_failure: TransportFailure,
     stream: ClientStream,
     timeout: Duration,
@@ -315,6 +318,20 @@ enum ClientStream {
 }
 
 impl ClientStream {
+    fn enable_frame_compression(
+        &mut self,
+        codec: Arc<dyn bmux_ipc::compression::CompressionCodec>,
+    ) {
+        match self {
+            // A local connection compresses nothing.
+            Self::Local(_) => {}
+            Self::Bridge(stream) => {
+                stream.enable_frame_compression(codec);
+                stream.enable_frame_decompression();
+            }
+        }
+    }
+
     async fn send_envelope_with_timing(
         &mut self,
         envelope: &Envelope,
@@ -406,10 +423,18 @@ impl BmuxClient {
         principal_id: Uuid,
     ) -> Result<Self> {
         let stream = connect_local(endpoint).await?;
-        Self::connect_with_stream(stream, timeout, client_name, principal_id).await
+        Self::connect_with_stream(
+            stream,
+            timeout,
+            client_name,
+            principal_id,
+            ConnectionLocality::Local,
+        )
+        .await
     }
 
-    /// Connect over an already-established framed duplex stream.
+    /// Connect over an already-established framed duplex stream, which leads to
+    /// where `locality` says.
     ///
     /// # Errors
     ///
@@ -419,12 +444,14 @@ impl BmuxClient {
         timeout: Duration,
         client_name: impl Into<String>,
         principal_id: Uuid,
+        locality: ConnectionLocality,
     ) -> Result<Self> {
         Self::connect_with_stream(
             ClientStream::Bridge(stream),
             timeout,
             client_name,
             principal_id,
+            locality,
         )
         .await
     }
@@ -434,6 +461,7 @@ impl BmuxClient {
         timeout: Duration,
         client_name: impl Into<String>,
         principal_id: Uuid,
+        locality: ConnectionLocality,
     ) -> Result<Self> {
         let client_name = client_name.into();
         let mut client = Self {
@@ -444,11 +472,13 @@ impl BmuxClient {
             negotiated_protocol: None,
             checked_service_contracts: false,
             transport_origin: None,
+            locality,
             transport_failure: TransportFailure::default(),
         };
 
         let mut capabilities = default_supported_capabilities();
         capabilities.push(bmux_ipc::CAPABILITY_LOCAL_TERMINAL_V1.to_owned());
+        capabilities.extend(compression_capabilities(locality));
         let handshake_attempt = client
             .request(Request::Hello {
                 contract: ProtocolContract::current(capabilities),
@@ -460,6 +490,10 @@ impl BmuxClient {
         match handshake_attempt {
             Ok(ResponsePayload::HelloNegotiated { negotiated }) => {
                 client.negotiated_protocol = Some(negotiated);
+                // The server's reply to the handshake was the last plain frame.
+                if let Some(codec) = negotiated_codec(client.negotiated_protocol.as_ref()) {
+                    client.stream.enable_frame_compression(codec);
+                }
                 Ok(client)
             }
             Ok(ResponsePayload::HelloIncompatible { reason }) => {
@@ -1197,6 +1231,7 @@ fn format_stream_disconnect_reason(error: &IpcTransportError) -> String {
 pub struct StreamingBmuxClient {
     checked_service_contracts: bool,
     transport_origin: Option<TransportOrigin>,
+    locality: ConnectionLocality,
     writer: StreamingClientWriter,
     timeout: Duration,
     next_request_id: u64,
@@ -1253,13 +1288,6 @@ impl StreamingClientReader {
             Self::Bridge(reader) => reader.recv_envelope().await,
         }
     }
-
-    const fn enable_frame_compression(&mut self) {
-        match self {
-            Self::Local(reader) => reader.enable_frame_compression(),
-            Self::Bridge(reader) => reader.enable_frame_compression(),
-        }
-    }
 }
 
 impl StreamingBmuxClient {
@@ -1282,10 +1310,12 @@ impl StreamingBmuxClient {
             negotiated_protocol,
             checked_service_contracts,
             transport_origin,
+            locality,
             transport_failure,
         } = client;
 
-        let (mut reader, mut writer) = match stream {
+        // Both halves keep the frame compression the handshake agreed on.
+        let (reader, writer) = match stream {
             ClientStream::Local(local_stream) => {
                 let (reader, writer) = local_stream.into_split();
                 (
@@ -1301,21 +1331,6 @@ impl StreamingBmuxClient {
                 )
             }
         };
-
-        // Enable frame compression if negotiated.
-        if let Some(ref negotiated) = negotiated_protocol
-            && let Some(codec) = resolve_frame_codec_from_capabilities(&negotiated.capabilities)
-        {
-            match &mut writer {
-                StreamingClientWriter::Local(writer) => {
-                    writer.enable_frame_compression(codec.clone());
-                }
-                StreamingClientWriter::Bridge(writer) => {
-                    writer.enable_frame_compression(codec.clone());
-                }
-            }
-            reader.enable_frame_compression();
-        }
 
         let pending: PendingMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
         let timed_out: TimedOutMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
@@ -1346,6 +1361,7 @@ impl StreamingBmuxClient {
         Ok(Self {
             checked_service_contracts,
             transport_origin,
+            locality,
             writer,
             timeout,
             next_request_id,
@@ -1376,6 +1392,12 @@ impl StreamingBmuxClient {
     #[must_use]
     pub fn transport_failure(&self) -> TransportFailure {
         self.transport_failure.clone()
+    }
+
+    /// Where this connection's server is.
+    #[must_use]
+    pub const fn locality(&self) -> ConnectionLocality {
+        self.locality
     }
 
     /// Whether this client reached its server without a transport connector.
@@ -2219,26 +2241,12 @@ const fn response_kind_name(response: &Response) -> &'static str {
     }
 }
 
-/// Resolve a frame compression codec from negotiated capability strings.
-///
-/// Prefers lz4 for frames (fastest), falls back to zstd.
-fn resolve_frame_codec_from_capabilities(
-    capabilities: &[String],
+/// The codec this connection's frames are compressed with, if both ends agreed on one.
+fn negotiated_codec(
+    negotiated: Option<&NegotiatedProtocol>,
 ) -> Option<Arc<dyn bmux_ipc::compression::CompressionCodec>> {
-    use bmux_ipc::compression;
-    if capabilities
-        .iter()
-        .any(|c| c == bmux_ipc::CAPABILITY_COMPRESSION_FRAME_LZ4)
-    {
-        compression::resolve_codec(CompressionId::Lz4).map(Arc::from)
-    } else if capabilities
-        .iter()
-        .any(|c| c == bmux_ipc::CAPABILITY_COMPRESSION_FRAME_ZSTD)
-    {
-        compression::resolve_codec(CompressionId::Zstd).map(Arc::from)
-    } else {
-        None
-    }
+    let id = negotiated_frame_codec(&negotiated?.capabilities);
+    bmux_ipc::compression::resolve_codec(id).map(Arc::from)
 }
 
 /// Open the local endpoint. Inside a dynamic plugin library this process's
@@ -2368,12 +2376,96 @@ impl<T> std::future::Future for ClientTask<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BmuxClient, ClientStream, ConnectionPoolAcquireError, ConnectionPoolLimits,
-        EndpointConnectionPool, StreamingBmuxClient,
+        BmuxClient, ClientStream, ConnectionLocality, ConnectionPoolAcquireError,
+        ConnectionPoolLimits, EndpointConnectionPool, StreamingBmuxClient,
     };
     use bmux_ipc::transport::ErasedIpcStream;
     use std::time::Duration;
     use switchy_uuid::Uuid;
+
+    /// Reads and writes what the handshake agreed on, before and after the client streams.
+    #[switchy_async::test]
+    async fn a_remote_connection_is_compressed_when_both_ends_allow_it() {
+        use bmux_attach_image_protocol::CompressionId;
+        use bmux_ipc::compression_policy::{
+            CompressionPolicy, compression_capabilities, negotiated_frame_codec,
+        };
+        use bmux_ipc::{
+            Envelope, EnvelopeKind, InvokeServiceKind, ProtocolContract, Request, Response,
+            ResponsePayload,
+        };
+
+        let on = ConnectionLocality::Remote(CompressionPolicy::default());
+        let off = ConnectionLocality::Remote(CompressionPolicy {
+            enabled: false,
+            ..CompressionPolicy::default()
+        });
+        for (near, far, expected) in [
+            (on, on, CompressionId::Lz4),
+            (on, off, CompressionId::None),
+            (off, on, CompressionId::None),
+            (ConnectionLocality::Local, on, CompressionId::None),
+        ] {
+            let (stream, peer) = switchy_async::io::duplex(1 << 20);
+            let text = b"the same line of text again\n".repeat(5000);
+            let answer = text.clone();
+            let server = switchy_async::task::spawn(async move {
+                let mut peer = ErasedIpcStream::new(Box::new(peer));
+                let answered = |request: &Envelope, payload| {
+                    let payload = bmux_ipc::encode(&Response::Ok(payload)).unwrap();
+                    Envelope::new(request.request_id, EnvelopeKind::Response, payload)
+                };
+                let hello = peer.recv_envelope().await.unwrap();
+                let Request::Hello { contract, .. } = bmux_ipc::decode(&hello.payload).unwrap()
+                else {
+                    panic!("the first request is hello");
+                };
+                let mut own = bmux_ipc::default_supported_capabilities();
+                own.extend(compression_capabilities(far));
+                let negotiated = bmux_ipc::negotiate_protocol(
+                    &contract,
+                    &ProtocolContract::current(own),
+                    bmux_ipc::CORE_PROTOCOL_CAPABILITIES,
+                )
+                .unwrap();
+                let agreed = negotiated_frame_codec(&negotiated.capabilities);
+                let reply = ResponsePayload::HelloNegotiated { negotiated };
+                peer.send_envelope(&answered(&hello, reply)).await.unwrap();
+                if let Some(codec) = bmux_ipc::compression::resolve_codec(agreed) {
+                    peer.enable_frame_compression(codec.into());
+                    peer.enable_frame_decompression();
+                }
+                while let Ok(request) = peer.recv_envelope().await {
+                    let payload = answer.clone();
+                    let reply = answered(&request, ResponsePayload::ServiceInvoked { payload });
+                    peer.send_envelope(&reply).await.unwrap();
+                }
+                agreed
+            });
+            let mut client = BmuxClient::connect_with_bridge_stream(
+                ErasedIpcStream::new(Box::new(stream)),
+                Duration::from_secs(10),
+                "compression-test",
+                Uuid::new_v4(),
+                near,
+            )
+            .await
+            .unwrap();
+            let query = InvokeServiceKind::Query;
+            for _ in 0..2 {
+                let read = client.invoke_service_raw("test", query, "test/v1", "text", Vec::new());
+                assert_eq!(read.await.unwrap(), text);
+            }
+            let mut client = StreamingBmuxClient::from_client(client).unwrap();
+            assert_eq!(client.locality(), near);
+            for _ in 0..2 {
+                let read = client.invoke_service_raw("test", query, "test/v1", "text", Vec::new());
+                assert_eq!(read.await.unwrap(), text);
+            }
+            drop(client);
+            assert_eq!(server.await.unwrap(), expected);
+        }
+    }
 
     mod error_class {
         use super::super::{
@@ -2687,6 +2779,7 @@ mod tests {
             negotiated_protocol: None,
             checked_service_contracts: false,
             transport_origin: None,
+            locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),
         };
         let previous = client.set_request_timeout(Duration::from_secs(30));
@@ -2724,6 +2817,7 @@ mod tests {
                         negotiated_protocol: None,
                         checked_service_contracts: false,
                         transport_origin: None,
+                        locality: ConnectionLocality::Local,
                         transport_failure: crate::TransportFailure::default(),
                     })
                 },
@@ -2767,6 +2861,7 @@ mod tests {
                 }),
                 checked_service_contracts: false,
                 transport_origin: None,
+                locality: ConnectionLocality::Local,
                 transport_failure: crate::TransportFailure::default(),
             }
         };
@@ -2793,6 +2888,7 @@ mod tests {
             negotiated_protocol: None,
             checked_service_contracts: false,
             transport_origin: None,
+            locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),
         };
         (
@@ -2978,6 +3074,7 @@ mod tests {
             negotiated_protocol: None,
             checked_service_contracts: false,
             transport_origin: None,
+            locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),
         };
 

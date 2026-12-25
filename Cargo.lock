@@ -7564,7 +7564,6 @@ dependencies = [
 name = "bmux_server"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_attach_image_protocol",
  "bmux_attach_token_state",
  "bmux_codec",
  "bmux_config",

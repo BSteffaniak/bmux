@@ -24,7 +24,6 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 # Internal bmux packages
-bmux_attach_image_protocol  = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_config                 = { workspace = true }
 bmux_ipc                    = { workspace = true }
@@ -45,6 +44,7 @@ switchy_uuid         = { workspace = true }
 [dev-dependencies]
 bmux_server = { workspace = true }
 # The IPC transport benchmark.
+bmux_attach_image_protocol = { workspace = true }
 bmux_bench         = { workspace = true }
 bmux_image         = { workspace = true, features = ["compression-zstd"] }
 bmux_ipc           = { workspace = true, features = ["compression"] }
@@ -65,7 +65,6 @@ default = ["serde"]
 
 # Development features
 fail-on-warnings = [
-    "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_attach_layout_protocol/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
     "bmux_config/fail-on-warnings",

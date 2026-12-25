@@ -24300,6 +24300,7 @@ mod tests {
             std::time::Duration::from_secs(2),
             "surface-test",
             switchy_uuid::Uuid::new_v4(),
+            bmux_ipc::compression_policy::ConnectionLocality::Local,
         )
         .await
         .unwrap();
@@ -27556,6 +27557,7 @@ mod tests {
             std::time::Duration::from_secs(2),
             "focus-test",
             Uuid::new_v4(),
+            bmux_ipc::compression_policy::ConnectionLocality::Local,
         )
         .await
         .unwrap();
@@ -35669,6 +35671,7 @@ server_timeout = 2345
             Duration::from_secs(5),
             "retarget-test",
             self_client_id,
+            bmux_ipc::compression_policy::ConnectionLocality::Local,
         )
         .await
         .expect("connect test client");

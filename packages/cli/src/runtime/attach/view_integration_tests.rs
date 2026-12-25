@@ -65,6 +65,7 @@ async fn scoped_layouts_have_private_buses_focus_and_monotonic_revisions() {
         Duration::from_secs(2),
         "view-test",
         Uuid::new_v4(),
+        bmux_ipc::compression_policy::ConnectionLocality::Local,
     )
     .await
     .unwrap();

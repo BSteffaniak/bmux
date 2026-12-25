@@ -4,10 +4,13 @@
 
 //! Server component for bmux terminal multiplexer.
 
-use bmux_attach_image_protocol::CompressionId;
 use bmux_attach_token_state::{AttachGrant, AttachTokenValidationError};
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context, Result};
+use bmux_ipc::compression::resolve_codec;
+use bmux_ipc::compression_policy::{
+    CompressionPolicy, ConnectionLocality, compression_capabilities, negotiated_frame_codec,
+};
 use bmux_ipc::transport::{ErasedIpcStream, IpcTransportError, LocalIpcListener};
 use bmux_ipc::{
     CORE_PROTOCOL_CAPABILITIES, Envelope, EnvelopeKind, ErrorCode, ErrorResponse, Event,
@@ -325,6 +328,10 @@ struct ServerState {
     event_push_clients: AsyncMutex<BTreeSet<ClientId>>,
     retained_wire_events: Arc<RetainedWireEvents>,
     client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>>,
+    /// The capabilities each connection negotiated, offered to plugins.
+    client_capabilities: Arc<Mutex<BTreeMap<ClientId, Arc<[String]>>>>,
+    /// What this server compresses on admitted streams.
+    compression: CompressionPolicy,
     server_control_principal_id: Uuid,
     handshake_timeout: Duration,
     service_registry: Mutex<ServiceRegistry>,
@@ -1853,7 +1860,7 @@ impl BmuxServer {
 
     /// The host ports this server offers every plugin activation, in either
     /// packaging mode: its wire-event sink, the principals it bound to
-    /// connected clients, its stream ingress, its performance capture
+    /// connected clients and the capabilities it negotiated with them, its stream ingress, its performance capture
     /// settings, its attach tokens and its shutdown progress.
     #[must_use]
     pub fn host_port_binder(&self) -> Arc<bmux_plugin::ActivationBinder> {
@@ -1875,6 +1882,12 @@ impl BmuxServer {
             bmux_plugin::connection_principals::offer(
                 capabilities,
                 Arc::new(move |client| principals.lock().ok()?.get(&ClientId(client)).copied()),
+            )
+            .map_err(protocol)?;
+            let negotiated = Arc::clone(&state.client_capabilities);
+            bmux_plugin::connection_capabilities::offer(
+                capabilities,
+                Arc::new(move |client| negotiated.lock().ok()?.get(&ClientId(client)).cloned()),
             )
             .map_err(protocol)?;
             bmux_plugin::stream_admission::offer(capabilities, state.stream_ingress.clone())
@@ -1916,6 +1929,7 @@ impl BmuxServer {
         snapshot_manager: Option<()>,
         _shell_integration_root: Option<std::path::PathBuf>,
         server_control_principal_id: Uuid,
+        compression: CompressionPolicy,
     ) -> Self {
         // `snapshot_manager` is retained on the API for backward
         // compatibility but is ignored: snapshot persistence belongs to
@@ -1990,6 +2004,8 @@ impl BmuxServer {
                 remote_access,
                 connections,
                 client_principals,
+                client_capabilities: Arc::default(),
+                compression,
                 server_control_principal_id,
                 handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
                 service_registry: Mutex::new(ServiceRegistry::default()),
@@ -2016,7 +2032,13 @@ impl BmuxServer {
     /// Create a server with an explicit endpoint.
     #[must_use]
     pub fn new(endpoint: IpcEndpoint) -> Self {
-        Self::new_with_snapshot(endpoint, None, None, Uuid::new_v4())
+        Self::new_with_snapshot(
+            endpoint,
+            None,
+            None,
+            Uuid::new_v4(),
+            CompressionPolicy::default(),
+        )
     }
 
     /// Create a server with endpoint derived from config paths.
@@ -2089,6 +2111,7 @@ impl BmuxServer {
             snapshot_manager,
             shell_integration_root,
             server_control_principal_id,
+            config.behavior.compression.policy(),
         )
         .with_ipc_security(ConfigPaths::local_ipc_policy())
     }
@@ -3493,6 +3516,61 @@ mod admission_tests {
         );
     }
 
+    /// An admitted stream may lead to another machine, so its frames are compressed once both
+    /// ends agreed; plugins see what was agreed for as long as the client is connected.
+    #[switchy_async::test]
+    async fn admitted_streams_negotiate_compression_and_local_ones_do_not() {
+        let effects = Arc::default();
+        let server = server_with_routes(&effects);
+        register_authorizer(&server, vec![RouteAccess::Observe]);
+        for admitted in [true, false] {
+            let subject = Uuid::new_v4();
+            let (binding, _revocation) = StreamAdmissionBinding::new(subject, Uuid::new_v4());
+            let (client, host) = switchy_async::io::duplex(1 << 20);
+            let permit = ConnectionSlot::try_acquire(&server.state.transport_admission).unwrap();
+            let task = switchy_async::task::spawn(handle_connection(
+                Arc::clone(&server.state),
+                server.shutdown_tx.clone(),
+                ErasedIpcStream::new(Box::new(host)),
+                admitted.then_some(binding),
+                Arc::new(permit),
+            ));
+            let mut peer = ErasedIpcStream::new(Box::new(client));
+            let mut capabilities = default_supported_capabilities();
+            capabilities.extend(compression_capabilities(ConnectionLocality::Remote(
+                CompressionPolicy::default(),
+            )));
+            let request = Request::Hello {
+                contract: ProtocolContract::current(capabilities),
+                client_name: "test".into(),
+                principal_id: subject,
+            };
+            let Response::Ok(ResponsePayload::HelloNegotiated { negotiated }) =
+                call(&mut peer, 1, &request).await
+            else {
+                panic!("the handshake succeeds");
+            };
+            let codec = resolve_codec(negotiated_frame_codec(&negotiated.capabilities));
+            assert_eq!(codec.is_some(), admitted && cfg!(feature = "compression"));
+            if let Some(codec) = codec {
+                peer.enable_frame_compression(codec.into());
+                peer.enable_frame_decompression();
+            }
+            assert_eq!(
+                call(&mut peer, 2, &Request::Ping).await,
+                Response::Ok(ResponsePayload::Pong)
+            );
+            let known = || {
+                let clients = server.state.client_capabilities.lock().unwrap();
+                clients.values().cloned().collect::<Vec<_>>()
+            };
+            assert_eq!(known(), [Arc::from(negotiated.capabilities)]);
+            drop(peer);
+            let _ = task.await.unwrap();
+            assert_eq!(known(), Vec::<Arc<[String]>>::new());
+        }
+    }
+
     #[test]
     fn full_server_refuses_admitted_streams() {
         let server = BmuxServer::new(IpcEndpoint::unix_socket("full-server-test"));
@@ -3593,9 +3671,8 @@ async fn handle_connection(
     let client_id = ClientId::new();
     let client_principal_id: Uuid;
     let supports_service_contract_v2: bool;
-    let negotiated_frame_codec: Option<
-        std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>,
-    >;
+    let negotiated_capabilities: Arc<[String]>;
+    let frame_codec: Option<std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>>;
 
     // ── Handshake (serial, before split) ─────────────────────────────────
 
@@ -3634,6 +3711,12 @@ async fn handle_connection(
         if admitted.is_none() && state.local_terminal_bound.get().is_some() {
             capabilities.push(bmux_ipc::CAPABILITY_LOCAL_TERMINAL_V1.to_owned());
         }
+        // An admitted stream may come from another machine; a local one never does.
+        capabilities.extend(compression_capabilities(if admitted.is_some() {
+            ConnectionLocality::Remote(state.compression)
+        } else {
+            ConnectionLocality::Local
+        }));
         let server_contract = ProtocolContract::current(capabilities);
         match negotiate_protocol(&contract, &server_contract, CORE_PROTOCOL_CAPABILITIES) {
             Ok(negotiated) => {
@@ -3648,8 +3731,9 @@ async fn handle_connection(
                     negotiated.capabilities.join(",")
                 );
                 // Resolve frame compression codec from negotiated capabilities.
-                negotiated_frame_codec =
-                    resolve_frame_codec_from_capabilities(&negotiated.capabilities);
+                frame_codec =
+                    resolve_codec(negotiated_frame_codec(&negotiated.capabilities)).map(Arc::from);
+                negotiated_capabilities = negotiated.capabilities.as_slice().into();
                 send_ok(
                     &mut stream,
                     first_envelope.request_id,
@@ -3688,6 +3772,11 @@ async fn handle_connection(
             .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.insert(client_id, client_principal_id);
     }
+    state
+        .client_capabilities
+        .lock()
+        .map_err(|_| bmux_error::err!("client capability map lock poisoned"))?
+        .insert(client_id, negotiated_capabilities);
     // Plugins learn of the connection before it runs any request.
     state
         .connections
@@ -3705,7 +3794,7 @@ async fn handle_connection(
     let (mut reader, writer) = stream.into_split();
 
     // Enable frame compression if negotiated.
-    if negotiated_frame_codec.is_some() {
+    if frame_codec.is_some() {
         reader.enable_frame_compression();
         // The writer is used via write_raw_frame with pre-encoded frames,
         // so we don't set a codec on it — compression happens at the
@@ -3746,7 +3835,7 @@ async fn handle_connection(
         client_id,
         client_principal_id,
         frame_tx: control_tx.clone(),
-        frame_codec: negotiated_frame_codec.clone(),
+        frame_codec: frame_codec.clone(),
         supports_service_contract_v2,
     };
     let mut lanes = ConnectionLanes::default();
@@ -3806,7 +3895,7 @@ async fn handle_connection(
                     format!("failed parsing request: {error:#}"),
                     &mut connection_shutdown,
                     Duration::from_secs(5),
-                    negotiated_frame_codec.as_deref(),
+                    frame_codec.as_deref(),
                 ).await?;
                 continue;
             }
@@ -3836,7 +3925,7 @@ async fn handle_connection(
                 message,
                 &mut connection_shutdown,
                 Duration::from_secs(5),
-                negotiated_frame_codec.as_deref(),
+                frame_codec.as_deref(),
             ).await?;
             continue;
         }
@@ -3904,13 +3993,13 @@ async fn handle_connection(
                 replay_retained_plugin_state_to_client(
                     &state,
                     &control_tx,
-                    negotiated_frame_codec.as_deref(),
+                    frame_codec.as_deref(),
                 ),
             ).await.context("writer stalled during retained-state replay")?;
             let retained_ready = Arc::clone(&retained_registration.ready);
             let push_control_tx = control_tx.clone();
             let push_bulk_tx = bulk_tx.clone();
-            let push_frame_codec = negotiated_frame_codec.clone();
+            let push_frame_codec = frame_codec.clone();
             let push_state = Arc::clone(&state);
             let push_client_id = client_id;
             let push_admitted = admitted.is_some();
@@ -4144,6 +4233,11 @@ async fn handle_connection(
             .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.remove(&client_id);
     }
+    state
+        .client_capabilities
+        .lock()
+        .map_err(|_| bmux_error::err!("client capability map lock poisoned"))?
+        .remove(&client_id);
     unsubscribe_events(&state, client_id)?;
 
     request_result
@@ -5615,28 +5709,6 @@ async fn send_response_via_channel(
         frame_encode: frame_encode_us,
         writer_queue: queue_started.elapsed().as_micros(),
     })
-}
-
-/// Resolve a frame compression codec from negotiated capability strings.
-///
-/// Prefers lz4 for frames (fastest), falls back to zstd.
-fn resolve_frame_codec_from_capabilities(
-    capabilities: &[String],
-) -> Option<std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>> {
-    use bmux_ipc::compression;
-    if capabilities
-        .iter()
-        .any(|c| c == bmux_ipc::CAPABILITY_COMPRESSION_FRAME_LZ4)
-    {
-        compression::resolve_codec(CompressionId::Lz4).map(std::sync::Arc::from)
-    } else if capabilities
-        .iter()
-        .any(|c| c == bmux_ipc::CAPABILITY_COMPRESSION_FRAME_ZSTD)
-    {
-        compression::resolve_codec(CompressionId::Zstd).map(std::sync::Arc::from)
-    } else {
-        None
-    }
 }
 
 /// Returns `true` when `err` was caused by the IPC frame payload exceeding the

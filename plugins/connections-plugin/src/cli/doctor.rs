@@ -26,6 +26,7 @@ use bmux_client::{BmuxClient, ClientError};
 use bmux_connections_plugin_api::hosting_state;
 use bmux_connections_plugin_api::hosting_types::Observation;
 use bmux_error::Result;
+use bmux_ipc::compression_policy::{CompressionPolicy, ConnectionLocality};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_remote_transport::transport::links::StreamKind;
 use serde_json::{Value, json};
@@ -699,6 +700,7 @@ async fn admit_and_call(
             timeout,
             "bmux-remote-doctor".to_owned(),
             resolved.known.principal,
+            ConnectionLocality::Remote(CompressionPolicy::default()),
         )
         .await
         .map_err(bmux_error::Error::new)

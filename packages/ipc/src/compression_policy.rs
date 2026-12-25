@@ -20,8 +20,8 @@ use bmux_attach_image_protocol::CompressionId;
 pub enum ConnectionLocality {
     /// This machine.
     Local,
-    /// Another machine, or a stream that may lead to one.
-    Remote,
+    /// Another machine, or a stream that may lead to one, compressed as this end's policy allows.
+    Remote(CompressionPolicy),
 }
 
 /// Which codec large payloads are compressed with on their own, before they are framed.
@@ -55,11 +55,11 @@ impl Default for CompressionPolicy {
 
 /// The compression capabilities to advertise on a connection.
 #[must_use]
-pub fn compression_capabilities(
-    locality: ConnectionLocality,
-    policy: CompressionPolicy,
-) -> Vec<String> {
-    if locality == ConnectionLocality::Local || !policy.enabled {
+pub fn compression_capabilities(locality: ConnectionLocality) -> Vec<String> {
+    let ConnectionLocality::Remote(policy) = locality else {
+        return Vec::new();
+    };
+    if !policy.enabled {
         return Vec::new();
     }
     let payload = |codec| match policy.payloads {
@@ -168,7 +168,7 @@ mod tests {
     }
 
     fn remote(policy: CompressionPolicy) -> Vec<String> {
-        compression_capabilities(ConnectionLocality::Remote, policy)
+        compression_capabilities(ConnectionLocality::Remote(policy))
     }
 
     /// What a build before this policy advertised on every connection.
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_local_connection_compresses_nothing_whatever_the_other_end_says() {
-        let local = compression_capabilities(ConnectionLocality::Local, AUTO);
+        let local = compression_capabilities(ConnectionLocality::Local);
         assert_eq!(local, Vec::<String>::new());
         for other in [remote(AUTO), older_peer()] {
             let none = (CompressionId::None, CompressionId::None);

@@ -396,6 +396,23 @@ impl TestHost {
         }))
     }
 
+    /// Offer plugins loaded afterwards the capabilities negotiated with
+    /// connected clients, as a server does (see
+    /// [`bmux_plugin::connection_capabilities`]).
+    #[must_use]
+    pub fn connection_capabilities(
+        self,
+        lookup: bmux_plugin::connection_capabilities::CapabilitiesLookup,
+    ) -> Self {
+        self.host_port(Arc::new(move |_scope, capabilities| {
+            bmux_plugin::connection_capabilities::offer(capabilities, Arc::clone(&lookup)).map_err(
+                |error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                },
+            )
+        }))
+    }
+
     /// Offer plugins loaded afterwards the host ports `binder` offers each
     /// activation (see [`bmux_plugin::host_ports`]), in either mode.
     #[must_use]

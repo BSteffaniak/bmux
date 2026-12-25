@@ -6,6 +6,7 @@ use crate::config::RemoteSettings;
 use bmux_client::{BmuxClient, ClientError, TransportConnectFuture, TransportConnector};
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
 use bmux_error::{Context, Result};
+use bmux_ipc::compression_policy::ConnectionLocality;
 use bmux_remote_transport::identity::{DeviceKey, HostKey};
 use bmux_remote_transport::known_hosts::{KnownHost, KnownHosts, host_key_changed};
 use bmux_remote_transport::transport::manager::{
@@ -116,6 +117,7 @@ impl SavedHostConnector {
             addrs: known.addrs.clone(),
             relay: known.relay.clone(),
         };
+        let compression = load_config(&self.paths)?.behavior.compression.policy();
         let (stream, path) = open_stream(&manager, &route, CONNECT_TIMEOUT)
             .await
             .map_err(|error| explain(alias, error))?;
@@ -124,6 +126,7 @@ impl SavedHostConnector {
             HELLO_TIMEOUT,
             client_name.to_owned(),
             known.principal,
+            ConnectionLocality::Remote(compression),
         )
         .await
         {
@@ -184,11 +187,16 @@ pub fn explain(alias: &str, error: bmux_error::Error) -> bmux_error::Error {
 
 /// The connections plugin settings of the configuration at `paths`.
 pub fn remote_settings(paths: &bmux_config::ConfigPaths) -> Result<RemoteSettings> {
-    let config = bmux_config::BmuxConfig::load_isolated_with_paths_and_overrides(
-        paths,
-        &bmux_config::ConfigLoadOverrides::default(),
-    )?;
-    RemoteSettings::load(config.plugins.settings.get("bmux.connections"))
+    RemoteSettings::load(load_config(paths)?.plugins.settings.get("bmux.connections"))
+}
+
+fn load_config(paths: &bmux_config::ConfigPaths) -> Result<bmux_config::BmuxConfig> {
+    Ok(
+        bmux_config::BmuxConfig::load_isolated_with_paths_and_overrides(
+            paths,
+            &bmux_config::ConfigLoadOverrides::default(),
+        )?,
+    )
 }
 
 /// This client's endpoint settings (`remote.relay`, `remote.bind_addr`),

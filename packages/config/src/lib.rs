@@ -2505,7 +2505,7 @@ pub struct BehaviorConfig {
     /// Terminal image protocol settings (Sixel, Kitty graphics, iTerm2).
     #[config_doc(nested)]
     pub images: ImageBehaviorConfig,
-    /// IPC compression settings for image payloads.
+    /// Compression on connections to other machines.
     #[config_doc(nested)]
     pub compression: CompressionConfig,
     /// The colors panes report to programs that ask, and that Bterm draws
@@ -2748,21 +2748,22 @@ impl ImageBehaviorConfig {
     }
 }
 
-/// IPC compression settings for image payloads (zstd/lz4 on raw image data
-/// before IPC transport). Remote connections negotiate their own compression.
+/// What this machine compresses on connections to other machines. Local
+/// connections are never compressed.
+///
+/// Both ends read their own configuration, and each can turn it off.
 ///
 /// Default is `enabled = true`, `images = auto`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
 #[config_doc(section = "behavior.compression")]
 #[serde(default)]
 pub struct CompressionConfig {
-    /// Master switch for image compression.  When false, image payloads are
-    /// sent uncompressed.
+    /// Master switch.  When false, nothing is compressed on this machine's
+    /// connections to and from other machines.
     pub enabled: bool,
-    /// Compress image payloads (Sixel, Kitty graphics, iTerm2) before IPC
-    /// transport.  Typical reduction: 5-15x for sixel text, 3-20x for kitty
-    /// raw pixels.  Pre-compressed formats (e.g. kitty PNG) are automatically
-    /// detected and skipped.  `auto` selects zstd when available.
+    /// How images (Sixel, Kitty graphics, iTerm2) are compressed on top of
+    /// that.  Images that are compressed already (such as PNG) are sent as
+    /// they are.  `auto` selects zstd when both ends have it.
     pub images: CompressionMode,
     /// Zstd compression level for image payloads (1-19, ignored for lz4).
     /// Level 1 is fastest (~500 MB/s), level 3 (default) balances speed and
@@ -2785,6 +2786,21 @@ impl CompressionConfig {
     #[must_use]
     pub const fn config_doc_values() -> &'static [&'static str] {
         &[]
+    }
+
+    /// These settings as this end's part of a connection's handshake.
+    #[must_use]
+    pub const fn policy(&self) -> bmux_ipc::compression_policy::CompressionPolicy {
+        use bmux_ipc::compression_policy::{CompressionPolicy, PayloadCompression};
+        CompressionPolicy {
+            enabled: self.enabled,
+            payloads: match self.images {
+                CompressionMode::None => PayloadCompression::None,
+                CompressionMode::Auto => PayloadCompression::Auto,
+                CompressionMode::Zstd => PayloadCompression::Zstd,
+                CompressionMode::Lz4 => PayloadCompression::Lz4,
+            },
+        }
     }
 }
 

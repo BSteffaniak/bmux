@@ -31,6 +31,7 @@ pub mod coalesced_report;
 pub mod component_render;
 #[cfg(feature = "tui")]
 pub mod component_viewport;
+pub mod connection_capabilities;
 pub mod connection_principals;
 mod declaration;
 pub mod dependency_version;

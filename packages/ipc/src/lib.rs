@@ -168,10 +168,11 @@ pub enum IncompatibilityReason {
     },
 }
 
+/// The capabilities every connection advertises. What it may compress is added per connection
+/// ([`compression_policy::compression_capabilities`]).
 #[must_use]
 pub fn default_supported_capabilities() -> Vec<String> {
-    #[allow(unused_mut)]
-    let mut caps = vec![
+    vec![
         CAPABILITY_SERVICE_CONTRACT_V2.to_string(),
         CORE_CAPABILITY_CONTROL.to_string(),
         CORE_CAPABILITY_SERVICE_INVOCATION.to_string(),
@@ -180,24 +181,7 @@ pub fn default_supported_capabilities() -> Vec<String> {
         CORE_CAPABILITY_LIFECYCLE.to_string(),
         CAPABILITY_REQUEST_DEADLINE_V1.to_string(),
         CAPABILITY_NO_REPLY_V1.to_string(),
-    ];
-    // Advertise compression capabilities when compiled in.
-    // Note: Frame compression capabilities are NOT advertised by default
-    // because frame compression requires both the server reader and the
-    // client writer to switch to the compressed format simultaneously.
-    // The non-streaming BmuxClient path (used by playbooks and the CLI)
-    // does not support frame compression.  Frame compression is internal
-    // infrastructure that may be exposed via an advanced config in the future.
-    #[cfg(feature = "compression-zstd")]
-    {
-        caps.push(CAPABILITY_COMPRESSION_PAYLOAD_ZSTD.to_string());
-        caps.push(CAPABILITY_COMPRESSION_TRANSPORT_ZSTD.to_string());
-    }
-    #[cfg(feature = "compression-lz4")]
-    {
-        caps.push(CAPABILITY_COMPRESSION_PAYLOAD_LZ4.to_string());
-    }
-    caps
+    ]
 }
 
 /// Negotiate a protocol agreement between a client and server contract.

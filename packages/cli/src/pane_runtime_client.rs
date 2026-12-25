@@ -5528,6 +5528,7 @@ mod one_way_input_contract_tests {
             std::time::Duration::from_secs(2),
             "checked-input-test",
             Uuid::new_v4(),
+            bmux_ipc::compression_policy::ConnectionLocality::Local,
         )
         .await
         .unwrap();

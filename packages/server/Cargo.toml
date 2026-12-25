@@ -24,7 +24,6 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 # Internal bmux packages
-bmux_attach_image_protocol = { workspace = true }
 bmux_attach_token_state    = { workspace = true }
 bmux_config                = { workspace = true }
 bmux_ipc                   = { workspace = true }
@@ -70,7 +69,6 @@ default = []
 
 # Development features
 fail-on-warnings = [
-    "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",

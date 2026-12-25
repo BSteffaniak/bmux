@@ -7946,6 +7946,7 @@ mod tests {
                 std::time::Duration::from_secs(2),
                 "tab-integration",
                 Uuid::from_u128(99),
+                bmux_ipc::compression_policy::ConnectionLocality::Local,
             )
             .await
             .unwrap();

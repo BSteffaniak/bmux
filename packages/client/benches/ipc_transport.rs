@@ -299,7 +299,7 @@ fn serve_images(path: &Path, content: &str) -> Outcome {
                     id: u64::from(frame),
                     protocol: ImageProtocol::KittyGraphics,
                     payload: ImagePayload {
-                        raw: Some(pixels(content, frame)?),
+                        raw: Some(pixels(content, frame)?.into()),
                         pixels: None,
                     },
                     position: ImagePosition { row: 0, col: 0 },

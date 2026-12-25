@@ -630,6 +630,7 @@ async fn scripted_client(
         timeout,
         "attach-failure-test",
         Uuid::new_v4(),
+        bmux_ipc::compression_policy::ConnectionLocality::Local,
     )
     .await
     .unwrap();
@@ -1383,6 +1384,7 @@ impl FakeAttachServer {
             request_timeout,
             "attach-reconnect-test",
             Uuid::new_v4(),
+            bmux_ipc::compression_policy::ConnectionLocality::Local,
         )
         .await
         .unwrap();

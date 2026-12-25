@@ -77,6 +77,7 @@ async fn same_connection_publisher_resends_full_committed_frame_only_on_refresh(
         std::time::Duration::from_secs(2),
         "source-test",
         switchy_uuid::Uuid::new_v4(),
+        bmux_ipc::compression_policy::ConnectionLocality::Local,
     )
     .await
     .unwrap();
